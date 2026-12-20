@@ -965,8 +965,8 @@ export class SmartWebCache {
   }
 
   /**
-   * Sweep all cache namespace subdirectories (`search`, `fetch`, `extract`, `snapshots`, plus
-   * any other namespace subdirectories under `persistDir`) without ever touching root state files.
+   * Sweep the known cache namespace subdirectories (`search`, `fetch`, `extract`, `snapshots`)
+   * under `persistDir` without ever touching root state files or unrelated directories.
    */
   async pruneDiskAll() {
     if (!this.persistDir || this.maxDiskEntries <= 0) {

@@ -1292,7 +1292,13 @@ export class WebExtractService {
 		// case-distinct paths or query values must never collide in cache.
 		const extractCacheKey = `x:${crypto
 			.createHash("sha256")
-			.update(`${normalizedUrl}|${normalizedMode}|${effectiveMaxChars}|${trimmedFocus}${llmPolicySuffix}`)
+			.update(JSON.stringify([
+				normalizedUrl,
+				normalizedMode,
+				effectiveMaxChars,
+				trimmedFocus,
+				llmPolicySuffix
+			]))
 			.digest("hex")}`;
 
 		const tryConsumeCachedExtract = (cachedExtract) => {

@@ -148,6 +148,7 @@ test('release security: IPv6 transition, documentation/test-net, and allowLocalh
   assert.equal(isBlockedHostname('[::ffff:127.0.0.1]', { allowLocalhost: true }), true)
   assert.equal(isBlockedHostname('[::127.0.0.1]', { allowLocalhost: true }), true)
   assert.equal(isBlockedHostname('[64:ff9b::127.0.0.1]', { allowLocalhost: true }), true)
+  assert.equal(isBlockedHostname('012.0.0.1', {}), true)
 
   // Public hostnames resolving to loopback stay blocked even with allowLocalhost.
   assert.equal(
@@ -374,7 +375,9 @@ test('release security: no personal config path by default; env/config overrides
 test('release security: package metadata declares optional undici peer and packaged LICENSE', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(typeof pkg.peerDependencies?.undici, 'string')
+  assert.equal(typeof pkg.peerDependencies?.['@deepseek-ai/dsh-http-proxy'], 'string')
   assert.equal(pkg.peerDependenciesMeta?.undici?.optional, true)
+  assert.equal(pkg.peerDependenciesMeta?.['@deepseek-ai/dsh-http-proxy']?.optional, true)
   assert.equal(pkg.peerDependenciesMeta?.['@deepseek-ai/cordis']?.optional, true)
   assert.equal(pkg.files.includes('LICENSE'), true)
   assert.equal(pkg.files.includes('README.ru.md'), true)
@@ -488,6 +491,7 @@ test('release security: NO_PROXY wildcard/IPv6/port parity and pinned direct tra
   assert.equal(isBypassedByNoProxy('example.com', { no_proxy: 'example.com', NO_PROXY: '' }, '443'), true)
   assert.equal(isBypassedByNoProxy('example.test.', { NO_PROXY: 'example.test' }, '443'), true)
   assert.equal(isBypassedByNoProxy('api.example.test', { NO_PROXY: 'example.test api.example.test' }, '443'), true)
+  assert.equal(isBypassedByNoProxy('example.com', { no_proxy: '   ', NO_PROXY: 'example.com' }, '443'), true)
 
   let hits = 0
   await withHttpServer(
@@ -828,6 +832,16 @@ test('release security: HTTP config type confusion cannot reset protected path o
         assert.equal(cfg.search.googleGrounding.configDir, customConfigDir)
         assert.equal(cfg.fetch.allowLocalhost, true)
         assert.equal(cfg.fetch.allowProxyDnsDefer, true)
+      }
+      for (const rawBody of ['{"config":null}', '{"config":[]}', '{"config":"bad"}']) {
+        const res = await routes.get(API_ROUTES.CONFIG).fetch(
+          new Request('http://dsh.internal/api/web-smart/config', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: rawBody,
+          })
+        )
+        assert.equal(res.status, 400, `Expected 400 for wrapper ${rawBody}`)
       }
 
       // Direct programmatic updateConfig also refuses non-object section replacement.
@@ -1249,7 +1263,13 @@ test('release security: extract cache keys preserve URL case and public-origin a
   const fetchProvider = {
     async fetchWithMeta({ url }) {
       fetches += 1
-      const content = url.endsWith('/Admin') ? 'UPPER_CASE_PAGE_CONTENT' : 'lower_case_page_content'
+      const content = url.endsWith('/Admin')
+        ? 'UPPER_CASE_PAGE_CONTENT'
+        : url === 'https://example.com/a'
+          ? 'COLLISION_A'
+          : url.includes('|')
+            ? 'COLLISION_B'
+            : 'lower_case_page_content'
       return {
         result: { url, statusCode: 200, body: { kind: 'text', content }, truncated: false },
         snapshotPath: null,
@@ -1276,7 +1296,22 @@ test('release security: extract cache keys preserve URL case and public-origin a
   })
   assert.equal(queryLower.cacheHit, false)
   assert.match(queryUpper.content, /lower_case_page_content/)
-  assert.equal(fetches, 4)
+  const collisionA = await service.extract({
+    url: 'https://example.com/a',
+    focus: 'b|local|8000|c',
+    mode: 'local',
+    maxChars: 8000,
+  })
+  const collisionB = await service.extract({
+    url: 'https://example.com/a|local|8000|b',
+    focus: 'c',
+    mode: 'local',
+    maxChars: 8000,
+  })
+  assert.equal(collisionA.content, 'COLLISION_A')
+  assert.equal(collisionB.content, 'COLLISION_B')
+  assert.equal(collisionB.cacheHit, false)
+  assert.equal(fetches, 6)
 
   // GitHub adapter fallback target (original github.com) is DNS-verified before external fallback.
   let fallbackCalls = 0

@@ -63,7 +63,9 @@ export async function resolveDefaultFetch() {
  * @returns {boolean}
  */
 export function isBypassedByNoProxy(hostname, env = process.env, port = '') {
-  const rawNoProxy = env?.no_proxy || env?.NO_PROXY || '';
+  const rawNoProxy = [env?.no_proxy, env?.NO_PROXY].find(
+    (value) => typeof value === 'string' && value.trim().length > 0
+  ) || '';
   if (typeof rawNoProxy !== 'string' || !rawNoProxy.trim()) return false;
   const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host) return false;

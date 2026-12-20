@@ -86,7 +86,9 @@ export function validateUrl(input, { maxLength = 2048 } = {}) {
  * CGNAT, multicast, reserved, or unspecified range.
  */
 function parseIpv4Dotted(host) {
-	const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+	// Reject leading-zero octets: whatwg-url treats them as octal, so they must
+	// flow through URL normalization rather than raw dotted-quad parsing.
+	const match = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(host);
 	if (!match) return null;
 	const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
 	if (octets.some((n) => n > 255)) return null;

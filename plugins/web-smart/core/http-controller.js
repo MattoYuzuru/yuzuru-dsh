@@ -353,9 +353,10 @@ export class WebSmartHttpController {
         return jsonOk({ config: this.getConfig() })
       }
       const body = await readJsonBody(request)
-      const rawPatch = body.config && typeof body.config === 'object' && !Array.isArray(body.config)
-        ? body.config
-        : body
+      if (Object.prototype.hasOwnProperty.call(body, 'config') && !isPlainObject(body.config)) {
+        throw new SmartWebError('Request body `config` must be a JSON object', 'WEB_INVALID_REQUEST')
+      }
+      const rawPatch = isPlainObject(body.config) ? body.config : body
       // Defense-in-depth: disallow mutating filesystem paths over HTTP config patches.
       const patch = sanitizeConfigObject(rawPatch)
       validateConfigPatchShape(patch)

@@ -73,6 +73,22 @@ function resolveProxyScheme(own, ...fallbacks) {
   return null
 }
 
+let cachedDshProxyModulePromise = null
+
+async function loadDshProxyModule() {
+  if (!cachedDshProxyModulePromise) {
+    cachedDshProxyModulePromise = (async () => {
+      try {
+        const mod = await import('@deepseek-ai/dsh-http-proxy')
+        return mod && typeof mod.proxyRouteFor === 'function' ? mod : null
+      } catch {
+        return null
+      }
+    })()
+  }
+  return cachedDshProxyModulePromise
+}
+
 /**
  * Resolve the explicit HTTP(S) proxy URL for a target URL from environment
  * variables, matching DSH's proxy-policy precedence:
@@ -100,6 +116,33 @@ export function resolveProxyUrlFor(url, env = process.env) {
   const httpsProxy = resolveProxyScheme(ownHttps, allValue, httpProxy)
   const selected = url.protocol === 'https:' ? httpsProxy : url.protocol === 'http:' ? httpProxy : null
   return selected || null
+}
+
+function normalizeAcceptedProxy(raw) {
+  const accepted = acceptProxyCandidate(raw)
+  return accepted.state === 'accepted' ? accepted.value : null
+}
+
+/**
+ * Resolve a proxy URL using DSH's authoritative active proxy route when the
+ * Host package is available (preserving rejected-slot state that env
+ * normalization erases), otherwise falling back to the local env resolver.
+ */
+function resolveHostProxyUrl(url, env, dshProxyModule) {
+  if (!(url instanceof URL)) return null
+  if (classifyHostname(url.hostname) !== 'public') return null
+  if (dshProxyModule) {
+    try {
+      const route = dshProxyModule.proxyRouteFor(url)
+      if (route && route.proxied === true) {
+        return normalizeAcceptedProxy(typeof route.proxy === 'string' ? route.proxy : '')
+      }
+      return null
+    } catch {
+      return null
+    }
+  }
+  return resolveProxyUrlFor(url, env)
 }
 
 /**
@@ -286,6 +329,7 @@ export async function createSafeFetchSession({
 } = {}) {
   const lookup = createSafeLookup({ dnsLookup, allowLocalhost })
   const mod = await loadUndiciModule()
+  const dshProxyModule = await loadDshProxyModule()
 
   if (mod && typeof mod.fetch === 'function' && typeof mod.Agent === 'function') {
     let agent = null
@@ -324,14 +368,14 @@ export async function createSafeFetchSession({
       }
       const proxyUrlFor = (urlInput) => {
         const parsed = urlInput instanceof URL ? urlInput : new URL(String(urlInput))
-        return resolveProxyUrlFor(parsed, env)
+        return resolveHostProxyUrl(parsed, env, dshProxyModule)
       }
       const usesProxyFor = (urlOrHostname) => {
-        if (urlOrHostname instanceof URL) return Boolean(resolveProxyUrlFor(urlOrHostname, env))
+        if (urlOrHostname instanceof URL) return Boolean(resolveHostProxyUrl(urlOrHostname, env, dshProxyModule))
         if (typeof urlOrHostname === 'string') {
           if (/^https?:\/\//i.test(urlOrHostname)) {
             try {
-              return Boolean(resolveProxyUrlFor(new URL(urlOrHostname), env))
+              return Boolean(resolveHostProxyUrl(new URL(urlOrHostname), env, dshProxyModule))
             } catch {
               return false
             }
@@ -341,8 +385,8 @@ export async function createSafeFetchSession({
           if (isBypassedByNoProxy(urlOrHostname, env)) return false
           try {
             return Boolean(
-              resolveProxyUrlFor(new URL(`http://${urlOrHostname}/`), env) ||
-              resolveProxyUrlFor(new URL(`https://${urlOrHostname}/`), env)
+              resolveHostProxyUrl(new URL(`http://${urlOrHostname}/`), env, dshProxyModule) ||
+              resolveHostProxyUrl(new URL(`https://${urlOrHostname}/`), env, dshProxyModule)
             )
           } catch {
             return false
