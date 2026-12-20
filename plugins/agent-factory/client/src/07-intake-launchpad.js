@@ -844,4 +844,3 @@
                       ? t('launchpad.startingIntake')
                       : h(Fragment, null, h(SmallIcon, { kind: 'sparkles', size: 13 }), t('launchpad.configureAndStart'))))))));
     }
-

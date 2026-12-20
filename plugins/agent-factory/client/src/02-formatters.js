@@ -1482,4 +1482,3 @@
       }
       return `${t(`bench.${top[0].dim}`)} ${Math.round(top[0].val)}`;
     }
-

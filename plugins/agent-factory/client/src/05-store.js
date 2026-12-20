@@ -908,4 +908,3 @@
       const existing = document.getElementById(STYLE_ID);
       if (existing) existing.remove();
     }
-

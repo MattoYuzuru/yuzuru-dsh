@@ -1373,4 +1373,3 @@
       h('span', { className: 'af-trigger-dot' }),
       `${t('shortTitle')} · ${statusLabel(run.status, t, prog.activeNodes)}${pctSuffix}`);
     }
-

@@ -1199,5 +1199,3 @@ test('Voice Call v3 regressions: no voice-topic false model switch, phantom fill
   assert.ok(laneEvents.length >= 2);
   assert.ok(Number.isFinite(laneEvents[0].lanes[0].startedAtMs), 'Deep lane must include startedAtMs for live client timer');
 });
-
-

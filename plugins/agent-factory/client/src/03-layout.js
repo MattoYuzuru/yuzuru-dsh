@@ -775,4 +775,3 @@
         totalDurationMs: maxTime,
       };
     }
-
