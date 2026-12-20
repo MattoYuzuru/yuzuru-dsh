@@ -24,6 +24,7 @@
     "locale",
     "cordis.patch.yml",
     "README.md",
+    "README.ru.md",
     "THIRD_PARTY.txt",
     "host.js",
     "src/state.js",
