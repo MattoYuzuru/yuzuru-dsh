@@ -23,7 +23,10 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "README.ru.md"
+    "README.ru.md",
+    "scripts",
+    "client",
+    "test"
   ],
   "scripts": {
     "build:client": "node scripts/build-client.mjs",

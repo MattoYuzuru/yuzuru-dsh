@@ -149,6 +149,9 @@ export function validateAndNormalizeGraph(rawGraph, options = {}) {
         escalateAfterRejects: 2,
       },
     }, nodes.length, { workspaceKind: 'git', useWorktrees: false });
+    if (nodes.length + 1 > 64) {
+      throw new ValidationError('Factory graph exceeds maximum node count (64) after auto-wiring the integrator');
+    }
     nodes.push(integratorNode);
     nodeMap.set(integratorNode.id, integratorNode);
     for (const wt of worktreeNodes) {

@@ -54,7 +54,11 @@ export function redactSecretsDeep(value, depth = 0) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = redactSecretsDeep(item, depth + 1);
+      if (isSensitiveKeyName(key) && (typeof item === 'string' || typeof item === 'number' || typeof item === 'bigint')) {
+        out[key] = '[REDACTED]';
+      } else {
+        out[key] = redactSecretsDeep(item, depth + 1);
+      }
     }
     return out;
   }

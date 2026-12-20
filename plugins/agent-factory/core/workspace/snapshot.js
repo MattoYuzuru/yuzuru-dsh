@@ -72,9 +72,10 @@ function hasGitMetadata(cwd) {
 }
 
 /**
- * Enumerate effective local config keys using Git's own parser (supports dotted/legacy
- * section headers, comments, quoted subsections, and include/includeIf files). `git config`
- * only reads files and never executes hooks/drivers; malformed config fails closed.
+ * Enumerate effective local + worktree config keys using Git's own parser (supports
+ * dotted/legacy section headers, comments, quoted subsections, include/includeIf files,
+ * and extensions.worktreeConfig/config.worktree). Global/system config is disabled in env,
+ * `git config` only reads files and never executes hooks/drivers; malformed config fails closed.
  */
 function listLocalConfigKeys(cwd) {
   if (!hasGitMetadata(cwd)) return [];
@@ -87,7 +88,7 @@ function listLocalConfigKeys(cwd) {
     GIT_OPTIONAL_LOCKS: '0',
   };
   try {
-    const raw = execFileSync('git', ['config', '--local', '--list', '--name-only', '--null', '--includes'], {
+    const raw = execFileSync('git', ['config', '--list', '--name-only', '--null', '--includes'], {
       cwd,
       env,
       encoding: 'utf8',

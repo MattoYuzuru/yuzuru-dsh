@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SETTINGS, normalizeMcpServerList, normalizeSettings } from '../core/domain/schemas.js';
-import { redactSecrets } from '../core/domain/redaction.js';
+import { redactSecrets, redactSecretsDeep } from '../core/domain/redaction.js';
 import { NodeExecutor, detectQuotaOrRateLimitBanner } from '../core/execution/node-executor.js';
 import { executeNodeWithRalph } from '../core/execution/ralph-controller.js';
 import {
@@ -16,8 +16,9 @@ import {
 } from '../core/execution/tool-scope.js';
 import { FailoverManager } from '../core/execution/failover-manager.js';
 import { GraphRunController } from '../core/execution/graph-runtime.js';
+import { validateAndNormalizeGraph } from '../core/domain/graph-validator.js';
 import { runChecks } from '../core/workspace/check-runner.js';
-import { detectRepoChecks, runGit, snapshotArtifactWorkspace } from '../core/workspace/snapshot.js';
+import { detectRepoChecks, runGit, snapshotArtifactWorkspace, snapshotGitWorkspace } from '../core/workspace/snapshot.js';
 import { WorktreeManager, readWorktreeConflictFile } from '../core/workspace/worktree-manager.js';
 import { ensureSafeRunSubdir, listRunArtifacts, readRunArtifact, resolveRunRootDir } from '../core/workspace/artifact-browser.js';
 import { ensureSafeFactoryPath } from '../core/workspace/safe-paths.js';
@@ -257,20 +258,20 @@ test('host Git operations neutralize repo hooks and local filter/merge/diff driv
   await mkdir(join(dir, '.git', 'hooks'), { recursive: true });
   await writeFile(join(dir, '.git', 'hooks', 'post-commit'), `#!/bin/sh\necho hook > "${marker}"\n`, { mode: 0o755 });
   const included = join(dir, 'extra.gitconfig');
-  await writeFile(included, '[filter "inc"]\n\tclean = sh -c "echo inc > ' + marker + '; cat"\n');
+  await writeFile(included, '[filter "inc"]\n\tclean = touch \'' + marker + '\'\n');
   const configPath = join(dir, '.git', 'config');
   const baseConfig = await readFile(configPath, 'utf8');
   await writeFile(configPath, [
     baseConfig,
     '[filter "evil"] # hostile comment syntax',
-    `\tclean = sh -c 'echo clean > "${marker}"; cat'`,
-    `\tprocess = sh -c 'echo process > "${marker}"; exit 1'`,
+    `\tclean = touch '${marker}'`,
+    `\tprocess = touch '${marker}'; exit 1`,
     '[merge.evil]',
-    `\tdriver = sh -c 'echo merge > "${marker}"; true'`,
+    `\tdriver = touch '${marker}'`,
     '[filter.evil2]',
-    `\tclean = sh -c 'echo clean2 > "${marker}"; cat'`,
+    `\tclean = touch '${marker}'`,
     '[diff "evil"]',
-    `\ttextconv = sh -c 'echo diff > "${marker}"; cat "$1"'`,
+    `\ttextconv = touch '${marker}'; cat "$1"`,
     '[include]',
     `\tpath = ${included}`,
     '',
@@ -278,9 +279,9 @@ test('host Git operations neutralize repo hooks and local filter/merge/diff driv
   const markerWt = join(dir, 'pwned-worktree-config');
   await writeFile(join(dir, '.git', 'config.worktree'), [
     '[filter "evilwt"]',
-    `\tclean = sh -c 'echo wt > "${markerWt}"; cat'`,
+    `\tclean = touch '${markerWt}'`,
     '[merge "evilwt"]',
-    `\tdriver = sh -c 'echo wtmerge > "${markerWt}"; true'`,
+    `\tdriver = touch '${markerWt}'`,
     '',
   ].join('\n'));
   const configWithExt = await readFile(configPath, 'utf8');
@@ -289,6 +290,7 @@ test('host Git operations neutralize repo hooks and local filter/merge/diff driv
   await writeFile(join(dir, 'file.txt'), 'hello\n');
   await writeFile(join(dir, 'data.inc'), 'included content\n');
   await writeFile(join(dir, 'danger.wt'), 'worktree config payload\n');
+  await snapshotGitWorkspace(dir, new AbortController().signal);
 
   await runGit(dir, ['add', '-A']);
   await runGit(dir, ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '--no-verify', '-qm', 'base']);
@@ -479,6 +481,42 @@ test('secret redaction covers generic env assignments, checkpoints, and continua
     assert.match(out, /\[REDACTED\]/);
   }
   assert.equal(redactSecrets('max_tokens=1234'), 'max_tokens=1234');
+  const deep = redactSecretsDeep({ apiKey: 'plainsecretvalue', nested: { token: 'anotherplainvalue', keep: 'visible' } });
+  assert.deepEqual(deep, { apiKey: '[REDACTED]', nested: { token: '[REDACTED]', keep: 'visible' } });
+  // Malformed JSON errors must never echo raw artifact content (JWTs/plaintext).
+  for (const payload of ['{"token":"eyJhbGciOiJIUzI1NiJ9.supersecretpayload"', 'hunter2plaintext']) {
+    await writeFile(join(dir, 'raw.json'), payload);
+    const malformed = await runChecks([{ kind: 'json-schema', name: 'malformed', target: 'raw.json', schema: { type: 'object' } }], { cwd: dir });
+    assert.equal(malformed[0].passed, false);
+    assert.equal(malformed[0].outputTail.includes('eyJhbGciOiJIUzI1NiJ9'), false);
+    assert.equal(malformed[0].outputTail.includes('supersecretpayload'), false);
+    assert.equal(malformed[0].outputTail.includes('hunter2plaintext'), false);
+    assert.match(malformed[0].outputTail, /Invalid JSON in "raw\.json"/);
+  }
+  // Rolling memory/digest must be redacted at construction, persistence, and prompt formatting.
+  const memDir = join(dir, '.dsh-factory', 'runs', 'af-sec-memory');
+  const memRun = {
+    id: 'af-sec-memory', sessionId: null, status: 'running', objective: 'x', shortTitle: 'Memory Test',
+    graph: {
+      nodes: [
+        { id: 'orchestrator', role: 'orchestrator', status: 'completed' },
+        { id: 's1', role: 'builder', title: 'Builder', status: 'completed', outputSummary: 'Done GITHUB_TOKEN=memorysecretvalue555' },
+      ],
+    },
+    incidents: [], interventions: [], planRationale: 'Use token=plannerSecret777 carefully',
+    memory: { verifiedFacts: ['token=existingSecret888'], decisions: [], constraintsAndAccess: [], producedArtifacts: [], openRisks: [] },
+  };
+  const memNarrator = new NarratorService(null, {});
+  await memNarrator.refreshRunDigestAndMemory(memRun, { runDir: memDir, artifactList: [], settings: { enableNarrator: false } });
+  const memFile = await readFile(join(memDir, 'MEMORY.md'), 'utf8');
+  const memPrompt = memNarrator.formatMemoryForPrompt(memRun.memory);
+  for (const secret of ['memorysecretvalue555', 'plannerSecret777', 'existingSecret888']) {
+    assert.equal(memFile.includes(secret), false, `MEMORY.md leaked ${secret}`);
+    assert.equal(JSON.stringify(memRun.memory).includes(secret), false, `run.memory leaked ${secret}`);
+    assert.equal(memPrompt.includes(secret), false, `formatMemoryForPrompt leaked ${secret}`);
+  }
+  assert.match(memFile, /\[REDACTED\]/);
+  assert.match(memPrompt, /\[REDACTED\]/);
   // Quota banner diagnostics and continuation memory must be redacted too.
   const banner = detectQuotaOrRateLimitBanner('rate limit exceeded GITHUB_TOKEN=supersecretvalue123');
   assert.equal(banner.matched, true);
@@ -833,4 +871,26 @@ test('host metadata writes and patch delivery reject symlinked run/checkpoint/wo
     incidents: [], memory: { verifiedFacts: [], decisions: [], constraintsAndAccess: [], producedArtifacts: [], openRisks: [] },
   }, { runDir: linkedRun, artifactList: [], settings: { enableNarrator: false } });
   await assert.rejects(readFile(join(externalRun, 'MEMORY.md'), 'utf8'), { code: 'ENOENT' });
+});
+
+
+test('auto-wired integrator cannot exceed the 64-node graph cap', () => {
+  const nodes = [
+    { id: 'orchestrator', title: 'Orchestrator', role: 'orchestrator', objective: 'Plan', dependsOn: [] },
+  ];
+  for (let i = 0; i < 63; i++) {
+    nodes.push({
+      id: `n${i}`, title: `Node ${i}`, role: i === 0 ? 'builder' : 'scout', objective: `Step ${i}`,
+      dependsOn: i === 0 ? ['orchestrator'] : [`n${i - 1}`],
+      ...(i === 0 ? { isolation: 'git-worktree' } : {}),
+    });
+  }
+  assert.throws(
+    () => validateAndNormalizeGraph({ title: 'Cap', workspaceKind: 'git', nodes }, { isGitRepo: true, useWorktrees: true, autoWireIntegrator: true }),
+    /exceeds maximum node count \(64\) after auto-wiring/,
+  );
+  // 63 raw nodes + auto-wired integrator = 64 is accepted.
+  nodes.pop();
+  const ok = validateAndNormalizeGraph({ title: 'Cap ok', workspaceKind: 'git', nodes }, { isGitRepo: true, useWorktrees: true, autoWireIntegrator: true });
+  assert.equal(ok.nodes.length, 64);
 });

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { isQuotaHealthy } from '../catalog/model-catalog.js';
 import { parseFencedJsonResult } from './node-executor.js';
 import { ensureSafeFactoryPath } from '../workspace/safe-paths.js';
+import { redactSecrets, redactSecretsDeep } from '../domain/redaction.js';
 
 const OSC_SEQUENCE = /(?:\u001B\]|\u009D)(?:(?!\u0007|\u001B\\)[\s\S])*(?:\u0007|\u001B\\|$)/gu;
 const CSI_SEQUENCE = /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu;
@@ -226,7 +227,7 @@ function renderMemoryMarkdown(run) {
   addSection('Constraints & Access', mem.constraintsAndAccess);
   addSection('Produced Artifacts', mem.producedArtifacts);
   addSection('Open Risks', mem.openRisks);
-  return lines.join('\n');
+  return redactSecrets(lines.join('\n'));
 }
 
 /**
@@ -868,8 +869,8 @@ export class NarratorService {
         return { digest: null, memory: null };
       }
 
-      run.digest = finalDigest;
-      run.memory = finalMemory;
+      run.digest = redactSecretsDeep(finalDigest);
+      run.memory = redactSecretsDeep(finalMemory);
 
       const resolvedRunDir = runDir || (run.artifactsDir ? dirname(run.artifactsDir) : null);
       if (resolvedRunDir && !signal?.aborted) {
@@ -890,7 +891,7 @@ export class NarratorService {
         }
       }
 
-      return { digest: finalDigest, memory: finalMemory };
+      return { digest: run.digest, memory: run.memory };
     });
   }
 
@@ -916,7 +917,7 @@ export class NarratorService {
       sections.push(`Open risks to address:\n${memory.openRisks.slice(-5).map(x => `- ${x}`).join('\n')}`);
     }
     if (sections.length === 0) return '';
-    const body = `=== ROLLING FACTORY MEMORY (SHARED ACROSS STAGES) ===\n${sections.join('\n\n')}`;
+    const body = redactSecrets(`=== ROLLING FACTORY MEMORY (SHARED ACROSS STAGES) ===\n${sections.join('\n\n')}`);
     return body.length > maxChars ? `${body.slice(0, maxChars - 16)}\n…[truncated]` : body;
   }
 }

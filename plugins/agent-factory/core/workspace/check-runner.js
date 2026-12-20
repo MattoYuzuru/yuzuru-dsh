@@ -395,8 +395,9 @@ async function runJsValidator(check, { cwd, sourceRoot, maxOutputBytes }) {
       let parsed;
       try {
         parsed = JSON.parse(raw);
-      } catch (error) {
-        throw new Error(`Invalid JSON in "${check.target}": ${error?.message ?? error}`);
+      } catch {
+        // Do not forward JSON.parse message snippets: they can echo arbitrary artifact content/secrets.
+        throw new Error(`Invalid JSON in "${check.target}"`);
       }
       const errs = validateJsonSchema(parsed, check.schema);
       return {
