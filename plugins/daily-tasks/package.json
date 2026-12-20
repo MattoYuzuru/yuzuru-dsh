@@ -1,0 +1,67 @@
+{
+  "name": "@local/dsh-daily-tasks",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Daily Plan — persistent personal checklist and daily planner for DeepSeek Harness with long-term monthly history, agent tools, rich/Unicode clipboard copy, Obsidian Markdown export, and Yandex/Google/Outlook calendar (.ics) integration.",
+  "type": "module",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./typert": "./core/transport/typert.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check core/shared/cordis-utils.js && node --check core/domain/errors.js && node --check core/domain/date-key.js && node --check core/domain/task-item.js && node --check core/domain/checklist-day.js && node --check core/storage/history-index.js && node --check core/storage/repository.js && node --check core/storage/domain-repository.js && node --check core/service/event-bus.js && node --check core/service/checklist-service.js && node --check core/export/clipboard-formatter.js && node --check core/export/markdown-exporter.js && node --check core/export/ics-exporter.js && node --check core/export/calendar-links.js && node --check core/export/macos-bridge.js && node --check core/export/registry.js && node --check core/agent/tools.js && node --check core/agent/commands.js && node --check core/agent/prompt-section.js && node --check core/transport/http-controller.js && node --check test/domain-and-service.test.mjs && node --check test/exporters.test.mjs && node --check test/host-integration.test.mjs && node --check test/client.test.mjs && node --check test/e2e-and-benchmarks.test.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1",
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-storage-domain": "^0.3.0-rc.1",
+    "zod": "^4.6.6",
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-api-gateway/client"
+      ]
+    }
+  }
+}

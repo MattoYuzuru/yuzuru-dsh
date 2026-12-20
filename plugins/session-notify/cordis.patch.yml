@@ -1,0 +1,12 @@
+# Chat notifications: durable turn/end notifications, click-to-open chat,
+# original bundled sounds, and attention prompts.
+#
+# Common controls live in Settings -> General -> Notifications.
+# Advanced controls live in Plugins -> Chat notifications.
+# Every field is volatile and may also be overridden here:
+#   notify, sound, attentionSound, errorSound, volume,
+#   attention, onlyWhenAway, showWorkspace, showPreview, showDuration
+- insert:
+    - id: session-notify
+      name: '@local/dsh-session-notify'
+      config: {}

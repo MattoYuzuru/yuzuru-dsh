@@ -1,0 +1,6 @@
+# Accent theme override: colors completed-turn dots with the accent palette.
+# All settings stay in the normal DSH theme; no notification plugin required.
+- insert:
+    - id: accent-theme
+      name: '@local/dsh-accent-theme'
+      config: {}

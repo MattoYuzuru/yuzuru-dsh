@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Daily Plan",
+    "description": "Personal daily checklist and planner with O(1) monthly history, live SSE agent sync, multi-day rollover, UTF-8 rich/Unicode strikethrough copy, safe Obsidian Markdown export, and timezone-aware Yandex/Google/Outlook calendar (.ics) integration.",
+    "detail": "docs/DETAIL.md"
+  }
+}

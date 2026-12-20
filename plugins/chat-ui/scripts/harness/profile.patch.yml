@@ -1,0 +1,24 @@
+# The scratch profile has only one model route and uses no provider credentials.
+- id: web-runtime
+  config:
+    openBrowser: false
+    surfaceContext: false
+    printUrl: true
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: llm-pi-ai
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: agent-default-model
+  config:
+    provider: chat-ui-fixture
+    model: fixture
+- id: workspace-controller
+  config:
+    documentsDirectory: !!js process.cwd()
+- insert:
+    - id: chat-ui-fixture-provider
+      name: './fixture-provider.mjs'

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Лимиты моделей",
+    "description": "Событийный и провайдеро-независимый индикатор лимитов подписок, балансов и бюджетов API в строке ввода чата: Google Antigravity, OpenAI Codex, OpenAI API, Claude Code, Z.AI GLM, Qwen Token Plan, DeepSeek, OpenRouter, GitHub Copilot, Kimi, Moonshot, MiniMax и любые новые API-провайдеры. Поддерживает мгновенные SSE-обновления, автообновление после ответа модели, учёт предоплаченного баланса в USD и динамический реестр адаптеров.",
+    "detail": "docs/DETAIL.ru.md"
+  }
+}

@@ -1,0 +1,9 @@
+- insert:
+    - id: local-mcp-scope
+      name: '@local/dsh-mcp-router'
+      config:
+        routerServerName: mcp
+        enablePrewarm: true
+        defaultMode: read-write
+        askOnMutatingCalls: false
+        controlFile: ~/.dsh/cache/mcp-router/control.json

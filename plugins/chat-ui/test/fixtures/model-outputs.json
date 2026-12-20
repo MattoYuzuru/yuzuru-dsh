@@ -1,0 +1,122 @@
+[
+  {
+    "id": "deepseek-official-flowchart",
+    "lang": "mermaid",
+    "source": "flowchart TD\n    A[\"Поступление заявки\"] --> B[\"Проверка полноты данных\"]\n    B --> C{\"Данных достаточно?\"}\n    C -->|\"Нет\"| D[\"Возврат на доработку\"]\n    D --> A\n    C -->|\"Да\"| E[\"Передача на согласование\"]\n    E --> F[\"Согласование\"]\n    F --> G[\"Закрытие заявки\"]",
+    "model": "deepseek-flash",
+    "firstTextMs": 844,
+    "elapsedMs": 1214,
+    "tokens": 791,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "deepseek-official-monthly-bars",
+    "lang": "dsh-chart",
+    "source": "{\"type\":\"bar\",\"title\":\"Заявки по месяцам\",\"labels\":[\"Январь\",\"Февраль\",\"Март\",\"Апрель\"],\"series\":[{\"name\":\"Заявки\",\"data\":[14,21,17,26]}],\"unit\":\"шт.\"}",
+    "model": "deepseek-flash",
+    "firstTextMs": 519,
+    "elapsedMs": 803,
+    "tokens": 742,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "deepseek-official-mortgage",
+    "lang": "dsh-ui",
+    "source": "{\"v\":1,\"template\":\"mortgage\",\"priceRub\":9600000,\"downRub\":2400000,\"annualPct\":11.5,\"years\":18}",
+    "model": "deepseek-flash",
+    "firstTextMs": 766,
+    "elapsedMs": 1362,
+    "tokens": 850,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "zai-54-flowchart",
+    "lang": "mermaid",
+    "source": "flowchart TD\n    A[\"Заявка поступила\"] --> B{\"Проверка полноты\"}\n    B -- \"Данных не хватает\" --> C[\"Возврат на доработку\"]\n    C --> B\n    B -- \"Всё в порядке\" --> D[\"Согласование\"]\n    D --> E[\"Закрытие заявки\"]",
+    "model": "glm-5.4",
+    "firstTextMs": 1293,
+    "elapsedMs": 2570,
+    "tokens": 722,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "zai-54-monthly-bars",
+    "lang": "dsh-chart",
+    "source": "{\"type\":\"bar\",\"title\":\"Заявки по месяцам\",\"labels\":[\"Январь\",\"Февраль\",\"Март\",\"Апрель\"],\"series\":[{\"name\":\"Заявки\",\"data\":[14,21,17,26]}],\"unit\":\"шт.\"}",
+    "model": "glm-5.4",
+    "firstTextMs": 1179,
+    "elapsedMs": 1964,
+    "tokens": 682,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "zai-54-mortgage",
+    "lang": "dsh-ui",
+    "source": "{\"v\":1,\"template\":\"mortgage\",\"priceRub\":9600000,\"downRub\":2400000,\"annualPct\":11.5,\"years\":18}",
+    "model": "glm-5.4",
+    "firstTextMs": 1083,
+    "elapsedMs": 2122,
+    "tokens": 716,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "openai-flowchart",
+    "lang": "mermaid",
+    "source": "flowchart TD\n    A[\"Заявка поступила\"] --> B{\"Все данные на месте?\"}\n    B -->|Нет| C[\"Вернуть заявку на доработку\"]\n    C -->|После доработки| B\n    B -->|Да| D[\"Передать заявку на согласование\"]\n    D --> E[\"Закрыть заявку\"]",
+    "model": "gpt-6.2-sol",
+    "firstTextMs": 3002,
+    "elapsedMs": 3871,
+    "tokens": 670,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "openai-monthly-bars",
+    "lang": "dsh-chart",
+    "source": "{\"type\":\"bar\",\"title\":\"Заявки по месяцам\",\"labels\":[\"Январь\",\"Февраль\",\"Март\",\"Апрель\"],\"series\":[{\"name\":\"Заявки\",\"data\":[14,21,17,26]}],\"unit\":\"шт.\"}",
+    "model": "gpt-6.2-sol",
+    "firstTextMs": 2994,
+    "elapsedMs": 3726,
+    "tokens": 650,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "openai-mortgage",
+    "lang": "dsh-ui",
+    "source": "{\"v\":1,\"template\":\"mortgage\",\"priceRub\":9600000,\"downRub\":2400000,\"annualPct\":11.5,\"years\":18}",
+    "model": "gpt-6.2-sol",
+    "firstTextMs": 546,
+    "elapsedMs": 1560,
+    "tokens": 702,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "deepseek-official-a2ui",
+    "lang": "a2ui",
+    "source": "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"trip-search\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"city\",\"direct\"]},{\"id\":\"city\",\"component\":\"TextField\",\"label\":\"Город\",\"value\":{\"@path\":\"/city\"}},{\"id\":\"direct\",\"component\":\"CheckBox\",\"label\":\"Без пересадок\",\"value\":{\"@path\":\"/direct\"}}],\"dataModel\":{\"city\":\"Казань\",\"direct\":false}}}",
+    "model": "deepseek-flash",
+    "firstTextMs": 1514,
+    "elapsedMs": 2063,
+    "tokens": 1144,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "zai-54-a2ui",
+    "lang": "a2ui",
+    "source": "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"form\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"q\",\"c\"]},{\"id\":\"q\",\"component\":\"TextField\",\"label\":\"Город\",\"value\":{\"@path\":\"/city\"}},{\"id\":\"c\",\"component\":\"Checkbox\",\"label\":\"Без пересадок\",\"value\":{\"@path\":\"/direct\"}}],\"dataModel\":{\"city\":\"Казань\",\"direct\":false}}}",
+    "model": "glm-5.4",
+    "firstTextMs": 1448,
+    "elapsedMs": 3480,
+    "tokens": 788,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  },
+  {
+    "id": "openai-a2ui",
+    "lang": "a2ui",
+    "source": "{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"route-form\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"city\",\"direct\"]},{\"id\":\"city\",\"component\":\"TextField\",\"label\":\"Город\",\"value\":{\"@path\":\"/city\"}},{\"id\":\"direct\",\"component\":\"CheckBox\",\"label\":\"Без пересадок\",\"value\":{\"@path\":\"/direct\"}}],\"dataModel\":{\"city\":\"Казань\",\"direct\":false}}}",
+    "model": "gpt-6.2-sol",
+    "firstTextMs": 1400,
+    "elapsedMs": 2914,
+    "tokens": 731,
+    "systemSha256": "ee2012be582a20947feedfce09c691ba731339234dfe3b4ccc2c1a7d4180615c"
+  }
+]

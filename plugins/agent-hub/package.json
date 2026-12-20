@@ -1,0 +1,48 @@
+{
+  "name": "@local/dsh-agent-hub",
+  "version": "0.3.7",
+  "private": true,
+  "description": "Agnostic subscription and multi-agent hub for DeepSeek Harness: connect Antigravity (Gemini 4), Claude Code, Codex, Gemini CLI, OpenCode, or any OpenAI-compatible/CLI agent as both main orchestrator and subagent.",
+  "type": "module",
+  "scripts": {
+    "check": "node -e \"import('node:fs').then(async fs=>{const cp=await import('node:child_process');const p=await import('node:path');const files=['index.js','client.js'];for(const d of ['core','test','test/fixtures']){if(fs.existsSync(d))for(const f of fs.readdirSync(d))if(/\\.m?js$/.test(f))files.push(p.join(d,f));}for(const f of files)cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('Checked',files.length,'files OK');})\"",
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node --test test/hub.e2e.mjs",
+    "bench": "node test/bench.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "ARCHITECTURE.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings-models",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

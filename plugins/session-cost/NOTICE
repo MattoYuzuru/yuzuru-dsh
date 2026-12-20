@@ -1,0 +1,10 @@
+Session Cost for DeepSeek Harness — local extension by the user and their coding assistant, 2026.
+
+The SVG icon and UI are original to this extension.
+Token-accounting semantics follow the public session-event/projection contracts of the installed DeepSeek Harness.
+
+prices.json contains factual model names and numerical tariff metadata extracted from the model catalog shipped in @earendil-works/pi-ai 1.3.0 (package declares MIT; author Mario Zechner).
+Upstream: https://github.com/earendil-works/pi/tree/main/packages/ai
+Snapshot source: DeepSeek Harness 0.2.2-rc.5, 2026-12-12.
+No upstream executable adapter code or credentials are distributed by this extension.
+These reference prices and API-equivalent subscription estimates may be stale or differ from a user's invoice or subscription terms.

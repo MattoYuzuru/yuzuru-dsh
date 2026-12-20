@@ -1,0 +1,74 @@
+<svg width="640" height="300" viewBox="0 0 640 300" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Text-free feature preview: the quota pill above Settings in the sidebar, popover open. -->
+  <rect width="640" height="300" rx="16" fill="#EEF1F6" />
+  <defs>
+    <linearGradient id="mq-preview-icon" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+    <filter id="mq-preview-shadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1F2937" flood-opacity="0.12" />
+    </filter>
+  </defs>
+
+  <!-- Sidebar column -->
+  <rect x="24" y="24" width="200" height="256" rx="12" fill="#FFFFFF" stroke="#E2E6EC" />
+  <rect x="40" y="42" width="150" height="10" rx="5" fill="#E6E9EF" />
+  <rect x="40" y="68" width="120" height="10" rx="5" fill="#E6E9EF" />
+  <rect x="40" y="94" width="140" height="10" rx="5" fill="#E6E9EF" />
+  <rect x="40" y="120" width="96" height="10" rx="5" fill="#E6E9EF" />
+  <rect x="40" y="146" width="132" height="10" rx="5" fill="#E6E9EF" />
+
+  <!-- Main column (empty conversation) -->
+  <rect x="236" y="24" width="380" height="256" rx="12" fill="#FAFBFC" stroke="#E2E6EC" />
+  <rect x="258" y="236" width="336" height="28" rx="8" fill="#EEF1F6" />
+
+  <!-- Quota pill (wide) -->
+  <rect x="36" y="200" width="176" height="40" rx="8" fill="#F4F6F9" stroke="#E2E6EC" />
+  <rect x="44" y="211" width="18" height="18" rx="5" fill="url(#mq-preview-icon)" />
+  <path d="M48.5 216.5H57.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+  <path d="M48.5 222.5H54" stroke="#45D9E7" stroke-width="2" stroke-linecap="round" />
+  <rect x="68" y="216" width="30" height="8" rx="4" fill="#9AA3B2" />
+  <!-- 5-hour chip: 88% left -->
+  <rect x="112" y="213" width="12" height="6" rx="3" fill="#9AA3B2" />
+  <rect x="136" y="212" width="20" height="7" rx="3" fill="#4B5563" />
+  <rect x="112" y="224" width="44" height="3" rx="1.5" fill="#E6E9EF" />
+  <rect x="112" y="224" width="39" height="3" rx="1.5" fill="#3B6FE0" />
+  <!-- weekly chip: 98% left -->
+  <rect x="160" y="213" width="16" height="6" rx="3" fill="#9AA3B2" />
+  <rect x="184" y="212" width="20" height="7" rx="3" fill="#4B5563" />
+  <rect x="160" y="224" width="44" height="3" rx="1.5" fill="#E6E9EF" />
+  <rect x="160" y="224" width="43" height="3" rx="1.5" fill="#3B6FE0" />
+
+  <!-- Settings row beneath -->
+  <rect x="36" y="244" width="176" height="32" rx="8" fill="#FFFFFF" stroke="#E2E6EC" />
+  <circle cx="52" cy="260" r="6" fill="#9AA3B2" />
+  <rect x="64" y="256" width="50" height="8" rx="4" fill="#C3C9D4" />
+
+  <!-- Popover card -->
+  <rect x="60" y="32" width="300" height="158" rx="14" fill="#FFFFFF" stroke="#D9DEE7" filter="url(#mq-preview-shadow)" />
+  <!-- header -->
+  <rect x="76" y="40" width="16" height="16" rx="5" fill="url(#mq-preview-icon)" />
+  <rect x="100" y="44" width="110" height="9" rx="4" fill="#4B5563" />
+  <rect x="216" y="40" width="36" height="16" rx="5" fill="#EEF1F6" />
+  <circle cx="340" cy="48" r="6" stroke="#9AA3B2" stroke-width="2" />
+  <!-- 5-hour window: 88% left -->
+  <rect x="76" y="68" width="80" height="8" rx="4" fill="#4B5563" />
+  <rect x="310" y="68" width="34" height="8" rx="4" fill="#9AA3B2" />
+  <rect x="76" y="82" width="268" height="6" rx="3" fill="#E6E9EF" />
+  <rect x="76" y="82" width="236" height="6" rx="3" fill="#3B6FE0" />
+  <rect x="76" y="94" width="110" height="6" rx="3" fill="#C3C9D4" />
+  <rect x="250" y="94" width="94" height="6" rx="3" fill="#C3C9D4" />
+  <path d="M76 108H344" stroke="#EEF1F6" />
+  <!-- weekly window: 98% left -->
+  <rect x="76" y="118" width="50" height="8" rx="4" fill="#4B5563" />
+  <rect x="310" y="118" width="34" height="8" rx="4" fill="#9AA3B2" />
+  <rect x="76" y="132" width="268" height="6" rx="3" fill="#E6E9EF" />
+  <rect x="76" y="132" width="263" height="6" rx="2.5" fill="#3B6FE0" />
+  <rect x="76" y="144" width="110" height="6" rx="3" fill="#C3C9D4" />
+  <rect x="250" y="144" width="94" height="6" rx="3" fill="#C3C9D4" />
+  <!-- footer -->
+  <path d="M76 156H344" stroke="#EEF1F6" />
+  <rect x="76" y="166" width="140" height="6" rx="3" fill="#C3C9D4" />
+  <rect x="300" y="162" width="44" height="18" rx="5" fill="#FFFFFF" stroke="#D9DEE7" />
+</svg>

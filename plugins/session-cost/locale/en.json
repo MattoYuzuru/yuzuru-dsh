@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Cost",
+    "description": "Session & subagent token usage, prompt-cache savings, and estimated USD cost across API and subscription-equivalent routes. Local-only; never modifies Harness or sends data out."
+  }
+}

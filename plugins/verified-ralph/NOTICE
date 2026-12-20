@@ -1,0 +1,7 @@
+Adaptation of the Verified Ralph workflow from cofy-x/dsh-verified-ralph
+(v0.2.2, 5dedbb9702aa36bcb87b3d21d4e95baad79b24bf), MIT.
+https://github.com/cofy-x/dsh-verified-ralph
+
+This package replaces the old activation and external trajectory-scoring
+integration with DSH 0.2.2 native activations, explicit acceptance checks,
+and an independently composed review agent. It is a local adaptation.

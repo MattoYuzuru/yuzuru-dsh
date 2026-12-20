@@ -1,0 +1,49 @@
+- insert:
+    - id: agent-hub
+      name: '@local/dsh-agent-hub'
+      config:
+        providers:
+          - id: antigravity
+            presetId: antigravity
+            displayName: Google Antigravity
+            driver: acp
+            enabled: true
+            roles:
+              orchestrator: true
+              subagent: true
+            toolName: subagent_antigravity
+            permissions: auto
+            subagentPermission: reject
+            includeClaude: true
+            advertiseToOrchestrator: true
+            roleHint: Google Antigravity agent (Gemini 4 Hydrogen/Neon/Carbon, Orchestrator, Claude 5.5) for planning, analysis, and independent review.
+          - id: claude-code
+            presetId: claude-code
+            displayName: Claude Code
+            driver: claude-code
+            enabled: false
+            roles:
+              orchestrator: true
+              subagent: true
+            toolName: subagent_claude_code
+            permissionMode: dontAsk
+            advertiseToOrchestrator: true
+            roleHint: Anthropic Claude Code subscription agent for deep code authoring and refactoring.
+          - id: codex
+            presetId: codex
+            displayName: OpenAI Codex
+            driver: codex
+            enabled: false
+            roles:
+              orchestrator: true
+              subagent: true
+            toolName: subagent_codex
+            permissionMode: never
+            advertiseToOrchestrator: true
+            roleHint: OpenAI Codex subscription agent for scoped engineering tasks and tests.
+        delegation:
+          enabled: true
+          additionalAgents:
+            - subagent_antigravity
+          instructions: ''
+          shareWithExternalOrchestrators: true

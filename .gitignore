@@ -1,0 +1,22 @@
+# Dependencies and caches
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+
+# Secrets and local environment
+.env
+.env.*
+*.pem
+*.key
+*.cred
+*credentials*
+
+# Logs, artifacts, and build outputs
+*.log
+*.tgz
+.dsh-factory/
+.playwright-mcp/
+artifacts/
+native/qwen-quota

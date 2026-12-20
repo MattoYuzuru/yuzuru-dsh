@@ -1,0 +1,75 @@
+{
+  "name": "@local/dsh-model-quota",
+  "version": "0.5.3",
+  "private": true,
+  "description": "Provider-agnostic subscription and model quota indicator in the DeepSeek Harness composer input bar.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./typert": "./core/transport/typert.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "native"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/schemastery": "*",
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.1",
+    "zod": "^4.6.6"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js quota.test.js",
+    "test:e2e": "node --test test/e2e.test.js",
+    "bench": "node test/bench.mjs",
+    "check": "node -e \"import('node:fs').then(async fs=>{const cp=await import('node:child_process');const p=await import('node:path');const files=['index.js','client.js'];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const full=p.join(d,e.name);if(e.isDirectory())walk(full);else if(/\\.m?js$/.test(e.name))files.push(full);}};walk('core');for(const f of files)cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('Checked',files.length,'files OK');})\"",
+    "build:mac": "swiftc -parse-as-library -O -target arm64-apple-macosx14.0 native/QwenQuota.swift -o native/qwen-quota && codesign -s - -f --identifier local.dsh.qwenquota native/qwen-quota && codesign --verify native/qwen-quota"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "external": [
+        "@deepseek-ai/dsh-api-gateway/client"
+      ],
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

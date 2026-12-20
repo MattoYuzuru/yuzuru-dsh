@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 180" width="1200" height="180" role="img" aria-label="Plugin ecosystem layers">
+  <defs>
+    <linearGradient id="rail" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8">
+        <animate attributeName="stop-color" values="#38bdf8;#a78bfa;#2dd4bf;#38bdf8" dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="50%" stop-color="#818cf8">
+        <animate attributeName="stop-color" values="#818cf8;#2dd4bf;#f472b6;#818cf8" dur="8s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="100%" stop-color="#2dd4bf">
+        <animate attributeName="stop-color" values="#2dd4bf;#f472b6;#38bdf8;#2dd4bf" dur="8s" repeatCount="indefinite"/>
+      </stop>
+    </linearGradient>
+    <style>
+      .card { fill: #0f172a; fill-opacity: 0.04; stroke: #64748b; stroke-opacity: 0.25; stroke-width: 1; }
+      .title { fill: #0f172a; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 14px; font-weight: 700; }
+      .items { fill: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+      .bus { fill: #334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+      @media (prefers-color-scheme: dark) {
+        .card { fill: #1e293b; fill-opacity: 0.45; stroke: #94a3b8; stroke-opacity: 0.22; }
+        .title { fill: #f1f5f9; }
+        .items { fill: #94a3b8; }
+        .bus { fill: #cbd5e1; }
+      }
+    </style>
+  </defs>
+
+  <!-- Animated connecting rail -->
+  <line x1="80" y1="36" x2="1120" y2="36" stroke="url(#rail)" stroke-width="2.5" stroke-linecap="round"/>
+  <text x="600" y="21" text-anchor="middle" class="bus">STANDALONE PLUGINS · INSTALL ONLY WHAT YOU NEED</text>
+
+  <!-- Pulse dots on rail -->
+  <circle cx="150" cy="36" r="4.5" fill="#38bdf8">
+    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="450" cy="36" r="4.5" fill="#818cf8">
+    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" begin="0.65s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="750" cy="36" r="4.5" fill="#c084fc">
+    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" begin="1.3s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="1050" cy="36" r="4.5" fill="#2dd4bf">
+    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" begin="1.95s" repeatCount="indefinite"/>
+  </circle>
+
+  <!-- Vertical connectors -->
+  <line x1="150" y1="40" x2="150" y2="56" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.5"/>
+  <line x1="450" y1="40" x2="450" y2="56" stroke="#818cf8" stroke-opacity="0.55" stroke-width="1.5"/>
+  <line x1="750" y1="40" x2="750" y2="56" stroke="#c084fc" stroke-opacity="0.55" stroke-width="1.5"/>
+  <line x1="1050" y1="40" x2="1050" y2="56" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+
+  <!-- 4 layer cards -->
+  <g transform="translate(24, 56)">
+    <rect width="268" height="106" rx="14" class="card"/>
+    <text x="18" y="29" class="title">UI &amp; Daily Flow</text>
+    <text x="18" y="54" class="items">chat-ui · daily-tasks</text>
+    <text x="18" y="76" class="items">session-notify · accent-theme</text>
+    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#38bdf8"/>
+  </g>
+
+  <g transform="translate(316, 56)">
+    <rect width="268" height="106" rx="14" class="card"/>
+    <text x="18" y="29" class="title">Cost &amp; Quotas</text>
+    <text x="18" y="54" class="items">session-cost</text>
+    <text x="18" y="76" class="items">model-quota</text>
+    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#818cf8"/>
+  </g>
+
+  <g transform="translate(608, 56)">
+    <rect width="268" height="106" rx="14" class="card"/>
+    <text x="18" y="29" class="title">Agents &amp; Workflows</text>
+    <text x="18" y="54" class="items">agent-hub · verified-ralph</text>
+    <text x="18" y="76" class="items">llm-antigravity · antigravity-acp</text>
+    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#c084fc"/>
+  </g>
+
+  <g transform="translate(900, 56)">
+    <rect width="276" height="106" rx="14" class="card"/>
+    <text x="18" y="29" class="title">Tools &amp; Audio</text>
+    <text x="18" y="54" class="items">mcp-router</text>
+    <text x="18" y="76" class="items">voice-whisper</text>
+    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#2dd4bf"/>
+  </g>
+</svg>

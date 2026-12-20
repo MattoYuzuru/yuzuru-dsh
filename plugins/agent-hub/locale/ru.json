@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Хаб агентов и подписок",
+    "description": "Подключайте подписки и внешние CLI/API-агенты (Google Antigravity / Gemini 4, Anthropic Claude Code, OpenAI Codex, Gemini CLI, OpenCode, OpenAI/Gemini/GLM/OpenRouter и др.) как модели в чате и сабагенты с сохранением активных сессий при hot-reload, контролем песочницы и мгновенным стартом из кэша.",
+    "detail": "docs/DETAIL.md"
+  }
+}

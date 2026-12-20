@@ -1,0 +1,66 @@
+{
+  "name": "@local/dsh-verified-ralph",
+  "version": "0.5.2",
+  "description": "Fresh native DSH implementers and independent reviewers gated by tests with DSH 0.3.0-rc.1 CollectedOutput failure logs, delta dirty-baseline Git snapshots, dynamic effort/token scaling, and bounded max-tokens recovery.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": "^0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./isolate-tools": "./isolate-tools.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "helpers.js",
+    "isolate-tools.js",
+    "runner.js",
+    "workspace.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-subagent": "^0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "^3.18.5"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subagent": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "check": "for f in *.js tests/*.js tests/*.mjs; do [ -f \"$f\" ] && node --check \"$f\" || exit 1; done",
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "node tests/e2e-real.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  }
+}

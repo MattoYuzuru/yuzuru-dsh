@@ -1,0 +1,12 @@
+# Keep the shipped registry, authenticated speech API and SenseVoice provider.
+# Only replace its browser control: the original request has no session identity.
+- id: ui-voice-input
+  disabled: true
+- id: speech-to-text
+  config:
+    defaultProvider: whisper-local
+    language: ru
+- insert:
+    - id: local-voice-whisper
+      name: '@local/dsh-voice-whisper'
+      config: {}

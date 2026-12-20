@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gitRoot, snapshot } from '../workspace.js';
+
+test('Git patch fingerprint covers tracked edits and untracked file bytes', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'verified-ralph-test-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+  git('init', '-q');
+  await writeFile(join(cwd, 'app.txt'), 'original\n');
+  git('add', 'app.txt');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Fixture');
+  const signal = new AbortController().signal;
+  const root = await gitRoot(cwd, signal);
+  const initial = await snapshot(root, signal);
+  assert.equal(initial.changed, false);
+  await writeFile(join(cwd, 'app.txt'), 'fixed\n');
+  const tracked = await snapshot(root, signal);
+  assert.notEqual(tracked.digest, initial.digest);
+  await writeFile(join(cwd, 'new file.txt'), 'regression\n');
+  const addition = await snapshot(root, signal);
+  assert.notEqual(addition.digest, tracked.digest);
+  assert.match(addition.reviewText, /\+fixed/);
+  assert.match(addition.reviewText, /New file "new file.txt"\nregression/);
+  await writeFile(join(cwd, 'new file.txt'), Buffer.from([0, 1, 2]));
+  await assert.rejects(snapshot(root, signal), /Binary untracked files/);
+});

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity agents as models",
+    "description": "Adds the Google Antigravity agents to the model picker under “Google Antigravity”: Orchestrator (Carbon, Neon, Argon), Gemini 4 Hydrogen, Neon and Carbon (the reasoning effort picks the Antigravity level) and the Claude 5.5 agents Antigravity offers. A session that selects one works with that agent directly: every message is forwarded over the Agent Client Protocol to a persistent `agy acp --sandbox` process in the session's working directory, the agent plans and works with its own tools there, its thoughts and tool activity stream into the reasoning trace, and its final answer becomes the assistant message. In that mode the session does not use Harness tools, skills, or its own approval prompts, and the agent's work consumes the Antigravity quota. The agent's tool permission requests follow the row's `permissions`: `auto` (default) asks through the Harness approval dialog when the session's approval policy is `ask` and allows under `never`; `ask`, `allow`, or `reject` force one behavior. Requires the Antigravity CLI (`agy`) installed and signed in; set the row's `command` or the `AGY_BIN` environment variable when it is not in `~/.local/bin`. Turning the plugin off removes the route and closes running Antigravity processes."
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "local.dsh:chat-ui/v1",
+  "protocolVersion": "1.0",
+  "catalogId": "local.dsh:chat-ui/v1",
+  "title": "DeepSeek Harness Chat UI Catalog",
+  "description": "The supported A2UI Basic controls plus local data visualizations and widgets.",
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        { "$ref": "#/components/Text" },
+        { "$ref": "#/components/Row" },
+        { "$ref": "#/components/Column" },
+        { "$ref": "#/components/List" },
+        { "$ref": "#/components/Card" },
+        { "$ref": "#/components/Divider" },
+        { "$ref": "#/components/Button" },
+        { "$ref": "#/components/TextField" },
+        { "$ref": "#/components/Slider" },
+        { "$ref": "#/components/CheckBox" },
+        { "$ref": "#/components/ChoicePicker" },
+        { "$ref": "#/components/Tabs" },
+        { "$ref": "#/components/Chart" },
+        { "$ref": "#/components/DataTable" },
+        { "$ref": "#/components/Mortgage" },
+        { "$ref": "#/components/SeatMap" }
+      ]
+    },
+    "anyFunction": false
+  },
+  "components": {
+    "Text": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Text" },
+    "Row": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Row" },
+    "Column": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Column" },
+    "List": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/List" },
+    "Card": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Card" },
+    "Divider": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Divider" },
+    "Button": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Button" },
+    "TextField": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/TextField" },
+    "Slider": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Slider" },
+    "CheckBox": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/CheckBox" },
+    "ChoicePicker": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/ChoicePicker" },
+    "Tabs": { "$ref": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json#/components/Tabs" },
+    "Chart": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Chart" },
+        "value": { "type": "object", "description": "The dsh-chart payload." },
+        "weight": { "type": "number", "minimum": 0 }
+      },
+      "required": ["component", "value"]
+    },
+    "DataTable": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "DataTable" },
+        "value": { "type": "object", "description": "The dsh-chart payload, displayed as a table." },
+        "weight": { "type": "number", "minimum": 0 }
+      },
+      "required": ["component", "value"]
+    },
+    "Mortgage": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Mortgage" },
+        "value": { "type": "object", "description": "The mortgage widget properties without v or template." },
+        "weight": { "type": "number", "minimum": 0 }
+      },
+      "required": ["component", "value"]
+    },
+    "SeatMap": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "SeatMap" },
+        "value": { "type": "object", "description": "The seats widget properties without v or template." },
+        "weight": { "type": "number", "minimum": 0 }
+      },
+      "required": ["component", "value"]
+    }
+  }
+}

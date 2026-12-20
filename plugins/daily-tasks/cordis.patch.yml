@@ -1,0 +1,12 @@
+- insert:
+    - id: daily-tasks
+      name: '@local/dsh-daily-tasks'
+      config:
+        defaultCopyFormat: bullets
+        defaultCopyStyle: unicode
+        completedPlacement: keep
+        obsidianVaultPath: ''
+        obsidianFolder: Daily Tasks
+        obsidianFilenameTemplate: '{date}.md'
+        defaultSlotDurationMin: 45
+        defaultDayStartTime: '10:00'

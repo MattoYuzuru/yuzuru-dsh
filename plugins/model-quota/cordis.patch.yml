@@ -1,0 +1,11 @@
+# Universal Model Quota: the Host discovers all configured subscription/API
+# providers across DSH's provider directory, Agent Hub, pi-ai (dict & rows),
+# DeepSeek, and third-party adapters, serving real-time SSE push updates on
+# `/api/model-quota` & extensible callbacks on `localModelQuota`.
+# Optional config keys: refreshMs, timeoutMs, minRefreshCooldownMs,
+# startupDelayMs, postTurnRefreshDelayMs, trackMeteredApis, allowCodexRpc,
+# allowKeychain, diskCache, disabledProviders, providers, apiKeyEnv, baseURL.
+- insert:
+    - id: model-quota
+      name: '@local/dsh-model-quota'
+      config: {}

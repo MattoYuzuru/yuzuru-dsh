@@ -1,0 +1,17 @@
+- insert:
+    - id: subagent-antigravity-acp
+      name: '@deepseek-ai/dsh-subagent-acp'
+      config:
+        providerName: antigravity-acp
+        command: !!js >-
+          process.env.AGY_BIN || (process.platform === 'win32' || !process.env.HOME
+            ? 'agy'
+            : `${process.env.HOME}/.local/bin/agy`)
+        args: ['acp', '--sandbox']
+        permission: reject
+    - id: tool-subagent-antigravity
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: antigravity-acp
+        toolName: subagent_antigravity
+        maxDepth: provider-managed

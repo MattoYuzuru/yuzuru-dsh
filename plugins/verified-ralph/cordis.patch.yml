@@ -1,0 +1,58 @@
+- insert:
+    - id: verified-ralph-worker-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: verified-ralph-worker
+        name: Verified Ralph Worker
+        description: Repository edits and foreground commands for one fresh Ralph round.
+        plugins:
+          - id: verified-ralph-tool-mask
+            name: '@local/dsh-verified-ralph/isolate-tools'
+            config:
+              allow: [read, write, edit, apply_patch, glob, grep, bash]
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 24000
+          - id: ralph-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+              readImage: false
+          - id: ralph-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: ralph-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
+    - id: verified-ralph-reviewer-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: verified-ralph-reviewer
+        name: Verified Ralph Reviewer
+        description: Read-only review of the patch, callers and tests.
+        plugins:
+          - id: verified-ralph-tool-mask
+            name: '@local/dsh-verified-ralph/isolate-tools'
+            config:
+              allow: [read, glob, grep]
+          - id: ralph-reviewer-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 24000
+          - id: ralph-fs-read
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              readImage: false
+              write: false
+              edit: false
+              applyPatch: false
+          - id: ralph-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: verified-ralph
+      name: '@local/dsh-verified-ralph'

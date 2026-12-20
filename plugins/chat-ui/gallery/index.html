@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11171e">
+  <link rel="icon" href="data:,">
+  <title>Intelligent UI · DeepSeek Harness</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="page-width topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>DeepSeek Harness</span>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-product">Intelligent UI</span>
+      </div>
+      <button class="theme-button" id="theme-button" type="button" aria-pressed="false">
+        <span class="theme-icon" aria-hidden="true">☼</span><span id="theme-label">Светлая тема</span>
+      </button>
+    </div>
+  </header>
+  <main class="page-width">
+    <section class="hero" aria-labelledby="gallery-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span>Автономная галерея</p>
+        <h1 id="gallery-title">Интерактивные<br>ответы</h1>
+        <p class="hero-description">Открывайте схемы, графики и формы. Меняйте исходник и смотрите, как ответ выглядит в чате.</p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="art-diagram">
+          <div class="art-top"><i></i><i></i><i></i></div>
+          <div class="art-flow"><i></i><b></b><i></i><b></b><i></i></div>
+        </div>
+        <div class="art-chart">
+          <div class="art-legend"><i></i><i></i></div>
+          <div class="art-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="art-controls">
+          <div class="art-slider"><i></i></div>
+          <div class="art-slider"><i></i></div>
+          <div class="art-controls-footer"><i></i><b></b></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <aside class="library" aria-labelledby="library-title">
+        <div class="library-heading">
+          <h2 id="library-title">Примеры</h2>
+          <span id="total-count" class="count" aria-label="Всего примеров"></span>
+        </div>
+        <label class="search">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="example-search" type="search" placeholder="Поиск по примерам" autocomplete="off" aria-label="Поиск по примерам">
+          <kbd id="search-shortcut" aria-hidden="true">⌘ K</kbd>
+        </label>
+        <div class="categories" id="categories" aria-label="Тип примера" role="group"></div>
+        <nav class="example-nav" aria-label="Примеры">
+          <ul id="example-list"></ul>
+          <p id="no-results" hidden>По вашему запросу ничего не нашлось.</p>
+        </nav>
+      </aside>
+
+      <section class="playground" aria-labelledby="example-title">
+        <div class="example-heading">
+          <div class="example-meta"><span id="example-group"></span><span aria-hidden="true">/</span><span id="example-type"></span></div>
+          <h2 id="example-title"></h2>
+          <div class="request">
+            <span class="request-icon" aria-label="Запрос" role="img"></span>
+            <p id="example-prompt"></p>
+          </div>
+        </div>
+
+        <div class="stage">
+          <div class="stage-toolbar">
+            <div class="stage-tabs" role="tablist" aria-label="Вид примера">
+              <button id="preview-tab" type="button" role="tab" aria-controls="preview-panel" aria-selected="true">Просмотр</button>
+              <button id="source-tab" type="button" role="tab" aria-controls="source-panel" aria-selected="false" tabindex="-1">Исходник</button>
+            </div>
+            <div class="stage-actions">
+              <code id="example-language"></code>
+              <button id="copy-button" class="button button-quiet" type="button" title="Копировать блок Markdown">
+                <span class="copy-icon" aria-hidden="true"></span><span>Копировать блок</span>
+              </button>
+            </div>
+          </div>
+          <div id="preview-panel" class="stage-preview" role="tabpanel" aria-labelledby="preview-tab" tabindex="0">
+            <div id="renderer"></div>
+            <div id="reply-panel" class="reply-panel" hidden>
+              <div class="reply-heading">
+                <label for="reply-value">Черновик сообщения для чата</label>
+                <button id="copy-reply" class="button button-quiet" type="button">Копировать</button>
+              </div>
+              <textarea id="reply-value" rows="3" readonly></textarea>
+            </div>
+          </div>
+          <div id="source-panel" class="stage-source" role="tabpanel" aria-labelledby="source-tab" hidden>
+            <textarea id="source-editor" aria-label="Исходник примера" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+            <div class="editor-toolbar">
+              <span id="line-count" class="lines"></span>
+              <button id="reset-button" class="button button-quiet" type="button">Сбросить</button>
+              <button id="apply-button" class="button button-primary" type="button">Применить<span aria-hidden="true">↗</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="workspace-footer">
+          <p id="notice" role="status" aria-live="polite"></p>
+          <div class="pagination" aria-label="Перейти между примерами">
+            <button type="button" id="previous" class="button button-quiet" aria-label="Предыдущий пример" title="Предыдущий пример">←</button>
+            <span id="position"></span>
+            <button type="button" id="next" class="button button-quiet" aria-label="Следующий пример" title="Следующий пример">→</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <noscript><p class="page-width">Для просмотра примеров включите JavaScript.</p></noscript>
+</body>
+</html>

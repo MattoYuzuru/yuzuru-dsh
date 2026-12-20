@@ -1,0 +1,17 @@
+export { CoreError } from './errors.js';
+export { AUDIO_FORMAT, validateWav } from './audio.js';
+export { filterSttHallucination } from './hallucination-filter.js';
+export { WhisperEngine, parseWhisperOutput, parseWhisperVerboseOutput } from './whisper-engine.js';
+export { TranscribeQueue } from './transcribe-queue.js';
+export { defaultModelCatalog, inspectModelEntry, discoverCatalog } from './model-catalog.js';
+export { WhisperServerAdapter, allocateLoopbackPort } from './adapters/whisper-server-adapter.js';
+export { HttpSidecarAdapter } from './adapters/http-sidecar-adapter.js';
+export { POST_PROCESS_MODES, POST_PROCESS_BACKENDS, POST_PROCESS_LIMITS, buildChatContextSnippet, buildPostProcessMessages, validatePolishedOutput, splitIntoChunks } from './post-processor.js';
+export { VocabularyStore, validateContextText, scopeKey } from './vocabulary.js';
+export { VOCABULARY_KINDS, EVIDENCE_STRENGTHS, REVIEW_STATUSES, VOCABULARY_LIMITS, computeRisk, validateScope, termKey, compactSourceRefs } from './vocabulary-model.js';
+export { normalizeWithEntries, countTerm, foldChar, foldText, safeTerm, protectedRanges } from './normalization.js';
+export { buildWhisperPrompt, PROMPT_LIMITS, rankTermsForPrompt, rankTermsForTranscript } from './prompt.js';
+export { PRESET_PACKS, listPresetPacks, getPresetItems, buildBenchmarkVocabulary } from './presets.js';
+export { DictationLog, LOG_LIMITS } from './dictation-log.js';
+export { AUDIT_LIMITS, AUDIT_RESPONSE_SCHEMA, estimateTokens as estimateAuditTokens, prepareAuditData, planBatches, auditMessages, parseModelJson, verifyBatch, mergeItems, runAudit } from './audit.js';
+export { redactSecrets } from './excerpts.js';

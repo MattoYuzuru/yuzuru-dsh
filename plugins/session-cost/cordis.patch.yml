@@ -1,0 +1,15 @@
+# One independent, persistent plugin. No overrides of shipped Chat controls.
+- insert:
+    - id: yuzuru-session-cost
+      name: '@yuzuru/dsh-session-cost'
+      config:
+        useCatalog: true
+        # Optional exact-route overrides, in USD per million tokens:
+        # prices:
+        #   - provider: my-provider
+        #     model: my-model
+        #     input: 2
+        #     output: 10
+        #     cacheRead: 0.1
+        #     cacheWrite: 2.5
+        prices: []
