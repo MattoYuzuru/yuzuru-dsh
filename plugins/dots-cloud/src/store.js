@@ -55,7 +55,7 @@ export const TAINT_RANK = Object.freeze({
 
 export function isVisibleInPrompt(trustTier, status = 'active') {
   if (status !== 'active') return false
-  return trustTier !== TRUST_TIERS.T2_PROPOSED
+  return trustTier !== TRUST_TIERS.T2_PROPOSED && trustTier !== TRUST_TIERS.T3_EXTERNAL_UNTRUSTED
 }
 
 function sha256(str) {
@@ -934,7 +934,7 @@ export class CloudStore {
     }))
   }
 
-  // ---------- DendrEM Life Graph, Forensic Ledger & Tombstones ----------
+  // ---------- Bi-temporal Life Graph, Forensic Ledger & Tombstones ----------
 
   isTombstoned(entityId) {
     const row = this.db.prepare('SELECT entity_id FROM forget_tombstones WHERE entity_id = ?').get(entityId)
@@ -960,8 +960,33 @@ export class CloudStore {
       this.db.prepare("UPDATE life_edges SET status = 'forgotten', metadata_json = '{}', updated_at_ms = ? WHERE src_id = ? OR dst_id = ?").run(deletedAtMs, entityId, entityId)
       // Scrub historical sync payloads for this entity so reconnecting peers cannot recover it.
       this.db.prepare("UPDATE sync_log SET payload_json = '{\"forgotten\":true}' WHERE entity_id = ?").run(entityId)
-      this.db.prepare('DELETE FROM sync_batches WHERE instr(result_json, ?) > 0').run(entityId)
+      this.scrubSyncBatchesForEntity(entityId)
     })
+  }
+
+  /** Delete cached batch results that reference an entity (structurally parsed, handles escaped IDs). */
+  scrubSyncBatchesForEntity(entityId) {
+    const rows = this.db.prepare('SELECT batch_id, result_json FROM sync_batches').all()
+    const del = this.db.prepare('DELETE FROM sync_batches WHERE batch_id = ?')
+    for (const row of rows) {
+      let parsed
+      try {
+        parsed = JSON.parse(row.result_json)
+      } catch {
+        if (String(row.result_json || '').includes(String(entityId))) del.run(row.batch_id)
+        continue
+      }
+      const conflicts = Array.isArray(parsed?.conflicts) ? parsed.conflicts : []
+      const rejected = Array.isArray(parsed?.rejected) ? parsed.rejected : []
+      const mentioned = conflicts.some((c) => {
+        if (String(c?.entityId ?? '') === entityId) return true
+        const proposalId = String(c?.proposalId ?? '')
+        if (proposalId === entityId || proposalId.startsWith(`${entityId}__`)) return true
+        const sidecarName = String(c?.sidecarName ?? c?.sidecar?.sidecarName ?? '')
+        return sidecarName !== '' && sidecarName.startsWith(`${String(entityId).replace(/\.md$/i, '')}.conflict-`)
+      }) || rejected.some(r => String(r?.entityId ?? '') === entityId)
+      if (mentioned) del.run(row.batch_id)
+    }
   }
 
   upsertLifeEntity(entity) {

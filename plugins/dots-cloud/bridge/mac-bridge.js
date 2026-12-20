@@ -27,6 +27,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { DEFAULT_BRIDGE_AUTH_FILE, loadBridgeAuthFile, signEd25519Request, signHmacRequest } from '../src/auth.js'
 import { HybridLogicalClock, isMacOnlyCompartment } from '../src/sync-engine.js'
 import { TelegramMcpClient } from '../src/telegram-mcp-client.js'
@@ -260,6 +261,14 @@ export class BridgeOutboxStore {
       hlcTs: r.hlc_ts,
       originNode: r.origin_node,
     }))
+  }
+
+  /** Drop locally cached rows for a forgotten entity so stale copies are not retained. */
+  scrubEntity(entityId) {
+    const id = String(entityId ?? '')
+    if (!id) return
+    this.db.prepare('DELETE FROM pulled_changes WHERE entity_id = ?').run(id)
+    this.db.prepare('DELETE FROM sync_outbox WHERE entity_id = ?').run(id)
   }
 
   close() {
@@ -913,6 +922,9 @@ export class MacLaptopBridge extends EventEmitter {
         this.outbox.recordPulledChanges(remoteChanges, this.nowFn())
         for (const ch of remoteChanges) {
           if (ch.hlcTs) this.hlc.receive(ch.hlcTs)
+          if ((ch.entityType === 'forget_tombstone' || ch.entityType === 'tombstone' || ch.op === 'TOMBSTONE') && ch.entityId) {
+            this.outbox.scrubEntity(ch.entityId)
+          }
           const seq = Number(ch.serverSeq)
           if (Number.isFinite(seq) && seq > nextCursor) nextCursor = seq
           if (typeof this.onRemoteChange === 'function') {
@@ -1238,8 +1250,16 @@ function parseControlPortEnv(rawValue, fallback = 3849) {
 }
 
 // Direct CLI execution when run as daemon (`node bridge/mac-bridge.js`)
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)
-if (isMain) {
+const __filename = fileURLToPath(import.meta.url)
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename)
+  }
+}
+if (isMainModule()) {
   const dataDir = process.env.DSH_DOTS_BRIDGE_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'dsh-dots-bridge')
   const rawHttpPort = process.env.DSH_DOTS_BRIDGE_HTTP_PORT ?? process.env.DSH_DOTS_BRIDGE_CONTROL_PORT
   const cloudUrl = process.env.DSH_DOTS_CLOUD_URL || 'http://127.0.0.1:3840'

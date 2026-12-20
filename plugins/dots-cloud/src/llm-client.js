@@ -60,7 +60,7 @@ export const DEFAULT_LLM_ROUTES = Object.freeze([
 ])
 
 /**
- * KV-Cache-Safe 4-Tier InjectPlan Builder (from DendrEM R3 / v3.1).
+ * KV-Cache-Safe 4-Tier InjectPlan Builder (bi-temporal memory design).
  *
  * Guarantees:
  *  - Tier 0 (Frozen Sink, system role): static SOUL + rules, ZERO dynamic timestamps/UUIDs!
@@ -146,6 +146,7 @@ export class CloudLlmClient {
     this.spentCashDay = this._dayKey()
     this.getPersistedSpent = typeof opts.getPersistedSpent === 'function' ? opts.getPersistedSpent : null
     this.persistSpent = typeof opts.persistSpent === 'function' ? opts.persistSpent : null
+    this._completionChain = Promise.resolve()
     this._syncPersistedSpend()
   }
 
@@ -230,6 +231,7 @@ export class CloudLlmClient {
     const available = this.routes.filter((r) => {
       const key = this._resolveRouteKey(r)
       if (!key) return false
+      if (r.tier !== 'subscription' && r.tier !== 'cash') return false
       if (r.tier === 'cash') {
         if (!allowCash) return false
         // Metered routes without explicit pricing cannot be budgeted safely -> exclude.
@@ -255,7 +257,16 @@ export class CloudLlmClient {
     return available
   }
 
-  async complete({
+  async complete(args) {
+    // Serialize completions per client so concurrent calls cannot all pass the cash budget
+    // check before the first metered response is accounted for.
+    const run = () => this._completeInner(args)
+    const next = this._completionChain.then(run, run)
+    this._completionChain = next.then(() => {}, () => {})
+    return next
+  }
+
+  async _completeInner({
     messages,
     temperature = 0.2,
     maxTokens = 1024,
@@ -281,10 +292,17 @@ export class CloudLlmClient {
           ? await this._callGemini({ ...route, baseUrl }, apiKey, safeMessages, { temperature, maxTokens })
           : await this._callOpenAiCompatible({ ...route, baseUrl }, apiKey, safeMessages, { temperature, maxTokens })
 
+        if (route.tier === 'cash') {
+          this._rolloverCashBudget()
+          if (!res.usagePresent) {
+            this.spentCashTodayUsd = Math.max(this.spentCashTodayUsd, this.dailyCashBudgetUsd)
+            if (this.persistSpent) this.persistSpent(this.spentCashDay, this.spentCashTodayUsd)
+            throw new Error('Cash LLM route returned no valid token usage; budget marked exhausted')
+          }
+        }
         const costUsd = ((res.tokensIn / 1000) * (route.costPer1kIn || 0))
           + ((res.tokensOut / 1000) * (route.costPer1kOut || 0))
         if (route.tier === 'cash') {
-          this._rolloverCashBudget()
           this.spentCashTodayUsd += costUsd
           if (this.persistSpent) this.persistSpent(this.spentCashDay, this.spentCashTodayUsd)
         }
@@ -337,9 +355,13 @@ export class CloudLlmClient {
 
       const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
       const text = data?.choices?.[0]?.message?.content ?? ''
-      const tokensIn = Number(data?.usage?.prompt_tokens ?? 0)
-      const tokensOut = Number(data?.usage?.completion_tokens ?? 0)
-      return { text, tokensIn, tokensOut }
+      const rawIn = data?.usage?.prompt_tokens
+      const rawOut = data?.usage?.completion_tokens
+      const tokensIn = Number(rawIn)
+      const tokensOut = Number(rawOut)
+      const usagePresent = rawIn !== undefined && rawIn !== null && rawOut !== undefined && rawOut !== null
+        && Number.isFinite(tokensIn) && Number.isFinite(tokensOut) && tokensIn >= 0 && tokensOut >= 0
+      return { text, tokensIn: usagePresent ? tokensIn : 0, tokensOut: usagePresent ? tokensOut : 0, usagePresent }
     } finally {
       clearTimeout(timer)
     }
@@ -380,9 +402,13 @@ export class CloudLlmClient {
 
       const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
       const text = (data?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('')
-      const tokensIn = Number(data?.usageMetadata?.promptTokenCount ?? 0)
-      const tokensOut = Number(data?.usageMetadata?.candidatesTokenCount ?? 0)
-      return { text, tokensIn, tokensOut }
+      const rawIn = data?.usageMetadata?.promptTokenCount
+      const rawOut = data?.usageMetadata?.candidatesTokenCount
+      const tokensIn = Number(rawIn)
+      const tokensOut = Number(rawOut)
+      const usagePresent = rawIn !== undefined && rawIn !== null && rawOut !== undefined && rawOut !== null
+        && Number.isFinite(tokensIn) && Number.isFinite(tokensOut) && tokensIn >= 0 && tokensOut >= 0
+      return { text, tokensIn: usagePresent ? tokensIn : 0, tokensOut: usagePresent ? tokensOut : 0, usagePresent }
     } finally {
       clearTimeout(timer)
     }

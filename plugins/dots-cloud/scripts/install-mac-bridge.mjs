@@ -513,8 +513,15 @@ function main() {
   console.log(res.plists[res.config.midnightLabel])
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)
-if (isMain) {
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename)
+  }
+}
+if (isMainModule()) {
   try {
     main()
   } catch (err) {

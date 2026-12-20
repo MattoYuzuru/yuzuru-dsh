@@ -266,15 +266,23 @@ export class RedactionEngine {
   }
 
   registerSecret(value) {
-    if (typeof value === 'string' && value.length >= 6) {
-      this._secrets.add(value)
-    } else if (value && typeof value === 'object') {
-      for (const v of Object.values(value)) {
-        if (typeof v === 'string' && v.length >= 6) {
-          this._secrets.add(v)
-        }
+    const seen = new WeakSet()
+    const visit = (val, depth) => {
+      if (depth > 8 || val === null || val === undefined) return
+      if (typeof val === 'string') {
+        if (val.length >= 6) this._secrets.add(val)
+        return
       }
+      if (typeof val !== 'object') return
+      if (seen.has(val)) return
+      seen.add(val)
+      if (Array.isArray(val)) {
+        for (const item of val) visit(item, depth + 1)
+        return
+      }
+      for (const v of Object.values(val)) visit(v, depth + 1)
     }
+    visit(value, 0)
   }
 
   clear() {
@@ -321,7 +329,7 @@ export class RedactionEngine {
     }
     const out = {}
     for (const [k, v] of Object.entries(obj)) {
-      if (/^(authorization|x-api-key|api[_-]?key|secret|password|token|refresh_token|access_token)$/i.test(k)) {
+      if (/^(authorization|x-api-key|api[_-]?key|secret|password|token|refresh_token|access_token|refreshToken|accessToken|client[_-]?secret|private[_-]?key)$/i.test(k)) {
         out[k] = '[REDACTED]'
       } else {
         out[k] = this.redactObject(v, depth + 1)

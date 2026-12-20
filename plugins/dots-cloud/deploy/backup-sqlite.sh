@@ -4,8 +4,9 @@
 
 set -euo pipefail
 
-DB_PATH="${DSH_DOTS_DB_PATH:-/var/lib/dsh-dots/db/brain.sqlite}"
-BACKUP_DIR="${DSH_DOTS_BACKUP_DIR:-/var/lib/dsh-dots/backups}"
+DATA_ROOT="${DSH_DOTS_DATA_ROOT:-/var/lib/dsh-dots}"
+DB_PATH="${DSH_DOTS_DB_PATH:-${DATA_ROOT}/db/brain.sqlite}"
+BACKUP_DIR="${DSH_DOTS_BACKUP_DIR:-${DATA_ROOT}/backups}"
 RETENTION_DAYS="${DSH_DOTS_BACKUP_RETENTION_DAYS:-14}"
 STAMP="$(date +%F)"
 FINAL_OUT="${BACKUP_DIR}/brain-${STAMP}.sqlite.zst"

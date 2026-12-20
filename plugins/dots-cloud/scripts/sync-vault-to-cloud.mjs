@@ -25,6 +25,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DEFAULT_BRIDGE_AUTH_FILE, ensureBridgeAuth } from '../src/auth.js'
 import { classifySecret, encryptVaultEnvelope, RedactionEngine, TIER_C2_ALLOWED_KEYS } from '../src/vault.js'
 
@@ -775,8 +776,16 @@ async function main() {
   }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)
-if (isMain) {
+const __filename = fileURLToPath(import.meta.url)
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename)
+  }
+}
+if (isMainModule()) {
   main().catch((err) => {
     console.error('[sync-vault] FAILED:', err?.message || err)
     process.exit(1)

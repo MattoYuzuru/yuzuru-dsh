@@ -12,25 +12,70 @@
 # Usage:
 #   ./scripts/deploy-cloud.sh --host <ssh-host> [--with-browser] [--with-telegram]
 #                              [--bind-addr <loopback|private-ip>] [--allow-remote-bind]
+#   ./scripts/deploy-cloud.sh --host <ssh-host> --print-config   # validate + show resolved values
 #
+# Values may be supplied via exported environment variables or a local `.env`
+# file in the package directory (DSH_DOTS_* and TZ only, parsed without executing shell).
 # Optional environment overrides: DSH_DOTS_DATA_ROOT, DSH_DOTS_CONFIG_DIR,
 # DSH_DOTS_TELEGRAM_DATA_DIR, DSH_DOTS_DOCKER_SUBNET, DSH_DOTS_BROWSER_SUBNET,
 # DSH_DOTS_BRAIN_IP, DSH_DOTS_PROTECTED_SUBNETS, DSH_DOTS_PUBLIC_IF,
 # DSH_DOTS_ALLOWED_BINDS, DSH_DOTS_NFT_TABLE/CHAIN/IFACES, DSH_DOTS_BROWSER_EGRESS_GUARD,
 # DSH_DOTS_TELEGRAM_BUILD_CONTEXT/ENV_FILE, DSH_DOTS_VAULT_HOST_PATH, DSH_DOTS_HOST_PORT,
-# DSH_DOTS_PROTECTED_PORTS, TZ, DSH_DOTS_NODE_IMAGE, DSH_DOTS_IMAGE,
-# DSH_DOTS_STEEL_IMAGE, DSH_DOTS_TELEGRAM_IMAGE.
+# DSH_DOTS_PROTECTED_PORTS, DSH_DOTS_NODE_ID, DSH_DOTS_TELEGRAM_BIND_ADDR,
+# DSH_DOTS_TELEGRAM_HOST_PORT, DSH_DOTS_TELEGRAM_CHAT_ID, DSH_DOTS_TELEGRAM_ALLOWED_SENDERS,
+# DSH_DOTS_BACKUP_RETENTION_DAYS, TZ, DSH_DOTS_NODE_IMAGE, DSH_DOTS_IMAGE,
+# DSH_DOTS_STEEL_IMAGE, DSH_DOTS_TELEGRAM_IMAGE, DSH_DOTS_STEEL_ENABLED, DSH_DOTS_TELEGRAM_MODE.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+load_dotenv() {
+  local file="$1"
+  [[ -f "$file" ]] || return 0
+  local line key val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# || "$line" =~ ^[[:space:]]*$ ]] && continue
+    [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[2]}"
+    case "$key" in
+      DSH_DOTS_*|TZ) ;;
+      *) continue ;;
+    esac
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
+      val="${val:1:${#val}-2}"
+    elif [[ "$val" == \'*\' && ${#val} -ge 2 ]]; then
+      val="${val:1:${#val}-2}"
+    else
+      val="${val%%[[:space:]]#*}"
+      val="${val%"${val##*[![:space:]]}"}"
+    fi
+    if [[ -z "${!key+x}" ]]; then
+      printf -v "$key" '%s' "$val"
+      export "$key"
+    fi
+  done < "$file"
+}
+
+load_dotenv "$REPO_DIR/.env"
+
 SSH_HOST="${DSH_DOTS_SSH_HOST:-}"
 REMOTE_DIR="/srv/dsh-dots"
 WITH_BROWSER=0
 WITH_TELEGRAM=0
+PRINT_CONFIG=0
 BIND_ADDR="${DSH_DOTS_BIND_ADDR:-127.0.0.1}"
 ALLOW_REMOTE_BIND=0
+TELEGRAM_BIND_ADDR="${DSH_DOTS_TELEGRAM_BIND_ADDR:-127.0.0.1}"
+TELEGRAM_HOST_PORT="${DSH_DOTS_TELEGRAM_HOST_PORT:-8765}"
+NODE_ID="${DSH_DOTS_NODE_ID:-cloud}"
+TELEGRAM_CHAT_ID="${DSH_DOTS_TELEGRAM_CHAT_ID:-me}"
+TELEGRAM_ALLOWED_SENDERS="${DSH_DOTS_TELEGRAM_ALLOWED_SENDERS:-}"
+BACKUP_RETENTION_DAYS="${DSH_DOTS_BACKUP_RETENTION_DAYS:-14}"
 
 DATA_ROOT="${DSH_DOTS_DATA_ROOT:-/var/lib/dsh-dots}"
 CONFIG_DIR="${DSH_DOTS_CONFIG_DIR:-${REMOTE_DIR}/config}"
@@ -86,6 +131,10 @@ while [[ $# -gt 0 ]]; do
       ALLOW_REMOTE_BIND=1
       shift
       ;;
+    --print-config)
+      PRINT_CONFIG=1
+      shift
+      ;;
     *)
       echo "Unknown arg: $1" >&2
       exit 2
@@ -117,11 +166,35 @@ if ! is_loopback_bind "$BIND_ADDR" && [[ "$ALLOW_REMOTE_BIND" -ne 1 ]]; then
   echo "Prefer loopback plus an SSH tunnel or a private/VPN interface via docker-compose.override.yml." >&2
   exit 2
 fi
+if [[ ! "$TELEGRAM_BIND_ADDR" =~ ^[A-Za-z0-9.:_-]+$ && ! "$TELEGRAM_BIND_ADDR" =~ ^\[[0-9a-fA-F:]+\]$ ]]; then
+  echo "Invalid DSH_DOTS_TELEGRAM_BIND_ADDR: $TELEGRAM_BIND_ADDR" >&2
+  exit 2
+fi
+if ! is_loopback_bind "$TELEGRAM_BIND_ADDR" && [[ "$ALLOW_REMOTE_BIND" -ne 1 ]]; then
+  echo "Refusing non-loopback DSH_DOTS_TELEGRAM_BIND_ADDR $TELEGRAM_BIND_ADDR without --allow-remote-bind" >&2
+  exit 2
+fi
 
 validate_abs_path() {
   local name="$1" value="$2"
   if [[ ! "$value" =~ ^/[A-Za-z0-9._/@-]+$ ]]; then
     echo "Invalid $name (must be an absolute path without spaces/quotes): $value" >&2
+    exit 2
+  fi
+  local IFS='/'
+  local part
+  for part in ${value#/}; do
+    if [[ "$part" == ".." ]]; then
+      echo "Invalid $name (must not contain '..' segments): $value" >&2
+      exit 2
+    fi
+  done
+}
+
+validate_tmpfs_path() {
+  local name="$1" value="$2"
+  if [[ ! "$value" =~ ^/run/dsh-dots-secrets/[A-Za-z0-9._-]+$ ]]; then
+    echo "Invalid $name: must be a direct file under /run/dsh-dots-secrets/ (tmpfs credential mount): $value" >&2
     exit 2
   fi
 }
@@ -137,10 +210,21 @@ validate_cidr() {
 validate_abs_path DSH_DOTS_DATA_ROOT "$DATA_ROOT"
 validate_abs_path DSH_DOTS_CONFIG_DIR "$CONFIG_DIR"
 validate_abs_path DSH_DOTS_TELEGRAM_DATA_DIR "$TELEGRAM_DATA_DIR"
-validate_abs_path DSH_DOTS_TELEGRAM_ENV_FILE "$TELEGRAM_ENV_FILE"
-validate_abs_path DSH_DOTS_VAULT_HOST_PATH "$VAULT_HOST_PATH"
+validate_tmpfs_path DSH_DOTS_TELEGRAM_ENV_FILE "$TELEGRAM_ENV_FILE"
+validate_tmpfs_path DSH_DOTS_VAULT_HOST_PATH "$VAULT_HOST_PATH"
 if [[ ! "$TELEGRAM_BUILD_CONTEXT" =~ ^[A-Za-z0-9._/@-]+$ ]]; then
   echo "Invalid DSH_DOTS_TELEGRAM_BUILD_CONTEXT: $TELEGRAM_BUILD_CONTEXT" >&2
+  exit 2
+fi
+IFS='/' read -r -a _context_parts <<< "$TELEGRAM_BUILD_CONTEXT"
+for _part in "${_context_parts[@]}"; do
+  if [[ "$_part" == ".." ]]; then
+    echo "Invalid DSH_DOTS_TELEGRAM_BUILD_CONTEXT (must not contain '..'): $TELEGRAM_BUILD_CONTEXT" >&2
+    exit 2
+  fi
+done
+if [[ "$CONFIG_DIR" == "$REMOTE_DIR" ]]; then
+  echo "Invalid DSH_DOTS_CONFIG_DIR: must not equal the install directory $REMOTE_DIR" >&2
   exit 2
 fi
 validate_cidr DSH_DOTS_DOCKER_SUBNET "$DOCKER_SUBNET"
@@ -182,6 +266,26 @@ if [[ ! "$HOST_PORT" =~ ^[0-9]{1,5}$ ]] || (( HOST_PORT < 1 || HOST_PORT > 65535
   echo "Invalid DSH_DOTS_HOST_PORT: $HOST_PORT" >&2
   exit 2
 fi
+if [[ ! "$TELEGRAM_HOST_PORT" =~ ^[0-9]{1,5}$ ]] || (( TELEGRAM_HOST_PORT < 1 || TELEGRAM_HOST_PORT > 65535 )); then
+  echo "Invalid DSH_DOTS_TELEGRAM_HOST_PORT: $TELEGRAM_HOST_PORT" >&2
+  exit 2
+fi
+if [[ ! "$NODE_ID" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+  echo "Invalid DSH_DOTS_NODE_ID: $NODE_ID" >&2
+  exit 2
+fi
+if [[ ! "$TELEGRAM_CHAT_ID" =~ ^[A-Za-z0-9_@.-]{1,128}$ ]]; then
+  echo "Invalid DSH_DOTS_TELEGRAM_CHAT_ID: $TELEGRAM_CHAT_ID" >&2
+  exit 2
+fi
+if [[ -n "$TELEGRAM_ALLOWED_SENDERS" && ! "$TELEGRAM_ALLOWED_SENDERS" =~ ^[A-Za-z0-9_@.,-]+$ ]]; then
+  echo "Invalid DSH_DOTS_TELEGRAM_ALLOWED_SENDERS: $TELEGRAM_ALLOWED_SENDERS" >&2
+  exit 2
+fi
+if [[ ! "$BACKUP_RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
+  echo "Invalid DSH_DOTS_BACKUP_RETENTION_DAYS: $BACKUP_RETENTION_DAYS" >&2
+  exit 2
+fi
 if [[ ! "$PROTECTED_PORTS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
   echo "Invalid DSH_DOTS_PROTECTED_PORTS: $PROTECTED_PORTS" >&2
   exit 2
@@ -206,8 +310,24 @@ if [[ "$WITH_TELEGRAM" -eq 1 ]]; then
 fi
 
 COMPOSE_PROFILES_CSV="$(IFS=,; echo "${PROFILE_ITEMS[*]:-}")"
-STEEL_ENABLED="$([[ "$WITH_BROWSER" -eq 1 ]] && echo "true" || echo "false")"
-TELEGRAM_MODE="$([[ "$WITH_TELEGRAM" -eq 1 ]] && echo "auto" || echo "mac_bridge")"
+if [[ "$WITH_BROWSER" -eq 1 ]]; then
+  STEEL_ENABLED="true"
+else
+  STEEL_ENABLED="${DSH_DOTS_STEEL_ENABLED:-false}"
+fi
+if [[ "$STEEL_ENABLED" != "true" && "$STEEL_ENABLED" != "false" ]]; then
+  echo "DSH_DOTS_STEEL_ENABLED must be true or false" >&2
+  exit 2
+fi
+if [[ "$WITH_TELEGRAM" -eq 1 ]]; then
+  TELEGRAM_MODE="auto"
+else
+  TELEGRAM_MODE="${DSH_DOTS_TELEGRAM_MODE:-mac_bridge}"
+fi
+if [[ "$TELEGRAM_MODE" != "cloud_mcp" && "$TELEGRAM_MODE" != "mac_bridge" && "$TELEGRAM_MODE" != "auto" ]]; then
+  echo "DSH_DOTS_TELEGRAM_MODE must be cloud_mcp, mac_bridge or auto" >&2
+  exit 2
+fi
 HOST_BIND_ADDR="$BIND_ADDR"
 if [[ "$BIND_ADDR" == "0.0.0.0" || "$BIND_ADDR" == "::" ]]; then
   HEALTH_HOST="127.0.0.1"
@@ -219,6 +339,54 @@ if [[ "$HEALTH_HOST" == *:* && "$HEALTH_HOST" != \[* ]]; then
 fi
 
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes)
+EMPTY_ARG_SENTINEL='%EMPTY_ARG%'
+encode_arg() {
+  if [[ -z "$1" ]]; then
+    printf '%s' "$EMPTY_ARG_SENTINEL"
+  else
+    printf '%s' "$1"
+  fi
+}
+remote_arg() {
+  printf '%q' "$(encode_arg "$1")"
+}
+
+if [[ "$PRINT_CONFIG" -eq 1 ]]; then
+  printf 'DSH_DOTS_BIND_ADDR=%s\n' "$HOST_BIND_ADDR"
+  printf 'DSH_DOTS_HOST_PORT=%s\n' "$HOST_PORT"
+  printf 'DSH_DOTS_DATA_ROOT=%s\n' "$DATA_ROOT"
+  printf 'DSH_DOTS_CONFIG_DIR=%s\n' "$CONFIG_DIR"
+  printf 'DSH_DOTS_TELEGRAM_DATA_DIR=%s\n' "$TELEGRAM_DATA_DIR"
+  printf 'DSH_DOTS_DOCKER_SUBNET=%s\n' "$DOCKER_SUBNET"
+  printf 'DSH_DOTS_BROWSER_SUBNET=%s\n' "$BROWSER_SUBNET"
+  printf 'DSH_DOTS_BRAIN_IP=%s\n' "$BRAIN_IP"
+  printf 'DSH_DOTS_PROTECTED_SUBNETS=%s\n' "$PROTECTED_SUBNETS"
+  printf 'DSH_DOTS_PUBLIC_IF=%s\n' "$PUBLIC_IF"
+  printf 'DSH_DOTS_ALLOWED_BINDS=%s\n' "$ALLOWED_BINDS"
+  printf 'DSH_DOTS_NFT_TABLE=%s\n' "$NFT_TABLE"
+  printf 'DSH_DOTS_NFT_CHAIN=%s\n' "$NFT_CHAIN"
+  printf 'DSH_DOTS_NFT_IFACES=%s\n' "$NFT_IFACES"
+  printf 'DSH_DOTS_BROWSER_EGRESS_GUARD=%s\n' "$BROWSER_EGRESS_GUARD"
+  printf 'DSH_DOTS_TELEGRAM_BUILD_CONTEXT=%s\n' "$TELEGRAM_BUILD_CONTEXT"
+  printf 'DSH_DOTS_TELEGRAM_ENV_FILE=%s\n' "$TELEGRAM_ENV_FILE"
+  printf 'DSH_DOTS_VAULT_HOST_PATH=%s\n' "$VAULT_HOST_PATH"
+  printf 'DSH_DOTS_PROTECTED_PORTS=%s\n' "$PROTECTED_PORTS"
+  printf 'DSH_DOTS_NODE_IMAGE=%s\n' "$NODE_IMAGE"
+  printf 'DSH_DOTS_IMAGE=%s\n' "$CORE_IMAGE"
+  printf 'DSH_DOTS_STEEL_IMAGE=%s\n' "$STEEL_IMAGE"
+  printf 'DSH_DOTS_TELEGRAM_IMAGE=%s\n' "$TELEGRAM_IMAGE"
+  printf 'DSH_DOTS_NODE_ID=%s\n' "$NODE_ID"
+  printf 'DSH_DOTS_TELEGRAM_BIND_ADDR=%s\n' "$TELEGRAM_BIND_ADDR"
+  printf 'DSH_DOTS_TELEGRAM_HOST_PORT=%s\n' "$TELEGRAM_HOST_PORT"
+  printf 'DSH_DOTS_TELEGRAM_CHAT_ID=%s\n' "$TELEGRAM_CHAT_ID"
+  printf 'DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=%s\n' "$TELEGRAM_ALLOWED_SENDERS"
+  printf 'DSH_DOTS_BACKUP_RETENTION_DAYS=%s\n' "$BACKUP_RETENTION_DAYS"
+  printf 'TZ=%s\n' "$TZ_VAL"
+  printf 'COMPOSE_PROFILES=%s\n' "$COMPOSE_PROFILES_CSV"
+  printf 'DSH_DOTS_STEEL_ENABLED=%s\n' "$STEEL_ENABLED"
+  printf 'DSH_DOTS_TELEGRAM_MODE=%s\n' "$TELEGRAM_MODE"
+  exit 0
+fi
 
 echo "[deploy] Target=${SSH_HOST} BIND_ADDR=${HOST_BIND_ADDR}:${HOST_PORT} DATA_ROOT=${DATA_ROOT} COMPOSE_PROFILES='${COMPOSE_PROFILES_CSV}' STEEL=${STEEL_ENABLED} TELEGRAM_MODE=${TELEGRAM_MODE}"
 
@@ -248,74 +416,125 @@ sudo chown -R "$(id -un):$(id -gn)" /srv/dsh-dots
 EOF
 
 echo "[deploy] 3. Syncing dsh-dots-cloud source & config to $SSH_HOST:$REMOTE_DIR..."
-rsync -az --delete \
-  -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-  --exclude '.git' \
-  --exclude '.data' \
-  --exclude '.env' \
-  --exclude '.env.*' \
-  --exclude 'node_modules' \
-  --exclude 'test' \
-  --exclude '*.pem' \
-  --exclude '*.key' \
-  --exclude '*.sqlite' \
-  --exclude '*.sqlite-*' \
-  --exclude '*auth*.json' \
-  --exclude '.credentials*' \
-  --exclude 'telegram-mcp' \
-  --exclude 'docker-compose.override.yml' \
-  --exclude '.DS_Store' \
-  "$REPO_DIR/" "${SSH_HOST}:${REMOTE_DIR}/"
+RSYNC_ARGS=(
+  -az --delete
+  -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
+  --exclude '.git'
+  --exclude '.data'
+  --exclude '.env'
+  --exclude '.env.*'
+  --exclude 'node_modules'
+  --exclude 'test'
+  --exclude '*.pem'
+  --exclude '*.key'
+  --exclude '*.sqlite'
+  --exclude '*.sqlite-*'
+  --exclude '*auth*.json'
+  --exclude '.credentials*'
+  --exclude 'telegram-mcp'
+  --exclude 'docker-compose.override.yml'
+  --exclude '.DS_Store'
+)
+# Protect user-managed directories inside the deploy tree from rsync --delete:
+# custom config directories and custom Telegram build contexts (relative or absolute inside REMOTE_DIR).
+CONFIG_DIR_CLEAN="${CONFIG_DIR%/}"
+if [[ "$CONFIG_DIR_CLEAN" != "${REMOTE_DIR}/config" && "$CONFIG_DIR_CLEAN" == "${REMOTE_DIR}/"* ]]; then
+  RSYNC_ARGS+=(--exclude "/${CONFIG_DIR_CLEAN#"${REMOTE_DIR}"/}")
+fi
+if [[ "$TELEGRAM_BUILD_CONTEXT" == /* ]]; then
+  CTX_CLEAN="${TELEGRAM_BUILD_CONTEXT%/}"
+  if [[ "$CTX_CLEAN" == "${REMOTE_DIR}/"* ]]; then
+    RSYNC_ARGS+=(--exclude "/${CTX_CLEAN#"${REMOTE_DIR}"/}")
+  fi
+else
+  CTX_REL="${TELEGRAM_BUILD_CONTEXT#./}"
+  CTX_REL="${CTX_REL%/}"
+  if [[ -n "$CTX_REL" && "$CTX_REL" != "telegram-mcp" ]]; then
+    RSYNC_ARGS+=(--exclude "/${CTX_REL}")
+  fi
+fi
+rsync "${RSYNC_ARGS[@]}" "$REPO_DIR/" "${SSH_HOST}:${REMOTE_DIR}/"
 
 echo "[deploy] 4. Installing systemd unit, compose.env, seal helper, firewall guard & backup cron..."
 ssh "${SSH_OPTS[@]}" -- "$SSH_HOST" bash -s -- \
-  "$COMPOSE_PROFILES_CSV" "$STEEL_ENABLED" "$TELEGRAM_MODE" "$SSH_HOST" "$HOST_BIND_ADDR" "$HEALTH_HOST" \
-  "$DATA_ROOT" "$CONFIG_DIR" "$TELEGRAM_DATA_DIR" "$DOCKER_SUBNET" "$BROWSER_SUBNET" "$BRAIN_IP" \
-  "$PROTECTED_SUBNETS" "$PUBLIC_IF" "$ALLOWED_BINDS" "$NFT_TABLE" "$NFT_CHAIN" "$NFT_IFACES" \
-  "$BROWSER_EGRESS_GUARD" "$TELEGRAM_BUILD_CONTEXT" "$TELEGRAM_ENV_FILE" "$VAULT_HOST_PATH" \
-  "$TZ_VAL" "$HOST_PORT" "$PROTECTED_PORTS" "$NODE_IMAGE" "$CORE_IMAGE" "$STEEL_IMAGE" "$TELEGRAM_IMAGE" <<'EOF'
+  "$(remote_arg "$COMPOSE_PROFILES_CSV")" "$(remote_arg "$STEEL_ENABLED")" "$(remote_arg "$TELEGRAM_MODE")" \
+  "$(remote_arg "$SSH_HOST")" "$(remote_arg "$HOST_BIND_ADDR")" "$(remote_arg "$HEALTH_HOST")" \
+  "$(remote_arg "$DATA_ROOT")" "$(remote_arg "$CONFIG_DIR")" "$(remote_arg "$TELEGRAM_DATA_DIR")" \
+  "$(remote_arg "$DOCKER_SUBNET")" "$(remote_arg "$BROWSER_SUBNET")" "$(remote_arg "$BRAIN_IP")" \
+  "$(remote_arg "$PROTECTED_SUBNETS")" "$(remote_arg "$PUBLIC_IF")" "$(remote_arg "$ALLOWED_BINDS")" \
+  "$(remote_arg "$NFT_TABLE")" "$(remote_arg "$NFT_CHAIN")" "$(remote_arg "$NFT_IFACES")" \
+  "$(remote_arg "$BROWSER_EGRESS_GUARD")" "$(remote_arg "$TELEGRAM_BUILD_CONTEXT")" \
+  "$(remote_arg "$TELEGRAM_ENV_FILE")" "$(remote_arg "$VAULT_HOST_PATH")" "$(remote_arg "$TZ_VAL")" \
+  "$(remote_arg "$HOST_PORT")" "$(remote_arg "$PROTECTED_PORTS")" "$(remote_arg "$NODE_IMAGE")" \
+  "$(remote_arg "$CORE_IMAGE")" "$(remote_arg "$STEEL_IMAGE")" "$(remote_arg "$TELEGRAM_IMAGE")" \
+  "$(remote_arg "$NODE_ID")" "$(remote_arg "$TELEGRAM_BIND_ADDR")" "$(remote_arg "$TELEGRAM_HOST_PORT")" \
+  "$(remote_arg "$TELEGRAM_CHAT_ID")" "$(remote_arg "$TELEGRAM_ALLOWED_SENDERS")" \
+  "$(remote_arg "$BACKUP_RETENTION_DAYS")" <<'EOF'
 set -euo pipefail
-COMPOSE_PROFILES_CSV="$1"
-STEEL_ENABLED="$2"
-TELEGRAM_MODE="$3"
-SSH_HOST_LABEL="$4"
-HOST_BIND_ADDR="$5"
-HEALTH_HOST="$6"
-DATA_ROOT="$7"
-CONFIG_DIR="$8"
-TELEGRAM_DATA_DIR="$9"
-DOCKER_SUBNET="${10}"
-BROWSER_SUBNET="${11}"
-BRAIN_IP="${12}"
-PROTECTED_SUBNETS="${13}"
-PUBLIC_IF="${14}"
-ALLOWED_BINDS="${15}"
-NFT_TABLE="${16}"
-NFT_CHAIN="${17}"
-NFT_IFACES="${18}"
-BROWSER_EGRESS_GUARD="${19}"
-TELEGRAM_BUILD_CONTEXT="${20}"
-TELEGRAM_ENV_FILE="${21}"
-VAULT_HOST_PATH="${22}"
-TZ_VAL="${23}"
-HOST_PORT="${24}"
-PROTECTED_PORTS="${25}"
-NODE_IMAGE="${26}"
-CORE_IMAGE="${27}"
-STEEL_IMAGE="${28}"
-TELEGRAM_IMAGE="${29}"
+dec() {
+  if [[ "$1" == '%EMPTY_ARG%' ]]; then
+    printf ''
+  else
+    printf '%s' "$1"
+  fi
+}
+COMPOSE_PROFILES_CSV="$(dec "$1")"
+STEEL_ENABLED="$(dec "$2")"
+TELEGRAM_MODE="$(dec "$3")"
+SSH_HOST_LABEL="$(dec "$4")"
+HOST_BIND_ADDR="$(dec "$5")"
+HEALTH_HOST="$(dec "$6")"
+DATA_ROOT="$(dec "$7")"
+CONFIG_DIR="$(dec "$8")"
+TELEGRAM_DATA_DIR="$(dec "$9")"
+DOCKER_SUBNET="$(dec "${10}")"
+BROWSER_SUBNET="$(dec "${11}")"
+BRAIN_IP="$(dec "${12}")"
+PROTECTED_SUBNETS="$(dec "${13}")"
+PUBLIC_IF="$(dec "${14}")"
+ALLOWED_BINDS="$(dec "${15}")"
+NFT_TABLE="$(dec "${16}")"
+NFT_CHAIN="$(dec "${17}")"
+NFT_IFACES="$(dec "${18}")"
+BROWSER_EGRESS_GUARD="$(dec "${19}")"
+TELEGRAM_BUILD_CONTEXT="$(dec "${20}")"
+TELEGRAM_ENV_FILE="$(dec "${21}")"
+VAULT_HOST_PATH="$(dec "${22}")"
+TZ_VAL="$(dec "${23}")"
+HOST_PORT="$(dec "${24}")"
+PROTECTED_PORTS="$(dec "${25}")"
+NODE_IMAGE="$(dec "${26}")"
+CORE_IMAGE="$(dec "${27}")"
+STEEL_IMAGE="$(dec "${28}")"
+TELEGRAM_IMAGE="$(dec "${29}")"
+NODE_ID="$(dec "${30}")"
+TELEGRAM_BIND_ADDR="$(dec "${31}")"
+TELEGRAM_HOST_PORT="$(dec "${32}")"
+TELEGRAM_CHAT_ID="$(dec "${33}")"
+TELEGRAM_ALLOWED_SENDERS="$(dec "${34}")"
+BACKUP_RETENTION_DAYS="$(dec "${35}")"
 
-# Populate a custom config directory from the synced tree if it differs from the default.
+# Preserve existing files in a custom config directory; seed only missing default files.
 sudo install -d -m 0755 "$CONFIG_DIR"
 if [[ "$CONFIG_DIR" != "/srv/dsh-dots/config" ]]; then
-  sudo cp -a /srv/dsh-dots/config/. "$CONFIG_DIR/"
+  for f in /srv/dsh-dots/config/*.yaml; do
+    base="$(basename "$f")"
+    if [[ ! -e "$CONFIG_DIR/$base" ]]; then
+      sudo cp -p "$f" "$CONFIG_DIR/$base"
+    fi
+  done
 fi
 sudo chmod 0755 "$CONFIG_DIR"
 sudo chmod 0644 "$CONFIG_DIR"/*.yaml
 
 sudo install -m 0700 /srv/dsh-dots/deploy/dsh-dots-seal-vault.sh /usr/local/sbin/dsh-dots-seal-vault
 sudo chmod 0755 /srv/dsh-dots/deploy/firewall-guard.sh /srv/dsh-dots/deploy/backup-sqlite.sh /srv/dsh-dots/deploy/entrypoint.sh
-sudo install -m 0644 /srv/dsh-dots/deploy/dsh-dots.service /etc/systemd/system/dsh-dots-cloud.service
+# Render the unit with the configured tmpfs credential paths (validated direct children of /run/dsh-dots-secrets).
+UNIT_TMP="/etc/systemd/system/dsh-dots-cloud.service.tmp.$$"
+sudo bash -c "umask 077 && sed -e 's|/run/dsh-dots-secrets/telegram_mcp.env|${TELEGRAM_ENV_FILE}|g' -e 's|/run/dsh-dots-secrets/dsh_dots_vault|${VAULT_HOST_PATH}|g' /srv/dsh-dots/deploy/dsh-dots.service > '$UNIT_TMP'"
+sudo chmod 0644 "$UNIT_TMP"
+sudo chown root:root "$UNIT_TMP"
+sudo mv -f "$UNIT_TMP" /etc/systemd/system/dsh-dots-cloud.service
 
 # Atomically write deterministic /etc/dsh-dots/compose.env consumed by systemd EnvironmentFile
 # and by `docker compose --env-file` in this helper.
@@ -347,14 +566,29 @@ DSH_DOTS_NODE_IMAGE=${NODE_IMAGE}
 DSH_DOTS_IMAGE=${CORE_IMAGE}
 DSH_DOTS_STEEL_IMAGE=${STEEL_IMAGE}
 DSH_DOTS_TELEGRAM_IMAGE=${TELEGRAM_IMAGE}
+DSH_DOTS_NODE_ID=${NODE_ID}
+DSH_DOTS_TELEGRAM_BIND_ADDR=${TELEGRAM_BIND_ADDR}
+DSH_DOTS_TELEGRAM_HOST_PORT=${TELEGRAM_HOST_PORT}
+DSH_DOTS_TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=${TELEGRAM_ALLOWED_SENDERS}
+DSH_DOTS_BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS}
 TZ=${TZ_VAL}
 ENVEOF
 sudo chmod 0600 "$COMPOSE_ENV_TMP"
 sudo chown root:root "$COMPOSE_ENV_TMP"
 sudo mv -f "$COMPOSE_ENV_TMP" /etc/dsh-dots/compose.env
 
-# Install daily 03:45 online SQLite WAL backup cron
-echo '45 3 * * * root /srv/dsh-dots/deploy/backup-sqlite.sh >> /var/log/dsh-dots-backup.log 2>&1' | sudo tee /etc/cron.d/dsh-dots-backup >/dev/null
+# Install daily 03:45 online SQLite WAL backup cron wired to the configured data root.
+BACKUP_ENV_TMP="/etc/dsh-dots/backup.env.tmp.$$"
+sudo bash -c "umask 077 && cat > '$BACKUP_ENV_TMP'" <<BACKUPEOF
+export DSH_DOTS_DB_PATH=${DATA_ROOT}/db/brain.sqlite
+export DSH_DOTS_BACKUP_DIR=${DATA_ROOT}/backups
+export DSH_DOTS_BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS}
+BACKUPEOF
+sudo chmod 0600 "$BACKUP_ENV_TMP"
+sudo chown root:root "$BACKUP_ENV_TMP"
+sudo mv -f "$BACKUP_ENV_TMP" /etc/dsh-dots/backup.env
+echo '45 3 * * * root . /etc/dsh-dots/backup.env && /srv/dsh-dots/deploy/backup-sqlite.sh >> /var/log/dsh-dots-backup.log 2>&1' | sudo tee /etc/cron.d/dsh-dots-backup >/dev/null
 sudo chmod 0644 /etc/cron.d/dsh-dots-backup
 
 # Apply DOCKER-USER guard + browser egress restrictions with the configured values.

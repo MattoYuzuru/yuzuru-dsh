@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { MacLaptopBridge } from '../bridge/mac-bridge.js'
+import { BridgeOutboxStore, MacLaptopBridge } from '../bridge/mac-bridge.js'
 import { ensureBridgeAuth, saveBridgeAuthFileAtomic } from '../src/auth.js'
 import { BridgeHub } from '../src/bridge-hub.js'
 import { CloudRunner } from '../src/cloud-runner.js'
@@ -17,7 +17,7 @@ import {
   resolveSafePublicUrl,
   validateRedirectChain,
 } from '../src/ssrf-guard.js'
-import { CloudStore, TAINT_RANK, TRUST_TIERS } from '../src/store.js'
+import { CloudStore, isVisibleInPrompt, TAINT_RANK, TRUST_TIERS } from '../src/store.js'
 import { isMacOnlyCompartment, SyncEngine } from '../src/sync-engine.js'
 import { VaultBroker } from '../src/vault.js'
 import { connectWebSocket } from '../src/ws.js'
@@ -76,6 +76,10 @@ test('Privacy compartments: separator/type variants are blocked on client and se
     ['PERSONAL', { ownerLocalOnly: 'true' }],
     ['client/CONFIDENTIAL-NDA', {}],
     ['WORK', { confidentiality: 'CONFIDENTIAL-NDA' }],
+    ['GENERAL', { compartment: 'CONFIDENTIAL-NDA' }],
+    ['GENERAL', { metadata: { compartment: 'SECRET-NO-MEMORY' } }],
+    ['GENERAL', { metadata: { syncPolicy: 'mac-only' } }],
+    ['GENERAL', { policy: { privacy: 'owner-local-only' } }],
   ]
   for (const [compartment, payload] of variants) {
     assert.equal(isMacOnlyCompartment(compartment, payload), true, `${compartment} ${JSON.stringify(payload)}`)
@@ -102,6 +106,24 @@ test('Privacy compartments: separator/type variants are blocked on client and se
     assert.equal(store.getLifeEntity(`variant_entity_${i}`), null)
   }
   store.close()
+
+  // Mac client outbox also rejects a restricted marker hidden under a benign outer compartment.
+  const bridge = new MacLaptopBridge({
+    nodeId: 'outbox-test',
+    primaryUrl: 'http://127.0.0.1:1',
+    enableSshFallback: false,
+    authFile: false,
+    controlPort: null,
+  })
+  const blocked = bridge.enqueueMutation({
+    entityType: 'life_entity',
+    entityId: 'hidden_nda',
+    payload: { compartment: 'CONFIDENTIAL-NDA', content: 'secret' },
+  })
+  assert.equal(blocked.enqueued, false)
+  assert.equal(blocked.reason, 'mac_only_blocked_on_client')
+  assert.equal(bridge.outbox.pendingCount(), 0)
+  bridge.outbox.close()
 })
 
 test('Cash budget gate: config-only enablement, explicit pricing, persisted daily reset, mission payload cannot bypass', async () => {
@@ -189,6 +211,87 @@ test('Cash budget gate: config-only enablement, explicit pricing, persisted dail
     fetchFn: async () => { throw new Error('must not call unpriced route') },
   })
   assert.deepEqual(unpriced.selectRoutes().map(r => r.id), [])
+
+  // Unknown tier values are excluded (a typo cannot bypass pricing/budget gating).
+  const unknownTier = new CloudLlmClient({
+    vault,
+    routes: [{
+      id: 'weird',
+      tier: 'premium',
+      protocol: 'openai',
+      baseUrl: 'https://cash.example/v1',
+      model: 'm',
+      vaultKey: 'deepseek_api_key',
+      priority: 1,
+    }],
+    allowCashFallback: true,
+    fetchFn: async () => { throw new Error('must not call unknown-tier route') },
+  })
+  assert.deepEqual(unknownTier.selectRoutes().map(r => r.id), [])
+
+  // Missing usage on a metered response fails closed and exhausts the daily budget.
+  const missingUsage = new CloudLlmClient({
+    vault,
+    routes: [{
+      id: 'deepseek-official',
+      tier: 'cash',
+      protocol: 'openai',
+      baseUrl: 'https://cash.example/v1',
+      model: 'm',
+      vaultKey: 'deepseek_api_key',
+      priority: 1,
+      costPer1kIn: 0.00027,
+      costPer1kOut: 0.0011,
+    }],
+    allowCashFallback: true,
+    dailyCashBudgetUsd: 1.5,
+    nowFn: () => now,
+    fetchFn: async () => ({
+      ok: true,
+      headers: new Headers(),
+      body: null,
+      json: async () => ({ choices: [{ message: { content: 'ok' } }] }),
+    }),
+  })
+  await assert.rejects(() => missingUsage.complete({ messages: [{ role: 'user', content: 'hi' }] }), /no valid token usage/)
+  assert.deepEqual(missingUsage.selectRoutes().map(r => r.id), [], 'missing usage must exhaust budget')
+
+  // Concurrent completions are serialized: only one can pass the budget before spend is recorded.
+  const concurrent = new CloudLlmClient({
+    vault,
+    routes: [{
+      id: 'deepseek-official',
+      tier: 'cash',
+      protocol: 'openai',
+      baseUrl: 'https://cash.example/v1',
+      model: 'm',
+      vaultKey: 'deepseek_api_key',
+      priority: 1,
+      costPer1kIn: 0.00027,
+      costPer1kOut: 0.0011,
+    }],
+    allowCashFallback: true,
+    dailyCashBudgetUsd: 0.001,
+    nowFn: () => now + 2 * 24 * 60 * 60 * 1000,
+    fetchFn: async () => {
+      await new Promise(r => setTimeout(r, 15))
+      return {
+        ok: true,
+        headers: new Headers(),
+        body: null,
+        json: async () => ({
+          choices: [{ message: { content: 'ok' } }],
+          usage: { prompt_tokens: 1000, completion_tokens: 1000 },
+        }),
+      }
+    },
+  })
+  const concurrentResults = await Promise.allSettled([
+    concurrent.complete({ messages: [{ role: 'user', content: 'one' }] }),
+    concurrent.complete({ messages: [{ role: 'user', content: 'two' }] }),
+  ])
+  assert.equal(concurrentResults.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(concurrentResults.filter(r => r.status === 'rejected').length, 1)
 
   // CloudRunner never forwards a mission payload allowCash flag.
   let capturedArgs = null
@@ -574,6 +677,273 @@ test('Browser egress firewall rules and deploy helper custom path/firewall env v
     })
     assert.equal(badSubnet.status, 2)
     assert.match(badSubnet.stderr, /Invalid DSH_DOTS_BROWSER_SUBNET/)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Nested OAuth grant secrets are registered recursively for redaction', () => {
+  const vault = new VaultBroker()
+  vault.load({
+    allowEnvFallback: false,
+    secrets: {
+      google_calendar_readonly_oauth: {
+        kind: 'grant',
+        payload: {
+          refresh_token: 'nested-refresh-token-123456',
+          access_token: 'nested-access-token-abcdef',
+          nested: [{ token: 'deep-array-token-789012' }],
+        },
+      },
+    },
+  })
+  const raw = 'leak nested-refresh-token-123456 and nested-access-token-abcdef and deep-array-token-789012'
+  const clean = vault.redactor.redactString(raw)
+  for (const secret of ['nested-refresh-token-123456', 'nested-access-token-abcdef', 'deep-array-token-789012']) {
+    assert.equal(clean.includes(secret), false, `nested OAuth secret leaked: ${secret}`)
+  }
+  assert.equal((clean.match(/\[REDACTED\]/g) || []).length, 3)
+  const redactedObj = vault.redactor.redactObject({ grant: { refresh_token: 'anything', payload: { accessToken: 'x' } } })
+  assert.equal(redactedObj.grant.refresh_token, '[REDACTED]')
+  assert.equal(redactedObj.grant.payload.accessToken, '[REDACTED]')
+  assert.equal(isVisibleInPrompt(TRUST_TIERS.T3_EXTERNAL_UNTRUSTED), false)
+  assert.equal(isVisibleInPrompt(TRUST_TIERS.T0_USER_EXPLICIT), true)
+})
+
+test('sync_batches cache never persists conflict sidecar content and scrubs escaped entity IDs', () => {
+  const store = new CloudStore(':memory:')
+  const sync = new SyncEngine(store)
+  const phrase = 'secret conflict phrase that must not be cached'
+
+  // Seed a T0 entity, then a batch containing a conflicting lower-trust edit and a tombstone in one batch.
+  sync.push({
+    nodeId: 'cloud',
+    mutations: [{
+      idempotencyKey: 'seed_t0_batch',
+      entityType: 'life_entity',
+      entityId: 'ent_batch_secret',
+      compartment: 'WORK',
+      hlcTs: '0000018c00000000:0000:cloud',
+      payload: { content: 'canonical', trustTier: TRUST_TIERS.T0_USER_EXPLICIT, status: 'active' },
+    }],
+  })
+  const sameBatchId = 'batch_conflict_and_tombstone'
+  const res = sync.push({
+    batchId: sameBatchId,
+    nodeId: 'mac-peer',
+    mutations: [
+      {
+        idempotencyKey: 'conflict_upsert',
+        entityType: 'life_entity',
+        entityId: 'ent_batch_secret',
+        compartment: 'WORK',
+        hlcTs: '0000018c00001000:0000:mac-peer',
+        payload: { content: phrase, trustTier: TRUST_TIERS.T0_USER_EXPLICIT, status: 'active' },
+      },
+      {
+        idempotencyKey: 'same_batch_tombstone',
+        entityType: 'forget_tombstone',
+        entityId: 'ent_batch_secret',
+        compartment: 'WORK',
+        op: 'TOMBSTONE',
+        hlcTs: '0000018c00002000:0000:mac-peer',
+        payload: { reason: 'same_batch_forget' },
+      },
+    ],
+  })
+  assert.equal(res.ackedKeys.length, 2)
+  const cached = store.getSyncBatch(sameBatchId)
+  assert.ok(cached)
+  assert.equal(JSON.stringify(cached).includes(phrase), false)
+  // Replaying the same batch returns the deduplicated summary without the forgotten content.
+  const replay = sync.push({ batchId: sameBatchId, nodeId: 'mac-peer', mutations: [] })
+  assert.equal(replay.deduplicatedBatch, true)
+  assert.equal(JSON.stringify(replay).includes(phrase), false)
+  assert.equal(JSON.stringify(store.pullSyncLog({ sinceSeq: 0, limit: 1000 })).includes(phrase), false)
+
+  // Escaped entity IDs: conflict cache row from an earlier batch is structurally scrubbed on later tombstone.
+  const escapedId = 'ent_"quote"\\slash'
+  const escapedBatch = 'batch_escaped_legacy'
+  sync.push({
+    nodeId: 'cloud',
+    mutations: [{
+      idempotencyKey: 'seed_escaped',
+      entityType: 'life_entity',
+      entityId: escapedId,
+      compartment: 'WORK',
+      hlcTs: '0000018c00010000:0000:cloud',
+      payload: { content: 'base', trustTier: TRUST_TIERS.T0_USER_EXPLICIT, status: 'active' },
+    }],
+  })
+  store.saveSyncBatch(escapedBatch, 'mac-peer', {
+    batchId: escapedBatch,
+    ackedKeys: ['legacy_key'],
+    rejected: [],
+    conflicts: [{ entityId: escapedId, resolution: 't0_conflict_sidecar_preserved', sidecar: { incomingContent: 'second secret phrase escaped' } }],
+    headSeq: 1,
+    deduplicatedBatch: false,
+  })
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'escaped_tombstone',
+      entityType: 'forget_tombstone',
+      entityId: escapedId,
+      compartment: 'WORK',
+      op: 'TOMBSTONE',
+      hlcTs: '0000018c00012000:0000:mac-peer',
+      payload: { reason: 'escaped_forget' },
+    }],
+  })
+  assert.equal(store.getSyncBatch(escapedBatch), null)
+  assert.equal(JSON.stringify(store.pullSyncLog({ sinceSeq: 0, limit: 1000 })).includes('second secret phrase escaped'), false)
+  store.close()
+})
+
+test('Auth pubkey-only update persists; Mac outbox removes cached rows for tombstoned entities', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-pubkey-test-'))
+  try {
+    const authFile = path.join(tmpDir, 'auth.json')
+    saveBridgeAuthFileAtomic(authFile, {
+      dsh_dots_auth_token: 'token-a-123456',
+      dsh_dots_hmac_secret: 'hmac-a-123456',
+      dsh_dots_bridge_pubkey: 'pub-old',
+    })
+    const updated = ensureBridgeAuth({
+      authFile,
+      existing: { dsh_dots_bridge_pubkey: 'pub-new' },
+      persist: true,
+    })
+    assert.equal(updated.dsh_dots_bridge_pubkey, 'pub-new')
+    assert.equal(updated.persisted, true)
+    const reloaded = JSON.parse(fs.readFileSync(authFile, 'utf8'))
+    assert.equal(reloaded.dsh_dots_bridge_pubkey, 'pub-new')
+    assert.equal(reloaded.dsh_dots_auth_token, 'token-a-123456')
+
+    const outbox = new BridgeOutboxStore(':memory:')
+    outbox.recordPulledChanges([{
+      serverSeq: 7,
+      entityType: 'life_entity',
+      entityId: 'ent_scrub',
+      payload: { content: 'forgotten phrase' },
+      originNode: 'cloud',
+    }])
+    outbox.enqueue({ entityType: 'life_entity', entityId: 'ent_scrub', payload: { content: 'pending forgotten' } })
+    assert.ok(JSON.stringify(outbox.listPulledChanges()).includes('forgotten phrase'))
+    assert.equal(outbox.pendingCount(), 1)
+    outbox.scrubEntity('ent_scrub')
+    assert.equal(JSON.stringify(outbox.listPulledChanges()).includes('forgotten phrase'), false)
+    assert.equal(outbox.pendingCount(), 0)
+    outbox.close()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Deploy helper loads local .env safely, prints resolved config, rejects unsupported tmpfs paths, and backup derives DATA_ROOT', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-deploy-env-'))
+  try {
+    const pkgCopy = path.join(tmpDir, 'pkg')
+    fs.mkdirSync(path.join(pkgCopy, 'scripts'), { recursive: true })
+    fs.copyFileSync(path.join(REPO_DIR, 'scripts', 'deploy-cloud.sh'), path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'))
+    fs.writeFileSync(path.join(pkgCopy, '.env'), [
+      '# comment line',
+      'PATH=/should/not/be/loaded',
+      'DSH_DOTS_DATA_ROOT=/tmp/custom-dots-data',
+      'DSH_DOTS_CONFIG_DIR=/tmp/custom-dots-config',
+      'DSH_DOTS_HOST_PORT=4840',
+      'DSH_DOTS_NODE_ID=custom-node',
+      'DSH_DOTS_TELEGRAM_CHAT_ID=-100123456',
+      'DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=owner,12345',
+      'DSH_DOTS_TELEGRAM_BIND_ADDR=127.0.0.1',
+      'DSH_DOTS_TELEGRAM_HOST_PORT=9876',
+      'DSH_DOTS_BACKUP_RETENTION_DAYS=30',
+      'DSH_DOTS_VAULT_HOST_PATH=/run/dsh-dots-secrets/custom_vault',
+      'DSH_DOTS_TELEGRAM_ENV_FILE="/run/dsh-dots-secrets/custom_tg.env"',
+      'DSH_DOTS_ALLOWED_BINDS=127.0.0.1,::1,localhost',
+      '',
+    ].join('\n'))
+    const cleanEnv = { PATH: process.env.PATH, HOME: tmpDir }
+    const print = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], { encoding: 'utf8', env: cleanEnv })
+    assert.equal(print.status, 0, print.stderr)
+    const resolved = Object.fromEntries(print.stdout.trim().split('\n').map(l => {
+      const idx = l.indexOf('=')
+      return [l.slice(0, idx), l.slice(idx + 1)]
+    }))
+    assert.equal(resolved.DSH_DOTS_DATA_ROOT, '/tmp/custom-dots-data')
+    assert.equal(resolved.DSH_DOTS_CONFIG_DIR, '/tmp/custom-dots-config')
+    assert.equal(resolved.DSH_DOTS_HOST_PORT, '4840')
+    assert.equal(resolved.DSH_DOTS_NODE_ID, 'custom-node')
+    assert.equal(resolved.DSH_DOTS_TELEGRAM_CHAT_ID, '-100123456')
+    assert.equal(resolved.DSH_DOTS_TELEGRAM_ALLOWED_SENDERS, 'owner,12345')
+    assert.equal(resolved.DSH_DOTS_TELEGRAM_HOST_PORT, '9876')
+    assert.equal(resolved.DSH_DOTS_BACKUP_RETENTION_DAYS, '30')
+    assert.equal(resolved.DSH_DOTS_VAULT_HOST_PATH, '/run/dsh-dots-secrets/custom_vault')
+    assert.equal(resolved.DSH_DOTS_TELEGRAM_ENV_FILE, '/run/dsh-dots-secrets/custom_tg.env')
+    assert.equal(print.stdout.includes('should/not/be/loaded'), false)
+
+    const scriptText = fs.readFileSync(path.join(REPO_DIR, 'scripts', 'deploy-cloud.sh'), 'utf8')
+    assert.match(scriptText, /RSYNC_ARGS\+=\(--exclude "\/\$\{CONFIG_DIR_CLEAN/)
+    assert.match(scriptText, /backup\.env/)
+    assert.match(scriptText, /export DSH_DOTS_DB_PATH=/)
+    assert.match(scriptText, /DSH_DOTS_TELEGRAM_ENV_FILE\}.*systemd|sed .*telegram_mcp\.env/)
+    assert.match(scriptText, /DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=\$\{TELEGRAM_ALLOWED_SENDERS\}/)
+
+    // Custom credential paths outside the tmpfs mount are rejected by the deploy helper.
+    const badVault = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], {
+      encoding: 'utf8',
+      env: { ...cleanEnv, DSH_DOTS_VAULT_HOST_PATH: '/tmp/plaintext-vault' },
+    })
+    assert.equal(badVault.status, 2)
+    assert.match(badVault.stderr, /tmpfs credential mount/)
+    const badTelegramBind = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], {
+      encoding: 'utf8',
+      env: { ...cleanEnv, DSH_DOTS_TELEGRAM_BIND_ADDR: '0.0.0.0' },
+    })
+    assert.equal(badTelegramBind.status, 2)
+    assert.match(badTelegramBind.stderr, /Refusing non-loopback DSH_DOTS_TELEGRAM_BIND_ADDR/)
+
+    // backup-sqlite.sh derives DB/backup paths from DSH_DOTS_DATA_ROOT.
+    const backup = spawnSync('bash', [path.join(REPO_DIR, 'deploy', 'backup-sqlite.sh')], {
+      encoding: 'utf8',
+      env: { ...cleanEnv, DSH_DOTS_DATA_ROOT: '/tmp/custom-backup-root' },
+    })
+    assert.equal(backup.status, 0, backup.stderr)
+    assert.match(backup.stderr, /\/tmp\/custom-backup-root\/db\/brain\.sqlite/)
+
+    // Entrypoints use fileURLToPath (work from paths containing spaces).
+    const spaced = path.join(tmpDir, 'dir with spaces')
+    fs.mkdirSync(path.join(spaced, 'scripts'), { recursive: true })
+    fs.mkdirSync(path.join(spaced, 'src'), { recursive: true })
+    for (const file of ['src/auth.js', 'src/vault.js', 'scripts/sync-vault-to-cloud.mjs']) {
+      fs.copyFileSync(path.join(REPO_DIR, file), path.join(spaced, file))
+    }
+    const credFile = path.join(tmpDir, 'credentials.yaml')
+    fs.writeFileSync(credFile, 'refs:\n  DEEPSEEK_API_KEY: "sk-space-test-123456"\n')
+    const cliSpace = spawnSync(process.execPath, [
+      path.join(spaced, 'scripts', 'sync-vault-to-cloud.mjs'),
+      '--dry-run',
+      '--input', credFile,
+      '--auth-file', path.join(tmpDir, 'auth-space.json'),
+    ], { encoding: 'utf8', env: { ...cleanEnv, HOME: tmpDir } })
+    assert.equal(cliSpace.status, 0, cliSpace.stderr)
+    assert.ok(cliSpace.stdout.includes('dsh_vault_sync.audit'))
+    const bridgeCode = fs.readFileSync(path.join(REPO_DIR, 'bridge', 'mac-bridge.js'), 'utf8')
+    const syncCliCode = fs.readFileSync(path.join(REPO_DIR, 'scripts', 'sync-vault-to-cloud.mjs'), 'utf8')
+    assert.equal(bridgeCode.includes('new URL(import.meta.url).pathname'), false)
+    assert.equal(syncCliCode.includes('new URL(import.meta.url).pathname'), false)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

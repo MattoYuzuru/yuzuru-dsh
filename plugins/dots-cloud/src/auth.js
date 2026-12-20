@@ -141,10 +141,12 @@ export function ensureBridgeAuth({
 
   const generated = generatedAuthToken || generatedHmacSecret
   let persisted = false
-  if (persist && (authToken || hmacSecret)) {
+  if (persist && (authToken || hmacSecret || bridgePubkey)) {
+    const existingPubkey = fromFile.dsh_dots_bridge_pubkey || null
     const fileMatches = Boolean(
       fromFile.dsh_dots_auth_token === authToken
       && fromFile.dsh_dots_hmac_secret === hmacSecret
+      && existingPubkey === (bridgePubkey || null)
       && fs.existsSync(authFile),
     )
     if (generated || !fileMatches) {

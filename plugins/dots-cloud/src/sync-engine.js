@@ -35,6 +35,50 @@ function canonicalToken(value) {
     .replace(/^_+|_+$/g, '')
 }
 
+function isDeniedCompartmentValue(value) {
+  const token = canonicalToken(value)
+  if (!token) return false
+  for (const denied of DENIED_CLOUD_COMPARTMENTS) {
+    const canonicalDenied = canonicalToken(denied)
+    if (token === canonicalDenied || token.includes(canonicalDenied)) return true
+  }
+  return false
+}
+
+const RESTRICTED_MARKER_KEYS = new Set([
+  'compartment',
+  'syncpolicy',
+  'ownerlocalonly',
+  'owneronly',
+  'confidentiality',
+  'privacy',
+  'visibility',
+  'cloudpolicy',
+  'sharepolicy',
+  'memorypolicy',
+])
+
+function isOwnerFlagKey(keyNorm) {
+  return keyNorm === 'ownerlocalonly' || keyNorm === 'owneronly'
+}
+
+function markerValueRestricted(keyNorm, value, depth = 0) {
+  if (value === null || value === undefined) return false
+  if (typeof value === 'boolean') return value === true
+  if (typeof value === 'number') return isOwnerFlagKey(keyNorm) && value === 1
+  if (typeof value === 'string') {
+    const lowered = value.trim().toLowerCase()
+    if (isOwnerFlagKey(keyNorm) && ['true', 'yes', 'on', '1'].includes(lowered)) return true
+    return isDeniedCompartmentValue(value)
+  }
+  if (typeof value === 'object' && depth < 8) {
+    for (const v of Object.values(value)) {
+      if (markerValueRestricted(keyNorm, v, depth + 1)) return true
+    }
+  }
+  return false
+}
+
 const STATUS_LATTICE = Object.freeze({
   active: 0,
   revoked: 1,
@@ -113,27 +157,25 @@ export class HybridLogicalClock {
 // ---------- Compartment Privacy Filter ----------
 
 export function isMacOnlyCompartment(compartment, payload = {}) {
-  const syncPolicy = canonicalToken(payload?.syncPolicy || payload?.sync_policy || '')
-  if (syncPolicy === 'mac_only' || syncPolicy === 'owner_local_only') return true
-  if (syncPolicy.startsWith('mac_only') || syncPolicy.includes('owner_local_only')) return true
-  const ownerFlag = payload?.ownerLocalOnly ?? payload?.owner_local_only
-  if (ownerFlag === true || ownerFlag === 1) return true
-  if (typeof ownerFlag === 'string' && ['true', 'yes', 'on', '1'].includes(ownerFlag.trim().toLowerCase())) return true
-
-  const comp = canonicalToken(compartment || payload?.compartment || '')
-  if (!comp) return false
-  for (const denied of DENIED_CLOUD_COMPARTMENTS) {
-    const deniedCanonical = canonicalToken(denied)
-    if (comp === deniedCanonical || comp.startsWith(`${deniedCanonical}_`) || comp.endsWith(`_${deniedCanonical}`) || comp.includes(deniedCanonical)) {
-      return true
+  // Inspect every compartment source; a benign outer value must not hide a restricted
+  // marker inside payload.compartment, metadata or nested policy fields.
+  if (isDeniedCompartmentValue(compartment)) return true
+  if (payload && typeof payload === 'object') {
+    if (isDeniedCompartmentValue(payload.compartment)) return true
+    const seen = new WeakSet()
+    const inspect = (value, depth) => {
+      if (depth > 8 || !value || typeof value !== 'object') return false
+      if (seen.has(value)) return false
+      seen.add(value)
+      if (Array.isArray(value)) return value.some(item => inspect(item, depth + 1))
+      for (const [key, val] of Object.entries(value)) {
+        const keyNorm = canonicalToken(key).replace(/_/g, '')
+        if (RESTRICTED_MARKER_KEYS.has(keyNorm) && markerValueRestricted(keyNorm, val)) return true
+        if (val && typeof val === 'object' && inspect(val, depth + 1)) return true
+      }
+      return false
     }
-  }
-  const confidentiality = canonicalToken(payload?.confidentiality || '')
-  if (confidentiality && DENIED_CLOUD_COMPARTMENTS.has(confidentiality)) {
-    return true
-  }
-  for (const denied of DENIED_CLOUD_COMPARTMENTS) {
-    if (confidentiality.includes(canonicalToken(denied))) return true
+    if (inspect(payload, 0)) return true
   }
   return false
 }
@@ -249,6 +291,30 @@ export function threeWayMergeText(baseText, currentText, incomingText) {
 
 // ---------- Sync Engine ----------
 
+/** Remove sensitive conflict sidecar content before caching a batch result. */
+export function sanitizeBatchResult(result) {
+  if (!result || typeof result !== 'object') return result
+  if (!Array.isArray(result.conflicts)) return result
+  const conflicts = result.conflicts.map((conflict) => {
+    if (!conflict || typeof conflict !== 'object') return conflict
+    const copy = { ...conflict }
+    if (typeof copy.incomingContent === 'string') {
+      delete copy.incomingContent
+      copy.contentRedacted = true
+    }
+    if (copy.sidecar && typeof copy.sidecar === 'object') {
+      const sidecar = { ...copy.sidecar }
+      if (typeof sidecar.incomingContent === 'string') {
+        delete sidecar.incomingContent
+        sidecar.contentRedacted = true
+      }
+      copy.sidecar = sidecar
+    }
+    return copy
+  })
+  return { ...result, conflicts }
+}
+
 export class SyncEngine {
   /**
    * @param {import('./store.js').CloudStore} store
@@ -289,7 +355,7 @@ export class SyncEngine {
     if (batchId) {
       const cached = this.store.getSyncBatch(batchId)
       if (cached) {
-        return { ...cached, deduplicatedBatch: true }
+        return { ...sanitizeBatchResult(cached), deduplicatedBatch: true }
       }
     }
 
@@ -393,13 +459,14 @@ export class SyncEngine {
       }
 
       if (batchId) {
-        this.store.saveSyncBatch(batchId, nodeId, result, this.nowFn())
+        // Never persist raw conflict sidecar content in the batch dedup cache.
+        this.store.saveSyncBatch(batchId, nodeId, sanitizeBatchResult(result), this.nowFn())
       }
       return result
     })
 
     if (batchId) {
-      return this.store.getSyncBatch(batchId)
+      return sanitizeBatchResult(this.store.getSyncBatch(batchId))
     }
     return {
       batchId,
