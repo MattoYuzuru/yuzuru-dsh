@@ -1,84 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 180" width="1200" height="180" role="img" aria-label="Plugin ecosystem layers">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 184" width="1200" height="184" role="img" aria-label="Plugin ecosystem layers">
   <defs>
     <linearGradient id="rail" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8">
-        <animate attributeName="stop-color" values="#38bdf8;#a78bfa;#2dd4bf;#38bdf8" dur="8s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="50%" stop-color="#818cf8">
-        <animate attributeName="stop-color" values="#818cf8;#2dd4bf;#f472b6;#818cf8" dur="8s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="100%" stop-color="#2dd4bf">
-        <animate attributeName="stop-color" values="#2dd4bf;#f472b6;#38bdf8;#2dd4bf" dur="8s" repeatCount="indefinite"/>
-      </stop>
+      <stop offset="0%" stop-color="#4D6BFE" stop-opacity="0.25"/>
+      <stop offset="25%" stop-color="#4D6BFE"/>
+      <stop offset="50%" stop-color="#CBD5E1"/>
+      <stop offset="75%" stop-color="#7C96FF"/>
+      <stop offset="100%" stop-color="#4D6BFE" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="rail-dark" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4D6BFE" stop-opacity="0.2"/>
+      <stop offset="25%" stop-color="#7C96FF"/>
+      <stop offset="50%" stop-color="#F8FAFF"/>
+      <stop offset="75%" stop-color="#93ADFF"/>
+      <stop offset="100%" stop-color="#4D6BFE" stop-opacity="0.2"/>
     </linearGradient>
     <style>
-      .card { fill: #0f172a; fill-opacity: 0.04; stroke: #64748b; stroke-opacity: 0.25; stroke-width: 1; }
-      .title { fill: #0f172a; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 14px; font-weight: 700; }
-      .items { fill: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
-      .bus { fill: #334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+      .card { fill: #ffffff; fill-opacity: 0.72; stroke: #94a3b8; stroke-opacity: 0.38; stroke-width: 1; }
+      .title { fill: #1e293b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 13.5px; font-weight: 750; letter-spacing: 0.1px; }
+      .items { fill: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.8px; }
+      .bus { fill: #475569; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 10.5px; font-weight: 700; letter-spacing: 2.2px; }
+      .rail-line { stroke: url(#rail); }
+      .node { fill: #4D6BFE; }
+      .conn { stroke: #7C93B8; stroke-opacity: 0.5; stroke-width: 1.3; }
       @media (prefers-color-scheme: dark) {
-        .card { fill: #1e293b; fill-opacity: 0.45; stroke: #94a3b8; stroke-opacity: 0.22; }
+        .card { fill: #111a2e; fill-opacity: 0.78; stroke: #94a3b8; stroke-opacity: 0.25; }
         .title { fill: #f1f5f9; }
-        .items { fill: #94a3b8; }
-        .bus { fill: #cbd5e1; }
+        .items { fill: #9aaac2; }
+        .bus { fill: #aebcd3; }
+        .rail-line { stroke: url(#rail-dark); }
+        .node { fill: #8EA8FF; }
+        .conn { stroke: #8ea8ff; stroke-opacity: 0.45; }
       }
     </style>
   </defs>
 
-  <!-- Animated connecting rail -->
-  <line x1="80" y1="36" x2="1120" y2="36" stroke="url(#rail)" stroke-width="2.5" stroke-linecap="round"/>
-  <text x="600" y="21" text-anchor="middle" class="bus">STANDALONE PLUGINS · INSTALL ONLY WHAT YOU NEED</text>
+  <text x="600" y="22" text-anchor="middle" class="bus">STANDALONE PLUGINS · INSTALL ONLY WHAT YOU NEED</text>
+  <line x1="84" y1="38" x2="1116" y2="38" class="rail-line" stroke-width="2.2" stroke-linecap="round"/>
 
-  <!-- Pulse dots on rail -->
-  <circle cx="150" cy="36" r="4.5" fill="#38bdf8">
-    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" repeatCount="indefinite"/>
-  </circle>
-  <circle cx="450" cy="36" r="4.5" fill="#818cf8">
-    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" begin="0.65s" repeatCount="indefinite"/>
-  </circle>
-  <circle cx="750" cy="36" r="4.5" fill="#c084fc">
-    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" begin="1.3s" repeatCount="indefinite"/>
-  </circle>
-  <circle cx="1050" cy="36" r="4.5" fill="#2dd4bf">
-    <animate attributeName="opacity" values="0.45;1;0.45" dur="2.6s" begin="1.95s" repeatCount="indefinite"/>
-  </circle>
-
-  <!-- Vertical connectors -->
-  <line x1="150" y1="40" x2="150" y2="56" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.5"/>
-  <line x1="450" y1="40" x2="450" y2="56" stroke="#818cf8" stroke-opacity="0.55" stroke-width="1.5"/>
-  <line x1="750" y1="40" x2="750" y2="56" stroke="#c084fc" stroke-opacity="0.55" stroke-width="1.5"/>
-  <line x1="1050" y1="40" x2="1050" y2="56" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
-
-  <!-- 4 layer cards -->
-  <g transform="translate(24, 56)">
-    <rect width="268" height="106" rx="14" class="card"/>
-    <text x="18" y="29" class="title">UI &amp; Daily Flow</text>
-    <text x="18" y="54" class="items">chat-ui · daily-tasks</text>
-    <text x="18" y="76" class="items">session-notify · accent-theme</text>
-    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#38bdf8"/>
+  <g class="node">
+    <circle cx="123" cy="38" r="4"><animate attributeName="opacity" values="0.45;1;0.45" dur="2.8s" repeatCount="indefinite"/></circle>
+    <circle cx="364" cy="38" r="4"><animate attributeName="opacity" values="0.45;1;0.45" dur="2.8s" begin="0.55s" repeatCount="indefinite"/></circle>
+    <circle cx="606" cy="38" r="4"><animate attributeName="opacity" values="0.45;1;0.45" dur="2.8s" begin="1.1s" repeatCount="indefinite"/></circle>
+    <circle cx="847" cy="38" r="4"><animate attributeName="opacity" values="0.45;1;0.45" dur="2.8s" begin="1.65s" repeatCount="indefinite"/></circle>
+    <circle cx="1088" cy="38" r="4"><animate attributeName="opacity" values="0.45;1;0.45" dur="2.8s" begin="2.2s" repeatCount="indefinite"/></circle>
+  </g>
+  <g class="conn">
+    <line x1="123" y1="42" x2="123" y2="57"/><line x1="364" y1="42" x2="364" y2="57"/>
+    <line x1="606" y1="42" x2="606" y2="57"/><line x1="847" y1="42" x2="847" y2="57"/>
+    <line x1="1088" y1="42" x2="1088" y2="57"/>
   </g>
 
-  <g transform="translate(316, 56)">
-    <rect width="268" height="106" rx="14" class="card"/>
-    <text x="18" y="29" class="title">Cost &amp; Quotas</text>
-    <text x="18" y="54" class="items">session-cost</text>
-    <text x="18" y="76" class="items">model-quota</text>
-    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#818cf8"/>
+  <g transform="translate(24, 57)">
+    <rect width="214" height="110" rx="15" class="card"/>
+    <text x="16" y="29" class="title">UI &amp; Daily Flow</text>
+    <text x="16" y="54" class="items">chat-ui · daily-tasks</text>
+    <text x="16" y="76" class="items">session-notify · accent-theme</text>
+    <rect x="16" y="92" width="48" height="3" rx="1.5" fill="#4D6BFE"/>
   </g>
-
-  <g transform="translate(608, 56)">
-    <rect width="268" height="106" rx="14" class="card"/>
-    <text x="18" y="29" class="title">Agents &amp; Workflows</text>
-    <text x="18" y="54" class="items">agent-hub · verified-ralph</text>
-    <text x="18" y="76" class="items">llm-antigravity · antigravity-acp</text>
-    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#c084fc"/>
+  <g transform="translate(258, 57)">
+    <rect width="214" height="110" rx="15" class="card"/>
+    <text x="16" y="29" class="title">Cost &amp; Quotas</text>
+    <text x="16" y="54" class="items">session-cost</text>
+    <text x="16" y="76" class="items">model-quota</text>
+    <rect x="16" y="92" width="48" height="3" rx="1.5" fill="#7C96FF"/>
   </g>
-
-  <g transform="translate(900, 56)">
-    <rect width="276" height="106" rx="14" class="card"/>
-    <text x="18" y="29" class="title">Tools &amp; Audio</text>
-    <text x="18" y="54" class="items">mcp-router</text>
-    <text x="18" y="76" class="items">voice-whisper</text>
-    <rect x="18" y="90" width="52" height="3" rx="1.5" fill="#2dd4bf"/>
+  <g transform="translate(492, 57)">
+    <rect width="214" height="110" rx="15" class="card"/>
+    <text x="16" y="29" class="title">Agents &amp; Workflows</text>
+    <text x="16" y="54" class="items">agent-hub · agent-factory</text>
+    <text x="16" y="76" class="items">verified-ralph</text>
+    <rect x="16" y="92" width="48" height="3" rx="1.5" fill="#4D6BFE"/>
+  </g>
+  <g transform="translate(726, 57)">
+    <rect width="214" height="110" rx="15" class="card"/>
+    <text x="16" y="29" class="title">Research &amp; Proactive</text>
+    <text x="16" y="54" class="items">web-smart · mcp-router</text>
+    <text x="16" y="76" class="items">proactive-bots</text>
+    <rect x="16" y="92" width="48" height="3" rx="1.5" fill="#7C96FF"/>
+  </g>
+  <g transform="translate(960, 57)">
+    <rect width="216" height="110" rx="15" class="card"/>
+    <text x="16" y="29" class="title">Cloud &amp; Audio</text>
+    <text x="16" y="54" class="items">dots-cloud · voice-whisper</text>
+    <text x="16" y="76" class="items">companion service + tools</text>
+    <rect x="16" y="92" width="48" height="3" rx="1.5" fill="#4D6BFE"/>
   </g>
 </svg>

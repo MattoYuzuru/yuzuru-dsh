@@ -1,142 +1,126 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="DeepSeek Harness x YUZURU">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">YUZURU — DeepSeek Harness plugins</title>
+  <desc id="desc">Two official DeepSeek whale marks facing each other across the YUZURU wordmark, shimmering in DeepSeek blue, silver, and white.</desc>
   <defs>
-    <!-- Base light surface -->
-    <linearGradient id="bg-light" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f8fafc"/>
-      <stop offset="50%" stop-color="#f1f5f9"/>
-      <stop offset="100%" stop-color="#f8fafc"/>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFF"/>
+      <stop offset="50%" stop-color="#EEF3FD"/>
+      <stop offset="100%" stop-color="#F7F9FE"/>
     </linearGradient>
 
-    <!-- Shifting iridescent gradient tuned for light background contrast -->
-    <linearGradient id="iridescent-light" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#0284c7">
-        <animate attributeName="stop-color" values="#0284c7;#6d28d9;#e11d48;#0d9488;#0284c7" dur="10s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="35%" stop-color="#4f46e5">
-        <animate attributeName="stop-color" values="#4f46e5;#db2777;#059669;#0284c7;#4f46e5" dur="10s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="70%" stop-color="#9333ea">
-        <animate attributeName="stop-color" values="#9333ea;#0d9488;#2563eb;#db2777;#9333ea" dur="10s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="100%" stop-color="#0d9488">
-        <animate attributeName="stop-color" values="#0d9488;#0284c7;#6d28d9;#e11d48;#0d9488" dur="10s" repeatCount="indefinite"/>
-      </stop>
-    </linearGradient>
-
-    <!-- Icon emblem shifting gradient -->
-    <linearGradient id="emblem-grad-l" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2563eb">
-        <animate attributeName="stop-color" values="#2563eb;#7c3aed;#0891b2;#2563eb" dur="9s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="55%" stop-color="#4f46e5">
-        <animate attributeName="stop-color" values="#4f46e5;#06b6d4;#db2777;#4f46e5" dur="9s" repeatCount="indefinite"/>
-      </stop>
-      <stop offset="100%" stop-color="#0d9488">
-        <animate attributeName="stop-color" values="#0d9488;#ec4899;#3b82f6;#0d9488" dur="9s" repeatCount="indefinite"/>
-      </stop>
-    </linearGradient>
-
-    <radialGradient id="orb-la" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    <radialGradient id="orb-blue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4D6BFE" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#4D6BFE" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="orb-lb" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.20"/>
-      <stop offset="100%" stop-color="#c084fc" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="orb-lc" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    <radialGradient id="orb-silver" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#8FA3C4" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#8FA3C4" stop-opacity="0"/>
     </radialGradient>
 
-    <linearGradient id="border-light" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0284c7" stop-opacity="0.3"/>
-      <stop offset="50%" stop-color="#7c3aed" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.3"/>
-    </linearGradient>
-
-    <pattern id="dots-l" x="0" y="0" width="28" height="28" patternUnits="userSpaceOnUse">
-      <circle cx="1.5" cy="1.5" r="1" fill="#64748b" fill-opacity="0.16"/>
+    <pattern id="dots" x="0" y="0" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="1.4" cy="1.4" r="0.95" fill="#64748B" fill-opacity="0.13"/>
     </pattern>
 
-    <linearGradient id="sweep-l" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
-      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.5"/>
-      <stop offset="52%" stop-color="#ffffff" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-      <animateTransform attributeName="gradientTransform" type="translate" from="-1.5 0" to="1.5 0" dur="5.5s" repeatCount="indefinite"/>
+    <linearGradient id="whale-blue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2447E8"><animate attributeName="stop-color" values="#2447E8;#4D6BFE;#7F9CFF;#AFC4FF;#2F55FF;#2447E8" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="28%" stop-color="#4D6BFE"><animate attributeName="stop-color" values="#2447E8;#4D6BFE;#7F9CFF;#AFC4FF;#2F55FF;#2447E8" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="52%" stop-color="#7F9CFF"><animate attributeName="stop-color" values="#2447E8;#4D6BFE;#7F9CFF;#AFC4FF;#2F55FF;#2447E8" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="76%" stop-color="#AFC4FF"><animate attributeName="stop-color" values="#2447E8;#4D6BFE;#7F9CFF;#AFC4FF;#2F55FF;#2447E8" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="100%" stop-color="#2F55FF"><animate attributeName="stop-color" values="#2447E8;#4D6BFE;#7F9CFF;#AFC4FF;#2F55FF;#2447E8" dur="9s" repeatCount="indefinite"/></stop>
+    </linearGradient>
+    <linearGradient id="whale-silver" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#334155"><animate attributeName="stop-color" values="#334155;#64748B;#B8C5D9;#475569;#334155;#334155" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="28%" stop-color="#64748B"><animate attributeName="stop-color" values="#334155;#64748B;#B8C5D9;#475569;#334155;#334155" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="52%" stop-color="#B8C5D9"><animate attributeName="stop-color" values="#334155;#64748B;#B8C5D9;#475569;#334155;#334155" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="76%" stop-color="#475569"><animate attributeName="stop-color" values="#334155;#64748B;#B8C5D9;#475569;#334155;#334155" dur="9s" repeatCount="indefinite"/></stop>
+      <stop offset="100%" stop-color="#334155"><animate attributeName="stop-color" values="#334155;#64748B;#B8C5D9;#475569;#334155;#334155" dur="9s" repeatCount="indefinite"/></stop>
+    </linearGradient>
+    <linearGradient id="wordmark" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3757E8"><animate attributeName="stop-color" values="#3757E8;#5A6F95;#4D6BFE;#1E3A8A;#3757E8" dur="10s" repeatCount="indefinite"/></stop>
+      <stop offset="34%" stop-color="#5A6F95"><animate attributeName="stop-color" values="#1E3A8A;#4D6BFE;#1E40AF;#6B7FA3;#1E3A8A" dur="10s" repeatCount="indefinite"/></stop>
+      <stop offset="68%" stop-color="#4D6BFE"><animate attributeName="stop-color" values="#5A6F95;#1D4ED8;#7C8FAD;#3757E8;#5A6F95" dur="10s" repeatCount="indefinite"/></stop>
+      <stop offset="100%" stop-color="#1E3A8A"><animate attributeName="stop-color" values="#3757E8;#64748B;#3757E8;#2F55FF;#3757E8" dur="10s" repeatCount="indefinite"/></stop>
     </linearGradient>
 
-    <clipPath id="card-clip-l">
-      <rect x="1" y="1" width="1198" height="318" rx="22"/>
+    <!-- White shimmer sweep, translated by SMIL across the whale/text bbox -->
+    <linearGradient id="sheen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="43%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="52%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <animateTransform attributeName="gradientTransform" type="translate" values="-1.35 0;-1.35 0;1.35 0;1.35 0" keyTimes="0;0.12;0.72;1" dur="5.6s" repeatCount="indefinite"/>
+    </linearGradient>
+
+    <linearGradient id="border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4D6BFE" stop-opacity="0.42"/>
+      <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#6E8DFF" stop-opacity="0.25"/>
+    </linearGradient>
+
+    <linearGradient id="bottom-line" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2F55FF" stop-opacity="0.18"/>
+      <stop offset="24%" stop-color="#93ADFF" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="1">
+        <animate attributeName="stop-color" values="#FFFFFF;#93ADFF;#FFFFFF;#93ADFF;#FFFFFF" dur="6s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="76%" stop-color="#93ADFF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#4D6BFE" stop-opacity="0.18"/>
+    </linearGradient>
+
+    <linearGradient id="rule" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4D6BFE" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#4D6BFE" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#6E8DFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <filter id="glow" x="-30%" y="-40%" width="160%" height="180%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <clipPath id="card-clip">
+      <rect x="1" y="1" width="1198" height="318" rx="24"/>
     </clipPath>
   </defs>
 
-  <g clip-path="url(#card-clip-l)">
-    <rect width="1200" height="320" fill="url(#bg-light)"/>
-    <rect width="1200" height="320" fill="url(#dots-l)"/>
+  <g clip-path="url(#card-clip)">
+    <rect width="1200" height="320" fill="url(#bg)"/>
+    <rect width="1200" height="320" fill="url(#dots)"/>
 
-    <!-- Ambient moving aurora -->
-    <circle cx="240" cy="110" r="240" fill="url(#orb-la)">
-      <animate attributeName="cx" values="240;320;240" dur="12s" repeatCount="indefinite"/>
-      <animate attributeName="cy" values="110;155;110" dur="12s" repeatCount="indefinite"/>
+    <!-- restrained DeepSeek-blue and silver ambience -->
+    <circle cx="300" cy="120" r="250" fill="url(#orb-blue)">
+      <animate attributeName="cx" values="300;332;300" dur="14s" repeatCount="indefinite"/>
     </circle>
-    <circle cx="880" cy="210" r="260" fill="url(#orb-lb)">
-      <animate attributeName="cx" values="880;800;880" dur="14s" repeatCount="indefinite"/>
-      <animate attributeName="cy" values="210;160;210" dur="14s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="620" cy="60" r="200" fill="url(#orb-lc)">
-      <animate attributeName="cx" values="620;560;620" dur="11s" repeatCount="indefinite"/>
+    <circle cx="900" cy="190" r="235" fill="url(#orb-silver)">
+      <animate attributeName="cx" values="900;868;900" dur="15s" repeatCount="indefinite"/>
     </circle>
 
-    <!-- Bottom iridescent hairline accent -->
-    <rect x="0" y="315" width="1200" height="5" fill="url(#iridescent-light)" opacity="0.9"/>
-
-    <!-- Center lockup -->
-    <g transform="translate(278, 86)">
-      <!-- Stylized DeepSeek-inspired whale + harness node emblem -->
-      <g>
-        <rect x="0" y="0" width="96" height="96" rx="26" fill="url(#emblem-grad-l)"/>
-        <rect x="1.5" y="1.5" width="93" height="93" rx="24.5" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5"/>
-        <path d="M22 54 C24 37, 39 29, 55 32 C65 34, 71 42, 74 49 C69 47, 65 48, 61 52 C56 57, 48 63, 35 63 C29 63, 24 59, 22 54 Z" fill="#ffffff" fill-opacity="0.96"/>
-        <path d="M68 41 C72 35, 77 32, 81 31 C80 37, 78 43, 74 49" fill="#e0f2fe" fill-opacity="0.92"/>
-        <circle cx="38" cy="46" r="2.8" fill="#0f172a"/>
-        <circle cx="24" cy="24" r="3" fill="#ffffff" fill-opacity="0.8">
-          <animate attributeName="opacity" values="0.45;1;0.45" dur="3.2s" repeatCount="indefinite"/>
-        </circle>
-        <circle cx="72" cy="72" r="3" fill="#cffafe" fill-opacity="0.95">
-          <animate attributeName="opacity" values="1;0.4;1" dur="3.2s" repeatCount="indefinite"/>
-        </circle>
-        <path d="M24 24 Q48 10 72 22" fill="none" stroke="#ffffff" stroke-opacity="0.42" stroke-width="1.5" stroke-dasharray="3 4"/>
-        <path d="M26 74 Q48 84 72 72" fill="none" stroke="#ffffff" stroke-opacity="0.42" stroke-width="1.5" stroke-dasharray="3 4"/>
-      </g>
-
-      <!-- Connector mark -->
-      <g transform="translate(132, 48)" opacity="0.45">
-        <line x1="-10" y1="-10" x2="10" y2="10" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
-        <line x1="10" y1="-10" x2="-10" y2="10" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
-      </g>
-
-      <!-- YUZURU iridescent wordmark -->
-      <g transform="translate(174, 0)">
-        <text x="0" y="75" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="82" font-weight="900" letter-spacing="10" fill="url(#iridescent-light)">YUZURU</text>
-        <text x="0" y="75" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="82" font-weight="900" letter-spacing="10" fill="url(#sweep-l)">YUZURU</text>
-      </g>
+    <!-- mirrored pair of official DeepSeek whale marks, facing each other around the centered wordmark -->
+    <g transform="translate(0 0)">
+      <animateTransform attributeName="transform" type="translate" values="0 0;0 -2.2;0 0" dur="7s" repeatCount="indefinite"/>
+      <path d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" fill="url(#whale-blue)" transform="translate(229.0 74.0) scale(5.16432) translate(23.16 0) scale(-1 1)"/>
+      <path d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" fill="url(#sheen)" opacity="0.30" transform="translate(229.0 74.0) scale(5.16432) translate(23.16 0) scale(-1 1)"/>
+    </g>
+    <g transform="translate(0 0)">
+      <animateTransform attributeName="transform" type="translate" values="0 0;0 2.2;0 0" dur="8s" repeatCount="indefinite"/>
+      <path d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" fill="url(#whale-silver)" transform="translate(851.4 74.0) scale(5.16432)"/>
+      <path d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" fill="url(#sheen)" opacity="0.30" transform="translate(851.4 74.0) scale(5.16432)"/>
+    </g>
+    <g>
+      <!-- soft glow layer -->
+      <text x="600" y="149" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="88" font-weight="900" letter-spacing="12" fill="url(#wordmark)" opacity="0.55" filter="url(#glow)">YUZURU</text>
+      <!-- main animated metallic/brand-blue wordmark -->
+      <text x="600" y="149" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="88" font-weight="900" letter-spacing="12" fill="url(#wordmark)">YUZURU</text>
+      <!-- travelling white sheen -->
+      <text x="600" y="149" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="88" font-weight="900" letter-spacing="12" fill="url(#sheen)">YUZURU</text>
     </g>
 
-    <!-- Subtitle centered across full banner -->
-    <text x="600" y="232" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="4" fill="#334155">DEEPSEEK HARNESS PLUGINS</text>
-    <text x="600" y="260" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="400" letter-spacing="0.6" fill="#64748b">visual ui  ·  cost &amp; quotas  ·  multi-agent hubs  ·  local voice  ·  mcp routing</text>
+    <!-- centered editorial captions -->
+    <text x="600" y="212" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="4.4" fill="#2B3A55">DEEPSEEK HARNESS PLUGINS</text>
+    <line x1="524" y1="229" x2="676" y2="229" stroke="url(#rule)" stroke-width="1"/>
+    <text x="600" y="253" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" letter-spacing="0.9" fill="#64748B">visual ui  ·  cost &amp; quotas  ·  agents  ·  research  ·  local voice</text>
 
-    <!-- Status pill top-right -->
-    <g transform="translate(1038, 26)">
-      <rect width="132" height="28" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="url(#border-light)" stroke-width="1"/>
-      <circle cx="16" cy="14" r="3.5" fill="#10b981">
-        <animate attributeName="opacity" values="0.5;1;0.5" dur="2.4s" repeatCount="indefinite"/>
-      </circle>
-      <text x="28" y="18.5" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600" fill="#334155">DSH ^0.3.x</text>
-    </g>
+    <!-- animated blue-silver baseline -->
+    <rect x="0" y="315" width="1200" height="5" fill="url(#bottom-line)"/>
   </g>
 
-  <rect x="1" y="1" width="1198" height="318" rx="22" fill="none" stroke="url(#border-light)" stroke-width="1.2"/>
+  <rect x="1" y="1" width="1198" height="318" rx="24" fill="none" stroke="url(#border)" stroke-width="1.2"/>
 </svg>
