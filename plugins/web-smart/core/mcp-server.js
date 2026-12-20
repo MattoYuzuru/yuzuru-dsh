@@ -22,6 +22,7 @@ try {
 }
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05'
+const SUPPORTED_MCP_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18'])
 export const MCP_SERVER_INFO = Object.freeze({
   name: 'dsh-web-smart',
   version: pkgVersion,
@@ -232,6 +233,11 @@ export function createMcpHandler({
         return { content: [{ type: 'text', text: 'Error: `query` must be a non-empty string.' }], isError: true }
       }
       const rawMax = args.maxResults ?? args.limit
+      if (rawMax !== undefined && !Number.isInteger(rawMax)) {
+        recordMcpRejectedCall(name, args, 'WEB_INVALID_REQUEST')
+        onAfterToolCall?.()
+        return { content: [{ type: 'text', text: 'Error: `maxResults` must be an integer.' }], isError: true }
+      }
       const maxResults = Number.isInteger(rawMax) ? Math.max(1, Math.min(20, rawMax)) : 8
       const result = await searchProvider.search({ query, maxResults }, signal)
       onAfterToolCall?.()
@@ -248,6 +254,11 @@ export function createMcpHandler({
       const maxChars = Number.isInteger(args.maxChars)
         ? Math.max(500, Math.min(100_000, args.maxChars))
         : DEFAULT_MCP_FETCH_MAX_CHARS
+      if (args.maxChars !== undefined && !Number.isInteger(args.maxChars)) {
+        recordMcpRejectedCall(name, args, 'WEB_INVALID_REQUEST')
+        onAfterToolCall?.()
+        return { content: [{ type: 'text', text: 'Error: `maxChars` must be an integer.' }], isError: true }
+      }
       let res
       let meta = null
       if (typeof fetchProvider.fetchWithMeta === 'function') {
@@ -294,6 +305,16 @@ export function createMcpHandler({
         return { content: [{ type: 'text', text: 'Error: `url` and `focus` must be non-empty strings.' }], isError: true }
       }
       const mode = ['auto', 'local', 'llm'].includes(args.mode) ? args.mode : 'auto'
+      if (args.mode !== undefined && !['auto', 'local', 'llm'].includes(args.mode)) {
+        recordMcpRejectedCall(name, args, 'WEB_INVALID_REQUEST')
+        onAfterToolCall?.()
+        return { content: [{ type: 'text', text: 'Error: `mode` must be one of "auto", "local", or "llm".' }], isError: true }
+      }
+      if (args.maxChars !== undefined && !Number.isInteger(args.maxChars)) {
+        recordMcpRejectedCall(name, args, 'WEB_INVALID_REQUEST')
+        onAfterToolCall?.()
+        return { content: [{ type: 'text', text: 'Error: `maxChars` must be an integer.' }], isError: true }
+      }
       const maxChars = Number.isInteger(args.maxChars) ? Math.max(500, Math.min(30_000, args.maxChars)) : 8000
       const result = await extractService.extract({ url, focus, mode, maxChars }, signal)
       onAfterToolCall?.()
@@ -317,10 +338,14 @@ export function createMcpHandler({
     if (method === 'notifications/initialized' || method === 'notifications/cancelled' || method.startsWith('notifications/')) {
       return null
     }
+    if (isNotification) {
+      return null
+    }
 
     if (method === 'initialize') {
-      const clientVersion = typeof params?.protocolVersion === 'string' && params.protocolVersion.trim()
-        ? params.protocolVersion.trim()
+      const requestedVersion = typeof params?.protocolVersion === 'string' ? params.protocolVersion.trim() : ''
+      const clientVersion = SUPPORTED_MCP_PROTOCOL_VERSIONS.has(requestedVersion)
+        ? requestedVersion
         : MCP_PROTOCOL_VERSION
       return rpcResult(id, {
         protocolVersion: clientVersion,

@@ -40,6 +40,7 @@ export const DEFAULT_CONFIG = deepFreeze({
     maxRedirects: 8,
     allowCrossOriginRedirects: true,
     allowLocalhost: false,
+    allowProxyDnsDefer: false,
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
     enableGithubRewrite: true,
@@ -237,6 +238,10 @@ export function normalizeConfig(raw = {}) {
         DEFAULT_CONFIG.fetch.allowCrossOriginRedirects
       ),
       allowLocalhost: asBool(rawFetch.allowLocalhost, DEFAULT_CONFIG.fetch.allowLocalhost),
+      allowProxyDnsDefer: asBool(
+        rawFetch.allowProxyDnsDefer,
+        DEFAULT_CONFIG.fetch.allowProxyDnsDefer
+      ),
       userAgent: asString(rawFetch.userAgent, DEFAULT_CONFIG.fetch.userAgent)
         .replace(/[\r\n]+/g, ' ')
         .trim() || DEFAULT_CONFIG.fetch.userAgent,

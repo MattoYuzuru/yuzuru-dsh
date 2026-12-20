@@ -17,9 +17,11 @@ import {
 import { SmartFetchProvider } from '../core/fetch-provider.js'
 import { WebSmartHttpController } from '../core/http-controller.js'
 import { createMcpHandler } from '../core/mcp-server.js'
+import { isBypassedByNoProxy } from '../core/http-transport.js'
 import { createSafeLookup } from '../core/safe-http.js'
 import { cleanHtmlToMarkdown } from '../core/html-cleaner.js'
 import { SmartSearchProvider } from '../core/search-provider.js'
+import { WebExtractService, extractRelevantSectionsLocal } from '../core/extract-service.js'
 
 function makeTempDir(prefix = 'ws-release-security-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -55,6 +57,7 @@ test('release security: direct SSRF to loopback/metadata/private and IPv6 transi
     'http://[2002:7f00:1::]/',
     'http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/',
     'http://[2001:db8::1]/',
+    'http://[2001:2::1]/',
     'http://192.0.2.1/',
     'http://198.51.100.1/',
     'http://203.0.113.1/',
@@ -116,6 +119,7 @@ test('release security: IPv6 transition, documentation/test-net, and allowLocalh
     '[2002:a9fe:a9fe::]',
     '[2001:0:4136:e378:8000:63bf:3fff:fdd2]',
     '[2001:db8::1]',
+    '[2001:2::1]',
     '[192.0.2.1]',
     '[198.51.100.1]',
     '[203.0.113.1]',
@@ -320,6 +324,179 @@ test('release security: no personal config path by default; env/config overrides
   }
 })
 
+test('release security: proxy DNS deferral is fail-closed by default and unverified targets never reach fallbacks', async () => {
+  const fallbackUrls = []
+  const fallback = {
+    id: 'deepseek-fetch-api',
+    available: () => true,
+    ready: async () => true,
+    async fetch(req) {
+      fallbackUrls.push(req.url)
+      return {
+        url: req.url,
+        statusCode: 200,
+        body: { kind: 'text', content: 'fallback content long enough to be accepted by the provider check' },
+        truncated: false,
+      }
+    },
+  }
+  const makeDeferredProvider = (fetchConfig, sessionFetch) => {
+    const provider = new SmartFetchProvider({
+      config: {
+        fetch: {
+          fallbackProviders: ['deepseek-fetch-api'],
+          enableJinaFallback: true,
+          ...fetchConfig,
+        },
+      },
+      webService: { fetchProviders: new Map([['deepseek-fetch-api', fallback]]) },
+      dnsLookup: async () => {
+        throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' })
+      },
+    })
+    provider._getSession = async () => ({
+      mode: 'proxy-test',
+      willUseProxy: async () => true,
+      fetch: sessionFetch,
+      close: async () => {},
+    })
+    return provider
+  }
+
+  // 1. Default: proxy-deferred DNS failure fails closed before any network request or fallback.
+  let requests = []
+  const p1 = makeDeferredProvider({}, async (url) => {
+    requests.push(String(url))
+    return new Response('proxied', { status: 200, headers: { 'content-type': 'text/plain' } })
+  })
+  await assert.rejects(
+    () => p1.fetch({ url: 'https://intranet.corp.company/secret?token=SUPERSECRET' }),
+    (err) => err.code === 'WEB_PROVIDER_ERROR'
+  )
+  assert.equal(requests.length, 0)
+  assert.equal(fallbackUrls.length, 0)
+
+  // 2. Explicit opt-in: proxy attempt is made, transport failure still must not forward the unverified URL.
+  requests = []
+  const p2 = makeDeferredProvider({ allowProxyDnsDefer: true }, async (url) => {
+    requests.push(String(url))
+    throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+  })
+  await assert.rejects(
+    () => p2.fetch({ url: 'https://intranet.corp.company/secret?token=SUPERSECRET' }),
+    (err) => err.code === 'WEB_PROVIDER_ERROR'
+  )
+  assert.deepEqual(requests, ['https://intranet.corp.company/secret?token=SUPERSECRET'])
+  assert.equal(fallbackUrls.length, 0)
+
+  // 3. Redirect targets that are proxy-deferred also stay ineligible for fallback/Jina.
+  requests = []
+  const p3 = makeDeferredProvider({ allowProxyDnsDefer: true }, async (url) => {
+    requests.push(String(url))
+    if (requests.length === 1) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://intranet2.corp/secret?token=REDIRECTTOKEN' },
+      })
+    }
+    throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+  })
+  await assert.rejects(
+    () => p3.fetch({ url: 'https://public-start.example/start' }),
+    (err) => err.code === 'WEB_PROVIDER_ERROR'
+  )
+  assert.deepEqual(requests, [
+    'https://public-start.example/start',
+    'https://intranet2.corp/secret?token=REDIRECTTOKEN',
+  ])
+  assert.equal(requests.some((url) => url.includes('r.jina.ai')), false)
+  assert.equal(fallbackUrls.length, 0)
+})
+
+test('release security: NO_PROXY wildcard/IPv6/port parity and pinned direct transport under env proxies', async () => {
+  assert.equal(isBypassedByNoProxy('localhost', { NO_PROXY: '*.localhost' }, '3000'), true)
+  assert.equal(isBypassedByNoProxy('api.localhost', { NO_PROXY: '*.localhost' }, '3000'), true)
+  assert.equal(isBypassedByNoProxy('127.0.0.1', { NO_PROXY: '*.0.0.1' }, '3000'), true)
+  assert.equal(isBypassedByNoProxy('::1', { NO_PROXY: '[::1]' }, '443'), true)
+  assert.equal(
+    isBypassedByNoProxy('2606:4700:4700::1111', { NO_PROXY: '[2606:4700:4700::1111]:443' }, '443'),
+    true
+  )
+  assert.equal(
+    isBypassedByNoProxy('2606:4700:4700::1111', { NO_PROXY: '[2606:4700:4700::1111]:443' }, '80'),
+    false
+  )
+  assert.equal(isBypassedByNoProxy('localhost', { NO_PROXY: 'localhost:80' }, '3000'), false)
+  assert.equal(isBypassedByNoProxy('localhost', { NO_PROXY: 'localhost:80' }, '80'), true)
+  assert.equal(isBypassedByNoProxy('evil-localhost.example', { NO_PROXY: '*.localhost' }, '443'), false)
+  assert.equal(isBypassedByNoProxy('example.com', { no_proxy: 'example.com', NO_PROXY: '' }, '443'), true)
+
+  let hits = 0
+  await withHttpServer(
+    (_req, res) => {
+      hits += 1
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('pinned direct')
+    },
+    async ({ port }) => {
+      const saved = {
+        NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY,
+        HTTP_PROXY: process.env.HTTP_PROXY,
+        HTTPS_PROXY: process.env.HTTPS_PROXY,
+        NO_PROXY: process.env.NO_PROXY,
+        fetch: globalThis.fetch,
+      }
+      let unpinnedCalls = 0
+      try {
+        process.env.NODE_USE_ENV_PROXY = '1'
+        process.env.HTTP_PROXY = 'http://127.0.0.1:9'
+        process.env.HTTPS_PROXY = 'http://127.0.0.1:9'
+        process.env.NO_PROXY = '*.localhost,*.rebind.test'
+        globalThis.fetch = async () => {
+          unpinnedCalls += 1
+          return new Response('unpinned', { status: 200 })
+        }
+
+        // Wildcard NO_PROXY host uses pinned direct transport, never unpinned global fetch.
+        const localProvider = new SmartFetchProvider({
+          config: { fetch: { allowLocalhost: true, fallbackProviders: [] } },
+          dnsLookup: async (host) => {
+            assert.equal(host, 'localhost')
+            return [{ address: '127.0.0.1', family: 4 }]
+          },
+        })
+        const res = await localProvider.fetch({ url: `http://localhost:${port}/direct` })
+        assert.equal(res.body.content, 'pinned direct')
+        assert.equal(hits, 1)
+        assert.equal(unpinnedCalls, 0)
+
+        // Rebinding hostname covered by a NO_PROXY wildcard still goes through the pinned lookup and is blocked.
+        let calls = 0
+        const rebindingProvider = new SmartFetchProvider({
+          config: { fetch: { fallbackProviders: [] } },
+          dnsLookup: async () => {
+            calls += 1
+            if (calls === 1) return [{ address: '93.184.216.34', family: 4 }]
+            return [{ address: '127.0.0.1', family: 4 }]
+          },
+        })
+        await assert.rejects(
+          () => rebindingProvider.fetch({ url: `http://rebind.test:${port}/secret` }),
+          (err) => err.code === 'WEB_BLOCKED_URL'
+        )
+        assert.equal(hits, 1)
+        assert.equal(unpinnedCalls, 0)
+      } finally {
+        for (const key of ['NODE_USE_ENV_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']) {
+          if (saved[key] === undefined) delete process.env[key]
+          else process.env[key] = saved[key]
+        }
+        globalThis.fetch = saved.fetch
+      }
+    }
+  )
+})
+
 test('release security: Gemini API requests reject redirects, cap response bodies, and redact keys', async () => {
   let seenRedirect
   const okClient = new GeminiWebClient({}, {
@@ -343,11 +520,30 @@ test('release security: Gemini API requests reject redirects, cap response bodie
     () => hugeClient.groundedSearch({ query: 'oversized body' }),
     (err) => err.code === 'WEB_FETCH_TOO_LARGE' && !err.message.includes('secret-key-1234')
   )
+
+  const causeClient = new GeminiWebClient({}, {
+    env: { GEMINI_API_KEY: 'secret-key-1234' },
+    quotaStatePath: null,
+    fetchImpl: async () => {
+      const cause = new Error('network failure with secret-key-1234')
+      cause.code = 'ECONNRESET'
+      throw cause
+    },
+  })
+  await assert.rejects(
+    () => causeClient.groundedSearch({ query: 'cause redaction' }),
+    (err) =>
+      !err.message.includes('secret-key-1234') &&
+      !String(err.cause?.message ?? '').includes('secret-key-1234') &&
+      !String(err.cause?.stack ?? '').includes('secret-key-1234') &&
+      err.cause?.code === 'ECONNRESET'
+  )
 })
 
 test('release security: HTTP config API bounds request bodies and strips filesystem/allowLocalhost mutations', async () => {
   const config = normalizeConfig({ cache: { persistDir: null } })
   assert.equal(config.fetch.allowLocalhost, false)
+  assert.equal(config.fetch.allowProxyDnsDefer, false)
   const updates = []
   const controller = new WebSmartHttpController({
     getConfig: () => config,
@@ -373,7 +569,7 @@ test('release security: HTTP config API bounds request bodies and strips filesys
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         config: {
-          fetch: { allowLocalhost: true, enableJinaFallback: true },
+          fetch: { allowLocalhost: true, allowProxyDnsDefer: true, enableJinaFallback: true },
           cache: { persistDir: '/tmp/attacker-cache' },
           search: { googleGrounding: { configDir: '/tmp/attacker-config' } },
         },
@@ -383,6 +579,7 @@ test('release security: HTTP config API bounds request bodies and strips filesys
   assert.equal(res.status, 200)
   assert.equal(updates.length, 1)
   assert.equal('allowLocalhost' in updates[0].fetch, false)
+  assert.equal('allowProxyDnsDefer' in updates[0].fetch, false)
   assert.equal('persistDir' in updates[0].cache, false)
   assert.equal('configDir' in updates[0].search.googleGrounding, false)
   assert.equal(updates[0].fetch.enableJinaFallback, true)
@@ -506,4 +703,154 @@ test('release security: MCP search output carries an untrusted-content notice an
   )
   assert.doesNotMatch(cleaned.markdown, /file:\/\/|data:text\/html/)
   assert.match(cleaned.markdown, /\[Docs\]\(\/docs\/ok\)/)
+})
+
+test('release security: MCP rejects wrong-typed optional args, negotiates versions, and ignores notification tool calls', async () => {
+  let calls = 0
+  const { handleMessage } = createMcpHandler({
+    searchProvider: {
+      async search() {
+        calls += 1
+        return { sources: [], truncated: false }
+      },
+    },
+    fetchProvider: {
+      async fetch() {
+        calls += 1
+        return { url: 'https://x.example', statusCode: 200, body: { kind: 'text', content: 'ok' }, truncated: false }
+      },
+    },
+    extractService: {
+      async extract() {
+        calls += 1
+        return { content: 'ok', url: 'https://x.example', focus: 'f' }
+      },
+    },
+  })
+
+  const init = await handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '1999-01-01' },
+  })
+  assert.equal(init.result.protocolVersion, '2024-11-05')
+
+  const badFetch = await handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'smart_web_fetch', arguments: { url: 'https://x.example', maxChars: 'bad' } },
+  })
+  assert.equal(badFetch.result.isError, true)
+  assert.match(badFetch.result.content[0].text, /maxChars/)
+
+  const badExtract = await handleMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'smart_web_extract', arguments: { url: 'https://x.example', focus: 'f', mode: 'weird' } },
+  })
+  assert.equal(badExtract.result.isError, true)
+  assert.match(badExtract.result.content[0].text, /mode/)
+
+  const badSearch = await handleMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'smart_web_search', arguments: { query: 'q', maxResults: 'ten' } },
+  })
+  assert.equal(badSearch.result.isError, true)
+  assert.match(badSearch.result.content[0].text, /maxResults/)
+
+  const notificationCall = await handleMessage({
+    jsonrpc: '2.0',
+    method: 'tools/call',
+    params: { name: 'smart_web_search', arguments: { query: 'notification' } },
+  })
+  assert.equal(notificationCall, null)
+  assert.equal(calls, 0, 'Invalid or notification tool calls must not invoke providers')
+})
+
+test('release security: malformed XML extraction is linear-bounded and cached LLM extraction is not served when LLM is disabled', async () => {
+  const malformed = `<?xml version="1.0"?>${'<item>'.repeat(70_000)}`
+  const start = performance.now()
+  const xmlResult = extractRelevantSectionsLocal(malformed, 'price table', { maxChars: 8000 })
+  const elapsed = performance.now() - start
+  assert.equal(typeof xmlResult.text, 'string')
+  assert.ok(elapsed < 2000, `Malformed XML extraction took too long: ${elapsed}ms`)
+
+  const cache = new SmartWebCache({ enabled: true, persistDir: null })
+  const longText = `# Guide\n\n${'Pricing details and quotas for the service. '.repeat(200)}`
+  let fetchCalls = 0
+  let llmCalls = 0
+  const fetchProvider = {
+    async fetchWithMeta({ url }) {
+      fetchCalls += 1
+      return {
+        result: { url, statusCode: 200, body: { kind: 'text', content: longText }, truncated: false },
+        snapshotPath: null,
+      }
+    },
+  }
+  const gemini = {
+    isConfigured: () => true,
+    async extractFocused() {
+      llmCalls += 1
+      return { summary: 'LLM summary of pricing.' }
+    },
+  }
+  const llmEnabled = new WebExtractService({
+    config: { extract: { useLlmWhenAvailable: true, maxOutputChars: 500 } },
+    fetchProvider,
+    geminiClient: gemini,
+    cache,
+  })
+  const first = await llmEnabled.extract({ url: 'https://example.com/policy', focus: 'pricing', mode: 'auto', maxChars: 500 })
+  assert.equal(first.modeUsed, 'llm')
+  assert.equal(llmCalls, 1)
+
+  const llmDisabled = new WebExtractService({
+    config: { extract: { useLlmWhenAvailable: false, maxOutputChars: 500 } },
+    fetchProvider,
+    geminiClient: gemini,
+    cache,
+  })
+  const second = await llmDisabled.extract({ url: 'https://example.com/policy', focus: 'pricing', mode: 'auto', maxChars: 500 })
+  assert.notEqual(second.content, 'LLM summary of pricing.')
+  assert.equal(second.modeUsed, 'local')
+  assert.equal(llmCalls, 1)
+  assert.ok(fetchCalls >= 1)
+})
+
+test('release security: empty fallback results do not short-circuit the next fallback provider', async () => {
+  const calls = []
+  const makeFallback = (id, result) => ({
+    id,
+    available: () => true,
+    ready: async () => true,
+    async search() {
+      calls.push(id)
+      return result
+    },
+  })
+  const provider = new SmartSearchProvider({
+    config: { search: { policy: 'deepseek-first', fallbackProviders: ['empty-fb', 'good-fb'] } },
+    webService: {
+      searchProviders: new Map([
+        ['empty-fb', makeFallback('empty-fb', { sources: [], truncated: false })],
+        [
+          'good-fb',
+          makeFallback('good-fb', {
+            sources: [{ url: 'https://good.example/result', title: 'Good' }],
+            truncated: false,
+          }),
+        ],
+      ]),
+    },
+  })
+  const res = await provider.searchWithMeta({ query: 'fallback retry' })
+  assert.deepEqual(calls, ['empty-fb', 'good-fb'])
+  assert.equal(res.provider, 'good-fb')
+  assert.equal(res.result.sources[0].url, 'https://good.example/result')
 })

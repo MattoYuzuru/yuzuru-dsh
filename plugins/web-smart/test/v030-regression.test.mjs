@@ -549,12 +549,19 @@ test('v0.3.0: SmartFetchProvider transport cause diagnostics, 1x transient retry
   assert.equal(await isProxyActive('internal.corp', { env: { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: '.corp' }, getGlobalDispatcher: () => null }), false)
   class ProxyAgent {}
   assert.equal(await isProxyActive('example.com', { env: {}, getGlobalDispatcher: () => new ProxyAgent() }), true)
+  const proxyDeferredDefault = await checkDnsSafety('external.example', {
+    proxyActive: true,
+    dnsLookup: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+  })
+  assert.equal(proxyDeferredDefault.allowed, false)
   const proxyDeferred = await checkDnsSafety('external.example', {
     proxyActive: true,
+    allowProxyDnsDefer: true,
     dnsLookup: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
   })
   assert.equal(proxyDeferred.allowed, true)
   assert.equal(proxyDeferred.proxyDeferred, true)
+  assert.equal(proxyDeferred.dnsVerified, false)
 
   // 3. ArXiv pre-2007 category-slash IDs & trailing slashes + GitHub .git strip
   assert.equal(rewriteUrlForAdapter('https://arxiv.org/abs/cs/0601001').adapter, 'arxiv')

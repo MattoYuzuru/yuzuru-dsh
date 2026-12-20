@@ -52,27 +52,46 @@ export async function resolveDefaultFetch() {
 }
 
 /**
- * Check whether `hostname` matches a `NO_PROXY` / `no_proxy` bypass pattern.
+ * Check whether `hostname` (and optional port) matches a `NO_PROXY` / `no_proxy`
+ * bypass pattern. Supports `*`, leading-dot domains, `*.domain` wildcards,
+ * bracketed IPv6 entries, and optional port-specific entries.
  *
  * @param {string} hostname
  * @param {Record<string, string | undefined>} [env=process.env]
+ * @param {string | number} [port='']
  * @returns {boolean}
  */
-export function isBypassedByNoProxy(hostname, env = process.env) {
-  const rawNoProxy = env?.NO_PROXY || env?.no_proxy || '';
+export function isBypassedByNoProxy(hostname, env = process.env, port = '') {
+  const rawNoProxy = env?.no_proxy || env?.NO_PROXY || '';
   if (typeof rawNoProxy !== 'string' || !rawNoProxy.trim()) return false;
   const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return false;
+  const targetPort = port === undefined || port === null ? '' : String(port).trim();
 
   for (const part of rawNoProxy.split(',')) {
     const rule = part.trim().toLowerCase();
     if (!rule) continue;
     if (rule === '*') return true;
-    const ruleHost = rule
-      .replace(/^\[([^\]]+)\](?::\d+)?$/, '$1')
-      .replace(/:\d+$/, '')
-      .replace(/^\./, '')
-      .replace(/^\[|\]$/g, '');
+    let ruleHost = rule;
+    let rulePort = '';
+    const bracketMatch = /^\[([^\]]+)\](?::(\d+))?$/.exec(rule);
+    if (bracketMatch) {
+      ruleHost = bracketMatch[1];
+      rulePort = bracketMatch[2] || '';
+    } else if (/^[^:]+:\d+$/.test(rule)) {
+      const idx = rule.lastIndexOf(':');
+      ruleHost = rule.slice(0, idx);
+      rulePort = rule.slice(idx + 1);
+    }
+    ruleHost = ruleHost.replace(/^\[|\]$/g, '');
+    if (!ruleHost) continue;
+    if (rulePort && targetPort && rulePort !== targetPort) continue;
+    if (ruleHost.startsWith('*.')) {
+      const suffix = ruleHost.slice(2).replace(/^\./, '');
+      if (suffix && (host === suffix || host.endsWith(`.${suffix}`))) return true;
+      continue;
+    }
+    ruleHost = ruleHost.replace(/^\./, '');
     if (!ruleHost) continue;
     if (host === ruleHost || host.endsWith(`.${ruleHost}`)) return true;
   }
@@ -142,22 +161,6 @@ export function isProxyDispatcher(dispatcher) {
   if (/proxy/i.test(ctorName)) return true;
   if (typeof dispatcher.proxyUri === 'string' || dispatcher.proxyAgent) return true;
   return false;
-}
-
-/**
- * Whether Node's built-in fetch is configured to honor HTTP(S)_PROXY env vars
- * (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`).
- *
- * @param {Record<string, string | undefined>} [env=process.env]
- * @param {string[]} [execArgv=process.execArgv]
- * @returns {boolean}
- */
-export function isNodeEnvProxyEnabled(env = process.env, execArgv = process.execArgv) {
-  const flag = env?.NODE_USE_ENV_PROXY;
-  if (flag === '1' || String(flag).toLowerCase() === 'true') return true;
-  if (Array.isArray(execArgv) && execArgv.includes('--use-env-proxy')) return true;
-  const nodeOptions = String(env?.NODE_OPTIONS ?? '');
-  return /(?:^|\s)--use-env-proxy(?:\s|$)/.test(nodeOptions);
 }
 
 /** @type {Map<string, { addresses: Array<{ address: string, family: number }>, expiresAt: number }>} */

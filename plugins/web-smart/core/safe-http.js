@@ -7,11 +7,12 @@
  * callback. This closes the check-then-fetch DNS rebinding (TOCTOU) gap:
  * the address validated is the address connected to.
  *
- * Inside DeepSeek Harness Host, `undici` is loaded dynamically and a
- * short-lived `Agent` with the validating lookup is used for direct requests
- * (honoring an active proxy dispatcher through its normal remote DNS path).
- * In standalone Node environments without `undici`, the same validating lookup
- * is applied to `node:http` / `node:https` requests.
+ * Inside DeepSeek Harness Host, `undici` is loaded dynamically: a short-lived
+ * `Agent` with the validating lookup is used for direct requests, and explicit
+ * `ProxyAgent` instances built from environment proxy variables are used only
+ * for public hosts that are not covered by `NO_PROXY` (never an unpinned
+ * global fetch). In standalone Node environments without `undici`, the same
+ * validating lookup is applied to direct `node:http` / `node:https` requests.
  *
  * @module @local/dsh-web-smart/core/safe-http
  */
@@ -19,13 +20,10 @@
 import http from 'node:http'
 import https from 'node:https'
 import { Readable } from 'node:stream'
-import { checkDnsSafety, isBlockedHostname } from './adapters.js'
+import { checkDnsSafety, classifyHostname, isBlockedHostname } from './adapters.js'
 import {
   defaultDnsLookup,
   isBypassedByNoProxy,
-  isNodeEnvProxyEnabled,
-  isProxyActive,
-  isProxyDispatcher,
   loadUndiciModule,
 } from './http-transport.js'
 
@@ -38,6 +36,43 @@ function blockedError(message, code = 'WEB_BLOCKED_URL') {
   const err = new Error(message)
   err.code = code
   return err
+}
+
+function pickEnv(env, lowerName, upperName) {
+  for (const name of [lowerName, upperName]) {
+    const value = env?.[name]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+function effectivePort(url) {
+  return url.port || (url.protocol === 'https:' ? '443' : '80')
+}
+
+/**
+ * Resolve the explicit HTTP(S) proxy URL for a target URL from environment
+ * variables. Loopback/private targets and NO_PROXY matches return null. Only
+ * HTTP(S) proxy URLs are supported; unsupported schemes are treated as direct
+ * (and every direct connection still uses the pinned validating lookup).
+ */
+function resolveProxyUrlFor(url, env) {
+  if (!(url instanceof URL)) return null
+  if (classifyHostname(url.hostname) !== 'public') return null
+  if (isBypassedByNoProxy(url.hostname, env, effectivePort(url))) return null
+  const httpProxy = pickEnv(env, 'http_proxy', 'HTTP_PROXY')
+  const httpsProxy = pickEnv(env, 'https_proxy', 'HTTPS_PROXY')
+  const allProxy = pickEnv(env, 'all_proxy', 'ALL_PROXY')
+  const raw = url.protocol === 'https:' ? (httpsProxy || allProxy) : (httpProxy || allProxy)
+  if (!raw) return null
+  let proxyUrl
+  try {
+    proxyUrl = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : `http://${raw}`)
+  } catch {
+    return null
+  }
+  if (proxyUrl.protocol !== 'http:' && proxyUrl.protocol !== 'https:') return null
+  return proxyUrl.toString()
 }
 
 /**
@@ -224,14 +259,6 @@ export async function createSafeFetchSession({
 } = {}) {
   const lookup = createSafeLookup({ dnsLookup, allowLocalhost })
   const mod = await loadUndiciModule()
-  let dispatcherIsProxy = false
-  try {
-    if (mod && typeof mod.getGlobalDispatcher === 'function') {
-      dispatcherIsProxy = isProxyDispatcher(mod.getGlobalDispatcher())
-    }
-  } catch {
-    dispatcherIsProxy = false
-  }
 
   if (mod && typeof mod.fetch === 'function' && typeof mod.Agent === 'function') {
     let agent = null
@@ -242,67 +269,87 @@ export async function createSafeFetchSession({
     }
     if (agent) {
       let closed = false
-      const usesProxyFor = (hostname) =>
-        dispatcherIsProxy && !isBypassedByNoProxy(hostname, env)
-      const fetchImpl = async (urlInput, init = {}) => {
-        const hostname = stripBrackets(new URL(String(urlInput)).hostname)
-        if (usesProxyFor(hostname)) {
-          return await mod.fetch(urlInput, init)
+      const proxyAgents = new Map()
+      const getProxyAgent = (proxyUrl) => {
+        const existing = proxyAgents.get(proxyUrl)
+        if (existing) return existing
+        if (typeof mod.ProxyAgent !== 'function') {
+          throw blockedError(
+            'Proxy is configured but undici ProxyAgent is unavailable',
+            'WEB_BLOCKED_URL'
+          )
         }
-        return await mod.fetch(urlInput, { ...init, dispatcher: agent })
+        let proxyAgent = null
+        try {
+          proxyAgent = new mod.ProxyAgent({ uri: proxyUrl })
+        } catch {
+          try {
+            proxyAgent = new mod.ProxyAgent(proxyUrl)
+          } catch {
+            proxyAgent = null
+          }
+        }
+        if (!proxyAgent) {
+          throw blockedError('Proxy is configured but the proxy agent could not be created', 'WEB_BLOCKED_URL')
+        }
+        proxyAgents.set(proxyUrl, proxyAgent)
+        return proxyAgent
+      }
+      const proxyUrlFor = (urlInput) => {
+        const parsed = urlInput instanceof URL ? urlInput : new URL(String(urlInput))
+        return resolveProxyUrlFor(parsed, env)
+      }
+      const usesProxyFor = (urlOrHostname) => {
+        if (urlOrHostname instanceof URL) return Boolean(resolveProxyUrlFor(urlOrHostname, env))
+        if (typeof urlOrHostname === 'string') {
+          if (/^https?:\/\//i.test(urlOrHostname)) {
+            try {
+              return Boolean(resolveProxyUrlFor(new URL(urlOrHostname), env))
+            } catch {
+              return false
+            }
+          }
+          const hostClass = classifyHostname(urlOrHostname)
+          if (hostClass !== 'public') return false
+          if (isBypassedByNoProxy(urlOrHostname, env)) return false
+          return Boolean(
+            pickEnv(env, 'http_proxy', 'HTTP_PROXY') ||
+            pickEnv(env, 'https_proxy', 'HTTPS_PROXY') ||
+            pickEnv(env, 'all_proxy', 'ALL_PROXY')
+          )
+        }
+        return false
+      }
+      const fetchImpl = async (urlInput, init = {}) => {
+        const parsed = urlInput instanceof URL ? urlInput : new URL(String(urlInput))
+        const proxyUrl = proxyUrlFor(parsed)
+        if (proxyUrl) {
+          return await mod.fetch(parsed.toString(), { ...init, dispatcher: getProxyAgent(proxyUrl) })
+        }
+        return await mod.fetch(parsed.toString(), { ...init, dispatcher: agent })
       }
       const close = async () => {
         if (closed) return
         closed = true
-        try {
-          await agent.destroy?.()
-        } catch {
-          // Best-effort socket teardown.
-        }
-        try {
-          await agent.close?.()
-        } catch {
-          // Best-effort agent close.
+        for (const current of [agent, ...proxyAgents.values()]) {
+          try {
+            await current.destroy?.()
+          } catch {
+            // Best-effort socket teardown.
+          }
+          try {
+            await current.close?.()
+          } catch {
+            // Best-effort agent close.
+          }
         }
       }
       return {
-        mode: dispatcherIsProxy ? 'undici-proxy-aware' : 'undici-pinned',
+        mode: 'undici-pinned',
         fetch: fetchImpl,
-        willUseProxy: async (hostname) => usesProxyFor(stripBrackets(hostname)),
+        willUseProxy: async (urlOrHostname) => usesProxyFor(urlOrHostname),
         close,
       }
-    }
-  }
-
-  if (mod && typeof mod.fetch === 'function' && dispatcherIsProxy) {
-    const usesProxyFor = (hostname) =>
-      dispatcherIsProxy && !isBypassedByNoProxy(stripBrackets(hostname), env)
-    return {
-      mode: 'undici-proxy',
-      fetch: async (urlInput, init = {}) => {
-        const hostname = stripBrackets(new URL(String(urlInput)).hostname)
-        if (usesProxyFor(hostname)) return await mod.fetch(urlInput, init)
-        return await nodePinnedFetch(urlInput, init, { lookup, allowLocalhost })
-      },
-      willUseProxy: async (hostname) => usesProxyFor(hostname),
-      close: async () => {},
-    }
-  }
-
-  if (isNodeEnvProxyEnabled(env)) {
-    const usesProxyFor = async (hostname) =>
-      isProxyActive(stripBrackets(hostname), { env, getGlobalDispatcher: () => null })
-    return {
-      mode: 'node-env-proxy',
-      fetch: async (urlInput, init = {}) => {
-        const hostname = stripBrackets(new URL(String(urlInput)).hostname)
-        if (await usesProxyFor(hostname)) {
-          return await globalThis.fetch(urlInput, init)
-        }
-        return await nodePinnedFetch(urlInput, init, { lookup, allowLocalhost })
-      },
-      willUseProxy: usesProxyFor,
-      close: async () => {},
     }
   }
 

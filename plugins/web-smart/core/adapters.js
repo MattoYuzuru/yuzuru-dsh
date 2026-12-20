@@ -209,6 +209,7 @@ function classifyIpv6(ipv6) {
 
 	// Teredo (2001:0000::/32) and documentation/ORCHID transition ranges.
 	if (g[0] === 0x2001 && g[1] === 0x0000) return "private"; // Teredo
+	if (g[0] === 0x2001 && g[1] === 0x0002) return "private"; // benchmarking 2001:2::/48
 	if (g[0] === 0x2001 && g[1] === 0x0db8) return "private"; // documentation 2001:db8::/32
 	if (g[0] === 0x2001 && ((g[1] & 0xfff0) === 0x0010 || (g[1] & 0xfff0) === 0x0020)) return "private";
 
@@ -366,7 +367,13 @@ export function isSafeRedirect(fromUrl, toUrl, { allowCrossOrigin = true, maxLen
  */
 export async function checkDnsSafety(
 	hostname,
-	{ dnsLookup = defaultDnsLookup, timeoutMs = 3000, proxyActive, allowLocalhost = false } = {}
+	{
+		dnsLookup = defaultDnsLookup,
+		timeoutMs = 3000,
+		proxyActive,
+		allowLocalhost = false,
+		allowProxyDnsDefer = false
+	} = {}
 ) {
 	const normalized = normalizeHostname(hostname);
 	if (!normalized) {
@@ -389,13 +396,14 @@ export async function checkDnsSafety(
 		return {
 			allowed: true,
 			isPrivateHost: hostClass === "local",
+			dnsVerified: true,
 			addresses: [{ address: ipv4Octets ? normalized : ipv6Base, family: ipv4Octets ? 4 : 6 }]
 		};
 	}
 
 	if (typeof dnsLookup !== "function") {
-		if (proxyActive === true) {
-			return { allowed: true, isPrivateHost: false, proxyDeferred: true };
+		if (proxyActive === true && allowProxyDnsDefer === true) {
+			return { allowed: true, isPrivateHost: false, proxyDeferred: true, dnsVerified: false };
 		}
 		return {
 			allowed: false,
@@ -412,8 +420,8 @@ export async function checkDnsSafety(
 	try {
 		records = await dnsLookup(hostname, { all: true, verbatim: true, timeoutMs });
 	} catch (error) {
-		if (await checkProxyActive()) {
-			return { allowed: true, isPrivateHost: false, proxyDeferred: true };
+		if ((await checkProxyActive()) && allowProxyDnsDefer === true) {
+			return { allowed: true, isPrivateHost: false, proxyDeferred: true, dnsVerified: false };
 		}
 		const code = typeof error?.code === "string" && error.code ? error.code : "DNS_ERROR";
 		const detail = error instanceof Error ? error.message : String(error);
@@ -440,8 +448,8 @@ export async function checkDnsSafety(
 	}
 
 	if (validAddresses.length === 0) {
-		if (await checkProxyActive()) {
-			return { allowed: true, isPrivateHost: false, proxyDeferred: true };
+		if ((await checkProxyActive()) && allowProxyDnsDefer === true) {
+			return { allowed: true, isPrivateHost: false, proxyDeferred: true, dnsVerified: false };
 		}
 		return {
 			allowed: false,
@@ -469,7 +477,7 @@ export async function checkDnsSafety(
 		validated.push({ address: normalizedAddr, family });
 	}
 
-	return { allowed: true, isPrivateHost: false, addresses: validated };
+	return { allowed: true, isPrivateHost: false, dnsVerified: true, addresses: validated };
 }
 
 /**

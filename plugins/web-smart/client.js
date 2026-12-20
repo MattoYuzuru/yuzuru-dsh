@@ -1,7 +1,7 @@
 /**
  * Browser half of `@local/dsh-web-smart`.
  *
- * Registers natively in DeepSeek Harness 0.2.2-rc.5:
+ * Registers natively in DeepSeek Harness 0.3.x:
  *  - `plugins.bundle.config` (key: '@local/dsh-web-smart') — full observability,
  *    search policy & Google Grounding quota/cooldown management, fetch/extract/MCP
  *    toggles, provider status diagnostics, quick Test Bench, and recent activity table.

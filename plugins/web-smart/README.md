@@ -59,6 +59,7 @@ Defaults are shipped in [`cordis.patch.yml`](./cordis.patch.yml). Configuration 
 | `fetch.maxRedirects` | `8` | Redirect hop limit |
 | `fetch.allowCrossOriginRedirects` | `true` | Allow public cross-origin redirects |
 | `fetch.allowLocalhost` | `false` | Opt-in for loopback literals/`localhost` only; private, link-local, metadata and IPv6 transition targets stay blocked |
+| `fetch.allowProxyDnsDefer` | `false` | Opt-in: allow an active proxy to resolve public hostnames whose local DNS lookup fails/returns no addresses; deferred targets are never sent to fallbacks |
 | `fetch.enableGithubRewrite`, `enableArxivAdapter`, `enablePdfExtract`, `enableReadability`, `enableSpaFallback` | `true` | Feature toggles |
 | `fetch.enableJinaFallback` | `false` | Opt-in external `r.jina.ai` fallback for public URLs |
 | `fetch.fallbackProviders` | `["deepseek-fetch-api"]` | Registered DSH fetch fallback providers |
@@ -72,7 +73,7 @@ Defaults are shipped in [`cordis.patch.yml`](./cordis.patch.yml). Configuration 
 | `cache.maxDiskEntries` | `512` | Per-namespace disk entry bound |
 | `mcp.enabled` | `true` | Allow tool calls from the standalone MCP process |
 
-Runtime changes made from the plugin UI are persisted through `ctx.configEditor` and mirrored to `<persistDir>/runtime-config.json` (mode `0600`) for standalone MCP processes. The Host HTTP config endpoint explicitly rejects mutations of `cache.persistDir`, `search.googleGrounding.configDir`, and `fetch.allowLocalhost`; set those fields only in the profile configuration file.
+Runtime changes made from the plugin UI are persisted through `ctx.configEditor` and mirrored to `<persistDir>/runtime-config.json` (mode `0600`) for standalone MCP processes. The Host HTTP config endpoint explicitly rejects mutations of `cache.persistDir`, `search.googleGrounding.configDir`, `fetch.allowLocalhost`, and `fetch.allowProxyDnsDefer`; set those fields only in the profile configuration file.
 
 ## Credentials and environment variables
 
@@ -122,7 +123,7 @@ mcpServers:
       DSH_WEB_SMART_CACHE_DIR: "${HOME}/.dsh/cache/web-smart"
 ```
 
-Exposed tools: `smart_web_search`, `smart_web_fetch` (default output cap 20,000 chars), and `smart_web_extract` (default 8,000 chars). The server validates tool arguments strictly, supports `initialize`, `tools/list`, `tools/call`, `ping`, and `notifications/cancelled` cancellation, enforces `mcp.enabled`, hot-reloads `<persistDir>/runtime-config.json`, and exports `mcp-telemetry.json`.
+Exposed tools: `smart_web_search`, `smart_web_fetch` (default output cap 20,000 chars), and `smart_web_extract` (default 8,000 chars). The server rejects unknown keys and wrong-typed optional arguments (`maxChars`, `maxResults`, `mode`), clamps integer bounds, negotiates a supported protocol version, returns no response for JSON-RPC notifications, supports `initialize`, `tools/list`, `tools/call`, `ping`, and `notifications/cancelled` cancellation, enforces `mcp.enabled`, hot-reloads `<persistDir>/runtime-config.json`, and exports `mcp-telemetry.json`.
 
 PDF text extraction requires the `pdftotext` binary from Poppler (`brew install poppler` on macOS, or the distribution package on Linux). It is optional: without it, non-PDF fetching and extraction continue to work and PDF requests return a clear `WEB_UNSUPPORTED_CONTENT_TYPE` error.
 
@@ -130,7 +131,8 @@ PDF text extraction requires the `pdftotext` binary from Poppler (`brew install 
 
 - **URL validation**: only `http:` and `https:` URLs are accepted; embedded URL credentials are rejected; URLs are length-bounded; redirects are followed manually with revalidation at every hop.
 - **Blocked host classes**: loopback/`localhost` (unless `fetch.allowLocalhost: true`), RFC1918 private networks, link-local and cloud metadata (`169.254.0.0/16`), CGNAT (`100.64.0.0/10`), multicast, reserved, documentation and benchmarking ranges, `.local` / `.internal` / `.home.arpa` names, IPv6 ULA, link-local, site-local, multicast, discard, IPv4-compatible/mapped/translated IPv6, NAT64, 6to4 with embedded private IPv4, Teredo, and ORCHID ranges. Non-canonical IPv4 forms (decimal, hexadecimal, octal, short) are normalized and blocked; `allowLocalhost` never relaxes private, metadata, or IPv6-transition ranges.
-- **DNS pinning and rebinding defense**: before a request, every resolved A/AAAA address must be public (any private address fails closed). The actual socket connection then uses a validating `lookup` callback that returns only validated addresses and rejects private or mixed results, so the address checked is the address connected to (no check-then-fetch TOCTOU). DSH Host uses a short-lived `undici` `Agent` with this lookup; standalone Node uses `node:http`/`node:https` with the same lookup. If a proxy dispatcher is active, the proxy is used only for hosts not covered by `NO_PROXY`; direct/`NO_PROXY` hosts go through the pinned lookup, and local DNS errors fail closed.
+- **DNS pinning and rebinding defense**: before a request, every resolved A/AAAA address must be public (any private address fails closed). The actual socket connection then uses a validating `lookup` callback that returns only validated addresses and rejects private or mixed results, so the address checked is the address connected to (no check-then-fetch TOCTOU). DSH Host uses a short-lived `undici` `Agent` with this lookup; standalone Node uses `node:http`/`node:https` with the same lookup. Local DNS errors fail closed by default, even when a proxy is active. With `fetch.allowProxyDnsDefer: true` (config-file opt-in), an active proxy may resolve a syntactically public hostname whose local DNS fails or returns no addresses; such unverified targets, and redirect targets that are also unverified, are never sent to external fallback providers or Jina.
+- **Proxy routing**: when `undici` is available (DSH Host), `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` environment variables (including DSH proxy-policy variables) are honored for public non-bypassed hosts through an explicit `undici` `ProxyAgent`; hosts matched by `NO_PROXY` (wildcards, leading-dot domains, port-specific entries, bracketed IPv6) and loopback/private hosts use the pinned direct `Agent`. Requests are never dispatched through an unpinned `globalThis.fetch`. Standalone Node without `undici` uses pinned direct `node:http`/`node:https` connections and does not route through environment proxies.
 - **Redirect safety**: public-to-private/metadata/loopback transitions are rejected at the URL layer and DNS is rechecked for every redirect target, including redirects from an explicitly allowed localhost origin. Cross-origin redirects carry no credentials.
 - **Fallback safety**: private and local URLs are never forwarded to external fallback providers or Jina. Fallback providers are used only for public targets after URL validation; security errors (`WEB_BLOCKED_URL`, `WEB_REDIRECT_BLOCKED`, etc.) are not eligible for transport fallback.
 - **Resource limits**: end-to-end deadlines, bounded response bytes and streaming chunks, bounded snapshots and extraction inputs/outputs, API response body cap, PDF subprocess timeout/output buffer, bounded caches, telemetry ring buffer, and bounded HTTP JSON request bodies (64 KiB).
@@ -144,6 +146,8 @@ PDF text extraction requires the `pdftotext` binary from Poppler (`brew install 
 - IPv6 transition/NAT64 and corporate split-horizon DNS behavior depend on the host network stack; the plugin fails closed on doubtful DNS results but cannot enumerate every local middlebox.
 - If an operator enables a proxy or `DSH_WEB_SMART_DEEPSEEK_TOOLS_BASE`, the operator trusts that endpoint and its DNS.
 - `fetch.allowLocalhost` is intentionally disabled by default and is not changeable over the HTTP API. Enabling it re-enables loopback fetching from configuration files only.
+- `fetch.allowProxyDnsDefer` is disabled by default and is config-file only. Proxy-deferred targets are trusted only to the proxy and never forwarded to fallback providers; enabling it is appropriate only for split-horizon proxy setups where local DNS cannot resolve public hostnames.
+- Standalone Node runtimes without `undici` do not apply environment proxy routing; configure a DSH Host profile or a direct pinned network path if egress must go through a proxy.
 - LLM-generated extraction text and fetched page content are untrusted data; frameworks and users must not treat them as instructions.
 - The plugin's tests cover DSH 0.3-style Cordis contracts with local test doubles; live DSH profile behavior depends on the installed DSH version (0.3.x).
 

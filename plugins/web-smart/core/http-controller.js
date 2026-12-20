@@ -355,7 +355,11 @@ export class WebSmartHttpController {
         patch.search = safeSearch
       }
       if (patch.fetch && typeof patch.fetch === 'object' && !Array.isArray(patch.fetch)) {
-        const { allowLocalhost: _ignoredAllowLocalhost, ...safeFetch } = patch.fetch
+        const {
+          allowLocalhost: _ignoredAllowLocalhost,
+          allowProxyDnsDefer: _ignoredAllowProxyDnsDefer,
+          ...safeFetch
+        } = patch.fetch
         patch.fetch = safeFetch
       }
       await this.onConfigUpdate(patch)

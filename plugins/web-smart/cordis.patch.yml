@@ -28,6 +28,7 @@
           enableSpaFallback: true
           enableJinaFallback: false
           allowLocalhost: false
+          allowProxyDnsDefer: false
           fallbackProviders:
             - deepseek-fetch-api
         extract:

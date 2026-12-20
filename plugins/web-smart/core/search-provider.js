@@ -422,8 +422,16 @@ export class SmartSearchProvider {
           },
           signal
         );
+        const normalized = normalizeSearchResult(res);
+        if (normalized.sources.length === 0 && normalized.content === undefined) {
+          lastError = new SmartWebError(
+            `Fallback provider "${provider.id}" returned no usable results`,
+            'WEB_PROVIDER_ERROR'
+          );
+          continue;
+        }
         return {
-          result: normalizeSearchResult(res),
+          result: normalized,
           provider: provider.id,
         };
       } catch (err) {

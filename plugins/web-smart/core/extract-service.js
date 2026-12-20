@@ -569,16 +569,31 @@ function formatXmlBlockReadable(xmlBlock) {
  */
 function extractRelevantXmlLocal(xmlText, focus, budget) {
 	const blocks = [];
-	const recordTagRe = /<(entry|item|article|record|url|PubmedArticle|work)\b[^>]*>[\s\S]*?<\/\1>/gi;
+	const recordTagRe = /<(entry|item|article|record|url|PubmedArticle|work)\b[^>]*>/gi;
+	const lowerXml = xmlText.toLowerCase();
+	const unclosedTags = new Set();
 	let match;
-	while ((match = recordTagRe.exec(xmlText)) !== null && blocks.length < 400) {
-		const readable = formatXmlBlockReadable(match[0]);
+	let scans = 0;
+	while ((match = recordTagRe.exec(xmlText)) !== null && blocks.length < 400 && scans < 10000) {
+		scans += 1;
+		const tagName = match[1];
+		const tagLower = tagName.toLowerCase();
+		if (unclosedTags.has(tagLower)) continue;
+		const closeIdx = lowerXml.indexOf(`</${tagLower}>`, recordTagRe.lastIndex);
+		if (closeIdx === -1) {
+			unclosedTags.add(tagLower);
+			continue;
+		}
+		const blockEnd = closeIdx + tagLower.length + 3;
+		const block = xmlText.slice(match.index, blockEnd);
+		recordTagRe.lastIndex = blockEnd;
+		const readable = formatXmlBlockReadable(block);
 		if (readable.length > 0) {
 			blocks.push({
 				index: blocks.length,
-				heading: `<${match[1]}>`,
+				heading: `<${tagName}>`,
 				headingLevel: 2,
-				headingPath: match[1],
+				headingPath: tagName,
 				parentHeadings: [],
 				body: readable,
 				content: readable
@@ -1268,8 +1283,10 @@ export class WebExtractService {
 		const normalizedMode = mode === "llm" || mode === "local" ? mode : "auto";
 		const wantedLlm = normalizedMode === "llm" || (normalizedMode === "auto" && extractCfg.useLlmWhenAvailable);
 		const normalizedUrl = SmartWebCache.normalizeUrlKey(trimmedUrl) || trimmedUrl;
+		const llmPolicySuffix =
+			normalizedMode === "auto" && !wantedLlm ? "|no-llm" : "";
 		const extractCacheKey = SmartWebCache.normalizeQueryKey(
-			`${normalizedUrl}|${normalizedMode}|${effectiveMaxChars}|${trimmedFocus}`,
+			`${normalizedUrl}|${normalizedMode}|${effectiveMaxChars}|${trimmedFocus}${llmPolicySuffix}`,
 			"extract"
 		);
 

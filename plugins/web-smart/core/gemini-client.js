@@ -46,6 +46,20 @@ function redactSecret(text, secret) {
   return str.split(secret).join('[REDACTED]');
 }
 
+function sanitizeErrorCause(error, secret) {
+  if (!error || typeof error !== 'object') return undefined;
+  const sanitized = new Error(
+    redactSecret(typeof error.message === 'string' ? error.message : String(error), secret)
+  );
+  if (typeof error.name === 'string' && error.name) sanitized.name = error.name;
+  if (typeof error.code === 'string' && error.code) sanitized.code = error.code;
+  if (error.cause && error.cause !== error) {
+    const nested = sanitizeErrorCause(error.cause, secret);
+    if (nested) sanitized.cause = nested;
+  }
+  return sanitized;
+}
+
 async function readResponseTextCapped(response, maxBytes = MAX_API_RESPONSE_BYTES) {
   const declared = response?.headers?.get?.('content-length');
   if (typeof declared === 'string' && declared.trim()) {
@@ -1146,7 +1160,12 @@ export class GeminiWebClient {
             throw new SmartWebError(`Gemini API request timed out after ${timeoutMs}ms`, 'WEB_TIMEOUT');
           }
           const msg = redactSecret(unwrapErrorMessage(err), key);
-          throw new SmartWebError(`Gemini API network error: ${msg}`, 'WEB_PROVIDER_ERROR', { cause: err });
+          const cause = sanitizeErrorCause(err, key);
+          throw new SmartWebError(
+            `Gemini API network error: ${msg}`,
+            'WEB_PROVIDER_ERROR',
+            cause ? { cause } : {}
+          );
         }
 
         try {
@@ -1162,7 +1181,12 @@ export class GeminiWebClient {
             throw new SmartWebError(`Gemini API request timed out after ${timeoutMs}ms`, 'WEB_TIMEOUT');
           }
           const msg = redactSecret(unwrapErrorMessage(err), key);
-          throw new SmartWebError(`Failed to read Gemini API response: ${msg}`, 'WEB_PROVIDER_ERROR', { cause: err });
+          const cause = sanitizeErrorCause(err, key);
+          throw new SmartWebError(
+            `Failed to read Gemini API response: ${msg}`,
+            'WEB_PROVIDER_ERROR',
+            cause ? { cause } : {}
+          );
         }
       } finally {
         cleanup();

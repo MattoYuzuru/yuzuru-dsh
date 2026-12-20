@@ -332,12 +332,13 @@ export class SmartFetchProvider {
 		if (isBlockedHostname(urlObj.hostname, { allowLocalhost })) {
 			throw new SmartWebError(`Blocked private or local host "${urlObj.hostname}"`, errorCode);
 		}
-		if (!this._usesDefaultFetch && !this._hasCustomDnsLookup) return;
-		const proxyActive = session ? await session.willUseProxy(urlObj.hostname) : false;
+		if (!this._usesDefaultFetch && !this._hasCustomDnsLookup) return true;
+		const proxyActive = session ? await session.willUseProxy(urlObj) : false;
 		const check = await checkDnsSafety(urlObj.hostname, {
 			dnsLookup: this.dnsLookup,
 			proxyActive,
-			allowLocalhost
+			allowLocalhost,
+			allowProxyDnsDefer: this.config.fetch.allowProxyDnsDefer === true
 		});
 		if (!check.allowed) {
 			if (errorCode === "WEB_REDIRECT_BLOCKED" || check.address || check.isPrivateHost) {
@@ -351,6 +352,7 @@ export class SmartFetchProvider {
 					: errorCode;
 			throw new SmartWebError(check.reason || `Blocked DNS resolution for "${urlObj.hostname}"`, resolvedCode);
 		}
+		return check.proxyDeferred !== true;
 	}
 
 	updateConfig(nextConfig) {
@@ -505,7 +507,7 @@ export class SmartFetchProvider {
 			});
 
 			// 3b. Enforce DNS-rebinding SSRF check on initial public hostname (STRICTLY OUTSIDE transport fallback!)
-			await this._assertDnsSafe(adapted.url, "WEB_BLOCKED_URL", session);
+			let dnsVerified = await this._assertDnsSafe(adapted.url, "WEB_BLOCKED_URL", session);
 
 			const snapshotCap = Math.max(fetchCfg.maxBodyChars, fetchCfg.snapshotMaxChars ?? 150000);
 			let statusCode = 200;
@@ -528,14 +530,32 @@ export class SmartFetchProvider {
 			let truncatedByBytes = false;
 
 			try {
-				({ response, finalUrl } = await this._followRedirects(adapted.url, deadline, parentSignal, session));
+				const firstHop = await this._followRedirects(
+					adapted.url,
+					deadline,
+					parentSignal,
+					session,
+					dnsVerified
+				);
+				response = firstHop.response;
+				finalUrl = firstHop.finalUrl;
+				dnsVerified = firstHop.dnsVerified;
 
 				// Single-hop fallback if GitHub raw/README URL returns 404 (e.g. branch mismatch, lowercase readme.md, README.rst, or private path)
 				if ((adapted.adapter === "github-raw" || adapted.adapter === "github-readme") && response.status === 404) {
 					await response.body?.cancel?.().catch(() => {});
 					adapted = { url: adapted.originalUrl, adapter: null, originalUrl: adapted.originalUrl };
-					await this._assertDnsSafe(adapted.url, "WEB_BLOCKED_URL", session);
-					({ response, finalUrl } = await this._followRedirects(adapted.url, deadline, parentSignal, session));
+					const retryInitialVerified = await this._assertDnsSafe(adapted.url, "WEB_BLOCKED_URL", session);
+					const retryHop = await this._followRedirects(
+						adapted.url,
+						deadline,
+						parentSignal,
+						session,
+						retryInitialVerified
+					);
+					response = retryHop.response;
+					finalUrl = retryHop.finalUrl;
+					dnsVerified = retryHop.dnsVerified;
 				}
 
 				contentType = getHeader(response.headers, "content-type");
@@ -547,6 +567,7 @@ export class SmartFetchProvider {
 					!NON_FALLBACK_ERROR_CODES.has(typedErr.code) &&
 					!parentSignal?.aborted &&
 					!deadline.didTimeout() &&
+					dnsVerified !== false &&
 					deadline.remainingMs() >= MIN_BUDGET_FOR_RETRY_OR_FALLBACK_MS &&
 					(fetchCfg.fallbackProviders.length > 0 || fetchCfg.enableJinaFallback === true);
 
@@ -563,7 +584,7 @@ export class SmartFetchProvider {
 						parentSignal,
 						request,
 						snapshotCap,
-						{ transportError: true },
+						{ transportError: true, dnsVerified },
 						session
 					);
 					if (fallback) {
@@ -745,7 +766,7 @@ export class SmartFetchProvider {
 						parentSignal,
 						request,
 						snapshotCap,
-						{},
+						{ dnsVerified },
 						session
 					);
 					if (fallback) {
@@ -859,10 +880,11 @@ export class SmartFetchProvider {
 		}
 	}
 
-	async _followRedirects(initialUrl, deadline, parentSignal, session) {
+	async _followRedirects(initialUrl, deadline, parentSignal, session, initialDnsVerified = true) {
 		const fetchCfg = this.config.fetch;
 		let currentUrl = initialUrl;
 		let hops = 0;
+		let dnsVerified = initialDnsVerified !== false;
 
 		for (;;) {
 			const response = await this._requestOnce(currentUrl, deadline, parentSignal, session);
@@ -905,7 +927,8 @@ export class SmartFetchProvider {
 				}
 
 				try {
-					await this._assertDnsSafe(resolvedTarget, "WEB_REDIRECT_BLOCKED", session);
+					const targetVerified = await this._assertDnsSafe(resolvedTarget, "WEB_REDIRECT_BLOCKED", session);
+					dnsVerified = dnsVerified && targetVerified;
 				} catch (dnsErr) {
 					await response.body?.cancel?.().catch(() => {});
 					throw dnsErr;
@@ -917,7 +940,7 @@ export class SmartFetchProvider {
 				continue;
 			}
 
-			return { response, finalUrl: currentUrl };
+			return { response, finalUrl: currentUrl, dnsVerified };
 		}
 	}
 
@@ -1094,7 +1117,7 @@ export class SmartFetchProvider {
 		parentSignal,
 		request,
 		maxCharsCap = this.config.fetch.maxBodyChars,
-		{ transportError = false } = {},
+		{ transportError = false, dnsVerified = true } = {},
 		session = null
 	) {
 		const fetchCfg = this.config.fetch;
@@ -1108,6 +1131,10 @@ export class SmartFetchProvider {
 			targetIsPrivate = true;
 		}
 		if (targetIsPrivate) {
+			return null;
+		}
+		if (dnsVerified === false) {
+			// Unverified (proxy-deferred) targets must never be forwarded to external fallback services.
 			return null;
 		}
 
