@@ -1,0 +1,2142 @@
+/**
+ * Live Voice Call Session Manager (`call-session-manager.js`).
+ *
+ * Orchestrates the complete Dual-Brain Voice Call lifecycle:
+ *  - State machine: `IDLE` | `CONNECTING` | `LISTENING` | `FAST_SPEAKING` | `HOLD` | `ENDED`
+ *  - Local STT reuse via `ctx.localVoice.transcribeCallChunk` + `prepareModel` (graceful fallback)
+ *  - Rolling partial -> `SpeculativePrewarmer` (strictly read-only Life Graph + Bot Memory)
+ *  - Final EOU -> `DualBrainOrchestrator` (System 1 streaming + async System 2 Deep Track)
+ *  - Streaming clause TTS via `TtsRouter` with mid-call engine hot-swap & `RamGuard`
+ *  - `<150 ms` Barge-In abort + `BargeInLedger` exact spoken/unspoken cutoff tracking
+ *  - Polite Deep Amendment delivery via `TurnArbiter` (`call.deep.card` + `call.amendment.queued`)
+ *  - Live mid-call voice switching commands via `modelRouter.parseSwitchIntent()`
+ *  - Structured `call.*` frames emitted onto `eventBus` for Gateway Remote Stream delivery
+ *  - Clean `dispose()` ending active calls and unloading local TTS sidecar with zero orphans
+ */
+
+import { DEFAULT_MODEL_ROUTING_POLICY } from '../domain/defaults.js';
+import { getOptionalService } from '../shared/cordis-utils.js';
+import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { createPrefixedId } from '../shared/ids.js';
+import {
+  DEFAULT_CONNECTED_MODELS,
+  detectModelFamily,
+  applyFleetLimits,
+  estimateStepUsd,
+  estimateTokensFromText,
+  isKnownModelProvider,
+  isRoutePermittedByBillingPolicy,
+  parseSwitchIntent,
+  reserveCashGuard,
+  settleCashGuard,
+} from '../execution/model-router.js';
+import { BargeInLedger } from './barge-in-ledger.js';
+import { ProsodicClauseChunker, stripNonSpokenContent } from './clause-chunker.js';
+import { DualBrainOrchestrator, isExplicitCancelIntent } from './dual-brain-orchestrator.js';
+import { RamGuard } from './ram-guard.js';
+import { SpeculativePrewarmer } from './speculative-prewarmer.js';
+import { TurnArbiter } from './turn-arbiter.js';
+import { TtsRouter } from './tts/tts-router.js';
+import { readActiveSttInfo } from '../prime/self-runtime.js';
+
+const MAX_CONCURRENT_DEEP_LANES = 3;
+const FORCE_TOOL_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|посмотри\s+(?:мои|свои)\s+сесси|сесси[ийяю]|почини\s+(?:себя|это|баг|ошибку)|исправь\s+(?:себя|баг|ошибку)|создай\s+бота|self.?repair|напомн|таймер|погод|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз)/iu;
+
+export const CALL_STATES = Object.freeze({
+  IDLE: 'IDLE',
+  CONNECTING: 'CONNECTING',
+  LISTENING: 'LISTENING',
+  FAST_SPEAKING: 'FAST_SPEAKING',
+  HOLD: 'HOLD',
+  ENDED: 'ENDED',
+});
+
+// M6: Strictly require explicit switching phrase targeting model/brain (never hijack "Переведи на английский Qwen"!)
+const VOICE_SWITCH_TRIGGER_RE = /(?:(?:переключ\p{L}*|смени\p{L}*|поменя\p{L}*|постав\p{L}*|выбер\p{L}*|включи)\s+(?:(?:\p{L}+\s+)?(?:модел\p{L}*|мозг\p{L}*|нейронк\p{L}*)(?:\s+на)?|на)\s+(?!английск|русск|немецк|французск|испанск|китайск|японск)\S+|(?:switch|change|set)\s+(?:the\s+)?(?:model|brain)\s+to\s+\S+|use\s+(?:the\s+)?local\s+model\b|включи\s+локальн\p{L}*\s+модел\p{L}*)/iu;
+const VOICE_SWITCH_SHORT_ALIAS_RE = /(?:переключ\p{L}*(?:сь|ись)?\s+на|(?:смени|поменяй|поставь|выбери)\s+(?:модел\p{L}*|мозг\p{L}*)\s+(?:на\s+)?|(?:switch|change|set)\s+(?:the\s+)?(?:model|brain)\s+to)\s+/iu;
+const VOICE_TTS_TOPIC_RE = /(?:голос\p{L}*|озвучк\p{L}*|\btts\b|динамик|звуч\p{L}*|тембр|микрофон|акцент)/iu;
+const CALL_PHANTOM_FILLER_RE = /^(?:спасибо(?:\s+большое)?|благодарю|пожалуйста|окей|ок|ага|угу|мм+|хм+|ну|да|нет|пока|thank\s+you|thanks|okay|ok|mm-?hmm?|mhm|uh-?huh|hmm+|yeah|yep|bye|you)$/iu;
+
+function detectClauseLanguage(text, fallback = 'ru') {
+  const s = String(text ?? '');
+  if (/[А-Яа-яЁё]/u.test(s)) return 'ru';
+  if (/[A-Za-z]/.test(s)) return 'en';
+  return fallback || 'ru';
+}
+
+/**
+ * Detect short Whisper/GigaAM phantom filler artifacts ("Спасибо.", "Mm-hmm.", "Окей.")
+ * emitted on low-energy ambient bursts, ultra-short clips, or post-TTS speaker echo bleed.
+ */
+export function isLikelyCallPhantomTranscript(text, {
+  durationMs = 0,
+  audioSeconds = null,
+  rmsDb = null,
+  peakDb = null,
+  msSinceBotSpoke = Infinity,
+  sinceBotStoppedMs = Infinity,
+  fromAudio = true,
+} = {}) {
+  if (!fromAudio) return false;
+  const clean = String(text ?? '')
+    .replace(/^[\s.,!?;:…\-—–"'«»„“()[\]♪♫]+|[\s.,!?;:…\-—–"'«»„“()[\]♪♫]+$/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!clean) return true;
+
+  const effDurationMs = (Number.isFinite(durationMs) && durationMs > 0)
+    ? durationMs
+    : (Number.isFinite(audioSeconds) && audioSeconds > 0 ? Math.round(audioSeconds * 1000) : 0);
+  const effMsSinceBot = Number.isFinite(msSinceBotSpoke) ? msSinceBotSpoke : sinceBotStoppedMs;
+
+  const isLowEnergy = Number.isFinite(rmsDb) && rmsDb < -33;
+  const isQuietPeak = Number.isFinite(peakDb) && peakDb < -22;
+  const isVeryShort = effDurationMs > 0 && effDurationMs <= 1200;
+  const inEchoWindow = Number.isFinite(effMsSinceBot) && effMsSinceBot >= 0 && effMsSinceBot <= 1800;
+
+  if (CALL_PHANTOM_FILLER_RE.test(clean)) {
+    return isLowEnergy || isQuietPeak || isVeryShort || inEchoWindow;
+  }
+
+  // Suppress isolated single-word proper-noun/brand noise hallucinations (e.g. "Sber.") on ultra-short low-energy clips or right after speaker playback!
+  const words = clean.split(/\s+/u).filter(Boolean);
+  if (words.length === 1 && clean.length <= 16) {
+    const isShortUnder900 = effDurationMs > 0 && effDurationMs < 900;
+    const isPostTtsEcho = Number.isFinite(effMsSinceBot) && effMsSinceBot >= 0 && effMsSinceBot <= 1400;
+    const isWeakSignal = (Number.isFinite(rmsDb) && rmsDb < -30) || (Number.isFinite(peakDb) && peakDb < -20);
+    if (isShortUnder900 && (isWeakSignal || isPostTtsEcho)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Parse natural-language mid-call model/policy voice commands without false-firing on normal speech.
+ * Strictly requires an explicit switch command verb AND refuses to hijack TTS/voice complaints!
+ */
+function isKnownConnectedModelTarget(target) {
+  if (!target?.provider || !target?.model) return false;
+  const prov = String(target.provider).trim().toLowerCase();
+  const mod = String(target.model).trim().toLowerCase();
+  if (!isKnownModelProvider(prov)) return false;
+  return DEFAULT_CONNECTED_MODELS.some(m => (
+    m.provider.toLowerCase() === prov
+    && (m.id.toLowerCase() === mod || (m.aliases ?? []).some(a => a.toLowerCase() === mod))
+  ));
+}
+
+export function parseVoiceBrainCommand(text, parseIntentFn = parseSwitchIntent) {
+  const clean = String(text ?? '').trim();
+  if (!clean || clean.length > 160) return null;
+
+  // Never misinterpret complaints/questions about the TTS voice (e.g. "локальный голос непонятный") as an LLM switch!
+  if (VOICE_TTS_TOPIC_RE.test(clean)) return null;
+
+  // M6: Require an EXPLICIT imperative switch command targeting a model/brain!
+  if (!VOICE_SWITCH_TRIGGER_RE.test(clean)) return null;
+
+  const parsed = parseIntentFn(clean);
+  if (parsed && parsed.action !== 'unknown' && parsed.action !== 'status') {
+    // M6: Verify target actually resolves to an entry in DEFAULT_CONNECTED_MODELS (no arbitrary unknown models!)
+    if (parsed.action === 'pin' && parsed.target && !isKnownConnectedModelTarget(parsed.target)) {
+      return null;
+    }
+    if (parsed.preferredTarget && !isKnownConnectedModelTarget(parsed.preferredTarget)) {
+      return null;
+    }
+    return parsed;
+  }
+
+  // Handle concise RU/EN mid-call switch phrasing ONLY after an explicit switch-to command!
+  if (!VOICE_SWITCH_SHORT_ALIAS_RE.test(clean) && !/(?:локальн\p{L}*\s+модел|local\s+model)/iu.test(clean)) {
+    return null;
+  }
+  const lower = clean.toLowerCase();
+  if (/локальн\p{L}*\s+модел|local\s+model/i.test(lower)) {
+    return {
+      action: 'set_policy',
+      policy: 'free_only',
+      reason: 'Voice switch to local-only model',
+    };
+  }
+  const pickFamilyRoutes = (family, reason) => {
+    const byFamily = DEFAULT_CONNECTED_MODELS.filter(m => detectModelFamily(m.provider, m.id) === family);
+    if (byFamily.length === 0) return null;
+    const tierRank = (m) => {
+      const b = m.benchmarks ?? {};
+      return (Number(b.reasoning) || 0) + (Number(b.coding) || 0) + (Number(b.research) || 0);
+    };
+    const fast = byFamily
+      .filter(m => (m.capabilityTiers ?? []).includes('T0_REFLEX'))
+      .sort((a, b) => (Number(b.benchmarks?.speed) || 0) - (Number(a.benchmarks?.speed) || 0))[0]
+      ?? byFamily
+        .filter(m => (m.capabilityTiers ?? []).includes('T1_WORKER'))
+        .sort((a, b) => (Number(b.benchmarks?.speed) || 0) - (Number(a.benchmarks?.speed) || 0))[0]
+      ?? [...byFamily].sort((a, b) => tierRank(b) - tierRank(a))[0];
+    const providerHints = {
+      glm: /zai|glm/i, qwen: /qwen/i, deepseek: /deepseek/i, gpt: /codex|openai|gpt/i, gemini: /antigravity|google|gemini/i,
+    };
+    const hint = providerHints[family];
+    const deep = [...byFamily].sort((a, b) => {
+      if (hint) {
+        const ah = hint.test(a.provider) ? 1 : 0;
+        const bh = hint.test(b.provider) ? 1 : 0;
+        if (ah !== bh) return bh - ah;
+      }
+      return tierRank(b) - tierRank(a);
+    })[0];
+    if (!fast || !deep) return null;
+    return {
+      action: 'pin',
+      target: {
+        provider: fast.provider,
+        model: fast.id,
+        reasoningEffort: fast.id === 'glm-5.3-flash' ? 'low' : ((fast.efforts ?? []).includes('off') ? 'off' : 'low'),
+      },
+      deepTarget: { provider: deep.provider, model: deep.id, reasoningEffort: 'high' },
+      reason,
+    };
+  };
+  if (/\b(?:glm|zai)\b|з\.?аи/i.test(lower)) return pickFamilyRoutes('glm', 'Voice switch to GLM');
+  if (/\bqwen\b|квен/i.test(lower)) return pickFamilyRoutes('qwen', 'Voice switch to Qwen');
+  if (/\bdeepseek\b|дипсик/i.test(lower)) return pickFamilyRoutes('deepseek', 'Voice switch to DeepSeek');
+  if (/\bgemini\b|джемини|\bneon\b/i.test(lower)) return pickFamilyRoutes('gemini', 'Voice switch Deep Brain to Gemini');
+
+  return null;
+}
+
+export class CallSessionManager {
+  /**
+   * @param {{
+   *   ctx?: object,
+   *   eventBus: import('../governor/event-bus.js').ProactiveEventBus,
+   *   modelRouter: import('../execution/model-router.js').ModelRouter,
+   *   dendrem?: import('../memory/dendrem-service.js').DendremService | null,
+   *   botMemory?: import('../memory/bot-memory-service.js').BotMemoryService | null,
+   *   repository?: object | null,
+   *   vaultBroker?: object | null,
+   *   redactor?: object | null,
+   *   localVoice?: object | null,
+   *   ramGuard?: RamGuard | null,
+   *   prewarmer?: SpeculativePrewarmer | null,
+   *   turnArbiter?: TurnArbiter | null,
+   *   bargeInLedger?: BargeInLedger | null,
+   *   ttsRouter?: TtsRouter | null,
+   *   orchestrator?: DualBrainOrchestrator | null,
+   *   clock?: () => Date
+   * }} options
+   */
+  constructor({
+    ctx = null,
+    eventBus,
+    modelRouter,
+    dendrem = null,
+    botMemory = null,
+    repository = null,
+    vaultBroker = null,
+    redactor = null,
+    localVoice = null,
+    ramGuard = null,
+    prewarmer = null,
+    turnArbiter = null,
+    bargeInLedger = null,
+    ttsRouter = null,
+    orchestrator = null,
+    botRunner = null,
+    servicesRef = null,
+    clock = () => new Date(),
+  }) {
+    this.ctx = ctx;
+    this.eventBus = eventBus;
+    this.modelRouter = modelRouter;
+    this.repository = repository ?? servicesRef?.repository ?? null;
+    this.vaultBroker = vaultBroker;
+    this.redactor = redactor;
+    this._localVoice = localVoice;
+    this.botRunner = botRunner;
+    this.servicesRef = servicesRef;
+    this.clock = clock;
+
+    this.ramGuard = ramGuard ?? new RamGuard();
+    this.prewarmer = prewarmer ?? new SpeculativePrewarmer({
+      dendrem,
+      botMemory,
+      clock: () => this.clock().getTime(),
+    });
+    this.turnArbiter = turnArbiter ?? new TurnArbiter({
+      clock: () => this.clock().getTime(),
+    });
+    this.bargeInLedger = bargeInLedger ?? new BargeInLedger({
+      clock: () => this.clock().getTime(),
+    });
+    this.ttsRouter = ttsRouter ?? new TtsRouter({
+      ctx,
+      vaultBroker,
+      redactor,
+      ramGuard: this.ramGuard,
+    });
+    this.orchestrator = orchestrator ?? new DualBrainOrchestrator({
+      ctx,
+      modelRouter,
+      cashGuard: modelRouter?.cashGuard ?? null,
+      clock,
+    });
+
+    this._sessions = new Map(); // callId -> session
+    this._disposed = false;
+  }
+
+  _getLocalVoice() {
+    return this._localVoice ?? getOptionalService(this.ctx, 'localVoice') ?? null;
+  }
+
+  _isCallActive(session) {
+    return Boolean(session && !session.ended && session.state !== CALL_STATES.ENDED && !session.abortController?.signal?.aborted);
+  }
+
+  _clearPlaybackSafetyTimer(session) {
+    if (session?.playbackSafetyTimer) {
+      clearTimeout(session.playbackSafetyTimer);
+      session.playbackSafetyTimer = null;
+    }
+  }
+
+  _armPlaybackSafetyTimer(session, turnId, delayMs = 15_000) {
+    this._clearPlaybackSafetyTimer(session);
+    session.synthesisFinished = true;
+    const timer = setTimeout(() => {
+      if (session.playbackSafetyTimer === timer) session.playbackSafetyTimer = null;
+      if (session.activeTurnId === turnId && session.synthesisFinished) {
+        session.activeTurnId = null;
+        session.activeTurnSpokenText = '';
+        session.synthesisFinished = false;
+        if (this._isCallActive(session) && session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
+          this._setState(session, CALL_STATES.LISTENING);
+        }
+      }
+    }, delayMs);
+    timer.unref?.();
+    session.playbackSafetyTimer = timer;
+  }
+
+  _scrubForEvent(value, key = '', depth = 0) {
+    if (!this.redactor || typeof this.redactor.scrubString !== 'function') return value;
+    if (depth > 6) return value;
+    if (/^(?:audioBase64|pcm16Base64|audio|pcm|chunks)$/i.test(key) || Buffer.isBuffer(value)) return value;
+    if (typeof value === 'string') return this.redactor.scrubString(value);
+    if (Array.isArray(value)) return value.map(item => this._scrubForEvent(item, key, depth + 1));
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [k, v] of Object.entries(value)) out[k] = this._scrubForEvent(v, k, depth + 1);
+      return out;
+    }
+    return value;
+  }
+
+  _emit(type, payload, { bypassEndedGuard = false } = {}) {
+    if (!this.eventBus || typeof this.eventBus.publish !== 'function') return null;
+    // H17: NEVER emit any event for an ended/aborted call except `call.ended`!
+    if (!bypassEndedGuard && type !== 'call.ended' && payload?.callId) {
+      const sess = this._sessions.get(payload.callId);
+      if (sess && !this._isCallActive(sess)) {
+        return null;
+      }
+    }
+    return this.eventBus.publish(type, this._scrubForEvent(payload));
+  }
+
+  _setState(session, nextState, extra = {}) {
+    if (nextState !== CALL_STATES.ENDED && !this._isCallActive(session)) return;
+    if (session.state === nextState) return;
+    const prevState = session.state;
+    session.state = nextState;
+    session.stateChangedAtMs = this.clock().getTime();
+    this._emit('call.state', {
+      callId: session.callId,
+      botId: session.botId,
+      prevState,
+      state: nextState,
+      muted: session.muted,
+      held: session.held,
+      ...extra,
+    });
+  }
+
+  _getSessionOrThrow(callId) {
+    if (!callId || !this._sessions.has(callId)) {
+      throw new NotFoundError(`Voice call session not found: ${callId}`);
+    }
+    return this._sessions.get(callId);
+  }
+
+  _normalizeRouteInput(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      const idx = raw.indexOf('/');
+      if (idx <= 0) return null;
+      const provider = raw.slice(0, idx).trim();
+      const model = raw.slice(idx + 1).trim();
+      if (!provider || !model) return null;
+      return { provider, model };
+    }
+    if (typeof raw === 'object' && raw.provider && raw.model) {
+      return {
+        provider: String(raw.provider).trim(),
+        model: String(raw.model).trim(),
+        ...(raw.reasoningEffort ? { reasoningEffort: String(raw.reasoningEffort).trim() } : {}),
+        ...(raw.userPinned !== undefined ? { userPinned: Boolean(raw.userPinned) } : {}),
+      };
+    }
+    return null;
+  }
+
+  _resolveRouteForPolicy(candidate, routingPolicy, {
+    tier = 'T0_REFLEX',
+    taskDomain = 'writing',
+    voiceFastTrack = false,
+    userPinned = false,
+  } = {}) {
+    const norm = this._normalizeRouteInput(candidate);
+    if (!norm) return null;
+    const effectivePolicy = { ...DEFAULT_MODEL_ROUTING_POLICY, ...routingPolicy, pinnedRoute: norm };
+    const resolved = this.modelRouter.resolveRoute({
+      policy: effectivePolicy,
+      tier,
+      taskDomain,
+      voiceFastTrack,
+      userPinned: Boolean(userPinned),
+    });
+    if (!resolved?.selected || resolved.action !== 'selected') return null;
+    if (!isRoutePermittedByBillingPolicy(resolved.selected, effectivePolicy, { userPinned: Boolean(userPinned) })) {
+      return null;
+    }
+    return { ...resolved.selected, userPinned: Boolean(userPinned) };
+  }
+
+  _publicSessionState(session) {
+    const routerActive = session.ttsRouter.getActiveConfig();
+    const routerActual = session.ttsRouter.getLastRuntimeMeta?.() ?? null;
+    const activeTts = session.ttsConfig
+      ? {
+          ...routerActive,
+          engineId: session.ttsConfig.activeEngineId ?? routerActive.engineId,
+          preferredEngineId: session.ttsConfig.preferredEngineId ?? routerActive.engineId,
+          voice: session.ttsConfig.activeVoice ?? routerActive.voice,
+          style: session.ttsConfig.preferredStyle ?? routerActive.style,
+          speed: session.ttsConfig.preferredSpeed ?? routerActive.speed,
+        }
+      : routerActive;
+    const lastActual = session.ttsConfig?.fallbackFrom
+      ? {
+          ...(routerActual ?? {}),
+          configuredEngineId: session.ttsConfig.preferredEngineId ?? activeTts.engineId,
+          actualEngineId: session.ttsConfig.activeEngineId ?? activeTts.engineId,
+          voice: session.ttsConfig.activeVoice ?? activeTts.voice,
+          fallbackFrom: session.ttsConfig.fallbackFrom,
+          fallbackReason: session.ttsConfig.fallbackReason,
+        }
+      : routerActual;
+    return {
+      callId: session.callId,
+      botId: session.botId,
+      botName: session.bot?.name ?? session.botId,
+      sessionId: session.sessionId,
+      projectId: session.projectId,
+      state: session.state,
+      muted: session.muted,
+      held: session.held,
+      language: session.language,
+      sttModelId: session.sttModelId,
+      autoDeep: session.autoDeep,
+      ttsUnavailable: Boolean(session.ttsUnavailable),
+      tts: {
+        ...activeTts,
+        lastActual,
+      },
+      fastBrain: session.fastBrain,
+      deepBrain: session.deepBrain,
+      routingPolicy: {
+        billingPolicy: session.routingPolicy.billingPolicy,
+        tier: session.routingPolicy.tier,
+        pinnedRoute: session.routingPolicy.pinnedRoute,
+      },
+      turnCount: session.turnIndex,
+      activeTurnId: session.activeTurnId,
+      pendingAmendments: this.turnArbiter.getPending(session.callId),
+      startedAt: session.startedAt,
+      endedAt: session.endedAt,
+      ramCheck: session.lastRamCheck,
+    };
+  }
+
+  /**
+   * Start a new live Voice Call session, pre-warming STT and TTS engines.
+   */
+  async startCall({
+    botId = 'bot_prime',
+    sessionId = null,
+    requestId = null,
+    projectId = null,
+    language = undefined,
+    ttsEngineId = null,
+    voice = undefined,
+    style = undefined,
+    speed = undefined,
+    fastBrain = null,
+    deepBrain = null,
+    autoDeep = true,
+    sttModelId = null,
+  } = {}) {
+    if (this._disposed) {
+      throw new ValidationError('CallSessionManager has been disposed');
+    }
+
+    const ttsRouter = this.ttsRouter.forCall?.() ?? this.ttsRouter;
+    const now = this.clock();
+    const callId = createPrefixedId('call', { nowMs: now.getTime() });
+    const settings = await this.repository?.getSettings?.().catch(() => null);
+    const bot = (await this.repository?.getBot?.(botId).catch(() => null)) ?? {
+      id: botId,
+      name: botId === 'bot_prime' ? 'Prime' : botId,
+    };
+
+    const localVoice = this._getLocalVoice();
+    const liveStt = await readActiveSttInfo(this.ctx, localVoice).catch(() => null);
+    const resolvedSttModelId = sttModelId || bot?.voiceConfig?.sttModelId || liveStt?.modelId || 'gigaam-dev';
+
+    // Preserve preferred TTS engine across calls: explicit caller -> bot.voiceConfig -> settings.defaultTtsEngineId -> router preferred -> active
+    const routerPref = ttsRouter.getPreferredConfig?.() ?? ttsRouter.getActiveConfig?.();
+    const requestedTts = ttsEngineId
+      || bot?.voiceConfig?.ttsEngineId
+      || settings?.defaultTtsEngineId
+      || routerPref?.engineId
+      || 'browser-webspeech';
+    const explicitLang = typeof language === 'string' && language.trim() ? language.trim().toLowerCase() : null;
+    const initialLanguage = explicitLang
+      ? (explicitLang.startsWith('en') ? 'en' : 'ru')
+      : ((bot?.locale === 'en' || settings?.locale === 'en') ? 'en' : 'ru');
+
+    if (requestedTts && requestedTts !== 'auto') {
+      ttsRouter.setEngine(requestedTts, {
+        voice: voice ?? bot?.voiceConfig?.voice,
+        style: style ?? bot?.voiceConfig?.style,
+        speed,
+        callId,
+        language: initialLanguage,
+      });
+    } else if (typeof ttsRouter.resolveBestAvailableEngine === 'function') {
+      const bestId = await ttsRouter.resolveBestAvailableEngine(routerPref?.engineId ?? ttsRouter.activeEngineId, {
+        sttModelId: resolvedSttModelId,
+      }).catch(() => ttsRouter.activeEngineId);
+      if (bestId) {
+        ttsRouter.setEngine(bestId, {
+          voice: voice ?? bot?.voiceConfig?.voice,
+          style: style ?? bot?.voiceConfig?.style,
+          speed,
+          callId,
+          language: initialLanguage,
+        });
+      }
+    }
+    const activeTts = ttsRouter.getActiveConfig();
+
+    const routingPolicy = applyFleetLimits(structuredClone(bot?.modelRouting ?? DEFAULT_MODEL_ROUTING_POLICY), settings ?? {});
+    // Validate caller fastBrain / deepBrain strictly via ModelRouter.resolveRoute (default userPinned: false to prevent hidden cash!)
+    const normFast = this._normalizeRouteInput(fastBrain);
+    const normDeep = this._normalizeRouteInput(deepBrain);
+    const safeFastOverride = normFast
+      ? this._resolveRouteForPolicy(normFast, routingPolicy, {
+          tier: 'T0_REFLEX',
+          taskDomain: 'writing',
+          voiceFastTrack: true,
+          userPinned: Boolean(normFast.userPinned),
+        })
+      : null;
+    const safeDeepOverride = normDeep
+      ? this._resolveRouteForPolicy(normDeep, routingPolicy, {
+          tier: 'T3_ARCHITECT_PLANNER',
+          taskDomain: 'hybrid',
+          voiceFastTrack: false,
+          userPinned: Boolean(normDeep.userPinned),
+        })
+      : null;
+    const resolvedFast = this.orchestrator.resolveFastBrain({ policy: routingPolicy, fastOverride: safeFastOverride });
+    const resolvedDeep = this.orchestrator.resolveDeepBrain({ policy: routingPolicy, deepOverride: safeDeepOverride });
+
+    ttsRouter.localOnly = routingPolicy.billingPolicy === 'free_only';
+    const session = {
+      voiceEpoch: 0,
+      callId,
+      botId: bot.id,
+      bot,
+      sessionId,
+      projectId,
+      language: initialLanguage,
+      sttModelId: resolvedSttModelId,
+      autoDeep: autoDeep !== false,
+      muted: false,
+      held: false,
+      ended: false,
+      abortController: new AbortController(),
+      synthesisFinished: false,
+      playbackSafetyTimer: null,
+      maxSeqByTurn: new Map(),
+      finalizedTurns: new Set(),
+      inFlightFinalTurns: new Set(),
+      bargeInCommittedTurns: new Set(),
+      ttsRouter,
+      fleetLimits: settings ?? {},
+      ttsConfig: {
+        preferredEngineId: activeTts.engineId,
+        preferredVoice: activeTts.voice,
+        preferredStyle: activeTts.style,
+        preferredSpeed: activeTts.speed,
+        activeEngineId: activeTts.engineId,
+        activeVoice: activeTts.voice,
+        fallbackFrom: null,
+        fallbackReason: null,
+      },
+      state: CALL_STATES.IDLE,
+      stateChangedAtMs: now.getTime(),
+      startedAt: now.toISOString(),
+      endedAt: null,
+      routingPolicy,
+      requestedFastBrain: safeFastOverride ?? resolvedFast.selected,
+      fastBrain: resolvedFast.selected ?? null,
+      deepBrain: resolvedDeep.selected ?? null,
+      fastOverride: safeFastOverride && resolvedFast.selected ? resolvedFast.selected : null,
+      deepOverride: safeDeepOverride && resolvedDeep.selected ? resolvedDeep.selected : null,
+      turnIndex: 0,
+      activeTurnId: null,
+      activeTurnSpokenText: '',
+      activeFastController: null,
+      activeDeepControllers: new Map(), // turnId -> AbortController (up to 3 concurrent)
+      deepPromises: new Set(),
+      committedAmendmentIds: new Set(),
+      conversationHistory: [],
+      fullTranscript: [],
+      lastBargeIn: null,
+      lastRamCheck: null,
+      lastUserActivityMs: now.getTime(),
+      lastBotSpokeAtMs: 0,
+      lastBotPlaybackEndedAtMs: 0,
+    };
+
+    this._sessions.set(callId, session);
+    this._setState(session, CALL_STATES.CONNECTING);
+
+    // Check RAM Guard and pre-warm STT + TTS in parallel without blocking call setup on failures
+    const [ramCheck, ttsWarm] = await Promise.all([
+      this.ramGuard.check({ ttsEngineId: activeTts.engineId, sttModelId: session.sttModelId }),
+      ttsRouter.prewarm(activeTts.engineId, { sttModelId: session.sttModelId }).catch(e => ({ ready: false, error: String(e?.message ?? e) })),
+      typeof localVoice?.prepareModel === 'function'
+        ? localVoice.prepareModel(session.sttModelId).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    session.lastRamCheck = ramCheck;
+    // Keep the selected voice. A failed warmup can recover on the next turn.
+    session.ttsUnavailable = !ramCheck.allowed || ttsWarm?.ready === false;
+    if (!ramCheck.allowed) ttsRouter.failedEngines?.add(activeTts.engineId);
+    session.ttsBlocked = !ramCheck.allowed && !ttsRouter.failedEngines;
+
+    this._setState(session, CALL_STATES.LISTENING);
+
+    const snapshot = this._publicSessionState(session);
+    this._emit('call.started', {
+      requestId,
+      ...snapshot,
+      ttsWarm,
+    });
+
+    return { ...snapshot, ttsWarm };
+  }
+
+  async _rememberFallback(session, engineId, voice, epoch) {
+    if (!this.repository?.patchBot || !voice || !this._isCallActive(session) || session.voiceEpoch !== epoch) return;
+    const expected = session.bot?.voiceConfig;
+    if (expected?.ttsEngineId === engineId && expected?.voice === voice) return;
+    const saved = await this.repository.patchBot(session.botId, draft => {
+      if (!this._isCallActive(session) || session.voiceEpoch !== epoch ||
+          draft.voiceConfig?.ttsEngineId !== expected?.ttsEngineId || draft.voiceConfig?.voice !== expected?.voice) return null;
+      return { ...draft, voiceConfig: { ...draft.voiceConfig, ttsEngineId:engineId, voice } };
+    }).catch(() => null);
+    if (saved && session.voiceEpoch === epoch && saved.voiceConfig?.ttsEngineId === engineId && saved.voiceConfig?.voice === voice) session.bot = saved;
+  }
+
+  /**
+   * Stream audio chunks for a single clause to the renderer via `call.tts.chunk`.
+   * Passes per-session TTS engine/voice and notifies UI immediately if a runtime fallback activates!
+   */
+  async _speakClause(session, { turnId, clauseIndex, text, charStart, charEnd, isFinal, chime = false, isAmendment = false, amendmentId = null, signal }) {
+    if (session.ttsBlocked) throw new ValidationError('Selected voice exceeds the available memory budget');
+    text = this.redactor?.scrubString?.(String(text ?? '')) ?? text;
+    const clauseLanguage = detectClauseLanguage(text, session.language);
+    const epoch = session.voiceEpoch;
+    const reqEngineId = session.ttsConfig.preferredEngineId;
+    const reqVoice = session.ttsConfig.preferredVoice;
+    let confirmed = null;
+    const reqStyle = session.ttsConfig?.preferredStyle ?? undefined;
+    const reqSpeed = session.ttsConfig?.preferredSpeed ?? undefined;
+
+    for await (const chunk of session.ttsRouter.synthesizeClause({
+      text,
+      engineId: reqEngineId,
+      voice: reqVoice,
+      style: reqStyle,
+      speed: reqSpeed,
+      language: clauseLanguage,
+      callId: session.callId,
+      turnId,
+      clauseIndex,
+      charStart,
+      charEnd,
+      isFinal,
+      sttModelId: session.sttModelId,
+      signal,
+    })) {
+      signal?.throwIfAborted?.();
+      if (!this._isCallActive(session) || epoch !== session.voiceEpoch) return;
+      if (chunk.engineId === 'browser-webspeech') {
+        session.browserReceipt = { turnId, epoch, fallback: Boolean(chunk.fallbackFrom), voice:chunk.voice };
+      } else if (chunk.fallbackFrom && (chunk.audioBase64 || chunk.pcm16Base64)) confirmed = chunk;
+      session.lastBotSpokeAtMs = this.clock().getTime();
+
+      session.ttsUnavailable = false;
+      // If runtime fallback locked a different engine/voice for this call, sync session & notify UI immediately (no silent wrong voice!)
+      if (session.ttsConfig && chunk?.engineId && chunk.engineId !== session.ttsConfig.activeEngineId) {
+        const fallbackFrom = chunk.fallbackFrom || session.ttsConfig.preferredEngineId || session.ttsConfig.activeEngineId;
+        session.ttsConfig.activeEngineId = chunk.engineId;
+        if (chunk.voice) session.ttsConfig.activeVoice = chunk.voice;
+        session.ttsConfig.fallbackFrom = fallbackFrom;
+        session.ttsConfig.fallbackReason = chunk.fallbackReason || 'runtime_fallback';
+        this._emit('call.config.updated', {
+          callId: session.callId,
+          tts: this._publicSessionState(session).tts,
+          ttsEngineId: session.ttsConfig.preferredEngineId,
+          ttsActualEngineId: chunk.engineId,
+          ttsFallbackFrom: fallbackFrom,
+          ttsFallbackReason: session.ttsConfig.fallbackReason,
+          voice: chunk.voice ?? session.ttsConfig.activeVoice,
+        });
+      }
+
+      this._emit('call.tts.chunk', {
+        callId: session.callId,
+        turnId,
+        clauseIndex,
+        charStart,
+        charEnd,
+        chime: Boolean(chime && chunk.chunkIndex === 0),
+        isAmendment,
+        ...(amendmentId ? { amendmentId } : {}),
+        ...chunk, voiceEpoch: epoch,
+      });
+    }
+    if (confirmed && !signal?.aborted) await this._rememberFallback(session, confirmed.engineId, confirmed.voice, epoch);
+  }
+
+  /**
+   * Speak a System 2 amendment cleanly clause-by-clause through `ProsodicClauseChunker` + `stripNonSpokenContent`.
+   */
+  async _speakAmendment(session, amendment, { chime = true } = {}) {
+    const cleanText = stripNonSpokenContent(amendment?.spokenAmendment ?? '').replace(/\s+/g, ' ').trim();
+    if (!cleanText || session.state === CALL_STATES.ENDED || session.held) return;
+    const ac = new AbortController();
+    session.activeFastController?.abort();
+    session.activeFastController = ac;
+    const amendTurnId = `${amendment.turnId}:amendment`;
+    session.activeTurnId = amendTurnId;
+    session.activeTurnSpokenText = cleanText;
+    this.bargeInLedger.registerTurn({ callId: session.callId, turnId: amendTurnId, fullText: cleanText });
+    this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: amendTurnId, isAmendment: true });
+
+    let amendAborted = false;
+    try {
+      const chunker = new ProsodicClauseChunker();
+      const clauses = [...chunker.push(cleanText), ...chunker.flush()];
+      if (clauses.length === 0) {
+        clauses.push({ clauseIndex: 0, text: cleanText, charStart: 0, charEnd: cleanText.length, isFinal: true });
+      }
+      for (let i = 0; i < clauses.length; i++) {
+        ac.signal.throwIfAborted?.();
+        const cl = clauses[i];
+        await this._speakClause(session, {
+          turnId: amendTurnId,
+          clauseIndex: cl.clauseIndex,
+          text: cl.text,
+          charStart: cl.charStart,
+          charEnd: cl.charEnd,
+          isFinal: i === clauses.length - 1,
+          chime: chime && i === 0,
+          isAmendment: true,
+          amendmentId: amendment.amendmentId,
+          signal: ac.signal,
+        });
+      }
+      if (!session.committedAmendmentIds?.has(amendment.amendmentId)) {
+        session.committedAmendmentIds?.add(amendment.amendmentId);
+        session.conversationHistory.push({
+          role: 'assistant',
+          turnId: amendTurnId,
+          content: `[Deep Amendment]: ${cleanText}`,
+        });
+        session.fullTranscript.push({
+          role: 'amendment',
+          turnId: amendTurnId,
+          amendmentId: amendment.amendmentId,
+          text: cleanText,
+          ts: this.clock().toISOString(),
+        });
+      }
+    } catch (error) {
+      if (ac.signal.aborted || error?.name === 'AbortError' || error?.code === 'ABORTED') {
+        amendAborted = true;
+      } else {
+        throw error;
+      }
+    } finally {
+      if (session.activeFastController === ac) {
+        session.activeFastController = null;
+        if (amendAborted || !this._isCallActive(session)) {
+          this._clearPlaybackSafetyTimer(session);
+          if (session.activeTurnId === amendTurnId) {
+            session.activeTurnId = null;
+            session.activeTurnSpokenText = '';
+            session.synthesisFinished = false;
+          }
+          if (session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
+            this._setState(session, CALL_STATES.LISTENING);
+          }
+        } else {
+          // Keep activeTurnId alive until client playback_ended so mid-playback barge_in works on amendments too!
+          this._armPlaybackSafetyTimer(session, amendTurnId, 15_000);
+        }
+      }
+    }
+  }
+
+  /**
+   * Launch System 2 Deep Brain asynchronously under the hood (up to 3 concurrent independent lanes)
+   * and wire completion into `TurnArbiter` + full transcript persistence.
+   */
+  _launchDeepTrack(session, { turnId, turnIndex, transcript, fastDraft, control, hotContext }) {
+    if (session.activeDeepControllers.size >= MAX_CONCURRENT_DEEP_LANES) {
+      const oldestKey = session.activeDeepControllers.keys().next().value;
+      if (oldestKey) {
+        session.activeDeepControllers.get(oldestKey)?.abort();
+        session.activeDeepControllers.delete(oldestKey);
+      }
+    }
+    const deepAc = new AbortController();
+    const onCallEnd = () => deepAc.abort('call_ended');
+    if (session.abortController?.signal) {
+      if (session.abortController.signal.aborted) onCallEnd();
+      else session.abortController.signal.addEventListener('abort', onCallEnd, { once: true });
+    }
+    session.activeDeepControllers.set(turnId, deepAc);
+
+    const promise = (async () => {
+      try {
+        const deepResult = await this.orchestrator.runDeepTrack({
+          callId: session.callId,
+          turnId,
+          bot: session.bot,
+          transcript,
+          fastDraft,
+          deepBrief: control?.deep_brief || transcript,
+          lanes: control?.lanes ?? [],
+          needsTools: Boolean(control?.needs_tools),
+          hotContext,
+          callSession: session,
+          policy: session.routingPolicy,
+          deepOverride: session.deepOverride,
+          signal: deepAc.signal,
+          onStatus: (statusPayload) => {
+            if (this._isCallActive(session)) {
+              this._emit('call.deep.status', {
+                ...statusPayload,
+                activeDeepCount: session.activeDeepControllers.size,
+              });
+            }
+          },
+        });
+
+        if (deepResult.cancelled || !this._isCallActive(session)) {
+          return deepResult;
+        }
+
+        const silentMs = Math.max(0, this.clock().getTime() - session.lastUserActivityMs);
+        const decision = this.turnArbiter.submitDeepResult({
+          callId: session.callId,
+          turnId,
+          turnIndex,
+          spokenAmendment: deepResult.spokenAmendment,
+          visualCard: deepResult.visualCard,
+          lanesSummary: deepResult.lanesSummary,
+          callState: session.state,
+          silentMs,
+          currentTurnIndex: session.turnIndex,
+        });
+
+        // Always commit completed deep result to fullTranscript (even when queued or card-only!) so nothing is ever dropped
+        const amendmentId = decision.amendment?.amendmentId ?? `${turnId}:amd`;
+        const cleanAmendText = stripNonSpokenContent(deepResult.spokenAmendment ?? '').trim();
+        if (cleanAmendText && !session.committedAmendmentIds?.has(amendmentId)) {
+          session.committedAmendmentIds?.add(amendmentId);
+          session.conversationHistory.push({
+            role: 'assistant',
+            content: `[Deep Result]: ${cleanAmendText}`,
+          });
+          session.fullTranscript.push({
+            role: 'amendment',
+            turnId: `${turnId}:amendment`,
+            amendmentId,
+            text: cleanAmendText,
+            ts: this.clock().toISOString(),
+          });
+        }
+
+        // Always publish `dsh-visual` card immediately to UI transcript!
+        if (decision.publishCard && decision.amendment?.visualCard) {
+          this._emit('call.deep.card', {
+            callId: session.callId,
+            turnId,
+            amendmentId,
+            spokenAmendment: cleanAmendText,
+            visualCard: decision.amendment.visualCard,
+            lanesSummary: deepResult.lanesSummary,
+            action: decision.action,
+            queued: decision.action === 'queued',
+            speakButtonAvailable: decision.action !== 'speak_now',
+          });
+        }
+
+        if (decision.action === 'speak_now') {
+          await this._speakAmendment(session, decision.amendment, { chime: Boolean(decision.chime) });
+        } else if (decision.action === 'queued') {
+          this._emit('call.amendment.queued', {
+            callId: session.callId,
+            turnId,
+            amendmentId,
+            text: decision.badgeText,
+            spokenAmendment: cleanAmendText,
+            badgeText: decision.badgeText,
+            pendingCount: decision.pendingCount,
+          });
+        }
+
+        return { deepResult, decision };
+      } catch (error) {
+        if (!deepAc.signal.aborted && session.state !== CALL_STATES.ENDED) {
+          this._emit('call.deep.status', {
+            callId: session.callId,
+            turnId,
+            state: 'failed',
+            error: String(error?.message ?? error).slice(0, 180),
+            lanes: [],
+          });
+        }
+        return null;
+      } finally {
+        if (session.abortController?.signal) {
+          session.abortController.signal.removeEventListener('abort', onCallEnd);
+        }
+        session.activeDeepControllers.delete(turnId);
+        session.deepPromises.delete(promise);
+      }
+    })();
+
+    session.deepPromises.add(promise);
+    return promise;
+  }
+
+  /**
+   * Process an incoming audio chunk (or direct text shortcut for simulated/text calls).
+   */
+  async handleAudioChunk({
+    callId,
+    turnId = null,
+    seq = 0,
+    isPartial = false,
+    audioBase64 = null,
+    text = null,
+    language = null,
+    previousText = '',
+    modelId = null,
+    silentMs = null,
+  }) {
+    const session = this._getSessionOrThrow(callId);
+    if (!this._isCallActive(session)) {
+      throw new ValidationError(`Call ${callId} has already ended`);
+    }
+    if (session.held) {
+      return { callId, ignored: true, reason: 'on_hold' };
+    }
+    if (session.muted && !text) {
+      return { callId, ignored: true, reason: 'muted' };
+    }
+
+    const effectiveTurnId = turnId || `turn_${session.turnIndex + 1}`;
+    // M5: Reject stale/out-of-order partial seqs, duplicate concurrent finals, and chunks belonging to already-finalized turns!
+    if (session.finalizedTurns.has(effectiveTurnId)) {
+      return { callId, turnId: effectiveTurnId, ignored: true, reason: 'turn_already_finalized' };
+    }
+    if (!isPartial && turnId) {
+      if (session.inFlightFinalTurns.has(effectiveTurnId)) {
+        return { callId, turnId: effectiveTurnId, ignored: true, reason: 'duplicate_final_in_flight' };
+      }
+      session.inFlightFinalTurns.add(effectiveTurnId);
+    }
+    if (isPartial) {
+      if (session.inFlightFinalTurns.has(effectiveTurnId)) {
+        return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: 'turn_already_finalized' };
+      }
+      const prevMax = session.maxSeqByTurn.get(effectiveTurnId) ?? -1;
+      if (Number.isFinite(seq) && seq <= prevMax) {
+        return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: 'stale_seq' };
+      }
+      session.maxSeqByTurn.set(effectiveTurnId, Number(seq) || 0);
+      if (session.maxSeqByTurn.size > 64) {
+        session.maxSeqByTurn.delete(session.maxSeqByTurn.keys().next().value);
+      }
+    }
+    const effectiveLang = language || session.language;
+    session.lastUserActivityMs = this.clock().getTime();
+
+    const releaseInFlightFinal = () => {
+      if (!isPartial && turnId) session.inFlightFinalTurns.delete(effectiveTurnId);
+    };
+
+    try {
+    // 1. Transcribe via ctx.localVoice.transcribeCallChunk (or accept text shortcut)
+    let transcript = '';
+    let sttMeta = { modelId: modelId || session.sttModelId, filtered: false, latencyMs: 0, durationMs: 0, rmsDb: null, peakDb: null };
+    const fromAudio = !(typeof text === 'string' && text.trim());
+
+    if (!fromAudio) {
+      transcript = text.trim();
+    } else if (audioBase64) {
+      const localVoice = this._getLocalVoice();
+      if (localVoice && typeof localVoice.transcribeCallChunk === 'function') {
+        const sttRes = await localVoice.transcribeCallChunk({
+          audio: audioBase64,
+          language: effectiveLang,
+          projectId: session.projectId ?? undefined,
+          sessionId: session.sessionId ?? undefined,
+          previousText,
+          isPartial: Boolean(isPartial),
+          modelId: modelId || session.sttModelId,
+          coalesceKey: isPartial ? `call:${callId}:partial` : undefined,
+        });
+        if (!this._isCallActive(session) || (isPartial && session.finalizedTurns.has(effectiveTurnId))) {
+          return { callId, turnId: effectiveTurnId, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
+        }
+        transcript = String(sttRes?.text ?? '').trim();
+        sttMeta = {
+          modelId: sttRes?.modelId ?? session.sttModelId,
+          filtered: Boolean(sttRes?.filtered),
+          latencyMs: sttRes?.latencyMs ?? 0,
+          durationMs: sttRes?.durationMs ?? 0,
+          rmsDb: sttRes?.rmsDb ?? null,
+          peakDb: sttRes?.peakDb ?? null,
+        };
+      } else {
+        throw new ValidationError('Local STT service is unavailable and no text fallback was supplied');
+      }
+    } else {
+      throw new ValidationError('Either audioBase64 or text is required');
+    }
+
+    if (!transcript) {
+      return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: sttMeta.filtered };
+    }
+
+    // Filter short Whisper/GigaAM phantom filler artifacts ("Спасибо.", "Mm-hmm.", "Окей.", "Sber.") on noisy/echo clips
+    const lastAudioEndMs = Math.max(session.lastBotSpokeAtMs || 0, session.lastBotPlaybackEndedAtMs || 0);
+    if (fromAudio && isLikelyCallPhantomTranscript(transcript, {
+      durationMs: sttMeta.durationMs,
+      rmsDb: sttMeta.rmsDb,
+      peakDb: sttMeta.peakDb,
+      msSinceBotSpoke: lastAudioEndMs ? Math.max(0, this.clock().getTime() - lastAudioEndMs) : Infinity,
+      fromAudio: true,
+    })) {
+      return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: true, filteredReason: 'call_phantom_filler' };
+    }
+
+    // Dynamically adapt session language conservatively: NEVER flip 'ru' -> 'en' on short 1-2 word ASCII artifacts!
+    if (/[А-Яа-яЁё]/u.test(transcript)) {
+      session.language = 'ru';
+    } else if (!isPartial) {
+      const englishWords = transcript.match(/\b[A-Za-z]{2,}\b/g) ?? [];
+      const distinctEn = new Set(englishWords.map(w => w.toLowerCase()));
+      if (distinctEn.size >= 4) {
+        session.language = 'en';
+      }
+    }
+
+    // 2. Rolling partial path: publish transcript + Speculative Pre-Warm (zero LLM call!)
+    if (isPartial) {
+      if (!this._isCallActive(session) || session.finalizedTurns.has(effectiveTurnId)) {
+        return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
+      }
+      this._emit('call.transcript.partial', {
+        callId,
+        turnId: effectiveTurnId,
+        seq,
+        text: transcript,
+        modelId: sttMeta.modelId,
+        latencyMs: sttMeta.latencyMs,
+      });
+
+      const prewarmRes = await this.prewarmer.onPartialTranscript({
+        callId,
+        turnId: effectiveTurnId,
+        botId: session.botId,
+        bot: session.bot ?? null,
+        text: transcript,
+      });
+      if (!this._isCallActive(session) || session.finalizedTurns.has(effectiveTurnId)) {
+        return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
+      }
+
+      return {
+        callId,
+        turnId: effectiveTurnId,
+        seq,
+        isPartial: true,
+        text: transcript,
+        prewarmTriggered: prewarmRes.triggered,
+        keywords: prewarmRes.bundle?.keywords ?? [],
+      };
+    }
+
+    // 3. Final EOU utterance path
+    session.turnIndex += 1;
+    const currentTurnIndex = session.turnIndex;
+    const finalTurnId = turnId || `turn_${currentTurnIndex}`;
+    // M5: Mark turn as finalized IMMEDIATELY before any async prewarm so late partials can never resurrect it!
+    session.finalizedTurns.add(finalTurnId);
+    if (session.finalizedTurns.size > 64) {
+      session.finalizedTurns.delete(session.finalizedTurns.values().next().value);
+    }
+    session.activeTurnId = finalTurnId;
+
+    this._emit('call.transcript.final', {
+      callId,
+      turnId: finalTurnId,
+      turnIndex: currentTurnIndex,
+      text: transcript,
+      modelId: sttMeta.modelId,
+      latencyMs: sttMeta.latencyMs,
+    });
+
+    // 3a. Explicit cancel command ("стоп / отмена / не надо") cancels running Deep Brain!
+    if (isExplicitCancelIntent(transcript) && session.activeDeepControllers.size > 0) {
+      for (const [, dc] of session.activeDeepControllers) dc.abort();
+      session.activeDeepControllers.clear();
+      const ackText = /[А-Яа-яЁё]/u.test(transcript) ? 'Остановил глубокий разбор.' : 'Cancelled the deep analysis.';
+      await this._speakQuickSystemConfirmation(session, finalTurnId, ackText);
+      return {
+        callId,
+        turnId: finalTurnId,
+        text: transcript,
+        cancelledDeep: true,
+        spokenText: ackText,
+      };
+    }
+
+    // 3b. Live mid-call voice model/policy switch command via ModelRouter!
+    const voiceSwitch = parseVoiceBrainCommand(transcript);
+    if (voiceSwitch) {
+      const switchRes = await this._applyVoiceBrainSwitch(session, voiceSwitch, finalTurnId);
+      return {
+        callId,
+        turnId: finalTurnId,
+        text: transcript,
+        switchedBrain: true,
+        ...switchRes,
+      };
+    }
+
+    // 3c. Finalize Speculative Pre-Warm (0-20 ms cache hit!)
+    const prewarmFinal = await this.prewarmer.finalizeForTurn({
+      callId,
+      turnId: finalTurnId,
+      botId: session.botId,
+      bot: session.bot ?? null,
+      finalText: transcript,
+    });
+    // H17: Revalidate active call after async prewarm completion so late resolution NEVER emits state/deltas/audio!
+    if (!this._isCallActive(session)) {
+      return { callId, turnId: finalTurnId, aborted: true, ended: true };
+    }
+
+    // 3d. Check TurnArbiter for pending Deep amendments on this same topic
+    const boundary = this.turnArbiter.onTurnBoundary({
+      callId,
+      callState: session.state,
+      silentMs: Number.isFinite(silentMs) ? silentMs : 0,
+      userUtterance: transcript,
+      currentTurnIndex,
+    });
+    const injectedAmendments = boundary.action === 'inject_into_fast_context' ? boundary.amendments : [];
+
+    // 3e. Abort any previous System 1 + TTS stream; run System 1 Fast Brain
+    session.activeFastController?.abort();
+    const fastAc = new AbortController();
+    session.activeFastController = fastAc;
+    session.activeTurnSpokenText = '';
+    this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
+    this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
+
+    const bargeInRecord = session.lastBargeIn;
+    session.lastBargeIn = null;
+
+    let deepSpawned = false;
+    let deepControl = null;
+    let actionControl = null;
+
+    // Serialize clause TTS synthesis so clauses always play strictly in order without overlap
+    let ttsChain = Promise.resolve();
+    let ttsError = null;
+    let sawFinalClause = false;
+    this._clearPlaybackSafetyTimer(session);
+    session.synthesisFinished = false;
+
+    // Commit user turn BEFORE runFastTurn so mid-stream barge_in keeps strict chronological user -> assistant order!
+    const priorHistorySnapshot = [...session.conversationHistory];
+    session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
+    session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
+
+    const fastResult = await this.orchestrator.runFastTurn({
+      callId,
+      turnId: finalTurnId,
+      bot: session.bot,
+      transcript,
+      hotContext: prewarmFinal.bundle,
+      conversationHistory: priorHistorySnapshot,
+      bargeInRecord,
+      injectedAmendments,
+      policy: session.routingPolicy,
+      fastOverride: session.fastOverride,
+      autoDeep: session.autoDeep,
+      callSession: session,
+      signal: fastAc.signal,
+      onControl: (control) => {
+        if (control?.track === 'spawn_deep' && session.autoDeep) {
+          deepControl = control;
+        } else if (control?.track === 'action') {
+          actionControl = control;
+        }
+      },
+      onDelta: (delta, acc) => {
+        if (!this._isCallActive(session) || fastAc.signal.aborted) return;
+        session.activeTurnSpokenText = acc;
+        this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: acc });
+        this._emit('call.fast.delta', {
+          callId,
+          turnId: finalTurnId,
+          delta,
+        });
+      },
+      onClause: (clause) => {
+        if (clause.isFinal) sawFinalClause = true;
+        // Keep bargeInLedger aligned to exact chunked spoken text!
+        const prev = ttsChain;
+        ttsChain = prev.then(async () => {
+          if (fastAc.signal.aborted || !this._isCallActive(session)) return;
+          await this._speakClause(session, {
+            turnId: finalTurnId,
+            clauseIndex: clause.clauseIndex,
+            text: clause.text,
+            charStart: clause.charStart,
+            charEnd: clause.charEnd,
+            isFinal: clause.isFinal,
+            signal: fastAc.signal,
+          });
+        }).catch((err) => {
+          if (!fastAc.signal.aborted && err?.name !== 'AbortError' && err?.code !== 'ABORTED') {
+            ttsError = err;
+          }
+        });
+      },
+    });
+
+    if (!this._isCallActive(session)) {
+      return { callId, turnId: finalTurnId, aborted: true, ended: true };
+    }
+    if (fastResult.spokenText) {
+      session.activeTurnSpokenText = fastResult.spokenText;
+      this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: fastResult.spokenText });
+    }
+
+    // If user explicitly asked for Telegram / sessions / tools / self-repair and System 1 didn't emit spawn_deep, auto-escalate!
+    if (!deepControl && !actionControl && session.autoDeep && !fastResult.aborted && FORCE_TOOL_DEEP_RE.test(transcript)) {
+      deepControl = {
+        track: 'spawn_deep',
+        deep_brief: transcript,
+        lanes: ['agent_tools'],
+        needs_tools: true,
+      };
+    }
+
+    // Execute inline System-1 action control (model hot-swap, voice hot-swap, architectural self-repair)
+    if (actionControl && !fastResult.aborted && session.state !== CALL_STATES.ENDED) {
+      const act = actionControl.action;
+      const p = actionControl.params ?? {};
+      try {
+        if (act === 'switch_voice' && p.engineId) {
+          await this.handleControl({ callId, action: 'switch_voice', engineId: p.engineId, voice: p.voice, style: p.style, persist: false });
+        } else if (act === 'switch_model' && this.servicesRef?.primeHandlers?.bot_self_configure) {
+          await this.servicesRef.primeHandlers.bot_self_configure({
+            botId: session.botId,
+            modelIntent: p.intent ?? p.phrase ?? transcript,
+            fastBrain: p.fastBrain,
+            deepBrain: p.deepBrain,
+          });
+        } else if (act === 'self_repair' && this.servicesRef?.primeHandlers?.bot_self_repair) {
+          await this.servicesRef.primeHandlers.bot_self_repair({
+            botId: session.botId,
+            issueSummary: p.issueSummary || transcript,
+            endCallOnComplete: Boolean(p.endCallOnComplete),
+            callId,
+          });
+        }
+      } catch {
+        // Non-fatal; System 1 already spoke cleanly
+      }
+    }
+
+    // Spawn System 2 asynchronously under the hood if System 1 requested it (and not aborted before launch)
+    let deepPromise = null;
+    if (deepControl && !fastResult.aborted && session.state !== CALL_STATES.ENDED) {
+      deepSpawned = true;
+      deepPromise = this._launchDeepTrack(session, {
+        turnId: finalTurnId,
+        turnIndex: currentTurnIndex,
+        transcript,
+        fastDraft: fastResult.spokenText,
+        control: deepControl,
+        hotContext: prewarmFinal.bundle,
+      });
+    }
+
+    await ttsChain;
+    if (!this._isCallActive(session)) {
+      return { callId, turnId: finalTurnId, aborted: true, ended: true };
+    }
+    // M3: Flush any trailing Yandex SpeechKit v3 coalesced clause when no explicit final clause arrived!
+    if (!sawFinalClause && !fastResult.aborted && typeof session.ttsRouter?.finalizeTurn === 'function') {
+      try {
+        for await (const chunk of session.ttsRouter.finalizeTurn({
+          callId,
+          turnId: finalTurnId,
+          language: session.language,
+          sttModelId: session.sttModelId,
+          signal: fastAc.signal,
+        })) {
+          if (fastAc.signal.aborted || !this._isCallActive(session)) break;
+          session.lastBotSpokeAtMs = this.clock().getTime();
+          this._emit('call.tts.chunk', { callId, turnId: finalTurnId, ...chunk });
+        }
+      } catch (error) {
+        if (!fastAc.signal.aborted) ttsError = error;
+      }
+    }
+    if (ttsError && !fastAc.signal.aborted) {
+      session.ttsUnavailable = true;
+      this._emit('call.tts.unavailable', { callId, turnId: finalTurnId });
+    }
+
+    // Commit truthful actual Fast Brain route & turn history (NEVER commit empty assistant replies or duplicate barge-in!)
+    if (fastResult.route?.provider && fastResult.route?.model && fastResult.route.provider !== 'deterministic-fallback' && fastResult.route.provider !== 'free_only_unavailable' && fastResult.route.provider !== 'policy_unavailable') {
+      session.fastBrain = fastResult.route;
+    }
+    const cleanSpoken = String(fastResult?.spokenText ?? '').trim();
+    if (!fastResult.aborted && cleanSpoken && !session.bargeInCommittedTurns?.has(finalTurnId)) {
+      session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: cleanSpoken });
+      session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: cleanSpoken, ts: this.clock().toISOString() });
+    }
+    if (session.conversationHistory.length > 24) {
+      session.conversationHistory.splice(0, session.conversationHistory.length - 24);
+    }
+
+    // M1: Keep `activeTurnId`, `activeTurnSpokenText`, and `FAST_SPEAKING` alive until client sends `playback_ended`
+    // (or 15s safety timer expires) so mid-playback barge_in accurately records `spokenCharOffset`!
+    if (session.activeFastController === fastAc) {
+      session.activeFastController = null;
+      if (ttsError || fastResult.aborted || !cleanSpoken) {
+        this._clearPlaybackSafetyTimer(session);
+        if (session.activeTurnId === finalTurnId) {
+          session.activeTurnId = null;
+          session.activeTurnSpokenText = '';
+          session.synthesisFinished = false;
+        }
+        if (session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
+          this._setState(session, CALL_STATES.LISTENING);
+        }
+      } else {
+        this._armPlaybackSafetyTimer(session, finalTurnId, 15_000);
+      }
+    }
+
+    return {
+      callId,
+      turnId: finalTurnId,
+      turnIndex: currentTurnIndex,
+      text: transcript,
+      spokenText: fastResult.spokenText,
+      route: fastResult.route,
+      control: fastResult.control,
+      clausesCount: fastResult.clauses.length,
+      aborted: fastResult.aborted,
+      ttftMs: fastResult.ttftMs,
+      firstClauseMs: fastResult.firstClauseMs,
+      prewarmCacheHit: prewarmFinal.cacheHit,
+      prewarmDeltaFetched: prewarmFinal.deltaFetched,
+      deepSpawned,
+      deepPromise,
+    };
+    } finally {
+      releaseInFlightFinal();
+    }
+  }
+
+  async _speakQuickSystemConfirmation(session, turnId, text, { recordInTranscript = true } = {}) {
+    const ac = new AbortController();
+    session.activeFastController?.abort();
+    session.activeFastController = ac;
+    session.activeTurnId = turnId;
+    session.activeTurnSpokenText = text;
+    this._clearPlaybackSafetyTimer(session);
+    session.synthesisFinished = false;
+    this.bargeInLedger.registerTurn({ callId: session.callId, turnId, fullText: text });
+    this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId });
+    let aborted = false;
+    try {
+      await this._speakClause(session, {
+        turnId,
+        clauseIndex: 0,
+        text,
+        charStart: 0,
+        charEnd: text.length,
+        isFinal: true,
+        signal: ac.signal,
+      });
+      if (recordInTranscript && !ac.signal.aborted && !session.bargeInCommittedTurns?.has(turnId)) {
+        session.fullTranscript.push({ role: 'assistant', turnId, text, ts: this.clock().toISOString() });
+      }
+    } catch (err) {
+      if (ac.signal.aborted || err?.name === 'AbortError' || err?.code === 'ABORTED') {
+        aborted = true;
+      } else {
+        aborted = true;
+        session.ttsUnavailable = true;
+        if (recordInTranscript) session.fullTranscript.push({ role: 'assistant', turnId, text, ts: this.clock().toISOString() });
+        this._emit('call.tts.unavailable', { callId: session.callId, turnId });
+      }
+    } finally {
+      if (session.activeFastController === ac) {
+        session.activeFastController = null;
+        if (aborted || !this._isCallActive(session)) {
+          this._clearPlaybackSafetyTimer(session);
+          if (session.activeTurnId === turnId) {
+            session.activeTurnId = null;
+            session.activeTurnSpokenText = '';
+            session.synthesisFinished = false;
+          }
+          if (session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
+            this._setState(session, CALL_STATES.LISTENING);
+          }
+        } else {
+          this._armPlaybackSafetyTimer(session, turnId, 15_000);
+        }
+      }
+    }
+  }
+
+  /**
+   * Speak a proactive system announcement on a live call (e.g. architectural self-repair ready),
+   * optionally ending the call cleanly afterwards so the user can reconnect.
+   */
+  async announceSystemMessage(callId, text, { endCallAfter = false, reason = 'system_announcement' } = {}) {
+    const session = this._sessions.get(callId);
+    if (!session || session.state === CALL_STATES.ENDED) return { ok: false, skipped: true };
+    const clean = String(text ?? '').trim();
+    if (clean) {
+      const turnId = `sys_${Date.now().toString(36)}`;
+      this._emit('call.fast.delta', { callId, turnId, fullText: clean, done: true });
+      session.fullTranscript.push({ role: 'assistant', turnId, text: clean, ts: this.clock().toISOString() });
+      await this._speakQuickSystemConfirmation(session, turnId, clean, { recordInTranscript: false }).catch(() => {});
+    }
+    if (endCallAfter) {
+      await this.endCall(callId, { reason });
+    }
+    return { ok: true, callId, ended: Boolean(endCallAfter) };
+  }
+
+  async _summarizeCall(session) {
+    const turns = session.fullTranscript ?? [];
+    if (turns.length === 0) {
+      return session.language === 'en'
+        ? 'Short voice call with no transcribed turns.'
+        : 'Короткий голосовой звонок без распознанных реплик.';
+    }
+    const transcriptText = turns
+      .slice(-24)
+      .map(t => `${t.role === 'user' ? 'User' : (session.bot?.name || 'Bot')}: ${t.text}`)
+      .join('\n')
+      .slice(0, 4000);
+
+    // H6: Resolve summary route strictly through ModelRouter.resolveRoute (userPinned: false) + CashGuard (ZERO hidden cash!)
+    const killSwitch = this.servicesRef?.killSwitch;
+    const paused = Boolean(
+      killSwitch?.isGlobalPaused?.()
+      || killSwitch?.isGlobalKilled?.()
+      || killSwitch?.isBotPaused?.(session.botId)
+      || killSwitch?.isPaused?.(session.botId),
+    );
+    const settings = await this.repository?.getSettings?.().catch(() => null);
+    let summaryRoute = session.fastBrain
+      ? this._resolveRouteForPolicy(session.fastBrain, session.routingPolicy, {
+          tier: 'T0_REFLEX',
+          taskDomain: 'writing',
+          voiceFastTrack: true,
+          userPinned: false,
+        })
+      : null;
+    if (!summaryRoute) {
+      const resolvedFallback = this.modelRouter.resolveRoute({
+        policy: { ...DEFAULT_MODEL_ROUTING_POLICY, ...session.routingPolicy, pinnedRoute: null },
+        tier: 'T0_REFLEX',
+        taskDomain: 'writing',
+        voiceFastTrack: true,
+        userPinned: false,
+      });
+      if (resolvedFallback?.selected && isRoutePermittedByBillingPolicy(resolvedFallback.selected, session.routingPolicy, { ...(settings ?? {}), userPinned: false })) {
+        summaryRoute = resolvedFallback.selected;
+      }
+    }
+    const routeAllowed = Boolean(
+      !paused
+      && summaryRoute
+      && isRoutePermittedByBillingPolicy(summaryRoute, session.routingPolicy, { ...(settings ?? {}), userPinned: false }),
+    );
+
+    const llm = getOptionalService(this.ctx, 'llm');
+    if (routeAllowed && llm && typeof llm.prepareCall === 'function') {
+      const cashGuard = this.orchestrator?.cashGuard ?? this.modelRouter?.cashGuard ?? null;
+      const sumResv = reserveCashGuard(cashGuard, {
+        route: summaryRoute,
+        policy: session.routingPolicy,
+        inputTokens: Math.max(200, estimateTokensFromText(transcriptText)),
+        outputTokens: 256,
+        userPinned: false,
+        botId: session.botId,
+      });
+      if (sumResv.allowed) {
+        let settled = false;
+        try {
+          let summary = '';
+          for await (const delta of this.orchestrator._streamFromDshLlm({
+            route: summaryRoute,
+            system: 'Summarize this voice call in 2-3 concise sentences in the exact language used by the speaker (Russian or English). Focus on concrete topics discussed, decisions, and outcomes. Output plain text only.',
+            messages: [{ role: 'user', content: transcriptText }],
+            maxTokens: 256,
+          })) {
+            summary += delta;
+          }
+          const cleaned = summary.trim();
+          const usd = cleaned
+            ? estimateStepUsd(summaryRoute, estimateTokensFromText(transcriptText), estimateTokensFromText(cleaned))
+            : 0;
+          settleCashGuard(cashGuard, {
+            reservationId: sumResv.reservationId,
+            provider: summaryRoute.provider,
+            usd,
+            botId: session.botId,
+            releaseOnly: !cleaned,
+          });
+          settled = true;
+          if (cleaned) return cleaned.slice(0, 520);
+        } catch {
+          // Fall through to deterministic summary
+        } finally {
+          if (!settled) {
+            settleCashGuard(cashGuard, {
+              reservationId: sumResv.reservationId,
+              provider: summaryRoute.provider,
+              botId: session.botId,
+              releaseOnly: true,
+            });
+          }
+        }
+      }
+    }
+
+    const userSnippets = turns.filter(t => t.role === 'user').map(t => t.text.trim()).filter(Boolean);
+    const botSnippets = turns.filter(t => t.role !== 'user').map(t => t.text.trim()).filter(Boolean);
+    const topics = userSnippets.slice(0, 3).join('; ').slice(0, 220);
+    const outcome = botSnippets.slice(-1)[0]?.slice(0, 180) ?? '';
+    return session.language === 'en'
+      ? `Discussed: ${topics || 'general topics'}.${outcome ? ` Outcome: ${outcome}` : ''}`
+      : `Обсудили: ${topics || 'текущие вопросы'}.${outcome ? ` Итог: ${outcome}` : ''}`;
+  }
+
+  async _applyVoiceBrainSwitch(session, parsedIntent, turnId) {
+    const sw = this.modelRouter.switchModel({
+      policy: session.routingPolicy,
+      intentOrParams: parsedIntent,
+    });
+    if (sw.ok && sw.policy) {
+      session.routingPolicy = applyFleetLimits(sw.policy, session.fleetLimits);
+    }
+    const rawFastTarget = parsedIntent.target ?? parsedIntent.preferredTarget ?? null;
+    if (rawFastTarget) {
+      const resolvedFast = this.orchestrator.resolveFastBrain({
+        policy: session.routingPolicy,
+        fastOverride: { ...rawFastTarget, userPinned: true },
+      });
+      if (resolvedFast.selected) {
+        session.fastOverride = resolvedFast.selected;
+        session.fastBrain = resolvedFast.selected;
+      } else {
+        session.fastOverride = null;
+        session.fastBrain = this.orchestrator.resolveFastBrain({ policy: session.routingPolicy }).selected;
+      }
+    } else {
+      session.fastOverride = null;
+      session.fastBrain = this.orchestrator.resolveFastBrain({ policy: session.routingPolicy }).selected;
+    }
+    if (parsedIntent.deepTarget) {
+      const resolvedDeep = this.orchestrator.resolveDeepBrain({
+        policy: session.routingPolicy,
+        deepOverride: { ...parsedIntent.deepTarget, userPinned: true },
+      });
+      if (resolvedDeep.selected) {
+        session.deepOverride = resolvedDeep.selected;
+        session.deepBrain = resolvedDeep.selected;
+      } else {
+        session.deepOverride = null;
+        session.deepBrain = this.orchestrator.resolveDeepBrain({ policy: session.routingPolicy }).selected;
+      }
+    } else {
+      session.deepOverride = null;
+      session.deepBrain = this.orchestrator.resolveDeepBrain({ policy: session.routingPolicy }).selected;
+    }
+
+    this._emit('call.config.updated', {
+      callId: session.callId,
+      fastBrain: session.fastBrain,
+      deepBrain: session.deepBrain,
+      routingPolicy: {
+        billingPolicy: session.routingPolicy.billingPolicy,
+        tier: session.routingPolicy.tier,
+      },
+      reason: parsedIntent.reason ?? 'voice_command',
+    });
+
+    const targetLabel = session.fastBrain?.model ?? session.routingPolicy.billingPolicy;
+    const confirmation = `Переключился на ${targetLabel}. Продолжай.`;
+    await this._speakQuickSystemConfirmation(session, turnId, confirmation);
+
+    return {
+      fastBrain: session.fastBrain,
+      deepBrain: session.deepBrain,
+      routingPolicy: session.routingPolicy,
+      spokenText: confirmation,
+    };
+  }
+
+  /**
+   * Handle live call controls (`barge_in`, `mute`, `hold`, `switch_voice`, `switch_brain`,
+   * `speak_amendment`, `toggle_deep_auto`, `hangup`).
+   */
+  async handleControl({ callId, action, ...params }) {
+    const session = this._getSessionOrThrow(callId);
+
+    if (action === 'browser_voice_result') {
+      const expected = session.browserReceipt;
+      if (!expected || expected.turnId !== params.turnId || expected.epoch !== params.voiceEpoch ||
+          session.voiceEpoch !== expected.epoch || session.ttsConfig.activeEngineId !== 'browser-webspeech') return { ok:false, stale:true };
+      if (params.ok !== true) {
+        session.ttsRouter.failedEngines?.add('browser-webspeech');
+        session.ttsUnavailable = true;
+        session.browserReceipt = null;
+        this._emit('call.tts.unavailable', {callId, turnId:params.turnId});
+      } else if (typeof params.voice === 'string' && params.voice.trim() && params.voice.length <= 120 &&
+          (expected.fallback || (expected.voice && params.voice !== expected.voice))) {
+        session.ttsConfig.activeVoice = params.voice;
+        await this._rememberFallback(session, 'browser-webspeech', params.voice, expected.epoch);
+        this._emit('call.config.updated', {callId, ttsActualEngineId:'browser-webspeech', voice:params.voice, ttsUnavailable:false});
+      }
+      return {ok:true};
+    }
+    if (action === 'retry_local_voice') {
+      if (!session.ttsUnavailable || session.held || session.retryingVoice) return { ok:false };
+      session.retryingVoice = true;
+      try {
+        session.voiceEpoch++;
+        session.browserReceipt = null;
+        session.ttsRouter.clearCallCoalescers?.(callId);
+        session.ttsRouter.failedEngines?.clear();
+        session.ttsRouter.localOnly = true;
+        session.ttsBlocked = false;
+        const text = session.fullTranscript.findLast(t=>t.role === 'assistant')?.text || (session.language === 'ru' ? 'Проверка голоса.' : 'Voice check.');
+        await this._speakQuickSystemConfirmation(session, createPrefixedId('retry'), text, {recordInTranscript:false});
+        return {ok:!session.ttsUnavailable};
+      } finally { session.retryingVoice=false; }
+    }
+
+    if (action === 'playback_ended') {
+      session.lastBotPlaybackEndedAtMs = this.clock().getTime();
+      if (!params.turnId || params.turnId === session.activeTurnId) {
+        this._clearPlaybackSafetyTimer(session);
+        session.activeTurnId = null;
+        session.activeTurnSpokenText = '';
+        session.synthesisFinished = false;
+        if (this._isCallActive(session) && session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
+          this._setState(session, CALL_STATES.LISTENING);
+        }
+      }
+      return { ok: true, action, playbackEndedAtMs: session.lastBotPlaybackEndedAtMs };
+    }
+
+    if (action === 'barge_in') {
+      // Ignore stale or spurious barge_in when bot is NOT actively speaking that turn!
+      if (
+        !this._isCallActive(session)
+        || session.state !== CALL_STATES.FAST_SPEAKING
+        || !session.activeTurnId
+        || (params.turnId && params.turnId !== session.activeTurnId)
+      ) {
+        return { ok: true, action, ignored: 'not_speaking' };
+      }
+
+      // Immediately abort System 1 LLM + TTS stream (<150ms barge-in)
+      this._clearPlaybackSafetyTimer(session);
+      session.synthesisFinished = false;
+      session.activeFastController?.abort();
+      session.activeFastController = null;
+
+      // Keep System 2 running UNLESS explicit cancelDeep=true
+      if (params.cancelDeep === true) {
+        for (const [, dc] of session.activeDeepControllers) dc.abort();
+        session.activeDeepControllers.clear();
+      }
+
+      const targetTurnId = params.turnId || session.activeTurnId;
+      const record = this.bargeInLedger.recordBargeIn({
+        callId,
+        turnId: targetTurnId,
+        fullText: params.fullText ?? session.activeTurnSpokenText,
+        spokenCharOffset: params.spokenCharOffset ?? 0,
+        clauseIndex: params.clauseIndex ?? null,
+        interruptedAtMs: params.interruptedAtMs ?? this.clock().getTime(),
+      });
+
+      session.activeTurnId = null;
+      session.activeTurnSpokenText = '';
+      session.lastBargeIn = record;
+      session.bargeInCommittedTurns?.add(targetTurnId);
+      // M1: Truncate (or record if interrupted mid-stream!) ONLY the interrupted turn's assistant entry
+      // in BOTH fullTranscript AND conversationHistory — with ZERO duplicate assistant messages!
+      const truncatedText = String(record.spokenText ?? '').trim();
+      let foundInTranscript = false;
+      for (let i = session.fullTranscript.length - 1; i >= 0; i--) {
+        const entry = session.fullTranscript[i];
+        if (entry && entry.role !== 'user' && entry.turnId === targetTurnId) {
+          entry.text = truncatedText;
+          entry.interrupted = true;
+          foundInTranscript = true;
+          break;
+        }
+      }
+      if (!foundInTranscript && truncatedText) {
+        session.fullTranscript.push({
+          role: 'assistant',
+          turnId: targetTurnId,
+          text: truncatedText,
+          interrupted: true,
+          ts: this.clock().toISOString(),
+        });
+      }
+      let replacedInHistory = false;
+      for (let i = session.conversationHistory.length - 1; i >= 0; i--) {
+        const entry = session.conversationHistory[i];
+        if (entry && entry.role === 'assistant' && entry.turnId === targetTurnId) {
+          entry.content = record.historyBlock;
+          entry.interrupted = true;
+          replacedInHistory = true;
+          break;
+        }
+      }
+      if (!replacedInHistory) {
+        session.conversationHistory.push({ role: 'assistant', turnId: targetTurnId, content: record.historyBlock, interrupted: true });
+      }
+      session.lastUserActivityMs = this.clock().getTime();
+
+      if (session.state !== CALL_STATES.ENDED && !session.held) {
+        this._setState(session, CALL_STATES.LISTENING, { turnId: targetTurnId, bargeIn: true });
+      }
+
+      this._emit('call.barge_in_ack', {
+        callId,
+        turnId: targetTurnId,
+        spokenCharOffset: record.spokenCharOffset,
+        spokenText: record.spokenText,
+        unspokenText: record.unspokenText,
+        historyBlock: record.historyBlock,
+        deepKeptRunning: session.activeDeepControllers.size > 0,
+      });
+
+      return { ok: true, action, record, deepKeptRunning: session.activeDeepControllers.size > 0 };
+    }
+
+    if (action === 'mute') {
+      session.muted = params.muted !== undefined ? Boolean(params.muted) : !session.muted;
+      this._emit('call.config.updated', { callId, muted: session.muted });
+      return { ok: true, action, muted: session.muted };
+    }
+
+    if (action === 'hold') {
+      session.held = params.held !== undefined ? Boolean(params.held) : !session.held;
+      if (session.held) {
+        session.activeFastController?.abort();
+        session.activeFastController = null;
+        this._setState(session, CALL_STATES.HOLD);
+      } else if (session.state === CALL_STATES.HOLD) {
+        this._setState(session, CALL_STATES.LISTENING);
+      }
+      return { ok: true, action, held: session.held, state: session.state };
+    }
+
+    if (action === 'switch_voice') {
+      const requestedEngineId = params.engineId || params.ttsEngineId;
+      if (!requestedEngineId) throw new ValidationError('switch_voice requires engineId');
+      const ramCheck = await this.ramGuard.check({
+        ttsEngineId: requestedEngineId,
+        sttModelId: session.sttModelId,
+      });
+      session.lastRamCheck = ramCheck;
+      if (!ramCheck.allowed) throw new ValidationError('Selected voice exceeds the available memory budget');
+
+      session.voiceEpoch++;
+      session.browserReceipt = null;
+      session.ttsRouter.localOnly = session.routingPolicy.billingPolicy === 'free_only';
+      const tts = session.ttsRouter.setEngine(requestedEngineId, {
+        voice: params.voice,
+        style: params.style,
+        speed: params.speed,
+        fallbackFrom: null,
+        fallbackReason: null,
+        callId,
+        language: session.language,
+      });
+      session.ttsBlocked = false;
+      session.ttsUnavailable = false;
+      if (session.ttsConfig) {
+        session.ttsConfig.preferredEngineId = requestedEngineId;
+        if (params.voice !== undefined) session.ttsConfig.preferredVoice = params.voice;
+        else session.ttsConfig.preferredVoice = tts.voice;
+        if (params.style !== undefined) session.ttsConfig.preferredStyle = params.style;
+        if (params.speed !== undefined && Number.isFinite(params.speed)) session.ttsConfig.preferredSpeed = Number(params.speed);
+        session.ttsConfig.activeEngineId = tts.engineId;
+        session.ttsConfig.activeVoice = tts.voice;
+        session.ttsConfig.fallbackFrom = null;
+        session.ttsConfig.fallbackReason = null;
+      }
+
+      // Persist explicit user voice preference across calls (NEVER persist temporary RAM fallback as user preference!)
+      let persisted = false;
+      if (params.persist !== false && this.repository) {
+        // A voice switch belongs to this Dot. Fleet defaults are edited in Settings.
+        if (typeof this.repository.patchBot === 'function' && session.botId) {
+          const nextBot = await this.repository.patchBot(session.botId, (draft) => ({
+            ...draft,
+            voiceConfig: {
+              ...(draft.voiceConfig ?? {}),
+              ttsEngineId: requestedEngineId,
+              ...(params.voice !== undefined ? { voice: params.voice } : (tts?.voice ? { voice: tts.voice } : {})),
+              ...(params.style !== undefined ? { style: params.style } : {}),
+            },
+          })).catch(() => null);
+          if (nextBot) { session.bot = nextBot; persisted = true; }
+        }
+      }
+
+      const ttsActualEngineId = session.ttsRouter.getLastRuntimeMeta?.()?.actualEngineId ?? tts.engineId;
+      this._emit('call.config.updated', {
+        callId,
+        tts: this._publicSessionState(session).tts,
+        ttsEngineId: requestedEngineId,
+        ttsUnavailable: false,
+        ttsActualEngineId,
+        ttsFallbackFrom: null,
+        ttsFallbackReason: null,
+        ramCheck,
+        downgradedFrom: null,
+      });
+      return { ok: true, action, persisted, tts, ttsEngineId: tts.engineId, ttsActualEngineId, ramCheck };
+    }
+
+    if (action === 'switch_brain') {
+      if (params.intent) {
+        const sw = this.modelRouter.switchModel({
+          policy: session.routingPolicy,
+          intentOrParams: params.intent,
+        });
+        if (!sw.ok) {
+          throw new ValidationError(sw.preflight?.reason || 'Model switch blocked by preflight');
+        }
+        session.routingPolicy = applyFleetLimits(sw.policy, session.fleetLimits);
+      }
+      if (params.policy && typeof params.policy === 'object') {
+        session.routingPolicy = applyFleetLimits({ ...session.routingPolicy, ...params.policy }, session.fleetLimits);
+      }
+      if (params.fastBrain !== undefined) {
+        const normFast = this._normalizeRouteInput(params.fastBrain);
+        if (normFast) {
+          const resolvedFast = this.orchestrator.resolveFastBrain({
+            policy: session.routingPolicy,
+            fastOverride: { ...normFast, userPinned: Boolean(params.userPinned ?? normFast.userPinned ?? true) },
+          });
+          if (!resolvedFast.selected) {
+            throw new ValidationError(resolvedFast.reason || 'Fast brain blocked by routing policy');
+          }
+          session.fastOverride = resolvedFast.selected;
+          session.fastBrain = resolvedFast.selected;
+        } else {
+          session.fastOverride = null;
+          session.fastBrain = this.orchestrator.resolveFastBrain({ policy: session.routingPolicy }).selected;
+        }
+      } else {
+        session.fastBrain = this.orchestrator.resolveFastBrain({
+          policy: session.routingPolicy,
+          fastOverride: session.fastOverride,
+        }).selected;
+      }
+      if (params.deepBrain !== undefined) {
+        const normDeep = this._normalizeRouteInput(params.deepBrain);
+        if (normDeep) {
+          const resolvedDeep = this.orchestrator.resolveDeepBrain({
+            policy: session.routingPolicy,
+            deepOverride: { ...normDeep, userPinned: Boolean(params.userPinned ?? normDeep.userPinned ?? true) },
+          });
+          if (!resolvedDeep.selected) {
+            throw new ValidationError(resolvedDeep.reason || 'Deep brain blocked by routing policy');
+          }
+          session.deepOverride = resolvedDeep.selected;
+          session.deepBrain = resolvedDeep.selected;
+        } else {
+          session.deepOverride = null;
+          session.deepBrain = this.orchestrator.resolveDeepBrain({ policy: session.routingPolicy }).selected;
+        }
+      } else {
+        session.deepBrain = this.orchestrator.resolveDeepBrain({
+          policy: session.routingPolicy,
+          deepOverride: session.deepOverride,
+        }).selected;
+      }
+      this._emit('call.config.updated', {
+        callId,
+        fastBrain: session.fastBrain,
+        deepBrain: session.deepBrain,
+        routingPolicy: {
+          billingPolicy: session.routingPolicy.billingPolicy,
+          tier: session.routingPolicy.tier,
+        },
+      });
+      return {
+        ok: true,
+        action,
+        fastBrain: session.fastBrain,
+        deepBrain: session.deepBrain,
+        routingPolicy: session.routingPolicy,
+      };
+    }
+
+    if (action === 'speak_amendment') {
+      if (!params.amendmentId) throw new ValidationError('speak_amendment requires amendmentId');
+      const decision = this.turnArbiter.markSpeakNow(callId, params.amendmentId);
+      if (!decision) throw new NotFoundError(`Amendment not found: ${params.amendmentId}`);
+      await this._speakAmendment(session, decision.amendment, { chime: false });
+      return { ok: true, action, amendment: decision.amendment };
+    }
+
+    if (action === 'toggle_deep_auto') {
+      const nextVal = params.autoDeep !== undefined
+        ? Boolean(params.autoDeep)
+        : (params.enabled !== undefined ? Boolean(params.enabled) : !session.autoDeep);
+      session.autoDeep = nextVal;
+      this._emit('call.config.updated', { callId, autoDeep: session.autoDeep });
+      return { ok: true, action, autoDeep: session.autoDeep };
+    }
+
+    if (action === 'hangup') {
+      return this.endCall(callId, { reason: params.reason ?? 'user_hangup' });
+    }
+
+    throw new ValidationError(`Unsupported call control action: ${action}`);
+  }
+
+  async endCall(callId, { reason = 'user_hangup' } = {}) {
+    const session = this._getSessionOrThrow(callId);
+    if (session.ended || session.state === CALL_STATES.ENDED) {
+      return { ok: true, callId, state: CALL_STATES.ENDED };
+    }
+
+    // H17: Immediately flip ended flag & abort call controller so NO late post-end events ever emit!
+    session.ended = true;
+    session.abortController?.abort('call_ended');
+    this._clearPlaybackSafetyTimer(session);
+    session.activeFastController?.abort();
+    session.activeFastController = null;
+    for (const [, dc] of session.activeDeepControllers) dc.abort();
+    session.activeDeepControllers.clear();
+
+    session.endedAt = this.clock().toISOString();
+    const durationSec = Math.max(
+      0,
+      Math.round((Date.parse(session.endedAt) - Date.parse(session.startedAt)) / 1000),
+    );
+    session.state = CALL_STATES.ENDED;
+    session.stateChangedAtMs = this.clock().getTime();
+
+    await Promise.allSettled([...session.deepPromises]);
+
+    session.inFlightFinalTurns?.clear();
+    this.prewarmer.clearCall(callId);
+    this.turnArbiter.clearCall(callId);
+    this.bargeInLedger.clearCall(callId);
+    if (typeof session.ttsRouter?.clearCallCoalescers === 'function') {
+      session.ttsRouter.clearCallCoalescers(callId);
+    } else if (session.ttsRouter?._yandexCoalescers) {
+      for (const k of [...session.ttsRouter._yandexCoalescers.keys()]) {
+        if (k === callId || k.startsWith(`${callId}:`)) session.ttsRouter._yandexCoalescers.delete(k);
+      }
+    }
+
+    const anyActive = [...this._sessions.values()].some(s => s.state !== CALL_STATES.ENDED);
+    if (!anyActive) {
+      this.ttsRouter.onCallEnded();
+    }
+
+    // Persist complete voice call record + drop Call Summary Card into chat ONLY when real turns happened!
+    let savedCallRecord = null;
+    let savedSummaryMessage = null;
+    const hasMeaningfulTurns = session.turnIndex > 0 && Array.isArray(session.fullTranscript) && session.fullTranscript.length > 0;
+    if (this.repository && hasMeaningfulTurns && reason !== 'runtime_dispose') {
+      const ttsActive = session.ttsRouter.getActiveConfig();
+      const ttsActual = session.ttsRouter.getLastRuntimeMeta?.() ?? null;
+      const summary = await this._summarizeCall(session).catch(() => '');
+      const recordPayload = {
+        id: callId,
+        callId,
+        botId: session.botId,
+        botName: session.bot?.name ?? session.botId,
+        startedAt: session.startedAt,
+        endedAt: session.endedAt,
+        durationSec,
+        turnCount: session.turnIndex,
+        language: session.language,
+        sttModelId: session.sttModelId,
+        ttsEngineId: session.ttsConfig?.preferredEngineId ?? ttsActive.engineId,
+        ttsActualEngineId: session.ttsConfig?.activeEngineId ?? ttsActual?.actualEngineId ?? ttsActive.engineId,
+        ttsFallbackReason: session.ttsConfig?.fallbackReason ?? ttsActual?.fallbackReason ?? null,
+        fastBrain: session.fastBrain ? `${session.fastBrain.provider}/${session.fastBrain.model}` : null,
+        deepBrain: session.deepBrain ? `${session.deepBrain.provider}/${session.deepBrain.model}` : null,
+        reason,
+        summary,
+        transcript: session.fullTranscript ?? [],
+      };
+      if (typeof this.repository.saveCallRecord === 'function') {
+        savedCallRecord = await this.repository.saveCallRecord(recordPayload).catch(() => null);
+      }
+      if (savedCallRecord && this.servicesRef?.memoryIngestor?.ingestVoiceCall) {
+        await this.servicesRef.memoryIngestor.ingestVoiceCall({
+          bot: session.bot,
+          callRecord: savedCallRecord,
+        }).catch(() => {});
+        this.eventBus?.publish?.('memory/updated', { botId: session.botId });
+      }
+      if (typeof this.repository.appendChatMessage === 'function') {
+        savedSummaryMessage = await this.repository.appendChatMessage({
+          id: `callsum_${callId}`,
+          botId: session.botId,
+          role: 'call_summary',
+          callId,
+          text: summary,
+          createdAt: session.endedAt,
+          callMeta: {
+            callId,
+            durationSec,
+            turnCount: session.turnIndex,
+            sttModelId: session.sttModelId,
+            ttsEngineId: recordPayload.ttsActualEngineId,
+            fastBrain: recordPayload.fastBrain,
+            deepBrain: recordPayload.deepBrain,
+            summary,
+          },
+        }).catch(() => null);
+        if (savedSummaryMessage) {
+          this.eventBus?.publish?.('chat/message', savedSummaryMessage);
+        }
+      }
+    }
+
+    this._emit('call.ended', {
+      callId,
+      botId: session.botId,
+      reason,
+      turnCount: session.turnIndex,
+      durationSec,
+      endedAt: session.endedAt,
+      callRecord: savedCallRecord,
+      summaryMessage: savedSummaryMessage,
+    }, { bypassEndedGuard: true });
+
+    // Release ended session from RAM so long-lived runtimes never leak memory
+    this._sessions.delete(callId);
+
+    return { ok: true, callId, state: CALL_STATES.ENDED, reason, durationSec, callRecord: savedCallRecord };
+  }
+
+  async endAllCalls(reason = 'reset') {
+    const activeIds = [...this._sessions.values()]
+      .filter(s => !s.ended && s.state !== CALL_STATES.ENDED)
+      .map(s => s.callId);
+    await Promise.allSettled(activeIds.map(id => this.endCall(id, { reason })));
+    return { ok: true, endedCount: activeIds.length };
+  }
+
+  getState(callId = null) {
+    if (callId) {
+      const session = this._getSessionOrThrow(callId);
+      return this._publicSessionState(session);
+    }
+    const calls = [...this._sessions.values()].map(s => this._publicSessionState(s));
+    const active = calls.find(c => c.state !== CALL_STATES.ENDED) ?? null;
+    return {
+      activeCall: active,
+      calls,
+      tts: this.ttsRouter.getActiveConfig(),
+    };
+  }
+
+  async getEngines({ sttModelId = 'gigaam-dev', activeSttRamMb = null } = {}) {
+    return this.ttsRouter.listEngines({ sttModelId, activeSttRamMb });
+  }
+
+  async dispose() {
+    this._disposed = true;
+    const activeIds = [...this._sessions.values()]
+      .filter(s => s.state !== CALL_STATES.ENDED)
+      .map(s => s.callId);
+    await Promise.allSettled(activeIds.map(id => this.endCall(id, { reason: 'runtime_dispose' })));
+    await this.ttsRouter.dispose();
+    this._sessions.clear();
+  }
+}

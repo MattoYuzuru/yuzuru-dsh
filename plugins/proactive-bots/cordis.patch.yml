@@ -1,0 +1,86 @@
+- insert:
+    - id: proactive-readonly-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: proactive-readonly
+        name: Dots Read-Only Watcher & Verifier
+        description: Fresh isolated read-only context for proactive watchers, scouts, and cross-family blind skeptical verifiers.
+        plugins:
+          - id: proactive-readonly-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: proactive-readonly-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: proactive-worker-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: proactive-worker
+        name: Dots Mission Worker
+        description: Fresh isolated execution context for proactive mission workers with scoped tools and MCP policy enforcement.
+        plugins:
+          - id: proactive-worker-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+              readImage: true
+          - id: proactive-worker-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: proactive-worker-web
+            name: '@deepseek-ai/dsh-tool-web'
+    - id: proactive-bots
+      name: '@local/dsh-proactive-bots'
+      config:
+        defaultTimezone: UTC
+        billingPolicy: subscription_first
+        globalMaxUsdPerDay: 5.0
+        globalSoftCapDailyUsd: 1.0
+        perTurnConfirmUsd: 0.5
+        globalMaxPingsPerHour: 3
+        globalMaxPingsPerDay: 12
+        globalMinPingSpacingMs: 600000
+        quietHoursStart: '23:00'
+        quietHoursEnd: '08:00'
+        allowUrgentBreakthrough: false
+        dreamerCron: '15 3 * * *'
+        # Portable integration wiring lives in Dots Settings -> Integrations, or here,
+        # or via DSH_DOTS_* environment variables. Examples (all optional; defaults are
+        # loopback-only or disabled):
+        # integrations:
+        #   identity:
+        #     instanceName: ''
+        #     nodeId: ''
+        #     cloudBridgeUrl: ''
+        #     cloudEndpoint: ''
+        #     workspaceRoots: []
+        #     shellAllowlist: []
+        #   browser:
+        #     cdpUrl: 'http://127.0.0.1:9223'
+        #     agentChromeBin: ''
+        #   lms:
+        #     enabled: false
+        #     domain: ''
+        #     label: ''
+        #     loginUrl: ''
+        #     scriptPath: ''
+        #     pythonBin: 'python3'
+        #     storageStatePath: ''
+        #     cdpUrl: ''
+        #     ssoAllowedHosts: []
+        #   mcp:
+        #     scopeServiceName: 'localMcpScope'
+        #     routerConfigPath: ''
+        #     defaultServers: []
+        #     excludedServers: []
+        #   models:
+        #     ollamaBaseUrl: 'http://127.0.0.1:11434'
+        #     catalog: []
+        #   sessions:
+        #     cliPath: ''

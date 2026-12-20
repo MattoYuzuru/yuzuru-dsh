@@ -1,0 +1,9 @@
+node_modules/
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite-*
+*.sqlite-wal
+*.sqlite-shm
+forensic.jsonl
+.DS_Store

@@ -1,0 +1,368 @@
+/**
+ * Unified Actuation Gateway (`ActuationGateway`) across:
+ *  1. `local_agent_chrome` (`127.0.0.1:9223`): strict owned-tab isolation (`ownedPageIds` per `runId`),
+ *     forbids touching non-owned tabs, refuses headed mode while other agents have open tabs,
+ *     closes all owned tabs in `finally` / Kill Switch.
+ *  2. `cloud_browser` (Remote CDP / Steel): ephemeral isolated session + strict SSRF guard blocking
+ *     loopback (`127.0.0.1`, `localhost`, `::1`, `0.0.0.0`), link-local/metadata (`169.254.169.254`),
+ *     and RFC1918 private networks (`10/8`, `172.16/12`, `192.168/16`), plus domain allowlist & max session cap.
+ *  3. `macos_computer_use`: global exclusive Input Mutex (1 bot at a time), Human-Priority Yield
+ *     (mouse delta > 25px or keyboard press yields immediately!), mandatory App Denylist
+ *     (`com.apple.keychainaccess`, 1Password, Bitwarden, System Settings), rate limit (30 actions/min),
+ *     and Floating HUD state.
+ */
+
+import { DEFAULT_DENIED_BUNDLE_IDS } from '../domain/defaults.js';
+import { PolicyDeniedError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
+
+function isPrivateOrLoopbackHost(hostname) {
+  const h = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  // IPv6 private / link-local
+  if (/^(?:fc|fd|fe80:|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(h)) {
+    return true;
+  }
+  // IPv4 numeric check
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true; // Cloud metadata / link-local!
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  }
+  return false;
+}
+
+export function assertCloudBrowserUrlSafe(rawUrl, allowedDomains = []) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ValidationError(`Invalid Cloud Browser URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new SecurityInvariantError(`Cloud Browser blocked non-HTTP(S) protocol: ${parsed.protocol}`, { url: rawUrl });
+  }
+  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+    throw new SecurityInvariantError(
+      `Cloud Browser SSRF guard blocked loopback/metadata/RFC1918 host: ${parsed.hostname}`,
+      { host: parsed.hostname },
+    );
+  }
+  if (Array.isArray(allowedDomains) && allowedDomains.length > 0) {
+    const h = parsed.hostname.toLowerCase();
+    const ok = allowedDomains.some((dom) => {
+      const d = String(dom).toLowerCase().trim();
+      return h === d || h.endsWith(`.${d}`);
+    });
+    if (!ok) {
+      throw new PolicyDeniedError(`Cloud Browser domain "${parsed.hostname}" is not in bot allowedDomains`, {
+        host: parsed.hostname,
+        allowedDomains,
+      });
+    }
+  }
+  return parsed;
+}
+
+export class LocalAgentChromeAdapter {
+  constructor({ cdpEndpoint = 'http://127.0.0.1:9223', tabDriver = null } = {}) {
+    this.cdpEndpoint = cdpEndpoint;
+    this.tabDriver = tabDriver;
+    this.mode = 'headless';
+    this._ownedTabsByRun = new Map(); // runId -> Set<pageId>
+    this._tabOwner = new Map(); // pageId -> runId
+    this._externalActiveTabCount = 0;
+    this._nextPageSeq = 1;
+  }
+
+  setExternalActiveTabCount(count) {
+    this._externalActiveTabCount = Math.max(0, Number(count) || 0);
+  }
+
+  async openOwnedTab(runId, { url = 'about:blank', maxConcurrentTabs = 2 } = {}) {
+    const owned = this._ownedTabsByRun.get(runId) ?? new Set();
+    if (owned.size >= maxConcurrentTabs) {
+      throw new PolicyDeniedError(`Run "${runId}" reached maxConcurrentTabs (${maxConcurrentTabs})`);
+    }
+    const pageId = this.tabDriver?.createTab
+      ? await this.tabDriver.createTab({ url, cdpEndpoint: this.cdpEndpoint })
+      : `page_${runId}_${this._nextPageSeq++}`;
+    owned.add(pageId);
+    this._ownedTabsByRun.set(runId, owned);
+    this._tabOwner.set(pageId, runId);
+    return { pageId, runId, url, mode: this.mode };
+  }
+
+  assertOwnsTab(runId, pageId) {
+    const owner = this._tabOwner.get(pageId);
+    if (!owner || owner !== runId) {
+      throw new SecurityInvariantError(
+        `Tab isolation violation: run "${runId}" attempted to touch non-owned pageId "${pageId}" (owner=${owner ?? 'external'})`,
+        { runId, pageId, actualOwner: owner ?? 'external' },
+      );
+    }
+  }
+
+  async operateOnTab(runId, pageId, action) {
+    this.assertOwnsTab(runId, pageId);
+    if (this.tabDriver?.operate) {
+      return await this.tabDriver.operate(pageId, action);
+    }
+    return { ok: true, pageId, action };
+  }
+
+  /**
+   * Switch shared agent-chrome to headed mode ONLY when no other agents have open tabs!
+   */
+  requestHeadedMode(runId) {
+    const otherOwnedRuns = [...this._ownedTabsByRun.keys()].filter(r => r !== runId && this._ownedTabsByRun.get(r).size > 0);
+    if (this._externalActiveTabCount > 0 || otherOwnedRuns.length > 0) {
+      throw new PolicyDeniedError(
+        'Cannot switch shared agent-chrome to headed mode while other agents have open tabs',
+        { externalTabs: this._externalActiveTabCount, otherRuns: otherOwnedRuns.length },
+      );
+    }
+    this.mode = 'headed';
+    return { mode: 'headed' };
+  }
+
+  restoreHeadlessMode() {
+    this.mode = 'headless';
+    return { mode: 'headless' };
+  }
+
+  async closeOwnedTab(runId, pageId) {
+    this.assertOwnsTab(runId, pageId);
+    this._ownedTabsByRun.get(runId)?.delete(pageId);
+    this._tabOwner.delete(pageId);
+    if (this.tabDriver?.closeTab) {
+      await this.tabDriver.closeTab(pageId);
+    }
+    return { closed: true, pageId };
+  }
+
+  async releaseRun(runId) {
+    const owned = [...(this._ownedTabsByRun.get(runId) ?? [])];
+    this._ownedTabsByRun.delete(runId);
+    for (const pageId of owned) {
+      this._tabOwner.delete(pageId);
+      try { await this.tabDriver?.closeTab?.(pageId); } catch {}
+    }
+    if (this._tabOwner.size === 0 && this.mode === 'headed') {
+      this.mode = 'headless';
+    }
+    return { closedPageIds: owned };
+  }
+
+  async releaseAll() {
+    const allRuns = [...this._ownedTabsByRun.keys()];
+    const closed = [];
+    for (const r of allRuns) {
+      const res = await this.releaseRun(r);
+      closed.push(...res.closedPageIds);
+    }
+    this.mode = 'headless';
+    return { closedPageIds: closed };
+  }
+}
+
+export class CloudBrowserAdapter {
+  constructor({ maxConcurrentSessions = 2, sessionDriver = null } = {}) {
+    this.maxConcurrentSessions = maxConcurrentSessions;
+    this.sessionDriver = sessionDriver;
+    this._sessions = new Map(); // sessionId -> { runId, botId, allowedDomains, createdAtMs }
+    this._nextSeq = 1;
+  }
+
+  async openSession(runId, { botId = 'system', allowedDomains = [] } = {}) {
+    if (this._sessions.size >= this.maxConcurrentSessions) {
+      throw new PolicyDeniedError(`Cloud Browser maxConcurrentSessions (${this.maxConcurrentSessions}) reached`);
+    }
+    const sessionId = this.sessionDriver?.open
+      ? await this.sessionDriver.open({ runId, botId })
+      : `cloud_cdp_${this._nextSeq++}`;
+    this._sessions.set(sessionId, { runId, botId, allowedDomains, createdAtMs: Date.now() });
+    return { sessionId, runId };
+  }
+
+  async navigate(sessionId, url) {
+    const sess = this._sessions.get(sessionId);
+    if (!sess) throw new ValidationError(`Unknown Cloud Browser session: ${sessionId}`);
+    const parsed = assertCloudBrowserUrlSafe(url, sess.allowedDomains);
+    if (this.sessionDriver?.navigate) {
+      return await this.sessionDriver.navigate(sessionId, parsed.toString());
+    }
+    return { ok: true, sessionId, url: parsed.toString() };
+  }
+
+  async closeSession(sessionId) {
+    const existed = this._sessions.delete(sessionId);
+    if (existed && this.sessionDriver?.close) {
+      try { await this.sessionDriver.close(sessionId); } catch {}
+    }
+    return { closed: existed, sessionId };
+  }
+
+  async releaseRun(runId) {
+    const closed = [];
+    for (const [sid, sess] of [...this._sessions.entries()]) {
+      if (sess.runId === runId) {
+        await this.closeSession(sid);
+        closed.push(sid);
+      }
+    }
+    return { closedSessionIds: closed };
+  }
+
+  async releaseAll() {
+    const ids = [...this._sessions.keys()];
+    for (const sid of ids) await this.closeSession(sid);
+    return { closedSessionIds: ids };
+  }
+}
+
+export class MacOsComputerUseGuard {
+  constructor({ maxActionsPerMin = 30, clock = () => new Date() } = {}) {
+    this.maxActionsPerMin = maxActionsPerMin;
+    this.clock = clock;
+    this.activeHolder = null; // { runId, botId, botName, acquiredAtMs, yielded: boolean, yieldReason: string | null }
+    this.hudVisible = false;
+    this.hudText = '';
+    this._actionTimestamps = []; // ms timestamps within last 60s
+  }
+
+  acquireInputMutex({ runId, botId, botName = botId }) {
+    if (this.activeHolder && this.activeHolder.runId !== runId && !this.activeHolder.yielded) {
+      throw new PolicyDeniedError(
+        `macOS Computer Use Input Mutex is exclusively held by run "${this.activeHolder.runId}" (${this.activeHolder.botId})`,
+        { holder: this.activeHolder },
+      );
+    }
+    this.activeHolder = {
+      runId,
+      botId,
+      botName,
+      acquiredAtMs: this.clock().getTime(),
+      yielded: false,
+      yieldReason: null,
+    };
+    this.hudVisible = true;
+    this.hudText = `Dot ${botName} active — Esc to Stop`;
+    return { acquired: true, hudText: this.hudText };
+  }
+
+  /**
+   * Human-Priority Yield: any physical mouse movement > 25px or keyboard press
+   * (or Cmd+Opt+Esc) IMMEDIATELY pauses the active bot and yields OS input control!
+   */
+  reportHumanInput({ mouseDeltaPx = 0, keyPressed = false, shortcut = null } = {}) {
+    const triggered = mouseDeltaPx > 25 || keyPressed === true || shortcut === 'Cmd+Opt+Esc';
+    if (!triggered || !this.activeHolder) {
+      return { yielded: false };
+    }
+    const reason = shortcut
+      ? `Human emergency yield (${shortcut})`
+      : (keyPressed ? 'Human keyboard input detected' : `Human mouse movement (${mouseDeltaPx}px > 25px)`);
+    const prevRunId = this.activeHolder.runId;
+    this.activeHolder.yielded = true;
+    this.activeHolder.yieldReason = reason;
+    this.hudVisible = false;
+    this.hudText = '';
+    return { yielded: true, runId: prevRunId, reason };
+  }
+
+  /**
+   * Validate and execute a guarded macOS Computer Use action.
+   */
+  executeAction({ runId, targetBundleId, actionKind = 'click', botDeniedBundleIds = [], botAllowedBundleIds = [] }) {
+    if (!this.activeHolder || this.activeHolder.runId !== runId) {
+      throw new PolicyDeniedError(`Run "${runId}" does not hold the macOS Computer Use Input Mutex`);
+    }
+    if (this.activeHolder.yielded) {
+      throw new PolicyDeniedError(`macOS Computer Use yielded to human: ${this.activeHolder.yieldReason}`, {
+        yieldReason: this.activeHolder.yieldReason,
+      });
+    }
+
+    const bundle = String(targetBundleId ?? '').trim();
+    const denied = new Set([...DEFAULT_DENIED_BUNDLE_IDS, ...(botDeniedBundleIds ?? [])].map(s => s.toLowerCase()));
+    if (bundle && denied.has(bundle.toLowerCase())) {
+      throw new SecurityInvariantError(
+        `macOS Computer Use app denylist blocked sensitive target "${bundle}"`,
+        { targetBundleId: bundle },
+      );
+    }
+    if (Array.isArray(botAllowedBundleIds) && botAllowedBundleIds.length > 0 && bundle) {
+      const allowed = new Set(botAllowedBundleIds.map(s => s.toLowerCase()));
+      if (!allowed.has(bundle.toLowerCase())) {
+        throw new PolicyDeniedError(`Target app "${bundle}" is not in bot's allowedBundleIds`, {
+          targetBundleId: bundle,
+        });
+      }
+    }
+
+    const nowMs = this.clock().getTime();
+    this._actionTimestamps = this._actionTimestamps.filter(t => nowMs - t < 60_000);
+    if (this._actionTimestamps.length >= this.maxActionsPerMin) {
+      throw new PolicyDeniedError(`macOS Computer Use rate limit reached (${this.maxActionsPerMin} actions/min)`);
+    }
+    this._actionTimestamps.push(nowMs);
+
+    return {
+      ok: true,
+      runId,
+      targetBundleId: bundle,
+      actionKind,
+      actionsLastMinute: this._actionTimestamps.length,
+    };
+  }
+
+  releaseInputMutex(runId = null) {
+    if (runId && this.activeHolder && this.activeHolder.runId !== runId) {
+      return { released: false };
+    }
+    const prev = this.activeHolder;
+    this.activeHolder = null;
+    this.hudVisible = false;
+    this.hudText = '';
+    return { released: Boolean(prev), previousRunId: prev?.runId ?? null };
+  }
+}
+
+export class ActuationGateway {
+  constructor({ localChrome = null, cloudBrowser = null, computerUse = null, killSwitch = null } = {}) {
+    this.localChrome = localChrome ?? new LocalAgentChromeAdapter();
+    this.cloudBrowser = cloudBrowser ?? new CloudBrowserAdapter();
+    this.computerUse = computerUse ?? new MacOsComputerUseGuard();
+    this._killSwitchDispose = killSwitch?.registerActuatorRelease?.('actuation-gateway', () => this.releaseAll()) ?? null;
+  }
+
+  async releaseRun(runId) {
+    const [chromeRes, cloudRes] = await Promise.all([
+      this.localChrome.releaseRun(runId),
+      this.cloudBrowser.releaseRun(runId),
+    ]);
+    const cuRes = this.computerUse.releaseInputMutex(runId);
+    return { chromeRes, cloudRes, cuRes };
+  }
+
+  async releaseAll() {
+    const [chromeRes, cloudRes] = await Promise.all([
+      this.localChrome.releaseAll(),
+      this.cloudBrowser.releaseAll(),
+    ]);
+    const cuRes = this.computerUse.releaseInputMutex();
+    return { chromeRes, cloudRes, cuRes };
+  }
+
+  dispose() {
+    try { this._killSwitchDispose?.(); } catch {}
+    return this.releaseAll();
+  }
+}

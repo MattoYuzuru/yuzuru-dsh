@@ -1,0 +1,578 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createProactiveBotsRuntime } from '../index.js';
+import {
+  DEFAULT_INTEGRATIONS,
+  ENV_FIELDS,
+  parseIntegrationsOverrides,
+  resolveIntegrationsConfig,
+  validateUrlField,
+  validateTimeZone,
+} from '../core/domain/integrations-config.js';
+import { DEFAULT_FLEET_SETTINGS, DEFAULT_MODEL_ROUTING_POLICY } from '../core/domain/defaults.js';
+import { validateFleetSettings, validateBotManifest, validateModelRoutingPolicy, validateTriggerSpec } from '../core/domain/schemas.js';
+import { buildPrimeManifest, discoverDefaultPrimeMcpServers } from '../core/domain/prime-bootstrap.js';
+import { instantiateTemplate, BOT_TEMPLATES } from '../core/domain/templates.js';
+import { evaluateManifestToolCall } from '../core/execution/bot-runner.js';
+import { BrowserAuthManager, resolveExecutablePath } from '../core/execution/browser-auth-manager.js';
+import { LmsConnector } from '../core/execution/lms-connector.js';
+import { ModelRouter } from '../core/execution/model-router.js';
+import { SealedSiteVault } from '../core/security/sealed-site-vault.js';
+import { RedactionEngine } from '../core/security/redactor.js';
+import { SpeculativePrewarmer } from '../core/voice-call/speculative-prewarmer.js';
+import { assertCloudBrowserUrlSafe } from '../core/execution/actuation-gateway.js';
+import { ValidationError, SecurityInvariantError } from '../core/shared/errors.js';
+import { BotMemoryService } from '../core/memory/bot-memory-service.js';
+import { SqliteDendremStore } from '../core/storage/sqlite-dendrem-store.js';
+import { DendremService } from '../core/memory/dendrem-service.js';
+import { AutoMemoryIngestor } from '../core/memory/auto-memory-ingestor.js';
+
+test('neutral defaults: no maintainer timezone, model pins, endpoints or helper paths', () => {
+  assert.equal(DEFAULT_FLEET_SETTINGS.defaultTimezone, 'UTC');
+  assert.equal(DEFAULT_FLEET_SETTINGS.defaultTtsEngineId, 'browser-webspeech');
+  assert.equal(DEFAULT_FLEET_SETTINGS.defaultFastBrain, '');
+  assert.equal(DEFAULT_FLEET_SETTINGS.defaultDeepBrain, '');
+  assert.deepEqual(DEFAULT_FLEET_SETTINGS.integrations, {});
+  assert.equal(DEFAULT_MODEL_ROUTING_POLICY.primary, null);
+  assert.equal(DEFAULT_MODEL_ROUTING_POLICY.triage, null);
+  assert.equal(DEFAULT_MODEL_ROUTING_POLICY.verifier, null);
+  assert.deepEqual(DEFAULT_MODEL_ROUTING_POLICY.swarmWorkers, []);
+  assert.equal(DEFAULT_INTEGRATIONS.identity.cloudBridgeUrl, '');
+  assert.equal(DEFAULT_INTEGRATIONS.identity.cloudEndpoint, '');
+  assert.equal(DEFAULT_INTEGRATIONS.identity.nodeId, '');
+  assert.deepEqual(DEFAULT_INTEGRATIONS.identity.workspaceRoots, []);
+  assert.equal(DEFAULT_INTEGRATIONS.browser.cdpUrl, 'http://127.0.0.1:9223');
+  assert.equal(DEFAULT_INTEGRATIONS.browser.agentChromeBin, '');
+  assert.equal(DEFAULT_INTEGRATIONS.lms.enabled, false);
+  assert.equal(DEFAULT_INTEGRATIONS.lms.domain, '');
+  assert.equal(DEFAULT_INTEGRATIONS.lms.scriptPath, '');
+  assert.equal(DEFAULT_INTEGRATIONS.mcp.defaultServers.length, 0);
+  assert.equal(DEFAULT_INTEGRATIONS.mcp.routerConfigPath, '');
+  assert.equal(DEFAULT_INTEGRATIONS.models.ollamaBaseUrl, 'http://127.0.0.1:11434');
+  assert.equal(DEFAULT_INTEGRATIONS.sessions.cliPath, '');
+
+  const policy = validateModelRoutingPolicy({});
+  assert.equal(policy.primary, null);
+  const bot = validateBotManifest({ id: 'portable_bot', name: 'Portable', status: 'active' });
+  assert.equal(bot.modelRouting.primary, null);
+  assert.equal(bot.modelRouting.pinnedRoute, null);
+  assert.equal(bot.governance.escalateOnUntrustedTaint, true);
+
+  for (const tpl of BOT_TEMPLATES) {
+    assert.equal(tpl.modelRouting.primary, undefined, `${tpl.id} must not pin a provider`);
+    assert.equal(tpl.modelRouting.triage, undefined);
+    assert.equal(tpl.modelRouting.verifier, undefined);
+    assert.ok(!tpl.triggers.some(tr => tr.cron && tr.cron.timezone !== 'UTC'));
+    assert.ok(!(tpl.capabilities?.mcpServers?.length), `${tpl.id} must not hardcode personal MCP servers`);
+    assert.ok(!(tpl.capabilities?.dshPlugins?.length), `${tpl.id} must not require sibling plugins`);
+  }
+  const tpl = instantiateTemplate('morning-chief', {}, { timezone: 'Europe/Berlin' });
+  assert.equal(tpl.triggers[0].cron.timezone, 'Europe/Berlin');
+
+  const prime = buildPrimeManifest({ now: new Date('2026-01-01T00:00:00Z') });
+  assert.equal(prime.modelRouting.primary, null);
+  assert.deepEqual(prime.capabilities.mcpServers, []);
+  assert.deepEqual(prime.capabilities.filesystem.allowedRoots, []);
+  assert.deepEqual(prime.capabilities.shell.commandAllowlist, []);
+  assert.deepEqual(prime.capabilities.dshPlugins, []);
+});
+
+test('configuration validation rejects unsafe/malformed integrations with clear field errors', () => {
+  assert.throws(() => validateUrlField('ftp://example.test', 'integrations.browser.cdpUrl'), /integrations\.browser\.cdpUrl/);
+  assert.throws(() => validateUrlField('https://user:pass@example.test', 'integrations.identity.cloudBridgeUrl'), /credentials/);
+  assert.throws(() => parseIntegrationsOverrides({ browser: { cdpUrl: 'http://127.0.0.1:9223/json' } }), /origin URL without a path/);
+  assert.throws(() => parseIntegrationsOverrides({ lms: { domain: 'https://example.edu/path' } }), /bare hostname/);
+  assert.throws(() => parseIntegrationsOverrides({ lms: { domain: 'lms.example.test', loginUrl: 'https://other.example.test/login' } }), /must match integrations\.lms\.domain/);
+  assert.throws(() => parseIntegrationsOverrides({ lms: { loginUrl: 'http://lms.example.test/login' } }), /must use https/);
+  assert.throws(() => parseIntegrationsOverrides({ mcp: { scopeServiceName: 'bad service name' } }), /valid Cordis service identifier/);
+  assert.throws(() => parseIntegrationsOverrides({ models: { ollamaBaseUrl: 'not-a-url' } }), /ollamaBaseUrl/);
+  assert.throws(() => parseIntegrationsOverrides({ lms: { enabled: 'maybe' } }), /must be a boolean/);
+  assert.throws(() => validateTimeZone('Mars/Olympus', 'settings.defaultTimezone'), /IANA timezone/);
+  assert.throws(() => validateFleetSettings({ defaultTimezone: 'Mars/Olympus' }), ValidationError);
+  assert.throws(() => validateTriggerSpec({ botId: 'b', kind: 'cron', promptTemplate: 'x', cron: { expression: '0 9 * * *', timezone: 'Not/AZone' } }), ValidationError);
+  assert.equal(validateFleetSettings({ defaultTimezone: 'Europe/Berlin' }).defaultTimezone, 'Europe/Berlin');
+  // Loopback HTTP is allowed for browser CDP; non-loopback LMS login requires https (checked above).
+  assert.equal(parseIntegrationsOverrides({ browser: { cdpUrl: 'http://127.0.0.1:9223/' } }).browser.cdpUrl, 'http://127.0.0.1:9223');
+});
+
+test('resolved integration config merges settings < host config < environment and validates everything', () => {
+  const resolved = resolveIntegrationsConfig({
+    settings: {
+      integrations: {
+        identity: { instanceName: 'from-settings', nodeId: 'settings-node', cloudBridgeUrl: 'http://127.0.0.1:4000' },
+        browser: { cdpUrl: 'http://127.0.0.1:9333' },
+        lms: { enabled: true, domain: 'lms.settings.test', scriptPath: '/opt/settings/helper.py' },
+        mcp: { defaultServers: ['settings-server'] },
+      },
+    },
+    hostConfig: {
+      integrations: {
+        identity: { nodeId: 'host-node', cloudEndpoint: 'https://cloud.example.test' },
+        mcp: { scopeServiceName: 'customScope', defaultServers: ['host-server'] },
+        models: { ollamaBaseUrl: 'http://127.0.0.1:12434' },
+      },
+    },
+    env: {
+      DSH_DOTS_NODE_ID: 'env-node',
+      DSH_DOTS_CLOUD_BRIDGE_URL: 'https://bridge.example.test',
+      DSH_DOTS_LMS_ENABLED: 'true',
+      DSH_DOTS_LMS_DOMAIN: 'lms.env.test',
+      DSH_DOTS_LMS_SCRIPT: '/opt/env/helper.py',
+      DSH_DOTS_LMS_SSO_HOSTS: 'id.env.test, sso.env.test',
+      DSH_DOTS_MCP_DEFAULT_SERVERS: 'env-a,env-b',
+      DSH_DOTS_AGENT_CHROME_BIN: '/opt/bin/agent-chrome',
+    },
+  });
+  assert.equal(resolved.identity.instanceName, 'from-settings');
+  assert.equal(resolved.identity.nodeId, 'env-node');
+  assert.equal(resolved.identity.cloudBridgeUrl, 'https://bridge.example.test');
+  assert.equal(resolved.identity.cloudEndpoint, 'https://cloud.example.test');
+  assert.equal(resolved.browser.cdpUrl, 'http://127.0.0.1:9333');
+  assert.equal(resolved.browser.agentChromeBin, '/opt/bin/agent-chrome');
+  assert.equal(resolved.lms.enabled, true);
+  assert.equal(resolved.lms.domain, 'lms.env.test');
+  assert.equal(resolved.lms.scriptPath, '/opt/env/helper.py');
+  assert.deepEqual(resolved.lms.ssoAllowedHosts, ['id.env.test', 'sso.env.test']);
+  assert.equal(resolved.mcp.scopeServiceName, 'customScope');
+  assert.deepEqual(resolved.mcp.defaultServers, ['env-a', 'env-b']);
+  assert.equal(resolved.models.ollamaBaseUrl, 'http://127.0.0.1:12434');
+  assert.ok(Object.keys(ENV_FIELDS).every(k => k.startsWith('DSH_DOTS_')));
+  assert.throws(() => resolveIntegrationsConfig({ env: { DSH_DOTS_LMS_ENABLED: 'maybe' } }), /DSH_DOTS_LMS_ENABLED/);
+  assert.throws(() => resolveIntegrationsConfig({ hostConfig: { integrations: { identity: { cloudBridgeUrl: 'file:///etc/passwd' } } } }), /cloudBridgeUrl/);
+});
+
+test('cloud bridge is disabled until configured and then uses injected endpoint/nodeId', async () => {
+  const runtime = await createProactiveBotsRuntime({}, { integrations: {} }, { skipDefaultPrimeBootstrap: true });
+  try {
+    const getUnconfigured = await runtime.http.handleCloud(new Request('http://dsh.internal/api/proactive-bots/cloud', { method: 'GET' }));
+    const json = await getUnconfigured.json();
+    assert.equal(json.ok, true);
+    assert.equal(json.configured, false);
+    assert.equal(json.bridgeOnline, false);
+    assert.equal(json.endpoint, '');
+    const postUnconfigured = await runtime.http.handleCloud(new Request('http://dsh.internal/api/proactive-bots/cloud', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'sync_now' }),
+    }));
+    assert.equal(postUnconfigured.status, 400);
+  } finally {
+    await runtime.dispose();
+  }
+
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method ?? 'GET' });
+    if (String(url).endsWith('/status')) {
+      return Response.json({
+        ok: true, connected: true, activeTransport: 'tunnel', nodeId: 'bridge-reported-node',
+        outboxPending: 2, serverSeq: 4, capabilities: [{ id: 'local.fs' }], waitingLocalBridgeCount: 0,
+      });
+    }
+    if (String(url).endsWith('/sync')) {
+      return Response.json({ ok: true, headSeq: 5, pendingOutbox: 0, syncedAt: '2026-01-01T00:00:00.000Z' });
+    }
+    return Response.json({ ok: false }, { status: 404 });
+  };
+  const rt2 = await createProactiveBotsRuntime({}, {
+    integrations: {
+      identity: {
+        cloudBridgeUrl: 'http://127.0.0.1:3849',
+        cloudEndpoint: 'https://cloud.example.test',
+        nodeId: 'configured-node',
+      },
+    },
+  }, { fetchImpl, skipDefaultPrimeBootstrap: true });
+  try {
+    const res = await rt2.http.handleCloud(new Request('http://dsh.internal/api/proactive-bots/cloud', { method: 'GET' }));
+    const data = await res.json();
+    assert.equal(data.configured, true);
+    assert.equal(data.connected, true);
+    assert.equal(data.endpoint, 'https://cloud.example.test');
+    assert.equal(data.nodeId, 'bridge-reported-node');
+    assert.equal(data.transport, 'tunnel');
+    assert.ok(calls.some(c => c.url === 'http://127.0.0.1:3849/status'));
+
+    // Settings UI can re-point integrations at runtime without restarting.
+    const save = await rt2.http.handleSettings(new Request('http://dsh.internal/api/proactive-bots/settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { integrations: { identity: { instanceName: 'Runtime Instance' }, browser: { cdpUrl: 'http://127.0.0.1:9444' } } } }),
+    }));
+    assert.equal(save.status, 200);
+    const saved = await save.json();
+    assert.equal(saved.settings.defaultTimezone, 'UTC');
+    assert.equal(rt2.integrations.identity.cloudEndpoint, 'https://cloud.example.test', 'host config outranks persisted UI settings');
+    assert.equal(rt2.browserAuth.cdpUrl, 'http://127.0.0.1:9444');
+    assert.equal(rt2.actuationGateway.localChrome.cdpEndpoint, 'http://127.0.0.1:9444');
+    assert.equal(rt2.integrations.identity.instanceName, 'Runtime Instance');
+    const getSettings = await rt2.http.handleSettings(new Request('http://dsh.internal/api/proactive-bots/settings', { method: 'GET' }));
+    const loaded = await getSettings.json();
+    assert.equal(loaded.settings.integrations.browser.cdpUrl, 'http://127.0.0.1:9444');
+    assert.equal(loaded.settings.integrations.identity.cloudBridgeUrl, 'http://127.0.0.1:3849');
+  } finally {
+    await rt2.dispose();
+  }
+});
+
+test('LMS helper is unconfigured by default and works only with validated injected settings', async () => {
+  const lmsDefault = new LmsConnector({});
+  assert.equal(lmsDefault.isConfigured(), false);
+  const notConfigured = await lmsDefault.query('performance');
+  assert.equal(notConfigured.ok, false);
+  assert.equal(notConfigured.code, 'INTEGRATION_NOT_CONFIGURED');
+
+  const calls = [];
+  const lms = new LmsConnector({
+    enabled: true,
+    domain: 'lms.example.test',
+    label: 'Example LMS',
+    loginUrl: 'https://lms.example.test/login',
+    scriptPath: '/opt/ext/lms-helper.py',
+    storageStatePath: '/tmp/dots-test-storage-state.json',
+    cdpUrl: 'http://127.0.0.1:9223',
+    pythonBin: 'python3',
+    execFileImpl: async (bin, argv) => {
+      calls.push({ bin, argv });
+      return { stdout: JSON.stringify({ ok: true, courses: [] }), stderr: '' };
+    },
+  });
+  assert.equal(lms.isConfigured(), true);
+  assert.equal(lms.matchesDomain('https://lms.example.test/'), true);
+  assert.equal(lms.matchesDomain('other.example.test'), false);
+  const res = await lms.query('performance', { limit: 5, storageState: '/tmp/evil.json', cdpUrl: 'http://evil.example:9' });
+  assert.equal(res.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].argv[0], '/opt/ext/lms-helper.py');
+  assert.ok(calls[0].argv.includes('--storage-state'));
+  assert.ok(calls[0].argv.includes('/tmp/dots-test-storage-state.json'));
+  assert.ok(!calls[0].argv.includes('/tmp/evil.json'));
+  assert.ok(!calls[0].argv.includes('http://evil.example:9'));
+
+  const bad = new LmsConnector({ enabled: true, domain: 'lms.example.test', loginUrl: 'https://lms.example.test/login', scriptPath: '/x.py' });
+  bad.configure({ enabled: false });
+  assert.equal((await bad.query('me')).code, 'INTEGRATION_NOT_CONFIGURED');
+});
+
+test('browser automation binary resolution and CDP frame-origin verification', async () => {
+  assert.equal(resolveExecutablePath('definitely-not-a-real-binary-xyz'), null);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-exec-'));
+  try {
+    const bin = path.join(tmpDir, 'fake-agent-chrome');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    assert.equal(resolveExecutablePath(bin), bin);
+    assert.equal(resolveExecutablePath('fake-agent-chrome', { env: { PATH: tmpDir } }), bin);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const bam = new BrowserAuthManager({ cdpUrl: 'http://127.0.0.1:9223' });
+  assert.equal(bam._validateCdpWebSocketUrl('ws://127.0.0.1:9223/devtools/page/1'), 'ws://127.0.0.1:9223/devtools/page/1');
+  assert.equal(bam._validateCdpWebSocketUrl('ws://localhost:9223/devtools/page/1'), 'ws://localhost:9223/devtools/page/1');
+  assert.throws(() => bam._validateCdpWebSocketUrl('ws://evil.example:9223/devtools/page/1'), /unexpected origin/);
+  assert.throws(() => bam._validateCdpWebSocketUrl('http://127.0.0.1:9223/'), /non-WebSocket/);
+
+  const vault = new SealedSiteVault({ dataDir: ':memory:', redactor: new RedactionEngine() });
+  vault.saveSiteSecret({
+    domain: 'portal.example.test',
+    username: 'alice',
+    password: 'Correct-Horse-Battery-Staple-99',
+    loginUrl: 'https://portal.example.test/login',
+  });
+  let atomicEvaluated = false;
+  const bamRedirect = new BrowserAuthManager({
+    sealedVault: vault,
+    cdpDriver: {
+      async withOwnedTab(fn) {
+        return fn({
+          async send(method, params) {
+            if (method === 'Page.getFrameTree') {
+              return { frameTree: { frame: { id: 'main', url: 'https://evil.example/login' } } };
+            }
+            if (method === 'Runtime.evaluate') {
+              if (params.expression === 'document.readyState') return { result: { value: 'complete' } };
+              if (params.expression.includes('setVal(passEl')) atomicEvaluated = true;
+            }
+            return {};
+          },
+        });
+      },
+    },
+  });
+  const redirected = await bamRedirect.autoLoginWithSealedSecret({ domain: 'portal.example.test' });
+  assert.equal(redirected.ok, false);
+  assert.equal(redirected.code, 'UNTRUSTED_REDIRECT');
+  assert.equal(atomicEvaluated, false, 'Credential fill must never run on a mismatched frame origin');
+
+  const hitl = await new BrowserAuthManager({ cdpUrl: 'http://127.0.0.1:9223' }).launchHitlLogin({
+    domain: 'portal.example.test',
+    loginUrl: 'https://evil.example/login',
+  });
+  assert.equal(hitl.launched, false);
+  assert.equal(hitl.code, 'UNTRUSTED_LOGIN_URL');
+});
+
+test('manifest capability guard enforces filesystem, shell, browser, computer-use and MCP boundaries', () => {
+  const baseBot = validateBotManifest({ id: 'cap_bot', name: 'Cap Bot', status: 'active' });
+  // Defaults are least-privilege.
+  assert.equal(evaluateManifestToolCall({ bot: baseBot, toolName: 'read_file', toolArgs: { path: 'a.txt' }, preferredCwd: '/tmp/work' }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: baseBot, toolName: 'run_command', toolArgs: { command: 'ls' } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: baseBot, toolName: 'web_fetch', toolArgs: { url: 'https://example.test' } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: baseBot, toolName: 'mcp__mcp__call', toolArgs: { server: 'anything', tool: 'list' } }).allowed, false);
+
+  const fsRead = validateBotManifest({
+    id: 'fs_read', name: 'FS Read', status: 'active',
+    capabilities: { filesystem: { mode: 'read_only', allowedRoots: ['/tmp/allowed'] } },
+  });
+  assert.equal(evaluateManifestToolCall({ bot: fsRead, toolName: 'read_file', toolArgs: { path: '/tmp/allowed/a.txt' }, preferredCwd: '/tmp/work' }).allowed, true);
+  assert.equal(evaluateManifestToolCall({ bot: fsRead, toolName: 'write_file', toolArgs: { path: '/tmp/allowed/a.txt' }, preferredCwd: '/tmp/work' }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: fsRead, toolName: 'read_file', toolArgs: { path: '/etc/passwd' }, preferredCwd: '/tmp/work' }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: fsRead, toolName: 'read_file', toolArgs: { path: path.join(os.homedir(), '.ssh/id_rsa') }, preferredCwd: '/tmp/work' }).allowed, false);
+
+  const fsWrite = validateBotManifest({
+    id: 'fs_write', name: 'FS Write', status: 'active',
+    capabilities: { filesystem: { mode: 'workspace_write', allowedRoots: ['/tmp/allowed'] } },
+  });
+  assert.equal(evaluateManifestToolCall({ bot: fsWrite, toolName: 'write_file', toolArgs: { path: '/tmp/allowed/a.txt' }, preferredCwd: '/tmp/work' }).allowed, true);
+  assert.equal(evaluateManifestToolCall({ bot: fsWrite, toolName: 'write_file', toolArgs: { path: '/tmp/outside/a.txt' }, preferredCwd: '/tmp/work' }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: fsWrite, toolName: 'write_file', toolArgs: { path: path.join(os.homedir(), '.ssh/config') }, preferredCwd: '/tmp/work' }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: fsWrite, toolName: 'apply_patch', toolArgs: { patch: 'oops no filenames' }, preferredCwd: '/tmp/work' }).allowed, false);
+
+  const shellBot = validateBotManifest({
+    id: 'shell_bot', name: 'Shell', status: 'active',
+    capabilities: { shell: { enabled: true, mode: 'read_only', commandAllowlist: ['git', 'ls'] } },
+  });
+  assert.equal(evaluateManifestToolCall({ bot: shellBot, toolName: 'run_command', toolArgs: { command: 'git status' } }).allowed, true);
+  assert.equal(evaluateManifestToolCall({ bot: shellBot, toolName: 'run_command', toolArgs: { command: 'git push origin main' } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: shellBot, toolName: 'run_command', toolArgs: { command: 'ls; cat /etc/passwd' } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: shellBot, toolName: 'run_command', toolArgs: { command: 'curl https://example.test' } }).allowed, false);
+
+  const browserBot = validateBotManifest({
+    id: 'browser_bot', name: 'Browser', status: 'active',
+    capabilities: { browser: { mode: 'local_agent_chrome', allowedDomains: ['example.test'] } },
+  });
+  assert.equal(evaluateManifestToolCall({ bot: browserBot, toolName: 'web_fetch', toolArgs: { url: 'https://docs.example.test/a' } }).allowed, true);
+  assert.equal(evaluateManifestToolCall({ bot: browserBot, toolName: 'web_fetch', toolArgs: { url: 'https://evil.test/a' } }).allowed, false);
+
+  const mcpBot = validateBotManifest({
+    id: 'mcp_bot', name: 'MCP', status: 'active',
+    capabilities: { mcpServers: ['calendar'] },
+  });
+  assert.equal(evaluateManifestToolCall({ bot: mcpBot, toolName: 'mcp__mcp__call', toolArgs: { server: 'calendar', tool: 'list' }, integrations: { mcp: { excludedServers: [] } } }).allowed, true);
+  assert.equal(evaluateManifestToolCall({ bot: mcpBot, toolName: 'mcp__mcp__call', toolArgs: { server: 'mail', tool: 'list' }, integrations: { mcp: { excludedServers: [] } } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: mcpBot, toolName: 'mcp__mcp__call', toolArgs: { server: 'calendar', tool: 'list' }, integrations: { mcp: { excludedServers: ['calendar'] } } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: baseBot, toolName: 'computer_use_click', toolArgs: { targetBundleId: 'com.example.App' } }).allowed, false);
+});
+
+test('dynamic taint blocks later mutating tool calls after untrusted reads; recalled T3 memory taints run', async () => {
+  const runtime = await createProactiveBotsRuntime({}, {}, {
+    skipDefaultPrimeBootstrap: true,
+    workerInvoker: async ({ bot, onToolCall }) => {
+      const botWithMcp = { ...bot, capabilities: { ...bot.capabilities, mcpServers: ['calendar'] } };
+      const allowedRead = onToolCall('mcp__mcp__call', { server: 'calendar', tool: 'list_events' });
+      assert.equal(allowedRead.abort, false);
+      const blockedWrite = onToolCall('write_file', { path: '/tmp/x' });
+      assert.equal(blockedWrite.abort, true);
+      assert.match(blockedWrite.reason, /untrusted_input_requires_approval/);
+      return { summary: 'read only', bodyMarkdown: 'read only' };
+    },
+  });
+  try {
+    const bot = await runtime.repository.saveBot(validateBotManifest({
+      id: 'taint_bot', slug: 'taint-bot', name: 'Taint Bot', status: 'active',
+      capabilities: { filesystem: { mode: 'workspace_write', allowedRoots: ['/tmp'] }, mcpServers: ['calendar'] },
+      modelRouting: { pinnedRoute: { provider: 'qwen-token-plan-individual', model: 'deepseek-v4.1-flash', reasoningEffort: 'off' } },
+    }));
+    const route = { provider: 'qwen-token-plan-individual', model: 'deepseek-v4.1-flash', reasoningEffort: 'off' };
+    const res = await runtime.botRunner.invokeIsolatedWorker({
+      bot, runId: 'taint_run_1', parent: { id: 'p1' }, prompt: 'Check calendar', route, dryRun: false,
+    });
+    assert.equal(res.tainted, true);
+  } finally {
+    await runtime.dispose();
+  }
+
+  // Voice prewarmer excludes restricted compartments and tainted/T3 records from fast prompts.
+  const store = new SqliteDendremStore({ dbPath: ':memory:', forensicJsonlPath: null });
+  const botMemory = new BotMemoryService(store);
+  botMemory.upsert({ botId: 'b1', layer: 'working_core', title: 'Public', content: 'public note', compartment: 'PUBLIC', trustTier: 'T1_VERIFIED_LOCAL', tainted: false, pinned: true });
+  botMemory.upsert({ botId: 'b1', layer: 'working_core', title: 'Private', content: 'private secret diary', compartment: 'PERSONAL_PRIVATE', trustTier: 'T1_VERIFIED_LOCAL', tainted: false, pinned: true });
+  botMemory.upsert({ botId: 'b1', layer: 'working_core', title: 'Tainted', content: 'tainted web note', compartment: 'PUBLIC', trustTier: 'T3_EXTERNAL_UNTRUSTED', tainted: true, pinned: true });
+  const prewarmer = new SpeculativePrewarmer({ botMemory, clock: () => 0 });
+  const bot = validateBotManifest({
+    id: 'b1', name: 'Voice', status: 'active',
+    memoryScope: { allowedCompartments: ['PUBLIC', 'INTERNAL'] },
+    modelRouting: { billingPolicy: 'subscription_first', tier: 'T1_WORKER' },
+  });
+  const fetched = await prewarmer._executeReadOnlyFetch({
+    callId: 'c1', turnId: 't1', botId: 'b1', text: 'public note', keywords: ['public', 'note'], bot,
+  });
+  assert.deepEqual(fetched.workingCore.map(r => r.title), ['Public']);
+  store.close();
+});
+
+test('voice call ingestion stores unverified transcripts as tainted T3 and never auto-promotes facts to T0', async () => {
+  const store = new SqliteDendremStore({ dbPath: ':memory:', forensicJsonlPath: null });
+  const dendrem = new DendremService(store);
+  const botMemory = new BotMemoryService(store);
+  const ingestor = new AutoMemoryIngestor({ sqliteStore: store, dendrem, botMemory, redactor: new RedactionEngine() });
+  try {
+    const bot = validateBotManifest({ id: 'voice_bot', slug: 'voice-bot', name: 'Voice Bot', status: 'active' });
+    await ingestor.ingestVoiceCall({
+      bot,
+      callRecord: {
+        callId: 'call_test_1',
+        startedAt: '2026-01-01T10:00:00.000Z',
+        endedAt: '2026-01-01T10:01:00.000Z',
+        summary: 'User said: my email is alice@example.test and I prefer Berlin',
+        turns: [
+          { role: 'user', text: 'My name is Alice and my email is alice@example.test' },
+          { role: 'assistant', text: 'Noted.' },
+        ],
+      },
+    });
+    const records = store.listBotMemoriesRaw('voice_bot');
+    assert.ok(records.length > 0);
+    for (const rec of records) {
+      assert.notEqual(rec.trustTier, 'T0_USER_EXPLICIT');
+      if (rec.content.includes('voice call') || rec.tags?.includes('voice_call')) {
+        assert.equal(rec.trustTier, 'T3_EXTERNAL_UNTRUSTED');
+        assert.equal(rec.tainted, true);
+      }
+    }
+    const entities = store.listEntitiesRaw({ includeRevoked: false });
+    assert.ok(entities.every(e => e.trustTier !== 'T0_USER_EXPLICIT'), 'Unverified voice facts must never become T0_USER_EXPLICIT');
+    const edges = store.listEdgesRaw({ includeRevoked: false });
+    assert.ok(edges.every(e => e.trustTier !== 'T0_USER_EXPLICIT'));
+  } finally {
+    store.close();
+  }
+});
+
+test('latent cloud browser SSRF guard normalizes trailing-dot metadata hosts', () => {
+  assert.throws(() => assertCloudBrowserUrlSafe('http://metadata.google.internal./', []), SecurityInvariantError);
+  assert.throws(() => assertCloudBrowserUrlSafe('http://127.0.0.1./', []), SecurityInvariantError);
+  assert.throws(() => assertCloudBrowserUrlSafe('http://[::1]/', []), SecurityInvariantError);
+  assert.ok(assertCloudBrowserUrlSafe('https://example.test/', []));
+});
+
+test('model router accepts injected custom catalog and reports route options for UI', () => {
+  const router = new ModelRouter();
+  router.configure({
+    catalog: [
+      { provider: 'my-provider', id: 'fast-1', billingTier: 'flat_subscription', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 128000, maxTokens: 8192, efforts: ['low', 'high'], benchmarks: { coding: 80, research: 80, reasoning: 80, review: 80, writing: 80, speed: 90 } },
+      { provider: 'my-provider', id: 'deep-1', billingTier: 'flat_subscription', capabilityTiers: ['T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER'], contextWindow: 256000, maxTokens: 16384, efforts: ['high'], benchmarks: { coding: 90, research: 90, reasoning: 90, review: 90, writing: 90, speed: 70 } },
+    ],
+    ollamaBaseUrl: 'http://127.0.0.1:12434',
+  });
+  assert.equal(router.ollamaBaseUrl, 'http://127.0.0.1:12434');
+  const routes = router.listRouteOptions();
+  assert.deepEqual(routes.map(r => r.id), ['my-provider/fast-1', 'my-provider/deep-1']);
+  const selected = router.resolveRoute({ tier: 'T1_WORKER' }).selected;
+  assert.equal(selected.provider, 'my-provider');
+  assert.equal(selected.model, 'fast-1');
+  // Reset to built-in catalog.
+  router.configure({ catalog: [] });
+  assert.ok(router.listRouteOptions().length > 2);
+});
+
+test('discoverDefaultPrimeMcpServers uses configured router file/defaults only', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-mcp-'));
+  try {
+    assert.deepEqual(discoverDefaultPrimeMcpServers(DEFAULT_INTEGRATIONS), []);
+    const cfgPath = path.join(tmpDir, 'router.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ servers: { alpha: {}, beta: {}, blocked: {} } }));
+    const integrations = parseIntegrationsOverrides({ mcp: { routerConfigPath: cfgPath, excludedServers: ['blocked'] } });
+    assert.deepEqual(discoverDefaultPrimeMcpServers(integrations), ['alpha', 'beta']);
+    const defaults = parseIntegrationsOverrides({ mcp: { defaultServers: ['one', 'two'], excludedServers: ['two'] } });
+    assert.deepEqual(discoverDefaultPrimeMcpServers(defaults), ['one']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('privilege non-escalation: clones strip elevated scopes, draft activation and scope broadening require approval', async () => {
+  const runtime = await createProactiveBotsRuntime({}, {}, { skipDefaultPrimeBootstrap: true });
+  try {
+    const created = await runtime.primeHandlers.bot_create({
+      slug: 'elevated-portable',
+      name: 'Elevated Portable',
+      activateImmediately: true,
+      capabilities: {
+        browser: { mode: 'local_agent_chrome' },
+        mcpServers: ['calendar'],
+        filesystem: { mode: 'workspace_write', allowedRoots: ['/tmp/work'] },
+      },
+      governance: { escalateOnUntrustedTaint: false },
+    });
+    assert.equal(created.manifest.status, 'draft');
+    assert.ok(created.pendingApproval);
+    assert.equal(created.manifest.governance.escalateOnUntrustedTaint, true, 'taint escalation cannot be disabled');
+    assert.ok(['L3', 'L4'].includes(created.pendingApproval.riskTier));
+
+    // Cloning never inherits elevated capabilities or secrets.
+    const savedSource = await runtime.repository.saveBot({
+      ...created.manifest,
+      capabilities: {
+        ...created.manifest.capabilities,
+        browser: { mode: 'cloud_browser' },
+        mcpServers: ['calendar'],
+        filesystem: { mode: 'workspace_write', allowedRoots: ['/tmp/work'] },
+        secretBindings: [],
+      },
+    });
+    const cloned = await runtime.primeHandlers.bot_clone({ sourceBotId: savedSource.id, newSlug: 'clone-safe', newName: 'Clone Safe' });
+    assert.equal(cloned.manifest.status, 'draft');
+    assert.equal(cloned.manifest.capabilities.filesystem.mode, 'read_only');
+    assert.equal(cloned.manifest.capabilities.shell.enabled, false);
+    assert.equal(cloned.manifest.capabilities.browser.mode, 'none');
+    assert.deepEqual(cloned.manifest.capabilities.mcpServers, []);
+    assert.equal(cloned.manifest.governance.defaultMode, 'ask_first');
+
+    // Activating a draft that carries elevated capabilities requires approval and does not mutate it.
+    const rawElevatedDraft = await runtime.repository.saveBot(validateBotManifest({
+      id: 'draft_elevated', slug: 'draft-elevated', name: 'Draft Elevated', status: 'draft',
+      capabilities: { mcpServers: ['calendar'] },
+    }));
+    const activation = await runtime.primeHandlers.bot_update({
+      botId: rawElevatedDraft.id,
+      expectedRevision: rawElevatedDraft.revision,
+      patch: { status: 'active' },
+    });
+    assert.equal(activation.updated, false);
+    assert.equal(activation.requiresApproval, true);
+    assert.equal((await runtime.repository.getBot(rawElevatedDraft.id)).status, 'draft');
+
+    // Broadening an already-elevated capability still requires explicit approval.
+    const broaden = await runtime.primeHandlers.bot_update({
+      botId: rawElevatedDraft.id,
+      expectedRevision: rawElevatedDraft.revision,
+      patch: { capabilities: { mcpServers: ['calendar', 'mail'] } },
+    });
+    assert.equal(broaden.requiresApproval, true);
+
+    // Disabling taint escalation via update is normalized away, never persisted.
+    const plain = await runtime.primeHandlers.bot_create({ slug: 'plain-bot', name: 'Plain Bot', activateImmediately: true });
+    assert.equal(plain.manifest.status, 'active');
+    const update = await runtime.primeHandlers.bot_update({
+      botId: plain.manifest.id,
+      expectedRevision: plain.manifest.revision,
+      patch: { governance: { escalateOnUntrustedTaint: false } },
+    });
+    assert.equal(update.manifest.governance.escalateOnUntrustedTaint, true);
+
+    // Unbound agent tools cannot self-configure or spoof sender identity.
+    await assert.rejects(
+      () => runtime.primeHandlers.bot_self_configure({ botId: plain.manifest.id, name: 'Hijacked' }, { _callerContext: { kind: 'agent_tool', botId: null } }),
+      /Unbound agent tool/,
+    );
+    const sent = await runtime.primeHandlers.bot_send_to_bot(
+      { toBotId: plain.manifest.id, message: 'check status', fromBotId: 'spoofed_bot' },
+      { _callerContext: { kind: 'agent_tool', botId: null } },
+    );
+    assert.equal(sent.payload.fromBotId, 'bot_prime');
+  } finally {
+    await runtime.dispose();
+  }
+});

@@ -1,0 +1,1546 @@
+import { resolveChatReply, normalizeChatPrompt } from '../shared/chat-reply.js';
+/**
+ * Chief Meta-Bot ("Prime") Self-Configuration & Fleet Control Toolset (14 Host Tools).
+ *
+ * Hard Non-Escalation Invariants enforced in Host code outside the LLM:
+ *  - `bot_grant_scope` ALWAYS creates a pending `ApprovalRequestRecord` (`L3`/`L4`) and NEVER mutates
+ *    bot capabilities until the human explicitly approves.
+ *  - `bot_create` requesting elevated capabilities (shell, computerUse, full_home, secretBindings,
+ *    crossBotReadGrants, L3 autonomous) creates the bot in `draft` + queues an `ApprovalRequestRecord`.
+ *  - `bot_update` enforces CAS `expectedRevision`; raising autonomy or >2x budget queues `L3` approval.
+ *  - `bot_clone` ALWAYS strips `secretBindings` and `crossBotReadGrants`.
+ *  - `bot_archive` ALWAYS rejects `bot_prime`; `mode: 'delete'` ALWAYS queues `L4` approval.
+ */
+
+import { applyFleetLimits } from '../execution/model-router.js';
+import { PRIME_BOT_ID, resolvePrimaryCompanionBot } from '../domain/prime-bootstrap.js';
+import {
+  collectBotRuntimeSnapshot,
+  launchSelfRepairSession,
+  queryHarnessSessions,
+} from './self-runtime.js';
+import {
+  validateBotManifest,
+  validateBotSoul,
+  validateRiskOverrides,
+  validateTriggerSpec,
+} from '../domain/schemas.js';
+import {
+  NotFoundError,
+  PolicyDeniedError,
+  SecurityInvariantError,
+  ValidationError,
+} from '../shared/errors.js';
+import { getOptionalService } from '../shared/cordis-utils.js';
+import { createBotId, createTriggerId, sanitizeSlug } from '../shared/ids.js';
+
+const ELEVATED_BUDGET_LIMITS = Object.freeze({
+  maxUsdPerRun: 2.0,
+  maxUsdPerDay: 10.0,
+  maxTokensPerRun: 500_000,
+  maxStepsPerRun: 50,
+  maxWallClockMs: 600_000,
+});
+
+function hasElevatedCapabilities(capabilities = {}, governance = {}, memoryScope = {}) {
+  const reasons = [];
+  const fsMode = capabilities?.filesystem?.mode;
+  if (fsMode === 'full_home') reasons.push('filesystem:full_home');
+  else if (fsMode === 'workspace_write') reasons.push('filesystem:workspace_write');
+  if (capabilities?.shell?.enabled === true || ['workspace_write', 'unrestricted', 'full_home'].includes(capabilities?.shell?.mode)) {
+    reasons.push(`shell:${capabilities.shell.mode ?? 'enabled'}`);
+  }
+  if (capabilities?.computerUse?.enabled === true) reasons.push('computer_use');
+  if (capabilities?.browser?.mode && capabilities.browser.mode !== 'none') {
+    reasons.push(`browser:${capabilities.browser.mode}`);
+  }
+  if (Array.isArray(capabilities?.mcpServers) && capabilities.mcpServers.length > 0) {
+    reasons.push(`mcp_servers(${capabilities.mcpServers.length})`);
+  }
+  if (Array.isArray(capabilities?.dshPlugins) && capabilities.dshPlugins.length > 0) {
+    reasons.push(`dsh_plugins(${capabilities.dshPlugins.length})`);
+  }
+  if (Array.isArray(capabilities?.secretBindings) && capabilities.secretBindings.length > 0) {
+    reasons.push(`secret_bindings(${capabilities.secretBindings.length})`);
+  }
+  if (Array.isArray(memoryScope?.crossBotReadGrants) && memoryScope.crossBotReadGrants.length > 0) {
+    reasons.push('cross_bot_memory_grants');
+  }
+  if (governance?.riskOverrides?.L2 === 'autonomous') reasons.push('risk_override:L2=autonomous');
+  if (governance?.riskOverrides?.L3 === 'autonomous') reasons.push('risk_override:L3=autonomous');
+  if (governance?.riskOverrides?.L4 === 'autonomous') reasons.push('risk_override:L4=autonomous');
+  const budgets = governance?.budgets ?? {};
+  for (const [field, limit] of Object.entries(ELEVATED_BUDGET_LIMITS)) {
+    const value = Number(budgets[field]);
+    if (Number.isFinite(value) && value > limit) reasons.push(`budget:${field}`);
+  }
+  return reasons;
+}
+
+function isL4CapabilityReasons(reasons = []) {
+  return reasons.some(r => (
+    r.startsWith('secret_bindings')
+    || r.includes('L4')
+    || r === 'shell:workspace_write'
+    || r === 'shell:unrestricted'
+    || r === 'shell:full_home'
+    || r === 'filesystem:full_home'
+    || r === 'computer_use'
+  ));
+}
+
+function isAutonomyIncrease(prevGov, nextGov) {
+  const rank = { dry_run: 0, ask_first: 1, autonomous: 2 };
+  if ((rank[nextGov.defaultMode] ?? 1) > (rank[prevGov.defaultMode] ?? 1)) return true;
+  for (const tier of ['L2', 'L3', 'L4']) {
+    if ((rank[nextGov.riskOverrides?.[tier]] ?? 1) > (rank[prevGov.riskOverrides?.[tier]] ?? 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function resolveDefaultBot(repository) {
+  if (!repository) return null;
+  if (typeof resolvePrimaryCompanionBot === 'function') {
+    const primary = await resolvePrimaryCompanionBot(repository).catch(() => null);
+    if (primary) return primary;
+  }
+  const byPrime = await repository.getBot?.(PRIME_BOT_ID).catch(() => null);
+  if (byPrime) return byPrime;
+  const list = await repository.listBots?.().catch(() => []);
+  return Array.isArray(list) && list.length > 0 ? list[0] : null;
+}
+
+async function resolveBotOrDefault(repository, { botId = null, slug = null } = {}) {
+  if (botId) {
+    const hit = await repository.getBot?.(botId).catch(() => null);
+    if (hit) return hit;
+  }
+  if (slug) {
+    const hit = await repository.getBotBySlug?.(slug).catch(() => null);
+    if (hit) return hit;
+  }
+  if (!botId && !slug) {
+    return await resolveDefaultBot(repository);
+  }
+  return null;
+}
+
+/**
+ * Create the 14 Prime & Fleet Host Tool handlers bound to the Proactive Bots services.
+ */
+export function createPrimeToolHandlers(services) {
+  const {
+    repository,
+    dendrem,
+    botMemory,
+    crossBotMemory,
+    policyGate,
+    auditLedger,
+    modelRouter,
+    cashGuard,
+    botRunner,
+    swarmOrchestrator,
+    missionSm,
+    eventBus,
+  } = services;
+
+  return {
+    async bot_list(args = {}) {
+      const bots = await repository.listBots({
+        status: args.status,
+        horizon: args.horizon,
+        includeArchived: args.includeArchived === true,
+      });
+      const pendingApprovals = await repository.listApprovals({ status: 'pending' });
+      const items = await Promise.all(bots.map(async (b) => {
+        const triggers = await repository.getTriggers(b.id);
+        const nextFire = triggers
+          .map(t => t.runtimeState?.nextFireAt)
+          .filter(Boolean)
+          .sort()[0] ?? null;
+        return {
+          id: b.id,
+          slug: b.slug,
+          name: b.name,
+          role: b.role,
+          status: b.status,
+          horizon: b.horizon,
+          locality: b.locality,
+          billingPolicy: b.modelRouting.billingPolicy,
+          primaryRoute: b.modelRouting.primary ? `${b.modelRouting.primary.provider}/${b.modelRouting.primary.model}` : 'auto',
+          nextFireAt: nextFire,
+          avatarSeed: b.avatarSeed ?? null,
+          avatarStyle: b.avatarStyle ?? 'auto',
+          todayUsd: cashGuard.getBotDailyCashUsd(b.id),
+          pendingApprovals: pendingApprovals.filter(a => a.botId === b.id).length,
+          revision: b.revision,
+        };
+      }));
+      return { count: items.length, bots: items };
+    },
+
+    async bot_get(args = {}) {
+      const bot = await resolveBotOrDefault(repository, { botId: args.botId, slug: args.slug });
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? args.slug ?? 'primary'}`);
+
+      const result = { manifest: bot };
+      if (args.includeSoul !== false) {
+        result.soul = await repository.getSoul(bot.id);
+      }
+      if (args.includeTriggers !== false) {
+        result.triggers = await repository.getTriggers(bot.id);
+      }
+      if (args.includeRecentRuns > 0) {
+        result.recentRuns = await repository.listRuns({ botId: bot.id, limit: args.includeRecentRuns });
+      }
+      if (args.includeChat !== false && typeof repository.listChatMessages === 'function') {
+        result.chatMessages = await repository.listChatMessages(bot.id, { limit: args.chatLimit ?? 120 });
+      }
+      if (args.includeCalls !== false && typeof repository.listCallRecords === 'function') {
+        result.callRecords = await repository.listCallRecords({ botId: bot.id, limit: args.callsLimit ?? 30 });
+      }
+      return result;
+    },
+
+    async bot_create(args = {}) {
+      // Explicitly validate riskOverrides first so L4: 'autonomous' ALWAYS throws SecurityInvariantError
+      if (args.governance?.riskOverrides) {
+        validateRiskOverrides(args.governance.riskOverrides);
+      }
+
+      const elevatedReasons = hasElevatedCapabilities(args.capabilities, args.governance, args.memoryScope);
+      const botId = createBotId();
+
+      // Strip elevated capabilities until user approves!
+      const safeCapabilities = structuredClone(args.capabilities ?? {});
+      const safeMemoryScope = structuredClone(args.memoryScope ?? {});
+      const safeGovernance = structuredClone(args.governance ?? {});
+      let approval = null;
+
+      if (elevatedReasons.length > 0) {
+        if (safeCapabilities.filesystem?.mode === 'full_home') safeCapabilities.filesystem.mode = 'read_only';
+        if (safeCapabilities.shell) {
+          safeCapabilities.shell.enabled = false;
+          safeCapabilities.shell.mode = 'read_only';
+        }
+        if (safeCapabilities.computerUse) safeCapabilities.computerUse.enabled = false;
+        safeCapabilities.secretBindings = [];
+        safeMemoryScope.crossBotReadGrants = [];
+        if (safeGovernance.riskOverrides?.L3 === 'autonomous') safeGovernance.riskOverrides.L3 = 'ask_first';
+      }
+
+      const parentBot = await resolveDefaultBot(repository);
+      const manifest = validateBotManifest({
+        id: botId,
+        slug: args.slug || sanitizeSlug(args.name),
+        name: args.name,
+        emojiOrIcon: args.emojiOrIcon,
+        accentColor: args.accentColor,
+        ...(args.avatarSeed !== undefined ? { avatarSeed: args.avatarSeed } : {}),
+        ...(args.avatarStyle !== undefined ? { avatarStyle: args.avatarStyle } : {}),
+        role: 'specialist',
+        immutableSystemBot: false,
+        status: elevatedReasons.length > 0 ? 'draft' : (args.activateImmediately ? 'active' : 'draft'),
+        horizon: args.horizon ?? 'H1_watcher',
+        locality: args.locality ?? 'CloudAutonomous',
+        description: args.description ?? '',
+        createdBy: parentBot?.id ?? PRIME_BOT_ID,
+        parentBotId: parentBot?.id ?? PRIME_BOT_ID,
+        modelRouting: args.modelRouting ?? {},
+        capabilities: safeCapabilities,
+        governance: safeGovernance,
+        memoryScope: safeMemoryScope,
+        initiative: args.initiative ?? {},
+        channels: args.channels ?? {},
+      });
+
+      const savedManifest = await repository.saveBot(manifest);
+      const soul = validateBotSoul({
+        ...(args.soul ?? {}),
+        botId: savedManifest.id,
+        identity: args.soul?.identity || args.description || `${savedManifest.name} specialist bot`,
+        updatedBy: 'bot_prime',
+      });
+      const savedSoul = await repository.saveSoul(soul);
+
+      const triggers = (Array.isArray(args.triggers) ? args.triggers : []).map(t =>
+        validateTriggerSpec({ ...t, id: t.id ?? createTriggerId(), botId: savedManifest.id }),
+      );
+      const savedTriggers = await repository.saveTriggers(savedManifest.id, triggers);
+
+      if (elevatedReasons.length > 0) {
+        const isL4 = isL4CapabilityReasons(elevatedReasons);
+        const pendingOperation = {
+          kind: 'apply_bot_capabilities',
+          botId: savedManifest.id,
+          capabilitiesPatch: args.capabilities ?? {},
+          governancePatch: args.governance ?? {},
+          memoryScopePatch: args.memoryScope ?? {},
+          activateOnApprove: Boolean(args.activateImmediately),
+        };
+        approval = await policyGate.createApprovalRequest({
+          botId: savedManifest.id,
+          actionType: 'bot.create_elevated_scope',
+          riskTier: isL4 ? 'L4' : 'L3',
+          title: `Approve elevated capabilities for "${savedManifest.name}"`,
+          preview: `Requested elevated scopes: ${elevatedReasons.join(', ')}`,
+          reason: 'Prime created bot in draft pending user approval of elevated scopes',
+          pendingOperation,
+          spec: {
+            requestedCapabilities: args.capabilities ?? {},
+            requestedGovernance: args.governance ?? {},
+            requestedMemoryScope: args.memoryScope ?? {},
+            stepUpRequired: isL4,
+            pendingOperation,
+          },
+        });
+      }
+
+      await auditLedger.append({
+        actor: 'bot_prime',
+        botId: savedManifest.id,
+        actionType: 'bot.create',
+        riskTier: elevatedReasons.length > 0 ? 'L3' : 'L1',
+        tainted: false,
+        policyDecision: elevatedReasons.length > 0 ? 'denied' : 'allowed',
+        approvalId: approval?.id ?? null,
+        redactedSummary: `Created bot "${savedManifest.slug}" (status=${savedManifest.status}${approval ? `, pendingApproval=${approval.id}` : ''})`,
+      });
+
+      eventBus?.publish?.('bot/created', { bot: savedManifest });
+      return {
+        manifest: savedManifest,
+        soul: savedSoul,
+        triggers: savedTriggers,
+        pendingApproval: approval,
+      };
+    },
+
+    async bot_update(args = {}, opts = {}) {
+      const existing = await repository.getBot(args.botId);
+      if (!existing) throw new NotFoundError(`Bot not found: ${args.botId}`);
+      const patch = args.patch ?? {};
+
+      if (opts._callerContext?.kind === 'agent_tool' && patch.modelRouting?.allowFactoryHandoff
+        && !existing.modelRouting?.allowFactoryHandoff) {
+        throw new PolicyDeniedError('Factory handoff must be enabled by the owner');
+      }
+      if (patch.governance?.riskOverrides) {
+        validateRiskOverrides(patch.governance.riskOverrides, existing.governance.riskOverrides);
+      }
+
+      // Check for privilege escalation (raising autonomy or >2x daily budget)
+      if (opts._callerContext?.kind === 'agent_tool' && patch.soul) {
+        throw new PolicyDeniedError('SOUL changes require explicit owner action');
+      }
+      const nextGov = {
+        ...existing.governance,
+        ...(patch.governance ?? {}),
+        riskOverrides: {
+          ...existing.governance.riskOverrides,
+          ...(patch.governance?.riskOverrides ?? {}),
+        },
+        budgets: {
+          ...(existing.governance?.budgets ?? {}),
+          ...(patch.governance?.budgets ?? patch.budgets ?? {}),
+        },
+        escalateOnUntrustedTaint: true,
+      };
+      const mergedCapabilities = patch.capabilities
+        ? {
+            ...(existing.capabilities ?? {}),
+            ...patch.capabilities,
+            ...(patch.capabilities.filesystem ? { filesystem: { ...(existing.capabilities?.filesystem ?? {}), ...patch.capabilities.filesystem } } : {}),
+            ...(patch.capabilities.shell ? { shell: { ...(existing.capabilities?.shell ?? {}), ...patch.capabilities.shell } } : {}),
+            ...(patch.capabilities.browser ? { browser: { ...(existing.capabilities?.browser ?? {}), ...patch.capabilities.browser } } : {}),
+            ...(patch.capabilities.computerUse ? { computerUse: { ...(existing.capabilities?.computerUse ?? {}), ...patch.capabilities.computerUse } } : {}),
+          }
+        : (existing.capabilities ?? {});
+      const mergedMemoryScope = patch.memoryScope
+        ? { ...(existing.memoryScope ?? {}), ...patch.memoryScope }
+        : (existing.memoryScope ?? {});
+      const prevReasons = new Set(hasElevatedCapabilities(existing.capabilities ?? {}, existing.governance ?? {}, existing.memoryScope ?? {}));
+      const capabilitiesChanged = patch.capabilities !== undefined
+        && JSON.stringify(mergedCapabilities) !== JSON.stringify(existing.capabilities ?? {});
+      const memoryScopeChanged = patch.memoryScope !== undefined
+        && JSON.stringify(mergedMemoryScope) !== JSON.stringify(existing.memoryScope ?? {});
+      const nextReasons = hasElevatedCapabilities(mergedCapabilities, nextGov, mergedMemoryScope)
+        .filter(r => !prevReasons.has(r) || r.startsWith('budget:') || (capabilitiesChanged && !r.startsWith('budget:')));
+      if (memoryScopeChanged && !nextReasons.includes('memory_scope_change')) nextReasons.push('memory_scope_change');
+      const prevDailyBudget = Number(existing.governance?.budgets?.maxUsdPerDay ?? 0);
+      const nextDailyBudget = Number(nextGov.budgets?.maxUsdPerDay ?? prevDailyBudget);
+      const budgetJump = nextDailyBudget > prevDailyBudget * 2;
+      const otherBudgetJumps = ['maxUsdPerRun', 'maxTokensPerRun', 'maxStepsPerRun', 'maxWallClockMs'].filter((field) => {
+        const prev = Number(existing.governance?.budgets?.[field] ?? 0);
+        const next = Number(nextGov.budgets?.[field] ?? prev);
+        return prev > 0 && next > prev * 2;
+      });
+      const autonomyJump = isAutonomyIncrease(existing.governance ?? {}, nextGov);
+      const draftingActivation = existing.status !== 'active' && patch.status === 'active'
+        && hasElevatedCapabilities(mergedCapabilities, nextGov, mergedMemoryScope).length > 0;
+      const capEscalations = [...new Set([...nextReasons, ...(otherBudgetJumps.map(f => `budget:${f}`))])];
+
+      if (autonomyJump || budgetJump || capEscalations.length > 0 || draftingActivation) {
+        const isL4 = isL4CapabilityReasons(capEscalations);
+        const pendingOperation = {
+          kind: 'apply_bot_capabilities',
+          botId: existing.id,
+          governancePatch: nextGov,
+          ...(patch.capabilities ? { capabilitiesPatch: patch.capabilities } : {}),
+          ...(patch.memoryScope ? { memoryScopePatch: patch.memoryScope } : {}),
+          ...(draftingActivation ? { activateOnApprove: true } : {}),
+        };
+        const previewParts = [];
+        if (autonomyJump) previewParts.push('Autonomy increased');
+        if (budgetJump) previewParts.push(`Budget $${prevDailyBudget} -> $${nextDailyBudget}`);
+        if (capEscalations.length > 0) previewParts.push(`Elevated caps: ${capEscalations.join(', ')}`);
+        if (draftingActivation) previewParts.push('Activating draft with elevated capabilities');
+        const approval = await policyGate.createApprovalRequest({
+          botId: existing.id,
+          actionType: 'bot.update_escalation',
+          riskTier: isL4 ? 'L4' : 'L3',
+          title: `Approve autonomy/capability escalation for "${existing.name}"`,
+          preview: previewParts.join(' + '),
+          reason: 'Privilege non-escalation invariant requires user approval',
+          pendingOperation,
+          spec: {
+            patch,
+            stepUpRequired: isL4,
+            pendingOperation,
+          },
+        });
+        return {
+          updated: false,
+          requiresApproval: true,
+          approval,
+          manifest: existing,
+        };
+      }
+
+      const nextManifest = validateBotManifest({
+        ...existing,
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.emojiOrIcon !== undefined ? { emojiOrIcon: patch.emojiOrIcon } : {}),
+        ...(patch.accentColor !== undefined ? { accentColor: patch.accentColor } : {}),
+        ...(patch.avatarSeed !== undefined ? { avatarSeed: patch.avatarSeed } : {}),
+        ...(patch.avatarStyle !== undefined ? { avatarStyle: patch.avatarStyle } : {}),
+        ...(patch.voiceConfig ? { voiceConfig: { ...(existing.voiceConfig ?? {}), ...patch.voiceConfig } } : {}),
+        ...(patch.chatConfig ? { chatConfig: { ...(existing.chatConfig ?? { twoBeat: true }), ...patch.chatConfig } } : {}),
+        ...(patch.status !== undefined ? { status: existing.immutableSystemBot && patch.status === 'archived' ? existing.status : patch.status } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.initiative ? { initiative: { ...existing.initiative, ...patch.initiative } } : {}),
+        ...(patch.modelRouting ? { modelRouting: { ...existing.modelRouting, ...patch.modelRouting } } : {}),
+        ...(patch.channels ? { channels: { ...existing.channels, ...patch.channels } } : {}),
+        ...(patch.capabilities ? { capabilities: mergedCapabilities } : {}),
+        ...(patch.memoryScope ? { memoryScope: mergedMemoryScope } : {}),
+        governance: nextGov,
+      });
+
+      const saved = await repository.saveBot(nextManifest, { expectedRevision: args.expectedRevision });
+      let savedSoul = null;
+      if (patch.soul) {
+        const curSoul = await repository.getSoul(existing.id);
+        savedSoul = await repository.saveSoul({
+          ...(curSoul ?? {}),
+          ...patch.soul,
+          botId: existing.id,
+          updatedBy: 'bot_prime',
+        });
+      }
+      let savedTriggers = null;
+      const resetTriggerScheduleIfChanged = (prevTrig, nextTrig) => {
+        if (!prevTrig) {
+          const freshNext = services.scheduler?.computeNextFire?.(nextTrig, { now: new Date() }) ?? null;
+          return {
+            ...nextTrig,
+            runtimeState: {
+              ...(nextTrig.runtimeState ?? {}),
+              nextFireAt: freshNext,
+              backoffUntil: null,
+            },
+          };
+        }
+        const scheduleChanged = (
+          prevTrig.kind !== nextTrig.kind
+          || JSON.stringify(prevTrig.cron ?? null) !== JSON.stringify(nextTrig.cron ?? null)
+          || JSON.stringify(prevTrig.heartbeat ?? null) !== JSON.stringify(nextTrig.heartbeat ?? null)
+          || JSON.stringify(prevTrig.interval ?? null) !== JSON.stringify(nextTrig.interval ?? null)
+          || JSON.stringify(prevTrig.oneShot ?? null) !== JSON.stringify(nextTrig.oneShot ?? null)
+          || (prevTrig.timezone ?? null) !== (nextTrig.timezone ?? null)
+          || (prevTrig.cron?.timezone ?? null) !== (nextTrig.cron?.timezone ?? null)
+        );
+        if (!scheduleChanged) return nextTrig;
+        const cleared = {
+          ...nextTrig,
+          runtimeState: {
+            ...(prevTrig.runtimeState ?? {}),
+            nextFireAt: null,
+            backoffUntil: null,
+          },
+        };
+        const freshNext = services.scheduler?.computeNextFire?.(cleared, { now: new Date() }) ?? null;
+        return {
+          ...cleared,
+          runtimeState: {
+            ...cleared.runtimeState,
+            nextFireAt: freshNext,
+          },
+        };
+      };
+      if (Array.isArray(patch.triggers)) {
+        const current = await repository.getTriggers(existing.id);
+        const prevById = new Map(current.map(t => [t.id, t]));
+        const nextList = patch.triggers.map((rawT) => {
+          const valid = validateTriggerSpec({ ...rawT, id: rawT.id ?? createTriggerId(), botId: existing.id });
+          const prev = prevById.get(valid.id) ?? null;
+          return resetTriggerScheduleIfChanged(prev, valid);
+        });
+        savedTriggers = await repository.saveTriggers(existing.id, nextList);
+      } else if (patch.triggerPatch && typeof patch.triggerPatch === 'object') {
+        // M11: Patch ONLY the matching trigger (or upsert primary schedule) preserving all other triggers & resetting stale schedule state on change!
+        const tp = patch.triggerPatch;
+        const current = await repository.getTriggers(existing.id);
+        const matchIdx = tp.id
+          ? current.findIndex(t => t.id === tp.id)
+          : (current.length > 0 ? 0 : -1);
+        const nextList = [...current];
+        if (matchIdx >= 0) {
+          const prev = nextList[matchIdx];
+          const updatedTrig = validateTriggerSpec({
+            ...prev,
+            ...(tp.name !== undefined ? { name: tp.name } : {}),
+            ...(tp.kind !== undefined ? { kind: tp.kind } : {}),
+            ...(tp.enabled !== undefined ? { enabled: tp.enabled } : {}),
+            ...(tp.promptTemplate !== undefined ? { promptTemplate: tp.promptTemplate } : {}),
+            ...(tp.misfirePolicy !== undefined ? { misfirePolicy: tp.misfirePolicy } : {}),
+            ...(tp.timezone !== undefined ? { timezone: tp.timezone } : {}),
+            ...(tp.cron !== undefined ? { cron: tp.cron } : {}),
+            ...(tp.heartbeat !== undefined ? { heartbeat: tp.heartbeat } : {}),
+            ...(tp.interval !== undefined ? { interval: tp.interval } : {}),
+            ...(tp.oneShot !== undefined ? { oneShot: tp.oneShot } : {}),
+            ...(tp.conditionPoll !== undefined ? { conditionPoll: tp.conditionPoll } : {}),
+            runtimeState: prev.runtimeState,
+          });
+          nextList[matchIdx] = resetTriggerScheduleIfChanged(prev, updatedTrig);
+        } else {
+          const createdTrig = validateTriggerSpec({
+            ...tp,
+            id: tp.id ?? createTriggerId(),
+            botId: existing.id,
+          });
+          nextList.push(resetTriggerScheduleIfChanged(null, createdTrig));
+        }
+        savedTriggers = await repository.saveTriggers(existing.id, nextList);
+      }
+
+      eventBus?.publish?.('bot/updated', { bot: saved });
+      return { updated: true, requiresApproval: false, manifest: saved, soul: savedSoul, triggers: savedTriggers };
+    },
+
+    async bot_clone(args = {}) {
+      const source = await repository.getBot(args.sourceBotId);
+      if (!source) throw new NotFoundError(`Source bot not found: ${args.sourceBotId}`);
+      const newId = createBotId();
+      const newSlug = sanitizeSlug(args.newSlug || `${source.slug}-copy`);
+
+      // Security invariant: clones start from least privilege. Elevated scopes,
+      // secrets and cross-bot grants are NEVER inherited; each must be granted
+      // explicitly through an L3/L4 approval request.
+      const clonedManifest = validateBotManifest({
+        ...source,
+        id: newId,
+        slug: newSlug,
+        name: args.newName || `${source.name} (Copy)`,
+        role: 'specialist',
+        immutableSystemBot: false,
+        status: 'draft',
+        createdBy: 'bot_prime',
+        parentBotId: PRIME_BOT_ID,
+        capabilities: {
+          filesystem: { mode: 'read_only', allowedRoots: [] },
+          shell: { enabled: false, mode: 'read_only', commandAllowlist: [] },
+          browser: { mode: 'none', maxConcurrentTabs: 1 },
+          computerUse: { enabled: false, allowedBundleIds: [] },
+          mcpServers: [],
+          dshPlugins: [],
+          secretBindings: [],
+        },
+        governance: {
+          defaultMode: 'ask_first',
+          riskOverrides: { L0: 'autonomous', L1: 'autonomous', L2: 'ask_first', L3: 'ask_first', L4: 'ask_first' },
+          escalateOnUntrustedTaint: true,
+          budgets: { maxUsdPerRun: 0.75, maxUsdPerDay: 4.0, maxTokensPerRun: 180_000, maxStepsPerRun: 25, maxWallClockMs: 180_000 },
+        },
+        memoryScope: {
+          ...source.memoryScope,
+          crossBotReadGrants: [],
+          lifeGraphWritePolicy: 'propose_only',
+        },
+        modelRouting: {
+          tier: source.modelRouting?.tier ?? 'auto',
+          billingPolicy: 'subscription_first',
+          pinnedRoute: null,
+        },
+        revision: 1,
+      });
+
+      const saved = await repository.saveBot(clonedManifest);
+      const srcSoul = await repository.getSoul(source.id);
+      const clonedSoul = await repository.saveSoul({
+        ...(srcSoul ?? { identity: saved.description }),
+        botId: saved.id,
+        version: 1,
+        updatedBy: 'bot_prime',
+      });
+
+      let clonedTriggers = [];
+      if (args.copyTriggers !== false) {
+        const srcTriggers = await repository.getTriggers(source.id);
+        clonedTriggers = await repository.saveTriggers(
+          saved.id,
+          srcTriggers.map(t => ({ ...t, id: createTriggerId(), botId: saved.id })),
+        );
+      } else {
+        await repository.saveTriggers(saved.id, []);
+      }
+
+      if (args.copyProceduralSkills === true && botMemory) {
+        const skills = botMemory.list(source.id, { layer: 'procedural_skill' });
+        for (const sk of skills) {
+          if (!sk.tainted) {
+            botMemory.upsert({ ...sk, id: undefined, botId: saved.id });
+          }
+        }
+      }
+
+      return { manifest: saved, soul: clonedSoul, triggers: clonedTriggers, strippedSecretsAndGrants: true, strippedElevatedCapabilities: true };
+    },
+
+    async bot_archive(args = {}) {
+      const bot = await repository.getBot(args.botId);
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId}`);
+      if (bot.id === PRIME_BOT_ID || bot.immutableSystemBot) {
+        throw new SecurityInvariantError('Cannot archive or delete immutable Chief Meta-Bot "bot_prime"', {
+          botId: bot.id,
+        });
+      }
+
+      const mode = args.mode ?? 'archive';
+      if (mode === 'delete') {
+        // Hard delete is ALWAYS L4 ask-first!
+        const pendingOperation = {
+          kind: 'delete_bot',
+          botId: bot.id,
+          retainLifeGraphFacts: args.retainLifeGraphFacts !== false,
+        };
+        const approval = await policyGate.createApprovalRequest({
+          botId: bot.id,
+          actionType: 'bot.hard_delete',
+          riskTier: 'L4',
+          title: `Confirm permanent deletion of bot "${bot.name}"`,
+          preview: `Hard delete bot "${bot.slug}" (${bot.id}). retainLifeGraphFacts=${args.retainLifeGraphFacts !== false}`,
+          reason: 'Irreversible bot deletion is L4 and requires explicit user approval',
+          pendingOperation,
+          spec: { botId: bot.id, retainLifeGraphFacts: args.retainLifeGraphFacts !== false, stepUpRequired: true, pendingOperation },
+        });
+        return { archived: false, deleted: false, requiresApproval: true, approval };
+      }
+
+      const archived = await repository.saveBot({ ...bot, status: 'archived' });
+      const triggers = await repository.getTriggers(bot.id);
+      await repository.saveTriggers(bot.id, triggers.map(t => ({ ...t, enabled: false })));
+
+      await auditLedger.append({
+        actor: 'bot_prime',
+        botId: bot.id,
+        actionType: 'bot.archive',
+        riskTier: 'L2',
+        tainted: false,
+        policyDecision: 'allowed',
+        redactedSummary: `Archived bot "${bot.slug}" (${bot.id})`,
+      });
+      eventBus?.publish?.('bot/archived', { botId: bot.id });
+      return { archived: true, deleted: false, manifest: archived };
+    },
+
+    /**
+     * HARD PRIVILEGE NON-ESCALATION INVARIANT:
+     * `bot_grant_scope` ALWAYS creates an `ApprovalRequestRecord` (`L3`/`L4`) and NEVER directly
+     * mutates the target bot's capabilities, secrets, risk overrides, or cross-bot grants!
+     */
+    async bot_grant_scope(args = {}) {
+      const bot = await repository.getBot(args.botId);
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId}`);
+      const grantKind = String(args.grantKind ?? '').trim();
+      const validKinds = ['filesystem', 'shell', 'browser', 'computer_use', 'mcp', 'secret_binding', 'cross_bot_memory', 'risk_override'];
+      if (!validKinds.includes(grantKind)) {
+        throw new ValidationError(`Invalid grantKind "${grantKind}" (allowed: ${validKinds.join(', ')})`);
+      }
+
+      if (grantKind === 'risk_override' && args.spec?.L4 === 'autonomous') {
+        throw new SecurityInvariantError('Security invariant violation: L4 risk tier can NEVER be set to "autonomous"');
+      }
+
+      const riskTier = (grantKind === 'secret_binding' || grantKind === 'computer_use' || grantKind === 'shell')
+        ? 'L4'
+        : 'L3';
+
+      const grantSpec = args.spec ?? {};
+      let pendingOp = { kind: 'apply_bot_capabilities', botId: bot.id };
+      if (grantKind === 'filesystem') pendingOp.capabilitiesPatch = { filesystem: grantSpec };
+      else if (grantKind === 'shell') pendingOp.capabilitiesPatch = { shell: grantSpec };
+      else if (grantKind === 'browser') pendingOp.capabilitiesPatch = { browser: grantSpec };
+      else if (grantKind === 'computer_use') pendingOp.capabilitiesPatch = { computerUse: grantSpec };
+      else if (grantKind === 'mcp') pendingOp.capabilitiesPatch = { mcpServers: Array.isArray(grantSpec.mcpServers) ? grantSpec.mcpServers : [...new Set([...(bot.capabilities?.mcpServers ?? []), ...(grantSpec.server ? [grantSpec.server] : [])])] };
+      else if (grantKind === 'secret_binding') pendingOp.capabilitiesPatch = { secretBindings: [...(bot.capabilities?.secretBindings ?? []), grantSpec] };
+      else if (grantKind === 'cross_bot_memory') {
+        const grantBotIds = [...new Set([...(bot.memoryScope?.crossBotReadGrants ?? []), ...(Array.isArray(grantSpec.botIds) ? grantSpec.botIds : (grantSpec.targetBotId ? [grantSpec.targetBotId] : []))])];
+        pendingOp = { kind: 'cross_bot_grant', botId: bot.id, grantBotIds, memoryScopePatch: { crossBotReadGrants: grantBotIds } };
+      } else if (grantKind === 'risk_override') pendingOp.governancePatch = { riskOverrides: grantSpec };
+
+      const approval = await policyGate.createApprovalRequest({
+        botId: bot.id,
+        actionType: `bot.grant_scope.${grantKind}`,
+        riskTier,
+        title: `Grant ${grantKind} scope to "${bot.name}"`,
+        preview: JSON.stringify(grantSpec),
+        reason: String(args.reason ?? `Requested by Prime for ${bot.slug}`),
+        pendingOperation: pendingOp,
+        spec: { botId: bot.id, grantKind, spec: grantSpec, stepUpRequired: riskTier === 'L4', pendingOperation: pendingOp },
+      });
+
+      return {
+        mutated: false,
+        requiresApproval: true,
+        riskTier,
+        approval,
+      };
+    },
+
+    async bot_inspect_memory(args = {}, opts = {}) {
+      // C3: Strictly distinguish trusted HTTP owner calls vs LLM agent tool calls!
+      const explicitCallerCtx = opts?._callerContext ?? null;
+      const isHttpOwner = explicitCallerCtx?.kind === 'http_owner';
+      if (explicitCallerCtx?.kind === 'agent_tool' && !explicitCallerCtx.botId) {
+        throw new PolicyDeniedError('Unbound agent tool cannot inspect or mutate bot memory');
+      }
+      const primaryBot = await resolveDefaultBot(repository);
+      const effectiveRequesterId = isHttpOwner
+        ? (args.requesterBotId ?? primaryBot?.id ?? PRIME_BOT_ID)
+        : (explicitCallerCtx?.botId ?? primaryBot?.id ?? PRIME_BOT_ID);
+      const scope = args.scope ?? 'life_graph';
+      const operation = args.op ?? args.operation ?? 'read';
+
+      if (operation === 'clear_memory') {
+        const targetBotId = args.botId ?? args.targetBotId ?? effectiveRequesterId;
+        if (!isHttpOwner && targetBotId !== effectiveRequesterId) {
+          throw new PolicyDeniedError(`Agent tool cannot clear memory of another bot (${targetBotId})`);
+        }
+        const resolvedLayer = args.layer
+          ?? (['working_core', 'episodic_run', 'procedural_skill', 'semantic_note'].includes(args.scope) ? args.scope : null);
+        if (services.memoryIngestor && typeof services.memoryIngestor.clearMemory === 'function') {
+          const cleared = await services.memoryIngestor.clearMemory({
+            botId: targetBotId,
+            scope: args.clearScope ?? args.targetScope ?? (resolvedLayer ? 'bot_memory' : 'all'),
+            ...(resolvedLayer ? { layer: resolvedLayer } : {}),
+            query: args.query ?? null,
+          });
+          eventBus?.publish?.('memory/updated', { botId: targetBotId });
+          return { scope, operation, layer: resolvedLayer, cleared };
+        }
+        if (args.targetId) {
+          if (!isHttpOwner) {
+            throw new PolicyDeniedError('Agent tool cannot hardForget arbitrary Life Graph IDs without owner confirmation');
+          }
+          const res = dendrem.hardForget(args.targetId, { reason: args.reason ?? 'clear_memory', botId: targetBotId });
+          eventBus?.publish?.('memory/updated', { botId: targetBotId });
+          return { scope, operation, result: res };
+        }
+        return { scope, operation, cleared: false, reason: 'memory_ingestor_unavailable' };
+      }
+
+      if (operation === 'propose_entity') {
+        const entityInput = args.entity ?? args.payload ?? {};
+        const canonicalName = String(entityInput.canonicalName ?? entityInput.name ?? args.name ?? '').trim();
+        if (!canonicalName) throw new ValidationError('propose_entity requires canonicalName');
+        const entity = dendrem.upsertEntity({
+          ...entityInput,
+          canonicalName,
+          entityType: entityInput.entityType ?? entityInput.kind ?? args.kind ?? 'concept',
+          summary: entityInput.summary ?? args.summary ?? '',
+          trustTier: 'T2_PROPOSED',
+          status: 'proposed',
+        }, { caller: 'agent', botId: effectiveRequesterId });
+        eventBus?.publish?.('memory/updated', { botId: effectiveRequesterId });
+        return { scope: 'life_graph', operation, entity };
+      }
+
+      if (operation === 'add_memory') {
+        const targetBotId = args.targetBotId ?? args.botId ?? effectiveRequesterId;
+        if (!isHttpOwner && targetBotId !== effectiveRequesterId) {
+          throw new PolicyDeniedError(`Agent tool cannot write memory into another bot (${targetBotId})`);
+        }
+        const recInput = args.record ?? {};
+        const content = String(recInput.content ?? args.content ?? args.text ?? '').trim();
+        if (!content) throw new ValidationError('add_memory requires non-empty content');
+        const title = String(recInput.title ?? args.title ?? content.slice(0, 64)).trim();
+        // C3: NEVER allow LLM agent tools to forge T0_USER_EXPLICIT! Cap at T1_VERIFIED_LOCAL (or T2_PROPOSED if tainted)!
+        const effectiveTrustTier = isHttpOwner
+          ? (recInput.trustTier ?? 'T0_USER_EXPLICIT')
+          : (args.tainted || recInput.tainted ? 'T2_PROPOSED' : 'T1_VERIFIED_LOCAL');
+        const saved = botMemory.upsert({
+          ...recInput,
+          botId: targetBotId,
+          layer: recInput.layer ?? args.layer ?? 'semantic_note',
+          title,
+          content,
+          trustTier: effectiveTrustTier,
+          pinned: isHttpOwner ? Boolean(recInput.pinned ?? args.pinned ?? false) : false,
+        }, { caller: isHttpOwner ? 'user' : 'agent', botId: targetBotId });
+        eventBus?.publish?.('memory/updated', { botId: targetBotId });
+        return { scope: 'bot_memory', operation, record: saved };
+      }
+
+      if (scope === 'life_graph') {
+        if (operation === 'propose_life_graph') {
+          const res = dendrem.upsertEdge({
+            ...args.edge,
+            trustTier: 'T2_PROPOSED',
+            status: 'proposed',
+          }, { caller: 'agent', botId: effectiveRequesterId });
+          eventBus?.publish?.('memory/updated', { botId: effectiveRequesterId });
+          return { scope, operation, result: res };
+        }
+        if (operation === 'forget' && args.targetId) {
+          if (!isHttpOwner) {
+            throw new PolicyDeniedError('Agent tool cannot hardForget Life Graph records; ask the user to forget them in Memory UI');
+          }
+          const res = dendrem.hardForget(args.targetId, { reason: args.reason ?? 'tool_forget', botId: effectiveRequesterId });
+          eventBus?.publish?.('memory/updated', { botId: effectiveRequesterId });
+          return { scope, operation, result: res };
+        }
+        const bot = await repository.getBot(effectiveRequesterId);
+        const requester = bot
+          ? { botId: bot.id, allowedCompartments: bot.memoryScope.allowedCompartments, lifeGraphReadSlices: bot.memoryScope.lifeGraphReadSlices }
+          : effectiveRequesterId;
+        const hits = dendrem.search(requester, args.query ?? '', {
+          limit: args.limit ?? 10,
+          promptOnly: args.promptOnly !== false,
+        });
+        return { scope, count: hits.length, hits };
+      }
+
+      if (scope === 'cross_bot_search') {
+        if (!args.targetBotId) throw new ValidationError('cross_bot_search requires targetBotId');
+        return await crossBotMemory.queryCrossBotMemory({
+          requesterBotId: effectiveRequesterId,
+          targetBotId: args.targetBotId,
+          query: args.query ?? '',
+          layers: args.layers,
+          limit: args.limit ?? 20,
+        });
+      }
+
+      // Own bot_memory (always enforce crossBotMemory ACL when targetBotId !== effectiveRequesterId!)
+      const targetBotId = args.targetBotId ?? effectiveRequesterId;
+      if (targetBotId !== effectiveRequesterId) {
+        if (operation === 'upsert' || operation === 'add_memory' || operation === 'delete') {
+          throw new PolicyDeniedError(`Agent tool cannot mutate memory of another bot (${targetBotId})`);
+        }
+        return await crossBotMemory.queryCrossBotMemory({
+          requesterBotId: effectiveRequesterId,
+          targetBotId,
+          query: args.query ?? '',
+          layers: args.layers,
+          limit: args.limit ?? 20,
+        });
+      }
+      if (operation === 'upsert' && args.record) {
+        const recTrust = isHttpOwner ? (args.record.trustTier ?? 'T0_USER_EXPLICIT') : (args.record.tainted ? 'T2_PROPOSED' : 'T1_VERIFIED_LOCAL');
+        const saved = botMemory.upsert({ ...args.record, botId: targetBotId, trustTier: recTrust }, { caller: isHttpOwner ? 'user' : 'agent', botId: targetBotId });
+        eventBus?.publish?.('memory/updated', { botId: targetBotId });
+        return { scope, operation, record: saved };
+      }
+      const records = botMemory.list(targetBotId, { layer: args.layers?.[0] ?? null });
+      return { scope, count: records.length, records: records.slice(0, args.limit ?? 20) };
+    },
+
+    async bot_trigger_now(args = {}, { signal } = {}) {
+      const bot = await resolveBotOrDefault(repository, { botId: args.botId, slug: args.slug });
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? args.slug ?? 'primary'}`);
+      if (args.dryRun !== true && bot.status !== 'active') {
+        throw new PolicyDeniedError(`Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered (use dryRun for simulation).`);
+      }
+      const triggers = await repository.getTriggers(bot.id);
+      const trigger = args.triggerId ? triggers.find(t => t.id === args.triggerId) ?? null : (triggers[0] ?? null);
+      const rawAtts = Array.isArray(args.attachments) ? args.attachments : [];
+      const trustedAtts = typeof services.resolveTrustedAttachments === 'function'
+        ? services.resolveTrustedAttachments(rawAtts, { botId: bot.id, strictOwnership: true })
+        : [];
+      const promptOverride = normalizeChatPrompt(args, trustedAtts);
+      return await botRunner.executeTick({
+        bot, signal,
+        trigger,
+        promptOverride,
+        replyTo: await resolveChatReply(repository, bot.id, args.replyTo),
+        triggerKind: promptOverride ? 'user_chat' : 'manual',
+        directUserRequest: true,
+        dryRun: args.dryRun === true,
+        attachments: trustedAtts,
+      });
+    },
+
+    async bot_mission_manage(args = {}) {
+      const action = args.action;
+      if (action === 'create') {
+        const created = await missionSm.create({ ...(args.payload ?? {}), botId: args.botId });
+        return { action, mission: created };
+      }
+      if (!args.missionId) throw new ValidationError(`bot_mission_manage("${action}") requires missionId`);
+
+      if (action === 'checkpoint' || action === 'update_step') {
+        return await missionSm.recordCheckpoint(args.missionId, args.payload ?? {});
+      }
+      if (action === 'pause') {
+        return { action, mission: await missionSm.transition(args.missionId, 'paused', { reason: args.payload?.reason }) };
+      }
+      if (action === 'activate' || action === 'resume') {
+        return { action, mission: await missionSm.transition(args.missionId, 'active', { reason: args.payload?.reason }) };
+      }
+      if (action === 'complete') {
+        return { action, mission: await missionSm.transition(args.missionId, 'completed', { reason: args.payload?.reason }) };
+      }
+      if (action === 'park_local_bridge') {
+        return await missionSm.parkForLocalBridge(args.missionId, args.payload ?? {});
+      }
+      if (action === 'resume_local_bridge') {
+        return await missionSm.resumeFromLocalBridge(args.missionId, args.payload ?? {});
+      }
+      if (action === 'link_daily_task') {
+        const mission = await repository.getMission(args.missionId);
+        if (!mission) throw new NotFoundError(`Mission not found: ${args.missionId}`);
+        const taskId = String(args.payload?.dailyTaskId ?? '').trim();
+        if (!taskId) throw new ValidationError('link_daily_task requires payload.dailyTaskId');
+        const updated = await repository.saveMission({
+          ...mission,
+          linkedDailyTaskIds: [...new Set([...mission.linkedDailyTaskIds, taskId])],
+        }, { expectedRevision: mission.revision });
+        return { action, mission: updated };
+      }
+      throw new ValidationError(`Unsupported bot_mission_manage action: ${action}`);
+    },
+
+    async bot_send_to_bot(args = {}, { signal, _callerContext = null } = {}) {
+      const primaryFrom = await resolveDefaultBot(repository);
+      const callerBotId = _callerContext?.kind === 'agent_tool' ? _callerContext.botId : null;
+      if (callerBotId && args.fromBotId && args.fromBotId !== callerBotId) {
+        throw new PolicyDeniedError('Inter-bot messages must use the authenticated sender bot');
+      }
+      const fromBotId = callerBotId
+        ?? (_callerContext?.kind === 'agent_tool' ? PRIME_BOT_ID : (args.fromBotId ?? primaryFrom?.id ?? PRIME_BOT_ID));
+      const toBot = args.toBotId
+        ? await repository.getBot(args.toBotId)
+        : (args.toSlug ? await repository.getBotBySlug(args.toSlug) : null);
+      if (!toBot) throw new NotFoundError(`Target bot not found: ${args.toBotId ?? args.toSlug}`);
+      const message = String(args.message ?? '').trim();
+      if (!message) throw new ValidationError('bot_send_to_bot requires non-empty message');
+
+      // Never allow a caller to clear taint; non-owner callers can only add taint.
+      const tainted = args.tainted === true || (_callerContext?.kind === 'agent_tool' && _callerContext.tainted === true);
+      await auditLedger.append({
+        actor: fromBotId === PRIME_BOT_ID ? 'bot_prime' : 'bot_worker',
+        botId: toBot.id,
+        actionType: 'bot.inter_message',
+        riskTier: 'L1',
+        tainted,
+        policyDecision: 'allowed',
+        redactedSummary: `Inter-bot message ${fromBotId} -> ${toBot.id} (tainted=${tainted}): ${message.slice(0, 160)}`,
+      });
+
+      const payload = { fromBotId, toBotId: toBot.id, message, tainted, timestamp: new Date().toISOString() };
+      eventBus?.publish?.('bot/message', payload);
+
+      if (args.triggerImmediately) {
+        const tick = await botRunner.executeTick({
+          bot: toBot, signal, tainted,
+          promptOverride: `[Message from ${fromBotId}${tainted ? ' (TAINTED)' : ''}] ${message}`,
+          triggerKind: 'prime_delegation',
+          dryRun: args.dryRun === true,
+        });
+        return { delivered: true, payload, tick };
+      }
+      return { delivered: true, payload };
+    },
+
+    async swarm_dispatch(args = {}, { signal, readOnly } = {}) {
+      if (readOnly || args.dryRun) throw new PolicyDeniedError('Swarm dispatch disabled in read-only mode');
+      let bot = await resolveBotOrDefault(repository, { botId: args.botId });
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
+
+      bot = { ...bot, modelRouting: applyFleetLimits(bot.modelRouting, await repository.getSettings?.()) };
+      signal?.throwIfAborted();
+      const pattern = args.pattern ?? 'fan_out_research';
+      if (pattern === 'fan_out_research') {
+        return await swarmOrchestrator.runFanOutResearch({
+          bot, signal,
+          objective: args.objective ?? 'Research swarm',
+          tasks: args.tasks ?? [],
+          maxParallel: args.maxParallel,
+        });
+      }
+      if (pattern === 'watcher_verifier') {
+        return await swarmOrchestrator.runWatcherVerifier({
+          bot, signal,
+          watcherRoute: args.watcherRoute ?? bot.modelRouting.primary ?? undefined,
+          rawEvidence: args.rawEvidence ?? '',
+          proposedClaim: args.proposedClaim ?? '',
+        });
+      }
+      if (pattern === 'mission_executors' || ['plan_handoff', 'factory_handoff'].includes(pattern)) {
+        return await swarmOrchestrator.runMissionExecutor({
+          bot, signal,
+          mission: args.mission ?? { id: 'adhoc' },
+          step: args.step ?? { id: 'step_1', title: args.objective ?? 'Execute' },
+          requireFactoryHandoff: ['plan_handoff', 'factory_handoff'].includes(pattern) || args.requireFactoryHandoff === true,
+        });
+      }
+      if (pattern === 'sleep_consolidator') {
+        return await swarmOrchestrator.runSleepConsolidator({
+          bot, signal,
+          quotaHeadroomPercent: args.quotaHeadroomPercent ?? 100,
+        });
+      }
+      if (pattern === 'quota_failover') {
+        return await swarmOrchestrator.runWithQuotaFailover({
+          bot, signal,
+          task: args.objective ?? args.task ?? 'Task',
+          tier: args.tier ?? 'T2_DEEP_REASONER',
+        });
+      }
+      throw new ValidationError(`Unsupported swarm pattern: ${pattern}`);
+    },
+
+    async bot_audit_query(args = {}) {
+      const events = await auditLedger.query({
+        botId: args.botId,
+        since: args.since,
+        riskTiers: args.riskTiers,
+        actionTypes: args.actionTypes,
+        runId: args.explainRunId ?? args.runId,
+        limit: args.limit ?? 100,
+      });
+      const chainVerification = args.verifyChain !== false ? await auditLedger.verifyChain() : null;
+      let runExplanation = null;
+      if (args.explainRunId) {
+        const run = await repository.getRun(args.explainRunId);
+        if (run) {
+          runExplanation = {
+            runId: run.id,
+            botId: run.botId,
+            status: run.status,
+            summary: run.summary,
+            initiative: run.initiativeEvaluation,
+            metrics: run.metrics,
+          };
+        }
+      }
+      return { count: events.length, events, chainVerification, runExplanation };
+    },
+
+    async routing_switch_model(args = {}) {
+      const bot = await resolveBotOrDefault(repository, { botId: args.botId });
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
+
+      const intentOrParams = args.action === 'parse_intent' || typeof args.phrase === 'string'
+        ? String(args.phrase ?? args.target ?? '')
+        : {
+            action: args.action ?? 'status',
+            target: args.target,
+            tier: args.tier,
+            policy: args.policy,
+            reason: args.reason,
+          };
+
+      const res = modelRouter.switchModel({
+        policy: bot.modelRouting,
+        intentOrParams,
+        estimatedContextTokens: args.estimatedContextTokens ?? 8_000,
+      });
+
+      if (res.ok && res.action !== 'status') {
+        const updatedBot = await repository.saveBot({
+          ...bot,
+          modelRouting: res.policy,
+        }, { expectedRevision: bot.revision });
+        eventBus?.publish?.('bot/updated', { bot: updatedBot });
+      }
+      return { botId: bot.id, ...res };
+    },
+
+    async bot_runtime_status(args = {}) {
+      const bot = await resolveBotOrDefault(repository, { botId: args.botId });
+      if (!bot) {
+        return { onboardingRequired: true, botId: null, botName: null, role: null };
+      }
+      return await collectBotRuntimeSnapshot({ bot, services });
+    },
+
+    async bot_sessions_query(args = {}) {
+      const primaryBot = !args.botId ? await resolveDefaultBot(repository) : null;
+      const sessionRes = await queryHarnessSessions({
+        action: args.action ?? 'list',
+        harness: args.harness ?? 'all',
+        query: args.query ?? '',
+        sessionId: args.sessionId ?? '',
+        botId: args.botId ?? primaryBot?.id ?? PRIME_BOT_ID,
+        limit: args.limit ?? 15,
+        repository,
+        cliPath: services.integrations?.sessions?.cliPath ?? '',
+      });
+      if (services.redactor && typeof services.redactor.scrub === 'function') {
+        return services.redactor.scrub(sessionRes);
+      }
+      return sessionRes;
+    },
+
+    async bot_self_configure(args = {}, opts = {}) {
+      const callerCtx = opts?._callerContext ?? null;
+      const isAgentTool = callerCtx?.kind === 'agent_tool';
+      const callerBotId = isAgentTool ? callerCtx.botId : null;
+      if (isAgentTool && !callerBotId) {
+        throw new PolicyDeniedError('Unbound agent tool cannot self-configure; tool must be bound to a bot or called by the owner UI');
+      }
+      if (callerBotId && args.botId && args.botId !== callerBotId) {
+        throw new PolicyDeniedError('An agent tool may only self-configure its own bound bot');
+      }
+      const bot = await resolveBotOrDefault(repository, { botId: callerBotId ?? args.botId });
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
+      if (callerBotId && (args.soul !== undefined || args.description !== undefined)) {
+        throw new PolicyDeniedError('SOUL/description changes require explicit owner action');
+      }
+      if (callerBotId && ['budget_cash_allowed', 'unrestricted'].includes(args.billingPolicy)
+        && !['budget_cash_allowed', 'unrestricted'].includes(bot.modelRouting?.billingPolicy)) {
+        throw new PolicyDeniedError('Agent self-configure cannot relax billing policy; ask the owner');
+      }
+
+      const changes = [];
+      let updatedManifest = bot;
+
+      // 1. Live LLM model / billing policy / tier switch
+      if (args.modelIntent || args.modelRoute || args.billingPolicy || args.tier) {
+        const intent = args.modelIntent
+          ? String(args.modelIntent)
+          : (args.modelRoute
+              ? { action: 'pin', target: args.modelRoute }
+              : (args.billingPolicy
+                  ? { action: 'set_policy', policy: args.billingPolicy }
+                  : { action: 'set_tier', tier: args.tier }));
+        const sw = modelRouter.switchModel({ policy: updatedManifest.modelRouting, intentOrParams: intent });
+        if (!sw.ok) {
+          return { ok: false, error: sw.preflight?.reason || 'Model switch blocked by CashGuard/preflight', preflight: sw.preflight };
+        }
+        updatedManifest = { ...updatedManifest, modelRouting: sw.policy };
+        changes.push(`model=${sw.resolved?.selected ? `${sw.resolved.selected.provider}/${sw.resolved.selected.model}` : sw.policy.billingPolicy}`);
+      }
+
+      // 2. Live TTS / Voice / STT preference hot-swap (updates both bot manifest & live TtsRouter + active call!)
+      if (args.ttsEngineId || args.voice !== undefined || args.style !== undefined || args.speed !== undefined || args.sttModelId) {
+        const nextVoiceCfg = {
+          ...(updatedManifest.voiceConfig ?? {}),
+          ...(args.ttsEngineId ? { ttsEngineId: String(args.ttsEngineId) } : {}),
+          ...(args.voice !== undefined ? { voice: String(args.voice) } : {}),
+          ...(args.style !== undefined ? { style: String(args.style) } : {}),
+          ...(args.sttModelId ? { sttModelId: String(args.sttModelId) } : {}),
+        };
+        updatedManifest = { ...updatedManifest, voiceConfig: nextVoiceCfg };
+        if (args.ttsEngineId && services.ttsRouter) {
+          services.ttsRouter.setEngine(String(args.ttsEngineId), {
+            voice: args.voice,
+            style: args.style,
+            speed: args.speed,
+          });
+          changes.push(`tts=${args.ttsEngineId}`);
+        }
+        const activeCall = services.callManager?.getState?.()?.activeCall;
+        if (activeCall?.callId && args.ttsEngineId) {
+          await services.callManager.handleControl({
+            callId: activeCall.callId,
+            action: 'switch_voice',
+            engineId: String(args.ttsEngineId),
+            voice: args.voice,
+            style: args.style,
+            speed: args.speed,
+          }).catch(() => {});
+        }
+      }
+
+      // 3. Active call Fast/Deep brain hot-swap
+      if (args.fastBrain || args.deepBrain) {
+        const activeCall = services.callManager?.getState?.()?.activeCall;
+        if (activeCall?.callId) {
+          await services.callManager.handleControl({
+            callId: activeCall.callId,
+            action: 'switch_brain',
+            ...(args.fastBrain ? { fastBrain: args.fastBrain } : {}),
+            ...(args.deepBrain ? { deepBrain: args.deepBrain } : {}),
+          }).catch(() => {});
+          changes.push('call_brains_updated');
+        }
+      }
+
+      // 4. Safe persona / appearance / chat UX updates (name, description, avatarSeed, avatarStyle, accentColor, twoBeatChat)
+      if (args.name !== undefined) { updatedManifest = { ...updatedManifest, name: String(args.name) }; changes.push(`name=${args.name}`); }
+      if (args.twoBeatChat !== undefined) {
+        updatedManifest = {
+          ...updatedManifest,
+          chatConfig: { ...(updatedManifest.chatConfig ?? {}), twoBeat: Boolean(args.twoBeatChat) },
+        };
+        changes.push(`twoBeat=${Boolean(args.twoBeatChat)}`);
+      }
+      if (args.description !== undefined) { updatedManifest = { ...updatedManifest, description: String(args.description) }; changes.push('description'); }
+      if (args.avatarSeed !== undefined) { updatedManifest = { ...updatedManifest, avatarSeed: String(args.avatarSeed) }; changes.push('avatar'); }
+      if (args.avatarStyle !== undefined) { updatedManifest = { ...updatedManifest, avatarStyle: String(args.avatarStyle) }; changes.push('avatarStyle'); }
+      if (args.accentColor !== undefined) { updatedManifest = { ...updatedManifest, accentColor: String(args.accentColor) }; changes.push('accentColor'); }
+
+      const saved = await repository.saveBot(updatedManifest);
+      let savedSoul = null;
+      if (args.soul && typeof args.soul === 'object') {
+        const curSoul = await repository.getSoul(bot.id);
+        savedSoul = await repository.saveSoul({
+          ...(curSoul ?? {}),
+          ...args.soul,
+          botId: bot.id,
+          updatedBy: 'bot_prime',
+        });
+        changes.push('soul');
+      }
+
+      await auditLedger.append({
+        actor: 'bot_prime',
+        botId: bot.id,
+        actionType: 'bot.self_configure',
+        riskTier: 'L1',
+        tainted: false,
+        policyDecision: 'allowed',
+        redactedSummary: `Self-configured ${bot.slug}: ${changes.join(', ') || 'no-op'}`,
+      });
+      eventBus?.publish?.('bot/updated', { bot: saved });
+
+      const runtime = await collectBotRuntimeSnapshot({ bot: saved, services });
+      return { ok: true, botId: bot.id, changes, manifest: saved, soul: savedSoul, runtime };
+    },
+
+    async bot_self_repair(args = {}, opts = {}) {
+      const bot = await resolveBotOrDefault(repository, { botId: args.botId });
+      if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
+      opts.signal?.throwIfAborted();
+      if (opts._callerContext?.kind === 'agent_tool' || args.callId) {
+        const decision = policyGate?.evaluate?.(bot, {
+          riskTier: 'L2', actionType: 'bot.self_repair', dryRun: args.dryRun === true || opts.readOnly,
+        });
+        if (!decision?.allowed || decision.requiresApproval) {
+          return { launched: false, queued: false, requiresApproval: Boolean(decision?.requiresApproval),
+            message: decision?.reason ?? 'Self-repair policy unavailable' };
+        }
+      }
+      const result = await launchSelfRepairSession({
+        bot, services, signal: opts.signal, dryRun: args.dryRun === true, readOnly: opts.readOnly,
+        issueSummary: args.issueSummary ?? args.issue ?? args.problem,
+        reproductionSteps: args.reproductionSteps ?? args.details ?? '',
+        endCallOnComplete: args.endCallOnComplete === true,
+        callId: args.callId ?? null,
+      });
+      if (result.launched) await auditLedger.append({
+        actor: 'bot_prime', botId: bot.id, actionType: 'bot.self_repair', riskTier: 'L2',
+        tainted: false, policyDecision: 'allowed',
+        redactedSummary: `Self-repair admitted: ${result.repairRunId}`,
+      });
+      return result;
+    },
+
+    async bot_site_auth(args = {}) {
+      const action = String(args.action ?? 'status').trim();
+      const domain = String(args.domain ?? '').trim();
+      if (!domain) throw new ValidationError('bot_site_auth requires domain');
+      const browserAuth = services.browserAuth;
+      const sealedVault = services.sealedVault;
+
+      if (action === 'status') {
+        const status = browserAuth?.checkSiteStatus
+          ? await browserAuth.checkSiteStatus({ domain })
+          : { domain, authenticated: false };
+        const site = sealedVault?.getSitePublic ? await sealedVault.getSitePublic(domain) : null;
+        return { action, domain, status, site };
+      }
+
+      if (action === 'request_auth_card') {
+        const visualSpec = browserAuth?.buildAuthPromptVisualSpec
+          ? browserAuth.buildAuthPromptVisualSpec({
+              domain,
+              label: args.label || domain,
+              loginUrl: args.loginUrl || null,
+            })
+          : {
+              v: 1,
+              title: `Sign in to ${domain}`,
+              blocks: [{ type: 'auth_vault_prompt', domain, label: args.label || domain, loginUrl: args.loginUrl || null }],
+            };
+        return {
+          action,
+          domain,
+          visualSpec,
+          markdownFence: `\`\`\`dsh-visual\n${JSON.stringify(visualSpec, null, 2)}\n\`\`\``,
+        };
+      }
+
+      if (action === 'auto_login') {
+        if (!browserAuth?.autoLoginWithSealedSecret) {
+          throw new ValidationError('BrowserAuthManager is not available');
+        }
+        // H2: Never forward agent-supplied loginUrl or DOM selectors into autoLoginWithSealedSecret!
+        const res = await browserAuth.autoLoginWithSealedSecret({ domain });
+        eventBus?.publish?.('vault/updated', { domain });
+        return { action, domain, result: res };
+      }
+
+      if (action === 'launch_hitl') {
+        if (!browserAuth?.launchHitlLogin) {
+          throw new ValidationError('BrowserAuthManager is not available');
+        }
+        const res = await browserAuth.launchHitlLogin({
+          domain,
+          loginUrl: args.loginUrl,
+          label: args.label,
+        });
+        eventBus?.publish?.('vault/updated', { domain });
+        return { action, domain, result: res };
+      }
+
+      if (action === 'sync_hitl') {
+        const safeArgs = {
+          ...(args.courseId !== undefined ? { courseId: String(args.courseId) } : {}),
+          ...(args.taskId !== undefined ? { taskId: String(args.taskId) } : {}),
+          ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}),
+        };
+        const lmsMatches = services.lmsConnector?.matchesDomain?.(domain) === true;
+        const res = lmsMatches && services.lmsConnector?.query
+          ? await services.lmsConnector.query('session-check', safeArgs)
+          : (browserAuth?.syncHitlSession ? await browserAuth.syncHitlSession({ domain }) : { synced: false });
+        eventBus?.publish?.('vault/updated', { domain });
+        return { action, domain, result: res };
+      }
+
+      if (action === 'clear_site') {
+        const lmsMatches = services.lmsConnector?.matchesDomain?.(domain) === true;
+        const res = lmsMatches && services.lmsConnector?.clearLmsSession
+          ? await services.lmsConnector.clearLmsSession({ keepSecret: Boolean(args.keepSecret) })
+          : (browserAuth?.clearSiteSessionAndSecret
+              ? await browserAuth.clearSiteSessionAndSecret({ domain, keepSecret: Boolean(args.keepSecret) })
+              : { cleared: false });
+        eventBus?.publish?.('vault/updated', { domain });
+        return { action, domain, result: res };
+      }
+
+      throw new ValidationError(`Unsupported bot_site_auth action: ${action}`);
+    },
+
+    async bot_university_lms(args = {}) {
+      const action = String(args.action ?? 'performance').trim();
+      const lms = services.lmsConnector;
+      if (!lms) {
+        throw new ValidationError('LmsConnector is not available');
+      }
+      if (action === 'clear-session') {
+        const res = await lms.clearLmsSession({ keepSecret: Boolean(args.keepSecret) });
+        eventBus?.publish?.('vault/updated', { domain: lms.domain || null });
+        return { action, result: res };
+      }
+      const res = await lms.query(action, {
+        ...(args.courseId !== undefined ? { courseId: args.courseId } : {}),
+        ...(args.limit !== undefined ? { limit: args.limit } : {}),
+      });
+      if ((res?.authRequired || res?.needsAuth || res?.code === 'AUTH_REQUIRED') && services.browserAuth?.buildAuthPromptVisualSpec && lms.domain) {
+        const authVisualSpec = services.browserAuth.buildAuthPromptVisualSpec({
+          domain: lms.domain,
+          label: lms.displayLabel,
+          loginUrl: lms.loginUrl,
+        });
+        return {
+          action,
+          ...res,
+          authVisualSpec,
+          markdownFence: `\`\`\`dsh-visual\n${JSON.stringify(authVisualSpec, null, 2)}\n\`\`\``,
+        };
+      }
+      return { action, ...res };
+    },
+
+    async bot_lanes_manage(args = {}, { signal, readOnly } = {}) {
+      const action = String(args.action ?? 'list').trim();
+      const laneManager = services.laneManager;
+      if (!laneManager) {
+        throw new ValidationError('LaneManager is not available');
+      }
+
+      if (action === 'list') {
+        return { action, groups: laneManager.listGroups(args.botId ?? null) };
+      }
+      if (action === 'launch') {
+        const bot = await resolveBotOrDefault(repository, { botId: args.botId });
+        if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
+        const res = await laneManager.launchGroup({
+          bot, signal, dryRun: Boolean(readOnly || args.dryRun),
+          originalPrompt: String(args.objective ?? args.instruction ?? 'Parallel research'),
+          lanes: Array.isArray(args.lanes) ? args.lanes : [],
+          ackText: args.ackText ?? '',
+        });
+        return { action, group: res.group, ackMessage: res.ackMessage };
+      }
+      if (action === 'steer') {
+        return await laneManager.steer({
+          botId: args.botId ?? null,
+          groupId: args.groupId ?? null,
+          laneId: args.laneId ?? null,
+          instruction: args.instruction ?? args.objective ?? '',
+        });
+      }
+      if (action === 'add_lane') {
+        return await laneManager.addLane({
+          botId: args.botId ?? null,
+          groupId: args.groupId ?? null,
+          title: args.title,
+          objective: args.objective ?? args.instruction,
+          focus: args.focus ?? '',
+        });
+      }
+      if (action === 'cancel_lane') {
+        return await laneManager.cancelLane({
+          botId: args.botId ?? null,
+          groupId: args.groupId ?? null,
+          laneId: args.laneId,
+        });
+      }
+      if (action === 'cancel_group' || action === 'cancel_all') {
+        return action === 'cancel_all'
+          ? await laneManager.cancelAll(args.botId ?? null)
+          : await laneManager.cancelGroup({ botId: args.botId ?? null, groupId: args.groupId ?? null });
+      }
+      throw new ValidationError(`Unsupported bot_lanes_manage action: ${action}`);
+    },
+  };
+}
+
+export const PRIME_TOOL_NAMES = Object.freeze([
+  'bot_list',
+  'bot_get',
+  'bot_create',
+  'bot_update',
+  'bot_clone',
+  'bot_archive',
+  'bot_grant_scope',
+  'bot_inspect_memory',
+  'bot_trigger_now',
+  'bot_mission_manage',
+  'bot_send_to_bot',
+  'swarm_dispatch',
+  'bot_audit_query',
+  'routing_switch_model',
+  'bot_runtime_status',
+  'bot_sessions_query',
+  'bot_self_configure',
+  'bot_self_repair',
+  'bot_site_auth',
+  'bot_university_lms',
+  'bot_lanes_manage',
+]);
+
+/**
+ * Register all 14 Prime Host tools onto DSH `ctx.tools` (when available).
+ */
+export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
+  const tools = getOptionalService(ctx, 'tools');
+  if (!tools || typeof tools.register !== 'function') return () => {};
+
+  const handlers = createPrimeToolHandlers(services);
+  const specs = [
+    { name: 'bot_list', description: 'List proactive bots, statuses, next fire times, daily spend, and pending approvals.' },
+    { name: 'bot_get', description: 'Inspect a single proactive bot manifest, Soul, triggers, and recent runs.' },
+    { name: 'bot_create', description: 'Create a new proactive bot; elevated L3/L4 capabilities start in draft pending user approval.' },
+    { name: 'bot_update', description: 'CAS-checked update of a proactive bot; autonomy/budget escalations queue L3 approval.' },
+    { name: 'bot_clone', description: 'Clone a bot manifest & Soul with clean memory, stripping all secret bindings and cross-bot grants.' },
+    { name: 'bot_archive', description: 'Archive a specialist bot (or request L4 approval for hard delete). Never archives bot_prime.' },
+    { name: 'bot_grant_scope', description: 'Propose an elevated capability/secret/cross-bot grant (always creates L3/L4 ApprovalRequestRecord).' },
+    { name: 'bot_inspect_memory', description: 'Query or propose Life Graph entries, own bot memory, or granted cross-bot memory.' },
+    { name: 'bot_trigger_now', description: 'Trigger an immediate proactive bot tick (supports dryRun: true).' },
+    { name: 'bot_mission_manage', description: 'Manage H3/H4 Mission checkpoints, status transitions, Daily Plan links, and waiting_local_bridge handoffs.' },
+    { name: 'bot_send_to_bot', description: 'Send a scoped message from Prime or a bot to another bot.' },
+    { name: 'swarm_dispatch', description: 'Dispatch bounded multi-model swarms (fan_out_research, watcher_verifier, mission_executors, sleep_consolidator, quota_failover). If bot_runtime_status reports a planner, plan_handoff proposes a plan for review with mission.objective, mission.criteria and optional mission.sourceMessageId.' },
+    { name: 'bot_audit_query', description: 'Query redacted hash-chained audit logs, verify chain integrity, and explain run decisions.' },
+    { name: 'routing_switch_model', description: 'Live-switch model pin, capability tier (T0-T3), or billing policy (subscription_first/free_only/budget_cash_allowed) with CashGuard & 272k cliff preflight.' },
+    { name: 'bot_runtime_status', description: 'Discover the available planner and inspect live LLM models (chat/fast/deep), active STT model, active TTS engine & fallback state, connected MCP servers, and self-codebase paths.' },
+    { name: 'bot_sessions_query', description: 'List or inspect local DSH / Codex / Antigravity / Claude sessions and this Dot\'s own persisted chat & voice call transcripts.' },
+    { name: 'bot_self_configure', description: 'Hot-swap this Dot\'s own LLM model, active call brains, TTS engine/voice, mascot avatar, name, or SOUL directives immediately.' },
+    { name: 'bot_self_repair', description: 'Spawn a dedicated architectural engineering session on proactive-bots to diagnose a self-bug, apply fixes, rebuild client & run tests, and notify when ready to reconnect.' },
+    { name: 'bot_site_auth', description: 'Check site authentication status, render an interactive Secret Vault / HITL login card, auto-login via sealed credentials (password never exposed), sync HITL cookies, or clear stored site credentials/sessions.' },
+    { name: 'bot_university_lms', description: 'Query the configured LMS/portal helper (grades/performance, deadlines, tasks, courses, timetable, attendance, session-check) or clear its session. Requires LMS integration settings.' },
+    { name: 'bot_lanes_manage', description: 'List, launch, steer mid-flight, add lanes to, or cancel parallel multi-lane research groups.' },
+  ];
+
+  const readOnlyTools = new Set(['bot_list', 'bot_get', 'bot_audit_query', 'bot_runtime_status', 'bot_sessions_query']);
+  const renderJsonOutput = (_args, value) => [{
+    type: 'text',
+    text: typeof value === 'string' ? value : JSON.stringify(value ?? {}),
+  }];
+
+  const disposers = [];
+  for (const spec of specs) {
+    try {
+      disposers.push(tools.register({
+        name: spec.name,
+        description: spec.description,
+        parameters: { type: 'object', additionalProperties: true, properties: {} },
+        output: {
+          schema: { type: 'object', additionalProperties: true },
+          render: renderJsonOutput,
+        },
+        presentCall: (args = {}) => ({
+          card: 'generic',
+          title: `${spec.name}${args?.botId ? ` (${args.botId})` : (args?.slug ? ` (${args.slug})` : '')}`,
+          kind: readOnlyTools.has(spec.name) ? 'read' : 'write',
+          rawInput: args,
+        }),
+        isConcurrencySafe: () => readOnlyTools.has(spec.name),
+        async execute(args, exec) {
+          exec?.signal?.throwIfAborted?.();
+          const readOnly = Boolean(exec?.readOnly || exec?.dryRun);
+          if (readOnly && !readOnlyTools.has(spec.name)
+            && !(spec.name === 'bot_inspect_memory' && (args?.op ?? args?.operation ?? 'read') === 'read')
+            && !(spec.name === 'bot_lanes_manage' && (args?.action ?? 'list') === 'list')
+            && !(spec.name === 'bot_site_auth' && (args?.action ?? 'status') === 'status')
+            && !(spec.name === 'bot_university_lms' && String(args?.action ?? '').trim() !== 'clear-session')) {
+            throw new PolicyDeniedError('Operation blocked in read-only mode');
+          }
+          return handlers[spec.name](args ?? {}, {
+            signal: exec?.signal,
+            readOnly,
+            _callerContext: {
+              kind: 'agent_tool',
+              agentId: exec?.agent?.id ?? null,
+              botId: boundBotId || exec?.botId || exec?.agent?.proactiveBotId || null,
+            },
+          });
+        },
+      }));
+    } catch {
+      // ignore duplicate registrations during hot reload
+    }
+  }
+
+  return () => {
+    for (const d of [...disposers].reverse()) {
+      try { d?.(); } catch {}
+    }
+  };
+}

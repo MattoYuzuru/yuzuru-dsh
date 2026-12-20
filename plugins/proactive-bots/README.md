@@ -1,0 +1,261 @@
+# Dots — Proactive Agent Subsystem (`@local/dsh-proactive-bots`)
+
+**English** | [Русский](./README.ru.md)
+
+A portable DeepSeek Harness (DSH) plugin that adds a proactive companion **Dots** and a fleet of
+specialist bots with long-term memory, initiative governance, budget-aware model routing,
+sealed website login, and optional live voice calls. Everything that is specific to a person or
+machine is configured by you — no VPN endpoints, local usernames, university portals, browser
+binaries, model aliases, or timezones are baked into the source.
+
+## What you get
+
+- **Chief Meta-Bot "Prime" & specialist bots** — create, clone, schedule, and govern bots from
+  the Dots UI or with agent tools (`bot_create`, `bot_update`, `bot_grant_scope`, …).
+- **DendrEM memory** — layered bot memory + SQLite Life Graph with trust tiers
+  (`T0_USER_EXPLICIT`, `T1_VERIFIED_LOCAL`, `T2_PROPOSED`, `T2_CONFIRMED`,
+  `T3_EXTERNAL_UNTRUSTED`) and confidentiality compartments (`PUBLIC` … `SECRET_NO_MEMORY`).
+- **Initiative Governor** — quiet hours, anti-spam attention budgets, deduplication, engagement
+  feedback, and a global/per-bot kill switch.
+- **Budget-aware routing (CashGuard)** — subscription-first model selection, optional custom
+  model catalog, daily/monthly caps, and a hard gate on the OpenAI 272k-token price cliff.
+- **Zero-leak Secret Vault** — AES-256-GCM website credentials in the host data directory
+  (`0600`), secret handle bindings for bots, redaction of prompts/logs/events, and HITL browser
+  login without exposing passwords to the model.
+- **Optional integrations** — local/remote browser automation over CDP (e.g. `agent-chrome`),
+  an LMS/portal helper CLI, a local bridge/cloud endpoint, MCP server/scope integration, local
+  Ollama, and an optional sessions CLI.
+- **Voice Call overlay** — optional real-time call UI with STT/TTS engine fallback
+  (`browser-webspeech` works with no extra install), fast/deep brains, and barge-in.
+- **Multi-lane research & swarms**, curated bot templates, bilingual English/Russian UI.
+
+## Requirements
+
+- DeepSeek Harness `^0.3.0-rc.1` (tested on `0.3.0-rc.4`), Node.js `>=24`.
+- Optional companion plugins, auto-detected when present:
+  - `@local/dsh-mcp-router` exposes the `localMcpScope` Cordis service used by workers for MCP
+    call policy. The plugin fails closed when a run requires MCP policy enforcement and no scope
+    service is available. The service name can be changed in settings.
+  - `@local/dsh-voice-whisper` (`localVoice`) for host dictation/STT; otherwise composer
+    dictation falls back to `ctx.speechToText` if the host provides one.
+  - A model-quota plugin exposing `localModelQuota` for quota-aware routing (optional).
+- No sibling plugin is required for the core UI, memory, scheduling, vault, or security plane.
+
+## Installation
+
+From a clone of the repository:
+
+```bash
+dsh plugin --profile <profile> add "file:/absolute/path/to/yuzuru-dsh/plugins/proactive-bots"
+dsh plugin --profile <profile> list
+```
+
+Restart DeepSeek Harness to load the bundle. `<profile>` is your profile name (`desktop`, `web`,
+`headless`, …). Do not edit the profile's `node_modules` or `dsh.profile.bundles` by hand.
+
+## Agent-assisted setup (copy-paste block for your installation agent)
+
+You only need to send your own details; the agent can install the plugin, fill the settings
+below through the Dots Settings UI/config/env, validate them, and verify the result. Never paste
+passwords or API tokens here — put secrets in DSH credentials/Secret Vault, not in config.
+
+```text
+Install the proactive-bots plugin from this repository:
+  dsh plugin --profile <profile> add "file:<absolute-path>/plugins/proactive-bots"
+Then configure it for me (do not edit plugin source code):
+
+- Timezone (IANA): <e.g. Europe/Berlin>            (DSH_DOTS_TIMEZONE or Settings -> defaultTimezone)
+- Instance name: <optional display name>
+- Node ID: <optional id; defaults to system hostname>
+- Cloud bridge URL: <optional, e.g. http://127.0.0.1:3849>   (leave empty to disable)
+- Public cloud endpoint: <optional display URL>
+- Browser automation CDP URL: <default http://127.0.0.1:9223>
+- agent-chrome binary: <command on PATH or absolute path; empty uses "agent-chrome" from PATH>
+- LMS/portal helper: enabled=<yes/no>, domain=<host>, login URL=<https URL>, label=<name>,
+  script path=<path to helper CLI>, python binary=<python3 or venv path>,
+  storage-state path=<optional path>, CDP URL override=<optional>, SSO hosts=<comma-separated>
+- MCP: scope service name=<default localMcpScope>, router config path=<optional path>,
+  default servers for new bots=<comma-separated>, excluded servers=<comma-separated>
+- Workspace roots for new Prime/bots: <comma-separated absolute paths>
+- Default shell allowlist: <comma-separated commands, e.g. git, ls, node, npm>
+- Models: fast/deep voice brains=<provider/model or empty for auto>,
+  default TTS engine=<engine id; default browser-webspeech>
+  Optional custom model catalog: <list of provider/id/billingTier/contextWindow> if my providers are not in the built-in catalog.
+- Local runtime: Ollama URL=<default http://127.0.0.1:11434>
+- Sessions CLI path: <optional path or command; leave empty to disable>
+- Apply values via Dots Settings -> Integrations & Instance (preferred) or cordis config `integrations`,
+  or DSH_DOTS_* environment variables. Validate with `npm run check` and `npm test`, then tell me to restart DSH.
+Never write secrets/passwords/tokens into config; use the Secret Vault/credentials UI.
+```
+
+## Manual settings walkthrough
+
+Open **Plugins → Dots** or **Settings → Dots** (also `Cmd/Ctrl+Shift+P` opens the Dots studio).
+
+1. **Appearance & Behavior** — show/hide Dots, chat text size, response brevity, marine theme.
+2. **Models** — chat model pin (Auto or any route reported by the host catalog), billing policy,
+   optional fast/deep voice brain overrides (empty = router decides), and a hint listing routes.
+3. **Voice (TTS)** — choose an engine from the host `/call/engines` list; browser speech is the
+   neutral default. Auto-deep toggles voice tool escalation.
+4. **Quiet Hours & CashGuard** — quiet-hours window, timezone (IANA, validated; “Use system
+   timezone” helper), daily soft/hard caps, monthly cap, per-turn confirmation, urgent I4
+   breakthrough toggle.
+5. **Integrations & Instance** — collapsible cards:
+   - *Instance, Bridge & Workspace*: instance name, node ID, cloud bridge URL, display endpoint,
+     workspace roots, default shell allowlist.
+   - *Browser Automation*: CDP URL and `agent-chrome` binary.
+   - *LMS / Portal Helper*: enable switch, domain, label, login URL, helper script path, Python
+     binary, storage-state path, CDP override, allowed SSO hosts.
+   - *MCP Scope & Server Allowlists*: Cordis scope service name, router config path, default and
+     excluded MCP servers for new bots.
+   - *Models, Local Runtime & Sessions*: Ollama URL, optional sessions CLI path.
+6. **Reset & Onboarding** — reset Dots data/chats (vault wipe optional).
+7. **Approvals** — L3/L4 requests. L4 approvals require ticking the confirmation and receiving a
+   short-lived, single-use server step-up token for that exact operation.
+8. **Secret Vault** — add site credentials (encrypted locally) or use HITL browser login. The
+   password is never shown to the AI or returned by public list APIs.
+9. **Cloud Bridge** — shows configured/connected status, transport, endpoint, queue, and sync
+   button (disabled when no bridge URL is configured).
+
+## Configuration reference
+
+Precedence (highest wins): **environment (`DSH_DOTS_*`) > host/plugin config
+(`config.integrations` in `cordis.patch.yml`) > saved Dots settings > built-in defaults**.
+Invalid values fail with a `ValidationError` naming the field. Host/plugin config values are
+admin-managed deployment defaults; use the settings UI for interactive setup.
+
+| Setting (`integrations.*`) | Default | Env variable | Notes |
+|---|---|---|---|
+| `defaultTimezone` (top-level setting) | `UTC` | `DSH_DOTS_TIMEZONE` | IANA name; used by cron/quiet hours |
+| `identity.instanceName` | `""` | `DSH_DOTS_INSTANCE_NAME` | Display label |
+| `identity.nodeId` | `""` | `DSH_DOTS_NODE_ID` | Defaults to host hostname where reported |
+| `identity.cloudBridgeUrl` | `""` (disabled) | `DSH_DOTS_CLOUD_BRIDGE_URL` | Absolute http(s) URL; no embedded credentials |
+| `identity.cloudEndpoint` | `""` | `DSH_DOTS_CLOUD_ENDPOINT` | Display-only endpoint |
+| `identity.workspaceRoots` | `[]` | `DSH_DOTS_WORKSPACE_ROOTS` | Comma list; allowed roots for new bots |
+| `identity.shellAllowlist` | `[]` | `DSH_DOTS_SHELL_ALLOWLIST` | Comma list; default command allowlist |
+| `browser.cdpUrl` | `http://127.0.0.1:9223` | `DSH_DOTS_CDP_URL` | Origin URL only (no path) |
+| `browser.agentChromeBin` | `""` | `DSH_DOTS_AGENT_CHROME_BIN` | Empty resolves `agent-chrome` via PATH |
+| `lms.enabled` | `false` | `DSH_DOTS_LMS_ENABLED` | Boolean |
+| `lms.domain` | `""` | `DSH_DOTS_LMS_DOMAIN` | Bare hostname |
+| `lms.label` | `""` | `DSH_DOTS_LMS_LABEL` | Display label |
+| `lms.loginUrl` | `""` | `DSH_DOTS_LMS_LOGIN_URL` | HTTPS (http only loopback); host must match domain |
+| `lms.scriptPath` | `""` | `DSH_DOTS_LMS_SCRIPT` | Helper CLI script; empty = unconfigured |
+| `lms.pythonBin` | `python3` | `DSH_DOTS_LMS_PYTHON` | Executable command/path |
+| `lms.storageStatePath` | `""` | `DSH_DOTS_LMS_STORAGE_STATE` | Optional browser storage-state file |
+| `lms.cdpUrl` | `""` | `DSH_DOTS_LMS_CDP_URL` | Empty inherits `browser.cdpUrl` |
+| `lms.ssoAllowedHosts` | `[]` | `DSH_DOTS_LMS_SSO_HOSTS` | Comma list of allowed SSO hostnames |
+| `mcp.scopeServiceName` | `localMcpScope` | `DSH_DOTS_MCP_SCOPE_SERVICE` | Cordis service identifier |
+| `mcp.routerConfigPath` | `""` | `DSH_DOTS_MCP_ROUTER_CONFIG` | Optional MCP router JSON config file |
+| `mcp.defaultServers` | `[]` | `DSH_DOTS_MCP_DEFAULT_SERVERS` | Default MCP allowlist for new bots |
+| `mcp.excludedServers` | `[]` | `DSH_DOTS_MCP_EXCLUDED_SERVERS` | Always excluded/denied |
+| `models.ollamaBaseUrl` | `http://127.0.0.1:11434` | `DSH_DOTS_OLLAMA_URL` | Loopback default |
+| `models.catalog` | `[]` (built-in catalog) | — (host config) | Custom route list; each entry `{provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}`; non-empty replaces the built-in catalog |
+| `tts.pythonPath` | `""` (auto) | `DSH_DOTS_TTS_PYTHON` (`DSH_TTS_PYTHON` legacy) | Optional Python executable for local MLX/Silero TTS sidecar |
+| `sessions.cliPath` | `""` | `DSH_DOTS_AGENT_SESSIONS_CLI` | Optional sessions CLI |
+| `dataDir` (top-level config) | `~/.dsh/proactive-bots` | `DSH_DOTS_DATA_DIR` | SQLite, vault, attachments |
+| Top-level model defaults | fast/deep `""` (auto), TTS `browser-webspeech` | — | Edited in Models/Voice settings |
+
+`cordis.patch.yml` example (all optional):
+
+```yaml
+- id: proactive-bots
+  name: '@local/dsh-proactive-bots'
+  config:
+    defaultTimezone: UTC
+    integrations:
+      identity:
+        instanceName: My Dots
+        cloudBridgeUrl: ''          # e.g. http://127.0.0.1:3849 over a private tunnel
+        cloudEndpoint: ''
+        workspaceRoots: ['/home/me/work']
+        shellAllowlist: ['git', 'ls', 'node', 'npm']
+      browser:
+        cdpUrl: 'http://127.0.0.1:9223'
+        agentChromeBin: ''          # or /home/me/.local/bin/agent-chrome
+      lms:
+        enabled: false
+        domain: ''
+        loginUrl: ''
+        scriptPath: ''
+        pythonBin: python3
+      mcp:
+        scopeServiceName: localMcpScope
+        defaultServers: []
+      models:
+        ollamaBaseUrl: 'http://127.0.0.1:11434'
+        catalog: []
+```
+
+Model defaults: leave fast/deep brains empty for automatic selection, or enter any
+`provider/model` suggested by the host catalog (external CLI providers can be used for chat/voice
+deep work; fast voice prefers direct HTTP/local routes). The built-in model catalog and tariff
+table cover common public provider IDs; for other providers, supply `models.catalog` entries
+(optionally with `billingTier: flat_subscription | free_local | cash_api`) so CashGuard can
+classify them correctly.
+
+## Security model (summary)
+
+- **Owner-only transport.** HTTP routes under `/api/proactive-bots/*` and the follow stream rely
+  on DSH's `connection.fetch` owner authorization/origin fence; no public listener is opened.
+  Request bodies are size-capped (JSON 24 MB, voice calls 8 MB).
+- **Risk tiers L0–L4 & approvals.** L4 can never be set to `autonomous`; approvals expire
+  fail-closed; L4/step-up approvals require a server-issued, payload-bound, single-use token
+  with a short TTL (a client boolean is not accepted). Slash-command approval cannot bypass
+  step-up.
+- **Privilege non-escalation.** Elevated scope creation/update requires approval; clones start
+  from least privilege with no capabilities, secrets, MCP servers, or grants inherited; draft
+  bots cannot be triggered or activated with elevated scopes without approval; budget increases,
+  autonomy increases, capability broadening, and memory-scope changes require approval.
+- **Deterministic capability guard.** Worker tool calls are checked in host code against the
+  bot manifest: filesystem modes/roots/denied paths, shell enable/allowlist/metacharacters,
+  browser/web domain allowlists, computer-use allowlists, and MCP server allowlists (MCP scope
+  enforcement fails closed if required and `localMcpScope` is absent). Prompt text cannot bypass
+  these checks.
+- **Untrusted input & taint.** Recalled memory and external reads are treated as data; taint
+  escalation cannot be disabled. Tainted/T3 memory is wrapped as untrusted reference and taints
+  the run; after an untrusted external tool read (MCP/web/browser/LMS/sessions), later mutating
+  tool calls are denied for approval. Voice transcripts are stored as tainted T3 and never
+  auto-promote to T0 facts; the voice prewarmer filters restricted compartments/taint.
+- **Secret handling.** Site credentials are AES-256-GCM encrypted with a `0600` key, atomic
+  writes, corrupt-vault fail-closed behavior, and never returned in plaintext by public APIs.
+  Secrets are scrubbed from prompts/responses/events/voice TTS and the logs. Do not put secrets
+  in `cordis.patch.yml`; use DSH credentials or the Secret Vault.
+- **Browser login safety.** HTTPS pinned origins, optional SSO host allowlist, CAPTCHA stop,
+  host-side CDP frame-origin verification before filling credentials, isolated-world form fill,
+  and CDP WebSocket origin validation. Credentials are injected only after verification.
+- **Paths & SSRF.** Attachment uploads/downloads enforce `att_*` IDs, per-bot ownership,
+  symlink rejection, real-path containment, magic-byte sniffing, and safe download headers.
+  Cloud browser URLs block loopback/metadata/private ranges (including trailing-dot forms);
+  vault HTTP injection pins hosts and refuses cross-host redirects.
+
+## Verification
+
+```bash
+npm run build:client   # rebuilds client.js from client/src + locale (source of truth)
+npm run check          # syntax check
+npm test               # unit/integration/security tests
+```
+
+The live CDP story test skips automatically when no browser automation endpoint is reachable
+(set `DSH_DOTS_CDP_URL` to run it). Tests do not require any personal endpoint, portal, or local
+agent-chrome installation.
+
+## Limitations
+
+- Configuration is trusted admin data: a helper script path, `agent-chrome` binary, or custom
+  CDP/bridge URL you provide is intentionally executed/contacted. Only point them at software you
+  trust, and validate remote endpoints use HTTPS/tunnels.
+- Step-up tokens are issued by the same owner-authorized session; they harden against replay and
+  operation-swapping but are not a substitute for OS-level re-authentication.
+- Voice transcripts come from microphone STT without speaker verification, so voice memory stays
+  untrusted/proposed until confirmed.
+- The built-in model benchmark catalog/tariff table is curated for common providers; unknown
+  provider IDs default to `cash_api` unless you supply `models.catalog` with a `billingTier`.
+- Cloud browser adapter and vault-broker HTTP/browser helpers exist as building blocks; their
+  deployment drivers are not wired in this release. DNS rebinding protections rely on pinned
+  host allowlists and HTTPS; arbitrary third-party MCP/web content must still be treated as
+  untrusted.
+- `localMcpScope` enforcement comes from `@local/dsh-mcp-router`; without it, workers fail closed
+  when MCP/read-only policy enforcement is required.
+- Platform-specific local TTS sidecars (MLX/Silero) and local STT engines are optional; the
+  plugin works without them using `browser-webspeech` and host STT fallbacks.

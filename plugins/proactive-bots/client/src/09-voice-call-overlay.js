@@ -1,0 +1,707 @@
+    // -------------------------------------------------------------------------
+    // Live Full-Duplex Voice Call Overlay (`shell.overlay` + 60fps Canvas Orb)
+    // -------------------------------------------------------------------------
+
+    function VoiceOrb({ state, micLevel, botLevel }) {
+      const canvasRef = useRef(null);
+      const levelRef = useRef({ mic: 0, bot: 0, state: 'idle' });
+      levelRef.current = { mic: micLevel || 0, bot: botLevel || 0, state };
+
+      const LOGICAL_W = 184;
+      const LOGICAL_H = 148;
+
+      useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || typeof canvas.getContext !== 'function') return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
+          ? Math.min(3, Number(window.devicePixelRatio))
+          : 1;
+        canvas.width = Math.round(LOGICAL_W * dpr);
+        canvas.height = Math.round(LOGICAL_H * dpr);
+        if (typeof ctx.setTransform === 'function') {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        const reducedMotion = typeof window !== 'undefined'
+          && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        const resolveTokenColor = (varName, fallback) => {
+          try {
+            const val = getComputedStyle(canvas).getPropertyValue(varName).trim();
+            return val || fallback;
+          } catch {
+            return fallback;
+          }
+        };
+
+        let rafId = null;
+        let phase = 0;
+
+        const draw = () => {
+          const curDpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
+            ? Math.min(3, Number(window.devicePixelRatio))
+            : 1;
+          const physW = Math.round(LOGICAL_W * curDpr);
+          const physH = Math.round(LOGICAL_H * curDpr);
+          if (canvas.width !== physW) canvas.width = physW;
+          if (canvas.height !== physH) canvas.height = physH;
+          const w = LOGICAL_W;
+          const hgt = LOGICAL_H;
+          const cx = w / 2;
+          const cy = hgt / 2;
+          if (typeof ctx.setTransform === 'function') ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
+          ctx.clearRect(0, 0, w, hgt);
+
+          const st = levelRef.current.state;
+          const amp = st === 'speaking'
+            ? Math.max(0.2, Math.min(1, levelRef.current.bot))
+            : (st === 'muted' || st === 'hold' ? 0.03 : Math.max(0.08, Math.min(1, levelRef.current.mic)));
+
+          let color = resolveTokenColor('--dots-accent', '#2563eb');
+          if (st === 'speaking') color = resolveTokenColor('--dsw-alias-state-success-primary', '#10b981');
+          else if (st === 'deep_running' || st === 'prewarming') color = resolveTokenColor('--dsw-alias-state-warn-primary', '#f59e0b');
+          else if (st === 'muted' || st === 'hold') color = resolveTokenColor('--dsw-alias-label-tertiary', '#64748b');
+
+          phase += reducedMotion ? 0 : (0.04 + amp * 0.075);
+          const baseR = 26;
+          const maxOuter = 66; // strictly < 74 = 148 / 2 so rings NEVER clip!
+
+          // Soft bioluminescent radial ambient halo
+          if (typeof ctx.createRadialGradient === 'function') {
+            const glow = ctx.createRadialGradient(cx, cy, baseR * 0.35, cx, cy, maxOuter);
+            glow.addColorStop(0, color);
+            glow.addColorStop(1, 'transparent');
+            ctx.save?.();
+            ctx.globalAlpha = 0.16 + amp * 0.18;
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(cx, cy, maxOuter, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore?.();
+          }
+
+          // Harmonic Retina ocean-wave rings
+          for (let ring = 3; ring >= 1; ring--) {
+            const pulse = reducedMotion ? 0 : Math.sin(phase - ring * 0.85) * 3.2;
+            const radius = Math.min(maxOuter, baseR + ring * 8.5 + amp * (7.5 * ring) + pulse);
+            ctx.beginPath();
+            for (let a = 0; a <= 48; a++) {
+              const theta = (a / 48) * Math.PI * 2;
+              const harmonic = reducedMotion ? 0 : Math.sin(theta * 3 + phase * 1.4 + ring) * (1.2 + amp * 2.2);
+              const rr = Math.min(maxOuter, Math.max(10, radius + harmonic));
+              const px = cx + Math.cos(theta) * rr;
+              const py = cy + Math.sin(theta) * rr;
+              if (a === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.closePath?.();
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = Math.max(0.1, 0.36 - ring * 0.08);
+            ctx.lineWidth = ring === 1 ? 1.8 : 1.25;
+            ctx.stroke();
+          }
+
+          // Outer translucent pearl core
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.min(maxOuter - 8, baseR + amp * 6), 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.22 + amp * 0.22;
+          ctx.fill();
+
+          // Inner luminous core
+          ctx.beginPath();
+          ctx.arc(cx, cy, baseR * 0.78 + amp * 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.92;
+          ctx.fill();
+
+          // 5 fluid inner audio waveform bars
+          ctx.globalAlpha = 0.96;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.1;
+          ctx.lineCap = 'round';
+          for (let i = -2; i <= 2; i++) {
+            const bx = cx + i * 5.8;
+            const wave = reducedMotion ? 0.5 : (0.5 + 0.5 * Math.sin(phase * 1.85 + i * 1.05));
+            const bh = 4.5 + amp * 17 * wave;
+            ctx.beginPath();
+            ctx.moveTo(bx, cy - bh / 2);
+            ctx.lineTo(bx, cy + bh / 2);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+
+          if (!reducedMotion && typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(draw);
+          }
+        };
+
+        draw();
+        return () => {
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId);
+          }
+        };
+      }, []);
+
+      return h('canvas', {
+        ref: canvasRef,
+        style: { width: LOGICAL_W, height: LOGICAL_H, display: 'block' },
+        'aria-hidden': 'true',
+      });
+    }
+
+    function CallTranscript({ call, store, t }) {
+      const listRef = useRef(null);
+      const [nowMs, setNowMs] = useState(() => Date.now());
+      const runningLanes = (call.deepLanes ?? []).filter(l => (l.status ?? l.state) === 'running');
+
+      const lastItem = call.transcript[call.transcript.length - 1];
+      const lastTextLen = String(lastItem?.text ?? '').length + String(lastItem?.interruptedTail ?? '').length;
+
+      useEffect(() => {
+        if (listRef.current) {
+          listRef.current.scrollTop = listRef.current.scrollHeight;
+        }
+      }, [call.transcript.length, lastTextLen, runningLanes.length]);
+
+      // Live 1s client ticker so Deep Research timer smoothly increments (1s, 2s, 3s...) without ever sticking at 0s!
+      useEffect(() => {
+        if (runningLanes.length === 0) return;
+        setNowMs(Date.now());
+        const id = setInterval(() => setNowMs(Date.now()), 1000);
+        return () => clearInterval(id);
+      }, [runningLanes.length]);
+
+      const maxElapsed = runningLanes.reduce((acc, l) => {
+        const fromBackend = Number(l.elapsedSec) || 0;
+        const fromStart = l.startedAtMs ? Math.max(0, Math.floor((nowMs - Number(l.startedAtMs)) / 1000)) : 0;
+        return Math.max(acc, fromBackend, fromStart);
+      }, 0);
+      const primaryLaneLabel = runningLanes[0]?.label || '';
+
+      return h('div', { ref: listRef, className: 'dots-call-transcript' },
+        call.transcript.length === 0 && runningLanes.length === 0
+          ? h('div', { className: 'dots-empty', style: { margin: 'auto 0' } },
+              h('div', { className: 'dots-hint' }, t('call.transcriptEmpty')))
+          : null,
+
+        ...call.transcript.map((item) => {
+          if (item.role === 'user') {
+            return h('div', { key: item.id, className: 'dots-bubble dots-bubble-user' },
+              h('div', { className: item.isPartial ? 'dots-partial-text' : '' }, item.text));
+          }
+          if (item.role === 'amendment') {
+            return h('div', { key: item.id, className: 'dots-bubble dots-bubble-amendment' },
+              h('div', { className: 'dots-card-head' },
+                h('span', { style: { fontWeight: 600, fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 5 } },
+                  h(SmallIcon, { kind: 'sparkles', size: 12 }),
+                  t('call.amendmentTitle')),
+                item.queued
+                  ? h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-primary dots-btn-sm',
+                      onClick: () => void store.sendCallControl('speak_amendment', { amendmentId: item.amendmentId }),
+                    }, h(SmallIcon, { kind: 'volume', size: 12 }), t('call.speakAmendment'))
+                  : null),
+              item.text ? h('div', null, renderSafeInlineMarkdown(item.text)) : null,
+              item.visualCard
+                ? (typeof item.visualCard === 'string'
+                    ? h(RichMarkdownWithVisuals, { text: item.visualCard })
+                    : h(DshVisualRenderer, { spec: item.visualCard }))
+                : null);
+          }
+          return h('div', { key: item.id, className: 'dots-bubble dots-bubble-bot' },
+            h('div', null,
+              h('span', null, item.text),
+              item.interruptedTail
+                ? h(Fragment, null,
+                    ' ',
+                    h('span', { className: 'dots-interrupted-tail' }, item.interruptedTail),
+                    ' ',
+                    h(Badge, { tone: 'warn' }, t('call.interruptedTag')))
+                : null));
+        }),
+
+        runningLanes.length > 0
+          ? h('div', { className: 'dots-deep-pill' },
+              h('span', { className: 'dots-dot is-paused dots-pulse-dot' }),
+              h('span', null, tpl(t('call.deepLanesPill'), { count: runningLanes.length, sec: Math.round(maxElapsed) })),
+              primaryLaneLabel ? h('span', { className: 'dots-hint' }, `· ${primaryLaneLabel}`) : null)
+          : null,
+
+        ...(call.queuedAmendments ?? []).filter((qa) => !call.transcript.some(
+          item => item.role === 'amendment' && item.queued && item.amendmentId === qa.id,
+        )).map(qa => h('div', { key: qa.id, className: 'dots-bubble dots-bubble-amendment' },
+          h('div', { className: 'dots-card-head' },
+            h('span', { style: { fontWeight: 600, fontSize: 11.5 } }, t('call.amendmentTitle')),
+            h('button', {
+              type: 'button',
+              className: 'dots-btn dots-btn-primary dots-btn-sm',
+              onClick: () => void store.sendCallControl('speak_amendment', { amendmentId: qa.id }),
+            }, h(SmallIcon, { kind: 'volume', size: 12 }), t('call.speakAmendment'))),
+          qa.text ? h('div', { className: 'dots-hint' }, qa.text) : null)),
+      );
+    }
+
+    function VoiceCallOverlay({ store, t }) {
+      const snap = useStore(store);
+      const call = snap.call;
+
+      const [elapsedSec, setElapsedSec] = useState(0);
+      const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+      const [brainMenuOpen, setBrainMenuOpen] = useState(false);
+      const [stackInfoOpen, setStackInfoOpen] = useState(false);
+      const [fallbackText, setFallbackText] = useState('');
+      const [micUnavailable, setMicUnavailable] = useState(false);
+
+      const playbackRef = useRef(null);
+      const pipelineRef = useRef(null);
+      const dockRef = useRef(null);
+      const stackRef = useRef(null);
+      const lastPlayedTurnIdRef = useRef(null);
+      const partialInFlightRef = useRef(false);
+      const abortedTurnIdsRef = useRef(new Set());
+
+      useEffect(() => {
+        abortedTurnIdsRef.current.clear();
+        lastPlayedTurnIdRef.current = null;
+      }, [call.callId]);
+
+      useDismissibleLayer(voiceMenuOpen || brainMenuOpen, dockRef, () => {
+        setVoiceMenuOpen(false);
+        setBrainMenuOpen(false);
+      });
+      useDismissibleLayer(stackInfoOpen, stackRef, () => setStackInfoOpen(false));
+
+      // Call duration timer
+      useEffect(() => {
+        if (!call.active || !call.startedAtMs) {
+          setElapsedSec(0);
+          return;
+        }
+        const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - call.startedAtMs) / 1000)));
+        tick();
+        const id = setInterval(tick, 1000);
+        return () => clearInterval(id);
+      }, [call.active, call.startedAtMs]);
+
+      // Audio pipeline + playback engine lifecycle tied to call.active
+      useEffect(() => {
+        if (!call.active || !call.callId) return;
+
+        let disposed = false;
+        const isCurrent = () => !disposed && store.state.call.active && call.callId === store.state.call.callId;
+        partialInFlightRef.current = false;
+        lastPlayedTurnIdRef.current = null;
+        abortedTurnIdsRef.current.clear();
+        const playback = new CallPlaybackEngine({
+          onVoiceResult: result => {
+            if (!isCurrent()) return;
+            if (result.ok && result.voice) {
+              store.setState(prev => ({ ...prev, call: { ...prev.call, actualVoice:result.voice,
+                mappedVoice:result.mapped, ttsUnavailable:false } }));
+            } else if (!result.ok) {
+              store.applyFrame({id:0,type:'call.tts.unavailable',payload:{callId:call.callId}});
+            }
+            void store.sendCallControl('browser_voice_result', result);
+          },
+          onSpeakingChange: (speaking, endedTurnId, meta) => {
+            if (!isCurrent()) return;
+            pipelineRef.current?.setBotSpeaking(speaking, meta);
+            if (!speaking && !disposed && store.state.call.active) {
+              if (store.state.call.state === 'speaking') {
+                store.applyFrame({ id: 0, type: 'call.state', payload: { callId: call.callId, state: 'listening' } });
+              }
+              const tid = endedTurnId || lastPlayedTurnIdRef.current;
+              if (tid && !meta?.interrupted) {
+                void store.sendCallControl('playback_ended', { turnId: tid });
+              }
+            }
+          },
+        });
+        playbackRef.current = playback;
+
+        const pipeline = new CallAudioPipeline({
+          playbackEngine: playback,
+          onMicLevel: (lvl) => {
+            if (isCurrent()) store.setCallLevels(lvl, playback.getLevel());
+          },
+          onBargeIn: () => {
+            if (!isCurrent()) return;
+            const pos = playback.stopImmediate();
+            const interruptedTurnId = pos.turnId || lastPlayedTurnIdRef.current;
+            if (interruptedTurnId) {
+              abortedTurnIdsRef.current.add(interruptedTurnId);
+              if (abortedTurnIdsRef.current.size > 64) {
+                abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
+              }
+            }
+            void store.sendCallControl('barge_in', {
+              turnId: interruptedTurnId,
+              spokenCharOffset: pos.spokenCharOffset,
+              spokenText: pos.spokenText,
+              unspokenTail: pos.unspokenTail,
+            });
+          },
+          onSegment: (seg) => {
+            if (!isCurrent()) return;
+            if (seg.isPartial) {
+              if (partialInFlightRef.current) return;
+              partialInFlightRef.current = true;
+              void store.sendCallAudioChunk({
+                turnId: seg.turnId,
+                seq: seg.seq,
+                isPartial: true,
+                audioBase64: seg.audioBase64,
+              }).catch(() => {}).finally(() => {
+                if (isCurrent()) partialInFlightRef.current = false;
+              });
+              return;
+            }
+            void store.sendCallAudioChunk({
+              turnId: seg.turnId,
+              seq: seg.seq,
+              isPartial: false,
+              audioBase64: seg.audioBase64,
+            }).catch(() => {});
+          },
+        });
+        pipelineRef.current = pipeline;
+
+        const offTts = store.onTtsChunk((chunk) => {
+          if (!isCurrent()) return;
+          // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
+          if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
+          if (store.state.call.onHold && !store.state.call.pttActive) return;
+          if (chunk?.turnId) lastPlayedTurnIdRef.current = chunk.turnId;
+          playback.enqueueChunk({ ...chunk, engineId: chunk?.engineId || store.state.call.ttsEngineId });
+        });
+        const offCard = store.onDeepCard(() => {
+          if (!isCurrent()) return;
+          if (!store.state.call.onHold) playback.playAmendmentChime();
+        });
+
+        pipeline.start().then(() => {
+          if (!disposed) setMicUnavailable(false);
+        }).catch(() => {
+          if (!disposed) setMicUnavailable(true);
+        });
+
+        return () => {
+          disposed = true;
+          partialInFlightRef.current = false;
+          abortedTurnIdsRef.current.clear();
+          offTts();
+          offCard();
+          playbackRef.current = null;
+          pipelineRef.current = null;
+          playback.dispose();
+          void pipeline.dispose();
+        };
+      }, [call.active, call.callId]);
+
+      // Sync mute & hold state to audio pipeline (and stop playback immediately on Hold!)
+      useEffect(() => {
+        pipelineRef.current?.setMuted(call.muted);
+        const holdEffective = Boolean(call.onHold && !call.pttActive);
+        if (holdEffective) {
+          playbackRef.current?.stopImmediate();
+        }
+        pipelineRef.current?.setHold(holdEffective);
+      }, [call.callId, call.muted, call.onHold, call.pttActive]);
+
+      // Push-to-Talk (Space) while on Hold
+      useEffect(() => {
+        if (!call.active || call.minimized || typeof window === 'undefined') return;
+        const isTypingTarget = (el) => {
+          const tag = el?.tagName?.toLowerCase();
+          return tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable;
+        };
+        const onKeyDown = (e) => {
+          if (e.code === 'Space' && !e.repeat && !isTypingTarget(e.target) && call.onHold) {
+            e.preventDefault();
+            store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
+          }
+        };
+        const onKeyUp = (e) => {
+          if (e.code === 'Space' && !isTypingTarget(e.target) && call.onHold) {
+            e.preventDefault();
+            // Flush buffered Push-to-Talk speech BEFORE returning to hold so utterance is never dropped!
+            pipelineRef.current?.flushSegment?.();
+            store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: false, state: 'hold' } }));
+          }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('keyup', onKeyUp);
+        return () => {
+          window.removeEventListener('keydown', onKeyDown);
+          window.removeEventListener('keyup', onKeyUp);
+        };
+      }, [call.active, call.minimized, call.onHold]);
+
+      if (!call.active) return null;
+
+      const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
+      const stateLabel = t(`call.state.${call.state || 'listening'}`);
+      const timerStr = formatDurationSec(elapsedSec);
+
+      // Minimized Floating Call Pill
+      if (call.minimized) {
+        return h('div', { className: 'dots-overlay dots-call-pill', 'data-dots-theme': theme, role: 'region', 'aria-label': t('call.title') },
+          h('button', {
+            type: 'button',
+            className: 'dots-call-pill-main',
+            onClick: () => store.setCallMinimized(false),
+            title: t('call.expand'),
+          },
+            h('span', { className: 'dots-dot is-active dots-pulse-dot' }),
+            h('span', { style: { fontWeight: 600 } }, `📞 ${call.botName}`),
+            h('span', { className: 'dots-hint' }, `· ${timerStr} · ${stateLabel}`)),
+          h('button', {
+            type: 'button',
+            className: 'dots-icon-btn dots-icon-btn-xs',
+            title: call.muted ? t('call.unmute') : t('call.mute'),
+            onClick: () => void store.sendCallControl('mute'),
+          }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 13 })),
+          h('button', {
+            type: 'button',
+            className: 'dots-icon-btn dots-icon-btn-xs is-danger',
+            title: t('call.hangup'),
+            onClick: () => void store.endCall(),
+          }, h(SmallIcon, { kind: 'phone-off', size: 13 })));
+      }
+
+      const engines = (call.engines?.length ? call.engines : DEFAULT_TTS_ENGINES).map(e => ({
+        ...e,
+        displayName: e.label || e.name || e.id,
+        groupKey: e.location || e.group || 'cloud',
+        ttfa: e.ttfaMs ?? e.latencyMs ?? null,
+        billingTag: e.billing || ((e.location || e.group) === 'local' || (e.location || e.group) === 'browser' ? 'LOCAL' : (String(e.id).startsWith('gemini') ? 'SUB' : 'CASH')),
+      }));
+      const cloudEngines = engines.filter(e => e.groupKey === 'cloud');
+      const localEngines = engines.filter(e => e.groupKey === 'local');
+      const browserEngines = engines.filter(e => e.groupKey === 'browser');
+
+      const sendTyped = () => {
+        if (!fallbackText.trim()) return;
+        const msg = fallbackText;
+        setFallbackText('');
+        void store.sendCallText(msg);
+      };
+
+      // Full Call Drawer
+      const activeBotObj = snap.bots.find(b => b.id === call.botId) ?? { id: call.botId || PRIME_BOT_ID, name: call.botName };
+      const ttsActiveMeta = engines.find(e => e.id === (call.ttsActualEngineId || call.ttsEngineId));
+      const ttsShortLabel = ttsActiveMeta?.displayName || call.ttsActualEngineId || call.ttsEngineId;
+      const sttLabel = call.sttModelId || t('call.autoModel');
+
+      return h('aside', { className: 'dots-overlay dots-call-drawer', 'data-dots-theme': theme, role: 'dialog', 'aria-label': t('call.title') },
+        // Call Header (clean + compact truthful (i) Stack pill!)
+        h('div', { className: 'dots-call-head' },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 } },
+            h(BotMascotAvatar, { bot: activeBotObj, size: 36 }),
+            h('div', { style: { minWidth: 0 } },
+              h('div', { style: { fontWeight: 600, fontSize: 13.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, call.botName),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                h('span', { className: 'dots-hint', style: { fontVariantNumeric: 'tabular-nums' } }, timerStr),
+                h(Badge, { tone: call.state === 'speaking' ? 'success' : (call.state === 'deep_running' ? 'warn' : 'accent') }, stateLabel)))),
+          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+            h('div', { ref: stackRef, className: 'dots-popover-anchor' },
+              h('button', {
+                type: 'button',
+                className: 'dots-stack-pill',
+                title: `${t('call.stackTitle')} (STT: ${sttLabel})`,
+                'aria-label': t('call.stackTitle'),
+                'aria-expanded': stackInfoOpen,
+                onClick: () => { setStackInfoOpen(v => !v); setVoiceMenuOpen(false); setBrainMenuOpen(false); },
+              },
+                h(SmallIcon, { kind: 'info', size: 12 }),
+                h('span', null, t('call.stackPill')),
+                call.ttsFallbackFrom ? h('span', { className: 'dots-stack-dot', 'aria-hidden': 'true' }) : null),
+              stackInfoOpen
+                ? h('div', { className: 'dots-popover dots-stack-pop', role: 'dialog', 'aria-label': t('call.stackTitle') },
+                    h('div', { className: 'dots-card-title', style: { fontSize: 12.5 } }, t('call.stackTitle')),
+                    h('div', { className: 'dots-stack-kv' },
+                      h('span', { className: 'dots-hint' }, t('call.stackStt')),
+                      h('code', { className: 'dots-inline-code' }, sttLabel),
+                      h('span', { className: 'dots-hint' }, t('call.stackTts')),
+                      h('span', { style: { fontSize: 11.5, fontWeight: 500 } }, ttsShortLabel),
+                      call.ttsFallbackFrom
+                        ? h(Fragment, null,
+                            h('span', { className: 'dots-hint' }, t('call.stackFallback')),
+                            h(Badge, { tone: 'warn' }, call.ttsFallbackFrom))
+                        : null,
+                      h('span', { className: 'dots-hint' }, t('call.stackFast')),
+                      h('span', { style: { fontSize: 11.5 } }, String(call.fastBrain || '').split('/').pop() || '—'),
+                      h('span', { className: 'dots-hint' }, t('call.stackDeep')),
+                      h('span', { style: { fontSize: 11.5 } }, String(call.deepBrain || '').split('/').pop() || '—'),
+                      typeof call.ttfaMs === 'number'
+                        ? h(Fragment, null,
+                            h('span', { className: 'dots-hint' }, t('call.stackTtfa')),
+                            h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, `${Math.round(call.ttfaMs)}ms`))
+                        : null))
+                : null),
+            h('button', {
+              type: 'button',
+              className: 'dots-bare-icon',
+              title: t('call.minimize'),
+              'aria-label': t('call.minimize'),
+              onClick: () => store.setCallMinimized(true),
+            }, h(SmallIcon, { kind: 'minimize', size: 15 })))),
+
+        call.ttsUnavailable ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
+          t('call.textOnly'), ' ', h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            onClick:()=>void store.sendCallControl('retry_local_voice') }, t('call.retryLocal'))) :
+          (call.ttsFallbackFrom || call.mappedVoice) ? h('div', {role:'status',className:'dots-hint',style:{paddingInline:16}},
+            t('call.voiceFallback'), ' · ', call.actualVoice || call.ttsActualEngineId) : null,
+        // High-DPI Retina Bioluminescent VoiceOrb
+        h('div', { className: 'dots-call-orb-wrap' },
+          h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
+          micUnavailable ? h('div', { className: 'dots-hint' }, t('call.micUnavailable')) : null,
+          call.onHold ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+
+        // Dual-Track Live Transcript
+        h(CallTranscript, { call, store, t }),
+
+        // Text fallback input inside call drawer
+        h('div', { className: 'dots-call-text-bar' },
+          h('input', {
+            type: 'text',
+            className: 'dots-input',
+            placeholder: t('call.textFallbackPlaceholder'),
+            value: fallbackText,
+            onChange: e => setFallbackText(e.target.value),
+            onKeyDown: e => { if (e.key === 'Enter') sendTyped(); },
+          }),
+          h('button', {
+            type: 'button',
+            className: 'dots-btn dots-btn-sm',
+            disabled: !fallbackText.trim(),
+            onClick: sendTyped,
+          }, h(SmallIcon, { kind: 'send', size: 13 }))),
+
+        // Bottom Dock (position: relative so Voice & Brain popovers span cleanly inside drawer without clipping!)
+        h('div', { ref: dockRef, className: 'dots-call-dock' },
+          voiceMenuOpen
+            ? h('div', { className: 'dots-popover dots-call-popover', role: 'dialog', 'aria-label': t('call.voiceEngine') },
+                h('div', { className: 'dots-card-head' },
+                  h('span', { className: 'dots-card-title' }, t('call.voiceEngine')),
+                  h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setVoiceMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                ...[
+                  { label: t('call.groupCloud'), list: cloudEngines },
+                  { label: t('call.groupLocal'), list: localEngines },
+                  { label: t('call.groupBrowser'), list: browserEngines },
+                ].filter(g => g.list.length > 0).map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                  h('div', { className: 'dots-label' }, group.label),
+                  ...group.list.map(eng => h('button', {
+                    key: eng.id,
+                    type: 'button',
+                    className: `dots-engine-opt${call.ttsEngineId === eng.id ? ' is-selected' : ''}`,
+                    disabled: eng.configured === false && eng.groupKey !== 'browser',
+                    onClick: () => {
+                      // Keep client settings.defaultTtsEngineId synced with explicit user choice so next call preserves it!
+                      store.setState(prev => ({
+                        ...prev,
+                        settings: prev.settings ? { ...prev.settings, defaultTtsEngineId: eng.id } : prev.settings,
+                      }));
+                      void store.sendCallControl('switch_voice', { engineId: eng.id, ttsEngineId: eng.id });
+                      setVoiceMenuOpen(false);
+                    },
+                  },
+                    h('span', null, eng.displayName),
+                    eng.configured === false && eng.groupKey !== 'browser'
+                      ? h(Badge, { tone: 'neutral' }, t('panel.ttsNotReady'))
+                      : h(Badge, { tone: eng.billingTag === 'LOCAL' ? 'accent' : (eng.billingTag === 'SUB' ? 'success' : 'warn') }, eng.ttfa ? `${eng.ttfa}ms` : eng.billingTag))))))
+            : null,
+
+          brainMenuOpen
+            ? h('div', { className: 'dots-popover dots-call-popover', role: 'dialog', 'aria-label': t('call.brainSwitcher') },
+                h('div', { className: 'dots-card-head' },
+                  h('span', { className: 'dots-card-title' }, t('call.brainSwitcher')),
+                  h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setBrainMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                h('div', { className: 'dots-toggle-row' },
+                  h('span', { style: { fontSize: 12 } }, t('call.autoDeep')),
+                  h(Switch, {
+                    checked: call.autoDeepEnabled,
+                    label: t('call.autoDeep'),
+                    onChange: enabled => void store.sendCallControl('toggle_deep_auto', { enabled }),
+                  })),
+                (() => {
+                  const hostRoutes = (Array.isArray(snap.routing?.routes) ? snap.routing.routes : []).map(r => ({
+                    id: r.id || `${r.provider}/${r.model}`,
+                    label: r.label || `${r.model} (${r.provider})`,
+                    billing: r.billing,
+                  }));
+                  const fastList = hostRoutes.length ? hostRoutes : DEFAULT_FAST_BRAINS;
+                  const deepList = hostRoutes.length ? hostRoutes : DEFAULT_DEEP_BRAINS;
+                  return h(Fragment, null,
+                    h('div', { className: 'dots-field' },
+                      h('span', { className: 'dots-label' }, t('call.fastBrain')),
+                      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 150, overflowY: 'auto' } },
+                        ...fastList.map(b => h('button', {
+                          key: `fast_${b.id}`,
+                          type: 'button',
+                          className: `dots-engine-opt${call.fastBrain === b.id ? ' is-selected' : ''}`,
+                          onClick: () => void store.sendCallControl('switch_brain', { fastBrain: b.id }),
+                        },
+                          h('span', null, b.label),
+                          h(Badge, { tone: b.billing === 'LOCAL' ? 'accent' : 'success' }, b.billing || 'AUTO'))))),
+                    h('div', { className: 'dots-field' },
+                      h('span', { className: 'dots-label' }, t('call.deepBrain')),
+                      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 150, overflowY: 'auto' } },
+                        ...deepList.map(b => h('button', {
+                          key: `deep_${b.id}`,
+                          type: 'button',
+                          className: `dots-engine-opt${call.deepBrain === b.id ? ' is-selected' : ''}`,
+                          onClick: () => void store.sendCallControl('switch_brain', { deepBrain: b.id }),
+                        },
+                          h('span', null, b.label),
+                          h(Badge, { tone: b.billing === 'LOCAL' ? 'accent' : 'success' }, b.billing || 'AUTO'))))));
+                })())
+            : null,
+
+          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+            h('button', {
+              type: 'button',
+              className: `dots-dock-btn${call.muted ? ' is-active' : ''}`,
+              title: call.muted ? t('call.unmute') : t('call.mute'),
+              'aria-pressed': call.muted,
+              onClick: () => void store.sendCallControl('mute'),
+            }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 15 })),
+
+            h('button', {
+              type: 'button',
+              className: `dots-dock-btn${call.onHold ? ' is-active' : ''}`,
+              title: t('call.hold'),
+              'aria-pressed': call.onHold,
+              onClick: () => void store.sendCallControl('hold'),
+            }, h(SmallIcon, { kind: 'pause', size: 14 }), h('span', { style: { fontSize: 11 } }, 'PTT')),
+
+            h('button', {
+              type: 'button',
+              className: `dots-dock-btn${voiceMenuOpen ? ' is-active' : ''}`,
+              title: t('call.voiceEngine'),
+              onClick: () => { setVoiceMenuOpen(v => !v); setBrainMenuOpen(false); setStackInfoOpen(false); },
+            }, h(SmallIcon, { kind: 'volume', size: 15 })),
+
+            h('button', {
+              type: 'button',
+              className: `dots-dock-btn${brainMenuOpen ? ' is-active' : ''}`,
+              title: t('call.brainSwitcher'),
+              onClick: () => { setBrainMenuOpen(v => !v); setVoiceMenuOpen(false); setStackInfoOpen(false); },
+            }, h(SmallIcon, { kind: 'brain', size: 15 }))),
+
+          // Hang Up (Red, symmetrical downward handset)
+          h('button', {
+            type: 'button',
+            className: 'dots-dock-btn is-hangup',
+            title: t('call.hangup'),
+            onClick: () => void store.endCall(),
+          }, h(SmallIcon, { kind: 'phone-off', size: 15 }), t('call.hangup'))),
+      );
+    }

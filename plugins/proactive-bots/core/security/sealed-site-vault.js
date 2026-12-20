@@ -1,0 +1,518 @@
+/**
+ * Sealed Site Credential Vault (`SealedSiteVault`).
+ *
+ * Encrypts per-domain website credentials at rest using AES-256-GCM (`node:crypto`)
+ * with a local 32-byte key (`0600`) and atomic temp+rename writes.
+ *
+ * Security Invariants:
+ *  - ZERO plaintext passwords are ever returned by `listSites()` or `getSitePublic()`.
+ *  - Every stored password / extra secret is immediately registered with `RedactionEngine`
+ *    so it can never appear in chat outputs, errors, or audit logs.
+ *  - `resolveDecryptedForHostOnly()` is strictly for host-side browser injection.
+ */
+
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+} from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+import { createPrefixedId } from '../shared/ids.js';
+import { ProactiveBotsError, ValidationError } from '../shared/errors.js';
+
+const VAULT_FILE_NAME = 'sealed-site-vault.json';
+const KEY_FILE_NAME = 'vault.key';
+const VAULT_SCHEMA_VERSION = 1;
+
+export function normalizeDomain(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return '';
+  try {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : `https://${raw}`;
+    const parsed = new URL(withScheme);
+    return parsed.hostname.toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '');
+  } catch {
+    return raw
+      .toLowerCase()
+      .replace(/^[a-zA-Z]+:\/\//, '')
+      .split('/')[0]
+      .split('?')[0]
+      .split('#')[0]
+      .split(':')[0]
+      .replace(/^\.+/, '')
+      .replace(/\.+$/, '')
+      .trim();
+  }
+}
+
+export function maskUsername(username) {
+  const s = String(username ?? '').trim();
+  if (!s) return '';
+  const atIdx = s.indexOf('@');
+  if (atIdx > 0) {
+    const local = s.slice(0, atIdx);
+    const domain = s.slice(atIdx);
+    const prefix = local.slice(0, Math.min(2, local.length));
+    return `${prefix}***${domain}`;
+  }
+  if (s.length <= 2) return `${s[0]}*`;
+  return `${s.slice(0, 2)}***${s.slice(-1)}`;
+}
+
+function writeFileAtomic0600(filePath, content) {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmpPath, content, { mode: 0o600 });
+  try { chmodSync(tmpPath, 0o600); } catch {}
+  renameSync(tmpPath, filePath);
+  try { chmodSync(filePath, 0o600); } catch {}
+}
+
+export class SealedSiteVault {
+  /**
+   * @param {{ dataDir?: string | null, redactor?: import('./redactor.js').RedactionEngine | null, clock?: () => Date }} [options]
+   */
+  constructor({ dataDir = null, redactor = null, clock = () => new Date() } = {}) {
+    this.dataDir = dataDir && dataDir !== ':memory:' ? String(dataDir) : null;
+    this.redactor = redactor;
+    this.clock = clock;
+
+    this.vaultPath = this.dataDir ? path.join(this.dataDir, VAULT_FILE_NAME) : null;
+    this.keyPath = this.dataDir ? path.join(this.dataDir, KEY_FILE_NAME) : null;
+    this._corrupted = false;
+    this._corruptError = null;
+    this._key = this._loadOrCreateKey();
+    this._entries = new Map(); // domain -> vault entry (encrypted secret blob + public metadata)
+
+    if (this.vaultPath) {
+      this._loadFromDisk();
+    }
+  }
+
+  _assertHealthy() {
+    if (this._corrupted) {
+      throw new ProactiveBotsError(
+        `vault_corrupted: Sealed site vault is corrupted; refusing mutation to prevent data loss (${this._corruptError?.message || 'parse_error'})`,
+        { code: 'proactive_bots/vault_corrupted', status: 500 },
+      );
+    }
+  }
+
+  normalizeDomain(input) {
+    return normalizeDomain(input);
+  }
+
+  _vaultHasExistingData() {
+    if (!this.vaultPath || !existsSync(this.vaultPath)) return false;
+    const rawText = readFileSync(this.vaultPath, 'utf8').trim();
+    if (!rawText) return false;
+    try {
+      const parsed = JSON.parse(rawText);
+      const hasEntries = Array.isArray(parsed?.entries) && parsed.entries.length > 0;
+      const hasSites = parsed?.sites && typeof parsed.sites === 'object' && Object.keys(parsed.sites).length > 0;
+      return hasEntries || hasSites;
+    } catch {
+      // Unparseable non-empty vault file MUST be treated as existing data (fail closed!)
+      return true;
+    }
+  }
+
+  _loadOrCreateKey() {
+    if (!this.keyPath) {
+      return randomBytes(32);
+    }
+    if (existsSync(this.keyPath)) {
+      const raw = readFileSync(this.keyPath);
+      if (raw.length === 32) {
+        try { chmodSync(this.keyPath, 0o600); } catch {}
+        return raw;
+      }
+      const text = raw.toString('utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(text)) {
+        try { chmodSync(this.keyPath, 0o600); } catch {}
+        return Buffer.from(text, 'hex');
+      }
+      if (/^[A-Za-z0-9+/]+={0,2}$/.test(text)) {
+        const decoded = Buffer.from(text, 'base64');
+        if (decoded.length === 32) {
+          try { chmodSync(this.keyPath, 0o600); } catch {}
+          return decoded;
+        }
+      }
+      throw new ProactiveBotsError(
+        `vault_corrupted: missing or invalid key for existing vault at "${this.keyPath}"`,
+        { code: 'proactive_bots/vault_corrupted', status: 500 },
+      );
+    }
+    // H4: NEVER silently generate a brand-new key if an existing vault JSON already has entries!
+    if (this._vaultHasExistingData()) {
+      throw new ProactiveBotsError(
+        `vault_corrupted: missing or invalid key for existing vault at "${this.vaultPath}"`,
+        { code: 'proactive_bots/vault_corrupted', status: 500 },
+      );
+    }
+    const key = randomBytes(32);
+    writeFileAtomic0600(this.keyPath, key);
+    return key;
+  }
+
+  _assertExistingEntriesDecryptable(entriesIterable = this._entries.values()) {
+    for (const entry of entriesIterable) {
+      if (!entry?.secretEnvelope) continue;
+      try {
+        const decrypted = this._decryptPayload(entry.secretEnvelope);
+        if (!decrypted || typeof decrypted !== 'object') {
+          throw new Error('empty_decrypted_payload');
+        }
+      } catch (err) {
+        this._corrupted = true;
+        this._corruptError = err;
+        throw new ProactiveBotsError(
+          `vault_corrupted: existing secret failed decryption with active key (${entry.domain || entry.siteId})`,
+          { code: 'proactive_bots/vault_corrupted', status: 500 },
+        );
+      }
+    }
+  }
+
+  _encryptPayload(payload) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this._key, iv);
+    const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      alg: 'aes-256-gcm',
+      iv: iv.toString('base64'),
+      tag: tag.toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
+    };
+  }
+
+  _decryptPayload(envelope) {
+    if (!envelope || !envelope.iv || !envelope.tag || !envelope.ciphertext) return null;
+    const iv = Buffer.from(envelope.iv, 'base64');
+    const tag = Buffer.from(envelope.tag, 'base64');
+    const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+    const decipher = createDecipheriv('aes-256-gcm', this._key, iv);
+    decipher.setAuthTag(tag);
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return JSON.parse(plaintext.toString('utf8'));
+  }
+
+  _registerSecrets(siteId, domain, secretObj) {
+    if (!this.redactor || typeof this.redactor.registerSecret !== 'function' || !secretObj) return;
+    const baseHandle = `vault:${domain}:${siteId}`;
+    if (secretObj.password) {
+      this.redactor.registerSecret(`${baseHandle}:password`, secretObj.password);
+    }
+    if (secretObj.extra && typeof secretObj.extra === 'object') {
+      for (const [k, v] of Object.entries(secretObj.extra)) {
+        if (typeof v === 'string' && v.length >= 4) {
+          this.redactor.registerSecret(`${baseHandle}:extra:${k}`, v);
+        }
+      }
+    }
+  }
+
+  _unregisterSecrets(siteId, domain) {
+    if (!this.redactor || typeof this.redactor.unregisterSecret !== 'function') return;
+    const prefix = `vault:${domain}:${siteId}`;
+    this.redactor.unregisterSecret(`${prefix}:password`);
+    if (this.redactor._registered instanceof Map) {
+      for (const handle of [...this.redactor._registered.keys()]) {
+        if (handle.startsWith(`${prefix}:`)) {
+          this.redactor.unregisterSecret(handle);
+        }
+      }
+    }
+  }
+
+  _loadFromDisk() {
+    if (!this.vaultPath || !existsSync(this.vaultPath)) return;
+    const rawText = readFileSync(this.vaultPath, 'utf8');
+    if (!rawText.trim()) return;
+    try {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
+        throw new Error('Invalid vault schema (expected entries array)');
+      }
+      for (const entry of parsed.entries) {
+        const domain = normalizeDomain(entry?.domain);
+        if (!domain) continue;
+        this._entries.set(domain, entry);
+        if (entry.secretEnvelope) {
+          try {
+            const decrypted = this._decryptPayload(entry.secretEnvelope);
+            this._registerSecrets(entry.siteId, domain, decrypted);
+          } catch {
+            // Leave entry metadata intact; decryption failure surfaces only on resolve
+          }
+        }
+      }
+    } catch (err) {
+      this._corrupted = true;
+      this._corruptError = err;
+    }
+  }
+
+  _persistEntriesSnapshot(entriesIterable) {
+    if (!this.vaultPath) return;
+    this._assertHealthy();
+    const doc = {
+      schemaVersion: VAULT_SCHEMA_VERSION,
+      updatedAt: this.clock().toISOString(),
+      entries: [...entriesIterable],
+    };
+    writeFileAtomic0600(this.vaultPath, JSON.stringify(doc, null, 2));
+  }
+
+  _persistToDisk() {
+    this._persistEntriesSnapshot(this._entries.values());
+  }
+
+  _findEntry(domainOrSiteId) {
+    const raw = String(domainOrSiteId ?? '').trim();
+    if (!raw) return null;
+    const byDomain = this._entries.get(normalizeDomain(raw));
+    if (byDomain) return byDomain;
+    for (const entry of this._entries.values()) {
+      if (entry.siteId === raw) return entry;
+    }
+    return null;
+  }
+
+  _toPublicDescriptor(entry) {
+    if (!entry) return null;
+    return {
+      siteId: entry.siteId,
+      domain: entry.domain,
+      label: entry.label || entry.domain,
+      maskedUsername: entry.maskedUsername || '',
+      loginUrl: entry.loginUrl || `https://${entry.domain}`,
+      authMode: entry.authMode || 'form_fill',
+      hasSecret: Boolean(entry.hasSecret),
+      sessionActive: Boolean(entry.sessionStatus?.authenticated),
+      expired: Boolean(!entry.sessionStatus?.authenticated && entry.sessionStatus?.error),
+      sessionStatus: entry.sessionStatus ? structuredClone(entry.sessionStatus) : {
+        authenticated: false,
+        method: null,
+        accountLabel: null,
+        cookieCount: 0,
+        error: null,
+        checkedAt: null,
+      },
+      updatedAt: entry.updatedAt,
+    };
+  }
+
+  saveSiteSecret({
+    domain,
+    label = '',
+    username = '',
+    password = '',
+    extra = {},
+    loginUrl = '',
+    authMode = 'form_fill',
+  } = {}) {
+    this._assertHealthy();
+    this._assertExistingEntriesDecryptable();
+    const normalized = normalizeDomain(domain);
+    if (!normalized) {
+      throw new ValidationError('SealedSiteVault requires a valid "domain"');
+    }
+    const existing = this._entries.get(normalized) ?? null;
+    const siteId = existing?.siteId ?? createPrefixedId('site');
+    const nowIso = this.clock().toISOString();
+
+    let prevDecrypted = null;
+    if (existing?.secretEnvelope) {
+      try { prevDecrypted = this._decryptPayload(existing.secretEnvelope); } catch {}
+    }
+
+    const nextUsername = username !== undefined && username !== ''
+      ? String(username)
+      : (prevDecrypted?.username ?? '');
+    const nextPassword = password !== undefined && password !== ''
+      ? String(password)
+      : (prevDecrypted?.password ?? '');
+    const nextExtra = extra && typeof extra === 'object' && Object.keys(extra).length > 0
+      ? structuredClone(extra)
+      : (prevDecrypted?.extra ?? {});
+
+    const secretPayload = {
+      username: nextUsername,
+      password: nextPassword,
+      extra: nextExtra,
+    };
+
+    const hasSecret = Boolean(nextPassword);
+    const secretEnvelope = (nextUsername || nextPassword || Object.keys(nextExtra).length > 0)
+      ? this._encryptPayload(secretPayload)
+      : null;
+
+    const entry = {
+      siteId,
+      domain: normalized,
+      label: String(label || existing?.label || normalized).trim().slice(0, 120),
+      maskedUsername: maskUsername(nextUsername),
+      loginUrl: String(loginUrl || existing?.loginUrl || `https://${normalized}`).trim().slice(0, 500),
+      authMode: String(authMode || existing?.authMode || 'form_fill').trim().slice(0, 48),
+      hasSecret,
+      secretEnvelope,
+      sessionStatus: existing?.sessionStatus ?? {
+        authenticated: false,
+        method: null,
+        accountLabel: null,
+        cookieCount: 0,
+        error: null,
+        checkedAt: null,
+      },
+      updatedAt: nowIso,
+    };
+
+    // Persist atomically FIRST before mutating in-memory map / redactor
+    const staged = new Map(this._entries);
+    staged.set(normalized, entry);
+    this._persistEntriesSnapshot(staged.values());
+
+    if (existing) {
+      this._unregisterSecrets(existing.siteId, normalized);
+    }
+    if (secretEnvelope) {
+      this._registerSecrets(siteId, normalized, secretPayload);
+    }
+    this._entries.set(normalized, entry);
+    return this._toPublicDescriptor(entry);
+  }
+
+  listSites() {
+    return [...this._entries.values()]
+      .sort((a, b) => a.domain.localeCompare(b.domain))
+      .map(e => this._toPublicDescriptor(e));
+  }
+
+  getSitePublic(domainOrSiteId) {
+    return this._toPublicDescriptor(this._findEntry(domainOrSiteId));
+  }
+
+  /**
+   * Decrypt credentials strictly for internal host-side browser injection.
+   * NEVER expose this return value to LLM tools or HTTP responses!
+   */
+  resolveDecryptedForHostOnly(domainOrSiteId) {
+    const entry = this._findEntry(domainOrSiteId);
+    if (!entry || !entry.secretEnvelope) return null;
+    try {
+      const decrypted = this._decryptPayload(entry.secretEnvelope);
+      if (!decrypted) return null;
+      this._registerSecrets(entry.siteId, entry.domain, decrypted);
+      return {
+        siteId: entry.siteId,
+        domain: entry.domain,
+        username: String(decrypted.username ?? ''),
+        password: String(decrypted.password ?? ''),
+        extra: decrypted.extra && typeof decrypted.extra === 'object' ? structuredClone(decrypted.extra) : {},
+        loginUrl: entry.loginUrl || `https://${entry.domain}`,
+        authMode: entry.authMode || 'form_fill',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  recordSessionStatus(domainOrSiteId, {
+    authenticated = false,
+    method = null,
+    accountLabel = null,
+    cookieCount = 0,
+    error = null,
+  } = {}) {
+    this._assertHealthy();
+    this._assertExistingEntriesDecryptable();
+    const existing = this._findEntry(domainOrSiteId);
+    const nowIso = this.clock().toISOString();
+    const safeError = error
+      ? (this.redactor ? this.redactor.scrubString(String(error)) : String(error)).slice(0, 300)
+      : null;
+
+    if (existing) {
+      const updated = {
+        ...existing,
+        sessionStatus: {
+          authenticated: Boolean(authenticated),
+          method: method ? String(method).slice(0, 64) : null,
+          accountLabel: accountLabel ? String(accountLabel).slice(0, 120) : null,
+          cookieCount: Math.max(0, Number(cookieCount) || 0),
+          error: safeError,
+          checkedAt: nowIso,
+        },
+        updatedAt: nowIso,
+      };
+      const staged = new Map(this._entries);
+      staged.set(existing.domain, updated);
+      this._persistEntriesSnapshot(staged.values());
+      this._entries.set(existing.domain, updated);
+      return this._toPublicDescriptor(updated);
+    }
+
+    const normalized = normalizeDomain(domainOrSiteId);
+    if (!normalized) return null;
+    const entry = {
+      siteId: createPrefixedId('site'),
+      domain: normalized,
+      label: normalized,
+      maskedUsername: '',
+      loginUrl: `https://${normalized}`,
+      authMode: 'hitl_browser',
+      hasSecret: false,
+      secretEnvelope: null,
+      sessionStatus: {
+        authenticated: Boolean(authenticated),
+        method: method ? String(method).slice(0, 64) : null,
+        accountLabel: accountLabel ? String(accountLabel).slice(0, 120) : null,
+        cookieCount: Math.max(0, Number(cookieCount) || 0),
+        error: safeError,
+        checkedAt: nowIso,
+      },
+      updatedAt: nowIso,
+    };
+    const staged = new Map(this._entries);
+    staged.set(normalized, entry);
+    this._persistEntriesSnapshot(staged.values());
+    this._entries.set(normalized, entry);
+    return this._toPublicDescriptor(entry);
+  }
+
+  deleteSite(domainOrSiteId) {
+    this._assertHealthy();
+    this._assertExistingEntriesDecryptable();
+    const entry = this._findEntry(domainOrSiteId);
+    if (!entry) return false;
+    const staged = new Map(this._entries);
+    staged.delete(entry.domain);
+    this._persistEntriesSnapshot(staged.values());
+    this._unregisterSecrets(entry.siteId, entry.domain);
+    this._entries.delete(entry.domain);
+    return true;
+  }
+
+  wipeAll() {
+    this._assertHealthy();
+    const count = this._entries.size;
+    this._persistEntriesSnapshot([]);
+    for (const entry of this._entries.values()) {
+      this._unregisterSecrets(entry.siteId, entry.domain);
+    }
+    this._entries.clear();
+    return { wiped: count };
+  }
+}

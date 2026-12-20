@@ -1,0 +1,2433 @@
+    // -------------------------------------------------------------------------
+    // Laconic Chat Canvas, Right-Panel Bot Profile, Call Summary & NewBotModal
+    // -------------------------------------------------------------------------
+
+    function DeliveryReactionBar({ envelope, store, t }) {
+      const reactions = [
+        { id: 'acted', label: t('actions.acted') },
+        { id: 'snooze', label: t('actions.snooze') },
+        { id: 'dismiss', label: t('actions.dismiss') },
+        { id: 'never', label: t('actions.never') },
+      ];
+      const current = envelope.userReaction;
+      return h('div', { className: 'dots-reaction-bar' },
+        ...reactions.map((r) => {
+          const isSelected = current === r.id || (REACTION_FALLBACK_MAP[r.id] && current === REACTION_FALLBACK_MAP[r.id]);
+          return h('button', {
+            key: r.id,
+            type: 'button',
+            className: `dots-react-pill${isSelected ? ' is-selected' : ''}`,
+            onClick: () => void store.respondDelivery(envelope.id, r.id).catch(err => store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error')),
+          }, r.label);
+        }),
+        current ? h('span', { className: 'dots-hint', style: { marginLeft: 'auto' } }, tpl(t('chat.reacted'), { reaction: current })) : null,
+      );
+    }
+
+    function InlineModelSwitcher({ bot, manifest, store, t, onClose }) {
+      const routing = manifest?.modelRouting ?? {};
+      const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy ?? bot.billingPolicy ?? 'subscription_first');
+      const [tier, setTier] = useState(routing.tier ?? 'auto');
+      const [phrase, setPhrase] = useState('');
+      const [busy, setBusy] = useState(false);
+
+      const applyAction = async (body) => {
+        setBusy(true);
+        try {
+          await store.switchRouting({ botId: bot.id, ...body });
+          onClose?.();
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const currentRoute = routing.pinnedRoute
+        ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}`
+        : (routing.primary ? `${routing.primary.provider}/${routing.primary.model}` : bot.primaryRoute || '—');
+
+      const routeOptions = Array.isArray(snap.routing?.routes) ? snap.routing.routes : DEFAULT_MODEL_OPTIONS;
+      const groupedModels = [
+        { label: t('switcher.groupSub'), items: routeOptions.filter(o => o.billing === 'SUB') },
+        { label: t('switcher.groupLocal'), items: routeOptions.filter(o => o.billing === 'LOCAL') },
+        { label: t('switcher.groupCash'), items: routeOptions.filter(o => o.billing === 'CASH') },
+      ].filter(g => g.items.length > 0);
+
+      const billingShort = {
+        subscription_first: 'SUB',
+        free_only: 'Local',
+        budget_cash_allowed: 'Budget',
+        unrestricted: 'All',
+      };
+
+      return h('div', { className: 'dots-popover', role: 'dialog', 'aria-label': t('switcher.title') },
+        h('div', { className: 'dots-card-head' },
+          h('div', null,
+            h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'cpu', size: 14 }), t('switcher.title')),
+            h('div', { className: 'dots-hint' }, t('switcher.sub'))),
+          h('button', { type: 'button', className: 'dots-bare-icon', onClick: onClose, 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 14 }))),
+        h('div', { className: 'dots-hint' }, `${t('switcher.current')}: `, h('code', { className: 'dots-inline-code' }, currentRoute)),
+        h('div', { className: 'dots-field' },
+          h('span', { className: 'dots-label' }, t('config.billingPolicy')),
+          h(Segmented, {
+            value: billingPolicy,
+            options: BILLING_POLICIES.map(p => ({ value: p, label: billingShort[p] || p })),
+            onChange: (next) => {
+              if (busy) return;
+              setBillingPolicy(next);
+              void applyAction({ action: 'set_policy', policy: next });
+            },
+          })),
+        h('div', { className: 'dots-field' },
+          h('span', { className: 'dots-label' }, t('config.capabilityTier')),
+          h(Segmented, {
+            value: tier,
+            options: CAPABILITY_TIERS.map(ct => ({ value: ct, label: ct === 'auto' ? 'Auto' : ct.split('_')[0] })),
+            onChange: (next) => {
+              if (busy) return;
+              setTier(next);
+              void applyAction({ action: 'set_tier', tier: next });
+            },
+          })),
+        h('div', { className: 'dots-field' },
+          h('span', { className: 'dots-label' }, t('config.pinnedRoute')),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' } },
+            ...groupedModels.map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('div', { className: 'dots-hint', style: { fontSize: 10.5, fontWeight: 600, padding: '2px 4px' } }, group.label),
+              ...group.items.map((opt) => {
+                const full = `${opt.provider}/${opt.model}`;
+                const isSel = currentRoute === full;
+                return h('button', {
+                  key: full,
+                  type: 'button',
+                  className: `dots-engine-opt${isSel ? ' is-selected' : ''}`,
+                  disabled: busy,
+                  onClick: () => void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model, reasoningEffort: 'high' } }),
+                },
+                  h('span', null, opt.label),
+                  h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, opt.billing));
+              }))))),
+        h('div', { style: { display: 'flex', gap: 6 } },
+          h('input', {
+            type: 'text',
+            className: 'dots-input',
+            placeholder: t('config.quickSwitch'),
+            value: phrase,
+            onChange: e => setPhrase(e.target.value),
+            onKeyDown: e => { if (e.key === 'Enter' && phrase.trim()) void applyAction({ action: 'parse_intent', phrase }); },
+          }),
+          h('button', {
+            type: 'button',
+            className: 'dots-btn dots-btn-primary dots-btn-sm',
+            disabled: busy || !phrase.trim(),
+            onClick: () => void applyAction({ action: 'parse_intent', phrase }),
+          }, t('config.applySwitch'))),
+      );
+    }
+
+    function dayBucketLabel(iso, t) {
+      if (!iso) return t('panel.activityEarlier');
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return t('panel.activityEarlier');
+      const now = new Date();
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      if (sameDay(d, now)) return t('panel.activityToday');
+      const yest = new Date(now.getTime() - 86_400_000);
+      if (sameDay(d, yest)) return t('panel.activityYesterday');
+      try {
+        return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      } catch {
+        return t('panel.activityEarlier');
+      }
+    }
+
+    function TypingIndicatorBubble({ botName, activity, t }) {
+      const [elapsed, setElapsed] = useState(0);
+      const startedAt = activity?.startedAtMs || null;
+      useEffect(() => {
+        if (!startedAt) { setElapsed(0); return; }
+        const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+        tick();
+        const id = setInterval(tick, 1000);
+        return () => clearInterval(id);
+      }, [startedAt]);
+
+      const routeShort = activity?.route ? String(activity.route).split('/').pop() : '';
+      const statusText = activity?.label || tpl(t('panel.thinking'), { name: botName });
+
+      return h('div', { className: 'dots-msg-row is-left' },
+        h('div', { className: 'dots-typing-bubble', role: 'status', 'aria-live': 'polite' },
+          h('span', { className: 'dots-typing-dots', 'aria-hidden': 'true' },
+            h('i', null), h('i', null), h('i', null)),
+          h('span', { className: 'dots-typing-label' }, statusText),
+          routeShort ? h('span', { className: 'dots-typing-meta' }, routeShort) : null,
+          elapsed >= 2 ? h('span', { className: 'dots-typing-meta' }, `${elapsed}s`) : null));
+    }
+
+    // -------------------------------------------------------------------------
+    // Reply-to-Message Helpers & Compact Primitives
+    // -------------------------------------------------------------------------
+
+    function resolveMessageSelection(selection, streamEl, messagesById) {
+      if (!selection || selection.isCollapsed || !streamEl || typeof selection.getRangeAt !== 'function' || !selection.rangeCount) {
+        return null;
+      }
+      const rawSelected = String(selection.toString?.() ?? '');
+      if (!rawSelected.trim()) return null;
+
+      let range = null;
+      try {
+        range = selection.getRangeAt(0);
+      } catch {
+        return null;
+      }
+      if (!range) return null;
+
+      const isForbiddenNode = (el) => {
+        const tag = String(el?.tagName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA') return true;
+        if (el?.classList?.contains?.('dots-msg-reply-quote')) return true;
+        if (typeof el?.className === 'string' && el.className.split(/\s+/).includes('dots-msg-reply-quote')) return true;
+        return false;
+      };
+
+      const findAncestor = (node, predicate) => {
+        let cur = node && node.nodeType === 3 ? (node.parentElement || node.parentNode || null) : node;
+        while (cur && cur !== streamEl) {
+          if (predicate(cur)) return cur;
+          cur = cur.parentElement || cur.parentNode || null;
+        }
+        return null;
+      };
+
+      const findBodyEl = (node) => {
+        if (!node) return null;
+        const start = node.nodeType === 3 ? (node.parentElement || node.parentNode || null) : node;
+        if (!start) return null;
+        if (findAncestor(start, isForbiddenNode)) return null;
+        if (typeof start.closest === 'function' && start.closest('.dots-msg-reply-quote, button, input, textarea')) {
+          return null;
+        }
+        const viaClosest = typeof start.closest === 'function'
+          ? start.closest('[data-reply-text-body="true"]')
+          : null;
+        const body = viaClosest || findAncestor(start, el => el?.getAttribute?.('data-reply-text-body') === 'true');
+        if (!body) return null;
+        if (typeof streamEl.contains === 'function') {
+          if (!streamEl.contains(body)) return null;
+        } else {
+          let cur = body;
+          while (cur && cur !== streamEl) {
+            cur = cur.parentElement || cur.parentNode || null;
+          }
+          if (cur !== streamEl) return null;
+        }
+        return body;
+      };
+
+      const startBody = findBodyEl(range.startContainer ?? selection.anchorNode);
+      const endBody = findBodyEl(range.endContainer ?? selection.focusNode);
+      if (!startBody || !endBody || startBody !== endBody) return null;
+
+      const msgRow = (typeof startBody.closest === 'function' ? startBody.closest('[data-message-id]') : null)
+        || findAncestor(startBody, el => Boolean(el?.getAttribute?.('data-message-id')));
+      const messageId = msgRow?.getAttribute?.('data-message-id') || '';
+      if (!messageId) return null;
+
+      const msg = typeof messagesById?.get === 'function'
+        ? messagesById.get(messageId)
+        : (messagesById && Object.prototype.hasOwnProperty.call(messagesById, messageId) ? messagesById[messageId] : null);
+      if (!msg || msg.optimistic || !msg.id || (msg.role !== 'user' && msg.role !== 'assistant') || !String(msg.text ?? '').trim()) {
+        return null;
+      }
+
+      const quote = extractExactSelectionReplyQuote(msg.text, rawSelected, REPLY_QUOTE_MAX_UNITS);
+      if (!quote) return null;
+
+      const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
+      return { messageId: msg.id, role: msg.role, quote, rect };
+    }
+
+    // Keep the exact source span on the wire, but do not expose unmatched
+    // bold markers or Markdown link destinations inside the compact quote.
+    function replyExcerpt(reply) {
+      const text = String(reply?.quote ?? '');
+      if (reply?.role !== 'assistant' || !/\*\*|\]\(|~~/.test(text)) return text;
+      return buildMarkdownProjection(text).text.trim() || text;
+    }
+
+    function MessageReplyQuote({ replyTo, botName, t, onJump }) {
+      if (!replyTo?.messageId) return null;
+      const authorLabel = replyTo.role === 'user' ? t('chat.userLabel') : botName;
+      const accessibleLabel = `${t('reply.jumpToMessage')}: ${authorLabel} — ${replyExcerpt(replyTo)}`;
+      return h('button', {
+        type: 'button',
+        className: 'dots-msg-reply-quote',
+        'aria-label': accessibleLabel,
+        title: t('reply.jumpToMessage'),
+        onClick: () => onJump?.(replyTo.messageId),
+      },
+        h('span', { className: 'dots-msg-reply-quote-author' }, authorLabel),
+        h('span', { className: 'dots-msg-reply-quote-text' }, replyExcerpt(replyTo)));
+    }
+
+    function ComposerReplyPreview({ replyTo, botName, t, onCancel }) {
+      if (!replyTo?.messageId) return null;
+      const authorLabel = replyTo.role === 'user' ? t('reply.toYou') : tpl(t('reply.toBot'), { name: botName });
+      return h('div', {
+        className: 'dots-reply-preview',
+        role: 'region',
+        'aria-label': t('reply.previewLabel'),
+      },
+        h(SmallIcon, { kind: 'reply', size: 14 }),
+        h('div', { className: 'dots-reply-preview-body' },
+          h('div', { className: 'dots-reply-preview-head' },
+            h('span', { className: 'dots-reply-preview-author' }, authorLabel),
+            replyTo.isSelection
+              ? h('span', { className: 'dots-reply-preview-tag' }, t('reply.selectedQuote'))
+              : null),
+          h('div', { className: 'dots-reply-preview-text' }, replyExcerpt(replyTo))),
+        h('button', {
+          type: 'button',
+          className: 'dots-icon-btn dots-icon-btn-xs dots-reply-preview-close',
+          title: t('reply.cancel'),
+          'aria-label': t('reply.cancel'),
+          onClick: onCancel,
+        }, h(SmallIcon, { kind: 'close', size: 13 })));
+    }
+
+    function isPinnableChatMessage(msg) {
+      if (!msg || msg.optimistic || !msg.id) return false;
+      if (msg.role !== 'user' && msg.role !== 'assistant') return false;
+      if (msg.metadata?.factory) return false;
+      const hasText = String(msg.text ?? '').trim().length > 0;
+      const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+      return hasText || hasAttachments;
+    }
+
+    function formatPinnedMessageExcerpt(msg, t) {
+      const rawText = String(msg?.text ?? '').trim();
+      if (rawText) {
+        let cleaned = rawText;
+        if (msg?.role === 'assistant') {
+          const segs = extractDshVisualBlocks(rawText);
+          const parts = [];
+          for (const seg of segs) {
+            if (seg.kind === 'visual') {
+              if (seg.spec?.title) parts.push(String(seg.spec.title));
+            } else if (seg.text) {
+              parts.push(buildMarkdownProjection(seg.text).text);
+            }
+          }
+          cleaned = parts.join(' ').trim() || buildMarkdownProjection(rawText).text.trim() || rawText;
+        }
+        const singleLine = cleaned.replace(/\s+/g, ' ').trim();
+        if (singleLine) {
+          return singleLine.length > 140 ? `${sliceUtf16Safe(singleLine, 140)}…` : singleLine;
+        }
+      }
+      const atts = Array.isArray(msg?.attachments) ? msg.attachments : [];
+      if (atts.length > 0) {
+        const firstName = String(atts[0]?.name ?? '').trim();
+        if (atts.length === 1 && firstName) return firstName;
+        return tpl(t('pin.attachmentFallback'), { count: atts.length });
+      }
+      return t('pin.emptyMessageFallback');
+    }
+
+    function PinnedMessageStrip({ pinnedMessageId, pinnedMessage, historyLoaded, botName, t, onJump, onClear }) {
+      if (!pinnedMessageId) return null;
+      const isReady = isPinnableChatMessage(pinnedMessage);
+      const status = isReady ? 'ready' : (historyLoaded ? 'stale' : 'loading');
+
+      if (status === 'ready') {
+        const authorLabel = pinnedMessage.role === 'user' ? t('chat.userLabel') : botName;
+        const previewText = formatPinnedMessageExcerpt(pinnedMessage, t);
+        const jumpAria = `${t('pin.jumpToMessage')}: ${authorLabel} — ${previewText}`;
+        return h('div', {
+          className: 'dots-pinned-strip',
+          role: 'region',
+          'aria-label': t('pin.regionLabel'),
+          'data-pinned-message-id': pinnedMessageId,
+          'data-pinned-state': 'ready',
+        },
+          h('div', { className: 'dots-pinned-strip-inner' },
+            h('button', {
+              type: 'button',
+              className: 'dots-pinned-jump',
+              'aria-label': jumpAria,
+              title: t('pin.jumpToMessage'),
+              onClick: () => onJump?.(pinnedMessage.id),
+            },
+              h('span', { className: 'dots-pinned-bar', 'aria-hidden': 'true' }),
+              h('span', { className: 'dots-pinned-icon', 'aria-hidden': 'true' },
+                h(SmallIcon, { kind: 'pin', size: 13 })),
+              h('span', { className: 'dots-pinned-body' },
+                h('span', { className: 'dots-pinned-head' },
+                  h('span', { className: 'dots-pinned-label' }, t('pin.label')),
+                  h('span', { className: 'dots-pinned-author' }, `· ${authorLabel}`)),
+                h('span', { className: 'dots-pinned-preview' }, previewText))),
+            h('button', {
+              type: 'button',
+              className: 'dots-icon-btn dots-icon-btn-xs dots-pinned-clear',
+              title: t('pin.clear'),
+              'aria-label': t('pin.clear'),
+              onClick: onClear,
+            }, h(SmallIcon, { kind: 'close', size: 13 }))));
+      }
+
+      const isStale = status === 'stale';
+      return h('div', {
+        className: `dots-pinned-strip ${isStale ? 'is-stale' : 'is-loading'}`,
+        role: 'region',
+        'aria-label': t('pin.regionLabel'),
+        'data-pinned-message-id': pinnedMessageId,
+        'data-pinned-state': status,
+      },
+        h('div', { className: 'dots-pinned-strip-inner' },
+          h('div', { className: 'dots-pinned-status', role: 'status', 'aria-live': 'polite' },
+            h('span', { className: 'dots-pinned-bar', 'aria-hidden': 'true' }),
+            h('span', { className: 'dots-pinned-icon', 'aria-hidden': 'true' },
+              h(SmallIcon, { kind: 'pin', size: 13 })),
+            h('span', { className: 'dots-pinned-body' },
+              h('span', { className: 'dots-pinned-label' }, t('pin.label')),
+              h('span', { className: 'dots-pinned-preview' }, isStale ? t('pin.unavailable') : t('pin.loading')))),
+          isStale
+            ? h('button', {
+                type: 'button',
+                className: 'dots-btn dots-btn-sm dots-pinned-clear-btn',
+                title: t('pin.clear'),
+                'aria-label': t('pin.clear'),
+                onClick: onClear,
+              }, h(SmallIcon, { kind: 'close', size: 12 }), t('pin.clearAction'))
+            : h('button', {
+                type: 'button',
+                className: 'dots-icon-btn dots-icon-btn-xs dots-pinned-clear',
+                title: t('pin.clear'),
+                'aria-label': t('pin.clear'),
+                onClick: onClear,
+              }, h(SmallIcon, { kind: 'close', size: 13 }))));
+    }
+
+    // -------------------------------------------------------------------------
+    // Main Laconic Chat Canvas (Inspired by Codex "Akira" + Native DSH Tokens)
+    // -------------------------------------------------------------------------
+
+    function ActiveResearchLanesBar({ group, botId, store, t, onSteer }) {
+      const [collapsed, setCollapsed] = useState(false);
+      const [nowMs, setNowMs] = useState(() => Date.now());
+      const lanes = Array.isArray(group?.lanes) ? group.lanes : [];
+      const isTerminal = !group || ['completed', 'cancelled', 'failed'].includes(group.status);
+      const hasRunning = !isTerminal && lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued');
+
+      useEffect(() => {
+        if (!hasRunning) return;
+        setNowMs(Date.now());
+        const id = setInterval(() => setNowMs(Date.now()), 1000);
+        return () => clearInterval(id);
+      }, [hasRunning]);
+
+      if (isTerminal || !hasRunning) return null;
+      return h('div', { className: 'dots-lanes-bar', role: 'region', 'aria-label': tpl(t('lanes.title'), { count: lanes.length }) },
+        h('div', { className: 'dots-card-head' },
+          h('button', {
+            type: 'button',
+            style: { border: 0, background: 'transparent', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12, color: 'var(--dsw-alias-label-primary)' },
+            onClick: () => setCollapsed(v => !v),
+          },
+            h('span', { className: 'dots-dot is-paused dots-pulse-dot' }),
+            h('span', null, tpl(t('lanes.title'), { count: lanes.length })),
+            h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
+        !collapsed
+          ? lanes.map((lane, idx) => {
+              const isTerminalLane = lane.status === 'completed' || lane.status === 'failed' || lane.status === 'cancelled';
+              const isQueuedLane = lane.status === 'queued';
+              const endMs = isTerminalLane ? Number(lane.finishedAtMs || nowMs) : nowMs;
+              const elapsed = isQueuedLane && !lane.startedAtMs
+                ? 0
+                : Math.max(0, Number(lane.elapsedSec) || Math.floor((endMs - Number(lane.startedAtMs || endMs)) / 1000));
+              const statusKey = lane.status === 'completed'
+                ? 'completed'
+                : (lane.status === 'steered' ? 'steered' : (lane.status === 'failed' || lane.status === 'cancelled' ? 'failed' : 'running'));
+              const tone = statusKey === 'completed' ? 'success' : (statusKey === 'failed' ? 'error' : (statusKey === 'steered' ? 'accent' : (isQueuedLane ? 'neutral' : 'warn')));
+              return h('div', { key: lane.id || idx, className: 'dots-lane-row' },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
+                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${idx + 1}.`),
+                  h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
+                  h(Badge, { tone }, `${t(`lanes.${statusKey}`)} · ${elapsed}s`)),
+                !isTerminalLane
+                  ? h('div', { className: 'dots-lane-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-btn dots-btn-sm',
+                        style: { height: 22, padding: '0 7px', fontSize: 11 },
+                        onClick: () => onSteer?.(lane, idx + 1),
+                      }, t('lanes.steer')),
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-icon-btn dots-icon-btn-xs is-danger',
+                        title: t('lanes.cancel'),
+                        'aria-label': t('lanes.cancel'),
+                        onClick: () => void store.cancelLane(botId, lane.id),
+                      }, h(SmallIcon, { kind: 'close', size: 12 })))
+                  : null);
+            })
+          : null);
+    }
+
+    function BotChatCanvas({ bot, store, snap, t }) {
+      const [promptText, setPromptText] = useState('');
+      const [stagedAttachments, setStagedAttachments] = useState([]);
+      const [uploadingCount, setUploadingCount] = useState(0);
+      const [dragActive, setDragActive] = useState(false);
+      const [moreOpen, setMoreOpen] = useState(false);
+      const [switcherOpen, setSwitcherOpen] = useState(false);
+      const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+      const [startersOpen, setStartersOpen] = useState(false);
+      const [dictState, setDictState] = useState({ phase: 'idle', seconds: 0, level: 0 });
+      const [selectionReply, setSelectionReply] = useState(null);
+      const [highlightedMsgId, setHighlightedMsgId] = useState(null);
+      const canvasRef = useRef(null);
+      const scrollRef = useRef(null);
+      const inputRef = useRef(null);
+      const fileInputRef = useRef(null);
+      const switcherRef = useRef(null);
+      const moreRef = useRef(null);
+      const plusMenuRef = useRef(null);
+      const selectionPopRef = useRef(null);
+      const highlightTimerRef = useRef(null);
+      const skipAutoScrollRef = useRef(false);
+      const dictCaptureRef = useRef(null);
+      const dictRecognitionRef = useRef(null);
+      const dictTimerRef = useRef(null);
+      const stopDictationRef = useRef(null);
+      const dragDepthRef = useRef(0);
+      const activeBotIdRef = useRef(bot.id);
+      activeBotIdRef.current = bot.id;
+      const promptTextRef = useRef(promptText);
+      promptTextRef.current = promptText;
+      const stagedAttachmentsRef = useRef(stagedAttachments);
+      stagedAttachmentsRef.current = stagedAttachments;
+
+      // Per-bot draft persistence & strict isolation so Bot A files/menus never leak to Bot B
+      useEffect(() => {
+        const currentBotId = bot.id;
+        const savedDraft = store.state.draftByBot?.[currentBotId] ?? null;
+        const nextText = typeof savedDraft?.text === 'string' ? savedDraft.text : '';
+        const nextAtts = Array.isArray(savedDraft?.attachments)
+          ? savedDraft.attachments.filter(a => !a?.botId || a.botId === currentBotId)
+          : [];
+        promptTextRef.current = nextText;
+        stagedAttachmentsRef.current = nextAtts;
+        setPromptText(nextText);
+        setStagedAttachments(nextAtts);
+        setUploadingCount(0);
+        setMoreOpen(false);
+        setSwitcherOpen(false);
+        setPlusMenuOpen(false);
+        setStartersOpen(false);
+        setSelectionReply(null);
+        setHighlightedMsgId(null);
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+        skipAutoScrollRef.current = false;
+        store.pendingAttachments = nextAtts;
+        store.setState(prev => (
+          (prev.pendingAttachments?.length || 0) === nextAtts.length
+          && nextAtts.every((a, i) => prev.pendingAttachments?.[i] === a)
+            ? prev
+            : { ...prev, pendingAttachments: nextAtts }
+        ));
+        if (savedDraft) {
+          store.clearBotDraft?.(currentBotId);
+        }
+        return () => {
+          const unsentText = promptTextRef.current;
+          const unsentAtts = (stagedAttachmentsRef.current || []).filter(a => !a?.botId || a.botId === currentBotId);
+          if (unsentText.trim() || unsentAtts.length > 0) {
+            store.setBotDraft?.(currentBotId, { text: unsentText, attachments: unsentAtts });
+          }
+        };
+      }, [bot.id, store]);
+
+      useEffect(() => () => {
+        clearTimeout(highlightTimerRef.current);
+      }, []);
+
+      useDismissibleLayer(switcherOpen, switcherRef, () => setSwitcherOpen(false));
+      useDismissibleLayer(moreOpen, moreRef, () => setMoreOpen(false));
+      useDismissibleLayer(plusMenuOpen, plusMenuRef, () => setPlusMenuOpen(false));
+
+      const detail = snap.botDetailsById[bot.id] ?? null;
+      const manifest = detail?.manifest ?? bot;
+      const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true || bot.role === 'chief_meta';
+      const displayName = bot.name || (isPrime ? 'Prime' : bot.id);
+      const isPaused = snap.globalPaused || bot.status === 'paused' || snap.pausedBots.includes(bot.id);
+      const isRunning = Boolean(snap.runningBotIds[bot.id]);
+      const activity = snap.botActivityByBot[bot.id] ?? null;
+      const activeLaneGroup = snap.activeLanesByBot?.[bot.id] ?? null;
+      const hasActiveLanes = Boolean(
+        activeLaneGroup
+        && !['completed', 'cancelled', 'failed'].includes(activeLaneGroup.status)
+        && Array.isArray(activeLaneGroup.lanes)
+        && activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'),
+      );
+      const replyTarget = snap.replyTargetByBot?.[bot.id] ?? null;
+      const pinnedMessageId = snap.pinnedMessageIdByBot?.[bot.id] ?? null;
+
+      const routing = manifest.modelRouting ?? {};
+      const activeModelShort = routing.pinnedRoute?.model
+        ? String(routing.pinnedRoute.model)
+        : (routing.primary?.model ? `${routing.primary.model}` : 'Auto');
+
+      const customDictationHook = typeof window !== 'undefined' && typeof window.__dshDotsDictationProvider === 'function'
+        ? window.__dshDotsDictationProvider
+        : null;
+      const electronMode = isElectronEnv();
+      const dictationAvailable = Boolean(
+        customDictationHook
+        || snap.dictation?.hostAvailable
+        || (!electronMode && snap.dictation?.available),
+      );
+
+      // A late dictation must not write into a different conversation, even A → B → A.
+      const dictEpoch = useRef(0);
+      useEffect(() => {
+        setDictState({ phase: 'idle', seconds: 0, level: 0 });
+        return () => {
+          dictEpoch.current++;
+          clearInterval(dictTimerRef.current);
+          const capture = dictCaptureRef.current;
+          const recognition = dictRecognitionRef.current;
+          dictCaptureRef.current = dictRecognitionRef.current = null;
+          void capture?.dispose?.();
+          try { recognition?.abort?.(); } catch {}
+        };
+      }, [bot.id]);
+
+      // Auto-grow composer textarea cleanly up to 140px
+      useEffect(() => {
+        const el = inputRef.current;
+        if (!el || el.tagName !== 'TEXTAREA') return;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(140, Math.max(26, el.scrollHeight))}px`;
+      }, [promptText]);
+
+      const appendDictatedText = (spoken) => {
+        const clean = String(spoken ?? '').trim();
+        if (!clean) return;
+        setPromptText((prev) => {
+          const base = String(prev ?? '');
+          if (!base.trim()) return clean;
+          return `${base.replace(/\s+$/, '')} ${clean}`;
+        });
+        setTimeout(() => inputRef.current?.focus?.(), 0);
+      };
+
+      const cancelDictation = async () => {
+        dictEpoch.current++;
+        clearInterval(dictTimerRef.current);
+        dictTimerRef.current = null;
+        if (dictCaptureRef.current) {
+          const cap = dictCaptureRef.current;
+          dictCaptureRef.current = null;
+          await cap.dispose().catch(() => {});
+        }
+        if (dictRecognitionRef.current) {
+          try { dictRecognitionRef.current.abort(); } catch {}
+          dictRecognitionRef.current = null;
+        }
+        setDictState({ phase: 'idle', seconds: 0, level: 0 });
+      };
+
+      const toggleDictation = async () => {
+        const epoch = dictState.phase === 'idle' ? ++dictEpoch.current : dictEpoch.current;
+        const isCurrent = () => epoch === dictEpoch.current && activeBotIdRef.current === bot.id;
+        // Optional external pluggable dictation callback
+        if (customDictationHook) {
+          try {
+            setDictState({ phase: 'transcribing', seconds: 0, level: 0 });
+            const text = await customDictationHook({ botId: bot.id, currentText: promptText });
+            if (isCurrent()) appendDictatedText(text);
+          } catch (err) {
+            store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          } finally {
+            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+          }
+          return;
+        }
+
+        // Stop active recording -> transcribe & insert into composer input!
+        if (dictState.phase === 'recording') {
+          clearInterval(dictTimerRef.current);
+          dictTimerRef.current = null;
+          if (dictRecognitionRef.current) {
+            try { dictRecognitionRef.current.stop(); } catch {}
+            dictRecognitionRef.current = null;
+            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+            return;
+          }
+          const cap = dictCaptureRef.current;
+          dictCaptureRef.current = null;
+          if (!cap) {
+            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+            return;
+          }
+          setDictState(prev => ({ ...prev, phase: 'transcribing', level: 0 }));
+          try {
+            const { audioBase64 } = await cap.stop();
+            if (isCurrent() && audioBase64) {
+              const res = await store.transcribeDictation({
+                audioBase64,
+                language: snap.dictation?.language || detectLocaleLang(t),
+                previousText: promptText.slice(-300),
+              });
+              if (isCurrent() && res?.text) appendDictatedText(res.text);
+            }
+          } catch (err) {
+            store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          } finally {
+            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+          }
+          return;
+        }
+
+        if (dictState.phase !== 'idle') return;
+
+        // Live re-probe host STT when initially unavailable (avoids stale false-negative!)
+        let hostReady = Boolean(store.state.dictation?.hostAvailable);
+        if (!hostReady) {
+          const refreshed = await store.loadDictationStatus().catch(() => null);
+          if (!isCurrent()) return;
+          hostReady = Boolean(refreshed?.available || store.state.dictation?.hostAvailable);
+        }
+
+        // Path 1: Host STT (`@local/dsh-voice-whisper` or any DSH `speechToText` plugin)
+        if (hostReady) {
+          try {
+            const cap = new ComposerDictationCapture({
+              onLevel: (lvl) => isCurrent() && setDictState(prev => (prev.phase === 'recording' ? { ...prev, level: lvl } : prev)),
+              onLimit: () => { if (isCurrent()) void stopDictationRef.current?.(); },
+            });
+            dictCaptureRef.current = cap;
+            await cap.start();
+            if (!isCurrent()) { await cap.dispose(); return; }
+            const startedAt = Date.now();
+            setDictState({ phase: 'recording', seconds: 0, level: 0 });
+            dictTimerRef.current = setInterval(() => {
+              setDictState(prev => (prev.phase === 'recording' ? { ...prev, seconds: Math.floor((Date.now() - startedAt) / 1000) } : prev));
+            }, 500);
+          } catch (err) {
+            if (!isCurrent()) return;
+            dictCaptureRef.current = null;
+            store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+          }
+          return;
+        }
+
+        // Inside Electron, NEVER fall through to broken webkitSpeechRecognition!
+        if (isElectronEnv()) {
+          store.showToast(t('dictation.unavailable'), 'error');
+          return;
+        }
+
+        // Path 2: Plugin-agnostic browser SpeechRecognition fallback (web-only)
+        const Rec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+        if (Rec) {
+          try {
+            const rec = new Rec();
+            rec.lang = detectLocaleLang(t) === 'ru' ? 'ru-RU' : 'en-US';
+            rec.interimResults = false;
+            rec.continuous = false;
+            dictRecognitionRef.current = rec;
+            const startedAt = Date.now();
+            setDictState({ phase: 'recording', seconds: 0, level: 0.3 });
+            dictTimerRef.current = setInterval(() => {
+              setDictState(prev => (prev.phase === 'recording' ? { ...prev, seconds: Math.floor((Date.now() - startedAt) / 1000) } : prev));
+            }, 500);
+            rec.onresult = (ev) => {
+              const transcript = Array.from(ev.results || []).map(r => r[0]?.transcript || '').join(' ').trim();
+              if (isCurrent() && transcript) appendDictatedText(transcript);
+            };
+            rec.onerror = () => {
+              if (!isCurrent()) return;
+              clearInterval(dictTimerRef.current);
+              dictRecognitionRef.current = null;
+              if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+            };
+            rec.onend = () => {
+              if (!isCurrent()) return;
+              clearInterval(dictTimerRef.current);
+              dictRecognitionRef.current = null;
+              if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+            };
+            rec.start();
+          } catch {
+            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+          }
+        } else {
+          store.showToast(t('dictation.unavailable'), 'error');
+        }
+      };
+
+      // Always keep latest closure reference for ComposerDictationCapture onLimit!
+      stopDictationRef.current = toggleDictation;
+
+      const handleFilesSelected = async (fileList) => {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (files.length === 0) return;
+        const uploadBotId = bot.id;
+        setUploadingCount(c => c + files.length);
+        for (const f of files) {
+          try {
+            const uploaded = await store.uploadAttachment(f, uploadBotId);
+            if (activeBotIdRef.current === uploadBotId) {
+              setStagedAttachments((prev) => {
+                const next = [...prev, uploaded];
+                store.pendingAttachments = next;
+                store.setState(s => ({ ...s, pendingAttachments: next }));
+                return next;
+              });
+            } else {
+              const existingDraft = store.state.draftByBot?.[uploadBotId];
+              store.setBotDraft?.(uploadBotId, {
+                text: existingDraft?.text ?? '',
+                attachments: [...(existingDraft?.attachments ?? []), uploaded],
+              });
+            }
+          } catch (err) {
+            store.showToast(tpl(t('composer.uploadFailed'), { msg: err?.message || String(err) }), 'error');
+          } finally {
+            if (activeBotIdRef.current === uploadBotId) {
+              setUploadingCount(c => Math.max(0, c - 1));
+            }
+          }
+        }
+      };
+
+      const handlePaste = (e) => {
+        const files = Array.from(e.clipboardData?.files || []).filter(Boolean);
+        if (files.length > 0) {
+          e.preventDefault();
+          void handleFilesSelected(files);
+        }
+      };
+
+      const handleDragEnter = (e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragActive(true);
+      };
+      const handleDragOver = (e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+      };
+      const handleDragLeave = (e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragActive(false);
+      };
+      const handleDrop = (e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        const files = e.dataTransfer?.files;
+        if (files && files.length > 0) void handleFilesSelected(files);
+      };
+
+      // Chronological timeline (oldest top -> newest bottom!), deduplicating deliveries already linked to chat messages
+      const messagesById = useMemo(() => {
+        const map = new Map();
+        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        for (const m of msgs) {
+          if (m?.id) map.set(m.id, m);
+        }
+        return map;
+      }, [snap.chatMessagesByBot, bot.id]);
+      const messagesByIdRef = useRef(messagesById);
+      messagesByIdRef.current = messagesById;
+
+      const pinnedMessage = useMemo(() => {
+        if (!pinnedMessageId) return null;
+        const msg = messagesById.get(pinnedMessageId) ?? null;
+        return isPinnableChatMessage(msg) ? msg : null;
+      }, [pinnedMessageId, messagesById]);
+
+      const chatHistoryLoaded = Boolean(
+        snap.chatHistoryLoadedByBot?.[bot.id]
+        || snap.botDetailsById?.[bot.id]
+        || (snap.chatMessagesByBot?.[bot.id]?.length > 0),
+      );
+
+      const timelineItems = useMemo(() => {
+        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        const linkedEnvelopeIds = new Set(msgs.map(m => m.envelopeId).filter(Boolean));
+        const deliveries = (snap.deliveries ?? []).filter(d => d.botId === bot.id && !linkedEnvelopeIds.has(d.id));
+        const merged = [
+          ...msgs.map(m => ({ kind: m.role === 'call_summary' ? 'call_summary' : 'chat', id: m.id, ts: m.createdAt, data: m })),
+          ...deliveries.map(d => ({ kind: 'delivery', id: d.id, ts: d.createdAt, data: d })),
+        ];
+        return merged.sort((a, b) => String(a.ts ?? '').localeCompare(String(b.ts ?? '')));
+      }, [snap.chatMessagesByBot, snap.deliveries, bot.id]);
+
+      const updateSelectionReply = () => {
+        if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+          setSelectionReply(null);
+          return;
+        }
+        const streamEl = scrollRef.current;
+        const canvasEl = canvasRef.current;
+        const resolved = resolveMessageSelection(window.getSelection(), streamEl, messagesByIdRef.current);
+        if (!resolved || !resolved.rect || !canvasEl || typeof canvasEl.getBoundingClientRect !== 'function') {
+          setSelectionReply(null);
+          return;
+        }
+        const r = resolved.rect;
+        const cr = canvasEl.getBoundingClientRect();
+        if ((r.width === 0 && r.height === 0) || cr.width === 0 || cr.height === 0) {
+          setSelectionReply(null);
+          return;
+        }
+        const popHeight = 34;
+        const halfPop = 96;
+        const minX = halfPop + 8;
+        const maxX = cr.width - halfPop - 8;
+        const rawCenterX = (r.left + r.width / 2) - cr.left;
+        const x = maxX >= minX ? Math.max(minX, Math.min(maxX, rawCenterX)) : cr.width / 2;
+        const rawAboveY = (r.top - cr.top) - popHeight - 6;
+        const rawBelowY = (r.bottom - cr.top) + 6;
+        const minTop = pinnedMessageId ? 102 : 58;
+        const maxTop = Math.max(minTop, cr.height - popHeight - 8);
+        const y = rawAboveY >= minTop ? Math.min(maxTop, rawAboveY) : Math.min(maxTop, Math.max(minTop, rawBelowY));
+        setSelectionReply({
+          messageId: resolved.messageId,
+          role: resolved.role,
+          quote: resolved.quote,
+          x: Math.round(x),
+          y: Math.round(y),
+        });
+      };
+
+      const hasSelectionReply = Boolean(selectionReply);
+
+      // Dismiss floating selection-quote button on collapse, scroll, Escape, resize, or outside pointerdown
+      useEffect(() => {
+        if (!hasSelectionReply || typeof document === 'undefined') return;
+        const streamEl = scrollRef.current;
+        const onSelectionChange = () => {
+          const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+          if (!resolveMessageSelection(sel, streamEl, messagesByIdRef.current)) {
+            setSelectionReply(null);
+          }
+        };
+        const onPointerDown = (ev) => {
+          const pop = selectionPopRef.current;
+          if (pop && ev.target && typeof pop.contains === 'function' && pop.contains(ev.target)) return;
+          setSelectionReply(null);
+        };
+        const onKeyDown = (ev) => {
+          if (ev.key === 'Escape') setSelectionReply(null);
+        };
+        const onDismiss = () => setSelectionReply(null);
+        document.addEventListener('selectionchange', onSelectionChange);
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown);
+        streamEl?.addEventListener?.('scroll', onDismiss, { passive: true });
+        if (typeof window !== 'undefined') window.addEventListener('resize', onDismiss);
+        return () => {
+          document.removeEventListener('selectionchange', onSelectionChange);
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          document.removeEventListener('keydown', onKeyDown);
+          streamEl?.removeEventListener?.('scroll', onDismiss);
+          if (typeof window !== 'undefined') window.removeEventListener('resize', onDismiss);
+        };
+      }, [hasSelectionReply]);
+
+      const jumpToMessage = (targetId, unavailableKey = 'reply.originalUnavailable') => {
+        const id = String(targetId ?? '');
+        const streamEl = scrollRef.current;
+        if (!id || !streamEl || typeof streamEl.querySelectorAll !== 'function') {
+          store.showToast(t(unavailableKey), 'info');
+          return false;
+        }
+        const rows = streamEl.querySelectorAll('[data-message-id]');
+        let targetEl = null;
+        for (const el of rows) {
+          if (el?.getAttribute?.('data-message-id') === id) {
+            targetEl = el;
+            break;
+          }
+        }
+        if (!targetEl) {
+          store.showToast(t(unavailableKey), 'info');
+          return false;
+        }
+        const reduced = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+        targetEl.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+        setHighlightedMsgId(id);
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => {
+          setHighlightedMsgId(cur => (cur === id ? null : cur));
+        }, 1600);
+        return true;
+      };
+
+      useEffect(() => {
+        if (skipAutoScrollRef.current) {
+          skipAutoScrollRef.current = false;
+          return;
+        }
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      }, [timelineItems.length, isRunning, bot.id]);
+
+      const sendPrompt = async (overrideText = null, dryRun = false) => {
+        if (overrideText === null && (uploadingCount > 0 || dictState.phase !== 'idle')) return;
+        const sendBotId = bot.id;
+        const text = String(overrideText ?? promptText).trim();
+        const atts = overrideText === null
+          ? stagedAttachments.filter(a => !a?.botId || a.botId === sendBotId)
+          : [];
+        if (!text && atts.length === 0) return;
+        const sendReply = overrideText === null
+          ? (store.state.replyTargetByBot?.[sendBotId] ?? null)
+          : null;
+        if (overrideText === null) {
+          promptTextRef.current = '';
+          stagedAttachmentsRef.current = [];
+          setPromptText('');
+          setStagedAttachments([]);
+          store.clearReplyTarget?.(sendBotId);
+          store.clearBotDraft?.(sendBotId);
+          store.pendingAttachments = [];
+          store.setState(s => (s.pendingAttachments?.length ? { ...s, pendingAttachments: [] } : s));
+        }
+        skipAutoScrollRef.current = false;
+        setSelectionReply(null);
+        setStartersOpen(false);
+        setPlusMenuOpen(false);
+        try {
+          await store.triggerBot(sendBotId, {
+            promptOverride: text,
+            dryRun,
+            attachments: atts,
+            ...(sendReply ? { replyTo: sendReply } : {}),
+          });
+        } catch (err) {
+          if (overrideText === null) {
+            if (activeBotIdRef.current === sendBotId) {
+              const composerUntouched = !promptTextRef.current
+                && !(stagedAttachmentsRef.current?.length > 0)
+                && !store.state.replyTargetByBot?.[sendBotId];
+              if (composerUntouched) {
+                promptTextRef.current = text;
+                setPromptText(text);
+                if (atts.length > 0) {
+                  stagedAttachmentsRef.current = atts;
+                  setStagedAttachments(atts);
+                  store.pendingAttachments = atts;
+                  store.setState(s => ({ ...s, pendingAttachments: atts }));
+                }
+                if (sendReply) {
+                  store.setReplyTarget?.(sendBotId, sendReply);
+                }
+              }
+            } else {
+              const existingDraft = store.state.draftByBot?.[sendBotId];
+              const inactiveUntouched = !existingDraft?.text
+                && !(existingDraft?.attachments?.length > 0)
+                && !store.state.replyTargetByBot?.[sendBotId];
+              if (inactiveUntouched) {
+                store.setBotDraft?.(sendBotId, { text, attachments: atts });
+                if (sendReply) {
+                  store.setReplyTarget?.(sendBotId, sendReply);
+                }
+              }
+            }
+          }
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+        }
+      };
+
+      const startCall = () => {
+        void store.startCall(bot.id, {
+          botName: displayName,
+          botEmoji: bot.emojiOrIcon || (isPrime ? '★' : '✦'),
+        });
+      };
+
+      const canSend = Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
+
+      // Group timeline with subtle day dividers
+      let lastDayKey = '';
+
+      return h('div', {
+        ref: canvasRef,
+        className: 'dots-chat-canvas',
+        onDragEnter: handleDragEnter,
+        onDragOver: handleDragOver,
+        onDragLeave: handleDragLeave,
+        onDrop: handleDrop,
+      },
+        dragActive
+          ? h('div', { className: 'dots-drop-overlay' },
+              h(SmallIcon, { kind: 'image', size: 28 }),
+              h('span', null, t('composer.dropHere')))
+          : null,
+
+        // Hidden multimodal file input
+        h('input', {
+          ref: fileInputRef,
+          type: 'file',
+          multiple: true,
+          accept: 'image/*,.pdf,.txt,.md,.json,.csv,.js,.ts,.py,.rs,.html,.css,.yaml,.yml',
+          style: { display: 'none' },
+          onChange: (e) => {
+            const list = e.target.files;
+            void handleFilesSelected(list);
+            e.target.value = '';
+          },
+        }),
+
+        // Slim Minimalist 52px Chat Top Bar
+        h('header', { className: 'dots-chat-topbar' },
+          h('div', { className: 'dots-chat-topbar-left' },
+            h(StatusDot, { status: isPaused ? 'paused' : (snap.streamConnected ? 'active' : 'paused'), pulse: !isPaused && snap.streamConnected }),
+            isPaused ? h('span', { className: 'dots-hint' }, t('status.paused')) : null,
+            // Direct 1-click Model Selector Chip right in topbar!
+            h('div', { ref: switcherRef, className: 'dots-popover-anchor' },
+              h('button', {
+                type: 'button',
+                className: 'dots-model-chip',
+                title: t('switcher.title'),
+                onClick: () => { setSwitcherOpen(v => !v); setMoreOpen(false); setPlusMenuOpen(false); },
+              },
+                h('span', { className: 'dots-model-chip-name' }, activeModelShort),
+                h(SmallIcon, { kind: 'chevron', size: 12 })),
+              switcherOpen
+                ? h(InlineModelSwitcher, { bot, manifest, store, t, onClose: () => setSwitcherOpen(false) })
+                : null)),
+
+          // Center: Clickable Mascot + Bot Name pill (opens Right Panel Bot Profile!)
+          h('button', {
+            type: 'button',
+            className: `dots-center-identity${snap.rightPanelOpen && snap.rightPanelMode === 'profile' ? ' is-open' : ''}`,
+            onClick: () => store.openBotProfile(bot.id),
+            title: displayName,
+          },
+            h(BotMascotAvatar, { bot: manifest, size: 30 }),
+            h('span', { className: 'dots-center-identity-name' }, displayName),
+            h(SmallIcon, { kind: 'chevron-right', size: 13 })),
+
+          // Right: Minimal Icon-Only Controls (Phone, Pause/Play, More, Right Panel Toggle)
+          h('div', { className: 'dots-chat-topbar-right' },
+            h('button', {
+              type: 'button',
+              className: 'dots-bare-icon is-call-icon',
+              title: t('actions.call'),
+              'aria-label': t('actions.call'),
+              onClick: startCall,
+            }, h(SmallIcon, { kind: 'phone', size: 16 })),
+
+            h('button', {
+              type: 'button',
+              className: `dots-bare-icon${isPaused ? ' is-warn' : ''}`,
+              title: isPaused ? t('actions.resume') : t('actions.pause'),
+              'aria-label': isPaused ? t('actions.resume') : t('actions.pause'),
+              onClick: () => void store.toggleKillSwitch(isPaused ? 'resume_bot' : 'pause_bot', bot.id),
+            }, h(SmallIcon, { kind: isPaused ? 'play' : 'pause', size: 15 })),
+
+            h('div', { ref: moreRef, className: 'dots-popover-anchor' },
+              h('button', {
+                type: 'button',
+                className: 'dots-bare-icon',
+                title: t('panel.moreActions'),
+                'aria-label': t('panel.moreActions'),
+                onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); setPlusMenuOpen(false); },
+              }, h(SmallIcon, { kind: 'more', size: 16 })),
+              moreOpen
+                ? h('div', { className: 'dots-popover dots-menu-pop', role: 'menu' },
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
+                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-menu-item',
+                      disabled: isRunning,
+                      onClick: () => { setMoreOpen(false); void store.triggerBot(bot.id, { dryRun: true }).catch(() => {}); },
+                    }, h(SmallIcon, { kind: 'play', size: 14 }), t('actions.dryRun')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
+                    }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
+                    h('div', { className: 'dots-menu-sep' }),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-menu-item is-danger',
+                      onClick: () => { setMoreOpen(false); void store.toggleKillSwitch(snap.globalPaused ? 'resume_all' : 'pause_all'); },
+                    }, h(SmallIcon, { kind: snap.globalPaused ? 'play' : 'stop', size: 14 }), snap.globalPaused ? t('sidebar.resumeAll') : t('sidebar.pauseAll')))
+                : null),
+
+            h('button', {
+              type: 'button',
+              className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
+              title: t('panel.toggleRight'),
+              'aria-label': t('panel.toggleRight'),
+              onClick: () => store.toggleRightPanel(),
+            }, h(SmallIcon, { kind: 'sidebar-right', size: 16 })))),
+
+        // Optional Telegram-style Pinned Message Strip (1 per bot, quick return)
+        pinnedMessageId
+          ? h(PinnedMessageStrip, {
+              pinnedMessageId,
+              pinnedMessage,
+              historyLoaded: chatHistoryLoaded,
+              botName: displayName,
+              t,
+              onJump: targetId => jumpToMessage(targetId, 'pin.unavailable'),
+              onClear: () => store.unpinMessage?.(bot.id),
+            })
+          : null,
+
+        // Chronological Scrollable Chat Stream
+        h('div', {
+          ref: scrollRef,
+          className: 'dots-chat-stream',
+          onMouseUp: updateSelectionReply,
+          onKeyUp: updateSelectionReply,
+        },
+          h('div', { className: 'dots-chat-column' },
+            timelineItems.length === 0
+              ? h('div', { className: 'dots-chat-hero-empty' },
+                  h(BotMascotAvatar, { bot: manifest, size: 76 }),
+                  h('div', { className: 'dots-chat-hero-name' }, displayName),
+                  h('p', { className: 'dots-hint', style: { maxWidth: 420, margin: 0, textAlign: 'center' } },
+                    manifest.description || t('chat.emptyHint')),
+                  isPrime
+                    ? h('div', { className: 'dots-suggestion-row', style: { justifyContent: 'center', marginTop: 8 } },
+                        ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
+                          h('button', {
+                            key: i,
+                            type: 'button',
+                            className: 'dots-suggestion-chip',
+                            onClick: () => void sendPrompt(sug, false),
+                          }, sug)))
+                    : null)
+              : timelineItems.map((item) => {
+                  const dayLabel = dayBucketLabel(item.ts, t);
+                  const showDay = dayLabel && dayLabel !== lastDayKey;
+                  if (showDay) lastDayKey = dayLabel;
+
+                  let bodyEl = null;
+                  if (item.kind === 'chat' && item.data.metadata?.factory) {
+                    bodyEl = h('div', { className:'dots-msg-row is-left', 'data-message-id':item.data.id },
+                      h('div', { className:'dots-msg-bubble is-bot' }, h(FactoryProposal, {message:item.data,store,t})));
+                  } else if (item.kind === 'call_summary') {
+                    const m = item.data;
+                    const meta = m.callMeta ?? {};
+                    const dur = formatDurationSec(meta.durationSec ?? 0);
+                    bodyEl = h('div', { className: 'dots-msg-row is-right' },
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-call-summary-card',
+                        onClick: () => void store.openCallDetail(m.callId || meta.callId),
+                      },
+                        h('div', { className: 'dots-call-summary-head' },
+                          h('span', { className: 'dots-call-summary-meta' },
+                            h(SmallIcon, { kind: 'phone', size: 13 }),
+                            h('span', null, `${dur} · ${t('panel.callLabel')}`)),
+                          h(SmallIcon, { kind: 'chevron-right', size: 13 })),
+                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)));
+                  } else if (item.kind === 'chat') {
+                    const m = item.data;
+                    const isUser = m.role === 'user';
+                    const isAck = !isUser && m.metadata?.beat === 'ack';
+                    const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
+                    const storedReply = normalizeStoredReplyTo(m);
+                    const canReply = !m.optimistic
+                      && Boolean(m.id)
+                      && (m.role === 'user' || m.role === 'assistant')
+                      && String(m.text ?? '').trim().length > 0;
+                    const canPin = isPinnableChatMessage(m);
+                    const isPinned = Boolean(canPin && pinnedMessageId && pinnedMessageId === m.id);
+                    const isHighlighted = Boolean(m.id && highlightedMsgId === m.id);
+                    const pinBtnLabel = isPinned
+                      ? t('pin.unpinMessage')
+                      : (pinnedMessageId ? t('pin.replaceMessage') : t('pin.pinMessage'));
+                    const replyActionEl = (canReply || canPin)
+                      ? h('div', { className: 'dots-msg-actions' },
+                          canReply
+                            ? h('button', {
+                                type: 'button',
+                                className: 'dots-msg-reply-btn',
+                                title: t('reply.action'),
+                                'aria-label': t('reply.action'),
+                                onClick: () => {
+                                  store.setReplyTarget?.(bot.id, {
+                                    messageId: m.id,
+                                    role: m.role,
+                                    quote: buildFullMessageReplyQuote(m.text, REPLY_QUOTE_MAX_UNITS),
+                                    isSelection: false,
+                                  });
+                                  setSelectionReply(null);
+                                  setTimeout(() => inputRef.current?.focus?.(), 0);
+                                },
+                              }, h(SmallIcon, { kind: 'reply', size: 14 }))
+                            : null,
+                          canPin
+                            ? h('button', {
+                                type: 'button',
+                                className: `dots-msg-pin-btn${isPinned ? ' is-pinned' : ''}`,
+                                title: pinBtnLabel,
+                                'aria-label': pinBtnLabel,
+                                'aria-pressed': isPinned,
+                                onClick: () => {
+                                  if (isPinned) store.unpinMessage?.(bot.id);
+                                  else store.pinMessage?.(bot.id, m.id);
+                                },
+                              }, h(SmallIcon, { kind: 'pin', size: 13 }))
+                            : null)
+                      : null;
+                    const bubbleEl = h('div', { className: `dots-msg-bubble${isUser ? ' is-user' : ' is-bot'}${isAck ? ' is-ack' : ''}` },
+                      storedReply
+                        ? h(MessageReplyQuote, {
+                            replyTo: storedReply,
+                            botName: displayName,
+                            t,
+                            onJump: jumpToMessage,
+                          })
+                        : null,
+                      msgAtts.length > 0
+                        ? h('div', { className: 'dots-bubble-attachments' },
+                            ...msgAtts.map((att, ai) => {
+                              const mime = att.mediaType || att.mimeType || '';
+                              const isImg = String(mime).startsWith('image/');
+                              const rawSrc = att.previewDataUrl || att.url || null;
+                              const src = withAttachmentBotId(rawSrc, att.botId || bot.id);
+                              if (isImg && src) {
+                                return h('img', { key: att.id || ai, src, alt: att.name || 'image', className: 'dots-bubble-img' });
+                              }
+                              return h(Badge, { key: att.id || ai, tone: 'neutral' },
+                                h(SmallIcon, { kind: 'paperclip', size: 11 }),
+                                att.name || 'file');
+                            }))
+                        : null,
+                      m.text
+                        ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
+                            h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
+                        : null,
+                      h('div', { className: 'dots-msg-foot' },
+                        isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
+                        m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
+                        !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
+                        h('span', null, formatShortTime(m.createdAt))));
+
+                    bodyEl = h('div', {
+                      className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
+                      'data-message-id': m.id || undefined,
+                      'data-message-role': m.role || undefined,
+                      'data-pinned': isPinned ? 'true' : undefined,
+                    },
+                      h('div', { className: 'dots-msg-wrap' },
+                        isUser ? replyActionEl : bubbleEl,
+                        isUser ? bubbleEl : replyActionEl));
+                  } else {
+                    const env = item.data;
+                    bodyEl = h('div', { className: 'dots-msg-row is-left' },
+                      h('div', { className: 'dots-msg-bubble is-bot is-proactive' },
+                        h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
+                        h('div', { className: 'dots-msg-foot' },
+                          h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
+                          h('span', null, formatShortTime(env.createdAt))),
+                        h(DeliveryReactionBar, { envelope: env, store, t })));
+                  }
+
+                  return h(Fragment, { key: item.id },
+                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, `${dayLabel} · ${formatShortTime(item.ts)}`)) : null,
+                    bodyEl);
+                }),
+
+            isRunning && !(hasActiveLanes && activity?.phase === 'lanes')
+              ? h(TypingIndicatorBubble, { botName: displayName, activity, t })
+              : null)),
+
+        selectionReply
+          ? h('div', {
+              ref: selectionPopRef,
+              className: 'dots-selection-reply-pop',
+              role: 'toolbar',
+              'aria-label': t('reply.quoteSelection'),
+              style: { left: `${selectionReply.x}px`, top: `${selectionReply.y}px` },
+            },
+              h('button', {
+                type: 'button',
+                className: 'dots-selection-reply-btn',
+                onMouseDown: e => e.preventDefault(),
+                onClick: () => {
+                  store.setReplyTarget?.(bot.id, {
+                    messageId: selectionReply.messageId,
+                    role: selectionReply.role,
+                    quote: selectionReply.quote,
+                    isSelection: true,
+                  });
+                  try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+                  setSelectionReply(null);
+                  setTimeout(() => inputRef.current?.focus?.(), 0);
+                },
+              },
+                h(SmallIcon, { kind: 'reply', size: 13 }),
+                h('span', null, t('reply.quoteSelection'))))
+          : null,
+
+        // Clean Native DSH-Style Bottom Composer (NEVER locked out while running!)
+        h('div', { className: 'dots-composer-dock' },
+          h('div', { className: 'dots-composer-inner' },
+            hasActiveLanes
+              ? h(ActiveResearchLanesBar, {
+                  group: activeLaneGroup,
+                  botId: bot.id,
+                  store,
+                  t,
+                  onSteer: (_lane, num) => {
+                    setPromptText(prev => (prev.trim() ? prev : tpl(t('lanes.steerPrompt'), { n: num })));
+                    setTimeout(() => inputRef.current?.focus?.(), 0);
+                  },
+                })
+              : null,
+
+            startersOpen
+              ? h('div', { className: 'dots-starters-pop' },
+                  ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
+                    h('button', {
+                      key: i,
+                      type: 'button',
+                      className: 'dots-suggestion-chip',
+                      onClick: () => void sendPrompt(sug, false),
+                    }, sug)))
+              : null,
+
+            (stagedAttachments.length > 0 || uploadingCount > 0)
+              ? h('div', { className: 'dots-attach-strip' },
+                  ...stagedAttachments.map(att => h('div', { key: att.id, className: 'dots-attach-chip' },
+                    String(att.mediaType || att.mimeType || '').startsWith('image/') && (att.previewDataUrl || att.url)
+                      ? h('img', { src: withAttachmentBotId(att.previewDataUrl || att.url, att.botId || bot.id), alt: att.name, className: 'dots-attach-thumb' })
+                      : h(SmallIcon, { kind: 'file', size: 16 }),
+                    h('div', { className: 'dots-attach-meta' },
+                      h('span', { className: 'dots-attach-name' }, att.name),
+                      h('span', { className: 'dots-hint', style: { fontSize: 10 } }, formatBytes(att.size))),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-icon-btn dots-icon-btn-xs',
+                      title: t('composer.removeAttachment'),
+                      'aria-label': t('composer.removeAttachment'),
+                      onClick: () => setStagedAttachments((prev) => {
+                        const next = prev.filter(x => x.id !== att.id);
+                        store.pendingAttachments = next;
+                        store.setState(s => ({ ...s, pendingAttachments: next }));
+                        return next;
+                      }),
+                    }, h(SmallIcon, { kind: 'close', size: 11 })))),
+                  uploadingCount > 0
+                    ? h('div', { className: 'dots-attach-chip' },
+                        h('span', { className: 'dots-mini-spinner' }),
+                        h('span', { className: 'dots-hint' }, t('composer.uploading')))
+                    : null)
+              : null,
+
+            replyTarget
+              ? h(ComposerReplyPreview, {
+                  replyTo: replyTarget,
+                  botName: displayName,
+                  t,
+                  onCancel: () => {
+                    store.clearReplyTarget?.(bot.id);
+                    setTimeout(() => inputRef.current?.focus?.(), 0);
+                  },
+                })
+              : null,
+
+            h('div', { className: `dots-composer-pill${dictState.phase === 'recording' ? ' is-recording' : ''}` },
+              h('div', { ref: plusMenuRef, className: 'dots-popover-anchor' },
+                h('button', {
+                  type: 'button',
+                  className: 'dots-bare-icon',
+                  title: t('composer.plusTitle'),
+                  'aria-label': t('composer.plusTitle'),
+                  onClick: () => { setPlusMenuOpen(v => !v); setMoreOpen(false); setSwitcherOpen(false); },
+                }, h(SmallIcon, { kind: 'plus', size: 16 })),
+                plusMenuOpen
+                  ? h('div', { className: 'dots-popover dots-plus-menu', role: 'menu' },
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-menu-item',
+                        onClick: () => { setPlusMenuOpen(false); fileInputRef.current?.click?.(); },
+                      }, h(SmallIcon, { kind: 'paperclip', size: 14 }), t('composer.uploadFile')),
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-menu-item',
+                        onClick: () => { setPlusMenuOpen(false); setStartersOpen(v => !v); },
+                      }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')),
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-menu-item',
+                        onClick: () => { setPlusMenuOpen(false); store.openBotProfile(bot.id, 'memory'); },
+                      }, h(SmallIcon, { kind: 'key', size: 14 }), t('composer.addVaultSite')))
+                  : null),
+
+              h('textarea', {
+                ref: inputRef,
+                rows: 1,
+                className: 'dots-composer-input',
+                placeholder: dictState.phase === 'recording'
+                  ? t('dictation.listening')
+                  : (dictState.phase === 'transcribing' ? t('dictation.transcribing') : tpl(t('panel.sendPlaceholder'), { name: displayName })),
+                value: promptText,
+                disabled: dictState.phase === 'transcribing',
+                onChange: e => setPromptText(e.target.value),
+                onPaste: handlePaste,
+                onKeyDown: (e) => {
+                  if (e.key === 'Escape') {
+                    if (selectionReply) {
+                      e.preventDefault();
+                      setSelectionReply(null);
+                      return;
+                    }
+                    if (replyTarget) {
+                      e.preventDefault();
+                      store.clearReplyTarget?.(bot.id);
+                      return;
+                    }
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
+                    e.preventDefault();
+                    void sendPrompt(null, false);
+                  }
+                },
+              }),
+
+              // Dictation live timer + cancel button while recording
+              dictState.phase === 'recording'
+                ? h('div', { className: 'dots-dictation-live' },
+                    h('span', { className: 'dots-rec-dot' }),
+                    h('span', { className: 'dots-dictation-clock' }, formatDurationSec(dictState.seconds)),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-bare-icon',
+                      title: t('actions.cancel'),
+                      'aria-label': t('actions.cancel'),
+                      onClick: () => void cancelDictation(),
+                    }, h(SmallIcon, { kind: 'close', size: 14 })))
+                : null,
+
+              // Agnostic Voice Dictation Mic Button (inserts speech into chat input)
+              dictationAvailable
+                ? h('button', {
+                    type: 'button',
+                    className: `dots-bare-icon${dictState.phase === 'recording' ? ' is-rec-active' : ''}`,
+                    disabled: dictState.phase === 'transcribing',
+                    title: dictState.phase === 'recording' ? t('dictation.stop') : t('dictation.start'),
+                    'aria-label': dictState.phase === 'recording' ? t('dictation.stop') : t('dictation.start'),
+                    onClick: () => void toggleDictation(),
+                  }, dictState.phase === 'transcribing'
+                    ? h('span', { className: 'dots-mini-spinner', 'aria-hidden': 'true' })
+                    : h(SmallIcon, { kind: dictState.phase === 'recording' ? 'check' : 'mic', size: 16 }))
+                : null,
+
+              // Send AND subtle Stop button side-by-side when running so user is NEVER locked out!
+              h('div', { className: 'dots-composer-actions' },
+                isRunning
+                  ? h('button', {
+                      type: 'button',
+                      className: 'dots-send-dsh is-stop',
+                      title: t('actions.stop'),
+                      'aria-label': t('actions.stop'),
+                      onClick: () => void store.abortBotRun(bot.id),
+                    }, h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
+                        h('rect', { x: 3.5, y: 3.5, width: 9, height: 9, rx: 2.5, fill: 'currentColor' })))
+                  : null,
+                h('button', {
+                  type: 'button',
+                  className: 'dots-send-dsh',
+                  disabled: !canSend,
+                  title: t('actions.send'),
+                  'aria-label': t('actions.send'),
+                  onClick: () => void sendPrompt(null, false),
+                }, h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+                    h('path', { d: 'M8 12.5V3.5M4 7.5L8 3.5l4 4' }))))))),
+      );
+    }
+
+    // Legacy export alias so existing tests referencing BotWorkspace remain green
+    const BotWorkspace = BotChatCanvas;
+
+    // -------------------------------------------------------------------------
+    // Right Panel: Bot Profile Inspector (Activity | Memory | Customize)
+    // -------------------------------------------------------------------------
+
+    function RightProfileActivityTab({ bot, detail, store, snap, t }) {
+      const calls = snap.callRecordsByBot[bot.id] ?? [];
+      const missions = useMemo(() => snap.missions.filter(m => m.botId === bot.id), [snap.missions, bot.id]);
+      const runs = detail?.recentRuns ?? [];
+
+      const items = useMemo(() => {
+        const list = [];
+        for (const c of calls) {
+          list.push({
+            id: `call:${c.callId}`,
+            ts: c.endedAt || c.startedAt,
+            kind: 'call',
+            icon: 'phone',
+            title: `${formatDurationSec(c.durationSec ?? 0)} · ${t('panel.callLabel')}`,
+            status: 'completed',
+            statusLabel: tpl(t('panel.callTurns'), { n: c.turnCount ?? 0 }),
+            snippet: c.summary || '',
+            onClick: () => void store.openCallDetail(c.callId),
+          });
+        }
+        for (const m of missions) {
+          list.push({
+            id: `mission:${m.id}`,
+            ts: m.updatedAt || m.createdAt,
+            kind: 'mission',
+            icon: 'sparkles',
+            title: m.title,
+            status: m.status,
+            statusLabel: m.status === 'waiting_local_bridge' ? t('missions.waitingBridge') : m.status,
+            snippet: m.objective,
+            raw: m,
+          });
+        }
+        for (const r of runs.slice(0, 15)) {
+          list.push({
+            id: `run:${r.id}`,
+            ts: r.finishedAt || r.startedAt,
+            kind: 'run',
+            icon: r.status === 'failed' ? 'alert' : 'activity',
+            title: r.triggerKind === 'user_chat' ? t('tabs.chatFeed') : `${r.triggerKind || 'tick'}`,
+            status: r.status,
+            statusLabel: r.status,
+            snippet: r.error || r.summary || '',
+          });
+        }
+        return list.sort((a, b) => String(b.ts ?? '').localeCompare(String(a.ts ?? '')));
+      }, [calls, missions, runs, t]);
+
+      if (items.length === 0) {
+        return h('div', { className: 'dots-empty' },
+          h(SmallIcon, { kind: 'activity', size: 20 }),
+          h('div', { className: 'dots-hint' }, t('panel.activityEmpty')));
+      }
+
+      const grouped = new Map();
+      for (const it of items) {
+        const key = dayBucketLabel(it.ts, t);
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push(it);
+      }
+
+      return h('div', { className: 'dots-activity-groups' },
+        ...[...grouped.entries()].map(([dayLabel, dayItems]) =>
+          h('div', { key: dayLabel, className: 'dots-activity-group' },
+            h('div', { className: 'dots-activity-day' }, dayLabel),
+            ...dayItems.map((it) => {
+              const isWarn = it.status === 'failed' || it.status === 'waiting_local_bridge' || it.status === 'awaiting_approval' || it.status === 'stalled';
+              const isActive = it.status === 'active' || it.status === 'executing';
+              return h('div', {
+                key: it.id,
+                className: `dots-activity-row${it.onClick ? ' is-clickable' : ''}`,
+                role: it.onClick ? 'button' : undefined,
+                tabIndex: it.onClick ? 0 : undefined,
+                onClick: it.onClick,
+              },
+                h('span', { className: `dots-activity-icon${isWarn ? ' is-warn' : (isActive ? ' is-accent' : '')}` },
+                  h(SmallIcon, { kind: it.icon, size: 15 })),
+                h('div', { className: 'dots-activity-body' },
+                  h('div', { className: 'dots-activity-title' }, it.title),
+                  h('div', { className: 'dots-activity-sub' },
+                    h('span', { className: `dots-activity-status${isWarn ? ' is-warn' : (isActive ? ' is-accent' : '')}` }, it.statusLabel),
+                    it.snippet ? ` · ${String(it.snippet).slice(0, 110)}` : '')));
+            }))));
+    }
+
+    function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t }) {
+      const [layer, setLayer] = useState('working_core');
+      const [soulText, setSoulText] = useState(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+      const [savingSoul, setSavingSoul] = useState(false);
+      const [addingNote, setAddingNote] = useState(false);
+      const [noteTitle, setNoteTitle] = useState('');
+      const [noteContent, setNoteContent] = useState('');
+      const [clearArmed, setClearArmed] = useState(false);
+
+      useEffect(() => {
+        setSoulText(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+      }, [bot.id, detail?.soul?.version]);
+
+      useEffect(() => {
+        void store.queryMemory({ scope: 'bot_memory', botId: bot.id }).catch(() => {});
+        void store.loadVaultSites().catch(() => {});
+      }, [bot.id]);
+
+      const records = snap.memory.botRecordsByBotId[bot.id] ?? [];
+      const filtered = useMemo(() => records.filter(r => r.layer === layer), [records, layer]);
+
+      const saveSoul = async () => {
+        setSavingSoul(true);
+        try {
+          await store.updateBot(bot.id, { soul: { identity: soulText.slice(0, 320), rawMarkdown: soulText } }, manifest.revision);
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        } finally {
+          setSavingSoul(false);
+        }
+      };
+
+      const saveNote = async () => {
+        if (!noteContent.trim()) return;
+        await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent }).catch(err =>
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
+        setNoteTitle('');
+        setNoteContent('');
+        setAddingNote(false);
+      };
+
+      const handleClearLayer = async () => {
+        if (!clearArmed) { setClearArmed(true); return; }
+        setClearArmed(false);
+        await store.clearMemoryLayer(bot.id, layer).catch(err =>
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
+      };
+
+      return h('div', { className: 'dots-profile-stack' },
+        h('div', { className: 'dots-profile-block' },
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, 'SOUL.md'),
+            h('button', {
+              type: 'button',
+              className: 'dots-btn dots-btn-sm',
+              disabled: savingSoul,
+              onClick: saveSoul,
+            }, t('actions.save'))),
+          h('textarea', {
+            className: 'dots-textarea',
+            style: { minHeight: 96, fontFamily: 'inherit' },
+            value: soulText,
+            onChange: e => setSoulText(e.target.value),
+          })),
+
+        h('div', { className: 'dots-profile-block' },
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, t('tabs.memory')),
+            h('button', {
+              type: 'button',
+              className: 'dots-graph-pill-btn',
+              onClick: () => store.setActiveView('life_graph'),
+            }, h(SmallIcon, { kind: 'brain', size: 13 }), t('workspace.lifeGraph'))),
+
+          h(Segmented, {
+            value: layer,
+            options: MEMORY_LAYERS.map(l => ({ value: l, label: t(`botMem.layer.${l}`) })),
+            onChange: (next) => { setLayer(next); setClearArmed(false); },
+          }),
+
+          h('div', { className: 'dots-actions', style: { justifyContent: 'space-between' } },
+            h('button', {
+              type: 'button',
+              className: 'dots-btn dots-btn-sm',
+              onClick: () => setAddingNote(v => !v),
+            }, h(SmallIcon, { kind: addingNote ? 'close' : 'plus', size: 12 }), t('botMem.addNote')),
+            filtered.length > 0
+              ? h('button', {
+                  type: 'button',
+                  className: `dots-btn dots-btn-sm ${clearArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'}`,
+                  onBlur: () => setClearArmed(false),
+                  onClick: () => void handleClearLayer(),
+                }, h(SmallIcon, { kind: 'trash', size: 12 }), clearArmed ? t('botMem.clearLayerConfirm') : t('botMem.clearLayer'))
+              : null),
+
+          addingNote
+            ? h('div', { className: 'dots-visual-card' },
+                h('input', {
+                  className: 'dots-input',
+                  placeholder: t('botMem.noteTitle'),
+                  value: noteTitle,
+                  onChange: e => setNoteTitle(e.target.value),
+                }),
+                h('textarea', {
+                  className: 'dots-textarea',
+                  style: { minHeight: 62, fontFamily: 'inherit' },
+                  placeholder: t('botMem.noteContent'),
+                  value: noteContent,
+                  onChange: e => setNoteContent(e.target.value),
+                }),
+                h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6 } },
+                  h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary', disabled: !noteContent.trim(), onClick: () => void saveNote() }, t('actions.save'))))
+            : null,
+
+          filtered.length === 0
+            ? h('div', { className: 'dots-hint', style: { padding: '6px 2px' } }, t('botMem.empty'))
+            : filtered.map(rec => h('div', { key: rec.id, className: 'dots-visual-card' },
+                h('div', { className: 'dots-card-head' },
+                  h('div', { style: { fontWeight: 600, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 } },
+                    rec.pinned ? h(SmallIcon, { kind: 'pin', size: 12 }) : null,
+                    h('span', null, rec.title || rec.id)),
+                  h('div', { className: 'dots-actions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-icon-btn dots-icon-btn-xs',
+                      title: rec.pinned ? t('botMem.unpin') : t('botMem.pin'),
+                      onClick: () => void store.togglePinMemory(rec.id, !rec.pinned, bot.id).catch(() => {}),
+                    }, h(SmallIcon, { kind: 'pin', size: 12 })),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-icon-btn dots-icon-btn-xs is-danger',
+                      title: t('botMem.forget'),
+                      onClick: () => void store.forgetMemory(rec.id, 'ui_forget', bot.id).catch(() => {}),
+                    }, h(SmallIcon, { kind: 'trash', size: 12 })))),
+                h('div', { className: 'dots-hint' }, rec.content)))),
+
+        h(AuthVaultPanel, { store, snap, t }),
+      );
+    }
+
+    function RightProfileCustomizeTab({ bot, detail, manifest, store, snap, t }) {
+      const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true || bot.role === 'chief_meta';
+      const runtime = snap.runtimeByBot[bot.id] ?? null;
+      const routing = manifest.modelRouting ?? {};
+      const engines = snap.call.engines?.length ? snap.call.engines : DEFAULT_TTS_ENGINES;
+      const triggersList = Array.isArray(detail?.triggers) ? detail.triggers : [];
+      const initialTrigger = triggersList.find(tr => tr.kind === 'cron' && tr.cron?.expression) ?? triggersList[0] ?? null;
+
+      const formatTriggerExpr = (tr) => {
+        if (!tr) return '0 9 * * *';
+        if (tr.kind === 'heartbeat') {
+          const hrs = Math.max(1, Math.min(24, Math.round((Number(tr.heartbeat?.baseIntervalMs) || 7_200_000) / 3_600_000)));
+          return `0 */${hrs} * * *`;
+        }
+        return tr.cron?.expression || '0 9 * * *';
+      };
+
+      const [nameDraft, setNameDraft] = useState(manifest.name || bot.name);
+      const [avatarStyle, setAvatarStyle] = useState(normalizeMascotStyle(manifest.avatarStyle || 'whale'));
+      const [accentColor, setAccentColor] = useState(manifest.accentColor || null);
+      const [ttsEngineId, setTtsEngineId] = useState(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
+      const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
+      const [pinnedRoute, setPinnedRoute] = useState(
+        routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto',
+      );
+      const [brevity, setBrevity] = useState(manifest.brevity || snap.settings?.defaultBrevity || 'concise');
+      const [tone, setTone] = useState(manifest.tone || snap.settings?.defaultTone || 'warm');
+      const [twoBeatChat, setTwoBeatChat] = useState(manifest.chatConfig?.twoBeat !== false);
+      const [selectedTriggerId, setSelectedTriggerId] = useState(initialTrigger?.id || null);
+      const [scheduleExpr, setScheduleExpr] = useState(() => formatTriggerExpr(initialTrigger));
+      const [repairText, setRepairText] = useState('');
+      const [busy, setBusy] = useState(false);
+
+      // Keep selectedTriggerId pinned to the exact trigger being edited even across cron <-> heartbeat conversions!
+      const selectedTrigger = (selectedTriggerId ? triggersList.find(tr => tr.id === selectedTriggerId) : null)
+        ?? initialTrigger
+        ?? null;
+      const selectedTriggerExpr = formatTriggerExpr(selectedTrigger);
+
+      useEffect(() => {
+        setSelectedTriggerId(initialTrigger?.id || null);
+      }, [bot.id]);
+
+      useEffect(() => {
+        setSelectedTriggerId((prev) => {
+          if (prev && triggersList.some(tr => tr.id === prev)) return prev;
+          return initialTrigger?.id || null;
+        });
+      }, [triggersList.length, bot.id]);
+
+      useEffect(() => {
+        setNameDraft(manifest.name || bot.name);
+        setAvatarStyle(normalizeMascotStyle(manifest.avatarStyle || 'whale'));
+        setAccentColor(manifest.accentColor || null);
+        setTtsEngineId(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
+        setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
+        setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
+        setBrevity(manifest.brevity || snap.settings?.defaultBrevity || 'concise');
+        setTone(manifest.tone || snap.settings?.defaultTone || 'warm');
+        setTwoBeatChat(manifest.chatConfig?.twoBeat !== false);
+        setScheduleExpr(selectedTriggerExpr);
+      }, [bot.id, manifest.revision, selectedTrigger?.id, selectedTriggerExpr]);
+
+      const applyModel = async (nextRoute) => {
+        setPinnedRoute(nextRoute);
+        setBusy(true);
+        try {
+          if (nextRoute === 'auto') {
+            await store.switchRouting({ botId: bot.id, action: 'set_policy', policy: billingPolicy });
+          } else {
+            const parsed = parseRouteString(nextRoute);
+            await store.switchRouting({ botId: bot.id, action: 'pin', target: { provider: parsed.provider, model: parsed.model, reasoningEffort: 'high' } });
+          }
+          await store.loadBotRuntime(bot.id);
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const applyTts = async (nextEngineId) => {
+        setTtsEngineId(nextEngineId);
+        try {
+          await store.selfConfigureBot(bot.id, { ttsEngineId: nextEngineId });
+          if (snap.call.active) {
+            await store.sendCallControl('switch_voice', { engineId: nextEngineId });
+          }
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        }
+      };
+
+      const toggleTwoBeat = async (nextFlag) => {
+        setTwoBeatChat(nextFlag);
+        await store.selfConfigureBot(bot.id, { twoBeatChat: nextFlag }).catch(() => {});
+      };
+
+      const rerollMascot = async () => {
+        const nextSpecies = MASCOT_SPECIES_LIST[Math.floor(Math.random() * MASCOT_SPECIES_LIST.length)];
+        const nextPal = MASCOT_PALETTES[Math.floor(Math.random() * MASCOT_PALETTES.length)].id;
+        const nextSeed = `${bot.slug || bot.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        setAvatarStyle(nextSpecies);
+        setAccentColor(nextPal);
+        await store.selfConfigureBot(bot.id, { avatarSeed: nextSeed, avatarStyle: nextSpecies, accentColor: nextPal }).catch(() => {});
+      };
+
+      const saveIdentity = async () => {
+        if (!nameDraft.trim()) return;
+        await store.selfConfigureBot(bot.id, { name: nameDraft.trim(), avatarStyle, ...(accentColor ? { accentColor } : {}) }).catch(() => {});
+      };
+
+      const launchRepair = async () => {
+        if (!repairText.trim()) return;
+        const msg = repairText.trim();
+        setRepairText('');
+        await store.launchSelfRepair(bot.id, msg, Boolean(snap.call.active)).catch(err =>
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error'));
+      };
+
+      const saveSchedule = async (rhythm) => {
+        setScheduleExpr(rhythm.cronExpr);
+        const targetTriggerId = selectedTriggerId || selectedTrigger?.id || null;
+        if (targetTriggerId && selectedTriggerId !== targetTriggerId) {
+          setSelectedTriggerId(targetTriggerId);
+        }
+        const triggerPatch = {
+          ...(targetTriggerId ? { id: targetTriggerId, triggerId: targetTriggerId } : {}),
+          name: selectedTrigger?.name || 'Primary Rhythm',
+          kind: rhythm.triggerKind || 'cron',
+          horizon: selectedTrigger?.horizon || manifest.horizon || 'H2_daily',
+          ...(rhythm.triggerKind === 'heartbeat'
+            ? { heartbeat: { baseIntervalMs: (rhythm.intervalHours || 2) * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: 12 * 3_600_000 } }
+            : { cron: { expression: rhythm.cronExpr, timezone: snap.settings?.defaultTimezone || 'UTC' } }),
+          promptTemplate: selectedTrigger?.promptTemplate || `Run scheduled check for ${manifest.name || bot.name}`,
+        };
+        try {
+          const res = await store.updateBot(
+            bot.id,
+            {
+              ...(targetTriggerId ? { triggerId: targetTriggerId } : {}),
+              triggerPatch,
+            },
+            manifest.revision,
+          );
+          if (!targetTriggerId && Array.isArray(res?.triggers) && res.triggers[0]?.id) {
+            setSelectedTriggerId(res.triggers[0].id);
+          }
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+        }
+      };
+
+      const activeModelDisplay = pinnedRoute === 'auto'
+        ? (routing.primary ? `Auto · ${routing.primary.model}` : 'Auto')
+        : pinnedRoute.split('/').pop();
+
+      const billingShort = {
+        subscription_first: 'SUB',
+        free_only: 'Local',
+        budget_cash_allowed: 'Budget',
+        unrestricted: 'All',
+      };
+
+      return h('div', { className: 'dots-profile-stack' },
+        // 1. Identity & Marine Mascot Picker (zero raw <select>!)
+        h('div', { className: 'dots-profile-block' },
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, t('panel.mascotTitle')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => void rerollMascot() },
+              h(SmallIcon, { kind: 'refresh', size: 12 }), t('panel.mascotReroll'))),
+          h('input', {
+            className: 'dots-input',
+            value: nameDraft,
+            onChange: e => setNameDraft(e.target.value),
+            onBlur: () => { if (nameDraft.trim() && nameDraft.trim() !== manifest.name) void saveIdentity(); },
+          }),
+          h(MarineSpeciesPicker, {
+            styleValue: avatarStyle,
+            paletteValue: accentColor,
+            seedValue: manifest.avatarSeed || bot.id,
+            iconSize: 30,
+            onStyleChange: (st) => {
+              setAvatarStyle(st);
+              void store.selfConfigureBot(bot.id, { avatarStyle: st }).catch(() => {});
+            },
+            onPaletteChange: (pal) => {
+              setAccentColor(pal);
+              void store.selfConfigureBot(bot.id, { accentColor: pal }).catch(() => {});
+            },
+            t,
+          })),
+
+        // 2. Brevity, Tone & Ambient Theme
+        h('div', { className: 'dots-profile-block' },
+          h('span', { className: 'dots-label' }, t('panel.brevityTitle')),
+          h(Segmented, {
+            value: brevity,
+            options: [
+              { value: 'concise', label: t('onboard.brevityConcise') },
+              { value: 'balanced', label: t('onboard.brevityBalanced') },
+              { value: 'detailed', label: t('onboard.brevityDetailed') },
+            ],
+            onChange: (val) => {
+              setBrevity(val);
+              void store.selfConfigureBot(bot.id, { brevity: val }).catch(() => {});
+            },
+          }),
+          h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.toneTitle')),
+          h(Segmented, {
+            value: tone,
+            options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
+            onChange: (val) => {
+              setTone(val);
+              void store.selfConfigureBot(bot.id, { tone: val }).catch(() => {});
+            },
+          }),
+          h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.themeTitle')),
+          h(AmbientThemePicker, {
+            value: snap.settings?.ambientTheme || 'dsh_native',
+            onChange: (nextTheme) => {
+              store.setSettingsLocal({ ambientTheme: nextTheme });
+              void store.saveSettings({ ...snap.settings, ambientTheme: nextTheme, uiTheme: nextTheme }).catch(() => {});
+            },
+            t,
+          })),
+
+        // 3. Chat Model & Two-Beat Toggle (Clean clickable list!)
+        h('div', { className: 'dots-profile-block' },
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, t('panel.chatModelTitle')),
+            h(Badge, { tone: 'accent' }, activeModelDisplay)),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 160, overflowY: 'auto' } },
+            h('button', {
+              type: 'button',
+              className: `dots-engine-opt${pinnedRoute === 'auto' ? ' is-selected' : ''}`,
+              disabled: busy,
+              onClick: () => void applyModel('auto'),
+            }, h('span', null, t('config.autoRoute')), h(Badge, { tone: 'accent' }, 'AUTO')),
+            ...(Array.isArray(snap.routing?.routes) ? snap.routing.routes : DEFAULT_MODEL_OPTIONS).map((o) => {
+              const full = `${o.provider}/${o.model}`;
+              return h('button', {
+                key: full,
+                type: 'button',
+                className: `dots-engine-opt${pinnedRoute === full ? ' is-selected' : ''}`,
+                disabled: busy,
+                onClick: () => void applyModel(full),
+              },
+                h('span', null, o.label),
+                h(Badge, { tone: o.billing === 'CASH' ? 'warn' : (o.billing === 'LOCAL' ? 'accent' : 'success') }, o.billing));
+            })),
+          h('div', { className: 'dots-toggle-row' },
+            h('span', { style: { fontSize: 12 } }, t('panel.twoBeatToggle')),
+            h(Switch, { checked: twoBeatChat, label: t('panel.twoBeatToggle'), onChange: v => void toggleTwoBeat(v) }))),
+
+        // 4. Voice & Call Stack
+        h('div', { className: 'dots-profile-block' },
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, t('panel.voiceStackTitle')),
+            h('code', { className: 'dots-inline-code' }, `STT: ${runtime?.stt?.modelId || t('config.autoRoute')}`)),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
+            ...engines.map((eng) => {
+              const ready = eng.configured !== false || eng.location === 'browser';
+              const tag = ready ? (eng.location === 'local' ? 'Local' : (eng.location === 'browser' ? 'OS' : 'Cloud')) : t('panel.ttsNotReady');
+              return h('button', {
+                key: eng.id,
+                type: 'button',
+                className: `dots-engine-opt${ttsEngineId === eng.id ? ' is-selected' : ''}`,
+                disabled: !ready,
+                onClick: () => void applyTts(eng.id),
+              },
+                h('span', null, eng.label || eng.id),
+                h(Badge, { tone: !ready ? 'neutral' : (eng.location === 'local' ? 'accent' : 'success') }, tag));
+            })),
+          runtime?.tts?.fallbackFrom
+            ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
+                tpl(t('panel.ttsFallbackWarn'), { actual: runtime.tts.actualLastEngineId, from: runtime.tts.fallbackFrom }))
+            : null),
+
+        // 5. Visual Proactive Rhythm Builder
+        h('div', { className: 'dots-profile-block' },
+          h('span', { className: 'dots-label' }, t('panel.scheduleTitle')),
+          triggersList.length > 1
+            ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5 } },
+                ...triggersList.map(tr => h('button', {
+                  key: tr.id,
+                  type: 'button',
+                  className: `dots-react-pill${(selectedTrigger?.id === tr.id) ? ' is-selected' : ''}`,
+                  onClick: () => {
+                    setSelectedTriggerId(tr.id);
+                    setScheduleExpr(formatTriggerExpr(tr));
+                  },
+                }, tr.name || tr.id)))
+            : null,
+          h(VisualRhythmBuilder, { value: scheduleExpr, onChange: saveSchedule, t })),
+
+        // 6. Auth & Browser Vault
+        h(AuthVaultPanel, { store, snap, t }),
+
+        // 7. Advanced (Collapsed by Default -> Billing, Permissions, Self-Repair)
+        h('details', { className: 'dots-details' },
+          h('summary', null, t('panel.advancedSection')),
+          h('div', { className: 'dots-details-body' },
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('config.billingPolicy')),
+              h(Segmented, {
+                value: billingPolicy,
+                options: BILLING_POLICIES.map(p => ({ value: p, label: billingShort[p] || p })),
+                onChange: (p) => {
+                  if (busy) return;
+                  setBillingPolicy(p);
+                  void store.switchRouting({ botId: bot.id, action: 'set_policy', policy: p });
+                },
+              })),
+
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('panel.selfRepairTitle')),
+              h('div', { style: { display: 'flex', gap: 6 } },
+                h('input', {
+                  className: 'dots-input',
+                  placeholder: t('panel.selfRepairPlaceholder'),
+                  value: repairText,
+                  onChange: e => setRepairText(e.target.value),
+                  onKeyDown: e => { if (e.key === 'Enter' && repairText.trim()) void launchRepair(); },
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'dots-btn dots-btn-sm',
+                  disabled: !repairText.trim(),
+                  onClick: () => void launchRepair(),
+                }, h(SmallIcon, { kind: 'wrench', size: 12 }), t('actions.launch')))),
+
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('config.autonomyTitle')),
+              h('div', { className: 'dots-hint' }, `L4: ${t('autonomy.l4Locked')}`),
+              Array.isArray(runtime?.mcp?.botAllowedServers) && runtime.mcp.botAllowedServers.length > 0
+                ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 } },
+                    ...runtime.mcp.botAllowedServers.slice(0, 14).map(srv => h(Badge, { key: srv, tone: 'neutral' }, srv)))
+                : null))),
+
+        !isPrime
+          ? h('div', { className: 'dots-actions', style: { paddingTop: 4 } },
+              h('button', {
+                type: 'button',
+                className: 'dots-btn dots-btn-sm',
+                onClick: () => void store.cloneBot(bot.id).catch(() => {}),
+              }, t('actions.clone')),
+              h('button', {
+                type: 'button',
+                className: 'dots-btn dots-btn-danger dots-btn-sm',
+                onClick: () => void store.archiveBot(bot.id, 'archive').catch(() => {}),
+              }, t('actions.archive')))
+          : null,
+      );
+    }
+
+    function RightBotProfilePane({ bot, store, snap, t }) {
+      const detail = snap.botDetailsById[bot.id] ?? null;
+      const manifest = detail?.manifest ?? bot;
+      const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true;
+      const displayName = isPrime ? (bot.name || 'Prime') : bot.name;
+      const runtime = snap.runtimeByBot[bot.id] ?? null;
+
+      return h('div', { className: 'dots-rpanel-inner' },
+        // Top Bar: Back to Chats ("Отмена") on left, icon-only Close (×) on right
+        h('div', { className: 'dots-rpanel-head' },
+          h('button', {
+            type: 'button',
+            className: 'dots-rpanel-back',
+            onClick: () => store.openChatsList(),
+          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, t('panel.backToChats'))),
+          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+            h('button', {
+              type: 'button',
+              className: 'dots-bare-icon',
+              title: t('actions.call'),
+              'aria-label': t('actions.call'),
+              onClick: () => void store.startCall(bot.id, { botName: displayName }),
+            }, h(SmallIcon, { kind: 'phone', size: 15 })),
+            h('button', {
+              type: 'button',
+              className: 'dots-bare-icon',
+              title: t('actions.close'),
+              'aria-label': t('actions.close'),
+              onClick: () => store.setRightPanelOpen(false),
+            }, h(SmallIcon, { kind: 'close', size: 15 })))),
+
+        // Centered Mascot + Name + 3-pill Segmented Tabs (Screenshot 5 style!)
+        h('div', { className: 'dots-profile-hero' },
+          h(BotMascotAvatar, { bot: manifest, size: 74 }),
+          h('h3', { className: 'dots-profile-name' }, displayName),
+          runtime
+            ? h('div', { className: 'dots-hint', style: { textAlign: 'center' } },
+                `${String(runtime.chatModel || '').split(' ')[0].split('/').pop()} · ${runtime.stt?.modelId || 'gigaam-dev'}`)
+            : null,
+          h('div', { className: 'dots-profile-pills', role: 'tablist' },
+            ...[
+              { id: 'activity', label: t('panel.profileTabActivity') },
+              { id: 'memory', label: t('panel.profileTabMemory') },
+              { id: 'customize', label: t('panel.profileTabCustomize') },
+            ].map(tab => h('button', {
+              key: tab.id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': snap.profileTab === tab.id,
+              className: `dots-profile-pill${snap.profileTab === tab.id ? ' is-active' : ''}`,
+              onClick: () => store.setProfileTab(tab.id),
+            }, tab.label)))),
+
+        h('div', { className: 'dots-rpanel-scroll' },
+          snap.profileTab === 'activity' ? h(RightProfileActivityTab, { bot, detail, store, snap, t }) : null,
+          snap.profileTab === 'memory' ? h(RightProfileMemoryTab, { bot, detail, manifest, store, snap, t }) : null,
+          snap.profileTab === 'customize' ? h(RightProfileCustomizeTab, { bot, detail, manifest, store, snap, t }) : null),
+      );
+    }
+
+    function RightCallDetailPane({ callId, store, snap, t }) {
+      const rec = snap.callDetailsById[callId] ?? null;
+      return h('div', { className: 'dots-rpanel-inner' },
+        h('div', { className: 'dots-rpanel-head' },
+          h('button', {
+            type: 'button',
+            className: 'dots-rpanel-back',
+            onClick: () => store.openBotProfile(snap.selectedBotId, 'activity'),
+          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, t('panel.profileTabActivity'))),
+          h('button', {
+            type: 'button',
+            className: 'dots-bare-icon',
+            title: t('actions.close'),
+            'aria-label': t('actions.close'),
+            onClick: () => store.setRightPanelOpen(false),
+          }, h(SmallIcon, { kind: 'close', size: 15 }))),
+
+        h('div', { className: 'dots-rpanel-scroll' },
+          !rec
+            ? h('div', { className: 'dots-empty' }, h('div', { className: 'dots-hint' }, t('call.state.connecting')))
+            : h('div', { className: 'dots-profile-stack' },
+                h('div', { className: 'dots-profile-block' },
+                  h('div', { style: { fontWeight: 600, fontSize: 14 } }, `${formatDurationSec(rec.durationSec ?? 0)} · ${t('panel.callLabel')}`),
+                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt)),
+                  h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 } },
+                    rec.sttModelId ? h(Badge, { tone: 'neutral' }, `STT: ${rec.sttModelId}`) : null,
+                    (rec.ttsActualEngineId || rec.ttsEngineId) ? h(Badge, { tone: 'accent' }, `TTS: ${rec.ttsActualEngineId || rec.ttsEngineId}`) : null,
+                    rec.fastBrain ? h(Badge, { tone: 'success' }, String(rec.fastBrain).split('/').pop()) : null)),
+                rec.summary
+                  ? h('div', { className: 'dots-profile-block' },
+                      h('span', { className: 'dots-label' }, t('panel.callSummaryTitle')),
+                      h('div', { style: { fontSize: 12.5 } }, rec.summary))
+                  : null,
+                h('div', { className: 'dots-profile-block' },
+                  h('span', { className: 'dots-label' }, t('panel.callTranscriptTitle')),
+                  ...(Array.isArray(rec.transcript) && rec.transcript.length > 0
+                    ? rec.transcript.map((turn, idx) => h('div', {
+                        key: `${turn.turnId || idx}_${idx}`,
+                        className: `dots-bubble ${turn.role === 'user' ? 'dots-bubble-user' : (turn.role === 'amendment' ? 'dots-bubble-amendment' : 'dots-bubble-bot')}`,
+                      }, turn.text))
+                    : [h('div', { key: 'empty', className: 'dots-hint' }, t('chat.empty'))])))),
+      );
+    }
+
+    function NewBotModal({ store, snap, t }) {
+      const [tab, setTab] = useState('templates');
+      const [name, setName] = useState('');
+      const [avatarStyle, setAvatarStyle] = useState('whale');
+      const [accentColor, setAccentColor] = useState('sapphire');
+      const [avatarSeed, setAvatarSeed] = useState(() => `dot-${Date.now().toString(36)}`);
+      const [horizon, setHorizon] = useState('H2_daily');
+      const [locality] = useState('CloudAutonomous');
+      const [description, setDescription] = useState('');
+      const [identity, setIdentity] = useState('');
+      const [triggerKind, setTriggerKind] = useState('cron');
+      const [cronExpr, setCronExpr] = useState('0 9 * * *');
+      const [intervalHours, setIntervalHours] = useState(2);
+      const [billingPolicy, setBillingPolicy] = useState('subscription_first');
+      const [activateNow, setActivateNow] = useState(true);
+      const [busy, setBusy] = useState(false);
+
+      const isRu = detectLocaleLang(t) === 'ru';
+
+      useEffect(() => {
+        if (typeof document === 'undefined') return;
+        const onKey = (ev) => {
+          if (ev.key === 'Escape') store.setNewBotModalOpen(false);
+        };
+        document.addEventListener('keydown', onKey, true);
+        return () => document.removeEventListener('keydown', onKey, true);
+      }, [store]);
+
+      const launchTemplate = async (tplId) => {
+        setBusy(true);
+        try {
+          await store.createFromTemplate(tplId, { status: 'active' });
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const createCustom = async () => {
+        if (!name.trim()) return;
+        setBusy(true);
+        try {
+          const triggers = triggerKind === 'cron'
+            ? [{ name: 'Primary Schedule', kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || `Execute ${name.trim()}` }]
+            : [{ name: 'Primary Heartbeat', kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || `Check updates for ${name.trim()}` }];
+          await store.createBot({
+            name: name.trim(),
+            avatarSeed,
+            avatarStyle,
+            accentColor,
+            horizon,
+            locality,
+            description: description.trim(),
+            activateImmediately: activateNow,
+            soul: { identity: identity.trim() || description.trim() || `${name.trim()} proactive specialist` },
+            modelRouting: { billingPolicy },
+            triggers,
+          });
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const billingShort = {
+        subscription_first: 'SUB',
+        free_only: 'Local',
+        budget_cash_allowed: 'Budget',
+        unrestricted: 'All',
+      };
+
+      return h('div', {
+        className: 'dots-backdrop',
+        onClick: (e) => { if (e.target === e.currentTarget) store.setNewBotModalOpen(false); },
+      },
+        h('div', { className: 'dots-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('creator.title') },
+          h('div', { className: 'dots-modal-head' },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+              h('h3', { className: 'dots-card-title' }, t('creator.title')),
+              h(Segmented, {
+                value: tab,
+                options: [
+                  { value: 'templates', label: t('creator.tabTemplates') },
+                  { value: 'custom', label: t('creator.tabCustom') },
+                ],
+                onChange: setTab,
+              })),
+            h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => store.setNewBotModalOpen(false), 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 15 }))),
+
+          h('div', { className: 'dots-modal-body' },
+            tab === 'templates'
+              ? h('div', { className: 'dots-grid-2' },
+                  ...snap.templates.map(item => h('div', { key: item.id, className: 'dots-card' },
+                    h('div', { className: 'dots-card-head' },
+                      h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 } },
+                        h(BotMascotAvatar, { seed: item.id, size: 32 }),
+                        h('span', null, isRu ? (item.nameRu || item.name) : item.name)),
+                      h(Badge, { tone: 'accent' }, t(`horizon.short.${item.horizon || 'H1_watcher'}`))),
+                    h('div', { className: 'dots-hint', style: { flex: 1 } }, isRu ? (item.descriptionRu || item.description) : item.description),
+                    h('div', { className: 'dots-card-head' },
+                      h(Badge, { tone: 'success' }, tpl(t('creator.estDaily'), { usd: formatUsd(item.estimatedDailyUsd ?? 0) })),
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-btn dots-btn-primary dots-btn-sm',
+                        disabled: busy,
+                        onClick: () => void launchTemplate(item.id),
+                      }, t('actions.launch'))))))
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+                    h(BotMascotAvatar, { seed: avatarSeed, style: avatarStyle, palette: accentColor, size: 58 }),
+                    h('input', {
+                      className: 'dots-input',
+                      style: { flex: 1, fontSize: 14 },
+                      placeholder: t('creator.namePlaceholder'),
+                      value: name,
+                      onChange: e => setName(e.target.value),
+                    })),
+                  h('div', { className: 'dots-field' },
+                    h('span', { className: 'dots-label' }, t('creator.species')),
+                    h(MarineSpeciesPicker, {
+                      styleValue: avatarStyle,
+                      paletteValue: accentColor,
+                      seedValue: avatarSeed,
+                      iconSize: 32,
+                      onStyleChange: setAvatarStyle,
+                      onPaletteChange: setAccentColor,
+                      onShuffle: () => {
+                        setAvatarStyle(MASCOT_SPECIES_LIST[Math.floor(Math.random() * MASCOT_SPECIES_LIST.length)]);
+                        setAccentColor(MASCOT_PALETTES[Math.floor(Math.random() * MASCOT_PALETTES.length)].id);
+                        setAvatarSeed(`dot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`);
+                      },
+                      t,
+                    })),
+                  h('div', { className: 'dots-grid-2' },
+                    h('div', { className: 'dots-field' },
+                      h('span', { className: 'dots-label' }, t('creator.horizon')),
+                      h(Segmented, {
+                        value: horizon,
+                        options: HORIZON_LIST.map(hz => ({ value: hz, label: t(`horizon.short.${hz}`) })),
+                        onChange: setHorizon,
+                      })),
+                    h('div', { className: 'dots-field' },
+                      h('span', { className: 'dots-label' }, t('config.billingPolicy')),
+                      h(Segmented, {
+                        value: billingPolicy,
+                        options: BILLING_POLICIES.map(bp => ({ value: bp, label: billingShort[bp] || bp })),
+                        onChange: setBillingPolicy,
+                      }))),
+                  h('div', { className: 'dots-field' },
+                    h('span', { className: 'dots-label' }, t('creator.description')),
+                    h('input', { className: 'dots-input', value: description, onChange: e => setDescription(e.target.value) })),
+                  h('div', { className: 'dots-field' },
+                    h('span', { className: 'dots-label' }, t('creator.identity')),
+                    h('textarea', { className: 'dots-textarea', style: { minHeight: 62, fontFamily: 'inherit' }, value: identity, onChange: e => setIdentity(e.target.value) })),
+                  h('div', { className: 'dots-field' },
+                    h('span', { className: 'dots-label' }, t('creator.schedule')),
+                    h(VisualRhythmBuilder, {
+                      value: cronExpr,
+                      onChange: ({ cronExpr: nextCron, triggerKind: nextKind, intervalHours: nextHrs }) => {
+                        setCronExpr(nextCron);
+                        setTriggerKind(nextKind);
+                        setIntervalHours(nextHrs);
+                      },
+                      t,
+                    })),
+                  h('div', { className: 'dots-toggle-row' },
+                    h('span', { style: { fontSize: 12.5 } }, t('creator.activateNow')),
+                    h(Switch, { checked: activateNow, onChange: setActivateNow, label: t('creator.activateNow') })),
+                  h('div', { className: 'dots-actions', style: { justifyContent: 'flex-end', marginTop: 4 } },
+                    h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', onClick: () => store.setNewBotModalOpen(false) }, t('actions.cancel')),
+                    h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: busy || !name.trim(), onClick: createCustom }, t('actions.create')))))),
+      );
+    }

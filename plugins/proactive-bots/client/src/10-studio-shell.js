@@ -1,0 +1,279 @@
+    // -------------------------------------------------------------------------
+    // Full-Screen Dots Studio (`main` slot key `proactive-bots`)
+    // Layout: Main Chat Canvas (left) + Resizable, Collapsible Right Panel
+    // -------------------------------------------------------------------------
+
+    function RightChatsListPane({ store, snap, t }) {
+      const [query, setQuery] = useState('');
+
+      const allBots = useMemo(
+        () => snap.bots.filter(b => b.status !== 'archived'),
+        [snap.bots],
+      );
+
+      const filteredBots = useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        return allBots.filter((b) => {
+          const isPaused = snap.globalPaused || b.status === 'paused' || snap.pausedBots.includes(b.id);
+          if (snap.chatFolder === 'active' && isPaused) return false;
+          if (!needle) return true;
+          return `${b.name ?? ''} ${b.slug ?? ''} ${b.description ?? ''}`.toLowerCase().includes(needle);
+        });
+      }, [allBots, query, snap.chatFolder, snap.globalPaused, snap.pausedBots]);
+
+      const pendingApprovalsCount = useMemo(
+        () => snap.approvals.filter(a => a.status === 'pending').length,
+        [snap.approvals],
+      );
+
+      const fleetCapsules = [
+        { id: 'inbox', label: t('workspace.inbox'), icon: 'inbox', badge: snap.deliveries.filter(d => !d.userReaction).length },
+        { id: 'approvals', label: t('workspace.approvals'), icon: 'shield', badge: pendingApprovalsCount, warn: pendingApprovalsCount > 0 },
+        { id: 'life_graph', label: t('workspace.lifeGraph'), icon: 'brain', badge: 0 },
+        { id: 'cloud', label: t('workspace.cloud'), icon: 'cloud', badge: snap.cloud.waitingLocalBridge?.length ?? 0 },
+        { id: 'audit', label: t('workspace.audit'), icon: 'cpu', badge: 0 },
+      ];
+
+      const getPreview = (bot) => {
+        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+        if (lastMsg) {
+          const txt = lastMsg.role === 'call_summary'
+            ? `📞 ${formatDurationSec(lastMsg.callMeta?.durationSec ?? 0)} · ${lastMsg.callMeta?.summary || t('panel.callLabel')}`
+            : String(lastMsg.text ?? '').replace(/\s+/g, ' ').trim();
+          return { text: txt.slice(0, 68), ts: lastMsg.createdAt };
+        }
+        const lastDeliv = snap.deliveries.find(d => d.botId === bot.id);
+        if (lastDeliv) {
+          return { text: String(lastDeliv.plainTextFallback || lastDeliv.title || '').slice(0, 68), ts: lastDeliv.createdAt };
+        }
+        return { text: t('panel.noPreview'), ts: null };
+      };
+
+      return h('div', { className: 'dots-rpanel-inner' },
+        // Top Bar: Brand/Folders + New Bot (+) + icon-only Close (×)
+        h('div', { className: 'dots-rpanel-head' },
+          h('div', { className: 'dots-rpanel-title' },
+            h(DotsGlyph, { size: 16 }),
+            h('span', null, t('panel.chatsTitle'))),
+          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+            h('button', {
+              type: 'button',
+              className: 'dots-bare-icon',
+              title: t('sidebar.newBot'),
+              'aria-label': t('sidebar.newBot'),
+              onClick: () => store.setNewBotModalOpen(true),
+            }, h(SmallIcon, { kind: 'plus', size: 16 })),
+            h('button', {
+              type: 'button',
+              className: 'dots-bare-icon',
+              title: t('actions.close'),
+              'aria-label': t('actions.close'),
+              onClick: () => store.setRightPanelOpen(false),
+            }, h(SmallIcon, { kind: 'close', size: 15 })))),
+
+        // Telegram-style compact folder pills in native DSH tokens
+        h('div', { className: 'dots-folder-bar', role: 'tablist' },
+          ...[
+            { id: 'all', label: t('panel.folderAll') },
+            { id: 'active', label: t('panel.folderActive') },
+            { id: 'fleet', label: t('panel.folderFleet'), badge: pendingApprovalsCount },
+          ].map(f => h('button', {
+            key: f.id,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': snap.chatFolder === f.id,
+            className: `dots-folder-pill${snap.chatFolder === f.id ? ' is-active' : ''}`,
+            onClick: () => store.setChatFolder(f.id),
+          },
+            h('span', null, f.label),
+            f.badge > 0 ? h('span', { className: 'dots-folder-badge' }, String(f.badge)) : null))),
+
+        snap.chatFolder !== 'fleet'
+          ? h('div', { className: 'dots-rpanel-search' },
+              h(SmallIcon, { kind: 'search', size: 13 }),
+              h('input', {
+                type: 'search',
+                className: 'dots-rpanel-search-input',
+                placeholder: t('panel.searchPlaceholder'),
+                value: query,
+                onChange: e => setQuery(e.target.value),
+              }))
+          : null,
+
+        // Body: Dots Chat List OR Fleet Start-Panel Capsules (DSH Screenshot 3 aesthetic!)
+        h('div', { className: 'dots-rpanel-scroll' },
+          snap.chatFolder === 'fleet'
+            ? h('div', { className: 'dots-fleet-capsules' },
+                ...fleetCapsules.map(item => h('button', {
+                  key: item.id,
+                  type: 'button',
+                  className: `dots-start-capsule${snap.activeView === item.id ? ' is-active' : ''}`,
+                  onClick: () => store.setActiveView(item.id),
+                },
+                  h('span', { className: 'dots-start-capsule-left' },
+                    h(SmallIcon, { kind: item.icon, size: 16 }),
+                    h('span', null, item.label)),
+                  item.badge > 0
+                    ? h(Badge, { tone: item.warn ? 'warn' : 'neutral' }, String(item.badge))
+                    : h(SmallIcon, { kind: 'chevron-right', size: 14 }))),
+                  h('button', {
+                    type: 'button',
+                    className: `dots-kill-btn${snap.globalPaused ? ' is-active' : ''}`,
+                    style: { marginTop: 6 },
+                    onClick: () => void store.toggleKillSwitch(snap.globalPaused ? 'resume_all' : 'pause_all'),
+                  },
+                    h(SmallIcon, { kind: snap.globalPaused ? 'play' : 'stop', size: 14 }),
+                    snap.globalPaused ? t('sidebar.resumeAll') : t('sidebar.pauseAll')),
+                h(AuthVaultPanel, { store, snap, t }))
+            : h('div', { className: 'dots-chat-list' },
+                ...filteredBots.map((b) => {
+                  const isSel = snap.activeView === 'bot' && snap.selectedBotId === b.id;
+                  const isPaused = snap.globalPaused || b.status === 'paused' || snap.pausedBots.includes(b.id);
+                  const unread = snap.deliveries.filter(d => d.botId === b.id && !d.userReaction).length + (b.pendingApprovals || 0);
+                  const preview = getPreview(b);
+                  return h('div', {
+                    key: b.id,
+                    className: `dots-chat-row-item${isSel ? ' is-selected' : ''}`,
+                    role: 'button',
+                    tabIndex: 0,
+                    onClick: () => store.selectBot(b.id),
+                    onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); store.selectBot(b.id); } },
+                  },
+                    h('div', { className: 'dots-chat-row-avatar-wrap' },
+                      h(BotMascotAvatar, { bot: b, size: 38 }),
+                      h('span', { className: `dots-avatar-presence${isPaused ? ' is-paused' : ' is-live'}` })),
+                    h('div', { className: 'dots-chat-row-body' },
+                      h('div', { className: 'dots-chat-row-top' },
+                        h('span', { className: 'dots-chat-row-name' }, b.name),
+                        preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts)) : null),
+                      h('div', { className: 'dots-chat-row-bottom' },
+                        h('span', { className: 'dots-chat-row-preview' }, preview.text),
+                        unread > 0 ? h('span', { className: 'dots-unread-pill' }, String(unread)) : null)),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-bare-icon dots-row-call-hover',
+                      title: t('actions.call'),
+                      'aria-label': t('actions.call'),
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        void store.startCall(b.id, { botName: b.name, botEmoji: b.emojiOrIcon || '✦' });
+                      },
+                    }, h(SmallIcon, { kind: 'phone', size: 14 })));
+                }))),
+      );
+    }
+
+    function DotsStudioPage({ store, t }) {
+      const snap = useStore(store);
+      const dragRef = useRef(null);
+
+      const liveBots = useMemo(
+        () => snap.bots.filter(b => b.status !== 'archived'),
+        [snap.bots],
+      );
+
+      const activeBot = useMemo(
+        () => liveBots.find(b => b.id === snap.selectedBotId)
+          ?? liveBots.find(b => b.role === 'chief_meta')
+          ?? liveBots[0]
+          ?? null,
+        [liveBots, snap.selectedBotId],
+      );
+
+      // Smooth mouse-drag resizer on the left edge of the Right Panel
+      const onResizeStart = (e) => {
+        if (typeof window === 'undefined') return;
+        e.preventDefault();
+        const startX = e.clientX;
+        const startWidth = snap.rightPanelWidth || 336;
+        dragRef.current = { startX, startWidth };
+
+        const onMove = (ev) => {
+          const delta = startX - ev.clientX;
+          store.setRightPanelWidth(startWidth + delta);
+        };
+        const onUp = () => {
+          dragRef.current = null;
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      };
+
+      const { theme, fontStyle } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
+      const rootStyle = {
+        ...fontStyle,
+        ...(snap.rightPanelOpen && activeBot ? { '--dots-rpanel-w': `${snap.rightPanelWidth || 336}px` } : {}),
+      };
+
+      // Loading screen before initial baseline/loadAll finishes
+      if (!snap.loaded && snap.loading && liveBots.length === 0) {
+        return h('div', {
+          className: 'dots-root dots-studio-v2',
+          'data-dots-theme': theme,
+          style: fontStyle,
+        },
+          h('main', { className: 'dots-main', style: { alignItems: 'center', justifyContent: 'center', gap: 12 } },
+            h(BotMascotAvatar, { seed: 'whale-loading', style: 'whale', size: 64 }),
+            h('div', { className: 'dots-hint' }, t('onboard.loading'))));
+      }
+
+      // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
+      if (liveBots.length === 0 && (snap.loaded || !snap.loading)) {
+        return h('div', {
+          className: 'dots-root dots-studio-v2',
+          'data-dots-theme': theme,
+          style: fontStyle,
+        },
+          h('main', { className: 'dots-main' },
+            h(FirstMeetOnboarding, { store, snap, t })),
+          snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null);
+      }
+
+      return h('div', {
+        className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}`,
+        'data-dots-theme': theme,
+        style: rootStyle,
+      },
+        // Main Left Workspace: Active Chat Canvas OR Selected Global View (SINGLE 52px topbar!)
+        h('main', { className: 'dots-main' },
+          snap.globalPaused
+            ? h('div', { className: 'dots-banner dots-banner-error', style: { borderRadius: 0, borderLeft: 0, borderRight: 0, borderTop: 0 } },
+                h('span', { style: { fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                  h(SmallIcon, { kind: 'alert', size: 15 }),
+                  t('security.killSwitchActive')),
+                h('button', {
+                  type: 'button',
+                  className: 'dots-btn dots-btn-sm',
+                  onClick: () => void store.toggleKillSwitch('resume_all'),
+                }, t('sidebar.resumeAll')))
+            : null,
+
+          snap.activeView === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          snap.activeView === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
+          snap.activeView === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
+          snap.activeView === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
+          snap.activeView === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
+          snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
+
+        // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
+        snap.rightPanelOpen
+          ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
+              h('div', {
+                className: 'dots-rpanel-resizer',
+                role: 'separator',
+                'aria-orientation': 'vertical',
+                onMouseDown: onResizeStart,
+              }),
+              snap.rightPanelMode === 'call_detail' && snap.activeCallDetailId
+                ? h(RightCallDetailPane, { callId: snap.activeCallDetailId, store, snap, t })
+                : (snap.rightPanelMode === 'profile' && activeBot
+                    ? h(RightBotProfilePane, { bot: activeBot, store, snap, t })
+                    : h(RightChatsListPane, { store, snap, t })))
+          : null,
+
+        snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null,
+      );
+    }
