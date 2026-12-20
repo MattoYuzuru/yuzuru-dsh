@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 import { SmartWebCache } from '../core/cache.js'
 import { normalizeConfig, resolveGeminiConfigDir, sanitizeConfigObject } from '../core/config.js'
@@ -18,7 +20,7 @@ import { SmartFetchProvider } from '../core/fetch-provider.js'
 import { API_ROUTES, WebSmartHttpController } from '../core/http-controller.js'
 import { createMcpHandler } from '../core/mcp-server.js'
 import { isBypassedByNoProxy } from '../core/http-transport.js'
-import { createSafeLookup } from '../core/safe-http.js'
+import { createSafeLookup, resolveProxyUrlFor } from '../core/safe-http.js'
 import { cleanHtmlToMarkdown } from '../core/html-cleaner.js'
 import { SmartSearchProvider } from '../core/search-provider.js'
 import { WebExtractService, extractRelevantSectionsLocal } from '../core/extract-service.js'
@@ -369,6 +371,15 @@ test('release security: no personal config path by default; env/config overrides
   }
 })
 
+test('release security: package metadata declares optional undici peer and packaged LICENSE', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(typeof pkg.peerDependencies?.undici, 'string')
+  assert.equal(pkg.peerDependenciesMeta?.undici?.optional, true)
+  assert.equal(pkg.peerDependenciesMeta?.['@deepseek-ai/cordis']?.optional, true)
+  assert.equal(pkg.files.includes('LICENSE'), true)
+  assert.equal(pkg.files.includes('README.ru.md'), true)
+})
+
 test('release security: proxy DNS deferral is fail-closed by default and unverified targets never reach fallbacks', async () => {
   const fallbackUrls = []
   const fallback = {
@@ -544,6 +555,72 @@ test('release security: NO_PROXY wildcard/IPv6/port parity and pinned direct tra
   )
 })
 
+test('release security: proxy env slots follow DSH precedence and rejected slots keep their scheme direct', () => {
+  const httpUrl = new URL('http://example.test/')
+  const httpsUrl = new URL('https://example.test/')
+  assert.equal(
+    resolveProxyUrlFor(httpUrl, { HTTP_PROXY: 'http://proxy.test:8080' }),
+    'http://proxy.test:8080/'
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpsUrl, { HTTP_PROXY: 'http://proxy.test:8080' }),
+    'http://proxy.test:8080/'
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpsUrl, {
+      HTTPS_PROXY: 'socks5://127.0.0.1:1080',
+      HTTP_PROXY: 'http://proxy.test:8080',
+    }),
+    null
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpsUrl, {
+      HTTPS_PROXY: 'socks5://127.0.0.1:1080',
+      ALL_PROXY: 'http://all.test:8080',
+    }),
+    null
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpsUrl, {
+      HTTP_PROXY: 'http://http.test:8080',
+      ALL_PROXY: 'http://all.test:8080',
+    }),
+    'http://all.test:8080/'
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpUrl, {
+      HTTP_PROXY: 'not a url',
+      ALL_PROXY: 'http://all.test:8080',
+    }),
+    null
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpsUrl, {
+      HTTPS_PROXY: 'not a url',
+      HTTP_PROXY: 'http://proxy.test:8080',
+    }),
+    null
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpUrl, {
+      HTTP_PROXY: 'http://proxy.test:8080',
+      NO_PROXY: 'example.test',
+    }),
+    null
+  )
+  assert.equal(
+    resolveProxyUrlFor(new URL('http://api.example.test/'), {
+      HTTP_PROXY: 'http://proxy.test:8080',
+      NO_PROXY: '*.example.test',
+    }),
+    null
+  )
+  assert.equal(
+    resolveProxyUrlFor(httpUrl, { http_proxy: 'http://lower.test:8080', HTTP_PROXY: 'http://upper.test:8080' }),
+    'http://lower.test:8080/'
+  )
+})
+
 test('release security: Gemini API requests reject redirects, cap response bodies, and redact keys', async () => {
   let seenRedirect
   const okClient = new GeminiWebClient({}, {
@@ -696,6 +773,81 @@ test('release security: prototype-pollution keys cannot bypass HTTP config prote
   }
 })
 
+test('release security: HTTP config type confusion cannot reset protected path or security flags', async () => {
+  const tmpDir = makeTempDir('ws-type-confusion-')
+  const customConfigDir = path.join(tmpDir, 'custom-key-dir')
+  try {
+    const routes = new Map()
+    const ctx = {
+      web: {
+        registerSearchProvider: () => () => {},
+        registerFetchProvider: () => () => {},
+        listProviders: () => ({ search: [], fetch: [] }),
+      },
+      connection: {
+        fetch: {
+          register: (route) => {
+            routes.set(route.path, route)
+            return () => {}
+          },
+        },
+      },
+    }
+    const runtime = await createWebSmartRuntime(
+      ctx,
+      {
+        cache: { persistDir: tmpDir },
+        search: { googleGrounding: { configDir: customConfigDir } },
+        fetch: { allowLocalhost: true, allowProxyDnsDefer: true },
+      },
+      { env: { GEMINI_API_KEY: '' }, quotaStatePath: path.join(tmpDir, 'quota.json') }
+    )
+    try {
+      const badBodies = [
+        { cache: [] },
+        { cache: null },
+        { search: [] },
+        { search: { googleGrounding: [] } },
+        { search: { googleGrounding: null } },
+        { fetch: [] },
+        { fetch: null },
+        { extract: [] },
+        { mcp: true },
+      ]
+      for (const bad of badBodies) {
+        const res = await routes.get(API_ROUTES.CONFIG).fetch(
+          new Request('http://dsh.internal/api/web-smart/config', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ config: bad }),
+          })
+        )
+        assert.equal(res.status, 400, `Expected 400 for ${JSON.stringify(bad)}`)
+        const cfg = runtime.getConfig()
+        assert.equal(cfg.cache.persistDir, tmpDir)
+        assert.equal(cfg.search.googleGrounding.configDir, customConfigDir)
+        assert.equal(cfg.fetch.allowLocalhost, true)
+        assert.equal(cfg.fetch.allowProxyDnsDefer, true)
+      }
+
+      // Direct programmatic updateConfig also refuses non-object section replacement.
+      await runtime.updateConfig({ cache: [], search: null, fetch: [] })
+      const cfg = runtime.getConfig()
+      assert.equal(cfg.cache.persistDir, tmpDir)
+      assert.equal(cfg.search.googleGrounding.configDir, customConfigDir)
+      assert.equal(cfg.fetch.allowLocalhost, true)
+      assert.equal(cfg.fetch.allowProxyDnsDefer, true)
+      const mirror = fs.readFileSync(path.join(tmpDir, 'runtime-config.json'), 'utf8')
+      assert.match(mirror, /"persistDir":/)
+      assert.match(mirror, /"configDir":/)
+    } finally {
+      await runtime.dispose()
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
 test('release security: cache clear only touches cache namespaces and snapshot files are private', async () => {
   const tmpDir = makeTempDir('ws-cache-hygiene-')
   try {
@@ -703,6 +855,13 @@ test('release security: cache clear only touches cache namespaces and snapshot f
     fs.mkdirSync(otherDir, { recursive: true })
     fs.writeFileSync(path.join(otherDir, 'keep.json'), 'keep', 'utf8')
     const cache = new SmartWebCache({ persistDir: tmpDir, startupSweepDelayMs: -1 })
+    await cache.setAsync('..', 'escape-key', { ok: true }, 60_000)
+    await cache.flush()
+    assert.equal(
+      path.resolve(cache._diskFilePath('..', 'escape-key')).startsWith(`${path.resolve(tmpDir)}${path.sep}`),
+      true,
+      'Namespace sanitization must not allow parent-directory escape'
+    )
     cache.set('search', 'k', { ok: true }, 60_000)
     await cache.setAsync('fetch', 'k2', { ok: true }, 60_000)
     await cache.flush()
@@ -874,6 +1033,15 @@ test('release security: MCP rejects wrong-typed optional args, negotiates versio
   assert.equal(badSearch.result.isError, true)
   assert.match(badSearch.result.content[0].text, /maxResults/)
 
+  const nullSearch = await handleMessage({
+    jsonrpc: '2.0',
+    id: 41,
+    method: 'tools/call',
+    params: { name: 'smart_web_search', arguments: { query: 'q', maxResults: null } },
+  })
+  assert.equal(nullSearch.result.isError, true)
+  assert.match(nullSearch.result.content[0].text, /maxResults/)
+
   const notificationCall = await handleMessage({
     jsonrpc: '2.0',
     method: 'tools/call',
@@ -886,6 +1054,76 @@ test('release security: MCP rejects wrong-typed optional args, negotiates versio
   assert.equal(missingJsonrpc.error.code, -32600)
   const wrongJsonrpc = await handleMessage({ jsonrpc: '1.0', id: 6, method: 'ping' })
   assert.equal(wrongJsonrpc.error.code, -32600)
+  const nullId = await handleMessage({ jsonrpc: '2.0', id: null, method: 'ping' })
+  assert.deepEqual(nullId, { jsonrpc: '2.0', id: null, result: {} })
+  const notificationWithId = await handleMessage({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'notifications/initialized',
+  })
+  assert.equal(notificationWithId.error.code, -32601)
+})
+
+test('release security: standalone MCP bin starts through a symlinked invocation path', async () => {
+  if (process.platform === 'win32') return
+  const tmpDir = makeTempDir('ws-bin-symlink-')
+  let child = null
+  try {
+    const binPath = fileURLToPath(new URL('../bin/mcp-server.js', import.meta.url))
+    const linkPath = path.join(tmpDir, 'dsh-web-smart-mcp-link.js')
+    fs.symlinkSync(binPath, linkPath)
+    child = spawn(process.execPath, [linkPath], {
+      env: {
+        ...process.env,
+        DSH_WEB_SMART_CACHE_DIR: tmpDir,
+        GEMINI_API_KEY: '',
+        GOOGLE_AI_SEARCH_API_KEY: '',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8')
+    })
+    const response = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`MCP symlink bin timed out: ${stderr}`)), 8000)
+      let buffer = ''
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk.toString('utf8')
+        const newline = buffer.indexOf('\n')
+        if (newline !== -1) {
+          clearTimeout(timer)
+          try {
+            resolve(JSON.parse(buffer.slice(0, newline)))
+          } catch (error) {
+            reject(error)
+          }
+        }
+      })
+      child.once('exit', (code) => {
+        clearTimeout(timer)
+        if (!stdout.includes('serverInfo') && !buffer.includes('serverInfo')) {
+          reject(new Error(`MCP symlink bin exited early code=${code} stderr=${stderr}`))
+        }
+      })
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2024-11-05' },
+        })}\n`
+      )
+    })
+    stdout += JSON.stringify(response)
+    assert.equal(response.result.serverInfo.name, 'dsh-web-smart')
+    child.stdin.end()
+    await new Promise((resolve) => child.once('exit', resolve))
+  } finally {
+    if (child && child.exitCode === null) child.kill('SIGKILL')
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })
 
 test('release security: malformed XML extraction is linear-bounded and cached LLM extraction is not served when LLM is disabled', async () => {
@@ -895,6 +1133,10 @@ test('release security: malformed XML extraction is linear-bounded and cached LL
   const elapsed = performance.now() - start
   assert.equal(typeof xmlResult.text, 'string')
   assert.ok(elapsed < 2000, `Malformed XML extraction took too long: ${elapsed}ms`)
+  const jsonConstructorFocus = extractRelevantSectionsLocal('{"a":1,"b":2}', 'constructor parameters', {
+    maxChars: 500,
+  })
+  assert.equal(typeof jsonConstructorFocus.text, 'string')
 
   const cache = new SmartWebCache({ enabled: true, persistDir: null })
   const longText = `# Guide\n\n${'Pricing details and quotas for the service. '.repeat(200)}`

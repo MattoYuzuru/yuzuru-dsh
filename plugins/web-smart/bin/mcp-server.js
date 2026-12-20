@@ -468,7 +468,15 @@ async function main() {
   await cleanup()
 }
 
-const isEntrypoint = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
+const isEntrypoint = (() => {
+  if (!process.argv[1]) return false
+  const modulePath = fileURLToPath(import.meta.url)
+  try {
+    return fs.realpathSync(modulePath) === fs.realpathSync(process.argv[1])
+  } catch {
+    return modulePath === process.argv[1]
+  }
+})()
 if (isEntrypoint) {
   main().catch((error) => {
     process.stderr.write(`[dsh-web-smart-mcp] fatal: ${error instanceof Error ? error.stack || error.message : String(error)}\n`)

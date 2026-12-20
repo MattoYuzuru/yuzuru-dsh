@@ -52,17 +52,18 @@ function mergeDeep(base, patch) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
     if (v === undefined) continue
     const baseValue = Object.prototype.hasOwnProperty.call(base, k) ? base[k] : undefined
-    if (
-      v &&
-      typeof v === 'object' &&
-      !Array.isArray(v) &&
-      baseValue &&
-      typeof baseValue === 'object' &&
-      !Array.isArray(baseValue)
-    ) {
-      out[k] = mergeDeep(baseValue, v)
+    const baseIsPlainObject = Boolean(baseValue) && typeof baseValue === 'object' && !Array.isArray(baseValue)
+    const valueIsPlainObject = Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+    if (baseIsPlainObject) {
+      // Never let an array/null/primitive patch replace an object-shaped config
+      // section: that would silently reset protected/defaulted fields.
+      if (valueIsPlainObject) {
+        out[k] = mergeDeep(baseValue, v)
+      }
+    } else if (valueIsPlainObject || Array.isArray(v)) {
+      out[k] = sanitizeConfigObject(v)
     } else {
-      out[k] = v && typeof v === 'object' ? sanitizeConfigObject(v) : v
+      out[k] = v
     }
   }
   return out

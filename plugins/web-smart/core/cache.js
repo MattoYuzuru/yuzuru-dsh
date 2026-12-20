@@ -28,7 +28,9 @@ function sha256(text) {
 }
 
 function sanitizeNamespace(namespace) {
-  const cleaned = String(namespace || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+  // Dots are intentionally excluded so values like ".." or "." can never
+  // escape the persist directory via path.join for programmatic callers.
+  const cleaned = String(namespace || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
   return cleaned.length > 0 ? cleaned : 'default';
 }
 

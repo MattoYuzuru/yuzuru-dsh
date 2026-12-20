@@ -25,7 +25,8 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "README.ru.md"
+    "README.ru.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
@@ -38,7 +39,8 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
     "@deepseek-ai/dsh-web": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1"
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
+    "undici": ">=6.19.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -48,6 +50,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "undici": {
       "optional": true
     }
   },

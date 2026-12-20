@@ -405,7 +405,9 @@ function extractRelevantJsonLocal(parsed, focus, budget) {
 	// Build expanded synonym set mapped back to focus terms so matched synonyms count toward coverage
 	const synonymMap = new Map();
 	for (const term of focusTerms) {
-		const syns = JSON_FIELD_SYNONYMS[term];
+		const syns = Object.prototype.hasOwnProperty.call(JSON_FIELD_SYNONYMS, term)
+			? JSON_FIELD_SYNONYMS[term]
+			: undefined;
 		if (syns) {
 			for (const syn of syns) {
 				if (!synonymMap.has(syn)) synonymMap.set(syn, new Set());

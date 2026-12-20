@@ -232,12 +232,15 @@ export function createMcpHandler({
         onAfterToolCall?.()
         return { content: [{ type: 'text', text: 'Error: `query` must be a non-empty string.' }], isError: true }
       }
-      const rawMax = args.maxResults ?? args.limit
-      if (rawMax !== undefined && !Number.isInteger(rawMax)) {
+      if (
+        (args.maxResults !== undefined && !Number.isInteger(args.maxResults)) ||
+        (args.limit !== undefined && !Number.isInteger(args.limit))
+      ) {
         recordMcpRejectedCall(name, args, 'WEB_INVALID_REQUEST')
         onAfterToolCall?.()
         return { content: [{ type: 'text', text: 'Error: `maxResults` must be an integer.' }], isError: true }
       }
+      const rawMax = args.maxResults !== undefined ? args.maxResults : args.limit
       const maxResults = Number.isInteger(rawMax) ? Math.max(1, Math.min(20, rawMax)) : 8
       const result = await searchProvider.search({ query, maxResults }, signal)
       onAfterToolCall?.()
@@ -329,7 +332,7 @@ export function createMcpHandler({
       return rpcError(null, -32600, 'Invalid Request')
     }
     const { id, method, params } = msg
-    const isNotification = id === undefined || id === null
+    const isNotification = id === undefined
 
     if (msg.jsonrpc !== '2.0') {
       return isNotification ? null : rpcError(id, -32600, 'Invalid Request: jsonrpc must be "2.0"')
@@ -338,8 +341,8 @@ export function createMcpHandler({
       return isNotification ? null : rpcError(id, -32600, 'Invalid Request: missing method')
     }
 
-    if (method === 'notifications/initialized' || method === 'notifications/cancelled' || method.startsWith('notifications/')) {
-      return null
+    if (method.startsWith('notifications/')) {
+      return isNotification ? null : rpcError(id, -32601, `Method not found: ${method}`)
     }
     if (isNotification) {
       return null
@@ -432,7 +435,7 @@ export function startStdioMcpServer(deps, { stdin = process.stdin, stdout = proc
     // Handle MCP client cancellation notifications immediately by aborting the matching in-flight request.
     if (msg && typeof msg === 'object' && msg.method === 'notifications/cancelled') {
       const reqId = msg.params?.requestId
-      if (reqId !== undefined && reqId !== null) {
+      if (reqId !== undefined) {
         const controller = activeControllers.get(reqId)
         if (controller) {
           controller.abort(new Error(typeof msg.params?.reason === 'string' ? msg.params.reason : 'Cancelled by client'))
@@ -441,7 +444,7 @@ export function startStdioMcpServer(deps, { stdin = process.stdin, stdout = proc
       return
     }
 
-    const hasRequestId = msg && typeof msg === 'object' && msg.id !== undefined && msg.id !== null
+    const hasRequestId = msg && typeof msg === 'object' && msg.id !== undefined
     const controller = hasRequestId ? new AbortController() : null
     if (controller) {
       activeControllers.set(msg.id, controller)

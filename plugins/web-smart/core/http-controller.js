@@ -61,6 +61,25 @@ function jsonError(error) {
   )
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validateConfigPatchShape(patch) {
+  for (const section of ['search', 'fetch', 'extract', 'cache', 'mcp']) {
+    if (patch[section] !== undefined && !isPlainObject(patch[section])) {
+      throw new SmartWebError(`config.${section} must be a JSON object`, 'WEB_INVALID_REQUEST')
+    }
+  }
+  if (
+    isPlainObject(patch.search) &&
+    patch.search.googleGrounding !== undefined &&
+    !isPlainObject(patch.search.googleGrounding)
+  ) {
+    throw new SmartWebError('config.search.googleGrounding must be a JSON object', 'WEB_INVALID_REQUEST')
+  }
+}
+
 async function readJsonBody(request) {
   const maxBytes = 64 * 1024
   const declared = request.headers?.get?.('content-length')
@@ -339,6 +358,7 @@ export class WebSmartHttpController {
         : body
       // Defense-in-depth: disallow mutating filesystem paths over HTTP config patches.
       const patch = sanitizeConfigObject(rawPatch)
+      validateConfigPatchShape(patch)
       if (patch.cache && typeof patch.cache === 'object' && !Array.isArray(patch.cache)) {
         const { persistDir: _ignoredPersistDir, ...safeCache } = patch.cache
         patch.cache = safeCache
