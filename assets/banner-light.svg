@@ -93,7 +93,7 @@
     <rect x="0" y="315" width="1200" height="5" fill="url(#iridescent-light)" opacity="0.9"/>
 
     <!-- Center lockup -->
-    <g transform="translate(216, 86)">
+    <g transform="translate(278, 86)">
       <!-- Stylized DeepSeek-inspired whale + harness node emblem -->
       <g>
         <rect x="0" y="0" width="96" height="96" rx="26" fill="url(#emblem-grad-l)"/>
@@ -112,21 +112,21 @@
       </g>
 
       <!-- Connector mark -->
-      <g transform="translate(128, 48)" opacity="0.45">
+      <g transform="translate(132, 48)" opacity="0.45">
         <line x1="-10" y1="-10" x2="10" y2="10" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
         <line x1="10" y1="-10" x2="-10" y2="10" stroke="#334155" stroke-width="2.5" stroke-linecap="round"/>
       </g>
 
       <!-- YUZURU iridescent wordmark -->
-      <g transform="translate(172, 0)">
-        <text x="0" y="72" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="82" font-weight="900" letter-spacing="10" fill="url(#iridescent-light)">YUZURU</text>
-        <text x="0" y="72" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="82" font-weight="900" letter-spacing="10" fill="url(#sweep-l)">YUZURU</text>
+      <g transform="translate(174, 0)">
+        <text x="0" y="75" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="82" font-weight="900" letter-spacing="10" fill="url(#iridescent-light)">YUZURU</text>
+        <text x="0" y="75" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="82" font-weight="900" letter-spacing="10" fill="url(#sweep-l)">YUZURU</text>
       </g>
-
-      <!-- Subtitle -->
-      <text x="384" y="142" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="17" font-weight="600" letter-spacing="3.2" fill="#334155">DEEPSEEK HARNESS PLUGINS</text>
-      <text x="384" y="170" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="400" letter-spacing="0.6" fill="#64748b">visual ui  ·  cost &amp; quotas  ·  multi-agent hubs  ·  local voice  ·  mcp routing</text>
     </g>
+
+    <!-- Subtitle centered across full banner -->
+    <text x="600" y="232" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="4" fill="#334155">DEEPSEEK HARNESS PLUGINS</text>
+    <text x="600" y="260" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="400" letter-spacing="0.6" fill="#64748b">visual ui  ·  cost &amp; quotas  ·  multi-agent hubs  ·  local voice  ·  mcp routing</text>
 
     <!-- Status pill top-right -->
     <g transform="translate(1038, 26)">

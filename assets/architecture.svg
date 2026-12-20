@@ -14,7 +14,7 @@
     <style>
       .card { fill: #0f172a; fill-opacity: 0.04; stroke: #64748b; stroke-opacity: 0.25; stroke-width: 1; }
       .title { fill: #0f172a; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 14px; font-weight: 700; }
-      .items { fill: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+      .items { fill: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
       .bus { fill: #334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
       @media (prefers-color-scheme: dark) {
         .card { fill: #1e293b; fill-opacity: 0.45; stroke: #94a3b8; stroke-opacity: 0.22; }

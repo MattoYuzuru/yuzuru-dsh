@@ -23,35 +23,35 @@
 
 ### UI and daily flow
 
-| Plugin | Version | DSH | What it does |
-| --- | --- | --- | --- |
-| [`chat-ui`](plugins/chat-ui) | `0.3.2` | `^0.3.0-rc.1` | Visual blocks inside chat: editorial notes (`dsh-visual`), sandboxed Mermaid, ECharts charts, interactive calculators, and A2UI forms. |
-| [`daily-tasks`](plugins/daily-tasks) | `0.3.0` | `^0.3.0-rc.1` | Persistent daily checklist and planner with monthly history, Obsidian export, and `.ics` / Google / Outlook calendar sync. |
-| [`session-notify`](plugins/session-notify) | `0.4.1` | `^0.3.0-rc.1` | Completion and attention alerts with click-to-open navigation and bundled bell sounds (playback and focus are macOS-first). |
-| [`accent-theme`](plugins/accent-theme) | `0.1.0` | `^0.3.0-rc.1` | Minimal web tweak that recolors sidebar session completion dots to accent blue. |
+| Plugin | DSH | What it does |
+| --- | --- | --- |
+| [`chat-ui`](plugins/chat-ui) `0.3.2` | `0.3.x` | Visual blocks inside chat: editorial notes (`dsh-visual`), sandboxed Mermaid, ECharts charts, interactive calculators, and A2UI forms. |
+| [`daily-tasks`](plugins/daily-tasks) `0.3.0` | `0.3.x` | Persistent daily checklist and planner with monthly history, Obsidian export, and `.ics` / Google / Outlook calendar sync. |
+| [`session-notify`](plugins/session-notify) `0.4.1` | `0.3.x` | Completion and attention alerts with click-to-open navigation and bundled bell sounds (playback and focus are macOS-first). |
+| [`accent-theme`](plugins/accent-theme) `0.1.0` | `0.3.x` | Minimal web tweak that recolors sidebar session completion dots to accent blue. |
 
 ### Cost and quotas
 
-| Plugin | Version | DSH | What it does |
-| --- | --- | --- | --- |
-| [`session-cost`](plugins/session-cost) | `1.2.3` | `^0.3.0-rc.1` | Tracks token usage, prompt-cache savings, and estimated USD cost across a session and its subagent tree. |
-| [`model-quota`](plugins/model-quota) | `0.5.3` | `^0.3.0-rc.1` | Live rate-limit windows, balances, and budget indicator in the composer bar. Optional macOS helper source included. |
+| Plugin | DSH | What it does |
+| --- | --- | --- |
+| [`session-cost`](plugins/session-cost) `1.2.3` | `0.3.x` | Tracks token usage, prompt-cache savings, and estimated USD cost across a session and its subagent tree. |
+| [`model-quota`](plugins/model-quota) `0.5.3` | `0.3.x` | Live rate-limit windows, balances, and budget indicator in the composer bar. Optional macOS helper source included. |
 
 ### Agents and workflows
 
-| Plugin | Version | DSH | What it does |
-| --- | --- | --- | --- |
-| [`agent-hub`](plugins/agent-hub) | `0.3.7` | `^0.3.0-rc.1` | Connect ACP agents (Antigravity, Gemini CLI, OpenCode), Claude Code, Codex, OpenAI-compatible APIs, and CLI tools as orchestrators or subagents. |
-| [`verified-ralph`](plugins/verified-ralph) | `0.5.2` | `^0.3.0-rc.1` | Runs fresh implementer and read-only reviewer rounds in a Git worktree gated by acceptance checks. |
-| [`llm-antigravity`](plugins/llm-antigravity) | `0.1.0` | `>=0.2.2-rc.5 <0.3.0` | Exposes Google Antigravity agents as a DSH model route over stdio ACP (`agy acp --sandbox`). |
-| [`antigravity-acp`](plugins/antigravity-acp) | `0.1.0` | `0.2.2-rc.5` | Minimal YAML bundle that registers `subagent_antigravity` via `agy acp --sandbox`. |
+| Plugin | DSH | What it does |
+| --- | --- | --- |
+| [`agent-hub`](plugins/agent-hub) `0.3.7` | `0.3.x` | Connect ACP agents (Antigravity, Gemini CLI, OpenCode), Claude Code, Codex, OpenAI-compatible APIs, and CLI tools as orchestrators or subagents. |
+| [`verified-ralph`](plugins/verified-ralph) `0.5.2` | `0.3.x` | Runs fresh implementer and read-only reviewer rounds in a Git worktree gated by acceptance checks. |
+| [`llm-antigravity`](plugins/llm-antigravity) `0.1.0` | `0.2.2` | Exposes Google Antigravity agents as a DSH model route over stdio ACP (`agy acp --sandbox`). |
+| [`antigravity-acp`](plugins/antigravity-acp) `0.1.0` | `0.2.2` | Minimal YAML bundle that registers `subagent_antigravity` via `agy acp --sandbox`. |
 
 ### Tools and audio
 
-| Plugin | Version | DSH | What it does |
-| --- | --- | --- | --- |
-| [`mcp-router`](plugins/mcp-router) | `0.1.0` | `^0.3.0-rc.1` | Progressive meta-MCP gateway that collapses large tool schemas into three static tools (`catalog`, `search_tools`, `call`) with lazy pooling and scope guards. |
-| [`voice-whisper`](plugins/voice-whisper) | `0.7.1` | `^0.3.0-rc.1` | Local speech-to-text dictation (Whisper, Parakeet MLX, GigaAM) with self-learning dictionary and optional local LLM cleanup. |
+| Plugin | DSH | What it does |
+| --- | --- | --- |
+| [`mcp-router`](plugins/mcp-router) `0.1.0` | `0.3.x` | Progressive meta-MCP gateway that collapses large tool schemas into three static tools (`catalog`, `search_tools`, `call`) with lazy pooling and scope guards. |
+| [`voice-whisper`](plugins/voice-whisper) `0.7.1` | `0.3.x` | Local speech-to-text dictation (Whisper, Parakeet MLX, GigaAM) with self-learning dictionary and optional local LLM cleanup. |
 
 ## Install
 
