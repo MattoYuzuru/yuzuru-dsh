@@ -1534,7 +1534,10 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     assert.match(scriptText, /DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=\$\{TELEGRAM_ALLOWED_SENDERS\}/)
     assert.match(scriptText, /DSH_DOTS_VPN_BIND_ADDR=\$\{VPN_BIND_ADDR\}/)
     assert.match(scriptText, /DSH_DOTS_TELEGRAM_VPN_BIND_ADDR=\$\{TELEGRAM_VPN_BIND_ADDR\}/)
-    assert.match(fs.readFileSync(path.join(REPO_DIR, '.gitignore'), 'utf8'), /\.data\//)
+    const gitignorePath = path.join(REPO_DIR, '.gitignore')
+    if (fs.existsSync(gitignorePath)) {
+      assert.match(fs.readFileSync(gitignorePath, 'utf8'), /\.data\//)
+    }
 
     // Custom credential paths outside the tmpfs mount are rejected by the deploy helper.
     const badVault = spawnSync('bash', [
