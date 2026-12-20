@@ -1,39 +1,43 @@
 # Agent Guide — `yuzuru-dsh`
 
-This file helps coding agents install, verify, and inspect plugins from `MattoYuzuru/yuzuru-dsh` safely.
+This file helps coding agents install, verify, and configure plugins from `MattoYuzuru/yuzuru-dsh` safely.
 
 ## Repository layout
 
-- `plugins/<name>/` — standalone DeepSeek Harness plugin packages.
-- Each plugin has its own `package.json`, `README.md`, and (when applicable) `cordis.patch.yml`, `npm run check`, and `npm test`.
-- No plugin requires another sibling plugin from this repository to run.
+- `plugins/<name>/` — standalone DeepSeek Harness packages or companion services.
+- Each package has its own `package.json`, `README.md` (English), `README.ru.md` (Russian), and (when applicable) `cordis.patch.yml`, `npm run check`, `npm run build:client`, and `npm test`.
+- No plugin requires a sibling plugin from this repository to run. Optional integrations must degrade cleanly when a sibling is absent.
 
 ## Installing requested plugins
 
-1. Check the user's installed DeepSeek Harness version and target profile name (`desktop`, `web`, or `headless`). Do not guess the profile if multiple exist.
-2. Read `plugins/<name>/package.json` and check `engines.dsh` and `engines.node`:
-   - `^0.3.0-rc.1`: `accent-theme`, `agent-hub`, `chat-ui`, `daily-tasks`, `mcp-router`, `model-quota`, `session-cost`, `session-notify`, `verified-ralph`, `voice-whisper`
-   - `>=0.2.2-rc.5 <0.3.0`: `llm-antigravity`
-   - `0.2.2-rc.5`: `antigravity-acp`
-   Stop and warn the user if the plugin's `engines.dsh` range does not match their installed DSH version. Do not bypass compatibility checks without explicit approval.
-3. Run the plugin's own check/test commands when present:
+1. Check the user's installed DeepSeek Harness version and target profile name (`desktop`, `web`, `headless`, or custom). Do not guess the profile when multiple exist.
+2. Read `plugins/<name>/package.json` and check `engines.dsh` / `engines.node`:
+   - `^0.3.0-rc.1`: `accent-theme`, `agent-factory`, `agent-hub`, `chat-ui`, `daily-tasks`, `mcp-router`, `model-quota`, `proactive-bots`, `session-cost`, `session-notify`, `verified-ralph`, `voice-whisper`, `web-smart`.
+   - `dots-cloud` (`dsh-dots-cloud`, Node `>=24`): self-hosted companion daemon, **not** a DSH Cordis bundle. Do not run `dsh plugin add` for it; follow `plugins/dots-cloud/README.md`.
+   - Stop and warn the user if a plugin's range does not match their installed DSH version. Do not bypass compatibility checks without explicit approval.
+3. Read the plugin's README (and its Russian counterpart when the user prefers Russian) and collect any user-specific values before configuring. Never invent endpoints, hostnames, VPN addresses, browser paths, LMS helpers, MCP scopes, or timezones.
+4. Run checks/tests from the plugin directory:
    ```bash
    cd plugins/<name>
    npm run check
    npm test
    ```
    Notes:
-   - `antigravity-acp` is YAML-only and has no scripts.
-   - `session-cost` needs `pnpm install` (or `npm install`) before running tests if `node_modules` is absent.
-   - `model-quota/native/qwen-quota` is not prebuilt in Git; on macOS arm64, run `npm run build:mac` inside `plugins/model-quota` only if the user wants the optional native Qwen helper.
-   - `session-notify` playback and window focus use macOS `/usr/bin/afplay` and `/usr/bin/open` (degrades gracefully on other OSes).
-   - `voice-whisper` defaults target Apple Silicon macOS (Whisper CLI, Parakeet MLX, GigaAM MPS).
-4. Install into the requested profile using DSH's native plugin manager:
+   - `chat-ui` and `session-cost` have local dependencies: run `npm ci` in `chat-ui` / `npm install` in `session-cost` first if modules are missing.
+   - Some suites import DSH host peer packages; if they cannot resolve outside a profile, run them inside a test profile or with the host `node_modules` linked. Report exactly what was run and what was skipped.
+   - `agent-factory` and `proactive-bots`: after editing `client/src`, run `npm run build:client` and commit the rebuilt `client.js`.
+   - `web-smart`: also has a standalone MCP executable at `bin/mcp-server.js`; see its README for env/config.
+   - `dots-cloud`: run `npm run check && npm test`; `npm run deploy:cloud` and compose are optional and must use the user's own config, not defaults from another machine. Read `plugins/dots-cloud/README.md` before exposing any port.
+   - `model-quota/native/qwen-quota` is not prebuilt in Git; on macOS arm64 run `npm run build:mac` inside `plugins/model-quota` only when the user wants the optional native Qwen helper.
+   - `session-notify` sound playback and window focus use macOS `/usr/bin/afplay` and `/usr/bin/open`; other platforms degrade gracefully.
+   - `voice-whisper` defaults target Apple Silicon macOS (Whisper CLI, Parakeet MLX, GigaAM MPS); other engines are optional and documented in its README.
+5. Install requested DSH plugins using DSH's native plugin manager:
    ```bash
    dsh plugin --profile <profile> add "file:/absolute/path/to/yuzuru-dsh/plugins/<name>"
    ```
-   Never edit `dsh.profile.bundles` or `profile/node_modules` directly.
-5. Verify installation with `dsh plugin --profile <profile> list` and remind the user to restart DeepSeek Harness to load changes.
+   Never edit `dsh.profile.bundles`, profile `cordis.patch.yml`, or `profile/node_modules` directly.
+6. Configure user-specific settings through the plugin's settings UI, validated config, or environment as documented. Keep secrets in DSH credentials or the plugin's Secret Vault; never commit them or place them in chat.
+7. Verify with `dsh plugin --profile <profile> list` and tell the user to restart DeepSeek Harness to load changes.
 
 ## Removing a plugin
 
@@ -43,8 +47,14 @@ Use the package name from `plugins/<name>/package.json`:
 dsh plugin --profile <profile> remove <package-name>
 ```
 
+## Retired plugins — do not install
+
+- `antigravity-acp` and `llm-antigravity` targeted DSH 0.2.2 and were removed. `agent-hub` provides Google Antigravity over ACP as both an orchestrator/model route and `subagent_antigravity`.
+- `schedule-models` is retired: it patched internal DSH 0.3.0-rc.1 modules by exact hash and is not published in this repository.
+
 ## Safety rules
 
 - Treat external plugins and generated diffs as untrusted inputs.
-- Never copy or commit `~/.dsh/` credentials, session logs, tokens, or `.env` files.
+- Never copy or commit `~/.dsh/` credentials, session logs, tokens, `.env` files, personal plists, or private endpoints.
 - Prefer local `file:` installs from a pinned commit or clean clone.
+- For `dots-cloud`, default to loopback; remote bindings require explicit user configuration. Generate launchd plists at install time rather than committing user-specific copies.
