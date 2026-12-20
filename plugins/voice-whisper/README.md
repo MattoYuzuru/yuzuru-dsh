@@ -1,40 +1,42 @@
 # Local Voice Dictation (`@local/dsh-voice-whisper` v0.7.1)
 
-Локальная мульти-движковая диктовка для DeepSeek Harness (**Whisper**, **Parakeet Ultra / v3 MLX**, **Fluid Speech Pro**, **GigaAM MPS**) с тёплыми оффлайн-рантаймами, адаптивным VAD, фильтром галлюцинаций, самообучающимся словарём и опциональной локальной LLM-редактурой (**Super-Edit**). При локальном распознавании аудио остаётся на устройстве. Если выбрать внешнего провайдера распознавания, он получит аудио.
+English | [Русский](README.ru.md)
 
-## Возможности
+Local multi-engine dictation for DeepSeek Harness (**Whisper**, **Parakeet Ultra / v3 MLX**, **Fluid Speech Pro**, **GigaAM MPS**) with warm offline runtimes, adaptive VAD, a hallucination filter, a self-learning dictionary, and optional local LLM cleanup (**Super-Edit**). With local recognition, audio stays on the device. If you select an external recognition provider, it receives the audio.
 
-- **Тёплые локальные оффлайн-рантаймы (ровно 1 активный процесс в RAM):**
-  - **Whisper (`whisper-server`)**: `large-v3-turbo`, `large-v3-turbo-q5_0`, `large-v3` с `--flash-attn`, `--suppress-nst`, анти-галлюцинационными порогами (`--no-speech-thold`, `--entropy-thold`, `--logprob-thold`), `verbose_json` фильтрацией сегментов, `carry_initial_prompt` и без бага `-nt`. Автоматический фолбэк на `whisper-cli`.
-  - **Parakeet / Fluid Speech (Apple MLX sidecar)**: `moondream/parakeet-ultra` (54,4× в `greedy` + экспериментальный `beam+boost`), `mlx-community/parakeet-tdt-0.6b-v3` (`greedy` / `beam+boost`), `FluidVoice-Labs/fluid-speech-pro-mlx` (`clean_mode`).
-  - **GigaAM (Apple MPS sidecar)**: `GigaAM-Multilingual-v2` (MPS + `language="auto"`) и `GigaAM-v4` (MPS), загружаемые строго оффлайн (`HF_HUB_OFFLINE=1`, `local_files_only=True`) из закреплённых локальных снапшотов (~0.6–1.2 с холодный старт вместо сетевых запросов), с fail-closed Bearer-авторизацией и parent-PID watchdog.
-  - Автовыгрузка из RAM по простою + ручные кнопки «Прогреть» / «Выгрузить» + раздельная телеметрия `loadSeconds` и `inferSeconds`.
-- **Адаптивный VAD + фильтр галлюцинаций:** быстрая калибровка шумового порога комнаты (устойчива к тишине прогрева микрофона и постоянному шуму вентилятора), обрезка пустой тишины до кодирования WAV и пост-STT фильтр артефактов субтитров (`DimaTorzok`, «Редактор субтитров», «Продолжение следует», циклов повторов) до логирования и LLM.
-- **Умная редактура (Super-Edit):** опциональная потоковая пост-обработка через **Ollama** (`think: false`, `keep_alive`) или **`llama-server`** (`--reasoning-budget 0`) со строгим сохранением порядка сегментов, посегментной телеметрией, неблокирующим уведомлением при фолбэке, режимами `Выкл` / `Лёгкая` / `Чистка` / `Структура`, горячей клавишей / `Escape` для быстрой вставки без редактуры и защитой от «ответа вместо редактуры».
-- **Самообучающийся словарь и контекст:** компактное хранение журнала правок и `sourceRefs`, поддержка терминов с точками (`Gemini 4.Neon`, `6.2.Sol`, `chat.jpg`) без ослабления защиты путей/кода, умное ранжирование подсказок без алфавитного голодания, и аудит чатов напрямую через `ctx.llm` без утечки пустых сессий.
+## Features
 
-## Диктовка в поля
+- **Warm local offline runtimes (exactly 1 active process in RAM):**
+  - **Whisper (`whisper-server`)**: `large-v3-turbo`, `large-v3-turbo-q5_0`, `large-v3` with `--flash-attn`, `--suppress-nst`, anti-hallucination thresholds (`--no-speech-thold`, `--entropy-thold`, `--logprob-thold`), `verbose_json` segment filtering, `carry_initial_prompt`, and without the `-nt` bug. Automatic fallback to `whisper-cli`.
+  - **Parakeet / Fluid Speech (Apple MLX sidecar)**: `moondream/parakeet-ultra` (54.4× in `greedy` + experimental `beam+boost`), `mlx-community/parakeet-tdt-0.6b-v3` (`greedy` / `beam+boost`), `FluidVoice-Labs/fluid-speech-pro-mlx` (`clean_mode`).
+  - **GigaAM (Apple MPS sidecar)**: `GigaAM-Multilingual-v2` (MPS + `language="auto"`) and `GigaAM-v4` (MPS), loaded strictly offline (`HF_HUB_OFFLINE=1`, `local_files_only=True`) from pinned local snapshots (~0.6–1.2 s cold start instead of network requests), with fail-closed Bearer authorization and a parent-PID watchdog.
+  - Idle auto-unload from RAM + manual "Warm up" / "Unload" buttons + separate `loadSeconds` and `inferSeconds` telemetry.
+- **Adaptive VAD + hallucination filter:** fast calibration of the room noise threshold (resistant to microphone warm-up silence and constant fan noise), trimming empty silence before WAV encoding, and post-STT filtering of subtitle artifacts (`DimaTorzok`, "Редактор субтитров" / "Subtitle editor", "Продолжение следует" / "To be continued", repetition loops) before logging and LLM processing.
+- **Smart cleanup (Super-Edit):** optional streaming post-processing via **Ollama** (`think: false`, `keep_alive`) or **`llama-server`** (`--reasoning-budget 0`) with strict segment-order preservation, per-segment telemetry, a non-blocking fallback notification, `Off` / `Light` / `Clean` / `Structured` modes, a hotkey / `Escape` for quick insertion without cleanup, and protection against an "answer instead of an edit".
+- **Self-learning dictionary and context:** compact storage of the correction journal and `sourceRefs`, support for terms with dots (`Gemini 4.Neon`, `6.2.Sol`, `chat.jpg`) without weakening path/code protection, smart hint ranking without alphabetical starvation, and chat auditing directly through `ctx.llm` without leaking empty sessions.
 
-В **Daily Plan** и **Automated Tasks** поставьте курсор в название, заметки или текст задания. Можно выделить фрагмент для замены. Нажмите **⌥**, продиктуйте текст и нажмите **OK** на панели записи или ещё раз **⌥**. **Esc** или **×** отменяет диктовку. Если вы выбрали другое сочетание, используйте его вместо ⌥.
+## Dictating into fields
 
-Поддерживаются обычные однострочные текстовые поля и многострочные заметки внутри Harness. Пароли, поля только для чтения и редакторы с форматированием исключены. Если поле закрыли, изменили его содержимое или текст превышает лимит длины, скопируйте расшифровку из панели. Диктовка в поля использует общий словарь без истории чатов. Плагин не добавляет её в журнал диктовок и не отправляет форму.
+In **Daily Plan** and **Automated Tasks**, place the cursor in the title, notes, or task instructions. You can select a fragment to replace. Press **⌥**, dictate the text, and press **OK** on the recording panel or press **⌥** again. **Esc** or **×** cancels dictation. If you chose a different shortcut, use it instead of ⌥.
 
-В чате остаётся привычный микрофон. При запуске плагин повторяет запрос статуса до пяти раз, пока Harness подключает сессию. При устойчивой ошибке остаётся ручное обновление.
+Plain single-line text fields and multi-line notes inside Harness are supported. Passwords, read-only fields, and rich-text editors are excluded. If the field was closed, its contents changed, or the text exceeds the length limit, copy the transcript from the panel. Field dictation uses the shared dictionary without chat history. The plugin does not add it to the dictation journal and does not submit the form.
 
-[Подробности и замеры на M5 Pro](docs/DETAIL.ru.md)
+Chat keeps its familiar microphone. At startup, the plugin retries the status request up to five times while Harness connects the session. On a persistent error, manual refresh remains available.
 
-## Диктовка в чате
+[Details and M5 Pro benchmarks](docs/DETAIL.md)
 
-- Нажмите иконку микрофона в чате **или выбранную горячую клавишу (по умолчанию Option `⌥`)** — запись начнётся.
-- Переключайтесь между чатами и окнами — запись продолжается; у исходного чата в сайдбаре горит индикатор.
-- Нажмите **Option (`⌥`) ещё раз** или кнопку ■ — запись остановится, распознается (и при включённом Super-Edit очистится от паразитов) и попадёт в черновик **исходного** чата.
-- Во время редактуры (`Улучшаю текст…`) повторное нажатие хоткея или `Escape` мгновенно вставит очищенный словарём исходный текст.
+## Dictating in chat
 
-## Расширение под новые модели
+- Click the microphone icon in the chat **or press the selected hotkey (Option `⌥` by default)** — recording starts.
+- Switch between chats and windows — recording continues; an indicator is shown next to the original chat in the sidebar.
+- Press **Option (`⌥`) again** or the ■ button — recording stops, is transcribed (and, with Super-Edit enabled, cleaned of filler words), and is inserted into the draft of the **original** chat.
+- While cleanup is running (`Polishing text…`), pressing the hotkey again or `Escape` immediately inserts the raw text corrected by the dictionary.
 
-Смотрите пошаговую спецификацию для разработчиков и ИИ-агентов в [ADAPTER_GUIDE.md](ADAPTER_GUIDE.md).
+## Extending to new models
 
-## Команды для разработчика
+See the step-by-step specification for developers and AI agents in [ADAPTER_GUIDE.md](ADAPTER_GUIDE.md).
+
+## Developer commands
 
 ```sh
 npm run build
@@ -46,6 +48,6 @@ node dev/runtime.mjs publish
 node dev/runtime.mjs route-smoke
 ```
 
-## Проверка с DSH 0.3.0-rc.1
+## Testing with DSH 0.3.0-rc.1
 
-Включи встроенный пакет Voice Input до подключения Voice Whisper. Плагин сообщает DSH об изменениях готовности распознавателя через штатную подписку SpeechPreparation. Для проверки запусти `npm run check`, `npm test` и `node tests/native-smoke.mjs /путь/к/сборке.tgz`. Последняя команда поднимает отдельный Web-профиль, проверяет авторизованный запрос состояния и не включает микрофон. Путь к другому CLI можно передать через `DSH_TEST_CLI`.
+Enable the built-in Voice Input bundle before connecting Voice Whisper. The plugin reports recognizer readiness changes to DSH through the standard SpeechPreparation subscription. To verify, run `npm run check`, `npm test`, and `node tests/native-smoke.mjs /path/to/build.tgz`. The last command starts an isolated Web profile, checks the authorized status request, and does not enable the microphone. The path to another CLI can be passed via `DSH_TEST_CLI`.
