@@ -932,6 +932,7 @@ export class BotRunner {
     prompt,
     replyTo = null,
     recentHistory = [],
+    historyTainted = false,
     selfAwareness = '',
     attachments = [],
     settings = null,
@@ -964,9 +965,9 @@ export class BotRunner {
     }
 
     let fastTainted = false;
-    // Conversation history (including prior assistant turns / voice summaries) is treated as
-    // untrusted data; any history taints the fast reply and subsequent memory ingestion.
-    if (Array.isArray(recentHistory) && recentHistory.length > 0) fastTainted = true;
+    // Ordinary prior assistant replies are normal conversation, not untrusted external input.
+    // Only voice-call summaries or messages explicitly marked tainted taint the fast reply.
+    if (historyTainted) fastTainted = true;
     const brevityDirective = buildBrevityToneDirective({ bot, settings });
     const allowMultiLane = Boolean(!wantsRawJson(prompt) && this.servicesRef?.laneManager && !pinnedRoute
       && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1
@@ -1208,10 +1209,14 @@ export class BotRunner {
     const recentChat = !blind && this.repository?.listChatMessages
       ? await this.repository.listChatMessages(bot.id, { limit: 16 }).catch(() => [])
       : [];
-    const historyHasUntrustedSummary = recentChat.some(m => m?.role === 'call_summary' || m?.role === 'assistant' || m?.metadata?.tainted === true);
-    const historyLines = recentChat
+    // Real conversation history only: exclude the current run's own ack/progress/status rows.
+    const conversationHistory = recentChat
       .filter(m => !runId || m?.runId !== runId)
-      .filter(m => m && (m.text || m.callMeta?.summary) && isConversationTurn(m))
+      .filter(m => m && (m.text || m.callMeta?.summary) && isConversationTurn(m));
+    const historyHasUntrustedSummary = conversationHistory.some(
+      m => m?.role === 'call_summary' || m?.metadata?.tainted === true || m?.tainted === true,
+    );
+    const historyLines = conversationHistory
       .slice(-14)
       .map((m) => {
         if (m.role === 'call_summary') {
@@ -1958,18 +1963,22 @@ export class BotRunner {
       let typingStatusLabel = isDirectUser ? (/[А-Яа-яЁё]/u.test(prompt) ? 'Думает и проверяет…' : 'Thinking & using tools…') : `Running ${bot.name}…`;
 
       if (twoBeatEnabled) {
-        const recentForFast = this.repository?.listChatMessages
+        const recentForFastMessages = this.repository?.listChatMessages
           ? (await this.repository.listChatMessages(bot.id, { limit: 12 }).catch(() => []))
               .filter(m => m && m.runId !== runId && m.text && isConversationTurn(m))
-              .slice(-10)
-              .map(m => (m.role === 'call_summary'
-                ? `[Voice Call Summary] ${String(m.text).slice(0, 400)}`
-                : `${m.role === 'user' ? 'User' : bot.name}: ${String(m.text).slice(0, 400)}`))
           : [];
+        const historyTaintedForFast = recentForFastMessages.some(
+          m => m.role === 'call_summary' || m.metadata?.tainted === true || m.tainted === true,
+        );
+        const recentForFast = recentForFastMessages
+          .slice(-10)
+          .map(m => (m.role === 'call_summary'
+            ? `[Voice Call Summary] ${String(m.text).slice(0, 400)}`
+            : `${m.role === 'user' ? 'User' : bot.name}: ${String(m.text).slice(0, 400)}`));
         // A cold voice-engine inventory or an unresponsive reflex provider must not block chat.
         const fastSignal = AbortSignal.any([runController.signal, AbortSignal.timeout(this.fastBeatTimeoutMs)]);
         beat1 = await awaitWithSignal(this.runChatFastBeat({
-          bot, prompt, replyTo, recentHistory: recentForFast,
+          bot, prompt, replyTo, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
           selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
           attachments: trustedAttachments, settings: effectiveSettings, signal: fastSignal,
         }), fastSignal).catch(() => null);
@@ -2227,7 +2236,7 @@ export class BotRunner {
           dryRun: effectiveDryRun,
           readOnly: effectiveDryRun || attachmentReview,
           riskTier: requestedRiskTier,
-          tainted: Boolean(triageSignal?.tainted),
+          tainted: Boolean(sourceTaint || triageSignal?.tainted || beat1?.tainted),
           priorAckText,
           attachments: trustedAttachments,
           settings: effectiveSettings,
