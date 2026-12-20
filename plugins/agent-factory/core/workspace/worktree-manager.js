@@ -3,11 +3,11 @@ import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { runGit } from './snapshot.js';
-import { ensureSafeDirectoryChain } from './safe-paths.js';
+import { ensureSafeDirectoryChain, ensureSafeFactoryPath } from './safe-paths.js';
 
 const MAX_CONFLICT_EXCERPT_BYTES = 12_000;
 const MAX_CONFLICT_FILES = 40;
-const MAX_CONFLICT_BUNDLE_CHARS = 128 * 1024;
+const MAX_CONFLICT_BUNDLE_BYTES = 128 * 1024;
 
 function isContainedPath(root, target) {
   const rel = relative(root, target);
@@ -130,10 +130,10 @@ export class WorktreeManager {
         await runGit(this.repoRoot, ['worktree', 'prune'], { signal }).catch(() => {});
         await runGit(this.repoRoot, ['branch', '-D', baselineBranch], { signal }).catch(() => {});
         await runGit(this.repoRoot, ['worktree', 'add', '-b', baselineBranch, baselineDir, this.baseHead], { signal });
-        const patchFile = join(this.baseDir, '.baseline-shared.patch');
-        await writeFile(patchFile, this.baselinePatch);
+        const patchFile = join(this.baseDir, `.baseline-shared.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.patch`);
+        await writeFile(patchFile, this.baselinePatch, { flag: 'wx', mode: 0o600 });
         try {
-          await runGit(baselineDir, ['apply', '--allow-empty', patchFile], { signal });
+          await runGit(baselineDir, ['apply', '--allow-empty', '--', patchFile], { signal });
           await runGit(baselineDir, ['add', '-A', '--', '.', ':!.dsh-factory'], { signal }).catch(async () => {
             await runGit(baselineDir, ['add', '-A'], { signal });
           });
@@ -237,16 +237,21 @@ export class WorktreeManager {
     const liveConflicts = [];
     if (unmergedPaths.length > 0) {
       const fileBundles = [];
-      let includedChars = 0;
+      let includedBytes = 0;
       let omittedFiles = 0;
       for (const path of unmergedPaths) {
-        if (fileBundles.length >= MAX_CONFLICT_FILES || includedChars >= MAX_CONFLICT_BUNDLE_CHARS) {
+        if (fileBundles.length >= MAX_CONFLICT_FILES || includedBytes >= MAX_CONFLICT_BUNDLE_BYTES) {
           omittedFiles++;
           continue;
         }
         const content = await readWorktreeConflictFile(dir, path);
+        const contentBytes = Buffer.byteLength(content, 'utf8');
+        if (fileBundles.length > 0 && includedBytes + contentBytes > MAX_CONFLICT_BUNDLE_BYTES) {
+          omittedFiles++;
+          continue;
+        }
         fileBundles.push({ path, branch: 'in-progress', excerpt: content });
-        includedChars += content.length;
+        includedBytes += contentBytes;
       }
       liveConflicts.push({
         branchNodeId: 'in-progress',
@@ -308,20 +313,25 @@ export class WorktreeManager {
           .toString('utf8');
         const conflictPaths = unmergedRaw.split('\n').filter(Boolean);
         const fileBundles = [];
-        let includedChars = 0;
+        let includedBytes = 0;
         let omittedFiles = 0;
         for (const path of conflictPaths) {
-          if (fileBundles.length >= MAX_CONFLICT_FILES || includedChars >= MAX_CONFLICT_BUNDLE_CHARS) {
+          if (fileBundles.length >= MAX_CONFLICT_FILES || includedBytes >= MAX_CONFLICT_BUNDLE_BYTES) {
             omittedFiles++;
             continue;
           }
           const content = await readWorktreeConflictFile(dir, path);
+          const contentBytes = Buffer.byteLength(content, 'utf8');
+          if (fileBundles.length > 0 && includedBytes + contentBytes > MAX_CONFLICT_BUNDLE_BYTES) {
+            omittedFiles++;
+            continue;
+          }
           fileBundles.push({
             path,
             branch: target.nodeId,
             excerpt: content,
           });
-          includedChars += content.length;
+          includedBytes += contentBytes;
         }
         conflicts.push({
           branchNodeId: target.nodeId,
@@ -433,11 +443,12 @@ export class WorktreeManager {
     if (patch.length === 0) {
       return { mode: 'working-tree', applied: false, patchBytes: 0 };
     }
-    const patchFile = join(this.baseDir, '.final-delivery.patch');
-    await writeFile(patchFile, patch);
+    await ensureSafeFactoryPath(this.baseDir, { create: false });
+    const patchFile = join(this.baseDir, `.final-delivery.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.patch`);
+    await writeFile(patchFile, patch, { flag: 'wx', mode: 0o600 });
     try {
-      await runGit(this.repoRoot, ['apply', '--3way', patchFile], { signal }).catch(async () => {
-        await runGit(this.repoRoot, ['apply', patchFile], { signal });
+      await runGit(this.repoRoot, ['apply', '--3way', '--', patchFile], { signal }).catch(async () => {
+        await runGit(this.repoRoot, ['apply', '--', patchFile], { signal });
       });
     } finally {
       await rm(patchFile, { force: true }).catch(() => {});

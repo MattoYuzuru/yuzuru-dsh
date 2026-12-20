@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ValidationError } from '../domain/errors.js';
 
 export function isPathInside(root, target) {
@@ -135,4 +135,47 @@ export function ensureSafeDirectoryChainSync(base, segments, { create = false } 
     }
   }
   return { path: current, exists: allExist, base: baseResolved, baseReal };
+}
+
+
+/**
+ * Validate (and optionally create) any path whose components include the standard
+ * `.dsh-factory/runs|worktrees` or `dsh-factory/runs|worktrees` marker chain.
+ * Validates every component below the owning workspace/temp base, rejecting symlinks.
+ * For generic test paths without a factory marker, validates the final directory itself
+ * (and its parent chain below the parent) without following symlinks.
+ */
+export async function ensureSafeFactoryPath(targetPath, { create = false } = {}) {
+  const resolved = resolve(String(targetPath ?? ''));
+  const parts = resolved.split(sep).filter(Boolean);
+  let markerIndex = -1;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if ((parts[i] === '.dsh-factory' || parts[i] === 'dsh-factory') && (parts[i + 1] === 'runs' || parts[i + 1] === 'worktrees')) {
+      markerIndex = i;
+      break;
+    }
+  }
+  if (markerIndex >= 0) {
+    const base = resolve(sep, ...parts.slice(0, markerIndex));
+    return ensureSafeDirectoryChain(base, parts.slice(markerIndex), { create });
+  }
+  const parent = dirname(resolved);
+  return ensureSafeDirectoryChain(parent, [basename(resolved)], { create });
+}
+
+export function ensureSafeFactoryPathSync(targetPath) {
+  const resolved = resolve(String(targetPath ?? ''));
+  const parts = resolved.split(sep).filter(Boolean);
+  let markerIndex = -1;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if ((parts[i] === '.dsh-factory' || parts[i] === 'dsh-factory') && (parts[i + 1] === 'runs' || parts[i + 1] === 'worktrees')) {
+      markerIndex = i;
+      break;
+    }
+  }
+  if (markerIndex >= 0) {
+    const base = resolve(sep, ...parts.slice(0, markerIndex));
+    return ensureSafeDirectoryChainSync(base, parts.slice(markerIndex), { create: false });
+  }
+  return ensureSafeDirectoryChainSync(dirname(resolved), [basename(resolved)], { create: false });
 }

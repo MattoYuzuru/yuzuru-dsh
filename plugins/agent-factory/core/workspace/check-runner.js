@@ -185,7 +185,8 @@ function validateJsonSchema(data, schema, path = '$', errors = []) {
     }
   }
   if (Array.isArray(schema.enum) && !schema.enum.includes(data)) {
-    errors.push(`${path}: value ${JSON.stringify(data)} not in enum ${JSON.stringify(schema.enum)}`);
+    // Never echo raw artifact values into check tails/prompts (they may contain secrets).
+    errors.push(`${path}: value of type ${data === null ? 'null' : typeof data} not in enum ${JSON.stringify(schema.enum)}`);
   }
   if (typeof data === 'string') {
     if (Number.isInteger(schema.minLength) && data.length < schema.minLength) {
@@ -266,7 +267,8 @@ async function runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, 
       const combined = redactSecrets([stdout.trimEnd(), stderr.trim() ? `[stderr]\n${stderr.trimEnd()}` : ''].filter(Boolean).join('\n'));
       const runnerFailed = Boolean(res.sandbox?.runnerFailed);
       const sandboxInfo = res.sandbox && typeof res.sandbox === 'object' ? res.sandbox : null;
-      const sandboxMissing = !sandboxInfo || typeof sandboxInfo.mode !== 'string';
+      const VALID_SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
+      const sandboxMissing = !sandboxInfo || typeof sandboxInfo.mode !== 'string' || !VALID_SANDBOX_MODES.has(sandboxInfo.mode);
       if (sandboxMissing) {
         return {
           kind: 'shell',
@@ -526,9 +528,10 @@ export async function runChecks(checks, {
   const results = [];
   for (const check of list) {
     signal?.throwIfAborted?.();
+    let result;
     if (check.kind === 'shell' || (!check.kind && check.command)) {
       if (allowShell === false) {
-        results.push({
+        result = {
           kind: 'shell',
           name: check.name,
           passed: true,
@@ -538,13 +541,17 @@ export async function runChecks(checks, {
           denied: false,
           durationMs: 0,
           outputTail: 'Skipped shell check: shell execution disabled by intake permissions (allowRunServers=false).',
-        });
+        };
       } else {
-        results.push(await runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, allowUnsandboxedShell }));
+        result = await runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, allowUnsandboxedShell });
       }
     } else {
-      results.push(await runJsValidator(check, { cwd, sourceRoot, maxOutputBytes }));
+      result = await runJsValidator(check, { cwd, sourceRoot, maxOutputBytes });
     }
+    if (typeof result?.outputTail === 'string' && result.outputTail) {
+      result = { ...result, outputTail: trimTail(redactSecrets(result.outputTail), maxOutputBytes) };
+    }
+    results.push(result);
   }
   return results;
 }

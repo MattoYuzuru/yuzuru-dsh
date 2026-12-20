@@ -190,7 +190,7 @@ export function detectQuotaOrRateLimitBanner(rawText = '', { strict = false, max
   return {
     matched: true,
     kind,
-    resetIn,
+    resetIn: resetIn ? redactSecrets(resetIn) : null,
     snippet: redactSecrets(snippet),
   };
 }

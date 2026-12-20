@@ -1,8 +1,9 @@
-import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { ValidationError } from '../domain/errors.js';
 import { ensureSafeRunSubdir } from '../workspace/artifact-browser.js';
+import { ensureSafeFactoryPath } from '../workspace/safe-paths.js';
 import { findReadyNodes, isGraphTerminal, validateAndNormalizeGraph } from '../domain/graph-validator.js';
 import { LIMIT_MODES, normalizeModelRoute, normalizeProviderQuotaLimits, sanitizeId } from '../domain/schemas.js';
 import { runGit } from '../workspace/snapshot.js';
@@ -26,9 +27,14 @@ const DEBOUNCED_PERSIST_MS = 1_500;
 const MAX_SAFE_TIMER_MS = 2_147_483_000;
 
 async function writeFileAtomic(targetPath, text) {
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  await writeFile(tmpPath, text, 'utf8');
-  await rename(tmpPath, targetPath);
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    await writeFile(tmpPath, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    await rename(tmpPath, targetPath);
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 function formatPermissionsSummary(intakeContract) {
@@ -791,7 +797,7 @@ export class GraphRunController {
           for (const l of node.learnings) sections.push(`- ${l}`);
           sections.push('');
         }
-        await mkdir(this.runDir, { recursive: true }).catch(() => {});
+        await ensureSafeFactoryPath(this.runDir, { create: true });
         await writeFileAtomic(join(this.runDir, 'LEARNINGS.md'), sections.join('\n')).catch(() => {});
       });
     this._learningsChain = task.catch(() => {});

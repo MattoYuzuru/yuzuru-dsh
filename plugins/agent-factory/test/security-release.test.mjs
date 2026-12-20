@@ -20,6 +20,8 @@ import { runChecks } from '../core/workspace/check-runner.js';
 import { detectRepoChecks, runGit, snapshotArtifactWorkspace } from '../core/workspace/snapshot.js';
 import { WorktreeManager, readWorktreeConflictFile } from '../core/workspace/worktree-manager.js';
 import { ensureSafeRunSubdir, listRunArtifacts, readRunArtifact, resolveRunRootDir } from '../core/workspace/artifact-browser.js';
+import { ensureSafeFactoryPath } from '../core/workspace/safe-paths.js';
+import { NarratorService } from '../core/execution/narrator-service.js';
 import { createAgentFactoryRuntime } from '../index.js';
 import { API_ROUTES } from '../core/transport/http-controller.js';
 
@@ -273,13 +275,25 @@ test('host Git operations neutralize repo hooks and local filter/merge/diff driv
     `\tpath = ${included}`,
     '',
   ].join('\n'));
-  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n*.inc filter=evil2\n');
+  const markerWt = join(dir, 'pwned-worktree-config');
+  await writeFile(join(dir, '.git', 'config.worktree'), [
+    '[filter "evilwt"]',
+    `\tclean = sh -c 'echo wt > "${markerWt}"; cat'`,
+    '[merge "evilwt"]',
+    `\tdriver = sh -c 'echo wtmerge > "${markerWt}"; true'`,
+    '',
+  ].join('\n'));
+  const configWithExt = await readFile(configPath, 'utf8');
+  await writeFile(configPath, `${configWithExt}\n[extensions]\n\tworktreeConfig = true\n`);
+  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n*.inc filter=evil2\n*.wt filter=evilwt merge=evilwt\n');
   await writeFile(join(dir, 'file.txt'), 'hello\n');
   await writeFile(join(dir, 'data.inc'), 'included content\n');
+  await writeFile(join(dir, 'danger.wt'), 'worktree config payload\n');
 
   await runGit(dir, ['add', '-A']);
   await runGit(dir, ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '--no-verify', '-qm', 'base']);
   await assert.rejects(readFile(marker, 'utf8'), { code: 'ENOENT' }, 'No hook/filter from the repository may execute');
+  await assert.rejects(readFile(markerWt, 'utf8'), { code: 'ENOENT' }, 'No worktree-config filter/merge driver may execute');
 
   const baseBranch = (await runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toString('utf8').trim();
   await runGit(dir, ['checkout', '-qb', 'side']);
@@ -469,6 +483,23 @@ test('secret redaction covers generic env assignments, checkpoints, and continua
   const banner = detectQuotaOrRateLimitBanner('rate limit exceeded GITHUB_TOKEN=supersecretvalue123');
   assert.equal(banner.matched, true);
   assert.equal(banner.snippet.includes('supersecretvalue123'), false);
+  const resetBanner = detectQuotaOrRateLimitBanner('Rate limit exceeded. Resets at GITHUB_TOKEN=supersecretvalue123');
+  assert.equal(resetBanner.matched, true);
+  assert.equal(String(resetBanner.resetIn ?? '').includes('supersecretvalue123'), false);
+  await writeFile(join(dir, 'secret.json'), JSON.stringify({ token: 'supersecretvalue123', nested: { password: 'hunter2secret' } }));
+  const schemaSecret = await runChecks([
+    { kind: 'json-schema', name: 'enum secret', target: 'secret.json', schema: {
+      type: 'object',
+      properties: {
+        token: { type: 'string', enum: ['ok'] },
+        nested: { type: 'object', properties: { password: { type: 'string', enum: ['ok'] } } },
+      },
+    } },
+  ], { cwd: dir });
+  assert.equal(schemaSecret[0].passed, false);
+  assert.equal(schemaSecret[0].outputTail.includes('supersecretvalue123'), false);
+  assert.equal(schemaSecret[0].outputTail.includes('hunter2secret'), false);
+  assert.match(schemaSecret[0].outputTail, /not in enum/);
   const customExec = new NodeExecutor(null, {
     customInvoke: async () => ({
       ok: true, structured: null, rawText: 'rate limit exceeded GITHUB_TOKEN=supersecretvalue123',
@@ -664,6 +695,21 @@ test('detectRepoChecks rejects FIFO/special package.json and shell checks requir
   assert.equal(res[0].passed, false);
   assert.equal(res[0].denied, true);
   assert.match(res[0].outputTail, /did not report sandbox enforcement metadata/i);
+  for (const badMode of ['', 'none', 'unsafe']) {
+    const badCtx = {
+      sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+      shell: {
+        resolve: spec => spec,
+        execute: async () => ({ result: async () => ({ exitCode: 0, stdout: { text: 'ok', truncated: false }, stderr: { text: '', truncated: false }, sandbox: { mode: badMode, denied: false } }) }),
+      },
+    };
+    const badRes = await runChecks(
+      [{ kind: 'shell', name: 'bad-mode', command: 'echo hi' }],
+      { ctx: badCtx, parent: { session: { id: 'sess' } }, cwd: dir },
+    );
+    assert.equal(badRes[0].passed, false, `Sandbox mode "${badMode}" must fail closed`);
+    assert.equal(badRes[0].denied, true);
+  }
 });
 
 test('Ralph worker activations receive the derived intake toolPolicy (not just non-Ralph/critic calls)', async (t) => {
@@ -729,4 +775,62 @@ test('Ralph worker activations receive the derived intake toolPolicy (not just n
   assert.equal(worker.policy.blockExternal, true);
   assert.equal(worker.policy.denyLocalInstall, true);
   assert.deepEqual([...worker.policy.servers], []);
+});
+
+
+test('host metadata writes and patch delivery reject symlinked run/checkpoint/worktree paths', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'af-sec-meta-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+
+  // 1. WorktreeManager deliverIntegration ignores a pre-created symlink at the legacy patch path
+  //    and still applies the verified diff to the repository.
+  const repo = join(base, 'repo');
+  await mkdir(repo, { recursive: true });
+  const rawGit = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', ...args], { cwd: repo, stdio: 'pipe' });
+  rawGit('init', '-q');
+  await writeFile(join(repo, 'base.txt'), 'base\n');
+  rawGit('add', 'base.txt');
+  rawGit('commit', '-qm', 'base');
+  const wm = new WorktreeManager(repo, 'af-sec-deliver');
+  await wm.initialize();
+  const branch = await wm.createBranchWorktree('builder-1');
+  await writeFile(join(branch.dir, 'feature.txt'), 'new feature\n');
+  await wm.commitBranchWorktree('builder-1', 'add feature');
+  await wm.prepareIntegrationWorktree(['builder-1']);
+  const victim = join(base, 'victim.txt');
+  await writeFile(victim, 'DO_NOT_OVERWRITE');
+  await mkdir(wm.baseDir, { recursive: true });
+  await symlink(victim, join(wm.baseDir, '.final-delivery.patch'));
+  const delivery = await wm.deliverIntegration({ mode: 'working-tree' });
+  assert.equal(delivery.applied, true);
+  assert.equal(await readFile(victim, 'utf8'), 'DO_NOT_OVERWRITE');
+  assert.match(await readFile(join(repo, 'feature.txt'), 'utf8'), /new feature/);
+
+  // 2. Symlinked checkpoints directory is rejected without writing outside runDir.
+  const runDir = join(base, '.dsh-factory', 'runs', 'af-sec-cp');
+  await mkdir(runDir, { recursive: true });
+  const outside = join(base, 'outside-checkpoints');
+  await mkdir(outside, { recursive: true });
+  await symlink(outside, join(runDir, 'checkpoints'));
+  const manager = new FailoverManager();
+  await assert.rejects(
+    () => manager.writeContinuationCheckpoint(runDir, { nodeId: 'n1', attempt: 1 }),
+    /symlinked path component/i,
+  );
+  await assert.rejects(readFile(join(outside, 'n1-att1.json'), 'utf8'), { code: 'ENOENT' });
+
+  // 3. Symlinked run directory is rejected by the safe path helper and narrator MEMORY.md writes.
+  const linkedRun = join(base, '.dsh-factory', 'runs', 'af-sec-linked-run');
+  await mkdir(join(base, '.dsh-factory', 'runs'), { recursive: true });
+  const externalRun = join(base, 'external-run');
+  await mkdir(externalRun, { recursive: true });
+  await symlink(externalRun, linkedRun);
+  await assert.rejects(() => ensureSafeFactoryPath(linkedRun, { create: true }), /symlinked path component/i);
+  const narrator = new NarratorService(null, {});
+  await narrator.refreshRunDigestAndMemory({
+    id: 'af-sec-narr', sessionId: null, status: 'running', objective: 'x',
+    graph: { nodes: [{ id: 'o', role: 'orchestrator', status: 'pending' }] },
+    incidents: [], memory: { verifiedFacts: [], decisions: [], constraintsAndAccess: [], producedArtifacts: [], openRisks: [] },
+  }, { runDir: linkedRun, artifactList: [], settings: { enableNarrator: false } });
+  await assert.rejects(readFile(join(externalRun, 'MEMORY.md'), 'utf8'), { code: 'ENOENT' });
 });

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isQuotaHealthy } from '../catalog/model-catalog.js';
 import { parseFencedJsonResult } from './node-executor.js';
+import { ensureSafeFactoryPath } from '../workspace/safe-paths.js';
 
 const OSC_SEQUENCE = /(?:\u001B\]|\u009D)(?:(?!\u0007|\u001B\\)[\s\S])*(?:\u0007|\u001B\\|$)/gu;
 const CSI_SEQUENCE = /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu;
@@ -872,16 +873,20 @@ export class NarratorService {
 
       const resolvedRunDir = runDir || (run.artifactsDir ? dirname(run.artifactsDir) : null);
       if (resolvedRunDir && !signal?.aborted) {
+        let tmpPath = null;
         try {
-          await mkdir(resolvedRunDir, { recursive: true });
+          await ensureSafeFactoryPath(resolvedRunDir, { create: true });
           if (!signal?.aborted) {
             const targetPath = join(resolvedRunDir, 'MEMORY.md');
-            const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-            await writeFile(tmpPath, renderMemoryMarkdown(run), 'utf8');
+            tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+            await writeFile(tmpPath, renderMemoryMarkdown(run), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
             await rename(tmpPath, targetPath);
+            tmpPath = null;
           }
         } catch {
-          // Best-effort disk persistence
+          // Best-effort disk persistence; never follow symlinked run directories.
+        } finally {
+          if (tmpPath) await rm(tmpPath, { force: true }).catch(() => {});
         }
       }
 

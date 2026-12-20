@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   detectModelFamily,
@@ -8,6 +8,7 @@ import {
 } from '../catalog/model-benchmarks.js';
 import { matchSupportedEffort, resolveDynamicMaxTokens } from '../catalog/model-catalog.js';
 import { redactSecrets, redactSecretsDeep } from '../domain/redaction.js';
+import { ensureSafeFactoryPath } from '../workspace/safe-paths.js';
 
 const DEFAULT_COOLDOWN_MS = 30 * 60_000;
 const MIN_PARSED_COOLDOWN_MS = 60_000;
@@ -661,6 +662,7 @@ export class FailoverManager {
     const attPart = Number.isSafeInteger(Number(checkpoint.attempt)) ? Number(checkpoint.attempt) : 1;
     const targetPart = checkpoint.target === 'critic' ? '-critic' : '';
     const checkpointsDir = join(runDir, 'checkpoints');
+    await ensureSafeFactoryPath(checkpointsDir, { create: true });
     const targetPath = join(checkpointsDir, `${nodePart}-att${attPart}${targetPart}.json`);
     const payload = redactSecretsDeep({
       schemaVersion: 1,
@@ -668,10 +670,14 @@ export class FailoverManager {
       ...checkpoint,
       checkpointPath: targetPath,
     });
-    await mkdir(checkpointsDir, { recursive: true });
-    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
-    await rename(tmpPath, targetPath);
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    try {
+      await rename(tmpPath, targetPath);
+    } catch (error) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+      throw error;
+    }
     return { path: targetPath, payload };
   }
 
