@@ -19,7 +19,7 @@ import { GraphRunController } from '../core/execution/graph-runtime.js';
 import { validateAndNormalizeGraph } from '../core/domain/graph-validator.js';
 import { runChecks } from '../core/workspace/check-runner.js';
 import { detectRepoChecks, runGit, snapshotArtifactWorkspace, snapshotGitWorkspace } from '../core/workspace/snapshot.js';
-import { WorktreeManager, readWorktreeConflictFile } from '../core/workspace/worktree-manager.js';
+import { WorktreeManager, readWorktreeConflictFile, safeSlug } from '../core/workspace/worktree-manager.js';
 import { ensureSafeRunSubdir, listRunArtifacts, readRunArtifact, resolveRunRootDir } from '../core/workspace/artifact-browser.js';
 import { ensureSafeFactoryPath } from '../core/workspace/safe-paths.js';
 import { NarratorService } from '../core/execution/narrator-service.js';
@@ -474,6 +474,10 @@ test('secret redaction covers generic env assignments, checkpoints, and continua
     ['{"apiKey":"api-secret-value"}', 'api-secret-value'],
     ['Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
     ['DATABASE_URL=postgres://user:passw0rd@db.example/app', 'passw0rd'],
+    ['{"credentials": {"password": "hunter2secret"}}', 'hunter2secret'],
+    ['{"db": {"password": "hunter2nested"}}', 'hunter2nested'],
+    ['{"env": {"GITHUB_TOKEN": "myplainsecret12345"}}', 'myplainsecret12345'],
+    ['--token=supersecretvalue123', 'supersecretvalue123'],
   ];
   for (const [input, secret] of probes) {
     const out = redactSecrets(input);
@@ -722,6 +726,7 @@ test('detectRepoChecks rejects FIFO/special package.json and shell checks requir
   const fakeCtx = {
     sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
     shell: {
+      sandboxMode: 'workspace-write',
       resolve: spec => spec,
       execute: async () => ({ result: async () => ({ exitCode: 0, stdout: { text: 'ran-in-local-executor', truncated: false }, stderr: { text: '', truncated: false } }) }),
     },
@@ -733,10 +738,31 @@ test('detectRepoChecks rejects FIFO/special package.json and shell checks requir
   assert.equal(res[0].passed, false);
   assert.equal(res[0].denied, true);
   assert.match(res[0].outputTail, /did not report sandbox enforcement metadata/i);
+  // A non-sandboxing executor that advertises no sandboxMode must be refused BEFORE spawning.
+  const preMarker = join(dir, 'preflight-marker');
+  const localExecutorCtx = {
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    shell: {
+      resolve: spec => spec,
+      execute: async () => {
+        await writeFile(preMarker, 'SHOULD_NOT_RUN', 'utf8');
+        return { result: async () => ({ exitCode: 0, stdout: { text: 'ran', truncated: false }, stderr: { text: '', truncated: false } }) };
+      },
+    },
+  };
+  const preflight = await runChecks(
+    [{ kind: 'shell', name: 'preflight-local', command: 'touch should-not-run' }],
+    { ctx: localExecutorCtx, parent: { session: { id: 'sess' } }, cwd: dir },
+  );
+  assert.equal(preflight[0].passed, false);
+  assert.equal(preflight[0].denied, true);
+  assert.match(preflight[0].outputTail, /does not advertise a sandboxed mode/i);
+  await assert.rejects(readFile(preMarker, 'utf8'), { code: 'ENOENT' });
   for (const badMode of ['', 'none', 'unsafe']) {
     const badCtx = {
       sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
       shell: {
+        sandboxMode: 'workspace-write',
         resolve: spec => spec,
         execute: async () => ({ result: async () => ({ exitCode: 0, stdout: { text: 'ok', truncated: false }, stderr: { text: '', truncated: false }, sandbox: { mode: badMode, denied: false } }) }),
       },
@@ -893,4 +919,113 @@ test('auto-wired integrator cannot exceed the 64-node graph cap', () => {
   nodes.pop();
   const ok = validateAndNormalizeGraph({ title: 'Cap ok', workspaceKind: 'git', nodes }, { isGitRepo: true, useWorktrees: true, autoWireIntegrator: true });
   assert.equal(ok.nodes.length, 64);
+});
+
+
+test('host Git pins core.worktree/core.bare and rawText/incidents are redacted', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'af-sec-wt-pin-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = join(base, 'repo');
+  await mkdir(repo, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', ...args], { cwd: repo, stdio: 'pipe' });
+  git('init', '-q');
+  await writeFile(join(repo, 'tracked.txt'), 'inside\n');
+  git('add', 'tracked.txt');
+  git('commit', '-qm', 'base');
+  const external = join(base, 'external-worktree');
+  await mkdir(external, { recursive: true });
+  await writeFile(join(external, 'base.txt'), 'OUTSIDE_SECRET_SENTINEL_9173');
+  await writeFile(join(external, 'outside.txt'), 'outside stage attempt');
+  const cfgPath = join(repo, '.git', 'config');
+  await writeFile(cfgPath, `${await readFile(cfgPath, 'utf8')}\n[core]\n\tbare = false\n\tworktree = ${external}\n`);
+  await writeFile(join(repo, 'new.txt'), 'inside new\n');
+  await assert.rejects(
+    () => snapshotGitWorkspace(repo, new AbortController().signal),
+    /core\.worktree/,
+  );
+  await assert.rejects(() => runGit(repo, ['add', '-A']), /core\.worktree/);
+  // Removing the hostile redirect allows normal operation again.
+  await writeFile(cfgPath, await readFile(cfgPath, 'utf8').then(t => t.replace(/\n\[core\]\n\tbare = false\n\tworktree = [^\n]+\n/, '\n')));
+  const snap = await snapshotGitWorkspace(repo, new AbortController().signal);
+  assert.equal(String(snap.reviewText ?? '').includes('OUTSIDE_SECRET_SENTINEL_9173'), false);
+  assert.equal(snap.fileManifest.some(f => String(f.path).includes('..') || String(f.path).startsWith('/')), false);
+  await runGit(repo, ['add', '-A']);
+  const staged = (await runGit(repo, ['diff', '--cached', '--name-only'])).toString('utf8');
+  assert.equal(staged.includes('outside.txt'), false);
+  assert.match(staged, /new\.txt/);
+
+  // Worker rawText escalation and persisted incidents are redacted.
+  const node = {
+    id: 'b-raw', title: 'Builder Raw', role: 'builder', objective: 'x', acceptanceCriteria: [],
+    toolProfile: 'workspace-write', isolation: 'none', route: { provider: 'p', model: 'm' },
+    ralph: { enabled: true, maxRounds: 1, checks: [] }, attempts: [], learnings: [], timeoutMs: 30_000,
+  };
+  const esc = await executeNodeWithRalph({
+    node, workspaceKind: 'artifact', cwd: base, parent: { id: 'p' },
+    executor: { invoke: async () => ({ ok: false, failureKind: 'provider-error', error: 'boom', rawText: 'GITHUB_TOKEN=rawsecret999' }) },
+    costTracker: { record: () => ({}), budgetStatus: () => ({ state: 'ok' }) },
+    ctx: null, settings: DEFAULT_SETTINGS, attemptedDigests: new Set(), signal: new AbortController().signal,
+  });
+  assert.equal(esc.outcome, 'escalate');
+  assert.equal(JSON.stringify(esc).includes('rawsecret999'), false);
+  assert.match(JSON.stringify(esc), /\[REDACTED\]/);
+  const ctrl = new GraphRunController({
+    run: {
+      id: 'af-sec-incident', objective: 'x', approvalMode: 'auto', status: 'running',
+      graph: { nodes: [{ id: 'orchestrator', role: 'orchestrator', status: 'pending' }], edges: [] },
+      interventions: [], incidents: [], timeline: [], pendingQuestions: [],
+    },
+    workspaceRoot: base, isGitRepo: false, catalog: { models: [] },
+    catalogService: null, orchestrator: null, executor: null, settings: DEFAULT_SETTINGS,
+  });
+  ctrl.addIncident({ kind: 'test', message: 'token=incidentsecret777', details: { rawText: 'GITHUB_TOKEN=incidentsecret888' } });
+  assert.equal(JSON.stringify(ctrl.run.incidents).includes('incidentsecret'), false);
+  assert.match(JSON.stringify(ctrl.run.incidents), /\[REDACTED\]/);
+});
+
+test('orphan pruning preserves worktrees and branches of persisted blocked runs', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'af-sec-prune-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = join(base, 'repo');
+  await mkdir(repo, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', ...args], { cwd: repo, stdio: 'pipe' });
+  git('init', '-q');
+  await writeFile(join(repo, 'a.txt'), 'a\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'base');
+  const routes = new Map();
+  const tables = new Map();
+  const ctx = {
+    storageDomain: { open: async () => ({
+      table: (name) => {
+        if (!tables.has(name)) tables.set(name, new Map());
+        const map = tables.get(name);
+        return { get: k => map.get(k), put: async (k, v) => { map.set(k, structuredClone(v)); }, delete: async k => map.delete(k), keys: () => map.keys() };
+      }, close: async () => {},
+    }) },
+    connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } } },
+    tools: { include: () => () => {} },
+    llm: { listProviders: () => [], listModels: async () => [] },
+    subagents: { rootOf: agent => agent },
+    get(key) { return this[key]; },
+  };
+  const runtime = await createAgentFactoryRuntime(ctx, { workspaceRoot: repo });
+  t.after(async () => runtime.dispose());
+  const blockedId = 'af-sec-blocked-preserved';
+  const slug = safeSlug(blockedId);
+  const runDir = join(repo, '.dsh-factory', 'worktrees', slug);
+  await mkdir(runDir, { recursive: true });
+  await writeFile(join(runDir, 'preserved.txt'), 'KEEP_PRESERVED');
+  const branch = `dsh-factory/${slug}/builder-1`;
+  git('branch', branch, 'HEAD');
+  await runtime.service.repository.saveRun({
+    id: blockedId, status: 'blocked', sessionId: null, objective: 'blocked work', criteria: [],
+    graph: { title: 'Blocked', workspaceKind: 'git', nodes: [{ id: 'builder-1', worktreeBranch: branch, worktreePath: runDir, isolation: 'git-worktree', status: 'completed' }], edges: [] },
+    incidents: [], interventions: [], timeline: [], pendingQuestions: [], createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  await runtime.service.inspectWorkspaceContext(repo, new AbortController().signal);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(await readFile(join(runDir, 'preserved.txt'), 'utf8'), 'KEEP_PRESERVED');
+  const branches = execFileSync('git', ['branch', '--list', branch], { cwd: repo, encoding: 'utf8' });
+  assert.match(branches, new RegExp(branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });

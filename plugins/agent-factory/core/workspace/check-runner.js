@@ -18,6 +18,7 @@ const MAX_CITED_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_CITATIONS = 5000;
 const MAX_DISTINCT_CITED_FILES = 300;
 const REGEX_TIMEOUT_MS = 1500;
+const VALID_SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
 const MAX_REQUIRED_SCAN_BYTES = 4 * 1024 * 1024;
 
 function extractShellOutput(stream) {
@@ -250,6 +251,23 @@ async function runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, 
   };
   if (shellSvc && sandboxSvc && parent?.session) {
     try {
+      // Verify that the configured executor is a sandboxing executor before spawning
+      // anything. DSH SandboxBashExecutor advertises a valid `sandboxMode`; the local
+      // executor ignores sandboxPolicy and must never run checks unsandboxed.
+      const advertisedMode = shellSvc.sandboxMode;
+      if (typeof advertisedMode !== 'string' || !VALID_SANDBOX_MODES.has(advertisedMode)) {
+        return {
+          kind: 'shell',
+          name: check.name,
+          passed: false,
+          exitCode: 1,
+          timedOut: false,
+          denied: true,
+          runnerFailed: true,
+          durationMs: Date.now() - startedAt,
+          outputTail: 'Refused shell check: the configured shell executor does not advertise a sandboxed mode (fail-closed).',
+        };
+      }
       const sandboxPolicy = sandboxSvc.resolve({ session: parent.session });
       const spec = shellSvc.resolve({
         command: check.command,
@@ -267,7 +285,6 @@ async function runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, 
       const combined = redactSecrets([stdout.trimEnd(), stderr.trim() ? `[stderr]\n${stderr.trimEnd()}` : ''].filter(Boolean).join('\n'));
       const runnerFailed = Boolean(res.sandbox?.runnerFailed);
       const sandboxInfo = res.sandbox && typeof res.sandbox === 'object' ? res.sandbox : null;
-      const VALID_SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
       const sandboxMissing = !sandboxInfo || typeof sandboxInfo.mode !== 'string' || !VALID_SANDBOX_MODES.has(sandboxInfo.mode);
       if (sandboxMissing) {
         return {

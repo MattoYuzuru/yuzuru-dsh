@@ -2,6 +2,7 @@ import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { ValidationError } from '../domain/errors.js';
+import { redactSecrets, redactSecretsDeep } from '../domain/redaction.js';
 import { ensureSafeRunSubdir } from '../workspace/artifact-browser.js';
 import { ensureSafeFactoryPath } from '../workspace/safe-paths.js';
 import { findReadyNodes, isGraphTerminal, validateAndNormalizeGraph } from '../domain/graph-validator.js';
@@ -713,8 +714,8 @@ export class GraphRunController {
       at: incident.at ?? Date.now(),
       kind: incident.kind,
       nodeId: incident.nodeId ?? null,
-      message: incident.message,
-      details: incident.details ?? {},
+      message: redactSecrets(incident.message),
+      details: redactSecretsDeep(incident.details ?? {}),
     };
     this.run.incidents.push(rec);
     if (this.run.incidents.length > 200) this.run.incidents.shift();

@@ -119,6 +119,7 @@ function parseDriverKey(name, section, allowedKeys) {
 function gitSafetyConfig(cwd) {
   const configs = [
     ['core.hooksPath', DEV_NULL],
+    ['core.bare', 'false'],
     ['core.fsmonitor', 'false'],
     ['core.pager', 'cat'],
     ['core.editor', 'true'],
@@ -136,10 +137,14 @@ function gitSafetyConfig(cwd) {
     ['protocol.file.allow', 'never'],
     ['core.attributesFile', DEV_NULL],
   ];
+  const effectiveKeys = listLocalConfigKeys(cwd);
+  if (effectiveKeys.some(keyName => keyName.toLowerCase() === 'core.worktree')) {
+    throw new Error('Refusing Git operation: repository or worktree config sets core.worktree (worktree redirection is not allowed)');
+  }
   const filters = new Set();
   const mergeDrivers = new Set();
   const diffDrivers = new Set();
-  for (const keyName of listLocalConfigKeys(cwd)) {
+  for (const keyName of effectiveKeys) {
     const filter = parseDriverKey(keyName, 'filter', ['clean', 'smudge', 'process', 'required']);
     if (filter) { filters.add(filter.subsection); continue; }
     const merge = parseDriverKey(keyName, 'merge', ['driver']);
@@ -363,7 +368,8 @@ export async function snapshotGitWorkspace(root, signal, options = {}) {
   let revision = null;
   try {
     revision = (await runGit(realRoot, ['rev-parse', '--verify', 'HEAD'], { signal, maxBuffer: 1024 * 1024 })).toString('utf8').trim();
-  } catch {
+  } catch (error) {
+    if (/^Refusing Git operation:/.test(error?.message ?? '')) throw error;
     // Unborn Git repository (0 commits): fall back gracefully to artifact workspace snapshot
     const artSnap = await snapshotArtifactWorkspace(realRoot, signal, options);
     return {

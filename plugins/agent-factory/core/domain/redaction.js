@@ -20,8 +20,8 @@ const SECRET_PATTERNS = Object.freeze([
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED PRIVATE KEY]'],
 ]);
 
-const QUOTED_KEY_ASSIGNMENT_RE = /((?:"[^"\n]{1,160}"|'[^'\n]{1,160}')\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s,;}\n]+)/g;
-const UNQUOTED_KEY_ASSIGNMENT_RE = /(^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)(\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'`,;}]+)/g;
+const QUOTED_KEY_ASSIGNMENT_RE = /((?:"[^"\n]{1,160}"|'[^'\n]{1,160}')\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s,;{}\[\n]+)/g;
+const UNQUOTED_KEY_ASSIGNMENT_RE = /(^|[^A-Za-z0-9_$-])(--?[A-Za-z_][A-Za-z0-9_.-]*|[A-Za-z_$][A-Za-z0-9_.$-]*)(\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'`,;{}\[\)]+)/g;
 
 function redactAssignments(input) {
   let out = input.replace(QUOTED_KEY_ASSIGNMENT_RE, (match, prefix) => {

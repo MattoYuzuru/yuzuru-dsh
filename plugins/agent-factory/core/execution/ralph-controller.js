@@ -1,6 +1,7 @@
 import { snapshotArtifactWorkspace, snapshotGitWorkspace } from '../workspace/snapshot.js';
 import { runChecks } from '../workspace/check-runner.js';
 import { deriveActivationPolicy } from './tool-scope.js';
+import { redactSecrets } from '../domain/redaction.js';
 
 const str = { type: 'string' };
 const strict = properties => ({
@@ -456,7 +457,7 @@ export async function executeNodeWithRalph({
             attemptNumber,
             failedRoute: attempt.route,
             childId: res.childId ?? null,
-            rawText: res.rawText ?? '',
+            rawText: redactSecrets(res.rawText ?? ''),
             resetIn: res.resetIn ?? null,
             cwd,
             workspaceKind,
@@ -680,7 +681,7 @@ export async function executeNodeWithRalph({
               round,
               failedRoute: attempt.route,
               childId: workerRes.childId ?? null,
-              rawText: workerRes.rawText ?? '',
+              rawText: redactSecrets(workerRes.rawText ?? ''),
               resetIn: workerRes.resetIn ?? null,
               cwd,
               workspaceKind,
@@ -987,7 +988,7 @@ export async function executeNodeWithRalph({
               failureKind: criticFailureKind,
               reason: criticFailureReason,
               resetIn: criticRes.resetIn ?? null,
-              rawText: criticRes.rawText ?? '',
+              rawText: redactSecrets(criticRes.rawText ?? ''),
               childId: criticRes.childId ?? null,
               currentSnap: frozenSnapshot,
               checks,
@@ -1017,7 +1018,7 @@ export async function executeNodeWithRalph({
                   round,
                   failedRoute: attempt.criticRoute,
                   childId: criticRes.childId ?? null,
-                  rawText: criticRes.rawText ?? '',
+                  rawText: redactSecrets(criticRes.rawText ?? ''),
                   resetIn: criticRes.resetIn ?? null,
                   cwd,
                   workspaceKind,
@@ -1050,7 +1051,7 @@ export async function executeNodeWithRalph({
             round,
             failedRoute: attempt.criticRoute,
             childId: criticRes.childId ?? null,
-            rawText: criticRes.rawText ?? '',
+            rawText: redactSecrets(criticRes.rawText ?? ''),
             resetIn: criticRes.resetIn ?? null,
             cwd,
             workspaceKind,

@@ -34,6 +34,8 @@ const VALID_AMBITION_MODES = new Set(['auto', 'standard', 'masterpiece']);
 const REUSABLE_ASSET_EXT_RE = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|sh|go|rs|json|yaml|yml|toml)$/i;
 
 const DEFAULT_SESSION_KEY = '__default__';
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'blocked', 'failed', 'partial', 'stopped', 'cancelled']);
+const TERMINAL_WORKTREE_STATUSES = new Set(['completed', 'stopped', 'cancelled']);
 
 function pickExplicit(...values) {
   for (const v of values) {
@@ -323,6 +325,17 @@ export class FactoryService {
     if (gitRoot && !this.prunedRoots.has(gitRoot)) {
       this.prunedRoots.add(gitRoot);
       const activeIds = new Set(this.activeControllers.keys());
+      // Preserve worktrees/branches belonging to persisted non-terminal runs
+      // (blocked/failed/partial/paused/etc.) so retry can rehydrate them after reload.
+      try {
+        for (const persisted of this.repository.listRuns({ limit: 200 }) ?? []) {
+          if (persisted?.id && !TERMINAL_WORKTREE_STATUSES.has(persisted.status)) {
+            activeIds.add(persisted.id);
+          }
+        }
+      } catch {
+        // Non-fatal: active in-memory runs remain protected.
+      }
       void WorktreeManager.pruneOrphans(gitRoot, activeIds, signal).catch(() => {});
     }
     let topLevelEntries = [];
@@ -877,7 +890,12 @@ export class FactoryService {
           initialQuotaOverview: latestQuotaOverview,
           initialCostTracker: planCostTracker,
           settings,
-          onPersist: r => safePersist(r),
+          onPersist: async r => {
+            if (TERMINAL_RUN_STATUSES.has(r?.status) && controller && this.activeControllers.get(runId) === controller) {
+              this.activeControllers.delete(runId);
+            }
+            await safePersist(r);
+          },
           onEvent: (type, payload) => safePublish(type, payload),
         });
 
@@ -1020,7 +1038,8 @@ export class FactoryService {
     };
 
     const initialQuotaOverview = this.catalogService?.getQuotaService?.()?.getOverview?.() ?? null;
-    const controller = new GraphRunController({
+    let controller;
+    controller = new GraphRunController({
       run,
       workspaceRoot: run.workspaceRoot,
       isGitRepo: Boolean(run.workspaceContext?.isGitRepo),
@@ -1039,7 +1058,12 @@ export class FactoryService {
       initialQuotaOverview,
       initialTelemetry: run.telemetry ?? null,
       settings,
-      onPersist: r => safePersist(r),
+      onPersist: async r => {
+        if (TERMINAL_RUN_STATUSES.has(r?.status) && this.activeControllers.get(runId) === controller) {
+          this.activeControllers.delete(runId);
+        }
+        await safePersist(r);
+      },
       onEvent: (type, payload) => safePublish(type, payload),
     });
 

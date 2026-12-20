@@ -173,6 +173,7 @@ test('v0.7.0 Storage, CheckRunner (CollectedOutput.text), Snapshot & WorktreeMan
       ctx: {
         sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
         shell: {
+          sandboxMode: 'workspace-write',
           resolve: spec => spec,
           execute: async spec => ({
             result: async () => (spec.command.includes('sandbox-err')
