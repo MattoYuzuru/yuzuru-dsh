@@ -521,6 +521,8 @@ test('v0.7.0 CostTracker finalizeInFlight + Client v0.7.0 readableZoom, error hu
   assert.equal(sentBodies[1].action, 'swap_node_route');
   assert.equal(sentBodies[1].target, 'critic');
   assert.equal(sentBodies[2].action, 'batch_swap_routes');
+  assert.equal(Array.isArray(sentBodies[2].updates), true, 'Client must send the canonical updates array');
+  assert.equal(sentBodies[2].updates.length, 1);
   assert.equal(sentBodies[3].action, 'retry_critic_only');
   store.dispose();
   assert.equal(Object.keys(store.state.runsById).length, 0, 'dispose() must release runsById cache');

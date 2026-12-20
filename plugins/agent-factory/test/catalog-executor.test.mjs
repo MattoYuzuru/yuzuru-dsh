@@ -1292,11 +1292,11 @@ test('schemas V3 + DomainFactoryRepository: new roles/tiers/ambition/timeouts, m
   assert.equal(repo1.getSettings().roleRoutes.orchestrator.model, 'gemini-pro-orchestrator-neon');
 });
 
-test('ETA V3 replay against 70-minute af-mxhybdx9-0b0d37 checkpoints: zero 15s tail collapse, >3x calibration, phase-awareness, and orphaned-span immunity', () => {
-  const T0 = 1_796_932_051_855; // Real run start timestamp from af-mxhybdx9-0b0d37
+test('ETA V3 replay against 70-minute af-fixture-ws-run checkpoints: zero 15s tail collapse, >3x calibration, phase-awareness, and orphaned-span immunity', () => {
+  const T0 = 1_700_000_000_000; // Synthetic fixture timestamp
 
   const makeRun = (overrides = {}) => ({
-    id: 'af-mxhybdx9-replay',
+    id: 'af-fixture-replay',
     status: 'running',
     createdAt: T0 - 1_061_000,
     startedAt: T0,

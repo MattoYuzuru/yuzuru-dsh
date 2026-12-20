@@ -41,6 +41,7 @@ export async function executeIntegratorNode({
   attemptedDigests,
   priorFeedback,
   allowUnsandboxedShell = false,
+  intakePermissions = null,
 }) {
   const emit = (type, payload) => onEvent?.(type, payload);
 
@@ -85,6 +86,7 @@ export async function executeIntegratorNode({
         onCriticFailover,
         registerCriticAbort,
         allowUnsandboxedShell,
+        intakePermissions,
       });
     } finally {
       node.currentPhase = null;
@@ -208,6 +210,7 @@ export async function executeIntegratorNode({
       onCriticFailover,
       registerCriticAbort,
       allowUnsandboxedShell,
+      intakePermissions,
     });
   } finally {
     node.currentPhase = null;

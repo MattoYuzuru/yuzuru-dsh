@@ -6,8 +6,10 @@
 
 import { constants as fsConstants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { NotFoundError, ValidationError } from '../domain/errors.js';
+import { ensureSafeDirectoryChain, ensureSafeDirectoryChainSync } from './safe-paths.js';
 
 const SKIPPED_NAMES = new Set(['.git', 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.venv', 'venv', '.DS_Store', '.dsh-factory']);
 
@@ -65,9 +67,10 @@ function emptyCategories() {
 }
 
 /**
- * Derive and safety-validate the root directory for a Factory run's persisted artifacts.
+ * Derive the expected lexical run root plus the owning base directory and the exact
+ * directory chain that must contain only real directories (no symlinks below base).
  */
-export function resolveRunRootDir(run) {
+export function planRunRootDir(run) {
   if (!run || typeof run !== 'object') {
     throw new ValidationError('Run object is required to resolve artifact directory');
   }
@@ -85,19 +88,55 @@ export function resolveRunRootDir(run) {
   } else if (typeof run.workspaceRoot === 'string' && run.workspaceRoot.trim()) {
     candidate = resolve(join(run.workspaceRoot.trim(), '.dsh-factory', 'runs', runId));
   } else {
-    throw new ValidationError(`Run "${runId}" has no resolvable artifacts root directory`);
+    candidate = resolve(join(tmpdir(), 'dsh-factory', 'runs', runId));
   }
-
   const normalized = resolve(candidate);
-  const segments = normalized.split(/[\\/]+/).filter(Boolean);
-  const hasFactoryMarker = segments.some(seg => seg === 'dsh-factory' || seg === '.dsh-factory');
-  const hasRunIdSegment = segments.includes(runId);
 
-  if (!hasFactoryMarker || !hasRunIdSegment) {
+  let base = null;
+  let segments = null;
+  const workspaceRoot = typeof run.workspaceRoot === 'string' && run.workspaceRoot.trim()
+    ? resolve(run.workspaceRoot.trim())
+    : null;
+  if (workspaceRoot) {
+    const rel = relative(workspaceRoot, normalized);
+    if (rel === `.dsh-factory${sep}runs${sep}${runId}`) {
+      base = workspaceRoot;
+      segments = ['.dsh-factory', 'runs', runId];
+    }
+  }
+  if (!base) {
+    const tempBase = resolve(tmpdir());
+    const rel = relative(tempBase, normalized);
+    if (rel === `.dsh-factory${sep}runs${sep}${runId}`) {
+      base = tempBase;
+      segments = ['.dsh-factory', 'runs', runId];
+    } else if (rel === `dsh-factory${sep}runs${sep}${runId}`) {
+      base = tempBase;
+      segments = ['dsh-factory', 'runs', runId];
+    }
+  }
+  if (!base || !segments) {
     throw new ValidationError(`Refusing unsafe run artifact root directory for "${runId}"`);
   }
+  return { rootDir: normalized, base, segments };
+}
 
-  return normalized;
+/**
+ * Derive and safety-validate the root directory for a Factory run's persisted artifacts.
+ * Rejects symlinked `.dsh-factory`/`runs`/run-id path components below the workspace/temp base.
+ */
+export function resolveRunRootDir(run) {
+  const plan = planRunRootDir(run);
+  ensureSafeDirectoryChainSync(plan.base, plan.segments, { create: false });
+  return plan.rootDir;
+}
+
+/** Create and validate the safe run root directory chain (and optional subdirectories). */
+export async function ensureSafeRunSubdir(run, extraSegments = []) {
+  const plan = planRunRootDir(run);
+  const segments = [...plan.segments, ...extraSegments];
+  await ensureSafeDirectoryChain(plan.base, segments, { create: true });
+  return { rootDir: plan.rootDir, path: join(plan.rootDir, ...extraSegments), segments, base: plan.base };
 }
 
 /**
@@ -501,7 +540,9 @@ export async function readRunArtifact(run, relPath, { maxBytes = 262_144, scope 
 
   let fh;
   try {
-    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+    const openFlags = fsConstants.O_RDONLY
+      | (fsConstants.O_NOFOLLOW || 0)
+      | (fsConstants.O_NONBLOCK || 0);
     try {
       fh = await open(realTarget, openFlags);
     } catch (err) {

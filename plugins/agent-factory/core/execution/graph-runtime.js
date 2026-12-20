@@ -2,6 +2,7 @@ import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { ValidationError } from '../domain/errors.js';
+import { ensureSafeRunSubdir } from '../workspace/artifact-browser.js';
 import { findReadyNodes, isGraphTerminal, validateAndNormalizeGraph } from '../domain/graph-validator.js';
 import { LIMIT_MODES, normalizeModelRoute, normalizeProviderQuotaLimits, sanitizeId } from '../domain/schemas.js';
 import { runGit } from '../workspace/snapshot.js';
@@ -370,6 +371,8 @@ export class GraphRunController {
     allowUnsandboxedShell = false,
   }) {
     this.run = run;
+    // Unknown/corrupted approval modes fail closed to the review gate.
+    this.run.approvalMode = run.approvalMode === 'auto' ? 'auto' : 'review';
     this.workspaceRoot = workspaceRoot;
     this.isGitRepo = isGitRepo;
     this.catalog = catalog;
@@ -735,6 +738,7 @@ export class GraphRunController {
         }
         if (att.killedBy) totalRespawns++;
         for (const ch of att.checks ?? []) {
+          if (ch?.skipped) continue;
           totalChecks++;
           if (ch.passed) passedChecks++;
         }
@@ -762,13 +766,17 @@ export class GraphRunController {
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(runId) || runId.includes('..')) {
       throw new ValidationError(`Run has an invalid or unsafe id: "${runId}"`);
     }
-    const rootBase = this.workspaceRoot
-      ? join(this.workspaceRoot, '.dsh-factory', 'runs', runId)
-      : join(tmpdir(), 'dsh-factory', 'runs', runId);
-    this.runDir = rootBase;
-    this.artifactsDir = join(rootBase, 'artifacts');
-    await mkdir(this.artifactsDir, { recursive: true });
+    if (this.workspaceRoot) {
+      await mkdir(this.workspaceRoot, { recursive: true }).catch(() => {});
+    }
+    const rootSpec = this.workspaceRoot
+      ? { id: runId, workspaceRoot: this.workspaceRoot }
+      : { id: runId, artifactsDir: join(tmpdir(), 'dsh-factory', 'runs', runId, 'artifacts') };
+    const ensured = await ensureSafeRunSubdir(rootSpec, ['artifacts']);
+    this.runDir = ensured.rootDir;
+    this.artifactsDir = ensured.path;
     this.run.artifactsDir = this.artifactsDir;
+    this.run.workspaceRoot = this.run.workspaceRoot || this.workspaceRoot || null;
   }
 
   async writeLearningsFile() {
@@ -914,7 +922,8 @@ export class GraphRunController {
   }
 
   /** Ask Orchestrator to revise the draft plan based on a natural-language user hint. */
-  async replanWithHint(hint, signal) {
+  async replanWithHint(rawHint, signal) {
+    const hint = String(rawHint ?? '').trim().slice(0, 2000);
     if (!['awaiting-approval', 'paused', 'blocked', 'failed', 'partial', 'stopped', 'cancelled'].includes(this.run.status)) {
       throw new ValidationError(`Re-planning is not supported while run status is "${this.run.status}"`);
     }
@@ -2138,6 +2147,9 @@ export class GraphRunController {
     let priorFeedback = null;
     const reviewRigor = this.run.intakeContract?.reviewRigor || (this.run.ambitionMode === 'masterpiece' ? 'adversarial' : 'strict');
     const permissionsSummary = formatPermissionsSummary(this.run.intakeContract);
+    const intakePermissions = this.run.intakeContract?.permissions && typeof this.run.intakeContract.permissions === 'object' && !Array.isArray(this.run.intakeContract.permissions)
+      ? this.run.intakeContract.permissions
+      : null;
     const autoFailoverPolicy = this.run.autoFailoverPolicy ?? this.settings?.autoFailoverPolicy ?? 'equivalent-only';
 
     const registerCriticAbort = (nid, ac) => {
@@ -2281,9 +2293,8 @@ export class GraphRunController {
             node.worktreePath = wt.dir;
             nodeWorkspaceKind = 'git';
           } else if (node.isolation === 'artifact-subdir' || nodeWorkspaceKind === 'artifact') {
-            const subDir = join(this.artifactsDir, sanitizeId(node.id, 'node'));
-            await mkdir(subDir, { recursive: true });
-            nodeCwd = subDir;
+            const safeNodeDir = await ensureSafeRunSubdir(this.run, ['artifacts', sanitizeId(node.id, 'node')]);
+            nodeCwd = safeNodeDir.path;
             nodeWorkspaceKind = 'artifact';
           }
 
@@ -2356,6 +2367,7 @@ export class GraphRunController {
               onCriticFailover: handleInLoopCriticFailover,
               registerCriticAbort,
               allowUnsandboxedShell: this.allowUnsandboxedShell,
+              intakePermissions,
               artifactFallbackCwd: nodeCwd,
               onEvent: (t, p) => this.handleNodeEvent(t, p),
               onChildStarted: this._onChildStarted,
@@ -2397,6 +2409,7 @@ export class GraphRunController {
               onCriticFailover: handleInLoopCriticFailover,
               registerCriticAbort,
               allowUnsandboxedShell: this.allowUnsandboxedShell,
+              intakePermissions,
             });
           }
 
@@ -3117,14 +3130,14 @@ export class GraphRunController {
   async _materializeAndScanNodeArtifacts(node, res) {
     if (!this.artifactsDir || !node?.id) return [];
     const safeId = sanitizeId(node.id, 'node');
-    const subDir = join(this.artifactsDir, safeId);
+    const ensured = await ensureSafeRunSubdir(this.run, ['artifacts', safeId]);
+    const subDir = ensured.path;
     let relFiles = await listArtifactRelPathsSafe(subDir, 80);
     if (relFiles.length === 0 && typeof res?.deliverable === 'string' && res.deliverable.trim()) {
       try {
-        await mkdir(subDir, { recursive: true });
         const heading = `# ${node.title || node.id}\n\n`;
         const body = res.deliverable.trim().startsWith('#') ? res.deliverable.trim() : `${heading}${res.deliverable.trim()}`;
-        await writeFile(join(subDir, 'deliverable.md'), `${body}\n`, 'utf8');
+        await writeFileAtomic(join(subDir, 'deliverable.md'), `${body}\n`);
         relFiles = ['deliverable.md'];
       } catch {
         // Best-effort materialization

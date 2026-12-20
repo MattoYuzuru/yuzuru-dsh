@@ -3,8 +3,11 @@ import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { runGit } from './snapshot.js';
+import { ensureSafeDirectoryChain } from './safe-paths.js';
 
 const MAX_CONFLICT_EXCERPT_BYTES = 12_000;
+const MAX_CONFLICT_FILES = 40;
+const MAX_CONFLICT_BUNDLE_CHARS = 128 * 1024;
 
 function isContainedPath(root, target) {
   const rel = relative(root, target);
@@ -32,7 +35,7 @@ export async function readWorktreeConflictFile(dir, relPath) {
     if (info.isSymbolicLink() || !info.isFile()) return '';
     const realTarget = await realpath(candidate);
     if (!isContainedPath(realDir, realTarget)) return '';
-    const handle = await open(realTarget, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    const handle = await open(realTarget, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
     try {
       const st = await handle.stat();
       if (!st.isFile()) return '';
@@ -107,7 +110,7 @@ export class WorktreeManager {
 
     this._initPromise = (async () => {
       this.baseHead = (await runGit(this.repoRoot, ['rev-parse', '--verify', 'HEAD'], { signal })).toString('utf8').trim();
-      const diff = await runGit(this.repoRoot, ['diff', '--binary', 'HEAD', '--'], { signal });
+      const diff = await runGit(this.repoRoot, ['diff', '--no-ext-diff', '--no-textconv', '--binary', 'HEAD', '--'], { signal });
       this.baselinePatch = diff.length > 0 ? diff : null;
       const untracked = (await runGit(this.repoRoot, ['ls-files', '--others', '--exclude-standard', '-z'], { signal }))
         .toString('utf8')
@@ -115,7 +118,7 @@ export class WorktreeManager {
         .filter(Boolean)
         .filter(p => !p.startsWith('.dsh-factory/') && p !== '.dsh-factory');
       this.baselineUntracked = untracked;
-      await mkdir(this.baseDir, { recursive: true });
+      await ensureSafeDirectoryChain(this.repoRoot, ['.dsh-factory', 'worktrees', this.runId], { create: true });
 
       // Materialize ONE shared baseline commit when dirty edits exist so every parallel builder
       // shares the exact same merge-base SHA and `deliverIntegration()` never double-applies the baseline!
@@ -163,6 +166,7 @@ export class WorktreeManager {
   /** Create a fresh isolated Git worktree for one Builder node. */
   async createBranchWorktree(nodeId, signal) {
     if (!this.effectiveBaseHead) await this.initialize(signal);
+    await ensureSafeDirectoryChain(this.repoRoot, ['.dsh-factory', 'worktrees', this.runId], { create: true });
     const slug = safeSlug(nodeId);
     const branchName = `dsh-factory/${this.runId}/${slug}`;
     const dir = join(this.baseDir, slug);
@@ -186,8 +190,19 @@ export class WorktreeManager {
   async removeBranchWorktree(nodeId, signal) {
     const entry = this.branches.get(nodeId);
     if (!entry) return;
-    await runGit(this.repoRoot, ['worktree', 'remove', '--force', '--', entry.dir], { signal }).catch(() => {});
-    await rm(entry.dir, { recursive: true, force: true }).catch(() => {});
+    const chain = await ensureSafeDirectoryChain(this.repoRoot, ['.dsh-factory', 'worktrees', this.runId], { create: false });
+    if (chain.exists) {
+      const rel = relative(join(chain.base, ...['.dsh-factory', 'worktrees', this.runId]), entry.dir);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('Refusing worktree removal outside run base');
+      try {
+        const st = await lstat(entry.dir);
+        if (st.isSymbolicLink()) throw new Error('Refusing removal of symlinked worktree directory');
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      await runGit(this.repoRoot, ['worktree', 'remove', '--force', '--', entry.dir], { signal }).catch(() => {});
+      await rm(entry.dir, { recursive: true, force: true }).catch(() => {});
+    }
     await runGit(this.repoRoot, ['branch', '-D', '--', entry.branchName], { signal }).catch(() => {});
     this.branches.delete(nodeId);
   }
@@ -206,7 +221,7 @@ export class WorktreeManager {
     const sha = (await runGit(entry.dir, ['rev-parse', '--verify', 'HEAD'], { signal })).toString('utf8').trim();
     entry.committedSha = sha;
     const compareBase = this.effectiveBaseHead || this.baseHead;
-    const changedFiles = (await runGit(entry.dir, ['diff', '--name-only', `${compareBase}..HEAD`], { signal }))
+    const changedFiles = (await runGit(entry.dir, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', `${compareBase}..HEAD`], { signal }))
       .toString('utf8').split('\n').filter(Boolean);
     return { ...entry, changedFiles };
   }
@@ -216,17 +231,30 @@ export class WorktreeManager {
     if (!this.integration) return null;
     const dir = this.integration.dir;
     const mergeHead = await runGit(dir, ['rev-parse', '--verify', 'MERGE_HEAD'], { signal }).catch(() => null);
-    const unmergedRaw = (await runGit(dir, ['diff', '--name-only', '--diff-filter=U'], { signal }).catch(() => Buffer.alloc(0)))
+    const unmergedRaw = (await runGit(dir, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=U'], { signal }).catch(() => Buffer.alloc(0)))
       .toString('utf8');
     const unmergedPaths = unmergedRaw.split('\n').filter(Boolean);
     const liveConflicts = [];
     if (unmergedPaths.length > 0) {
       const fileBundles = [];
+      let includedChars = 0;
+      let omittedFiles = 0;
       for (const path of unmergedPaths) {
+        if (fileBundles.length >= MAX_CONFLICT_FILES || includedChars >= MAX_CONFLICT_BUNDLE_CHARS) {
+          omittedFiles++;
+          continue;
+        }
         const content = await readWorktreeConflictFile(dir, path);
         fileBundles.push({ path, branch: 'in-progress', excerpt: content });
+        includedChars += content.length;
       }
-      liveConflicts.push({ branchNodeId: 'in-progress', branchName: this.integration.branchName, files: fileBundles });
+      liveConflicts.push({
+        branchNodeId: 'in-progress',
+        branchName: this.integration.branchName,
+        files: fileBundles,
+        totalFiles: unmergedPaths.length,
+        ...(omittedFiles > 0 ? { truncated: true, omittedFiles } : {}),
+      });
     }
     return {
       clean: !mergeHead && unmergedPaths.length === 0 && (this.integration.remainingBranches?.length ?? 0) === 0,
@@ -248,6 +276,7 @@ export class WorktreeManager {
    */
   async prepareIntegrationWorktree(nodeIds, signal) {
     if (!this.effectiveBaseHead) await this.initialize(signal);
+    await ensureSafeDirectoryChain(this.repoRoot, ['.dsh-factory', 'worktrees', this.runId], { create: true });
     const compareBase = this.effectiveBaseHead || this.baseHead;
     const branchName = `dsh-factory/${this.runId}/integration`;
     const dir = join(this.baseDir, '_integration');
@@ -275,22 +304,31 @@ export class WorktreeManager {
         mergedBranches.push(target.nodeId);
       } catch {
         // Merge conflict encountered — collect exact unmerged paths & context for the Integrator Agent
-        const unmergedRaw = (await runGit(dir, ['diff', '--name-only', '--diff-filter=U'], { signal }).catch(() => Buffer.alloc(0)))
+        const unmergedRaw = (await runGit(dir, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=U'], { signal }).catch(() => Buffer.alloc(0)))
           .toString('utf8');
         const conflictPaths = unmergedRaw.split('\n').filter(Boolean);
         const fileBundles = [];
+        let includedChars = 0;
+        let omittedFiles = 0;
         for (const path of conflictPaths) {
+          if (fileBundles.length >= MAX_CONFLICT_FILES || includedChars >= MAX_CONFLICT_BUNDLE_CHARS) {
+            omittedFiles++;
+            continue;
+          }
           const content = await readWorktreeConflictFile(dir, path);
           fileBundles.push({
             path,
             branch: target.nodeId,
             excerpt: content,
           });
+          includedChars += content.length;
         }
         conflicts.push({
           branchNodeId: target.nodeId,
           branchName: target.branchName,
           files: fileBundles,
+          totalFiles: conflictPaths.length,
+          ...(omittedFiles > 0 ? { truncated: true, omittedFiles } : {}),
         });
         const remainingBranches = targets.slice(i + 1).map(t => ({ nodeId: t.nodeId, branchName: t.branchName }));
         this.integration = {
@@ -390,7 +428,7 @@ export class WorktreeManager {
     }
 
     // Export delta strictly from `effectiveBaseHead` (excludes pre-existing dirty baseline so it never double-applies!)
-    const patch = await runGit(dir, ['diff', '--cached', '--binary', compareBase, '--'], { signal });
+    const patch = await runGit(dir, ['diff', '--no-ext-diff', '--no-textconv', '--cached', '--binary', compareBase, '--'], { signal });
     await runGit(dir, ['reset', 'HEAD'], { signal });
     if (patch.length === 0) {
       return { mode: 'working-tree', applied: false, patchBytes: 0 };
@@ -409,20 +447,39 @@ export class WorktreeManager {
 
   /** Clean up all ephemeral worktrees and service branches for this run. */
   async cleanup(signal) {
-    for (const nodeId of [...this.branches.keys()]) {
-      await this.removeBranchWorktree(nodeId, signal).catch(() => {});
-    }
-    if (this.integration) {
-      await runGit(this.repoRoot, ['worktree', 'remove', '--force', '--', this.integration.dir], { signal }).catch(() => {});
-      await rm(this.integration.dir, { recursive: true, force: true }).catch(() => {});
-      await runGit(this.repoRoot, ['branch', '-D', '--', this.integration.branchName], { signal }).catch(() => {});
-      this.integration = null;
-    }
-    if (this.baselineBranch) {
+    const chain = await ensureSafeDirectoryChain(this.repoRoot, ['.dsh-factory', 'worktrees', this.runId], { create: false });
+    if (chain.exists) {
+      for (const nodeId of [...this.branches.keys()]) {
+        await this.removeBranchWorktree(nodeId, signal).catch(() => {});
+      }
+      if (this.integration) {
+        try {
+          const st = await lstat(this.integration.dir);
+          if (!st.isSymbolicLink()) {
+            await runGit(this.repoRoot, ['worktree', 'remove', '--force', '--', this.integration.dir], { signal }).catch(() => {});
+            await rm(this.integration.dir, { recursive: true, force: true }).catch(() => {});
+          }
+        } catch (error) {
+          if (error?.code !== 'ENOENT') throw error;
+        }
+        await runGit(this.repoRoot, ['branch', '-D', '--', this.integration.branchName], { signal }).catch(() => {});
+        this.integration = null;
+      }
+      if (this.baselineBranch) {
+        await runGit(this.repoRoot, ['branch', '-D', '--', this.baselineBranch], { signal }).catch(() => {});
+        this.baselineBranch = null;
+      }
+      try {
+        const st = await lstat(this.baseDir);
+        if (st.isSymbolicLink()) throw new Error('Refusing cleanup of symlinked worktree base');
+        await rm(this.baseDir, { recursive: true, force: true }).catch(() => {});
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+    } else if (this.baselineBranch) {
       await runGit(this.repoRoot, ['branch', '-D', '--', this.baselineBranch], { signal }).catch(() => {});
       this.baselineBranch = null;
     }
-    await rm(this.baseDir, { recursive: true, force: true }).catch(() => {});
     await runGit(this.repoRoot, ['worktree', 'prune'], { signal }).catch(() => {});
   }
 
@@ -433,7 +490,14 @@ export class WorktreeManager {
       activeSlugs.add(String(id));
       activeSlugs.add(safeSlug(id));
     }
-    const parent = join(repoRoot, '.dsh-factory', 'worktrees');
+    let chain;
+    try {
+      chain = await ensureSafeDirectoryChain(repoRoot, ['.dsh-factory', 'worktrees'], { create: false });
+    } catch {
+      return 0;
+    }
+    if (!chain.exists) return 0;
+    const parent = chain.path;
     let entries = [];
     try {
       entries = await readdir(parent, { withFileTypes: true });
@@ -442,8 +506,14 @@ export class WorktreeManager {
     }
     let cleaned = 0;
     for (const entry of entries) {
-      if (!entry.isDirectory() || activeSlugs.has(entry.name)) continue;
+      if (!entry.isDirectory() || entry.isSymbolicLink() || activeSlugs.has(entry.name)) continue;
       const runDir = join(parent, entry.name);
+      try {
+        const st = await lstat(runDir);
+        if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      } catch {
+        continue;
+      }
       await rm(runDir, { recursive: true, force: true }).catch(() => {});
       cleaned++;
     }

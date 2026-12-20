@@ -4,6 +4,7 @@ import * as Schemas from '../domain/schemas.js';
 import { classifyTaskDomain, scoreModelForRole } from '../catalog/model-benchmarks.js';
 import { matchSupportedEffort } from '../catalog/model-catalog.js';
 import { extractParentModelSelection } from '../service/parent-resolver.js';
+import { deriveActivationPolicy } from './tool-scope.js';
 
 const { QUALITY_PRESETS, sanitizeId } = Schemas;
 const ALL_NODE_ROLES = Object.freeze([
@@ -610,6 +611,10 @@ export class OrchestratorAgent {
       taskDomain,
     });
 
+    const plannerToolPolicy = deriveActivationPolicy({
+      mcpServers: settings?.researchMcpServers ?? [],
+      permissions: intakeContract?.permissions ?? null,
+    });
     const prompt = buildPlanPrompt({
       objective,
       criteria,
@@ -649,6 +654,7 @@ export class OrchestratorAgent {
         prompt,
         outputSchema: PLAN_SCHEMA,
         timeoutMs: plannerTimeoutMs,
+        toolPolicy: plannerToolPolicy,
         onChildStarted,
         signal,
       });
@@ -860,6 +866,10 @@ export class OrchestratorAgent {
       if (alt) orchRoute = alt;
     }
 
+    const interventionToolPolicy = deriveActivationPolicy({
+      mcpServers: settings?.researchMcpServers ?? [],
+      permissions: run.intakeContract?.permissions ?? null,
+    });
     const prompt = [
       'You are the Factory Orchestrator arbitrating a live BLOCKER escalation.',
       'Choose the highest-leverage recovery action to unblock quality delivery without wasting tokens in loops.',
@@ -901,6 +911,7 @@ export class OrchestratorAgent {
         prompt,
         outputSchema: INTERVENTION_SCHEMA,
         timeoutMs: Math.min(180_000, settings?.defaultNodeTimeoutMs ?? 600_000),
+        toolPolicy: interventionToolPolicy,
         onChildStarted,
         signal,
       });

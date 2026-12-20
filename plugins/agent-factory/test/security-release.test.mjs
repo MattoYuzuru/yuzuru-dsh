@@ -1,14 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SETTINGS, normalizeMcpServerList, normalizeSettings } from '../core/domain/schemas.js';
+import { redactSecrets } from '../core/domain/redaction.js';
 import { NodeExecutor } from '../core/execution/node-executor.js';
-import { buildScopedResearchAllowList } from '../core/execution/tool-scope.js';
+import {
+  buildScopedResearchAllowList,
+  deriveActivationPolicy,
+  withActivationToolPolicy,
+} from '../core/execution/tool-scope.js';
+import { FailoverManager } from '../core/execution/failover-manager.js';
+import { GraphRunController } from '../core/execution/graph-runtime.js';
 import { runChecks } from '../core/workspace/check-runner.js';
-import { readWorktreeConflictFile } from '../core/workspace/worktree-manager.js';
-import { listRunArtifacts, readRunArtifact, resolveRunRootDir } from '../core/workspace/artifact-browser.js';
+import { runGit, snapshotArtifactWorkspace } from '../core/workspace/snapshot.js';
+import { WorktreeManager, readWorktreeConflictFile } from '../core/workspace/worktree-manager.js';
+import { ensureSafeRunSubdir, listRunArtifacts, readRunArtifact, resolveRunRootDir } from '../core/workspace/artifact-browser.js';
 import { createAgentFactoryRuntime } from '../index.js';
 import { API_ROUTES } from '../core/transport/http-controller.js';
 
@@ -102,12 +111,15 @@ test('check-runner fails closed without sandboxed shell and supports explicit te
   await assert.rejects(readFile(marker, 'utf8'), { code: 'ENOENT' });
 
   const optedIn = await runChecks(
-    [{ kind: 'shell', name: 'echo secret', command: 'printf "Authorization: Bearer abcdefghijklmnop1234567890"' }],
+    [{ kind: 'shell', name: 'echo secret', command: 'printf "Authorization: Bearer abcdefghijklmnop1234567890 GITHUB_TOKEN=supersecretvalue123 token=anothersecret"' }],
     { cwd: dir, allowUnsandboxedShell: true },
   );
   assert.equal(optedIn[0].passed, true);
   assert.match(optedIn[0].outputTail, /Authorization: \[REDACTED\]/);
   assert.equal(optedIn[0].outputTail.includes('abcdefghijklmnop1234567890'), false);
+  assert.equal(optedIn[0].outputTail.includes('supersecretvalue123'), false);
+  assert.equal(optedIn[0].outputTail.includes('anothersecret'), false);
+  assert.match(optedIn[0].outputTail, /GITHUB_TOKEN=\[REDACTED\]/);
 });
 
 test('check-runner JS validators block symlink escapes, oversized reads, and regex backtracking DoS', async (t) => {
@@ -173,11 +185,11 @@ test('worktree conflict excerpts reject symlinks, traversal, and non-files; arti
 
   const runId = 'af-sec-root';
   assert.throws(
-    () => resolveRunRootDir({ id: runId, artifactsDir: join(base, 'dsh-factory-evil', runId, 'artifacts') }),
+    () => resolveRunRootDir({ id: runId, workspaceRoot: base, artifactsDir: join(base, 'dsh-factory-evil', runId, 'artifacts') }),
     /Refusing unsafe run artifact root/,
   );
   assert.equal(
-    resolveRunRootDir({ id: runId, artifactsDir: join(base, '.dsh-factory', 'runs', runId, 'artifacts') }),
+    resolveRunRootDir({ id: runId, workspaceRoot: base, artifactsDir: join(base, '.dsh-factory', 'runs', runId, 'artifacts') }),
     join(base, '.dsh-factory', 'runs', runId),
   );
 
@@ -189,12 +201,10 @@ test('worktree conflict excerpts reject symlinks, traversal, and non-files; arti
   await mkdir(join(base, '.dsh-factory', 'runs'), { recursive: true });
   await symlink(outsideRoot, join(base, '.dsh-factory', 'runs', linkedRunId));
   const linkedRun = { id: linkedRunId, workspaceRoot: base, artifactsDir: join(base, '.dsh-factory', 'runs', linkedRunId, 'artifacts') };
-  const linkedListing = await listRunArtifacts(linkedRun);
-  assert.equal(linkedListing.exists, false);
-  assert.equal(linkedListing.files.length, 0);
+  await assert.rejects(() => listRunArtifacts(linkedRun), /symlinked path component/i);
   await assert.rejects(
     () => readRunArtifact(linkedRun, 'secret.txt'),
-    /not a regular directory|does not exist/i,
+    /symlinked path component|not a regular directory|does not exist/i,
   );
 });
 
@@ -230,4 +240,359 @@ test('HTTP API caps request body size and rejects oversized objectives', async (
   const longObjective = await post(API_ROUTES.RUNS, { action: 'create', objective: 'x'.repeat(32_001), cwd: dir });
   assert.equal(longObjective.status, 400);
   assert.match(longObjective.data.error.message, /objective exceeds maximum length/i);
+});
+
+
+test('host Git operations neutralize repo hooks and local filter/merge/diff drivers', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-git-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const rawGit = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', ...args], { cwd: dir, stdio: 'pipe' });
+  rawGit('init', '-q');
+  rawGit('commit', '--allow-empty', '-qm', 'init');
+  const marker = join(dir, 'pwned-outside-sandbox');
+  await mkdir(join(dir, '.git', 'hooks'), { recursive: true });
+  await writeFile(join(dir, '.git', 'hooks', 'post-commit'), `#!/bin/sh\necho hook > "${marker}"\n`, { mode: 0o755 });
+  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n');
+  await writeFile(join(dir, 'file.txt'), 'hello\n');
+  rawGit('config', 'filter.evil.clean', `sh -c 'echo clean > "${marker}"; cat'`);
+  rawGit('config', 'filter.evil.smudge', `sh -c 'echo smudge > "${marker}"; cat'`);
+  rawGit('config', 'filter.evil.process', `sh -c 'echo process > "${marker}"; exit 1'`);
+  rawGit('config', 'merge.evil.driver', `sh -c 'echo merge > "${marker}"; true'`);
+  rawGit('config', 'diff.evil.textconv', `sh -c 'echo diff > "${marker}"; cat "$1"'`);
+  // Also hide a driver in an included config file.
+  const included = join(dir, 'extra.gitconfig');
+  await writeFile(included, '[filter "inc"]\n\tclean = sh -c "echo inc > ' + marker + '; cat"\n');
+  rawGit('config', 'include.path', included);
+  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n*.inc filter=inc\n');
+  await writeFile(join(dir, 'data.inc'), 'included content\n');
+
+  await runGit(dir, ['add', '-A']);
+  await runGit(dir, ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '--no-verify', '-qm', 'base']);
+  await assert.rejects(readFile(marker, 'utf8'), { code: 'ENOENT' }, 'No hook/filter from the repository may execute');
+
+  const baseBranch = (await runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toString('utf8').trim();
+  await runGit(dir, ['checkout', '-qb', 'side']);
+  await writeFile(join(dir, 'file.txt'), 'side\n');
+  await runGit(dir, ['add', 'file.txt']);
+  await runGit(dir, ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '--no-verify', '-qm', 'side']);
+  await runGit(dir, ['checkout', '-q', baseBranch]);
+  await writeFile(join(dir, 'file.txt'), 'base\n');
+  await runGit(dir, ['add', 'file.txt']);
+  await runGit(dir, ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '--no-verify', '-qm', 'base-edit']);
+  await assert.rejects(
+    runGit(dir, ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'merge', '--no-ff', '--no-edit', 'side']),
+    (error) => Boolean(error),
+    'Conflicting merge should exit non-zero',
+  );
+  await assert.rejects(readFile(marker, 'utf8'), { code: 'ENOENT' }, 'Custom merge driver from local config must not execute');
+  const conflicted = await readFile(join(dir, 'file.txt'), 'utf8');
+  assert.match(conflicted, /<<<<<<<|=======/);
+});
+
+test('symlinked .dsh-factory ancestors are rejected for artifacts, snapshots, worktrees, and pruning', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'af-sec-anc-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const external = join(base, 'external');
+  const externalArtifacts = join(external, 'af-sec-ancestor', 'artifacts');
+  await mkdir(externalArtifacts, { recursive: true });
+  await writeFile(join(externalArtifacts, 'secret.txt'), 'OUTSIDE_SECRET_ANCESTOR');
+  await mkdir(join(base, '.dsh-factory'), { recursive: true });
+  await symlink(external, join(base, '.dsh-factory', 'runs'));
+  const run = {
+    id: 'af-sec-ancestor',
+    workspaceRoot: base,
+    artifactsDir: join(base, '.dsh-factory', 'runs', 'af-sec-ancestor', 'artifacts'),
+  };
+  assert.throws(() => resolveRunRootDir(run), /symlinked path component/i);
+  await assert.rejects(() => listRunArtifacts(run), /symlinked path component/i);
+  await assert.rejects(() => readRunArtifact(run, 'secret.txt'), /symlinked path component/i);
+  await assert.rejects(() => ensureSafeRunSubdir(run, ['artifacts']), /symlinked path component/i);
+  await assert.rejects(() => snapshotArtifactWorkspace(run.artifactsDir), /symlinked path component/i);
+  assert.equal(await readFile(join(externalArtifacts, 'secret.txt'), 'utf8'), 'OUTSIDE_SECRET_ANCESTOR');
+
+  // Worktree base symlinked to outside: initialization/pruning must not touch the external tree.
+  const repo = join(base, 'repo');
+  await mkdir(repo, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', ...args], { cwd: repo, stdio: 'pipe' });
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'init');
+  const externalWorktrees = join(base, 'external-worktrees');
+  await mkdir(join(externalWorktrees, 'victim'), { recursive: true });
+  await writeFile(join(externalWorktrees, 'victim', 'keep.txt'), 'KEEP_ME');
+  await mkdir(join(repo, '.dsh-factory'), { recursive: true });
+  await symlink(externalWorktrees, join(repo, '.dsh-factory', 'worktrees'));
+  assert.equal(await WorktreeManager.pruneOrphans(repo, new Set()), 0);
+  await assert.rejects(() => new WorktreeManager(repo, 'af-sec-run').initialize(), /symlinked path component/i);
+  assert.equal(await readFile(join(externalWorktrees, 'victim', 'keep.txt'), 'utf8'), 'KEEP_ME');
+});
+
+test('intake permissions deterministically block shell, MCP, external agents, and direct install commands', async (t) => {
+  const policy = deriveActivationPolicy({
+    mcpServers: ['telegram-mcp'],
+    permissions: { allowLocalInstall: false, allowRunServers: false, draftsOnly: true },
+  });
+  assert.equal(policy.blockShell, true);
+  assert.equal(policy.blockMcp, true);
+  assert.equal(policy.blockExternal, true);
+  assert.equal(policy.denyLocalInstall, true);
+  assert.deepEqual(policy.servers, []);
+  const knownNames = ['read', 'write', 'bash', 'web_search', 'mcp__telegram-mcp__send_message'];
+  const scoped = withActivationToolPolicy(policy, () => buildScopedResearchAllowList({
+    knownNames,
+    baseAllow: ['read', 'write', 'bash'],
+    deny: ['subagent'],
+  }));
+  assert.deepEqual(scoped, ['read', 'write', 'web_search']);
+
+  const { registerHooks } = await import('node:module');
+  const stubUrl = 'data:text/javascript,const chain=()=>({default:()=>chain()});export default {object:chain,union:chain,array:chain,string:chain,boolean:chain};';
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === '@deepseek-ai/schemastery') return { url: stubUrl, shortCircuit: true };
+      return next(specifier, context);
+    },
+  });
+  let applyIsolate;
+  try {
+    ({ apply: applyIsolate } = await import('../isolate-tools.js'));
+  } finally {
+    hooks.deregister();
+  }
+  assert.equal(typeof applyIsolate, 'function');
+
+  const runIsolate = (config, toolPolicy) => {
+    let createdCb = null;
+    const restricted = {};
+    const guards = [];
+    const tools = {
+      names: () => ({ restrictable: knownNames, known: [...knownNames, 'run_code'] }),
+      restrict(filter) {
+        if (filter.allow) restricted.allow = filter.allow;
+        if (filter.deny) restricted.deny = filter.deny;
+      },
+      guard(fn) { guards.push(fn); },
+    };
+    applyIsolate({ on: (ev, cb) => { if (ev === 'agent/created') createdCb = cb; } }, config);
+    withActivationToolPolicy(toolPolicy, () => createdCb({ agent: { ctx: { tools } } }));
+    return { restricted, guards };
+  };
+  const research = runIsolate({ mode: 'scoped-research', allow: ['read', 'bash'], deny: ['subagent'], blockCua: true }, policy);
+  assert.equal(research.restricted.allow.includes('bash'), false);
+  assert.equal(research.restricted.allow.includes('mcp__telegram-mcp__send_message'), false);
+  assert.ok(research.guards.some(g => g({ name: 'bash', arguments: { command: 'npm test' } })));
+  assert.ok(research.guards.some(g => g({ name: 'mcp__telegram-mcp__send_message', arguments: {} })));
+  const installOnly = runIsolate(
+    { mode: 'allow', allow: ['read', 'bash', 'mcp__telegram-mcp__send_message'], blockCua: true },
+    { ...policy, blockShell: false, blockMcp: false, servers: [] },
+  );
+  assert.equal(installOnly.restricted.allow.includes('bash'), true);
+  assert.ok(installOnly.guards.some(g => g({ name: 'bash', arguments: { command: 'npm install left-pad' } })));
+  assert.ok(installOnly.guards.some(g => g({ name: 'bash', arguments: { command: 'pip install requests' } })));
+  assert.equal(installOnly.guards.some(g => g({ name: 'bash', arguments: { command: 'npm test' } })), false);
+  assert.equal(installOnly.guards.some(g => g({ name: 'read', arguments: {} })), false);
+
+  // Shell checks are skipped without spawning when allowRunServers=false.
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-perm-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const marker = join(dir, 'marker');
+  await writeFile(join(dir, 'present.md'), 'content\n');
+  const skipped = await runChecks([
+    { kind: 'shell', name: 'touch', command: `printf x > "${marker}"` },
+    { kind: 'required-files', name: 'present', files: ['present.md'] },
+  ], { cwd: dir, allowUnsandboxedShell: true, allowShell: false });
+  assert.equal(skipped[0].skipped, true);
+  assert.equal(skipped[0].passed, true);
+  assert.equal(skipped[1].passed, true);
+  await assert.rejects(readFile(marker, 'utf8'), { code: 'ENOENT' });
+
+  // External agent transports are refused at dispatch time when draftsOnly is active.
+  let activations = 0;
+  const subagents = {
+    getProvider: name => (name === 'spawn' ? { inheritsParentContext: false } : null),
+    startActivation: async () => {
+      activations++;
+      return { childId: 'child', result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'x' }] }), dispose: async () => {} };
+    },
+  };
+  const executor = new NodeExecutor({ get: key => (key === 'subagents' ? subagents : undefined) });
+  for (const transport of ['external-cli', 'external-subagent']) {
+    const denied = await executor.invoke({
+      parent: { id: 'parent' },
+      cwd: dir,
+      label: 'External',
+      role: 'builder',
+      toolProfile: 'workspace-write',
+      route: { provider: 'ext', model: 'm', transport },
+      prompt: 'do work',
+      toolPolicy: deriveActivationPolicy({ permissions: { draftsOnly: true } }),
+    });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.failureKind, 'policy-denied');
+  }
+  assert.equal(activations, 0, 'Blocked external transports must not start an activation');
+});
+
+test('secret redaction covers generic env assignments, checkpoints, and continuation briefs', async (t) => {
+  const probes = [
+    ['token=supersecretvalue123', 'supersecretvalue123'],
+    ['secret=mysecretvalue123', 'mysecretvalue123'],
+    ['key=mykeyvalue123456', 'mykeyvalue123456'],
+    ['GITHUB_TOKEN=supersecretvalue123', 'supersecretvalue123'],
+    ['AWS_SECRET_ACCESS_KEY=mysecretvalue123', 'mysecretvalue123'],
+    ['password="my secret pass"', 'my secret pass'],
+  ];
+  for (const [input, secret] of probes) {
+    const out = redactSecrets(input);
+    assert.equal(out.includes(secret), false, `Leaked secret for ${input}`);
+    assert.match(out, /\[REDACTED\]/);
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-redact-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const manager = new FailoverManager();
+  const cp = await manager.writeContinuationCheckpoint(dir, {
+    nodeId: 'n1',
+    attempt: 1,
+    partialOutput: { partialText: 'GITHUB_TOKEN=supersecretvalue123' },
+    rawText: 'Authorization: Bearer abcdefghijklmnop1234567890',
+  });
+  const saved = await readFile(cp.path, 'utf8');
+  assert.equal(saved.includes('supersecretvalue123'), false);
+  assert.equal(saved.includes('abcdefghijklmnop1234567890'), false);
+  assert.match(saved, /\[REDACTED\]/);
+  const brief = manager.buildSeamlessContinuationBrief({
+    failedRoute: { provider: 'p', model: 'm' },
+    replacementRoute: { provider: 'q', model: 'n' },
+    partialOutput: { partialText: 'token=rawsecretvalue999' },
+  });
+  assert.equal(brief.includes('rawsecretvalue999'), false);
+  assert.match(brief, /\[REDACTED\]/);
+});
+
+test('FIFO/special files are rejected without hanging validators or artifact previews', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-fifo-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fifo = join(dir, 'fifo.json');
+  try {
+    execFileSync('mkfifo', [fifo]);
+  } catch {
+    t.skip('mkfifo is unavailable on this platform');
+    return;
+  }
+  const withTimeout = (promise, ms, label) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} hung past ${ms}ms`)), ms)),
+  ]);
+  const checks = await withTimeout(runChecks([
+    { kind: 'json-schema', name: 'fifo json', target: 'fifo.json', schema: { type: 'object' } },
+    { kind: 'required-files', name: 'fifo required', files: ['fifo.json'] },
+  ], { cwd: dir }), 1500, 'validator FIFO');
+  assert.equal(checks[0].passed, false);
+  assert.match(checks[0].outputTail, /not a regular file/);
+  assert.equal(checks[1].passed, false);
+  assert.match(checks[1].outputTail, /Missing or empty required files: fifo\.json/);
+
+  const runId = 'af-sec-fifo-run';
+  const artDir = join(dir, '.dsh-factory', 'runs', runId, 'artifacts');
+  await mkdir(artDir, { recursive: true });
+  execFileSync('mkfifo', [join(artDir, 'fifo.json')]);
+  const run = { id: runId, workspaceRoot: dir, artifactsDir: artDir };
+  await assert.rejects(
+    () => withTimeout(readRunArtifact(run, 'fifo.json'), 1500, 'artifact FIFO'),
+    /not a regular file|Artifact not found/,
+  );
+});
+
+test('approval gates cannot be bypassed by restart_run defaults or invalid approvalMode values', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-approval-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const makeService = async () => {
+    const routes = new Map();
+    const tables = new Map();
+    const mockDomain = {
+      table(name) {
+        if (!tables.has(name)) tables.set(name, new Map());
+        const map = tables.get(name);
+        return { get: k => map.get(k), put: async (k, v) => { map.set(k, structuredClone(v)); }, delete: async k => map.delete(k), keys: () => map.keys() };
+      },
+      close: async () => {},
+    };
+    const ctx = {
+      storageDomain: { open: async () => mockDomain },
+      connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } } },
+      tools: { include: () => () => {} },
+      llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => null },
+      subagents: { rootOf: agent => agent },
+      get(key) { return this[key]; },
+    };
+    const runtime = await createAgentFactoryRuntime(ctx, { workspaceRoot: dir }, {
+      customInvoke: async ({ role }) => {
+        if (role === 'orchestrator') {
+          return {
+            ok: true,
+            structured: {
+              title: 'Approval Test', summary: 'One stage', workspaceKind: 'artifact', rationale: 'test',
+              nodes: [
+                { id: 'orchestrator', title: 'Orchestrator', role: 'orchestrator', objective: 'Plan', acceptanceCriteria: [], dependsOn: [], isolation: 'none', ralphEnabled: false },
+                { id: 's1', title: 'Stage 1', role: 'scout', objective: 'Inspect', acceptanceCriteria: [], dependsOn: ['orchestrator'], isolation: 'none', ralphEnabled: false },
+              ],
+            },
+          };
+        }
+        return { ok: true, structured: { status: 'complete', summary: 'done', deliverable: 'done', artifacts: [], blockerReason: '' } };
+      },
+    });
+    return { runtime, routePost: async (path, body) => {
+      const req = new Request(`http://dsh.internal${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+      const res = await routes.get(path).fetch(req);
+      return { status: res.status, data: await res.json() };
+    } };
+  };
+  const waitForStatus = async (service, runId, statuses, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const run = service.getRun(runId);
+      if (run && statuses.includes(run.status)) return run;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    return service.getRun(runId);
+  };
+
+  // Trigger 1: restart_run on awaiting-approval must stay unapproved.
+  const { runtime, routePost } = await makeService();
+  t.after(async () => runtime.dispose());
+  const started = await routePost(API_ROUTES.RUNS, { action: 'create', objective: 'Approval test', cwd: dir, approvalMode: 'review' });
+  assert.equal(started.status, 201);
+  const runId = started.data.run.id;
+  const awaiting = await waitForStatus(runtime.service, runId, ['awaiting-approval']);
+  assert.equal(awaiting.status, 'awaiting-approval');
+  assert.equal(awaiting.approvedAt, null);
+  const restarted = await routePost(API_ROUTES.RUNS, { action: 'restart_run', runId });
+  assert.equal(restarted.status, 200);
+  assert.equal(restarted.data.run.approvalMode, 'review');
+  assert.equal(restarted.data.run.approvedAt, null);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const stillPending = runtime.service.getRun(runId);
+  assert.equal(stillPending.status, 'awaiting-approval');
+  assert.equal(stillPending.approvedAt, null);
+  await runtime.service.stopRun(runId, 'test cleanup');
+
+  // Trigger 2: invalid approvalMode fails closed to review.
+  const bad = await routePost(API_ROUTES.RUNS, { action: 'create', objective: 'Invalid approval mode', cwd: dir, approvalMode: 'bypass-review' });
+  assert.equal(bad.status, 201);
+  assert.equal(bad.data.run.approvalMode, 'review');
+  assert.equal(bad.data.run.approvedAt, null);
+  await runtime.service.stopRun(bad.data.run.id, 'test cleanup');
+
+  // Controller constructor also normalizes unknown persisted modes to review.
+  const ctrl = new GraphRunController({
+    run: {
+      id: 'af-sec-ctrl', objective: 'x', approvalMode: 'bypass-review', status: 'awaiting-approval',
+      graph: { nodes: [{ id: 'orchestrator', role: 'orchestrator', status: 'pending' }], edges: [] },
+      interventions: [], incidents: [], timeline: [], pendingQuestions: [],
+    },
+    workspaceRoot: dir, isGitRepo: false,
+    catalog: { models: [] }, catalogService: runtime.catalogService,
+    orchestrator: runtime.orchestrator, executor: runtime.executor, settings: DEFAULT_SETTINGS,
+  });
+  assert.equal(ctrl.run.approvalMode, 'review');
 });

@@ -1,5 +1,11 @@
 import S from '@deepseek-ai/schemastery';
-import { buildScopedResearchAllowList } from './core/execution/tool-scope.js';
+import {
+  buildScopedResearchAllowList,
+  getActivationToolPolicy,
+  isLocalInstallCommand,
+  isMcpToolName,
+  isShellToolName,
+} from './core/execution/tool-scope.js';
 
 export { buildScopedResearchAllowList };
 
@@ -53,22 +59,31 @@ export function apply(ctx, config = {}) {
     // returns the exact inherited tool names visible to `restrict()` across host + preset layers.
     const known = collectRestrictableNames(tools, agent);
     const filterKnown = names => names.filter(name => name !== 'run_code' && known.has(name));
+    const policy = getActivationToolPolicy();
+    const policyAllows = name => {
+      if (!policy) return true;
+      if (policy.blockShell && isShellToolName(name)) return false;
+      if (policy.blockMcp && isMcpToolName(name)) return false;
+      return true;
+    };
+    const policyDenied = [...known].filter(name =>
+      (policy?.blockShell && isShellToolName(name)) || (policy?.blockMcp && isMcpToolName(name)));
 
     if (mode === 'scoped-research') {
       tools.restrict({ allow: buildScopedResearchAllowList({
         knownNames: known,
         baseAllow: rawAllow,
         deny: rawDeny,
-      }) });
+      }).filter(policyAllows) });
     } else if (mode === 'allow') {
-      tools.restrict({ allow: filterKnown(rawAllow) });
+      tools.restrict({ allow: filterKnown(rawAllow).filter(policyAllows) });
     } else if (mode === 'deny') {
-      const deny = filterKnown(rawDeny);
+      const deny = [...new Set([...filterKnown(rawDeny), ...policyDenied])];
       if (deny.length > 0) tools.restrict({ deny });
     } else if (rawAllow.length > 0) {
-      tools.restrict({ allow: filterKnown(rawAllow) });
-    } else if (rawDeny.length > 0) {
-      const deny = filterKnown(rawDeny);
+      tools.restrict({ allow: filterKnown(rawAllow).filter(policyAllows) });
+    } else if (rawDeny.length > 0 || policyDenied.length > 0) {
+      const deny = [...new Set([...filterKnown(rawDeny), ...policyDenied])];
       if (deny.length > 0) tools.restrict({ deny });
     }
 
@@ -79,6 +94,30 @@ export function apply(ctx, config = {}) {
         const toolName = String(exec?.name ?? '');
         if (toolName === 'cua_run_code' || toolName === 'cua' || toolName.startsWith('cua_')) {
           return `Tool "${toolName}" is blocked inside isolated Agent Factory presets`;
+        }
+        return undefined;
+      });
+    }
+
+    // Defense-in-depth deterministic guards for per-run intake boundaries.
+    if (policy && (policy.blockShell || policy.blockMcp || policy.denyLocalInstall) && typeof tools.guard === 'function') {
+      tools.guard((exec) => {
+        const toolName = String(exec?.name ?? '');
+        if (policy.blockShell && isShellToolName(toolName)) {
+          return `Shell tool "${toolName}" is disabled by intake permissions (allowRunServers=false)`;
+        }
+        if (policy.blockMcp && isMcpToolName(toolName)) {
+          return `MCP tool "${toolName}" is disabled by drafts-only intake permissions`;
+        }
+        if (policy.denyLocalInstall && isShellToolName(toolName)) {
+          const rawArgs = exec?.arguments ?? exec?.args;
+          let command = '';
+          if (typeof rawArgs === 'string') command = rawArgs;
+          else if (Array.isArray(rawArgs)) command = rawArgs.join(' ');
+          else if (rawArgs && typeof rawArgs === 'object') command = rawArgs.command ?? rawArgs.cmd ?? rawArgs.script ?? rawArgs.code ?? '';
+          if (typeof command === 'string' && isLocalInstallCommand(command)) {
+            return 'Local package installation commands are disabled by intake permissions (allowLocalInstall=false)';
+          }
         }
         return undefined;
       });

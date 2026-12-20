@@ -7,6 +7,7 @@ import {
   scoreModelForRole,
 } from '../catalog/model-benchmarks.js';
 import { matchSupportedEffort, resolveDynamicMaxTokens } from '../catalog/model-catalog.js';
+import { redactSecrets, redactSecretsDeep } from '../domain/redaction.js';
 
 const DEFAULT_COOLDOWN_MS = 30 * 60_000;
 const MIN_PARSED_COOLDOWN_MS = 60_000;
@@ -661,12 +662,12 @@ export class FailoverManager {
     const targetPart = checkpoint.target === 'critic' ? '-critic' : '';
     const checkpointsDir = join(runDir, 'checkpoints');
     const targetPath = join(checkpointsDir, `${nodePart}-att${attPart}${targetPart}.json`);
-    const payload = {
+    const payload = redactSecretsDeep({
       schemaVersion: 1,
       savedAt: Date.now(),
       ...checkpoint,
       checkpointPath: targetPath,
-    };
+    });
     await mkdir(checkpointsDir, { recursive: true });
     const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -701,8 +702,8 @@ export class FailoverManager {
     const failedLabel = `${failedRoute?.provider || 'unknown'}/${failedRoute?.model || 'unknown'}`;
     const replacementLabel = `${replacementRoute?.provider || 'unknown'}/${replacementRoute?.model || 'unknown'}`;
     const writtenFiles = Array.isArray(partialOutput?.writtenFiles) ? partialOutput.writtenFiles : [];
-    const partialText = typeof partialOutput?.partialText === 'string' ? partialOutput.partialText.trim() : '';
-    const snapshotExcerpt = typeof partialOutput?.snapshotExcerpt === 'string' ? partialOutput.snapshotExcerpt.trim() : '';
+    const partialText = typeof partialOutput?.partialText === 'string' ? redactSecrets(partialOutput.partialText.trim()) : '';
+    const snapshotExcerpt = typeof partialOutput?.snapshotExcerpt === 'string' ? redactSecrets(partialOutput.snapshotExcerpt.trim()) : '';
     const memoryText = formatMemorySection(memory);
     const effComp = replacementRoute?.effortCompensation;
     const effNote = effComp && effComp.steps > 0
@@ -713,7 +714,7 @@ export class FailoverManager {
       '=== ZERO-LOSS HOT MODEL FAILOVER CONTINUATION HANDOFF ===',
       `Previous route "${failedLabel}" failed (${failureKind}) and was automatically swapped mid-task to "${replacementLabel}".`,
       effNote,
-      reason ? `Failure diagnostic: ${reason}` : '',
+      reason ? `Failure diagnostic: ${redactSecrets(reason)}` : '',
       checkpointPath ? `Saved continuation checkpoint: ${checkpointPath}` : '',
       'MANDATORY CONTINUATION RULES:',
       '1. Inspect existing files in the workspace BEFORE writing or editing anything.',
@@ -723,7 +724,7 @@ export class FailoverManager {
         ? `Existing files already on disk in this workspace (${writtenFiles.length}):\n${writtenFiles.slice(0, 60).map(f => `- ${f}`).join('\n')}`
         : 'Existing files on disk: none detected yet (check workspace directly before writing).',
       priorFeedback
-        ? `Prior review / verification feedback that STILL MUST be addressed:\n${String(priorFeedback).slice(0, 2500)}`
+        ? `Prior review / verification feedback that STILL MUST be addressed:\n${redactSecrets(String(priorFeedback)).slice(0, 2500)}`
         : '',
       partialText
         ? `Partial progress & findings captured from "${failedLabel}" (bounded tail):\n${partialText.slice(0, 4000)}`

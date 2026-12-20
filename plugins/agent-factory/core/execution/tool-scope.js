@@ -1,23 +1,22 @@
 /**
- * Pure, zero-dependency task-scoped MCP tool isolation helpers for Agent Factory.
+ * Pure, zero-dependency task-scoped tool isolation helpers for Agent Factory.
  * Shared between `isolate-tools.js` (Cordis runtime plugin) and `core/execution/node-executor.js`
  * so unit tests can import `node-executor.js` without requiring `@deepseek-ai/schemastery`.
  *
  * SECURITY: `inferRelevantMcpServers` is a *pre-flight hint* helper only (used to warn that a
  * task mentions an MCP connector which is not active). It must NEVER be used to grant tools.
  * Research tool grants come exclusively from explicit user configuration
- * (`settings.researchMcpServers`) via `withResearchToolScope`.
+ * (`settings.researchMcpServers`) via the per-activation policy below.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 // DSH creates the scoped Agent in the activation's async call tree. A missing
 // context means no MCP grant. Siblings never share a mutable cwd cache.
-const activationServers = new AsyncLocalStorage();
-export function withResearchToolScope(servers, activate) {
-  return activationServers.run(new Set(servers), activate);
-}
+const activationPolicies = new AsyncLocalStorage();
 
+export const SHELL_TOOL_NAMES = Object.freeze(['bash', 'shell', 'exec', 'run_command', 'terminal']);
+const SHELL_TOOL_RE = /^(?:bash|shell|exec|run_command|terminal)$/i;
 const WEB_TOOL_RE = /^(?:web_smart|web_search|web_fetch|google_search|search_web|web_)/i;
 const MCP_TOOL_SERVER_RE = /^mcp__([a-z0-9][a-z0-9._-]*?)__|^mcp_([^_]+)_/i;
 
@@ -66,6 +65,90 @@ function extractMcpServerNames(toolName) {
   return [];
 }
 
+export function isShellToolName(toolName) {
+  return SHELL_TOOL_RE.test(String(toolName ?? ''));
+}
+
+export function isMcpToolName(toolName) {
+  const name = String(toolName ?? '');
+  return /^mcp__/i.test(name) || /^mcp_[^_]+_/i.test(name);
+}
+
+const INSTALL_COMMAND_PATTERNS = Object.freeze([
+  /(?:^|[\s;&|(){}])(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|ci|update|upgrade|dlx|exec)\b/i,
+  /(?:^|[\s;&|(){}])(?:pip|pip3|pipx)\s+install\b/i,
+  /(?:^|[\s;&|(){}])uv\s+(?:pip\s+install|sync|add)\b/i,
+  /(?:^|[\s;&|(){}])(?:python3?|py)\s+-m\s+pip\s+install\b/i,
+  /(?:^|[\s;&|(){}])(?:apt-get|apt|yum|dnf|apk|brew)\s+(?:install|add)\b/i,
+  /(?:^|[\s;&|(){}])(?:cargo|go|gem|composer)\s+install\b/i,
+  /(?:^|[\s;&|(){}])npx\s+\S+/i,
+  /(?:curl|wget)[^|;&\n]*\|\s*(?:sh|bash|zsh)\b/i,
+]);
+
+export function isLocalInstallCommand(command) {
+  const text = String(command ?? '');
+  if (!text.trim()) return false;
+  return INSTALL_COMMAND_PATTERNS.some(re => re.test(text));
+}
+
+function normalizeActivationPolicy(input) {
+  if (Array.isArray(input) || input instanceof Set) {
+    const list = input instanceof Set ? [...input] : input;
+    return {
+      servers: new Set(list.map(s => String(s ?? '').toLowerCase()).filter(Boolean)),
+      blockMcp: false,
+      blockShell: false,
+      blockExternal: false,
+      denyLocalInstall: false,
+    };
+  }
+  const p = input && typeof input === 'object' ? input : {};
+  const rawServers = Array.isArray(p.servers) || p.servers instanceof Set
+    ? (p.servers instanceof Set ? [...p.servers] : p.servers)
+    : [];
+  return {
+    servers: new Set(rawServers.map(s => String(s ?? '').toLowerCase()).filter(Boolean)),
+    blockMcp: p.blockMcp === true,
+    blockShell: p.blockShell === true,
+    blockExternal: p.blockExternal === true,
+    denyLocalInstall: p.denyLocalInstall === true,
+  };
+}
+
+export function withResearchToolScope(servers, activate) {
+  return activationPolicies.run(normalizeActivationPolicy(servers), activate);
+}
+
+export function withActivationToolPolicy(policy, activate) {
+  return activationPolicies.run(normalizeActivationPolicy(policy), activate);
+}
+
+export function getActivationToolPolicy() {
+  return activationPolicies.getStore() ?? null;
+}
+
+/**
+ * Derive deterministic per-activation restrictions from the user-approved intake contract.
+ * `allowRunServers=false` removes shell tools/checks; `draftsOnly=true` blocks MCP tools
+ * and external agent transports; `allowLocalInstall=false` blocks obvious package-install
+ * shell commands via a deterministic guard (defense in depth, not an OS sandbox).
+ */
+export function deriveActivationPolicy({ mcpServers = [], permissions = null } = {}) {
+  const perms = permissions && typeof permissions === 'object' && !Array.isArray(permissions)
+    ? permissions
+    : {};
+  const draftsOnly = perms.draftsOnly === true;
+  const allowRunServers = perms.allowRunServers !== false;
+  const allowLocalInstall = perms.allowLocalInstall !== false;
+  return {
+    servers: draftsOnly ? [] : (Array.isArray(mcpServers) ? mcpServers : []),
+    blockMcp: draftsOnly,
+    blockShell: !allowRunServers,
+    blockExternal: draftsOnly,
+    denyLocalInstall: !allowLocalInstall,
+  };
+}
+
 /**
  * Pre-flight hint helper: extract MCP server names mentioned in a user objective so the UI
  * can warn when a mentioned connector is not active. Never pass its return value to
@@ -102,23 +185,26 @@ export function inferRelevantMcpServers(text = '', knownToolNames = null) {
 
 /**
  * Resolve the scoped tool allowlist for `mode: 'scoped-research'` from the explicit
- * AsyncLocalStorage grant established by the trusted worker invocation.
+ * per-activation policy (MCP grants + shell/drafts guards).
  */
 export function buildScopedResearchAllowList({ knownNames, baseAllow = [], deny = [] } = {}) {
   const known = knownNames instanceof Set ? [...knownNames] : (Array.isArray(knownNames) ? knownNames : []);
   const denySet = new Set(['run_code', ...(Array.isArray(deny) ? deny : [])]);
   const baseSet = new Set(Array.isArray(baseAllow) ? baseAllow : []);
-
-  const allowedServers = activationServers.getStore() ?? new Set();
+  const policy = activationPolicies.getStore();
+  const allowedServers = policy?.servers ?? new Set();
 
   const out = [];
   for (const rawName of known) {
     const toolName = String(rawName ?? '');
     if (!toolName || denySet.has(toolName)) continue;
+    if (policy?.blockShell && isShellToolName(toolName)) continue;
+    if (policy?.blockMcp && isMcpToolName(toolName)) continue;
     if (baseSet.has(toolName) || WEB_TOOL_RE.test(toolName)) {
       out.push(toolName);
       continue;
     }
+    if (policy?.blockMcp) continue;
     const serverNames = extractMcpServerNames(toolName);
     if (serverNames.some(s => allowedServers.has(s))) {
       out.push(toolName);

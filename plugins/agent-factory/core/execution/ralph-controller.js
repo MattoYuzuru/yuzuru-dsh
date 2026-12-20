@@ -1,5 +1,6 @@
 import { snapshotArtifactWorkspace, snapshotGitWorkspace } from '../workspace/snapshot.js';
 import { runChecks } from '../workspace/check-runner.js';
+import { deriveActivationPolicy } from './tool-scope.js';
 
 const str = { type: 'string' };
 const strict = properties => ({
@@ -296,8 +297,14 @@ export async function executeNodeWithRalph({
   onCriticFailover = null,
   registerCriticAbort = null,
   allowUnsandboxedShell = false,
+  intakePermissions = null,
 }) {
   const emit = (type, payload) => onEvent?.(type, payload);
+  const toolPolicy = deriveActivationPolicy({
+    mcpServers: settings?.researchMcpServers ?? [],
+    permissions: intakePermissions,
+  });
+  const allowShellChecks = !(intakePermissions && typeof intakePermissions === 'object' && !Array.isArray(intakePermissions) && intakePermissions.allowRunServers === false);
   const setPhase = (phase, round = 1, maxRounds = 1, detail = '') => {
     node.currentPhase = phase ? { phase, round, maxRounds, detail, updatedAt: Date.now() } : null;
     emit('node:updated', {
@@ -340,6 +347,7 @@ export async function executeNodeWithRalph({
         maxOutputBytes: settings.checkOutputBytes,
         signal,
         allowUnsandboxedShell,
+        allowShell: allowShellChecks,
       });
       attempt.checks = checks;
       attempt.endedAt = Date.now();
@@ -404,6 +412,7 @@ export async function executeNodeWithRalph({
         outputSchema: READONLY_REPORT_SCHEMA,
         timeoutMs: node.timeoutMs,
         mcpServers: settings?.researchMcpServers ?? [],
+        toolPolicy,
         onChildStarted: (childId, childLabel) => {
           if (childId) {
             attempt.childSessionId = childId;
@@ -592,6 +601,7 @@ export async function executeNodeWithRalph({
             maxOutputBytes: settings.checkOutputBytes,
             signal,
             allowUnsandboxedShell,
+            allowShell: allowShellChecks,
           });
         }
         attempt.checks = checks;
@@ -779,6 +789,7 @@ export async function executeNodeWithRalph({
           maxOutputBytes: settings.checkOutputBytes,
           signal,
           allowUnsandboxedShell,
+          allowShell: allowShellChecks,
         });
         attempt.checks = checks;
         emit('node:attempt', { nodeId: node.id, attempt, phase: 'checked' });
@@ -899,6 +910,7 @@ export async function executeNodeWithRalph({
             prompt: criticPrompt,
             outputSchema: CRITIC_VERDICT_SCHEMA,
             timeoutMs: node.timeoutMs,
+            toolPolicy,
             onChildStarted: (childId, childLabel) => {
               if (childId) {
                 attempt.criticSessionId = childId;

@@ -232,7 +232,7 @@ export class FactoryHttpController {
             }),
           });
         case 'batch_swap_routes':
-          return jsonOk(await this.service.batchSwapRoutes(body.runId, body.updates ?? []));
+          return jsonOk(await this.service.batchSwapRoutes(body.runId, body.updates ?? body.swaps ?? []));
         case 'retry_critic_only':
           return jsonOk({
             run: await this.service.retryCriticOnly(body.runId, body.nodeId, {

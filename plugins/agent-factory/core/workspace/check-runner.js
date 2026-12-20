@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,6 +18,7 @@ const MAX_CITED_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_CITATIONS = 5000;
 const MAX_DISTINCT_CITED_FILES = 300;
 const REGEX_TIMEOUT_MS = 1500;
+const MAX_REQUIRED_SCAN_BYTES = 4 * 1024 * 1024;
 
 function extractShellOutput(stream) {
   if (typeof stream === 'string') return stream;
@@ -75,7 +76,13 @@ async function resolveContainedPath(root, rel, label = 'path') {
 
 async function openContainedFile(root, rel, options = {}) {
   const { realTarget } = await resolveContainedPath(root, rel, options.label ?? 'path');
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+  const preStat = await lstat(realTarget);
+  if (preStat.isSymbolicLink() || !preStat.isFile()) {
+    throw new Error(`Path "${rel}" is not a regular file`);
+  }
+  const flags = fsConstants.O_RDONLY
+    | (fsConstants.O_NOFOLLOW || 0)
+    | (fsConstants.O_NONBLOCK || 0);
   let handle;
   try {
     handle = await open(realTarget, flags);
@@ -83,6 +90,13 @@ async function openContainedFile(root, rel, options = {}) {
     if (error?.code === 'ELOOP') {
       throw new Error(`Path "${rel}" resolved to a symlink during open`);
     }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error(`Path "${rel}" is not a regular file`);
+  } catch (error) {
+    await handle.close().catch(() => {});
     throw error;
   }
   return handle;
@@ -121,8 +135,9 @@ async function fileHasNonWhitespaceContent(root, rel) {
     const buf = Buffer.allocUnsafe(64 * 1024);
     let position = 0;
     let total = 0;
-    while (total < info.size) {
-      const { bytesRead } = await handle.read(buf, 0, buf.length, position);
+    const scanLimit = Math.min(info.size, MAX_REQUIRED_SCAN_BYTES);
+    while (total < scanLimit) {
+      const { bytesRead } = await handle.read(buf, 0, Math.min(buf.length, scanLimit - total), position);
       if (bytesRead <= 0) break;
       if (/[^\s]/.test(buf.subarray(0, bytesRead).toString('utf8'))) return true;
       position += bytesRead;
@@ -232,7 +247,7 @@ async function runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, 
     PYTHONDONTWRITEBYTECODE: '1',
     PYTEST_ADDOPTS: `-o cache_dir=${join(tmpdir(), 'dsh-factory-pytest-cache')}`,
   };
-  if (shellSvc && sandboxSvc && parent) {
+  if (shellSvc && sandboxSvc && parent?.session) {
     try {
       const sandboxPolicy = sandboxSvc.resolve({ session: parent.session });
       const spec = shellSvc.resolve({
@@ -482,6 +497,7 @@ export async function runChecks(checks, {
   maxOutputBytes = 16_384,
   signal,
   allowUnsandboxedShell = false,
+  allowShell = true,
 } = {}) {
   const list = [];
   if (includeGitWhitespace) {
@@ -493,7 +509,21 @@ export async function runChecks(checks, {
   for (const check of list) {
     signal?.throwIfAborted?.();
     if (check.kind === 'shell' || (!check.kind && check.command)) {
-      results.push(await runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, allowUnsandboxedShell }));
+      if (allowShell === false) {
+        results.push({
+          kind: 'shell',
+          name: check.name,
+          passed: true,
+          skipped: true,
+          exitCode: 0,
+          timedOut: false,
+          denied: false,
+          durationMs: 0,
+          outputTail: 'Skipped shell check: shell execution disabled by intake permissions (allowRunServers=false).',
+        });
+      } else {
+        results.push(await runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, allowUnsandboxedShell }));
+      }
     } else {
       results.push(await runJsValidator(check, { cwd, sourceRoot, maxOutputBytes }));
     }

@@ -268,7 +268,7 @@
         return await this.runAction({
           action: 'batch_swap_routes',
           runId,
-          swaps,
+          updates: swaps,
         });
       }
 

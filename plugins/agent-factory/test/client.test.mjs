@@ -427,7 +427,7 @@ test('layout & obstacle-avoiding edge routing invariants hold across 4-node, 6-n
   assertGeometryInvariants(plugin, escalatedGraph, 'LR', 'heavy-escalated');
   assertGeometryInvariants(plugin, escalatedGraph, 'TB', 'heavy-escalated');
 
-  // 4. Exact V1 persisted run `af-mxgm3oac-a51cb2` 4-node + 2-blocker + 2-intervention topology in LR & TB
+  // 4. Exact V1 persisted run `af-fixture-v1-run` 4-node + 2-blocker + 2-intervention topology in LR & TB
   const realV1RunGraph = {
     nodes: [
       { id: 'orchestrator', role: 'orchestrator', title: 'Research Orchestrator' },
@@ -450,8 +450,8 @@ test('layout & obstacle-avoiding edge routing invariants hold across 4-node, 6-n
     ],
   };
 
-  assertGeometryInvariants(plugin, realV1RunGraph, 'LR', 'af-mxgm3oac-a51cb2');
-  assertGeometryInvariants(plugin, realV1RunGraph, 'TB', 'af-mxgm3oac-a51cb2');
+  assertGeometryInvariants(plugin, realV1RunGraph, 'LR', 'af-fixture-v1-run');
+  assertGeometryInvariants(plugin, realV1RunGraph, 'TB', 'af-fixture-v1-run');
 });
 
 test('wrapNodeTitle cleanly wraps real stage titles onto 1-2 lines without ugly mid-word truncation', async () => {
@@ -874,7 +874,7 @@ test('P0/P1/P2 regressions: Rules of Hooks, stable hover viewBox, taskDomain obj
   const nullMemoCalls = memoCalls;
 
   const v1DashRun = {
-    id: 'af-mxgm3oac-a51cb2',
+    id: 'af-fixture-v1-run',
     status: 'blocked',
     limitMode: 'none',
     scorecard: { defectsCaughtByCritic: 0, totalChecks: 0, passedChecks: 0, gatePassRate: 1, totalRespawns: 2 },
@@ -978,7 +978,7 @@ test('P0/P1/P2 regressions: Rules of Hooks, stable hover viewBox, taskDomain obj
   // P1 #9: Swap model uses `allowAuto: false` and resolves fallback concrete route
   assert.match(code, /allowAuto:\s*false/);
 
-  // P1 #10: Upstream-failure `skipped` node in `af-mxgm3oac-a51cb2` is NOT counted as completed (0 of 3 = 0%)
+  // P1 #10: Upstream-failure `skipped` node in `af-fixture-v1-run` is NOT counted as completed (0 of 3 = 0%)
   const v1BlockedRun = {
     status: 'blocked',
     startedAt: 1000,
@@ -996,7 +996,7 @@ test('P0/P1/P2 regressions: Rules of Hooks, stable hover viewBox, taskDomain obj
   const v1Prog = plugin.computeLiveProgress(v1BlockedRun, 65_000);
   assert.equal(v1Prog.completedWorkers, 0, 'Failure-skipped worker must NOT count as completed');
   assert.equal(v1Prog.totalWorkers, 3);
-  assert.equal(v1Prog.percent, 0, 'af-mxgm3oac-a51cb2 must show 0%, not 33%');
+  assert.equal(v1Prog.percent, 0, 'af-fixture-v1-run must show 0%, not 33%');
 
   // Superseded split-by-orchestrator skipped node DOES count as done
   const splitRun = {
@@ -1668,8 +1668,8 @@ test('V3 Store Remote events (route:failover, observer:checkpoint, narrator:upda
   const persistedFixture = {
     id: 'af-fixture-run-1',
     sessionId: 'sess-fixture',
-    workspaceRoot: '/Users/example/project',
-    artifactsDir: '/Users/example/project/.dsh-factory/runs/af-fixture-run-1/artifacts',
+    workspaceRoot: '/workspace/project',
+    artifactsDir: '/workspace/project/.dsh-factory/runs/af-fixture-run-1/artifacts',
     status: 'completed',
     graph: sampleV3Run.graph,
   };
@@ -1709,30 +1709,30 @@ test('V3 Blind Review Regressions (P1 #1-#6 & P2 #8-#11)', async () => {
 
   // --- P1 #1: buildDshResourceAddress segment encoding + absolute // form + openArtifactInDsh honest toast ---
   const wsRun = {
-    id: 'af-mxhybdx9-0b0d37',
+    id: 'af-fixture-ws-run',
     sessionId: 'sess-ws',
-    workspaceRoot: '/Users/example/project',
-    artifactsDir: '/Users/example/project/.dsh-factory/runs/af-mxhybdx9-0b0d37/artifacts',
+    workspaceRoot: '/workspace/project',
+    artifactsDir: '/workspace/project/.dsh-factory/runs/af-fixture-ws-run/artifacts',
   };
   const wsAddr = plugin.buildDshResourceAddress(wsRun, 'artifacts/synthesizer/отчёт v2:final.md');
   assert.equal(
     wsAddr,
-    'dsh-resource://file/session/sess-ws/.dsh-factory/runs/af-mxhybdx9-0b0d37/artifacts/synthesizer/%D0%BE%D1%82%D1%87%D1%91%D1%82%20v2:final.md',
+    'dsh-resource://file/session/sess-ws/.dsh-factory/runs/af-fixture-ws-run/artifacts/synthesizer/%D0%BE%D1%82%D1%87%D1%91%D1%82%20v2:final.md',
     'Workspace path must encode per segment without %2F, preserve :, and never duplicate /artifacts/artifacts/',
   );
   assert.equal(wsAddr.includes('%2F'), false);
   assert.equal(wsAddr.includes('/artifacts/artifacts/'), false);
 
   const tmpRun = {
-    id: 'af-mxgm3oac-a51cb2',
+    id: 'af-fixture-v1-run',
     sessionId: 'sess-tmp',
     workspaceRoot: null,
-    artifactsDir: '/tmp/dsh-factory/runs/af-mxgm3oac-a51cb2/artifacts',
+    artifactsDir: '/tmp/dsh-factory/runs/af-fixture-v1-run/artifacts',
   };
   const tmpAddr = plugin.buildDshResourceAddress(tmpRun, 'LEARNINGS.md');
   assert.equal(
     tmpAddr,
-    'dsh-resource://file/session/sess-tmp//tmp/dsh-factory/runs/af-mxgm3oac-a51cb2/LEARNINGS.md',
+    'dsh-resource://file/session/sess-tmp//tmp/dsh-factory/runs/af-fixture-v1-run/LEARNINGS.md',
     'Out-of-workspace /tmp path must use DSH absolute // form',
   );
 
@@ -1800,10 +1800,10 @@ test('V3 Blind Review Regressions (P1 #1-#6 & P2 #8-#11)', async () => {
     assert.equal(studioProps.onOpenInDsh(wsRun, 'artifacts/synthesizer/final-report.md', null, { rootDir: wsRun.artifactsDir }), true);
     assert.equal(studioProps.onOpenInDsh(tmpRun, 'LEARNINGS.md'), true);
     assert.equal(studioProps.onOpenInDsh(tmpRun, 'LEARNINGS.md', null, { rootDir: tmpRun.artifactsDir }), true);
-    assert.equal(openedCalls[0].addr, 'dsh-resource://file/session/sess-ws/.dsh-factory/runs/af-mxhybdx9-0b0d37/artifacts/synthesizer/final-report.md');
-    assert.equal(openedCalls[1].addr, 'dsh-resource://file/session/sess-ws/.dsh-factory/runs/af-mxhybdx9-0b0d37/artifacts/synthesizer/final-report.md');
-    assert.equal(openedCalls[2].addr, 'dsh-resource://file/session/sess-tmp//tmp/dsh-factory/runs/af-mxgm3oac-a51cb2/LEARNINGS.md');
-    assert.equal(openedCalls[3].addr, 'dsh-resource://file/session/sess-tmp//tmp/dsh-factory/runs/af-mxgm3oac-a51cb2/LEARNINGS.md');
+    assert.equal(openedCalls[0].addr, 'dsh-resource://file/session/sess-ws/.dsh-factory/runs/af-fixture-ws-run/artifacts/synthesizer/final-report.md');
+    assert.equal(openedCalls[1].addr, 'dsh-resource://file/session/sess-ws/.dsh-factory/runs/af-fixture-ws-run/artifacts/synthesizer/final-report.md');
+    assert.equal(openedCalls[2].addr, 'dsh-resource://file/session/sess-tmp//tmp/dsh-factory/runs/af-fixture-v1-run/LEARNINGS.md');
+    assert.equal(openedCalls[3].addr, 'dsh-resource://file/session/sess-tmp//tmp/dsh-factory/runs/af-fixture-v1-run/LEARNINGS.md');
     for (const d of effects) d();
   }
 
@@ -1822,7 +1822,7 @@ test('V3 Blind Review Regressions (P1 #1-#6 & P2 #8-#11)', async () => {
   assert.equal(plugin.resolveArtifactPathInListing('`artifacts/synthesizer/final-report.md` (verified)', demoListing), 'artifacts/synthesizer/final-report.md');
   assert.equal(plugin.resolveArtifactPathInListing('/tmp/dsh-factory/runs/af-1/LEARNINGS.md', demoListing), 'LEARNINGS.md');
 
-  // FactoryRunsHub fallback to listing.files[0] when primaryEntryPath is null (e.g. V1 af-mxgm3oac)
+  // FactoryRunsHub fallback to listing.files[0] when primaryEntryPath is null (e.g. V1 af-fixture-v1-run)
   {
     const { sandbox, mockReact, getLoaded } = loadClientModule();
     let expandedState = new Set(['af-1']);

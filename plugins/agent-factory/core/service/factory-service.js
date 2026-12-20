@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FactoryUnavailableError, NotFoundError, ValidationError } from '../domain/errors.js';
 import { extractBlueprintFromRun } from '../domain/blueprints.js';
@@ -16,6 +16,7 @@ import { estimateRunProgressAndEta, RunCostTracker } from '../execution/cost-tra
 import { FailoverManager } from '../execution/failover-manager.js';
 import { detectGitRoot, detectRepoChecks, hasGitCommits, runGit } from '../workspace/snapshot.js';
 import {
+  ensureSafeRunSubdir,
   listRunArtifacts as browseRunArtifacts,
   readRunArtifact as readRunArtifactFile,
   resolveRunRootDir,
@@ -436,7 +437,13 @@ export class FactoryService {
       const deliverable = typeof node.outputData?.deliverable === 'string' ? node.outputData.deliverable.trim() : '';
       if (!deliverable) continue;
       const safeId = sanitizeId(node.id, 'node');
-      const subDir = join(rootDir, 'artifacts', safeId);
+      let ensured;
+      try {
+        ensured = await ensureSafeRunSubdir(run, ['artifacts', safeId]);
+      } catch {
+        continue;
+      }
+      const subDir = ensured.path;
       let entries = [];
       try {
         entries = await readdir(subDir);
@@ -446,10 +453,12 @@ export class FactoryService {
       const visible = entries.filter(name => name && name !== '.DS_Store');
       if (visible.length === 0) {
         try {
-          await mkdir(subDir, { recursive: true });
           const heading = `# ${node.title || node.id}\n\n`;
           const body = deliverable.startsWith('#') ? deliverable : `${heading}${deliverable}`;
-          await writeFile(join(subDir, 'deliverable.md'), `${body}\n`, 'utf8');
+          const targetPath = join(subDir, 'deliverable.md');
+          const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+          await writeFile(tmpPath, `${body}\n`, 'utf8');
+          await rename(tmpPath, targetPath);
           const rel = `artifacts/${safeId}/deliverable.md`;
           if (!node.outputData || typeof node.outputData !== 'object') node.outputData = {};
           if (!Array.isArray(node.outputData.actualArtifacts) || !node.outputData.actualArtifacts.includes(rel)) {
@@ -473,9 +482,9 @@ export class FactoryService {
       return false;
     }
     const safeId = sanitizeId(nodeId, 'node');
-    const subDir = join(rootDir, 'artifacts', safeId);
     try {
-      const entries = await readdir(subDir);
+      const ensured = await ensureSafeRunSubdir(run, ['artifacts', safeId]);
+      const entries = await readdir(ensured.path);
       return entries.some(name => name && name !== '.DS_Store');
     } catch {
       return false;
@@ -546,7 +555,8 @@ export class FactoryService {
 
     const settings = this.getSettings();
     const sessionMode = this.getSessionMode(sessionId);
-    const resolvedPreset = qualityPreset || sessionMode.qualityPreset || settings.defaultQualityPreset;
+    const requestedPreset = pickExplicit(qualityPreset, sessionMode.qualityPreset, settings.defaultQualityPreset);
+    const resolvedPreset = ['fast', 'balanced', 'max'].includes(requestedPreset) ? requestedPreset : 'balanced';
     const rawAmbition = pickExplicit(
       ambitionMode,
       resolvedIntakeContract?.ambitionMode,
@@ -554,13 +564,15 @@ export class FactoryService {
       settings.defaultAmbitionMode,
     );
     const resolvedAmbition = VALID_AMBITION_MODES.has(rawAmbition) ? rawAmbition : 'auto';
-    const resolvedApproval = approvalMode || sessionMode.approvalMode || settings.defaultApprovalMode;
+    const requestedApproval = pickExplicit(approvalMode, sessionMode.approvalMode, settings.defaultApprovalMode);
+    const resolvedApproval = ['review', 'auto'].includes(requestedApproval) ? requestedApproval : 'review';
     const resolvedBlueprintId = blueprintId !== undefined
       ? blueprintId
       : (resolvedIntakeContract?.blueprintId ?? sessionMode.blueprintId);
 
     // Explicit `0` must override global defaults (distinguished cleanly from `null`/`undefined`)
-    const resolvedLimitMode = pickExplicit(limitMode, sessionMode.limitMode, settings.defaultLimitMode) || 'none';
+    const requestedLimitMode = pickExplicit(limitMode, sessionMode.limitMode, settings.defaultLimitMode);
+    const resolvedLimitMode = LIMIT_MODES.includes(requestedLimitMode) ? requestedLimitMode : 'none';
     const rawBudgetUsd = pickExplicit(budgetUsd, sessionMode.budgetUsd, settings.defaultBudgetUsd);
     const resolvedBudgetUsd = rawBudgetUsd !== null && Number.isFinite(Number(rawBudgetUsd)) ? Number(rawBudgetUsd) : null;
     const rawMaxTokens = pickExplicit(maxTokens, sessionMode.maxTokens, settings.defaultMaxTokens);
@@ -1110,6 +1122,7 @@ export class FactoryService {
   async _restart(run, { mode, nodeIds, hint, approvalMode, routeOverride, parent, signal }) {
     const runId = run.id;
     const settings = this.getSettings();
+    if (!['review', 'auto'].includes(run.approvalMode)) run.approvalMode = 'review';
 
     // If the run stopped/failed during planning before a graph existed, re-run planning cleanly
     if (!run.graph?.nodes?.length) {
@@ -1120,7 +1133,7 @@ export class FactoryService {
       run.updatedAt = now;
       if (approvalMode === 'review' || approvalMode === 'auto') {
         run.approvalMode = approvalMode;
-        run.approvedAt = null;
+        run.approvedAt = approvalMode === 'auto' ? (run.approvedAt || Date.now()) : null;
       }
       run.planProgress = {
         stage: 'inspecting_workspace',
@@ -1193,13 +1206,15 @@ export class FactoryService {
       run.stopReason = null;
       run.startedAt = null;
       run.endedAt = null;
-      if (approvalMode === 'review') {
-        run.approvalMode = 'review';
-        run.approvedAt = null;
-        run.status = 'awaiting-approval';
+      const priorMode = run.approvalMode === 'auto' ? 'auto' : 'review';
+      const effectiveApprovalMode = approvalMode === 'review' || approvalMode === 'auto' ? approvalMode : priorMode;
+      run.approvalMode = effectiveApprovalMode;
+      if (effectiveApprovalMode === 'review') {
+        if (approvalMode === 'review') run.approvedAt = null;
+        else if (run.status === 'awaiting-approval' || !run.approvedAt) run.approvedAt = null;
+        run.status = run.approvedAt ? 'running' : 'awaiting-approval';
       } else {
-        run.approvalMode = approvalMode || 'auto';
-        run.approvedAt = Date.now();
+        run.approvedAt = run.approvedAt || Date.now();
         run.status = 'running';
       }
     } else {
@@ -1270,10 +1285,13 @@ export class FactoryService {
       run.pendingQuestions = [];
       run.stopReason = null;
       run.endedAt = null;
-      if (approvalMode === 'review') {
-        run.approvalMode = 'review';
-        run.approvedAt = null;
-        run.status = 'awaiting-approval';
+      const priorMode = run.approvalMode === 'auto' ? 'auto' : 'review';
+      const effectiveApprovalMode = approvalMode === 'review' || approvalMode === 'auto' ? approvalMode : priorMode;
+      run.approvalMode = effectiveApprovalMode;
+      if (effectiveApprovalMode === 'review') {
+        if (approvalMode === 'review') run.approvedAt = null;
+        else if (run.status === 'awaiting-approval' || !run.approvedAt) run.approvedAt = null;
+        run.status = run.approvedAt ? 'running' : 'awaiting-approval';
       } else {
         run.approvedAt = run.approvedAt || Date.now();
         run.status = 'running';
@@ -1325,7 +1343,8 @@ export class FactoryService {
     return structuredClone(existing);
   }
 
-  async replanRun(runId, hint, signal) {
+  async replanRun(runId, rawHint, signal) {
+    const hint = String(rawHint ?? '').trim().slice(0, 2000);
     if (this._replanningRuns.has(runId)) {
       throw new ValidationError(`Run "${runId}" is already re-planning`);
     }

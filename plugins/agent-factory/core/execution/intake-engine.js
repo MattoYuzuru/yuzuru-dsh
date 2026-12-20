@@ -138,17 +138,17 @@ function buildDefaultControls({ objective, taskDomain, ambitionMode, lang }) {
   const permissionItems = [
     {
       id: 'allowLocalInstall',
-      label: isRu ? 'Разрешить локальную установку' : 'Allow local installation',
+      label: isRu ? 'Разрешить локальную установку (инструкция + guard прямых команд)' : 'Allow local installation (instruction + direct-command guard)',
       value: mentionsSkillOrInstall,
     },
     {
       id: 'allowRunServers',
-      label: isRu ? 'Разрешить запуск серверов и тестов' : 'Allow running local servers & tests',
+      label: isRu ? 'Разрешить shell, серверы и тесты (выкл. = без shell-инструментов и shell-проверок)' : 'Allow shell, local servers & tests (off = remove shell tools/checks)',
       value: true,
     },
     {
       id: 'draftsOnly',
-      label: isRu ? 'Только черновики — без реальных отправок' : 'Drafts only — no external sends/posts',
+      label: isRu ? 'Только черновики (блокирует MCP-коннекторы и внешние агентские маршруты)' : 'Drafts only (blocks MCP connectors & external agent routes)',
       value: true,
     },
   ];
@@ -169,8 +169,8 @@ function buildDefaultControls({ objective, taskDomain, ambitionMode, lang }) {
       kind: 'toggles',
       label: isRu ? 'Разрешения и границы безопасности' : 'Permissions & Safety Boundaries',
       description: isRu
-        ? 'Явно задайте допустимые действия агентов в окружении.'
-        : 'Explicitly control what environment side effects agents are allowed to perform.',
+        ? 'Детерминированные ограничения: allowRunServers=false убирает shell-инструменты и пропускает shell-проверки; draftsOnly=true блокирует MCP-инструменты и внешние CLI/ACP-маршруты; allowLocalInstall=false добавляется в инструкции и блокирует прямые команды установки в bash (это не ОС-песочница).'
+        : 'Deterministic guards: allowRunServers=false removes shell tools and skips shell checks; draftsOnly=true blocks MCP tools and external CLI/ACP routes; allowLocalInstall=false is written into instructions and blocks direct package-install shell commands (not an OS sandbox).',
       items: permissionItems,
       value: Object.fromEntries(permissionItems.map(i => [i.id, i.value])),
     },
@@ -506,7 +506,7 @@ export class IntakeEngine {
    * checks target workspace/git state, provider quotas, external CLI binaries, and required MCP connectors
    * before tokens are burned on planning/execution.
    */
-  async probePreFlightReadiness({ objective = '', cwd = null, workspaceContext = null, catalog = null, detectedCapabilities = null, lang = 'en', signal = null } = {}) {
+  async probePreFlightReadiness({ objective = '', cwd = null, workspaceContext = null, catalog = null, detectedCapabilities = null, lang = 'en', settings = {}, signal = null } = {}) {
     const isRu = lang === 'ru';
     const checks = [];
     const caps = detectedCapabilities ?? this.probeEnvironmentCapabilities(workspaceContext, catalog);
@@ -604,20 +604,26 @@ export class IntakeEngine {
       }));
     }
 
-    // 4. External MCP connectors referenced by objective
+    // 4. External MCP connectors referenced by objective. This is an advisory hint only:
+    // research workers receive MCP tools only when the server is both connected and listed
+    // in the explicit `researchMcpServers` allowlist.
     const wantedServers = inferRelevantMcpServers(objective, null);
     if (wantedServers.length > 0) {
-      const connected = new Set(caps.mcpServers.map(s => s.toLowerCase()));
-      const missing = wantedServers.filter(s => !connected.has(s) && ![...connected].some(c => c.includes(s) || s.includes(c)));
-      if (missing.length > 0 && caps.toolCount > 0) {
+      const connected = new Set((caps.mcpServers ?? []).map(s => s.toLowerCase()));
+      const allowed = new Set((Array.isArray(settings?.researchMcpServers) ? settings.researchMcpServers : []).map(s => String(s).toLowerCase()));
+      const missing = wantedServers.filter((s) => {
+        const isConnected = connected.has(s) || [...connected].some(c => c.includes(s) || s.includes(c));
+        return !isConnected || !allowed.has(s);
+      });
+      if (missing.length > 0) {
         checks.push({
           id: 'mcp-connectors',
           kind: 'mcp',
           status: 'warn',
           label: isRu ? 'Внешние коннекторы MCP' : 'External MCP Connectors',
           detail: isRu
-            ? `В задаче упомянуты, но не обнаружены среди инструментов: ${missing.slice(0, 4).join(', ')}`
-            : `Mentioned in task but not detected in active tools: ${missing.slice(0, 4).join(', ')}`,
+            ? `Упомянуты в задаче, но не включены для research-этапов (нет в researchMcpServers или не подключены): ${missing.slice(0, 4).join(', ')}`
+            : `Mentioned in task but not enabled for research stages (missing from researchMcpServers allowlist or not connected): ${missing.slice(0, 4).join(', ')}`,
         });
       }
     }
@@ -662,6 +668,7 @@ export class IntakeEngine {
       catalog,
       detectedCapabilities,
       lang: resolvedLang,
+      settings,
       signal,
     }).catch(() => []);
 

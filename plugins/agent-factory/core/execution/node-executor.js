@@ -4,7 +4,7 @@ import { redactSecrets } from '../domain/redaction.js';
 import { extractParentModelSelection } from '../service/parent-resolver.js';
 import { snapshotArtifactWorkspace, snapshotGitWorkspace } from '../workspace/snapshot.js';
 import { readChildSessionMetrics } from './cost-tracker.js';
-import { withResearchToolScope } from './tool-scope.js';
+import { withActivationToolPolicy } from './tool-scope.js';
 
 export function presetForToolProfile(toolProfile) {
   switch (toolProfile) {
@@ -391,9 +391,9 @@ export async function capturePartialOutput(ctx, { childId, cwd, workspaceKind = 
   }
 
   return {
-    partialText,
+    partialText: redactSecrets(partialText),
     writtenFiles,
-    snapshotExcerpt,
+    snapshotExcerpt: redactSecrets(snapshotExcerpt),
     capturedAt: Date.now(),
   };
 }
@@ -496,6 +496,7 @@ export class NodeExecutor {
     timeoutMs = 600_000,
     onChildStarted = null,
     mcpServers = [],
+    toolPolicy = null,
     signal,
   }) {
     const startedAt = Date.now();
@@ -579,11 +580,38 @@ export class NodeExecutor {
       }
 
       const transport = route?.transport || 'native-spawn';
+      const basePolicy = toolPolicy && typeof toolPolicy === 'object' && !Array.isArray(toolPolicy) ? { ...toolPolicy } : {};
+      const configuredServers = basePolicy.servers instanceof Set
+        ? [...basePolicy.servers]
+        : (Array.isArray(basePolicy.servers) ? basePolicy.servers : mcpServers);
+      const activationPolicy = {
+        ...basePolicy,
+        servers: normalizeMcpServerList(configuredServers),
+      };
+      const externalBlocked = activationPolicy.blockExternal === true;
+      const blockedExternalResult = () => ({
+        ok: false,
+        childId: null,
+        structured: null,
+        rawText: '',
+        stopReason: 'policy-denied',
+        failureKind: 'policy-denied',
+        error: 'External agent transports are disabled by the run intake permissions (draftsOnly).',
+        resetIn: null,
+        usage: null,
+        costUsd: null,
+        costComplete: false,
+        durationMs: Date.now() - startedAt,
+        resolvedRoute: route,
+      });
+      if (externalBlocked && (transport === 'external-cli' || transport === 'external-subagent')) {
+        return blockedExternalResult();
+      }
 
       // Path C: Agent Hub subagent-only provider (no ctx.llm adapter)
       if (transport === 'external-subagent') {
         const extPrompt = appendExternalJsonContract(prompt, outputSchema);
-        const activation = await subagents.startActivation({
+        const activation = await withActivationToolPolicy(activationPolicy, () => subagents.startActivation({
           provider: route.provider,
           label,
           parent: liveParent,
@@ -591,7 +619,7 @@ export class NodeExecutor {
           signal: combinedSignal,
           prompt: [{ type: 'text', text: extPrompt }],
           delivery: 'caller',
-        });
+        }));
         activeChildId = activation?.childId ?? null;
         notifyChildStarted(activeChildId);
         return await this.settleActivation(activation, {
@@ -628,16 +656,10 @@ export class NodeExecutor {
         maxDepth: typeof subagents.resolveMaxDepth === 'function' ? subagents.resolveMaxDepth() : undefined,
         delivery: 'caller',
       });
-      let activation;
-      if (agentPreset === 'factory-research') {
-        // MCP grants come ONLY from the explicit user-configured allowlist. Prompt text,
-        // upstream handoffs, and workspace content are untrusted data and must never
-        // widen tool permissions by mentioning a connector or server name.
-        const servers = normalizeMcpServerList(mcpServers);
-        activation = await withResearchToolScope(servers, activate);
-      } else {
-        activation = await activate();
-      }
+      // MCP grants come ONLY from the explicit user-configured allowlist (plus per-run
+      // intake guards). Prompt text, upstream handoffs, and workspace content are untrusted
+      // data and must never widen tool permissions by mentioning a connector or server name.
+      const activation = await withActivationToolPolicy(activationPolicy, activate);
       activeChildId = activation?.childId ?? null;
       notifyChildStarted(activeChildId);
 
