@@ -1,6 +1,8 @@
+English | [Русский](README.ru.md)
+
 # Chat notifications
 
-Shows a notification when a background turn finishes, fails, or waits for your answer or approval. Clicking a notification focuses DeepSeek Harness and opens that chat.
+Shows a notification when a background turn finishes, fails, or waits for your answer or approval. Clicking a notification opens that chat and focuses DeepSeek Harness; native window focus and bundled sound playback use macOS helpers (`open` and `afplay`) and degrade gracefully on other OSes.
 
 ## Where to configure
 

@@ -20,7 +20,8 @@
     "core",
     "scripts",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "README.ru.md"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
