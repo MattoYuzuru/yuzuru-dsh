@@ -163,15 +163,15 @@ test('BargeInLedger snaps cleanly to word boundaries and formats canonical histo
 });
 
 // ============================================================================
-// 3. RAM Guard (24 GB machine)
+// 3. RAM Guard (derived memory budget)
 // ============================================================================
 
-test('RamGuard enforces 24 GB machine 10,240 MB safe budget, probes Ollama /api/ps, and recommends fallback', async () => {
-  const m5Os = { totalmem: () => 25_769_803_776, freemem: () => 4_000_000_000 };
+test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recommends fallback', async () => {
+  const workstationOs = { totalmem: () => 25_769_803_776, freemem: () => 4_000_000_000 };
 
   // Profile 2: GigaAM-Dev (1773) + Qwen3-TTS-1.7B (2800) + Ollama idle (0) = 4573 MB -> ALLOWED
   const guardOk = new RamGuard({
-    osImpl: m5Os,
+    osImpl: workstationOs,
     fetchImpl: async () => new Response(JSON.stringify({ models: [] }), { status: 200 }),
   });
   const okCheck = await guardOk.check({ ttsEngineId: 'local-qwen3-tts-1.7b', sttModelId: 'gigaam-dev' });
@@ -182,7 +182,7 @@ test('RamGuard enforces 24 GB machine 10,240 MB safe budget, probes Ollama /api/
 
   // Profile 5 (Danger Zone): Whisper Large v3 (3946) + CosyVoice3 (4200) + Ollama 6.5 GB = 14646 MB -> BLOCKED!
   const guardPressure = new RamGuard({
-    osImpl: m5Os,
+    osImpl: workstationOs,
     fetchImpl: async () => new Response(JSON.stringify({
       models: [{ name: 'qwen3.5:9b', size_vram: 6500 * 1024 * 1024 }],
     }), { status: 200 }),
@@ -200,7 +200,7 @@ test('RamGuard enforces 24 GB machine 10,240 MB safe budget, probes Ollama /api/
 
   // Graceful degradation when Ollama is stopped / unreachable
   const guardOffline = new RamGuard({
-    osImpl: m5Os,
+    osImpl: workstationOs,
     fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
   });
   const offlineRes = await guardOffline.check({ ttsEngineId: 'local-qwen3-tts-0.6b', sttModelId: 'parakeet-v3' });

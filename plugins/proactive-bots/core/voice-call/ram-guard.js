@@ -5,12 +5,18 @@
  * + Local Ollama LLMs on memory-constrained machines. Probes Ollama `/api/ps`
  * non-blockingly (600ms timeout, degrades gracefully if Ollama is stopped) and
  * auto-recommends `local-silero-v5` (200 MB CPU) or browser/cloud TTS whenever projected
- * combined AI RAM exceeds the safe budget (configurable, 10,240 MB default).
+ * combined AI RAM exceeds the safe budget (configurable; by default ~42% of detected total RAM).
  */
 
 import os from 'node:os';
 
-export const DEFAULT_SAFE_AI_BUDGET_MB = 10240;
+function computeDefaultBudgetMb(totalBytes) {
+  const totalMb = Number(totalBytes) / (1024 * 1024);
+  if (!Number.isFinite(totalMb) || totalMb <= 0) return 4096;
+  return Math.round(Math.max(1024, Math.min(32_768, totalMb * 0.42)));
+}
+
+export const DEFAULT_SAFE_AI_BUDGET_MB = computeDefaultBudgetMb(os.totalmem());
 
 export const LOCAL_TTS_RAM_MB = Object.freeze({
   'local-qwen3-tts-voicedesign': 2600,
@@ -49,19 +55,19 @@ export class RamGuard {
    * }} [options]
    */
   constructor({
-    safeAiBudgetMb = DEFAULT_SAFE_AI_BUDGET_MB,
+    safeAiBudgetMb = null,
     ollamaBaseUrl = 'http://127.0.0.1:11434',
     ollamaTimeoutMs = 600,
     fetchImpl = null,
     osImpl = null,
   } = {}) {
-    this.safeAiBudgetMb = Number.isFinite(safeAiBudgetMb) && safeAiBudgetMb > 0
-      ? Math.round(safeAiBudgetMb)
-      : DEFAULT_SAFE_AI_BUDGET_MB;
     this.ollamaBaseUrl = ollamaBaseUrl;
     this.ollamaTimeoutMs = Math.max(100, Number(ollamaTimeoutMs) || 600);
     this.fetchImpl = fetchImpl;
     this.osImpl = osImpl ?? { totalmem: () => os.totalmem(), freemem: () => os.freemem() };
+    this.safeAiBudgetMb = Number.isFinite(safeAiBudgetMb) && safeAiBudgetMb > 0
+      ? Math.round(safeAiBudgetMb)
+      : computeDefaultBudgetMb(this.osImpl.totalmem());
   }
 
   estimateTtsRamMb(engineId) {
@@ -139,15 +145,14 @@ export class RamGuard {
     extraAiRamMb = 0,
     ollamaOverrideMb = null,
   } = {}) {
-    const totalBytes = Number(this.osImpl.totalmem()) || 24 * 1e9;
+    const totalBytes = Number(this.osImpl.totalmem()) || 0;
     const freeBytes = Number(this.osImpl.freemem()) || 0;
     const totalRamGb = Number((totalBytes / 1e9).toFixed(1));
     const freeMb = Math.round(freeBytes / (1024 * 1024));
 
-    // Calibrate effective budget for smaller machines while defaulting to 10,240 MB
-    const effectiveBudgetMb = totalRamGb < 20
-      ? Math.min(this.safeAiBudgetMb, Math.round(totalRamGb * 1024 * 0.42))
-      : this.safeAiBudgetMb;
+    // Derive the effective budget neutrally from detected RAM unless explicitly configured.
+    const detectedBudgetMb = computeDefaultBudgetMb(totalBytes);
+    const effectiveBudgetMb = Math.min(this.safeAiBudgetMb, detectedBudgetMb);
 
     const ollama = Number.isFinite(ollamaOverrideMb)
       ? { reachable: true, models: [], totalMb: Math.max(0, Math.round(ollamaOverrideMb)) }

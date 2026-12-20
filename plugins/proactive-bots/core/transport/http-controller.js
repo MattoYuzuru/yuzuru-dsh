@@ -516,7 +516,9 @@ export class ProactiveBotsHttpController {
         return jsonOk({ templates: listBotTemplates() });
       }
       const body = await readJsonBody(request);
-      const settings = await this.services.repository.getSettings().catch(() => ({}));
+      const settings = (typeof this.services.getEffectiveSettings === 'function'
+        ? await this.services.getEffectiveSettings()
+        : await this.services.repository.getSettings().catch(() => ({}))) ?? {};
       const bundle = instantiateTemplate(body.templateId, body.overrides ?? {}, {
         timezone: settings?.defaultTimezone || 'UTC',
       });
@@ -1424,7 +1426,13 @@ export class ProactiveBotsHttpController {
           botMemory: this.services.botMemory ?? null,
         },
         body.config ?? body,
-        { now: new Date(), integrations: this.services.integrations },
+        {
+          now: new Date(),
+          integrations: this.services.integrations,
+          defaultTimezone: (typeof this.services.getEffectiveSettings === 'function'
+            ? await this.services.getEffectiveSettings().catch(() => ({}))
+            : await this.services.repository.getSettings().catch(() => ({})))?.defaultTimezone || null,
+        },
       );
         this.services.eventBus?.publish?.('onboarding/completed', {
           bot: created.manifest ?? null,

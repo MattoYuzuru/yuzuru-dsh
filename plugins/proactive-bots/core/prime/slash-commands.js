@@ -122,18 +122,25 @@ export async function executeDotsSlashCommand(services, commandName, rawInput = 
     if (!bot) {
       return { kind: 'error', text: `Bot slug "${slug}" not found.` };
     }
-    const tick = await botRunner.executeTick({
-      bot,
-      promptOverride: message,
-      triggerKind: 'user_chat',
-      directUserRequest: true,
-      bypassStage0: false,
-    });
-    return {
-      kind: 'success',
-      text: `[${bot.slug}] (${tick.run.status}): ${tick.run.summary}`,
-      data: tick,
-    };
+    if (bot.status !== 'active') {
+      return { kind: 'error', text: `Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered (approve pending scopes first).` };
+    }
+    try {
+      const tick = await botRunner.executeTick({
+        bot,
+        promptOverride: message,
+        triggerKind: 'user_chat',
+        directUserRequest: true,
+        bypassStage0: false,
+      });
+      return {
+        kind: 'success',
+        text: `[${bot.slug}] (${tick.run.status}): ${tick.run.summary}`,
+        data: tick,
+      };
+    } catch (err) {
+      return { kind: 'error', text: `[${bot.slug}] ${err?.message || String(err)}` };
+    }
   }
 
   return { kind: 'error', text: HELP_TEXT };

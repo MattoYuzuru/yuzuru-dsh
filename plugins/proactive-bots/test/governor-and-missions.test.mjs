@@ -353,18 +353,18 @@ test('MissionStateMachine: progress_hash 3x stall detector, repeated tool call 3
 
   // 3. LocalBound HandoffEnvelope -> waiting_local_bridge -> Mac wake resume!
   const m3 = await sm.create({
-    botId: 'bot_ozon',
-    title: 'Ozon Cart Check',
-    objective: 'Check Ozon prices via local agent-chrome',
+    botId: 'bot_shop',
+    title: 'Shop Cart Check',
+    objective: 'Check shop prices via local agent-chrome',
     status: 'active',
     locality: 'LocalBound',
-    steps: [{ id: 's1', title: 'Open Ozon in local Chrome', status: 'in_progress', locality: 'LocalBound' }],
+    steps: [{ id: 's1', title: 'Open shop in local Chrome', status: 'in_progress', locality: 'LocalBound' }],
   });
   const parked = await sm.parkForLocalBridge(m3.id, {
     requiredCapability: 'local.agent_chrome',
     confirmedProgress: 'Prepared SKU list',
-    openRequirements: ['Fetch authenticated price on Ozon'],
-    cancellationCheckQuery: 'Ozon cart check',
+    openRequirements: ['Fetch authenticated price on Shop'],
+    cancellationCheckQuery: 'shop cart check',
   });
   assert.equal(parked.mission.status, 'waiting_local_bridge');
   assert.equal(parked.handoff.locality, 'LocalBound');
@@ -380,7 +380,7 @@ test('MissionStateMachine: progress_hash 3x stall detector, repeated tool call 3
 
   // 4. Cancellation-First on wake cancels parked mission if DendrEM recorded cancellation!
   const m4 = await sm.create({
-    botId: 'bot_ozon',
+    botId: 'bot_shop',
     title: 'Cancelled Local Task',
     objective: 'Sync notes',
     status: 'active',

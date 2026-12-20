@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createProactiveBotsRuntime } from '../index.js';
+import { buildFollowBaseline, createProactiveBotsRuntime } from '../index.js';
 import {
   DEFAULT_INTEGRATIONS,
   ENV_FIELDS,
@@ -14,7 +14,7 @@ import {
 } from '../core/domain/integrations-config.js';
 import { DEFAULT_FLEET_SETTINGS, DEFAULT_MODEL_ROUTING_POLICY } from '../core/domain/defaults.js';
 import { validateFleetSettings, validateBotManifest, validateModelRoutingPolicy, validateTriggerSpec } from '../core/domain/schemas.js';
-import { buildPrimeManifest, discoverDefaultPrimeMcpServers } from '../core/domain/prime-bootstrap.js';
+import { buildPrimeManifest, createCompanionFromOnboarding, discoverDefaultPrimeMcpServers } from '../core/domain/prime-bootstrap.js';
 import { instantiateTemplate, BOT_TEMPLATES } from '../core/domain/templates.js';
 import { evaluateManifestToolCall } from '../core/execution/bot-runner.js';
 import { BrowserAuthManager, resolveExecutablePath } from '../core/execution/browser-auth-manager.js';
@@ -23,6 +23,10 @@ import { ModelRouter, reserveCashGuard, settleCashGuard } from '../core/executio
 import { CashGuard } from '../core/execution/cash-guard.js';
 import { SealedSiteVault } from '../core/security/sealed-site-vault.js';
 import { RedactionEngine } from '../core/security/redactor.js';
+import { RiskPolicyGate } from '../core/security/policy-gate.js';
+import { MemoryProactiveRepository } from '../core/storage/repository.js';
+import { queryHarnessSessions } from '../core/prime/self-runtime.js';
+import { executeDotsSlashCommand } from '../core/prime/slash-commands.js';
 import { SpeculativePrewarmer } from '../core/voice-call/speculative-prewarmer.js';
 import { assertCloudBrowserUrlSafe } from '../core/execution/actuation-gateway.js';
 import { ValidationError, SecurityInvariantError } from '../core/shared/errors.js';
@@ -91,6 +95,7 @@ test('configuration validation rejects unsafe/malformed integrations with clear 
   assert.throws(() => parseIntegrationsOverrides({ mcp: { scopeServiceName: 'bad service name' } }), /valid Cordis service identifier/);
   assert.throws(() => parseIntegrationsOverrides({ models: { ollamaBaseUrl: 'not-a-url' } }), /ollamaBaseUrl/);
   assert.throws(() => parseIntegrationsOverrides({ lms: { enabled: 'maybe' } }), /must be a boolean/);
+  assert.throws(() => parseIntegrationsOverrides({ models: { catalog: [{ provider: 'p', id: 'm', bogusField: 123 }] } }), /unknown field.*bogusField/i);
   assert.throws(() => validateTimeZone('Mars/Olympus', 'settings.defaultTimezone'), /IANA timezone/);
   assert.throws(() => validateFleetSettings({ defaultTimezone: 'Mars/Olympus' }), ValidationError);
   assert.throws(() => validateTriggerSpec({ botId: 'b', kind: 'cron', promptTemplate: 'x', cron: { expression: '0 9 * * *', timezone: 'Not/AZone' } }), ValidationError);
@@ -380,6 +385,7 @@ test('manifest capability guard enforces filesystem, shell, browser, computer-us
     capabilities: { computerUse: { enabled: true, allowedBundleIds: ['com.example.Allowed'] } },
   });
   assert.equal(evaluateManifestToolCall({ bot: cuaBot, toolName: 'cua_run_code', toolArgs: { code: 'anything' } }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: cuaBot, toolName: 'cua', toolArgs: { method: 'getApp', bundleId: 'com.example.Allowed' } }).allowed, false);
   assert.equal(evaluateManifestToolCall({ bot: cuaBot, toolName: 'cua_run_code', toolArgs: { app: { bundleId: 'com.example.Allowed' }, code: 'x' } }).allowed, false);
   assert.equal(evaluateManifestToolCall({ bot: cuaBot, toolName: 'cua_click', toolArgs: { params: { app: { bundleId: 'com.example.Allowed' } }, x: 1, y: 2 } }).allowed, true);
   assert.equal(evaluateManifestToolCall({ bot: cuaBot, toolName: 'cua_click', toolArgs: { app: { bundleId: 'com.example.Other' }, x: 1, y: 2 } }).allowed, false);
@@ -483,6 +489,9 @@ test('latent cloud browser SSRF guard normalizes trailing-dot metadata hosts', (
   assert.throws(() => assertCloudBrowserUrlSafe('http://[::ffff:192.168.1.1]/', []), SecurityInvariantError);
   assert.ok(assertCloudBrowserUrlSafe('https://example.test/', []));
   assert.ok(assertCloudBrowserUrlSafe('https://[2606:4700:4700::1111]/', []));
+  assert.throws(() => assertCloudBrowserUrlSafe('http://[::ffff:0:127.0.0.1]/', []), SecurityInvariantError);
+  assert.throws(() => assertCloudBrowserUrlSafe('http://[2002:7f00:1::]/', []), SecurityInvariantError);
+  assert.throws(() => assertCloudBrowserUrlSafe('http://[64:ff9b::7f00:1]/', []), SecurityInvariantError);
 });
 
 test('model router accepts injected custom catalog and reports route options for UI', () => {
@@ -845,11 +854,88 @@ test('environment overrides win for timezone/dataDir/integrations and UI saves d
       assert.equal(stored.integrations?.identity?.cloudEndpoint, undefined, 'env endpoint must not be persisted');
       assert.equal(stored.integrations?.identity?.cloudBridgeUrl, undefined, 'host config belongs to host config, not saved overrides');
       assert.equal(saved.integrations.identity.cloudBridgeUrl, 'http://127.0.0.1:3849', 'effective config still inherits host bridge URL');
+      // Effective env timezone is used by templates, onboarding, and the follow baseline.
+      const tplRes = await runtime.http.handleTemplates(new Request('http://dsh.internal/api/proactive-bots/templates', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ templateId: 'morning-chief' }),
+      }));
+      assert.equal(tplRes.status, 201);
+      const tplBody = await tplRes.json();
+      assert.equal(tplBody.triggers[0].cron.timezone, 'Europe/Berlin');
+      const companionRepo = new MemoryProactiveRepository();
+      const companionBundle = await createCompanionFromOnboarding(
+        companionRepo, {}, { name: 'Tz Test', rhythms: [{ id: 'morning', name: 'Morning', cron: '0 9 * * *' }] },
+        { defaultTimezone: 'Europe/Berlin' },
+      );
+      assert.equal(companionBundle.triggers[0].cron.timezone, 'Europe/Berlin');
+      const baseline = await buildFollowBaseline(runtime);
+      assert.equal(baseline.settings.defaultTimezone, 'Europe/Berlin');
+      assert.equal(baseline.settings.integrations.identity.nodeId, 'env-node');
+      assert.equal(baseline.settings.integrations.identity.cloudEndpoint, 'https://env.example.test');
     } finally {
       await runtime.dispose();
     }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('host integrations are not persisted by non-UI saves and MCP default revocation narrows existing bots', async () => {
+  const repo = new MemoryProactiveRepository();
+  const rt = await createProactiveBotsRuntime({}, {
+    integrations: {
+      identity: { cloudBridgeUrl: 'http://127.0.0.1:4567', workspaceRoots: ['/tmp/host-ws'] },
+      mcp: { defaultServers: ['calendar'], excludedServers: ['blocked'] },
+    },
+  }, { skipDefaultPrimeBootstrap: true, repository: repo });
+  try {
+    await rt.killSwitch.triggerGlobal({ reason: 'test', actor: 'user' });
+    const stored = await repo.getSettings();
+    assert.equal(stored.integrations?.identity?.cloudBridgeUrl, undefined);
+    assert.equal(stored.integrations?.identity?.workspaceRoots, undefined);
+    assert.equal(stored.integrations?.mcp?.excludedServers, undefined);
+  } finally {
+    await rt.dispose();
+  }
+  const reopened = await createProactiveBotsRuntime({}, {}, { skipDefaultPrimeBootstrap: true, repository: new MemoryProactiveRepository({ initialSettings: await repo.getSettings() }) });
+  try {
+    assert.equal(reopened.integrations.identity.cloudBridgeUrl, '');
+    assert.deepEqual(reopened.integrations.identity.workspaceRoots, []);
+    assert.deepEqual(reopened.integrations.mcp.excludedServers, []);
+  } finally {
+    await reopened.dispose();
+  }
+
+  const rt2 = await createProactiveBotsRuntime({}, {}, {});
+  try {
+    const save1 = await rt2.http.handleSettings(new Request('http://dsh.internal/api/proactive-bots/settings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { integrations: { mcp: { defaultServers: ['calendar', 'mail'] } } } }),
+    }));
+    assert.equal(save1.status, 200);
+    const pending = await rt2.repository.listApprovals({ status: 'pending' });
+    const req = pending.find(a => a.actionType === 'integration.defaults_reconcile' && a.botId === 'bot_prime');
+    assert.ok(req);
+    await rt2.http.handleApprovals(new Request('http://dsh.internal/api/proactive-bots/approvals', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ approvalId: req.id, decision: 'approved' }),
+    }));
+    let prime = await rt2.repository.getBot('bot_prime');
+    assert.deepEqual(prime.capabilities.mcpServers, ['calendar', 'mail']);
+    assert.deepEqual(prime.capabilities.integrationDefaults.mcpServers, ['calendar', 'mail']);
+
+    // Revoking 'mail' from defaults narrows the inherited grant automatically (no new approval).
+    const save2 = await rt2.http.handleSettings(new Request('http://dsh.internal/api/proactive-bots/settings', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { integrations: { mcp: { defaultServers: ['calendar'] } } } }),
+    }));
+    assert.equal(save2.status, 200);
+    prime = await rt2.repository.getBot('bot_prime');
+    assert.deepEqual(prime.capabilities.mcpServers, ['calendar']);
+    assert.deepEqual(prime.capabilities.integrationDefaults.mcpServers, ['calendar']);
+    const pendingAfter = await rt2.repository.listApprovals({ status: 'pending' });
+    assert.equal(pendingAfter.some(a => a.actionType === 'integration.defaults_reconcile'), false);
+  } finally {
+    await rt2.dispose();
   }
 });
 
@@ -1098,11 +1184,28 @@ test('single fast-named host model can serve T3 and integration defaults apply t
         shell: { enabled: true, mode: 'read_only' },
       },
     });
-    assert.deepEqual(created.manifest.capabilities.filesystem.allowedRoots, ['/tmp/dots-ws']);
-    assert.deepEqual(created.manifest.capabilities.shell.commandAllowlist, ['git', 'ls']);
-    assert.deepEqual(created.manifest.capabilities.mcpServers, ['calendar']);
+    // Elevated draft capabilities are fully stripped until approved.
     assert.equal(created.manifest.status, 'draft');
+    assert.equal(created.manifest.capabilities.filesystem.mode, 'none');
+    assert.deepEqual(created.manifest.capabilities.mcpServers, []);
+    assert.equal(created.manifest.capabilities.shell.enabled, false);
+    assert.equal(created.manifest.capabilities.browser.mode, 'none');
     assert.ok(created.pendingApproval);
+    const pendingCaps = created.pendingApproval.pendingOperation.capabilitiesPatch;
+    assert.deepEqual(pendingCaps.filesystem.allowedRoots, ['/tmp/dots-ws']);
+    assert.deepEqual(pendingCaps.shell.commandAllowlist, ['git', 'ls']);
+    assert.deepEqual(pendingCaps.mcpServers, ['calendar']);
+    // Approving applies the requested defaults.
+    const approve = await runtime.http.handleApprovals(new Request('http://dsh.internal/api/proactive-bots/approvals', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ approvalId: created.pendingApproval.id, decision: 'approved' }),
+    }));
+    assert.equal(approve.status, 200);
+    const approvedBot = await runtime.repository.getBot(created.manifest.id);
+    assert.deepEqual(approvedBot.capabilities.filesystem.allowedRoots, ['/tmp/dots-ws']);
+    assert.deepEqual(approvedBot.capabilities.shell.commandAllowlist, ['git', 'ls']);
+    assert.deepEqual(approvedBot.capabilities.mcpServers, ['calendar']);
+    assert.deepEqual(approvedBot.capabilities.integrationDefaults.mcpServers, ['calendar']);
 
   } finally {
     await runtime.dispose();
@@ -1126,4 +1229,235 @@ test('single fast-named host model can serve T3 and integration defaults apply t
   } finally {
     await rt2.dispose();
   }
+});
+
+test('draft bots with pending elevated scopes cannot run via executeTick or /dot slash command', async () => {
+  const runtime = await createProactiveBotsRuntime({}, {}, {});
+  try {
+    const created = await runtime.primeHandlers.bot_create({
+      name: 'Draft Guard', slug: 'draft-guard', activateImmediately: true,
+      capabilities: {
+        browser: { mode: 'local_agent_chrome' },
+        mcpServers: ['calendar'],
+        filesystem: { mode: 'workspace_write', allowedRoots: ['/tmp/x'] },
+      },
+    });
+    assert.equal(created.manifest.status, 'draft');
+    assert.ok(created.pendingApproval);
+    assert.equal(created.manifest.capabilities.browser.mode, 'none');
+    assert.equal(created.manifest.capabilities.filesystem.mode, 'none');
+    assert.deepEqual(created.manifest.capabilities.mcpServers, []);
+    await assert.rejects(
+      () => runtime.botRunner.executeTick({ bot: created.manifest, promptOverride: 'hello', triggerKind: 'user_chat', directUserRequest: true }),
+      /only active bots can run/i,
+    );
+    const services = {
+      repository: runtime.repository,
+      killSwitch: runtime.killSwitch,
+      policyGate: runtime.policyGate,
+      modelRouter: runtime.modelRouter,
+      botRunner: runtime.botRunner,
+      primeHandlers: runtime.primeHandlers,
+    };
+    const slash = await executeDotsSlashCommand(services, 'dot', 'draft-guard hello');
+    assert.equal(slash.kind, 'error');
+    assert.match(slash.text, /only active bots/i);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('real DSH shell/code tool names are denied by least privilege and dangling symlinks are rejected', () => {
+  const bot = validateBotManifest({ id: 'shell_guard', name: 'Shell Guard', status: 'active' });
+  for (const toolName of ['pwsh', 'terminal_open', 'terminal_run', 'run_code', 'execute_code']) {
+    const res = evaluateManifestToolCall({ bot, toolName, toolArgs: { command: 'id', code: 'x' } });
+    assert.equal(res.allowed, false, `${toolName} must be denied for a least-privilege bot`);
+  }
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-dangling-'));
+  try {
+    const allowed = path.join(base, 'allowed');
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(allowed, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const link = path.join(allowed, 'dangling.txt');
+    try {
+      fs.symlinkSync(path.join(outside, 'not-yet-created.txt'), link);
+    } catch {
+      return;
+    }
+    const fsBot = validateBotManifest({
+      id: 'dangling_bot', name: 'Dangling Bot', status: 'active',
+      capabilities: { filesystem: { mode: 'workspace_write', allowedRoots: [allowed] } },
+    });
+    const writeRes = evaluateManifestToolCall({ bot: fsBot, toolName: 'write', toolArgs: { file_path: link, content: 'escape' }, preferredCwd: allowed });
+    assert.equal(writeRes.allowed, false);
+    assert.match(writeRes.reason, /symlink/);
+    const readRes = evaluateManifestToolCall({ bot: fsBot, toolName: 'read', toolArgs: { file_path: link }, preferredCwd: allowed });
+    assert.equal(readRes.allowed, false);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('specialist bots cannot impersonate other bots through control-plane or read tools', async () => {
+  const runtime = await createProactiveBotsRuntime({}, {}, {});
+  try {
+    const registered = new Map();
+    const { registerPrimeTools } = await import('../core/prime/prime-tools.js');
+    registerPrimeTools({ tools: { register(def) { registered.set(def.name, def); return () => {}; } } }, runtime);
+    const prime = await runtime.repository.getBot('bot_prime');
+    const specialist = await runtime.primeHandlers.bot_create({ name: 'Spec', slug: 'spec-auth', activateImmediately: true });
+    runtime.agentBotRegistry.set('agent_spec', specialist.manifest.id);
+    runtime.agentBotRegistry.set('agent_prime', prime.id);
+    const specExec = { agent: { id: 'agent_spec' } };
+
+    await assert.rejects(
+      () => registered.get('bot_lanes_manage').execute({ action: 'launch', botId: prime.id, originalPrompt: 'x', lanes: ['A', 'B'] }, specExec),
+      /Only the chief meta-bot|Specialist bot cannot/,
+    );
+    await assert.rejects(
+      () => registered.get('bot_site_auth').execute({ action: 'auto_login', domain: 'portal.example.test' }, specExec),
+      /Only the chief meta-bot/,
+    );
+    await assert.rejects(
+      () => registered.get('bot_university_lms').execute({ action: 'clear-session' }, specExec),
+      /Only the chief meta-bot/,
+    );
+    await assert.rejects(
+      () => registered.get('bot_get').execute({ botId: prime.id }, specExec),
+      /Specialist bot cannot/,
+    );
+    await assert.rejects(
+      () => registered.get('bot_sessions_query').execute({ action: 'calls', botId: prime.id }, specExec),
+      /Specialist bot cannot/,
+    );
+    // Default bot_get resolves to the caller's own bot.
+    const own = await registered.get('bot_get').execute({}, specExec);
+    assert.equal(own.manifest?.id ?? own.bot?.id ?? own.id, specialist.manifest.id);
+
+    // Call-record inspection enforces ownership for non-chief callers.
+    await runtime.repository.saveCallRecord({ callId: 'call_prime_secret', botId: prime.id, summary: 'private call' });
+    const inspected = await queryHarnessSessions({
+      action: 'inspect', sessionId: 'call_prime_secret', botId: specialist.manifest.id, repository: runtime.repository,
+    });
+    assert.equal(inspected.call, undefined, 'call record from another bot must not be returned');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('routing cashGuard/quota loosening, paid TTS and active-call brain swaps require owner approval', async () => {
+  const runtime = await createProactiveBotsRuntime({}, {}, {});
+  try {
+    const registered = new Map();
+    const { registerPrimeTools } = await import('../core/prime/prime-tools.js');
+    registerPrimeTools({ tools: { register(def) { registered.set(def.name, def); return () => {}; } } }, runtime);
+    const prime = await runtime.repository.getBot('bot_prime');
+    const cashBot = await runtime.repository.saveBot(validateBotManifest({
+      id: 'cash_policy_bot', slug: 'cash-policy-bot', name: 'Cash Policy', status: 'active',
+      modelRouting: { billingPolicy: 'budget_cash_allowed', cashGuard: { softCapDailyUsd: 1, hardCapDailyUsd: 5, perTurnConfirmUsd: 0.5, allowPremiumCashAuto: false, blockOver272kCashCliff: true } },
+    }));
+    const loosened = await runtime.primeHandlers.bot_update({
+      botId: cashBot.id,
+      expectedRevision: cashBot.revision,
+      patch: {
+        modelRouting: {
+          cashGuard: { hardCapDailyUsd: 50000, softCapDailyUsd: 5000, perTurnConfirmUsd: 0, allowPremiumCashAuto: true, blockOver272kCashCliff: false },
+          quotaGuard: { minRemainingPercent: 1, criticalRemainingPercent: 0, antigravity3pFloorPercent: 0 },
+          failoverLadder: ['budget_cash', 'pause_and_ask'],
+        },
+      },
+    }, { _callerContext: { kind: 'agent_tool', botId: prime.id } });
+    assert.equal(loosened.updated, false);
+    assert.equal(loosened.requiresApproval, true);
+    const unchanged = await runtime.repository.getBot(cashBot.id);
+    assert.equal(unchanged.modelRouting.cashGuard.hardCapDailyUsd, 5);
+
+    const createdCash = await runtime.primeHandlers.bot_create({
+      name: 'Cash Create', slug: 'cash-create', activateImmediately: true,
+      modelRouting: { billingPolicy: 'budget_cash_allowed', cashGuard: { hardCapDailyUsd: 1000, allowPremiumCashAuto: true } },
+    });
+    assert.equal(createdCash.manifest.status, 'draft');
+    assert.ok(createdCash.pendingApproval);
+
+    runtime.agentBotRegistry.set('agent_cash_bot', cashBot.id);
+    const execCash = { agent: { id: 'agent_cash_bot' } };
+    await assert.rejects(
+      () => registered.get('bot_self_configure').execute({ ttsEngineId: 'gemini-3.8-flash-tts' }, execCash),
+      /paid\/cloud|TTS engine/i,
+    );
+    const origGetState = runtime.callManager.getState.bind(runtime.callManager);
+    let switchBrainCalled = false;
+    runtime.callManager.getState = () => ({ activeCall: { callId: 'call_active_1' } });
+    runtime.callManager.handleControl = async () => { switchBrainCalled = true; return {}; };
+    try {
+      await assert.rejects(
+        () => registered.get('bot_self_configure').execute({ deepBrain: 'openai/gpt-6.3-astra' }, execCash),
+        /active-call fast\/deep brains/i,
+      );
+      assert.equal(switchBrainCalled, false);
+    } finally {
+      runtime.callManager.getState = origGetState;
+    }
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('fast-beat taint propagates into multi-lane launch and persisted run', async () => {
+  let capturedLaunch = null;
+  const runtime = await createProactiveBotsRuntime({}, {}, {
+    skipDefaultPrimeBootstrap: true,
+    fastChatInvoker: async () => '{"mode":"multi_lane","status":"Planning","lanes":[{"title":"A","objective":"Objective A"},{"title":"B","objective":"Objective B"}]}\nRunning parallel lanes.',
+  });
+  try {
+    const bot = await runtime.repository.saveBot(validateBotManifest({
+      id: 'lane_taint_bot', slug: 'lane-taint-bot', name: 'Lane Taint', status: 'active',
+      chatConfig: { twoBeat: true, allowMultiLane: true },
+      modelRouting: { billingPolicy: 'subscription_first', maxParallelWorkers: 2 },
+    }));
+    runtime.botMemory.upsert({
+      botId: bot.id, layer: 'working_core', title: 'Tainted', content: 'TAINTED_LANE_MEMORY',
+      compartment: 'INTERNAL', trustTier: 'T3_EXTERNAL_UNTRUSTED', tainted: true, pinned: true,
+    }, { caller: 'agent' });
+    const origLaunch = runtime.laneManager.launchGroup.bind(runtime.laneManager);
+    runtime.laneManager.launchGroup = async (args) => {
+      capturedLaunch = args;
+      return {
+        group: { groupId: 'grp_test' },
+        ackMessage: { id: 'msg_ack', text: 'Running lanes' },
+        donePromise: Promise.resolve({ status: 'completed', synthesisSummary: 'ok', tainted: true, metrics: {} }),
+      };
+    };
+    try {
+      const tick = await runtime.botRunner.executeTick({
+        bot, promptOverride: 'Run a multi-lane research on this topic', triggerKind: 'user_chat', directUserRequest: true,
+      });
+      assert.ok(capturedLaunch, 'multi-lane launch must be invoked');
+      assert.equal(capturedLaunch.tainted, true, 'fast-beat memory taint must propagate to lane workers');
+      assert.equal(tick.run.taintedByExternalInput, true);
+    } finally {
+      runtime.laneManager.launchGroup = origLaunch;
+    }
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('approval records scrub secret values via RedactionEngine', async () => {
+  const repo = new MemoryProactiveRepository();
+  const redactor = new RedactionEngine();
+  redactor.registerSecret('test', 'TOPSECRETAPPROVAL123');
+  const gate = new RiskPolicyGate({ repository: repo, redactor });
+  const approval = await gate.createApprovalRequest({
+    botId: 'bot_prime', actionType: 'test.action', riskTier: 'L3',
+    title: 'Use TOPSECRETAPPROVAL123',
+    preview: 'token=TOPSECRETAPPROVAL123',
+    reason: 'reason TOPSECRETAPPROVAL123',
+    spec: { value: 'TOPSECRETAPPROVAL123' },
+    pendingOperation: { secret: 'TOPSECRETAPPROVAL123' },
+  });
+  const stored = await repo.getApproval(approval.id);
+  assert.equal(JSON.stringify(stored).includes('TOPSECRETAPPROVAL123'), false);
+  assert.match(stored.preview, /REDACTED/i);
 });

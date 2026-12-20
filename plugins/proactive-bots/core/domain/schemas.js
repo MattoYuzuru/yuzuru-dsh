@@ -575,6 +575,13 @@ export function validateBotManifest(raw, { now = new Date() } = {}) {
       mcpServers: uniqueStrings(caps.mcpServers, 80),
       dshPlugins: uniqueStrings(caps.dshPlugins, 80),
       secretBindings,
+      ...(isPlainObject(caps.integrationDefaults) ? {
+        integrationDefaults: {
+          workspaceRoots: uniqueStrings(caps.integrationDefaults.workspaceRoots, 64),
+          shellAllowlist: uniqueStrings(caps.integrationDefaults.shellAllowlist, 128),
+          mcpServers: uniqueStrings(caps.integrationDefaults.mcpServers, 80),
+        },
+      } : {}),
     },
     governance: {
       defaultMode: assertEnum(gov.defaultMode, AUTONOMY_MODES, 'governance.defaultMode', DEFAULT_GOVERNANCE.defaultMode),

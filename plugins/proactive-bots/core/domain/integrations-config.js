@@ -201,6 +201,11 @@ const VALID_EFFORTS = Object.freeze(['off', 'none', 'minimal', 'low', 'medium', 
 function validateCustomCatalogEntry(raw, idx) {
   const field = `integrations.models.catalog[${idx}]`;
   if (!isPlainObject(raw)) throw new ValidationError(`${field} must be an object`);
+  const allowedKeys = new Set(['provider', 'id', 'model', 'name', 'billingTier', 'capabilityTiers', 'contextWindow', 'maxTokens', 'efforts', 'aliases', 'benchmarks']);
+  const unknownKeys = Object.keys(raw).filter(k => !allowedKeys.has(k));
+  if (unknownKeys.length > 0) {
+    throw new ValidationError(`Configuration field "${field}" has unknown field(s): ${unknownKeys.join(', ')}`);
+  }
   const provider = stringField(raw.provider, `${field}.provider`, { max: 120, allowEmpty: false });
   const id = stringField(raw.id ?? raw.model, `${field}.id`, { max: 200, allowEmpty: false });
   const out = {

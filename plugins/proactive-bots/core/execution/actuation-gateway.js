@@ -60,6 +60,20 @@ function isPrivateOrLoopbackHost(hostname) {
       const compat = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
       return isPrivateOrLoopbackHost(compat);
     }
+    // IPv4-translated ::ffff:0:a.b.c.d
+    if (g.slice(0, 4).every(x => x === 0) && g[4] === 0xffff && g[5] === 0) {
+      const translated = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+      return isPrivateOrLoopbackHost(translated);
+    }
+    // 6to4 2002:a.b.c.d::/48 and NAT64 64:ff9b::/96 embed IPv4 destinations.
+    if (g[0] === 0x2002) {
+      const embedded = `${g[1] >> 8}.${g[1] & 255}.${g[2] >> 8}.${g[2] & 255}`;
+      return isPrivateOrLoopbackHost(embedded);
+    }
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      const nat64 = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+      return isPrivateOrLoopbackHost(nat64);
+    }
     // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
     if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xff00) === 0xff00) return true;
     return false;

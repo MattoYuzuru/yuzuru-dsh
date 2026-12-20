@@ -515,7 +515,7 @@ test('Integrated Runtime mounts Voice Call HTTP routes, Cloud Bridge status/sync
     }, { caller: 'agent', botId: 'bot_prime' });
 
     const memRoute = ctx.registeredRoutes.get('/api/proactive-bots/memory');
-    const ownerMem = await (await memRoute.fetch(new Request('http://dsh.internal/api/proactive-bots/memory?scope=life_graph&q=M5', { method: 'GET' }))).json();
+    const ownerMem = await (await memRoute.fetch(new Request('http://dsh.internal/api/proactive-bots/memory?scope=life_graph&q=Workstation', { method: 'GET' }))).json();
     assert.equal(ownerMem.ok, true);
     assert.equal(ownerMem.hits.some(h => h.trustTier === 'T2_PROPOSED' && h.fromLabel === 'User' && h.toLabel === 'Workstation'), true, 'Owner UI must see flattened T2_PROPOSED quarantined facts with entity labels');
 

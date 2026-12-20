@@ -79,6 +79,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   // (env > host config > stored settings > UTC) and are never persisted into stored settings.
   const repositoryConfigDefaults = { ...effectiveRawConfig };
   delete repositoryConfigDefaults.defaultTimezone;
+  delete repositoryConfigDefaults.integrations;
 
   const repository = overrides.repository
     ?? (storageDomain
@@ -137,7 +138,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   const eventBus = overrides.eventBus ?? new ProactiveEventBus();
   const redactor = overrides.redactor ?? new RedactionEngine();
   const auditLedger = overrides.auditLedger ?? new AuditLedger({ repository, redactor, clock });
-  const policyGate = overrides.policyGate ?? new RiskPolicyGate({ repository, auditLedger, clock });
+  const policyGate = overrides.policyGate ?? new RiskPolicyGate({ repository, auditLedger, redactor, clock });
   const killSwitch = overrides.killSwitch ?? new KillSwitch({ repository, auditLedger, policyGate, eventBus, clock });
   const vaultBroker = overrides.vaultBroker ?? new SecretVaultBroker({
     ctx,
@@ -390,53 +391,70 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     settings: {},
   });
   const reconcileIntegrationDefaults = async (cfg) => {
-    const roots = Array.isArray(cfg?.identity?.workspaceRoots) ? cfg.identity.workspaceRoots.filter(Boolean) : [];
-    const shellList = Array.isArray(cfg?.identity?.shellAllowlist) ? cfg.identity.shellAllowlist.filter(Boolean) : [];
-    const defaultMcp = discoverDefaultPrimeMcpServers(cfg);
-    if (roots.length === 0 && shellList.length === 0 && defaultMcp.length === 0) return;
+    const newRoots = Array.isArray(cfg?.identity?.workspaceRoots) ? cfg.identity.workspaceRoots.filter(Boolean) : [];
+    const newShell = Array.isArray(cfg?.identity?.shellAllowlist) ? cfg.identity.shellAllowlist.filter(Boolean) : [];
+    const newMcp = discoverDefaultPrimeMcpServers(cfg);
     const bots = await repository.listBots({ includeArchived: false }).catch(() => []);
     const pending = await repository.listApprovals({ status: 'pending' }).catch(() => []);
     for (const bot of bots) {
       if (!bot || (bot.role !== 'chief_meta' && bot.id !== 'bot_prime')) continue;
+      const caps = bot.capabilities ?? {};
+      const meta = caps.integrationDefaults ?? {};
+      const oldMeta = {
+        workspaceRoots: Array.isArray(meta.workspaceRoots) ? meta.workspaceRoots : [],
+        shellAllowlist: Array.isArray(meta.shellAllowlist) ? meta.shellAllowlist : [],
+        mcpServers: Array.isArray(meta.mcpServers) ? meta.mcpServers : [],
+      };
+      const nextMeta = {
+        workspaceRoots: [...newRoots],
+        shellAllowlist: [...newShell],
+        mcpServers: [...newMcp],
+      };
       const patchCaps = {};
       const reasons = [];
       let requiresApproval = false;
-      const fsCaps = bot.capabilities?.filesystem ?? {};
+      let changed = false;
+
+      const fsCaps = caps.filesystem ?? {};
       const oldRoots = Array.isArray(fsCaps.allowedRoots) ? fsCaps.allowedRoots : [];
-      if (roots.length > 0 && fsCaps.mode === 'workspace_write' && JSON.stringify(oldRoots) !== JSON.stringify(roots)) {
-        const oldSet = new Set(oldRoots);
-        const added = roots.filter(r => !oldSet.has(r));
-        if (added.length > 0) {
-          requiresApproval = true;
-          reasons.push(`filesystem roots +${added.join(',')}`);
-          patchCaps.filesystem = { ...fsCaps, allowedRoots: [...new Set([...oldRoots, ...roots])] };
-        } else {
-          patchCaps.filesystem = { ...fsCaps, allowedRoots: roots.filter(r => oldSet.has(r)) };
-        }
+      if ((fsCaps.mode === 'workspace_write' || oldMeta.workspaceRoots.length > 0) && (newRoots.length > 0 || oldMeta.workspaceRoots.length > 0)) {
+        const inherited = new Set(oldMeta.workspaceRoots);
+        const explicit = oldRoots.filter(r => !inherited.has(r));
+        const nextRoots = [...new Set([...explicit, ...newRoots])];
+        const added = newRoots.filter(r => !oldRoots.includes(r));
+        const removed = oldRoots.filter(r => inherited.has(r) && !newRoots.includes(r));
+        if (added.length > 0) { requiresApproval = true; reasons.push(`filesystem roots +${added.join(',')}`); }
+        if (removed.length > 0) reasons.push(`filesystem roots -${removed.join(',')}`);
+        if (JSON.stringify(nextRoots) !== JSON.stringify(oldRoots)) { patchCaps.filesystem = { ...fsCaps, allowedRoots: nextRoots }; changed = true; }
       }
-      const shellCaps = bot.capabilities?.shell ?? {};
+
+      const shellCaps = caps.shell ?? {};
       const oldShell = Array.isArray(shellCaps.commandAllowlist) ? shellCaps.commandAllowlist : [];
-      if (shellList.length > 0 && shellCaps.enabled === true && JSON.stringify(oldShell) !== JSON.stringify(shellList)) {
-        const oldSet = new Set(oldShell);
-        const added = shellList.filter(s => !oldSet.has(s));
-        if (added.length > 0) {
-          requiresApproval = true;
-          reasons.push(`shell allowlist +${added.join(',')}`);
-          patchCaps.shell = { ...shellCaps, commandAllowlist: [...new Set([...oldShell, ...shellList])] };
-        } else {
-          patchCaps.shell = { ...shellCaps, commandAllowlist: shellList.filter(s => oldSet.has(s)) };
-        }
+      if (shellCaps.enabled === true && (newShell.length > 0 || oldMeta.shellAllowlist.length > 0)) {
+        const inherited = new Set(oldMeta.shellAllowlist);
+        const explicit = oldShell.filter(c => !inherited.has(c));
+        const nextShell = [...new Set([...explicit, ...newShell])];
+        const added = newShell.filter(c => !oldShell.includes(c));
+        const removed = oldShell.filter(c => inherited.has(c) && !newShell.includes(c));
+        if (added.length > 0) { requiresApproval = true; reasons.push(`shell allowlist +${added.join(',')}`); }
+        if (removed.length > 0) reasons.push(`shell allowlist -${removed.join(',')}`);
+        if (JSON.stringify(nextShell) !== JSON.stringify(oldShell)) { patchCaps.shell = { ...shellCaps, commandAllowlist: nextShell }; changed = true; }
       }
-      const oldMcp = Array.isArray(bot.capabilities?.mcpServers) ? bot.capabilities.mcpServers : [];
-      if (defaultMcp.length > 0) {
-        const oldSet = new Set(oldMcp);
-        const added = defaultMcp.filter(s => !oldSet.has(s));
-        if (added.length > 0) {
-          requiresApproval = true;
-          reasons.push(`mcp servers +${added.join(',')}`);
-          patchCaps.mcpServers = [...new Set([...oldMcp, ...defaultMcp])];
-        }
+
+      const oldMcp = Array.isArray(caps.mcpServers) ? caps.mcpServers : [];
+      {
+        const inherited = new Set(oldMeta.mcpServers);
+        const explicit = oldMcp.filter(s => !inherited.has(s));
+        const nextMcp = [...new Set([...explicit, ...newMcp])];
+        const added = newMcp.filter(s => !oldMcp.includes(s));
+        const removed = oldMcp.filter(s => inherited.has(s) && !newMcp.includes(s));
+        if (added.length > 0) { requiresApproval = true; reasons.push(`mcp servers +${added.join(',')}`); }
+        if (removed.length > 0) reasons.push(`mcp servers -${removed.join(',')}`);
+        if (JSON.stringify(nextMcp) !== JSON.stringify(oldMcp)) { patchCaps.mcpServers = nextMcp; changed = true; }
       }
+
+      if (JSON.stringify(nextMeta) !== JSON.stringify(oldMeta)) changed = true;
+      if (changed) patchCaps.integrationDefaults = nextMeta;
       if (Object.keys(patchCaps).length === 0) continue;
       if (requiresApproval) {
         const preview = reasons.join('; ');
@@ -457,7 +475,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
       } else {
         const updated = await repository.saveBot({
           ...bot,
-          capabilities: { ...(bot.capabilities ?? {}), ...patchCaps },
+          capabilities: { ...caps, ...patchCaps },
         }).catch(() => null);
         if (updated) eventBus?.publish?.('bot/updated', { bot: updated });
       }
@@ -748,6 +766,34 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   };
 }
 
+export async function buildFollowBaseline(runtime) {
+  const [bots, approvals, missions, deliveries, storedSettings] = await Promise.all([
+    runtime.repository.listBots(),
+    runtime.repository.listApprovals().catch(() => []),
+    runtime.repository.listMissions().catch(() => []),
+    runtime.repository.listDeliveries({ limit: 100 }).catch(() => []),
+    runtime.repository.getSettings().catch(() => ({})),
+  ]);
+  const effectiveSettings = typeof runtime.getEffectiveSettings === 'function'
+    ? await runtime.getEffectiveSettings().catch(() => storedSettings)
+    : storedSettings;
+  const effectiveIntegrations = typeof runtime.resolveIntegrationsFor === 'function'
+    ? runtime.resolveIntegrationsFor(storedSettings)
+    : (runtime.integrations ?? storedSettings.integrations ?? {});
+  const settingsView = { ...effectiveSettings, integrations: effectiveIntegrations };
+  return {
+    bots,
+    approvals,
+    missions,
+    deliveries,
+    settings: settingsView,
+    lanes: runtime.laneManager?.listGroups?.() ?? [],
+    onboardingCompleted: Boolean(effectiveSettings?.onboardingCompleted || bots.length > 0),
+    globalPaused: runtime.killSwitch.isGlobalPaused(),
+    pausedBots: [...runtime.killSwitch.pausedBots],
+  };
+}
+
 export async function apply(ctx, config = {}) {
   let disposed = false;
   let runtime;
@@ -772,26 +818,7 @@ export async function apply(ctx, config = {}) {
       ctx,
       runtime.eventBus,
       'localProactiveBots',
-      async () => {
-        const [bots, approvals, missions, deliveries, liveSettings] = await Promise.all([
-          runtime.repository.listBots(),
-          runtime.repository.listApprovals().catch(() => []),
-          runtime.repository.listMissions().catch(() => []),
-          runtime.repository.listDeliveries({ limit: 100 }).catch(() => []),
-          runtime.repository.getSettings().catch(() => ({})),
-        ]);
-        return {
-          bots,
-          approvals,
-          missions,
-          deliveries,
-          settings: liveSettings,
-          lanes: runtime.laneManager?.listGroups?.() ?? [],
-          onboardingCompleted: Boolean(liveSettings?.onboardingCompleted || bots.length > 0),
-          globalPaused: runtime.killSwitch.isGlobalPaused(),
-          pausedBots: [...runtime.killSwitch.pausedBots],
-        };
-      },
+      () => buildFollowBaseline(runtime),
       TypertRemoteService,
     );
   }

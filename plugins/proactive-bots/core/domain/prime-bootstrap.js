@@ -94,6 +94,11 @@ export function buildPrimeManifest({ now = new Date(), integrations = DEFAULT_IN
       mcpServers: discoverDefaultPrimeMcpServers(integrations),
       dshPlugins: [],
       secretBindings: [],
+      integrationDefaults: {
+        workspaceRoots: [...workspaceRoots],
+        shellAllowlist: [...shellAllowlist],
+        mcpServers: discoverDefaultPrimeMcpServers(integrations),
+      },
     },
     governance: {
       defaultMode: 'ask_first',
@@ -245,7 +250,7 @@ export async function createCompanionFromOnboarding(
   repository,
   { sqliteStore = null, dendrem = null, botMemory = null } = {},
   payload = {},
-  { now = new Date(), integrations = DEFAULT_INTEGRATIONS } = {},
+  { now = new Date(), integrations = DEFAULT_INTEGRATIONS, defaultTimezone = null } = {},
 ) {
   const name = String(payload?.name ?? '').trim();
   if (!name) {
@@ -368,7 +373,7 @@ export async function createCompanionFromOnboarding(
   }, { now: nowDate });
 
   // Validate ALL triggers BEFORE performing ANY repository/SQLite writes (atomic onboarding!)
-  const tz = currentSettings.defaultTimezone || 'UTC';
+  const tz = defaultTimezone || currentSettings.defaultTimezone || 'UTC';
   const rawRhythms = Array.isArray(payload?.rhythms) ? payload.rhythms : [];
   const triggers = [];
   for (const r of rawRhythms) {

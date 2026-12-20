@@ -23,9 +23,12 @@ import {
 import {
   validateBotManifest,
   validateBotSoul,
+  validateModelRoutingPolicy,
   validateRiskOverrides,
+  validateSecretBinding,
   validateTriggerSpec,
 } from '../domain/schemas.js';
+import { getTtsEngineMeta } from '../voice-call/tts/tts-catalog.js';
 import {
   NotFoundError,
   PolicyDeniedError,
@@ -121,7 +124,30 @@ function routingEscalationReasons(prevRouting = {}, nextRouting = {}) {
   if (nextPin && nextPin !== prevPin && classifyBillingTier(next.pinnedRoute.provider) === 'cash_api') {
     reasons.push(`routing:pinned_cash:${nextPin}`);
   }
-  return reasons;
+  // CashGuard / quota / failover controls: any loosening requires approval.
+  const prevCash = prev.cashGuard ?? {};
+  const nextCash = next.cashGuard ?? {};
+  const numUp = (field) => Number(nextCash[field] ?? 0) > Number(prevCash[field] ?? 0);
+  const numDown = (field) => Number(nextCash[field] ?? 0) < Number(prevCash[field] ?? 0);
+  if (numUp('softCapDailyUsd') || numUp('hardCapDailyUsd') || numUp('perTurnConfirmUsd')) reasons.push('routing:cashguard_cap_loosened');
+  if (numDown('perTurnConfirmUsd')) reasons.push('routing:cashguard_confirm_loosened');
+  if (prevCash.allowPremiumCashAuto !== true && nextCash.allowPremiumCashAuto === true) reasons.push('routing:premium_cash_auto_enabled');
+  if (prevCash.blockOver272kCashCliff !== false && nextCash.blockOver272kCashCliff === false) reasons.push('routing:272k_cliff_disabled');
+  const prevQuota = prev.quotaGuard ?? {};
+  const nextQuota = next.quotaGuard ?? {};
+  for (const field of ['minRemainingPercent', 'criticalRemainingPercent', 'antigravity3pFloorPercent']) {
+    if (Number(nextQuota[field] ?? 0) < Number(prevQuota[field] ?? 0)) reasons.push(`routing:quota_floor_loosened:${field}`);
+  }
+  if (prevQuota.preferHigherHeadroomTiebreak !== false && nextQuota.preferHigherHeadroomTiebreak === false) reasons.push('routing:quota_tiebreak_disabled');
+  if (Array.isArray(prev.failoverLadder) && Array.isArray(next.failoverLadder)
+    && JSON.stringify(prev.failoverLadder) !== JSON.stringify(next.failoverLadder)) {
+    const prevCashIdx = prev.failoverLadder.indexOf('budget_cash');
+    const nextCashIdx = next.failoverLadder.indexOf('budget_cash');
+    const cashEarlier = nextCashIdx >= 0 && (prevCashIdx === -1 || nextCashIdx < prevCashIdx);
+    const pauseRemoved = prev.failoverLadder.includes('pause_and_ask') && !next.failoverLadder.includes('pause_and_ask');
+    if (cashEarlier || pauseRemoved) reasons.push('routing:failover_ladder_loosened');
+  }
+  return [...new Set(reasons)];
 }
 
 async function resolveDefaultBot(repository) {
@@ -234,56 +260,83 @@ export function createPrimeToolHandlers(services) {
         validateRiskOverrides(args.governance.riskOverrides);
       }
 
-      const requestedRouting = args.modelRouting && typeof args.modelRouting === 'object' ? args.modelRouting : {};
+      const requestedRoutingRaw = args.modelRouting && typeof args.modelRouting === 'object' ? args.modelRouting : {};
+      const normalizedRequestedRouting = validateModelRoutingPolicy(requestedRoutingRaw);
+      const requestedRouting = requestedRoutingRaw;
       const identityDefaults = services.integrations?.identity ?? {};
       const defaultMcpServers = discoverDefaultPrimeMcpServers(services.integrations);
       const requestedCapabilities = structuredClone(args.capabilities ?? {});
+      const appliedDefaults = { workspaceRoots: [], shellAllowlist: [], mcpServers: [] };
       if (requestedCapabilities.filesystem && Array.isArray(identityDefaults.workspaceRoots) && identityDefaults.workspaceRoots.length > 0) {
-        requestedCapabilities.filesystem = {
-          ...requestedCapabilities.filesystem,
-          allowedRoots: Array.isArray(requestedCapabilities.filesystem.allowedRoots) && requestedCapabilities.filesystem.allowedRoots.length > 0
-            ? requestedCapabilities.filesystem.allowedRoots
-            : [...identityDefaults.workspaceRoots],
-        };
+        if (!(Array.isArray(requestedCapabilities.filesystem.allowedRoots) && requestedCapabilities.filesystem.allowedRoots.length > 0)) {
+          requestedCapabilities.filesystem = { ...requestedCapabilities.filesystem, allowedRoots: [...identityDefaults.workspaceRoots] };
+          appliedDefaults.workspaceRoots = [...identityDefaults.workspaceRoots];
+        }
       }
       if (requestedCapabilities.shell && Array.isArray(identityDefaults.shellAllowlist) && identityDefaults.shellAllowlist.length > 0) {
-        requestedCapabilities.shell = {
-          ...requestedCapabilities.shell,
-          commandAllowlist: Array.isArray(requestedCapabilities.shell.commandAllowlist) && requestedCapabilities.shell.commandAllowlist.length > 0
-            ? requestedCapabilities.shell.commandAllowlist
-            : [...identityDefaults.shellAllowlist],
-        };
+        if (!(Array.isArray(requestedCapabilities.shell.commandAllowlist) && requestedCapabilities.shell.commandAllowlist.length > 0)) {
+          requestedCapabilities.shell = { ...requestedCapabilities.shell, commandAllowlist: [...identityDefaults.shellAllowlist] };
+          appliedDefaults.shellAllowlist = [...identityDefaults.shellAllowlist];
+        }
       }
       if (Object.prototype.hasOwnProperty.call(requestedCapabilities, 'mcpServers') === false
         && args.useDefaultMcpServers !== false && defaultMcpServers.length > 0) {
         requestedCapabilities.mcpServers = [...defaultMcpServers];
+        appliedDefaults.mcpServers = [...defaultMcpServers];
+      }
+      if (appliedDefaults.workspaceRoots.length > 0 || appliedDefaults.shellAllowlist.length > 0 || appliedDefaults.mcpServers.length > 0) {
+        requestedCapabilities.integrationDefaults = {
+          ...(requestedCapabilities.integrationDefaults ?? {}),
+          ...appliedDefaults,
+        };
       }
       const elevatedReasons = [
         ...hasElevatedCapabilities(requestedCapabilities, args.governance, args.memoryScope),
-        ...routingEscalationReasons({}, requestedRouting),
+        ...routingEscalationReasons(validateModelRoutingPolicy({}), normalizedRequestedRouting),
       ];
       const botId = createBotId();
 
-      // Strip elevated capabilities until user approves!
-      const safeCapabilities = structuredClone(requestedCapabilities);
-      const safeMemoryScope = structuredClone(args.memoryScope ?? {});
-      const safeGovernance = structuredClone(args.governance ?? {});
+      // Strip ALL elevated capabilities/governance until the user approves; the draft itself
+      // must be safe even if triggered directly before approval.
+      let safeCapabilities;
+      let safeMemoryScope;
+      let safeGovernance;
+      if (elevatedReasons.length > 0) {
+        safeCapabilities = {
+          filesystem: { mode: 'none', allowedRoots: [] },
+          shell: { enabled: false, mode: 'read_only', commandAllowlist: [] },
+          browser: { mode: 'none', allowedDomains: [], maxConcurrentTabs: 1 },
+          computerUse: { enabled: false, allowedBundleIds: [] },
+          mcpServers: [],
+          dshPlugins: [],
+          secretBindings: [],
+        };
+        safeMemoryScope = {
+          ...structuredClone(args.memoryScope ?? {}),
+          crossBotReadGrants: [],
+          lifeGraphWritePolicy: 'propose_only',
+        };
+        safeGovernance = {
+          defaultMode: 'ask_first',
+          riskOverrides: { L0: 'autonomous', L1: 'ask_first', L2: 'ask_first', L3: 'ask_first', L4: 'ask_first' },
+          escalateOnUntrustedTaint: true,
+          budgets: { maxUsdPerRun: 0.75, maxUsdPerDay: 4.0, maxTokensPerRun: 180_000, maxStepsPerRun: 25, maxWallClockMs: 180_000 },
+        };
+      } else {
+        safeCapabilities = structuredClone(requestedCapabilities);
+        safeMemoryScope = structuredClone(args.memoryScope ?? {});
+        safeGovernance = structuredClone(args.governance ?? {});
+      }
       const safeRouting = elevatedReasons.length > 0
-        ? { ...requestedRouting, billingPolicy: 'subscription_first', pinnedRoute: null, allowFactoryHandoff: false }
+        ? {
+            tier: normalizedRequestedRouting.tier ?? 'auto',
+            billingPolicy: 'subscription_first',
+            pinnedRoute: null,
+            allowFactoryHandoff: false,
+            maxParallelWorkers: normalizedRequestedRouting.maxParallelWorkers ?? 3,
+          }
         : requestedRouting;
       let approval = null;
-
-      if (elevatedReasons.length > 0) {
-        if (safeCapabilities.filesystem?.mode === 'full_home') safeCapabilities.filesystem.mode = 'read_only';
-        if (safeCapabilities.shell) {
-          safeCapabilities.shell.enabled = false;
-          safeCapabilities.shell.mode = 'read_only';
-        }
-        if (safeCapabilities.computerUse) safeCapabilities.computerUse.enabled = false;
-        safeCapabilities.secretBindings = [];
-        safeMemoryScope.crossBotReadGrants = [];
-        if (safeGovernance.riskOverrides?.L3 === 'autonomous') safeGovernance.riskOverrides.L3 = 'ask_first';
-      }
 
       const parentBot = await resolveDefaultBot(repository);
       const manifest = validateBotManifest({
@@ -332,7 +385,7 @@ export function createPrimeToolHandlers(services) {
           capabilitiesPatch: requestedCapabilities,
           governancePatch: args.governance ?? {},
           memoryScopePatch: args.memoryScope ?? {},
-          ...(Object.keys(requestedRouting).length > 0 ? { modelRoutingPatch: requestedRouting } : {}),
+          ...(Object.keys(requestedRoutingRaw).length > 0 ? { modelRoutingPatch: normalizedRequestedRouting } : {}),
           activateOnApprove: Boolean(args.activateImmediately),
         };
         approval = await policyGate.createApprovalRequest({
@@ -433,9 +486,19 @@ export function createPrimeToolHandlers(services) {
         return prev > 0 && next > prev * 2;
       });
       const nextRouting = patch.modelRouting
-        ? { ...(existing.modelRouting ?? {}), ...patch.modelRouting }
+        ? (() => {
+            const prev = existing.modelRouting ?? {};
+            const p = patch.modelRouting ?? {};
+            const merged = {
+              ...prev,
+              ...p,
+              ...(p.cashGuard ? { cashGuard: { ...(prev.cashGuard ?? {}), ...p.cashGuard } } : {}),
+              ...(p.quotaGuard ? { quotaGuard: { ...(prev.quotaGuard ?? {}), ...p.quotaGuard } } : {}),
+            };
+            return validateModelRoutingPolicy(merged);
+          })()
         : (existing.modelRouting ?? {});
-      const routingReasons = patch.modelRouting ? routingEscalationReasons(existing.modelRouting ?? {}, nextRouting) : [];
+      const routingReasons = patch.modelRouting ? routingEscalationReasons(validateModelRoutingPolicy(existing.modelRouting ?? {}), nextRouting) : [];
       const autonomyJump = isAutonomyIncrease(existing.governance ?? {}, nextGov);
       const draftingActivation = existing.status !== 'active' && patch.status === 'active'
         && (hasElevatedCapabilities(mergedCapabilities, nextGov, mergedMemoryScope).length > 0 || routingEscalationReasons({}, nextRouting).length > 0);
@@ -449,7 +512,7 @@ export function createPrimeToolHandlers(services) {
           governancePatch: nextGov,
           ...(patch.capabilities ? { capabilitiesPatch: patch.capabilities } : {}),
           ...(patch.memoryScope ? { memoryScopePatch: patch.memoryScope } : {}),
-          ...(patch.modelRouting ? { modelRoutingPatch: patch.modelRouting } : {}),
+          ...(patch.modelRouting ? { modelRoutingPatch: nextRouting } : {}),
           ...(draftingActivation ? { activateOnApprove: true } : {}),
         };
         const previewParts = [];
@@ -744,6 +807,7 @@ export function createPrimeToolHandlers(services) {
       }
 
       const grantSpec = args.spec ?? {};
+      if (grantKind === 'secret_binding') validateSecretBinding(grantSpec);
       let pendingOp = { kind: 'apply_bot_capabilities', botId: bot.id };
       if (grantKind === 'filesystem') pendingOp.capabilitiesPatch = { filesystem: grantSpec };
       else if (grantKind === 'shell') pendingOp.capabilitiesPatch = { shell: grantSpec };
@@ -1231,6 +1295,9 @@ export function createPrimeToolHandlers(services) {
 
       const changes = [];
       let updatedManifest = bot;
+      if (isAgentTool && (args.fastBrain || args.deepBrain) && services.callManager?.getState?.()?.activeCall?.callId) {
+        throw new PolicyDeniedError('Agent self-configure cannot change active-call fast/deep brains; ask the owner');
+      }
 
       // 1. Live LLM model / billing policy / tier switch
       if (args.modelIntent || args.modelRoute || args.billingPolicy || args.tier) {
@@ -1265,7 +1332,13 @@ export function createPrimeToolHandlers(services) {
           ...(args.sttModelId ? { sttModelId: String(args.sttModelId) } : {}),
         };
         updatedManifest = { ...updatedManifest, voiceConfig: nextVoiceCfg };
-        if (args.ttsEngineId && services.ttsRouter) {
+        if (isAgentTool && args.ttsEngineId) {
+        const meta = getTtsEngineMeta(String(args.ttsEngineId));
+        if (!meta || meta.location === 'cloud') {
+          throw new PolicyDeniedError('Agent self-configure cannot switch to a paid/cloud or unknown TTS engine; ask the owner');
+        }
+      }
+      if (args.ttsEngineId && services.ttsRouter) {
           services.ttsRouter.setEngine(String(args.ttsEngineId), {
             voice: args.voice,
             style: args.style,
@@ -1602,6 +1675,10 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
   const FLEET_ADMIN_TOOL_NAMES = new Set([
     'bot_create', 'bot_update', 'bot_clone', 'bot_archive', 'bot_grant_scope',
     'bot_trigger_now', 'bot_mission_manage', 'bot_send_to_bot', 'swarm_dispatch', 'routing_switch_model',
+    'bot_lanes_manage', 'bot_site_auth', 'bot_university_lms',
+  ]);
+  const CALLER_SCOPED_TOOLS = new Set([
+    'bot_get', 'bot_inspect_memory', 'bot_audit_query', 'bot_lanes_manage', 'bot_sessions_query', 'bot_self_configure', 'bot_self_repair', 'bot_runtime_status',
   ]);
   const isReadOnlyToolCall = (toolName, args = {}) => {
     if (readOnlyTools.has(toolName)) return true;
@@ -1666,10 +1743,18 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
           if (!callerBot) {
             throw new PolicyDeniedError(`Unknown caller bot "${callerBotId}" for proactive-bots operation "${spec.name}"`);
           }
-          if (!readOnlyCall && FLEET_ADMIN_TOOL_NAMES.has(spec.name) && callerBot.role !== 'chief_meta' && callerBot.id !== PRIME_BOT_ID) {
+          const isChief = callerBot.role === 'chief_meta' || callerBot.id === PRIME_BOT_ID;
+          if (!readOnlyCall && FLEET_ADMIN_TOOL_NAMES.has(spec.name) && !isChief) {
             throw new PolicyDeniedError(`Only the chief meta-bot may execute fleet operation "${spec.name}"`);
           }
-          return handlers[spec.name](callArgs, {
+          const effectiveArgs = { ...callArgs };
+          if (!isChief && CALLER_SCOPED_TOOLS.has(spec.name)) {
+            if (effectiveArgs.botId && effectiveArgs.botId !== callerBotId) {
+              throw new PolicyDeniedError(`Specialist bot cannot access or control another bot via "${spec.name}"`);
+            }
+            effectiveArgs.botId = callerBotId;
+          }
+          return handlers[spec.name](effectiveArgs, {
             signal: exec?.signal,
             readOnly,
             _callerContext: {

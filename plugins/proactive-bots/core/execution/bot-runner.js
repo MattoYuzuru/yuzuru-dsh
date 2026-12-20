@@ -82,7 +82,7 @@ const READ_ONLY_TOOL_ALLOWLIST = new Set([
   'mcp__mcp__search_tools',
 ]);
 
-const MUTATING_TOOL_NAME_RE = /(?:^|[_.:/-])(?:write|edit|patch|delete|remove|unlink|rmdir|rm|exec|shell|bash|sh|run_command|command|terminal|create|update|clone|archive|grant|send|trigger|repair|configure|self_configure|auto_login|launch_hitl|clear|wipe|reset|upsert|save|set|post|put|deploy|install|kill|approve)(?:$|[_.:/-])/i;
+const MUTATING_TOOL_NAME_RE = /(?:^|[_.:/-])(?:write|edit|patch|delete|remove|unlink|rmdir|rm|exec|shell|bash|sh|zsh|pwsh|powershell|cmd|run_command|run_code|execute_code|code_exec|eval|repl|command|terminal|create|update|clone|archive|grant|send|trigger|repair|configure|self_configure|auto_login|launch_hitl|clear|wipe|reset|upsert|save|set|post|put|deploy|install|kill|approve)(?:$|[_.:/-])/i;
 
 function isMutatingToolCall(toolName, args = {}) {
   const name = String(toolName ?? '').trim();
@@ -121,14 +121,16 @@ function isMutatingToolCall(toolName, args = {}) {
 
 const FS_READ_TOOL_RE = /(?:^|[_.:/-])(?:read|read_file|read_text|read_image|view_file|list_dir|list_files|ls|glob|grep|grep_search|find_by_name|search_files|stat_file|fs_read|fs_list|fs_glob|fs_grep)(?:$|[_.:/-])/i;
 const FS_MUTATE_TOOL_RE = /(?:^|[_.:/-])(?:write|edit|write_file|edit_file|apply_patch|patch_file|patch|create_file|delete_file|remove_file|move_file|rename_file|copy_file|mkdir|make_dir|fs_write|fs_edit|fs_apply_patch|fs_delete|fs_move)(?:$|[_.:/-])/i;
-const SHELL_TOOL_RE = /^(?:shell|bash|run_command|run_shell|shell_exec|execute_command|exec_command|exec|terminal|command)$/i;
+const SHELL_TOOL_RE = /^(?:shell|bash|sh|zsh|pwsh|powershell|cmd|run_command|run_shell|shell_exec|execute_command|exec_command|exec|terminal(?:_[a-z0-9_]+)?|command)$/i;
+const CODE_TOOL_RE = /^(?:run_code|execute_code|code_exec|code_interpreter|eval|repl|python3?|node|nodejs|js|deno|bun|ts|typescript|run_script|script_exec|run_js|run_python)$/i;
 const WEB_TOOL_RE = /^(?:web_search|web_fetch|web_extract|search_web|fetch_url|http_get|http_post|http_request|browser_[a-z_]+|chrome_[a-z_]+|playwright_[a-z_]+)$/i;
-const COMPUTER_USE_TOOL_RE = /(?:^|[_.:/-])(?:computer_use|cua_[a-z_]+|mouse_[a-z_]+|keyboard_[a-z_]+|hud_[a-z_]+)(?:$|[_.:/-])/i;
+const COMPUTER_USE_TOOL_RE = /(?:^|[_.:/-])(?:computer_use|cua(?:_[a-z_]+)?|mouse_[a-z_]+|keyboard_[a-z_]+|hud_[a-z_]+)(?:$|[_.:/-])/i;
 const EXTERNAL_UNTRUSTED_READ_TOOL_RE = /^(?:web_|browser_|chrome_|playwright_|fetch_url|http_|read_url|lms_|university|cua)/i;
 const UNTRUSTED_READ_BOT_TOOLS = new Set(['bot_sessions_query', 'bot_university_lms', 'bot_site_auth']);
 const FLEET_ADMIN_BOT_TOOLS = new Set([
   'bot_create', 'bot_update', 'bot_clone', 'bot_archive', 'bot_grant_scope',
   'bot_trigger_now', 'bot_mission_manage', 'bot_send_to_bot', 'swarm_dispatch', 'routing_switch_model',
+  'bot_lanes_manage', 'bot_site_auth', 'bot_university_lms',
 ]);
 
 function expandPolicyPath(rawPath, cwd) {
@@ -282,19 +284,25 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
       if (!resolved) continue;
       if (resolved.includes('\u0000')) return { allowed: false, reason: `capability_invalid_path:${name}` };
       let realResolved;
+      let lst = null;
       try {
-        // Reject dangling symlinks outright (write would follow them outside the checked path).
-        const lst = fs.lstatSync(resolved);
-        if (lst.isSymbolicLink()) {
-          const linkTarget = fs.realpathSync(resolved);
-          realResolved = realResolvePolicyPath(linkTarget);
-        } else {
-          realResolved = realResolvePolicyPath(resolved);
-        }
+        lst = fs.lstatSync(resolved);
       } catch (err) {
         if (err?.code === 'ELOOP' || err?.code === 'ENOTDIR') {
           return { allowed: false, reason: `capability_symlink_denied:${name}` };
         }
+        lst = null;
+      }
+      if (lst?.isSymbolicLink()) {
+        // A symlink (including a dangling one) must resolve to an existing real target; never
+        // fall back to lexical containment, which would let writes escape through a dangling link.
+        try {
+          const linkTarget = fs.realpathSync(resolved);
+          realResolved = realResolvePolicyPath(linkTarget);
+        } catch {
+          return { allowed: false, reason: `capability_symlink_denied:${name}` };
+        }
+      } else {
         realResolved = realResolvePolicyPath(resolved);
       }
       if (isInsideForbiddenRoot(resolved) || isInsideForbiddenRoot(realResolved)) {
@@ -312,6 +320,10 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
       if (!inside) return { allowed: false, reason: `capability_path_outside_roots:${name}` };
     }
     return { allowed: true };
+  }
+
+  if (CODE_TOOL_RE.test(name)) {
+    return { allowed: false, reason: `capability_code_exec_denied:${name}` };
   }
 
   if (SHELL_TOOL_RE.test(name)) {
@@ -391,6 +403,9 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
   const bare = name.toLowerCase().replace(/^.*?(?:__|[.:/-])/, '');
   if (/^(?:read|write|edit|patch|file|files|fs|glob|grep|dir|list|mkdir|rm|delete|move|copy)/.test(bare)) {
     return { allowed: false, reason: `capability_unknown_fs_tool:${name}` };
+  }
+  if (/^(?:exec|shell|bash|zsh|pwsh|powershell|terminal|code|run|script|command|process|spawn|subprocess)/.test(bare)) {
+    return { allowed: false, reason: `capability_unknown_exec_tool:${name}` };
   }
   return { allowed: true };
 }
@@ -1599,6 +1614,9 @@ export class BotRunner {
    */
   async executeTick(options) {
     const { runId, bot } = options;
+    if (bot?.status && bot.status !== 'active' && options.dryRun !== true) {
+      throw new PolicyDeniedError(`Bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run (use dryRun for simulation).`);
+    }
     if ((options.directUserRequest || options.triggerKind === 'user_chat') &&
         !options.attachments?.length && isTaskStatus(options.promptOverride)) {
       return answerTaskStatus(this, options);
@@ -1971,17 +1989,18 @@ export class BotRunner {
           if (!live()) {
             return { run: null, skipped: true, invalidated: true, envelope: null };
           }
+          const launchTainted = Boolean(sourceTaint || triageSignal?.tainted || beat1?.tainted);
           const scrubbedAck = stripLeakedControlJson(this.redactor ? this.redactor.scrubString(beat1.text || '') : String(beat1.text || ''));
           const mlRun = await this.repository.saveRun(validateRunRecord({
             id: runId, botId: bot.id, missionId, triggerId: trigger?.id, triggerKind,
-            dryRun: effectiveDryRun, status: 'executing', startedAt: now.toISOString(),
+            dryRun: effectiveDryRun, status: 'executing', taintedByExternalInput: launchTainted, startedAt: now.toISOString(),
             summary: (scrubbedAck || `Planning ${beat1.lanes.length} research lanes`).slice(0, 280),
             swarmTrace: { pattern: 'multi_lane' },
             metrics: { totalTokensIn: beat1.tokensIn, totalTokensOut: beat1.tokensOut, totalUsd: beat1.costUsd },
           }, { now }));
           if (!live()) return { run: null, skipped: true, invalidated: true, envelope: null };
           const { group, ackMessage, donePromise } = await this.servicesRef.laneManager.launchGroup({
-            spentUsd: beat1.costUsd, signal: runController.signal, dryRun: effectiveDryRun, tainted: Boolean(triageSignal?.tainted),
+            spentUsd: beat1.costUsd, signal: runController.signal, dryRun: effectiveDryRun, tainted: launchTainted,
             bot,
             originalPrompt: withChatReply(prompt, replyTo),
             ackText: scrubbedAck,
@@ -2002,7 +2021,7 @@ export class BotRunner {
               ? 'aborted' : final?.status === 'completed' ? 'completed' : 'failed';
             const metrics = final?.metrics ?? {};
             const saved = await this.repository.saveRun({
-              ...mlRun, status, taintedByExternalInput: Boolean(final?.tainted),
+              ...mlRun, status, taintedByExternalInput: Boolean(final?.tainted || launchTainted),
               summary: status === 'completed' ? final.synthesisSummary || 'Research complete' : `Research ${status}`,
               error: status === 'failed' ? 'multi_lane_failed' : null,
               finishedAt: this.clock().toISOString(),

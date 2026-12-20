@@ -19,9 +19,10 @@ export class RiskPolicyGate {
   /**
    * @param {{ repository: any, auditLedger?: any, clock?: () => Date }} options
    */
-  constructor({ repository, auditLedger = null, clock = () => new Date() } = {}) {
+  constructor({ repository, auditLedger = null, redactor = null, clock = () => new Date() } = {}) {
     this.repository = repository;
     this.auditLedger = auditLedger;
+    this.redactor = redactor;
     this.clock = clock;
     this._pendingTimers = new Map(); // approvalId -> timeout handle
     this._stepUpChallenges = new Map(); // approvalId -> { tokenHash, expiresAtMs, payloadHash }
@@ -161,6 +162,7 @@ export class RiskPolicyGate {
     ttlMs = 3_600_000,
   }) {
     const now = this.clock();
+    const scrub = (value) => (this.redactor && typeof this.redactor.scrub === 'function' ? this.redactor.scrub(value) : value);
     const record = validateApprovalRequestRecord({
       botId,
       runId,
@@ -169,11 +171,11 @@ export class RiskPolicyGate {
       tainted,
       taintBanner: tainted && ['L2', 'L3', 'L4'].includes(riskTier),
       stepUpRequired: riskTier === 'L4',
-      title: title || `${riskTier}: ${actionType}`,
-      preview,
-      reason,
-      spec,
-      pendingOperation: pendingOperation && typeof pendingOperation === 'object' ? pendingOperation : null,
+      title: scrub(title || `${riskTier}: ${actionType}`),
+      preview: scrub(String(preview ?? '').slice(0, 2000)),
+      reason: scrub(String(reason ?? '').slice(0, 2000)),
+      spec: scrub(spec),
+      pendingOperation: scrub(pendingOperation && typeof pendingOperation === 'object' ? pendingOperation : null),
       applicationStatus: pendingOperation ? 'pending' : 'not_applicable',
       status: 'pending',
       expiresAt: new Date(now.getTime() + Math.max(1000, ttlMs)).toISOString(),

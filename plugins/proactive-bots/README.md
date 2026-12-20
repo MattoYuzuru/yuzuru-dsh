@@ -236,9 +236,10 @@ clear validation error.
   fail-closed; L4/step-up approvals require a server-issued, payload-bound, single-use token
   with a short TTL (a client boolean is not accepted). Slash-command approval cannot bypass
   step-up.
-- **Privilege non-escalation.** Elevated scope creation/update requires approval; clones start
-  from least privilege (filesystem disabled, shell disabled, no browser/MCP/secrets/grants
-  inherited); draft bots cannot be triggered or activated with elevated scopes without approval;
+- **Privilege non-escalation.** Elevated scope creation/update requires approval; elevated
+  drafts are stripped of all elevated capabilities/governance until approval; clones start from
+  least privilege (filesystem disabled, shell disabled, no browser/MCP/secrets/grants inherited);
+  non-active bots cannot be triggered via HTTP, `/dot`, or `executeTick`;
   budget increases, autonomy increases, capability broadening, memory-scope changes, and
   routing/billing loosening require approval.
 - **Bound control-plane tools.** Mutating fleet/control tools require a caller bot bound through

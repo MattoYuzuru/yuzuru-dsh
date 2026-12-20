@@ -331,10 +331,10 @@ export async function queryHarnessSessions({
     };
   }
 
-  // If inspecting a Dots call ID directly
+  // If inspecting a Dots call ID directly, enforce per-bot ownership.
   if (action === 'inspect' && sessionId && String(sessionId).startsWith('call_') && repository?.getCallRecord) {
     const rec = await repository.getCallRecord(sessionId);
-    if (rec) return { source: 'dots_call_detail', call: rec };
+    if (rec && rec.botId === effectiveBotId) return { source: 'dots_call_detail', call: rec };
   }
 
   const configuredCli = String(cliPath || '').trim();

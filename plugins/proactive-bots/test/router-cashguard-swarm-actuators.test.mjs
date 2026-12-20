@@ -283,7 +283,7 @@ test('ActuationGateway: local Chrome owned-tab isolation, Cloud Browser SSRF gua
   const gateway = new ActuationGateway({ localChrome: chrome, cloudBrowser: cloud, computerUse: cua });
 
   // 1. Local agent-chrome owned-tab isolation
-  const tabA = await chrome.openOwnedTab('run_A', { url: 'https://ozon.ru' });
+  const tabA = await chrome.openOwnedTab('run_A', { url: 'https://shop.example' });
   const tabB = await chrome.openOwnedTab('run_B', { url: 'https://github.com' });
   // run_A CANNOT touch run_B's tab!
   await assert.rejects(() => chrome.operateOnTab('run_A', tabB.pageId, 'click'), SecurityInvariantError);
