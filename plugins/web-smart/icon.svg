@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Smart Web Research">
+  <defs>
+    <linearGradient id="ws-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#0d9488"/>
+    </linearGradient>
+    <linearGradient id="ws-spark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#ws-bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92">
+    <circle cx="29" cy="34" r="15"/>
+    <ellipse cx="29" cy="34" rx="7" ry="15"/>
+    <path d="M14.5 34h29"/>
+    <path d="M17.5 24.5h23"/>
+    <path d="M17.5 43.5h23"/>
+  </g>
+  <path d="M46 12l-6.2 11.2h5.2L41.5 33l10.2-12.5h-5.3L49.5 12z" fill="url(#ws-spark)" stroke="#ffffff" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>
