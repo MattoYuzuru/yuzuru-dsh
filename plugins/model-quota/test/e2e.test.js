@@ -728,7 +728,7 @@ test('E2E #3: Real SWR disk cache persists sanitized non-secret snapshots (0o600
   instOversize.stop()
 })
 
-test('E2E #4: Real `@local/dsh-agent-factory` contract integration (ModelCatalogService + isQuotaHealthy + RunCostTracker mid-run Antigravity pool flip)', async (t) => {
+test('E2E #4: Real `@local/dsh-agent-factory` contract integration (ModelCatalogService + isQuotaHealthy + RunCostTracker mid-run Antigravity pool flip)', { skip: !_hasAgentFactory }, async (t) => {
   let agyGeminiFrac = 0.84
   let agyClaudeFrac = 0.75
 

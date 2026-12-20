@@ -57,6 +57,8 @@ npm run test:e2e
 npm run bench
 ```
 
+The optional `E2E #4` contract test runs when the sibling `agent-factory` plugin is present in the same repository; it is skipped otherwise. `model-quota` has no runtime dependency on it.
+
 ### Qwen Cloud on Apple Silicon
 
 In Model Quota, select Qwen Token Plan and choose **Sign in to Qwen Cloud**. Complete the sign-in in the separate WebKit window. The window closes after receiving a valid quota. Further checks use that dedicated website data store until sign-in expires. To build the local helper from source, run `npm run build:mac` before packing.
