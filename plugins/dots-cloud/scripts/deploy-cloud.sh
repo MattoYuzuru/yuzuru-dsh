@@ -34,25 +34,46 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 load_dotenv() {
   local file="$1"
   [[ -f "$file" ]] || return 0
-  local line key val
+  local line key val raw cleaned quote ch i
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
     [[ "$line" =~ ^[[:space:]]*# || "$line" =~ ^[[:space:]]*$ ]] && continue
     [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
     key="${BASH_REMATCH[1]}"
-    val="${BASH_REMATCH[2]}"
+    raw="${BASH_REMATCH[2]}"
     case "$key" in
       DSH_DOTS_*|TZ) ;;
       *) continue ;;
     esac
+    cleaned=""
+    quote=""
+    for ((i = 0; i < ${#raw}; i++)); do
+      ch="${raw:i:1}"
+      if [[ -n "$quote" ]]; then
+        cleaned+="$ch"
+        if [[ "$quote" == '"' && "$ch" == "\\" && $((i + 1)) -lt ${#raw} ]]; then
+          i=$((i + 1))
+          cleaned+="${raw:i:1}"
+        elif [[ "$ch" == "$quote" ]]; then
+          quote=""
+        fi
+      else
+        if [[ "$ch" == '"' || "$ch" == "'" ]]; then
+          quote="$ch"
+          cleaned+="$ch"
+        elif [[ "$ch" == '#' && ( $i -eq 0 || "${raw:i-1:1}" =~ [[:space:]] ) ]]; then
+          break
+        else
+          cleaned+="$ch"
+        fi
+      fi
+    done
+    val="$cleaned"
     val="${val%"${val##*[![:space:]]}"}"
-    if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
+    if [[ ${#val} -ge 2 && "${val:0:1}" == '"' && "${val: -1}" == '"' ]]; then
       val="${val:1:${#val}-2}"
-    elif [[ "$val" == \'*\' && ${#val} -ge 2 ]]; then
+    elif [[ ${#val} -ge 2 && "${val:0:1}" == "'" && "${val: -1}" == "'" ]]; then
       val="${val:1:${#val}-2}"
-    else
-      val="${val%%[[:space:]]#*}"
-      val="${val%"${val##*[![:space:]]}"}"
     fi
     if [[ -z "${!key+x}" ]]; then
       printf -v "$key" '%s' "$val"
@@ -72,6 +93,8 @@ BIND_ADDR="${DSH_DOTS_BIND_ADDR:-127.0.0.1}"
 ALLOW_REMOTE_BIND=0
 TELEGRAM_BIND_ADDR="${DSH_DOTS_TELEGRAM_BIND_ADDR:-127.0.0.1}"
 TELEGRAM_HOST_PORT="${DSH_DOTS_TELEGRAM_HOST_PORT:-8765}"
+VPN_BIND_ADDR="${DSH_DOTS_VPN_BIND_ADDR:-}"
+TELEGRAM_VPN_BIND_ADDR="${DSH_DOTS_TELEGRAM_VPN_BIND_ADDR:-}"
 NODE_ID="${DSH_DOTS_NODE_ID:-cloud}"
 TELEGRAM_CHAT_ID="${DSH_DOTS_TELEGRAM_CHAT_ID:-me}"
 TELEGRAM_ALLOWED_SENDERS="${DSH_DOTS_TELEGRAM_ALLOWED_SENDERS:-}"
@@ -94,6 +117,7 @@ TELEGRAM_BUILD_CONTEXT="${DSH_DOTS_TELEGRAM_BUILD_CONTEXT:-./telegram-mcp}"
 TELEGRAM_ENV_FILE="${DSH_DOTS_TELEGRAM_ENV_FILE:-/run/dsh-dots-secrets/telegram_mcp.env}"
 VAULT_HOST_PATH="${DSH_DOTS_VAULT_HOST_PATH:-/run/dsh-dots-secrets/dsh_dots_vault}"
 HOST_PORT="${DSH_DOTS_HOST_PORT:-3840}"
+VPN_HOST_PORT="${DSH_DOTS_VPN_HOST_PORT:-${HOST_PORT}}"
 PROTECTED_PORTS="${DSH_DOTS_PROTECTED_PORTS:-${HOST_PORT},3841,8765}"
 TZ_VAL="${TZ:-UTC}"
 NODE_IMAGE="${DSH_DOTS_NODE_IMAGE:-node:24-slim}"
@@ -174,6 +198,14 @@ if ! is_loopback_bind "$TELEGRAM_BIND_ADDR" && [[ "$ALLOW_REMOTE_BIND" -ne 1 ]];
   echo "Refusing non-loopback DSH_DOTS_TELEGRAM_BIND_ADDR $TELEGRAM_BIND_ADDR without --allow-remote-bind" >&2
   exit 2
 fi
+if [[ -n "$VPN_BIND_ADDR" && ! "$VPN_BIND_ADDR" =~ ^[A-Za-z0-9.:_-]+$ && ! "$VPN_BIND_ADDR" =~ ^\[[0-9a-fA-F:]+\]$ ]]; then
+  echo "Invalid DSH_DOTS_VPN_BIND_ADDR: $VPN_BIND_ADDR" >&2
+  exit 2
+fi
+if [[ -n "$TELEGRAM_VPN_BIND_ADDR" && ! "$TELEGRAM_VPN_BIND_ADDR" =~ ^[A-Za-z0-9.:_-]+$ && ! "$TELEGRAM_VPN_BIND_ADDR" =~ ^\[[0-9a-fA-F:]+\]$ ]]; then
+  echo "Invalid DSH_DOTS_TELEGRAM_VPN_BIND_ADDR: $TELEGRAM_VPN_BIND_ADDR" >&2
+  exit 2
+fi
 
 validate_abs_path() {
   local name="$1" value="$2"
@@ -197,6 +229,11 @@ validate_tmpfs_path() {
     echo "Invalid $name: must be a direct file under /run/dsh-dots-secrets/ (tmpfs credential mount): $value" >&2
     exit 2
   fi
+  local base="${value#/run/dsh-dots-secrets/}"
+  if [[ "$base" == "." || "$base" == ".." ]]; then
+    echo "Invalid $name: must be a real credential filename under /run/dsh-dots-secrets/: $value" >&2
+    exit 2
+  fi
 }
 
 validate_cidr() {
@@ -212,6 +249,10 @@ validate_abs_path DSH_DOTS_CONFIG_DIR "$CONFIG_DIR"
 validate_abs_path DSH_DOTS_TELEGRAM_DATA_DIR "$TELEGRAM_DATA_DIR"
 validate_tmpfs_path DSH_DOTS_TELEGRAM_ENV_FILE "$TELEGRAM_ENV_FILE"
 validate_tmpfs_path DSH_DOTS_VAULT_HOST_PATH "$VAULT_HOST_PATH"
+if [[ "$TELEGRAM_ENV_FILE" == "$VAULT_HOST_PATH" ]]; then
+  echo "Invalid credential paths: DSH_DOTS_TELEGRAM_ENV_FILE and DSH_DOTS_VAULT_HOST_PATH must differ" >&2
+  exit 2
+fi
 if [[ ! "$TELEGRAM_BUILD_CONTEXT" =~ ^[A-Za-z0-9._/@-]+$ ]]; then
   echo "Invalid DSH_DOTS_TELEGRAM_BUILD_CONTEXT: $TELEGRAM_BUILD_CONTEXT" >&2
   exit 2
@@ -268,6 +309,10 @@ if [[ ! "$HOST_PORT" =~ ^[0-9]{1,5}$ ]] || (( HOST_PORT < 1 || HOST_PORT > 65535
 fi
 if [[ ! "$TELEGRAM_HOST_PORT" =~ ^[0-9]{1,5}$ ]] || (( TELEGRAM_HOST_PORT < 1 || TELEGRAM_HOST_PORT > 65535 )); then
   echo "Invalid DSH_DOTS_TELEGRAM_HOST_PORT: $TELEGRAM_HOST_PORT" >&2
+  exit 2
+fi
+if [[ ! "$VPN_HOST_PORT" =~ ^[0-9]{1,5}$ ]] || (( VPN_HOST_PORT < 1 || VPN_HOST_PORT > 65535 )); then
+  echo "Invalid DSH_DOTS_VPN_HOST_PORT: $VPN_HOST_PORT" >&2
   exit 2
 fi
 if [[ ! "$NODE_ID" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
@@ -381,6 +426,9 @@ if [[ "$PRINT_CONFIG" -eq 1 ]]; then
   printf 'DSH_DOTS_TELEGRAM_CHAT_ID=%s\n' "$TELEGRAM_CHAT_ID"
   printf 'DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=%s\n' "$TELEGRAM_ALLOWED_SENDERS"
   printf 'DSH_DOTS_BACKUP_RETENTION_DAYS=%s\n' "$BACKUP_RETENTION_DAYS"
+  printf 'DSH_DOTS_VPN_BIND_ADDR=%s\n' "$VPN_BIND_ADDR"
+  printf 'DSH_DOTS_VPN_HOST_PORT=%s\n' "$VPN_HOST_PORT"
+  printf 'DSH_DOTS_TELEGRAM_VPN_BIND_ADDR=%s\n' "$TELEGRAM_VPN_BIND_ADDR"
   printf 'TZ=%s\n' "$TZ_VAL"
   printf 'COMPOSE_PROFILES=%s\n' "$COMPOSE_PROFILES_CSV"
   printf 'DSH_DOTS_STEEL_ENABLED=%s\n' "$STEEL_ENABLED"
@@ -469,7 +517,8 @@ ssh "${SSH_OPTS[@]}" -- "$SSH_HOST" bash -s -- \
   "$(remote_arg "$CORE_IMAGE")" "$(remote_arg "$STEEL_IMAGE")" "$(remote_arg "$TELEGRAM_IMAGE")" \
   "$(remote_arg "$NODE_ID")" "$(remote_arg "$TELEGRAM_BIND_ADDR")" "$(remote_arg "$TELEGRAM_HOST_PORT")" \
   "$(remote_arg "$TELEGRAM_CHAT_ID")" "$(remote_arg "$TELEGRAM_ALLOWED_SENDERS")" \
-  "$(remote_arg "$BACKUP_RETENTION_DAYS")" <<'EOF'
+  "$(remote_arg "$BACKUP_RETENTION_DAYS")" "$(remote_arg "$VPN_BIND_ADDR")" \
+  "$(remote_arg "$VPN_HOST_PORT")" "$(remote_arg "$TELEGRAM_VPN_BIND_ADDR")" <<'EOF'
 set -euo pipefail
 dec() {
   if [[ "$1" == '%EMPTY_ARG%' ]]; then
@@ -513,6 +562,9 @@ TELEGRAM_HOST_PORT="$(dec "${32}")"
 TELEGRAM_CHAT_ID="$(dec "${33}")"
 TELEGRAM_ALLOWED_SENDERS="$(dec "${34}")"
 BACKUP_RETENTION_DAYS="$(dec "${35}")"
+VPN_BIND_ADDR="$(dec "${36}")"
+VPN_HOST_PORT="$(dec "${37}")"
+TELEGRAM_VPN_BIND_ADDR="$(dec "${38}")"
 
 # Preserve existing files in a custom config directory; seed only missing default files.
 sudo install -d -m 0755 "$CONFIG_DIR"
@@ -572,6 +624,9 @@ DSH_DOTS_TELEGRAM_HOST_PORT=${TELEGRAM_HOST_PORT}
 DSH_DOTS_TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
 DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=${TELEGRAM_ALLOWED_SENDERS}
 DSH_DOTS_BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS}
+DSH_DOTS_VPN_BIND_ADDR=${VPN_BIND_ADDR}
+DSH_DOTS_VPN_HOST_PORT=${VPN_HOST_PORT}
+DSH_DOTS_TELEGRAM_VPN_BIND_ADDR=${TELEGRAM_VPN_BIND_ADDR}
 TZ=${TZ_VAL}
 ENVEOF
 sudo chmod 0600 "$COMPOSE_ENV_TMP"

@@ -45,6 +45,14 @@ export const TRUST_TIERS = Object.freeze({
   T3_EXTERNAL_UNTRUSTED: 'T3_EXTERNAL_UNTRUSTED',
 })
 
+/** Normalize trust tiers; unknown/case-variant values fail closed to T3_UNTRUSTED. */
+export function normalizeTrustTier(rawTier, fallback = TRUST_TIERS.T1_VERIFIED_LOCAL) {
+  if (rawTier === undefined || rawTier === null || rawTier === '') return fallback
+  const candidate = String(rawTier).trim().toUpperCase()
+  if (Object.prototype.hasOwnProperty.call(TAINT_RANK, candidate)) return candidate
+  return TRUST_TIERS.T3_EXTERNAL_UNTRUSTED
+}
+
 export const TAINT_RANK = Object.freeze({
   T0_USER_EXPLICIT: 0,
   T1_VERIFIED_LOCAL: 1,
@@ -949,15 +957,32 @@ export class CloudStore {
         ON CONFLICT(entity_id) DO NOTHING
       `).run(entityId, entityType, compartment, reason, originNode, hlcTs, deletedAtMs)
 
-      // Cascade purge from active Life Graph, metadata/source fields and FTS5 index atomically
+      // Cascade purge across every stored entity table for this ID (fail-closed privacy).
+      // Life Graph keeps a cleared 'forgotten' row for tombstone/audit visibility; derived
+      // quarantined proposals (`<id>__proposal_*`) are removed as well.
       this.db.prepare(`
         UPDATE life_entities
         SET status = 'forgotten', content = '', l0_abstract = '', metadata_json = '{}',
             source_events_json = '[]', base_sha256 = NULL, content_sha256 = ?, updated_at_ms = ?
         WHERE id = ?
       `).run(sha256(''), deletedAtMs, entityId)
+      const proposalRows = this.db.prepare('SELECT id FROM life_entities WHERE id LIKE ?').all(`${entityId}__proposal_%`)
+      for (const row of proposalRows) {
+        this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(row.id)
+        this.db.prepare('DELETE FROM life_entities WHERE id = ?').run(row.id)
+      }
       this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(entityId)
       this.db.prepare("UPDATE life_edges SET status = 'forgotten', metadata_json = '{}', updated_at_ms = ? WHERE src_id = ? OR dst_id = ?").run(deletedAtMs, entityId, entityId)
+      this.db.prepare('DELETE FROM life_edges WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM soul_documents WHERE doc_id = ?').run(entityId)
+      this.db.prepare('DELETE FROM daily_tasks WHERE task_id = ?').run(entityId)
+      this.db.prepare('DELETE FROM bots WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM triggers WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM prospective_triggers WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM runs WHERE mission_id = ?').run(entityId)
+      this.db.prepare('DELETE FROM missions WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM approvals WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM deliveries WHERE approval_id = ? OR mission_id = ?').run(entityId, entityId)
       // Scrub historical sync payloads for this entity so reconnecting peers cannot recover it.
       this.db.prepare("UPDATE sync_log SET payload_json = '{\"forgotten\":true}' WHERE entity_id = ?").run(entityId)
       this.scrubSyncBatchesForEntity(entityId)
@@ -994,7 +1019,7 @@ export class CloudStore {
     const content = String(entity.content ?? '')
     const l0 = String(entity.l0Abstract ?? content.slice(0, 256))
     const contentHash = entity.contentSha256 || sha256(content)
-    const trustTier = entity.trustTier || TRUST_TIERS.T1_VERIFIED_LOCAL
+    const trustTier = normalizeTrustTier(entity.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
     const taintLevel = entity.taintLevel ?? (TAINT_RANK[trustTier] ?? 1)
     const status = entity.status || 'active'
 
@@ -1191,6 +1216,7 @@ export class CloudStore {
 
   appendForensicEvent(ev) {
     const id = ev.eventId || `for_${crypto.randomUUID()}`
+    const trustTier = normalizeTrustTier(ev.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
     const res = this.db.prepare(`
       INSERT OR IGNORE INTO forensic_events (event_id, event_type, compartment, origin_node, trust_tier, taint_level, payload_json, hlc_ts, created_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1199,8 +1225,8 @@ export class CloudStore {
       ev.eventType || 'observation',
       ev.compartment || 'GENERAL',
       ev.originNode || 'cloud',
-      ev.trustTier || TRUST_TIERS.T1_VERIFIED_LOCAL,
-      ev.taintLevel ?? (TAINT_RANK[ev.trustTier] ?? 1),
+      trustTier,
+      ev.taintLevel ?? (TAINT_RANK[trustTier] ?? 1),
       JSON.stringify(ev.payload || {}),
       ev.hlcTs || '',
       ev.createdAtMs ?? Date.now(),
@@ -1406,7 +1432,7 @@ export class CloudStore {
       doc.baseSha256 ?? null,
       doc.hlcTs || '',
       doc.originNode || 'peer',
-      doc.trustTier || TRUST_TIERS.T0_USER_EXPLICIT,
+      normalizeTrustTier(doc.trustTier, TRUST_TIERS.T0_USER_EXPLICIT),
       JSON.stringify(doc.conflicts || []),
       now,
     )

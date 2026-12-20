@@ -193,9 +193,11 @@ export function createDotsCloudServer(opts = {}) {
       const needsBody = method === 'POST' || method === 'PUT' || method === 'PATCH'
       const hasSignatureHeader = Boolean(req.headers['x-dots-signature'])
       let rawBody = ''
+      let bodyRead = false
       // For bearer/no-credential requests verify headers before buffering a body.
       if (needsBody && hasSignatureHeader) {
         rawBody = await readRawBody(req)
+        bodyRead = true
       }
 
       // Mandatory authentication on all non-health endpoints
@@ -206,11 +208,13 @@ export function createDotsCloudServer(opts = {}) {
         return sendJson(res, 401, { ok: false, error: authResult.error || 'unauthorized' })
       }
       clearAuthFailures(req)
-      if (needsBody && !rawBody) {
+      if (needsBody && !bodyRead) {
         rawBody = await readRawBody(req)
+        bodyRead = true
       }
 
-      const body = rawBody ? JSON.parse(rawBody) : {}
+      const parsedBody = rawBody ? JSON.parse(rawBody) : {}
+      const body = parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody) ? parsedBody : {}
 
       // ---- Status ----
       if (method === 'GET' && pathname === '/api/status') {

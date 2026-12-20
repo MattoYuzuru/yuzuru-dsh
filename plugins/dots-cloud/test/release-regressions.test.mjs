@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { BridgeOutboxStore, MacLaptopBridge } from '../bridge/mac-bridge.js'
-import { ensureBridgeAuth, saveBridgeAuthFileAtomic } from '../src/auth.js'
+import { ensureBridgeAuth, saveBridgeAuthFileAtomic, signHmacRequest } from '../src/auth.js'
 import { BridgeHub } from '../src/bridge-hub.js'
 import { CloudRunner } from '../src/cloud-runner.js'
 import { loadRuntimeConfig } from '../src/config.js'
@@ -17,9 +18,9 @@ import {
   resolveSafePublicUrl,
   validateRedirectChain,
 } from '../src/ssrf-guard.js'
-import { CloudStore, isVisibleInPrompt, TAINT_RANK, TRUST_TIERS } from '../src/store.js'
+import { CloudStore, isVisibleInPrompt, normalizeTrustTier, TAINT_RANK, TRUST_TIERS } from '../src/store.js'
 import { isMacOnlyCompartment, SyncEngine } from '../src/sync-engine.js'
-import { VaultBroker } from '../src/vault.js'
+import { classifySecret, containsBankCardPan, VaultBroker } from '../src/vault.js'
 import { connectWebSocket } from '../src/ws.js'
 import { resolveInstallOptions, renderBridgePlist } from '../scripts/install-mac-bridge.mjs'
 import { extractAllowlistedSecrets, parseCredentialsYaml } from '../scripts/sync-vault-to-cloud.mjs'
@@ -85,6 +86,22 @@ test('Privacy compartments: separator/type variants are blocked on client and se
     assert.equal(isMacOnlyCompartment(compartment, payload), true, `${compartment} ${JSON.stringify(payload)}`)
   }
   assert.equal(isMacOnlyCompartment('WORK', { confidence: 'high' }), false)
+  // Deeply nested restricted markers are still detected (and extreme depth fails closed).
+  const deepPayload = { content: 'nested' }
+  let cursor = deepPayload
+  for (let i = 0; i < 12; i++) {
+    cursor.metadata = {}
+    cursor = cursor.metadata
+  }
+  cursor.syncPolicy = 'mac-only'
+  assert.equal(isMacOnlyCompartment('GENERAL', deepPayload), true)
+  const tooDeep = {}
+  let deepCursor = tooDeep
+  for (let i = 0; i < 40; i++) {
+    deepCursor.metadata = {}
+    deepCursor = deepCursor.metadata
+  }
+  assert.equal(isMacOnlyCompartment('GENERAL', tooDeep), true)
 
   const store = new CloudStore(':memory:')
   const sync = new SyncEngine(store)
@@ -381,6 +398,102 @@ test('Forget tombstone scrubs metadata/source events and historical sync payload
   store.close()
 })
 
+test('Forget tombstones are entity-type aware: SOUL, conflicts and daily tasks are purged and blocked', () => {
+  const store = new CloudStore(':memory:')
+  const sync = new SyncEngine(store)
+  const sha256 = s => crypto.createHash('sha256').update(s).digest('hex')
+  const baseSoul = '# SOUL\n## Tone\nDirect.\n## Hours\n09:00-21:00'
+  const soulPhrase = 'SOUL_CONFLICT_SECRET_PHRASE'
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'soul_base',
+      entityType: 'soul',
+      entityId: 'SOUL.md',
+      payload: { content: baseSoul, trustTier: TRUST_TIERS.T0_USER_EXPLICIT },
+    }],
+  })
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'soul_edit_1',
+      entityType: 'soul',
+      entityId: 'SOUL.md',
+      payload: { content: '# SOUL\n## Tone\nDirect, concise.\n## Hours\n09:00-21:00', baseSha256: sha256(baseSoul), trustTier: TRUST_TIERS.T0_USER_EXPLICIT },
+    }],
+  })
+  sync.push({
+    nodeId: 'mobile-peer',
+    mutations: [{
+      idempotencyKey: 'soul_edit_conflict',
+      entityType: 'soul',
+      entityId: 'SOUL.md',
+      payload: { content: `# SOUL\n## Tone\n${soulPhrase}.\n## Hours\n09:00-21:00`, baseContent: baseSoul, baseSha256: sha256(baseSoul), trustTier: TRUST_TIERS.T0_USER_EXPLICIT },
+    }],
+  })
+  assert.ok(JSON.stringify(store.getSoulDocument('SOUL.md').conflicts).includes(soulPhrase))
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'soul_tombstone',
+      entityType: 'forget_tombstone',
+      entityId: 'SOUL.md',
+      compartment: 'PERSONAL',
+      op: 'TOMBSTONE',
+      payload: { reason: 'user_forget', targetEntityType: 'soul' },
+    }],
+  })
+  assert.equal(store.getSoulDocument('SOUL.md'), null)
+  assert.equal(JSON.stringify(store.pullSyncLog({ sinceSeq: 0, limit: 1000 })).includes(soulPhrase), false)
+  // Post-tombstone SOUL edits (even T0) are blocked.
+  const resurrect = sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'soul_resurrect',
+      entityType: 'soul',
+      entityId: 'SOUL.md',
+      payload: { content: 'resurrected', trustTier: TRUST_TIERS.T0_USER_EXPLICIT },
+    }],
+  })
+  assert.equal(resurrect.conflicts[0].resolution, 'tombstone_wins_zombie_blocked')
+  assert.equal(store.getSoulDocument('SOUL.md'), null)
+
+  // Daily tasks are purged by a tombstone and cannot be resurrected.
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'task_seed',
+      entityType: 'daily_task',
+      entityId: 'task_forget_me',
+      payload: { dateKey: '2026-12-20', title: 'Private task', notes: 'TASK_SECRET_PHRASE', status: 'open' },
+    }],
+  })
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'task_tombstone',
+      entityType: 'forget_tombstone',
+      entityId: 'task_forget_me',
+      op: 'TOMBSTONE',
+      payload: { reason: 'user_forget', targetEntityType: 'daily_task' },
+    }],
+  })
+  assert.equal(store.getDailyTask('task_forget_me'), null)
+  assert.equal(JSON.stringify(store.pullSyncLog({ sinceSeq: 0, limit: 1000 })).includes('TASK_SECRET_PHRASE'), false)
+  const taskResurrect = sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'task_resurrect',
+      entityType: 'daily_task',
+      entityId: 'task_forget_me',
+      payload: { title: 'Should not return', notes: 'x' },
+    }],
+  })
+  assert.equal(taskResurrect.conflicts[0].resolution, 'tombstone_wins_zombie_blocked')
+  assert.equal(store.getDailyTask('task_forget_me'), null)
+  store.close()
+})
+
 test('WebSocket upgrade shares HTTP auth failure rate limiting', async () => {
   const token = 'ws-rate-limit-token-123456'
   const vault = new VaultBroker()
@@ -521,6 +634,36 @@ test('Prompt recall excludes T3/taint-4 memories while preserving the trust-tier
   const recalled = store.queryPromptEntities({ compartment: 'GENERAL' })
   assert.equal(recalled.some(e => e.id.startsWith('dream_nrem_')), false, 'T3 Dreamer proposal must not be recalled into prompts')
   assert.equal(store.getLifeEntity(report.nremProposals[0].id).trustTier, TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
+
+  // Unknown/case-variant trust tiers normalize or fail closed to T3/taint-4 (never prompt-visible).
+  const sync = new SyncEngine(store)
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [
+      {
+        idempotencyKey: 'tier_lower',
+        entityType: 'life_entity',
+        entityId: 'tier_lower_entity',
+        compartment: 'WORK',
+        payload: { content: 'lowercase t3 content', trustTier: 't3_external_untrusted' },
+      },
+      {
+        idempotencyKey: 'tier_unknown',
+        entityType: 'life_entity',
+        entityId: 'tier_unknown_entity',
+        compartment: 'WORK',
+        payload: { content: 'unknown tier content', trustTier: 'UNTRUSTED' },
+      },
+    ],
+  })
+  for (const id of ['tier_lower_entity', 'tier_unknown_entity']) {
+    const ent = store.getLifeEntity(id)
+    assert.equal(ent.trustTier, TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
+    assert.equal(ent.taintLevel, TAINT_RANK.T3_EXTERNAL_UNTRUSTED)
+  }
+  assert.deepEqual(store.queryPromptEntities({ compartment: 'WORK' }).map(e => e.id), ['t0'])
+  assert.equal(normalizeTrustTier('t2_confirmed'), TRUST_TIERS.T2_CONFIRMED)
+  assert.equal(normalizeTrustTier('bogus'), TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
   store.close()
 })
 
@@ -628,6 +771,80 @@ test('Bridge hub enforces maxConcurrentLocalRpcs and default stub handlers are n
   bridge.outbox.close()
 })
 
+test('WS null JSON is rejected without crashing; signed POST with empty body completes; Telegram /sync and unknown /approve work', async () => {
+  const token = 'ws-null-guard-token-123456'
+  const hmac = 'ws-null-guard-hmac-abcdef'
+  const vault = new VaultBroker()
+  vault.load({
+    allowEnvFallback: false,
+    secrets: { dsh_dots_auth_token: token, dsh_dots_hmac_secret: hmac },
+  })
+  const replies = []
+  const fakeTelegram = {
+    targetChatId: 'me',
+    async pollMessages() { return { via: 'cloud_mcp', messages: [], nextAfterId: null } },
+    async replyToMessage(id, text) { replies.push({ id, text }); return { via: 'cloud_mcp', messageId: '1' } },
+    async sendMessage(text) { replies.push({ text }); return { via: 'cloud_mcp', messageId: '1' } },
+  }
+  const cloud = createDotsCloudServer({
+    vault,
+    telegramClient: fakeTelegram,
+    config: { steel: { enabled: false }, telegram: { mode: 'cloud_mcp' }, dreamer: { enabled: false } },
+  })
+  const { port } = await cloud.listen({ host: '127.0.0.1', port: 0 })
+  let ws = null
+  try {
+    // Valid authenticated upgrade sending JSON `null` must get bridge.error, not an uncaught exception.
+    ws = await connectWebSocket(`ws://127.0.0.1:${port}/api/bridge/ws?nodeId=null-test`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const messages = []
+    ws.on('message', (raw) => messages.push(JSON.parse(String(raw))))
+    ws.send('null')
+    await new Promise(r => setTimeout(r, 30))
+    assert.ok(messages.some(m => m.type === 'bridge.error' && m.error === 'invalid_message'))
+    ws.sendJson({ type: 'bridge.hello', node_id: 'null-test', state: 'online', capabilities: [] })
+    await new Promise(r => setTimeout(r, 30))
+    assert.ok(messages.some(m => m.type === 'bridge.welcome'))
+
+    // Mac side handler also ignores null/non-object server messages.
+    const bridge = new MacLaptopBridge({
+      nodeId: 'null-handler-test',
+      primaryUrl: 'http://127.0.0.1:1',
+      enableSshFallback: false,
+      authFile: false,
+      controlPort: null,
+    })
+    await bridge._handleServerMessage(null)
+    await bridge._handleServerMessage('text')
+    bridge.outbox.close()
+
+    // HMAC-signed POST with an empty body must not hang by attempting to read the body twice.
+    const signedHeaders = signHmacRequest({ secret: hmac, method: 'POST', path: '/api/dreamer/run', body: '' })
+    const res = await fetch(`http://127.0.0.1:${port}/api/dreamer/run`, {
+      method: 'POST',
+      headers: signedHeaders,
+      signal: AbortSignal.timeout(1500),
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.ok, true)
+
+    // Telegram /sync replies and acknowledges; unknown explicit approval ID must not approve another approval.
+    const syncRes = await cloud.runner._handleTelegramCommand({ type: 'sync' }, { id: 501 })
+    assert.equal(syncRes.syncRequested, true)
+    assert.ok(replies.at(-1).text.includes('Sync requested'))
+    const approvalA = cloud.store.upsertApproval({ id: 'apr_keep_pending', title: 'Keep pending' })
+    const badApprove = await cloud.runner._handleTelegramCommand({ type: 'approve', approvalId: 'apr_typo_unknown' }, { id: 502 })
+    assert.equal(badApprove.found, false)
+    assert.ok(replies.at(-1).text.includes('Approval not found'))
+    assert.equal(cloud.store.getApproval(approvalA.id).status, 'pending')
+  } finally {
+    if (ws) { try { ws.close() } catch {} }
+    await cloud.close({ timeoutMs: 500 }).catch(() => {})
+  }
+})
+
 test('Browser egress firewall rules and deploy helper custom path/firewall env validation', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-fw-test-'))
   try {
@@ -708,6 +925,14 @@ test('Nested OAuth grant secrets are registered recursively for redaction', () =
   assert.equal(redactedObj.grant.payload.accessToken, '[REDACTED]')
   assert.equal(isVisibleInPrompt(TRUST_TIERS.T3_EXTERNAL_UNTRUSTED), false)
   assert.equal(isVisibleInPrompt(TRUST_TIERS.T0_USER_EXPLICIT), true)
+  // Bank card PAN detection requires standalone boundaries and must not reject random hex tokens.
+  assert.equal(containsBankCardPan('card 4111 1111 1111 1111'), true)
+  assert.equal(containsBankCardPan('token a4111111111111111f embedded'), false)
+  assert.equal(classifySecret('dsh_dots_auth_token', 'a4111111111111111f').allowed, true)
+  for (let i = 0; i < 300; i++) {
+    const token = (i.toString(16).padStart(2, '0') + '4111111111111111' + 'abcdef0123456789'.repeat(4)).slice(0, 64)
+    assert.equal(classifySecret('dsh_dots_hmac_secret', token).allowed, true)
+  }
 })
 
 test('sync_batches cache never persists conflict sidecar content and scrubs escaped entity IDs', () => {
@@ -755,6 +980,7 @@ test('sync_batches cache never persists conflict sidecar content and scrubs esca
   const cached = store.getSyncBatch(sameBatchId)
   assert.ok(cached)
   assert.equal(JSON.stringify(cached).includes(phrase), false)
+  assert.equal(JSON.stringify(cached).includes('ent_batch_secret'), false, 'tombstoned entity references must not remain in cached batch result')
   // Replaying the same batch returns the deduplicated summary without the forgotten content.
   const replay = sync.push({ batchId: sameBatchId, nodeId: 'mac-peer', mutations: [] })
   assert.equal(replay.deduplicatedBatch, true)
@@ -835,6 +1061,27 @@ test('Auth pubkey-only update persists; Mac outbox removes cached rows for tombs
     assert.equal(JSON.stringify(outbox.listPulledChanges()).includes('forgotten phrase'), false)
     assert.equal(outbox.pendingCount(), 0)
     outbox.close()
+
+    // Locally enqueued forget tombstone also removes cached plaintext while keeping the tombstone queued.
+    const localOutbox = new BridgeOutboxStore(':memory:')
+    localOutbox.recordPulledChanges([{
+      serverSeq: 9,
+      entityType: 'life_entity',
+      entityId: 'ent_local_forget',
+      payload: { content: 'local forgotten phrase' },
+      originNode: 'cloud',
+    }])
+    localOutbox.enqueue({ entityType: 'life_entity', entityId: 'ent_local_forget', payload: { content: 'pending edit' } })
+    const forgetRes = localOutbox.enqueue({
+      entityType: 'forget_tombstone',
+      entityId: 'ent_local_forget',
+      op: 'TOMBSTONE',
+      payload: { reason: 'local_delete' },
+    })
+    assert.equal(forgetRes.enqueued, true)
+    assert.equal(JSON.stringify(localOutbox.listPulledChanges()).includes('local forgotten phrase'), false)
+    assert.equal(localOutbox.pendingCount(), 1)
+    localOutbox.close()
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
@@ -859,8 +1106,11 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
       'DSH_DOTS_TELEGRAM_HOST_PORT=9876',
       'DSH_DOTS_BACKUP_RETENTION_DAYS=30',
       'DSH_DOTS_VAULT_HOST_PATH=/run/dsh-dots-secrets/custom_vault',
-      'DSH_DOTS_TELEGRAM_ENV_FILE="/run/dsh-dots-secrets/custom_tg.env"',
+      'DSH_DOTS_TELEGRAM_ENV_FILE="/run/dsh-dots-secrets/custom_tg.env" # inline comment',
       'DSH_DOTS_ALLOWED_BINDS=127.0.0.1,::1,localhost',
+      'DSH_DOTS_VPN_BIND_ADDR=192.0.2.10',
+      'DSH_DOTS_VPN_HOST_PORT=4841',
+      'DSH_DOTS_TELEGRAM_VPN_BIND_ADDR=192.0.2.11',
       '',
     ].join('\n'))
     const cleanEnv = { PATH: process.env.PATH, HOME: tmpDir }
@@ -884,6 +1134,9 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     assert.equal(resolved.DSH_DOTS_BACKUP_RETENTION_DAYS, '30')
     assert.equal(resolved.DSH_DOTS_VAULT_HOST_PATH, '/run/dsh-dots-secrets/custom_vault')
     assert.equal(resolved.DSH_DOTS_TELEGRAM_ENV_FILE, '/run/dsh-dots-secrets/custom_tg.env')
+    assert.equal(resolved.DSH_DOTS_VPN_BIND_ADDR, '192.0.2.10')
+    assert.equal(resolved.DSH_DOTS_VPN_HOST_PORT, '4841')
+    assert.equal(resolved.DSH_DOTS_TELEGRAM_VPN_BIND_ADDR, '192.0.2.11')
     assert.equal(print.stdout.includes('should/not/be/loaded'), false)
 
     const scriptText = fs.readFileSync(path.join(REPO_DIR, 'scripts', 'deploy-cloud.sh'), 'utf8')
@@ -892,6 +1145,9 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     assert.match(scriptText, /export DSH_DOTS_DB_PATH=/)
     assert.match(scriptText, /DSH_DOTS_TELEGRAM_ENV_FILE\}.*systemd|sed .*telegram_mcp\.env/)
     assert.match(scriptText, /DSH_DOTS_TELEGRAM_ALLOWED_SENDERS=\$\{TELEGRAM_ALLOWED_SENDERS\}/)
+    assert.match(scriptText, /DSH_DOTS_VPN_BIND_ADDR=\$\{VPN_BIND_ADDR\}/)
+    assert.match(scriptText, /DSH_DOTS_TELEGRAM_VPN_BIND_ADDR=\$\{TELEGRAM_VPN_BIND_ADDR\}/)
+    assert.match(fs.readFileSync(path.join(REPO_DIR, '.gitignore'), 'utf8'), /\.data\//)
 
     // Custom credential paths outside the tmpfs mount are rejected by the deploy helper.
     const badVault = spawnSync('bash', [
@@ -914,6 +1170,32 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     })
     assert.equal(badTelegramBind.status, 2)
     assert.match(badTelegramBind.stderr, /Refusing non-loopback DSH_DOTS_TELEGRAM_BIND_ADDR/)
+    for (const badTmpfs of ['/run/dsh-dots-secrets/..', '/run/dsh-dots-secrets/.']) {
+      const bad = spawnSync('bash', [
+        path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+        '--host', 'cloud.example',
+        '--print-config',
+      ], {
+        encoding: 'utf8',
+        env: { ...cleanEnv, DSH_DOTS_VAULT_HOST_PATH: badTmpfs },
+      })
+      assert.equal(bad.status, 2)
+      assert.match(bad.stderr, /real credential filename|tmpfs credential mount/)
+    }
+    const samePaths = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], {
+      encoding: 'utf8',
+      env: {
+        ...cleanEnv,
+        DSH_DOTS_VAULT_HOST_PATH: '/run/dsh-dots-secrets/same',
+        DSH_DOTS_TELEGRAM_ENV_FILE: '/run/dsh-dots-secrets/same',
+      },
+    })
+    assert.equal(samePaths.status, 2)
+    assert.match(samePaths.stderr, /must differ/)
 
     // backup-sqlite.sh derives DB/backup paths from DSH_DOTS_DATA_ROOT.
     const backup = spawnSync('bash', [path.join(REPO_DIR, 'deploy', 'backup-sqlite.sh')], {

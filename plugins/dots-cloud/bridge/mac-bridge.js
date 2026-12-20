@@ -179,6 +179,10 @@ export class BridgeOutboxStore {
       mut.baseSha256 ?? null,
       mut.hlcTs || '',
     )
+    if (mut.entityType === 'forget_tombstone' || mut.entityType === 'tombstone' || mut.op === 'TOMBSTONE') {
+      this.scrubPulledChanges(mut.entityId)
+      this.db.prepare('DELETE FROM sync_outbox WHERE entity_id = ? AND idempotency_key != ?').run(mut.entityId, idempotencyKey)
+    }
     return { enqueued: true, idempotencyKey }
   }
 
@@ -264,10 +268,16 @@ export class BridgeOutboxStore {
   }
 
   /** Drop locally cached rows for a forgotten entity so stale copies are not retained. */
-  scrubEntity(entityId) {
+  scrubPulledChanges(entityId) {
     const id = String(entityId ?? '')
     if (!id) return
     this.db.prepare('DELETE FROM pulled_changes WHERE entity_id = ?').run(id)
+  }
+
+  scrubEntity(entityId) {
+    const id = String(entityId ?? '')
+    if (!id) return
+    this.scrubPulledChanges(id)
     this.db.prepare('DELETE FROM sync_outbox WHERE entity_id = ?').run(id)
   }
 
@@ -739,6 +749,11 @@ export class MacLaptopBridge extends EventEmitter {
   }
 
   async _handleServerMessage(msg) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return
+    if (msg.type === 'bridge.request_sync') {
+      if (this._started && !this.draining) this.syncNow({ reason: 'server_request_sync' }).catch(() => {})
+      return
+    }
     if (msg.type === 'bridge.heartbeat_ack' || msg.type === 'bridge.status_update') {
       if (typeof msg.waiting_local_bridge_count === 'number') {
         this._waitingLocalBridgeCount = msg.waiting_local_bridge_count

@@ -14,7 +14,7 @@
  */
 
 import crypto from 'node:crypto'
-import { TAINT_RANK, TRUST_TIERS } from './store.js'
+import { normalizeTrustTier, TAINT_RANK, TRUST_TIERS } from './store.js'
 
 export const DENIED_CLOUD_COMPARTMENTS = new Set([
   'ownerlocalonly',
@@ -71,7 +71,8 @@ function markerValueRestricted(keyNorm, value, depth = 0) {
     if (isOwnerFlagKey(keyNorm) && ['true', 'yes', 'on', '1'].includes(lowered)) return true
     return isDeniedCompartmentValue(value)
   }
-  if (typeof value === 'object' && depth < 8) {
+  if (typeof value === 'object') {
+    if (depth >= 32) return true // fail closed on excessively deep marker values
     for (const v of Object.values(value)) {
       if (markerValueRestricted(keyNorm, v, depth + 1)) return true
     }
@@ -164,7 +165,8 @@ export function isMacOnlyCompartment(compartment, payload = {}) {
     if (isDeniedCompartmentValue(payload.compartment)) return true
     const seen = new WeakSet()
     const inspect = (value, depth) => {
-      if (depth > 8 || !value || typeof value !== 'object') return false
+      if (!value || typeof value !== 'object') return false
+      if (depth > 32) return true // fail closed instead of missing a deeply nested marker
       if (seen.has(value)) return false
       seen.add(value)
       if (Array.isArray(value)) return value.some(item => inspect(item, depth + 1))
@@ -315,6 +317,25 @@ export function sanitizeBatchResult(result) {
   return { ...result, conflicts }
 }
 
+function stripTombstonedReferences(result, tombstonedIds) {
+  if (!tombstonedIds || tombstonedIds.size === 0) return result
+  const isTombstonedRef = (entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    const id = String(entry.entityId ?? '')
+    if (tombstonedIds.has(id)) return true
+    const proposalId = String(entry.proposalId ?? '')
+    for (const tid of tombstonedIds) {
+      if (proposalId === tid || proposalId.startsWith(`${tid}__`)) return true
+    }
+    return false
+  }
+  return {
+    ...result,
+    conflicts: Array.isArray(result.conflicts) ? result.conflicts.filter(c => !isTombstonedRef(c)) : result.conflicts,
+    rejected: Array.isArray(result.rejected) ? result.rejected.filter(r => !isTombstonedRef(r)) : result.rejected,
+  }
+}
+
 export class SyncEngine {
   /**
    * @param {import('./store.js').CloudStore} store
@@ -363,6 +384,7 @@ export class SyncEngine {
     const rejected = []
     const conflicts = []
     const appliedSeqs = []
+    const tombstonedEntityIds = new Set()
 
     this.store.transaction(() => {
       for (const rawMut of mutations) {
@@ -399,6 +421,10 @@ export class SyncEngine {
             createdAtMs: this.nowFn(),
           })
           continue
+        }
+
+        if (entityType === 'forget_tombstone' || entityType === 'tombstone' || op === 'TOMBSTONE') {
+          tombstonedEntityIds.add(entityId)
         }
 
         // 2. Per-mutation idempotency check
@@ -460,7 +486,8 @@ export class SyncEngine {
 
       if (batchId) {
         // Never persist raw conflict sidecar content in the batch dedup cache.
-        this.store.saveSyncBatch(batchId, nodeId, sanitizeBatchResult(result), this.nowFn())
+        const safeResult = stripTombstonedReferences(sanitizeBatchResult(result), tombstonedEntityIds)
+        this.store.saveSyncBatch(batchId, nodeId, safeResult, this.nowFn())
       }
       return result
     })
@@ -539,6 +566,20 @@ export class SyncEngine {
       return { applied: true, logOp: 'TOMBSTONE' }
     }
 
+    // Permanent forget tombstone wins for every entity type (life, SOUL, daily tasks, bots, etc.).
+    if (this.store.isTombstoned(entityId)) {
+      return {
+        applied: false,
+        rejected: false,
+        conflict: {
+          resolution: 'tombstone_wins_zombie_blocked',
+          message: `Entity ${entityId} has a ForgetTombstone and cannot be resurrected`,
+        },
+        logOp: 'TOMBSTONE_BLOCKED',
+        logPayload: { entityId, blockedOrigin: originNode },
+      }
+    }
+
     // D. Life Graph Entities (ForgetTombstone anti-zombie + TEPA REVOKED_BY + Taint Floor + T0 3-way merge)
     if (entityType === 'life_entity' || entityType === 'memory') {
       if (this.store.isTombstoned(entityId)) {
@@ -555,7 +596,7 @@ export class SyncEngine {
       }
 
       const existing = this.store.getLifeEntity(entityId)
-      const incomingTier = payload.trustTier || TRUST_TIERS.T1_VERIFIED_LOCAL
+      const incomingTier = normalizeTrustTier(payload.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
       const incomingTaint = payload.taintLevel ?? (TAINT_RANK[incomingTier] ?? 1)
       const incomingStatus = op === 'REVOKE' ? 'revoked' : (payload.status || 'active')
 
@@ -712,7 +753,7 @@ export class SyncEngine {
     if (entityType === 'soul') {
       const existing = this.store.getSoulDocument(entityId)
       const incomingContent = String(payload.content ?? '')
-      const incomingTier = payload.trustTier || TRUST_TIERS.T0_USER_EXPLICIT
+      const incomingTier = normalizeTrustTier(payload.trustTier, TRUST_TIERS.T0_USER_EXPLICIT)
 
       // Autonomous / non-T0 edits NEVER mutate SOUL.md directly -> approval proposal!
       if (incomingTier !== TRUST_TIERS.T0_USER_EXPLICIT) {

@@ -116,7 +116,9 @@ export function isLuhnValidPan(digits) {
 
 export function containsBankCardPan(text) {
   if (typeof text !== 'string' || text.length < 13) return false
-  const candidates = text.match(/(?:\d[ -]?){13,19}/g)
+  // Require non-alphanumeric boundaries so a digit run inside a random hex/API token
+  // is not mistaken for a standalone bank card PAN.
+  const candidates = text.match(/(?<![A-Za-z0-9])(?:\d[ -]?){13,19}(?![A-Za-z0-9])/g)
   if (!candidates) return false
   for (const raw of candidates) {
     const digits = raw.replace(/\D/g, '')

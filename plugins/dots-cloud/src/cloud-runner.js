@@ -688,16 +688,40 @@ export class CloudRunner {
       return { resumed: true }
     }
 
-    if (cmd.type === 'approve' || cmd.type === 'reject' || cmd.type === 'snooze') {
-      let approval = cmd.approvalId ? this.store.getApproval(cmd.approvalId) : null
-      if (!approval && rawMsg.reply_to) {
-        approval = this.store.listApprovals({ status: 'pending', limit: 50 }).find(a => String(a.messageId) === String(rawMsg.reply_to)) || null
+    if (cmd.type === 'sync') {
+      let nodesRequested = 0
+      if (this.bridgeHub?.nodes && typeof this.bridgeHub.nodes.values === 'function') {
+        for (const node of this.bridgeHub.nodes.values()) {
+          if (node?.ws?.isOpen && node.state === 'online') {
+            try {
+              node.ws.sendJson({ type: 'bridge.request_sync', reason: 'telegram_sync' })
+              nodesRequested += 1
+            } catch {}
+          }
+        }
       }
-      if (!approval) {
+      const flush = this.bridgeHub?.flushParkedMissions
+        ? await this.bridgeHub.flushParkedMissions({}).catch(() => ({ skipped: true }))
+        : null
+      const headSeq = this.store.getHeadServerSeq()
+      await this._replySafe(replyTarget, `[dsh-dot] Sync requested: nodes=${nodesRequested}, headSeq=${headSeq}, flushed=${flush?.dispatched ?? 0}.`)
+      return { syncRequested: true, headSeq, nodesRequested }
+    }
+
+    if (cmd.type === 'approve' || cmd.type === 'reject' || cmd.type === 'snooze') {
+      let approval = null
+      if (cmd.approvalId) {
+        approval = this.store.getApproval(cmd.approvalId)
+      } else if (rawMsg.reply_to) {
+        approval = this.store.listApprovals({ status: 'pending', limit: 50 }).find(a => String(a.messageId) === String(rawMsg.reply_to)) || null
+      } else {
         approval = this.store.listApprovals({ status: 'pending', limit: 1 })[0] || null
       }
       if (!approval) {
-        await this._replySafe(replyTarget, '[dsh-dot] No pending approval found.')
+        const text = cmd.approvalId
+          ? `[dsh-dot] Approval not found: ${cmd.approvalId}`
+          : '[dsh-dot] No matching pending approval found.'
+        await this._replySafe(replyTarget, text)
         return { found: false }
       }
 

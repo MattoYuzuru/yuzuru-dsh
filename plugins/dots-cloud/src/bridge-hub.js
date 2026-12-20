@@ -141,6 +141,10 @@ export class BridgeHub extends EventEmitter {
         this._safeSend(ws, { type: 'bridge.error', error: 'invalid_json' })
         return
       }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        this._safeSend(ws, { type: 'bridge.error', error: 'invalid_message' })
+        return
+      }
       this._handleMessage(node, msg)
     })
 
@@ -164,6 +168,7 @@ export class BridgeHub extends EventEmitter {
   }
 
   _handleMessage(node, msg) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return
     const now = this.nowFn()
     node.lastHeartbeatMs = now
 
