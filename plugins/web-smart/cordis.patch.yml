@@ -1,0 +1,44 @@
+- insert:
+    - id: web-smart
+      name: '@local/dsh-web-smart'
+      config:
+        search:
+          policy: free-first
+          maxResults: 10
+          cacheTtlMs: 1800000
+          fallbackProviders:
+            - deepseek-search-api
+            - deepseek-official
+          googleGrounding:
+            enabled: true
+            model: gemini-2.5-flash-lite
+            dailyQuotaLimit: 450
+            timeoutMs: 25000
+            resolveRedirectUrls: true
+            maxSources: 10
+        fetch:
+          cacheTtlMs: 1800000
+          timeoutMs: 25000
+          maxBodyChars: 28000
+          snapshotMaxChars: 150000
+          enableGithubRewrite: true
+          enableArxivAdapter: true
+          enablePdfExtract: true
+          enableReadability: true
+          enableSpaFallback: true
+          enableJinaFallback: false
+          allowLocalhost: false
+          allowProxyDnsDefer: false
+          fallbackProviders:
+            - deepseek-fetch-api
+        extract:
+          enabled: true
+          maxInputChars: 60000
+          maxOutputChars: 8000
+          useLlmWhenAvailable: true
+        cache:
+          enabled: true
+          maxMemoryEntries: 256
+          maxDiskEntries: 512
+        mcp:
+          enabled: true

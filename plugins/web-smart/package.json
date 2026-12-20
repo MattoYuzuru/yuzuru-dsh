@@ -1,0 +1,78 @@
+{
+  "name": "@local/dsh-web-smart",
+  "version": "0.3.2",
+  "private": true,
+  "license": "MIT",
+  "description": "Smart Web Research bundle for DeepSeek Harness: free-first Google Search Grounding with isolated cooldowns, non-blocking async L1/L2 cache with subagent coalescing, Readability + SPA + PDF + GitHub/ArXiv fetch adapters, structured JSON/XML/LLM web_extract tool, and live-reloading standalone stdio MCP bridge.",
+  "type": "module",
+  "icon": "./icon.svg",
+  "bin": {
+    "dsh-web-smart-mcp": "./bin/mcp-server.js"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "bin",
+    "core",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.ru.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check bin/mcp-server.js && node --check core/errors.js && node --check core/config.js && node --check core/http-transport.js && node --check core/safe-http.js && node --check core/cache.js && node --check core/telemetry.js && node --check core/gemini-client.js && node --check core/search-provider.js && node --check core/html-cleaner.js && node --check core/adapters.js && node --check core/pdf-extractor.js && node --check core/fetch-provider.js && node --check core/extract-service.js && node --check core/tools.js && node --check core/http-controller.js && node --check core/mcp-server.js"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1",
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-http-proxy": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-web": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
+    "undici": ">=6.19.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-http-proxy": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-web": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "undici": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    }
+  }
+}
