@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { access, lstat, open, readdir, readFile, readlink, realpath } from 'node:fs/promises';
@@ -9,7 +9,6 @@ import { ensureSafeDirectoryChain } from './safe-paths.js';
 const execute = promisify(execFile);
 const DEV_NULL = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const SAFE_DRIVER_NAME_RE = /^[A-Za-z0-9._-]{1,80}$/;
-const DANGEROUS_SECTION_SKIP = new Set(['include', 'includeif']);
 
 export const SNAPSHOT_DEFAULTS = Object.freeze({
   maxTotalBytes: 48 * 1024 * 1024,
@@ -56,93 +55,64 @@ function isIgnoredArtifactPath(relPath) {
   return false;
 }
 
-function findGitConfigRoot(cwd) {
+function hasGitMetadata(cwd) {
   const dotGit = join(cwd, '.git');
-  if (!existsSync(dotGit)) return null;
-  let gitDir = null;
+  if (!existsSync(dotGit)) return false;
   try {
     const st = statSync(dotGit);
-    if (st.isDirectory()) {
-      gitDir = dotGit;
-    } else if (st.isFile()) {
+    if (st.isDirectory()) return true;
+    if (st.isFile()) {
       const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8').slice(0, 4096));
-      if (match) gitDir = resolve(cwd, match[1].trim());
+      return Boolean(match && existsSync(resolve(cwd, match[1].trim())));
     }
   } catch {
-    return null;
+    return false;
   }
-  if (!gitDir || !existsSync(gitDir)) return null;
-  let commonDir = gitDir;
-  try {
-    const commonFile = join(gitDir, 'commondir');
-    if (existsSync(commonFile)) {
-      const rel = readFileSync(commonFile, 'utf8').trim();
-      if (rel) commonDir = resolve(gitDir, rel);
-    }
-  } catch {
-    // fall back to gitDir
-  }
-  const files = [join(commonDir, 'config')];
-  const worktreeConfig = join(gitDir, 'config.worktree');
-  if (worktreeConfig !== files[0] && existsSync(worktreeConfig)) files.push(worktreeConfig);
-  return files;
+  return false;
 }
 
-function parseGitConfigFile(filePath, state, depth) {
-  if (depth > 6 || state.files.size >= 64) {
-    throw new Error('Refusing Git operation: local config include tree is too deep or too large');
-  }
-  let resolved;
+/**
+ * Enumerate effective local config keys using Git's own parser (supports dotted/legacy
+ * section headers, comments, quoted subsections, and include/includeIf files). `git config`
+ * only reads files and never executes hooks/drivers; malformed config fails closed.
+ */
+function listLocalConfigKeys(cwd) {
+  if (!hasGitMetadata(cwd)) return [];
+  const env = {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    GIT_CONFIG_GLOBAL: DEV_NULL,
+    GIT_CONFIG_SYSTEM: DEV_NULL,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+  };
   try {
-    resolved = resolve(filePath);
-    const st = statSync(resolved);
-    if (!st.isFile() || st.size > 2 * 1024 * 1024) {
-      throw new Error('Refusing Git operation: local config file is not a bounded regular file');
-    }
+    const raw = execFileSync('git', ['config', '--local', '--list', '--name-only', '--null', '--includes'], {
+      cwd,
+      env,
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return raw.split('\0').filter(Boolean);
   } catch (error) {
-    if (error?.code === 'ENOENT') return;
-    throw error;
+    if (error?.status === 1) return [];
+    const detail = String(error?.stderr ?? error?.message ?? error).trim().slice(0, 200);
+    throw new Error(`Refusing Git operation: unable to inspect local Git config (${detail})`);
   }
-  if (state.files.has(resolved)) return;
-  state.files.add(resolved);
-  const text = readFileSync(resolved, 'utf8');
-  let section = '';
-  let subsection = null;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    const sectionMatch = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:\\.|[^"\\])*)")?\s*\]\s*$/.exec(line);
-    if (sectionMatch) {
-      section = sectionMatch[1].toLowerCase();
-      subsection = sectionMatch[2] !== undefined ? sectionMatch[2].replace(/\\(.)/g, '$1') : null;
-      continue;
-    }
-    const keyMatch = /^([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)$/.exec(line);
-    if (!keyMatch || !section) continue;
-    const key = keyMatch[1].toLowerCase();
-    const value = keyMatch[2].trim();
-    if (DANGEROUS_SECTION_SKIP.has(section) && key === 'path') {
-      let includePath = value.replace(/^"(.*)"$/, '$1');
-      if (includePath.startsWith('~/')) {
-        parseGitConfigFile(join(process.env.HOME ?? '', includePath.slice(2)), state, depth + 1);
-      } else if (isAbsolute(includePath) || /^[A-Za-z]:[\\/]/.test(includePath)) {
-        parseGitConfigFile(includePath, state, depth + 1);
-      } else if (includePath) {
-        parseGitConfigFile(resolve(dirname(resolved), includePath), state, depth + 1);
-      }
-      continue;
-    }
-    if (subsection === null) continue;
-    if (section === 'filter' && ['clean', 'smudge', 'process', 'required'].includes(key)) {
-      state.filters.add(subsection);
-    } else if (section === 'merge' && key === 'driver') {
-      state.mergeDrivers.add(subsection);
-    } else if (section === 'diff' && ['command', 'textconv'].includes(key)) {
-      state.diffDrivers.add(subsection);
-    } else if (section === 'credential' && key === 'helper') {
-      state.credentialHelpers = true;
-    }
-  }
+}
+
+function parseDriverKey(name, section, allowedKeys) {
+  const prefix = `${section}.`;
+  if (!name.toLowerCase().startsWith(prefix)) return null;
+  const lastDot = name.lastIndexOf('.');
+  if (lastDot <= prefix.length - 1) return null;
+  const key = name.slice(lastDot + 1).toLowerCase();
+  if (!allowedKeys.includes(key)) return null;
+  const subsection = name.slice(prefix.length, lastDot);
+  if (!subsection) return null;
+  return { subsection, key };
 }
 
 function gitSafetyConfig(cwd) {
@@ -165,16 +135,18 @@ function gitSafetyConfig(cwd) {
     ['protocol.file.allow', 'never'],
     ['core.attributesFile', DEV_NULL],
   ];
-  const state = {
-    filters: new Set(),
-    mergeDrivers: new Set(),
-    diffDrivers: new Set(),
-    credentialHelpers: false,
-    files: new Set(),
-  };
-  const roots = findGitConfigRoot(cwd) ?? [];
-  for (const configFile of roots) parseGitConfigFile(configFile, state, 0);
-  for (const name of state.filters) {
+  const filters = new Set();
+  const mergeDrivers = new Set();
+  const diffDrivers = new Set();
+  for (const keyName of listLocalConfigKeys(cwd)) {
+    const filter = parseDriverKey(keyName, 'filter', ['clean', 'smudge', 'process', 'required']);
+    if (filter) { filters.add(filter.subsection); continue; }
+    const merge = parseDriverKey(keyName, 'merge', ['driver']);
+    if (merge) { mergeDrivers.add(merge.subsection); continue; }
+    const diff = parseDriverKey(keyName, 'diff', ['command', 'textconv']);
+    if (diff) diffDrivers.add(diff.subsection);
+  }
+  for (const name of filters) {
     if (!SAFE_DRIVER_NAME_RE.test(name)) {
       throw new Error('Refusing Git operation: unsupported filter driver name in local config');
     }
@@ -183,13 +155,13 @@ function gitSafetyConfig(cwd) {
     configs.push([`filter.${name}.process`, '']);
     configs.push([`filter.${name}.required`, 'false']);
   }
-  for (const name of state.mergeDrivers) {
+  for (const name of mergeDrivers) {
     if (!SAFE_DRIVER_NAME_RE.test(name)) {
       throw new Error('Refusing Git operation: unsupported merge driver name in local config');
     }
     configs.push([`merge.${name}.driver`, 'git merge-file %A %O %B']);
   }
-  for (const name of state.diffDrivers) {
+  for (const name of diffDrivers) {
     if (!SAFE_DRIVER_NAME_RE.test(name)) {
       throw new Error('Refusing Git operation: unsupported diff driver name in local config');
     }
@@ -650,10 +622,44 @@ export async function snapshotArtifactWorkspace(artifactRoot, signal, options = 
 
 async function fileExists(p) {
   try {
-    await access(p);
-    return true;
+    const info = await lstat(p);
+    return info.isFile() && !info.isSymbolicLink();
   } catch {
     return false;
+  }
+}
+
+const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
+
+async function readRegularUtf8File(filePath, maxBytes) {
+  let info;
+  try {
+    info = await lstat(filePath);
+  } catch {
+    return null;
+  }
+  if (info.isSymbolicLink() || !info.isFile() || info.size > maxBytes) return null;
+  let handle;
+  try {
+    handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+  } catch {
+    return null;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile() || st.size > maxBytes) return null;
+    const toRead = Math.min(st.size + 1, maxBytes + 1);
+    const buf = Buffer.allocUnsafe(toRead);
+    let offset = 0;
+    while (offset < toRead) {
+      const { bytesRead } = await handle.read(buf, offset, toRead - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    if (offset > maxBytes) return null;
+    return buf.subarray(0, offset).toString('utf8');
+  } finally {
+    await handle.close().catch(() => {});
   }
 }
 
@@ -661,9 +667,10 @@ async function fileExists(p) {
 export async function detectRepoChecks(root) {
   const checks = [];
   const pkgPath = join(root, 'package.json');
-  if (await fileExists(pkgPath)) {
+  const pkgRaw = await readRegularUtf8File(pkgPath, MAX_PACKAGE_JSON_BYTES);
+  if (pkgRaw !== null) {
     try {
-      const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
+      const pkg = JSON.parse(pkgRaw);
       const scripts = pkg?.scripts ?? {};
       if (typeof scripts.test === 'string' && scripts.test.trim() && !/no test specified/i.test(scripts.test)) {
         checks.push({ kind: 'shell', name: 'npm test', command: 'npm test', timeoutMs: 180_000 });

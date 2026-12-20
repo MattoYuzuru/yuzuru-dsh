@@ -704,7 +704,7 @@ export class FailoverManager {
     const writtenFiles = Array.isArray(partialOutput?.writtenFiles) ? partialOutput.writtenFiles : [];
     const partialText = typeof partialOutput?.partialText === 'string' ? redactSecrets(partialOutput.partialText.trim()) : '';
     const snapshotExcerpt = typeof partialOutput?.snapshotExcerpt === 'string' ? redactSecrets(partialOutput.snapshotExcerpt.trim()) : '';
-    const memoryText = formatMemorySection(memory);
+    const memoryText = redactSecrets(formatMemorySection(memory));
     const effComp = replacementRoute?.effortCompensation;
     const effNote = effComp && effComp.steps > 0
       ? `Reasoning effort was automatically elevated (${effComp.from} → ${effComp.to}) to match or exceed the previous model's depth.`

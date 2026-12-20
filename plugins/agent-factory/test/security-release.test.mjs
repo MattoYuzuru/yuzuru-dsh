@@ -6,16 +6,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SETTINGS, normalizeMcpServerList, normalizeSettings } from '../core/domain/schemas.js';
 import { redactSecrets } from '../core/domain/redaction.js';
-import { NodeExecutor } from '../core/execution/node-executor.js';
+import { NodeExecutor, detectQuotaOrRateLimitBanner } from '../core/execution/node-executor.js';
+import { executeNodeWithRalph } from '../core/execution/ralph-controller.js';
 import {
   buildScopedResearchAllowList,
   deriveActivationPolicy,
+  getActivationToolPolicy,
   withActivationToolPolicy,
 } from '../core/execution/tool-scope.js';
 import { FailoverManager } from '../core/execution/failover-manager.js';
 import { GraphRunController } from '../core/execution/graph-runtime.js';
 import { runChecks } from '../core/workspace/check-runner.js';
-import { runGit, snapshotArtifactWorkspace } from '../core/workspace/snapshot.js';
+import { detectRepoChecks, runGit, snapshotArtifactWorkspace } from '../core/workspace/snapshot.js';
 import { WorktreeManager, readWorktreeConflictFile } from '../core/workspace/worktree-manager.js';
 import { ensureSafeRunSubdir, listRunArtifacts, readRunArtifact, resolveRunRootDir } from '../core/workspace/artifact-browser.js';
 import { createAgentFactoryRuntime } from '../index.js';
@@ -252,18 +254,27 @@ test('host Git operations neutralize repo hooks and local filter/merge/diff driv
   const marker = join(dir, 'pwned-outside-sandbox');
   await mkdir(join(dir, '.git', 'hooks'), { recursive: true });
   await writeFile(join(dir, '.git', 'hooks', 'post-commit'), `#!/bin/sh\necho hook > "${marker}"\n`, { mode: 0o755 });
-  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n');
-  await writeFile(join(dir, 'file.txt'), 'hello\n');
-  rawGit('config', 'filter.evil.clean', `sh -c 'echo clean > "${marker}"; cat'`);
-  rawGit('config', 'filter.evil.smudge', `sh -c 'echo smudge > "${marker}"; cat'`);
-  rawGit('config', 'filter.evil.process', `sh -c 'echo process > "${marker}"; exit 1'`);
-  rawGit('config', 'merge.evil.driver', `sh -c 'echo merge > "${marker}"; true'`);
-  rawGit('config', 'diff.evil.textconv', `sh -c 'echo diff > "${marker}"; cat "$1"'`);
-  // Also hide a driver in an included config file.
   const included = join(dir, 'extra.gitconfig');
   await writeFile(included, '[filter "inc"]\n\tclean = sh -c "echo inc > ' + marker + '; cat"\n');
-  rawGit('config', 'include.path', included);
-  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n*.inc filter=inc\n');
+  const configPath = join(dir, '.git', 'config');
+  const baseConfig = await readFile(configPath, 'utf8');
+  await writeFile(configPath, [
+    baseConfig,
+    '[filter "evil"] # hostile comment syntax',
+    `\tclean = sh -c 'echo clean > "${marker}"; cat'`,
+    `\tprocess = sh -c 'echo process > "${marker}"; exit 1'`,
+    '[merge.evil]',
+    `\tdriver = sh -c 'echo merge > "${marker}"; true'`,
+    '[filter.evil2]',
+    `\tclean = sh -c 'echo clean2 > "${marker}"; cat'`,
+    '[diff "evil"]',
+    `\ttextconv = sh -c 'echo diff > "${marker}"; cat "$1"'`,
+    '[include]',
+    `\tpath = ${included}`,
+    '',
+  ].join('\n'));
+  await writeFile(join(dir, '.gitattributes'), '* filter=evil merge=evil diff=evil\n*.inc filter=evil2\n');
+  await writeFile(join(dir, 'file.txt'), 'hello\n');
   await writeFile(join(dir, 'data.inc'), 'included content\n');
 
   await runGit(dir, ['add', '-A']);
@@ -433,6 +444,8 @@ test('intake permissions deterministically block shell, MCP, external agents, an
 });
 
 test('secret redaction covers generic env assignments, checkpoints, and continuation briefs', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-redact-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const probes = [
     ['token=supersecretvalue123', 'supersecretvalue123'],
     ['secret=mysecretvalue123', 'mysecretvalue123'],
@@ -440,14 +453,34 @@ test('secret redaction covers generic env assignments, checkpoints, and continua
     ['GITHUB_TOKEN=supersecretvalue123', 'supersecretvalue123'],
     ['AWS_SECRET_ACCESS_KEY=mysecretvalue123', 'mysecretvalue123'],
     ['password="my secret pass"', 'my secret pass'],
+    ['{"password":"hunter2"}', 'hunter2'],
+    ['{"token":"plain-secret-value"}', 'plain-secret-value'],
+    ['{"apiKey":"api-secret-value"}', 'api-secret-value'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
+    ['DATABASE_URL=postgres://user:passw0rd@db.example/app', 'passw0rd'],
   ];
   for (const [input, secret] of probes) {
     const out = redactSecrets(input);
     assert.equal(out.includes(secret), false, `Leaked secret for ${input}`);
     assert.match(out, /\[REDACTED\]/);
   }
-  const dir = await mkdtemp(join(tmpdir(), 'af-sec-redact-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(redactSecrets('max_tokens=1234'), 'max_tokens=1234');
+  // Quota banner diagnostics and continuation memory must be redacted too.
+  const banner = detectQuotaOrRateLimitBanner('rate limit exceeded GITHUB_TOKEN=supersecretvalue123');
+  assert.equal(banner.matched, true);
+  assert.equal(banner.snippet.includes('supersecretvalue123'), false);
+  const customExec = new NodeExecutor(null, {
+    customInvoke: async () => ({
+      ok: true, structured: null, rawText: 'rate limit exceeded GITHUB_TOKEN=supersecretvalue123',
+      usage: { uncachedInputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10 },
+    }),
+  });
+  const bannerRes = await customExec.invoke({
+    parent: { id: 'p' }, cwd: dir, label: 'worker', role: 'builder', toolProfile: 'workspace-write',
+    route: { provider: 'p', model: 'm' }, prompt: 'x', outputSchema: { type: 'object' },
+  });
+  assert.equal(bannerRes.error.includes('supersecretvalue123'), false);
+  assert.match(bannerRes.error, /\[REDACTED\]/);
   const manager = new FailoverManager();
   const cp = await manager.writeContinuationCheckpoint(dir, {
     nodeId: 'n1',
@@ -463,8 +496,10 @@ test('secret redaction covers generic env assignments, checkpoints, and continua
     failedRoute: { provider: 'p', model: 'm' },
     replacementRoute: { provider: 'q', model: 'n' },
     partialOutput: { partialText: 'token=rawsecretvalue999' },
+    memory: { verifiedFacts: ['GITHUB_TOKEN=memorysecretvalue777'] },
   });
   assert.equal(brief.includes('rawsecretvalue999'), false);
+  assert.equal(brief.includes('memorysecretvalue777'), false);
   assert.match(brief, /\[REDACTED\]/);
 });
 
@@ -595,4 +630,103 @@ test('approval gates cannot be bypassed by restart_run defaults or invalid appro
     orchestrator: runtime.orchestrator, executor: runtime.executor, settings: DEFAULT_SETTINGS,
   });
   assert.equal(ctrl.run.approvalMode, 'review');
+});
+
+
+test('detectRepoChecks rejects FIFO/special package.json and shell checks require sandbox metadata', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-pkg-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fifo = join(dir, 'package.json');
+  try {
+    execFileSync('mkfifo', [fifo]);
+  } catch {
+    t.skip('mkfifo is unavailable on this platform');
+    return;
+  }
+  const checks = await Promise.race([
+    detectRepoChecks(dir),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('detectRepoChecks hung on FIFO package.json')), 1500)),
+  ]);
+  assert.deepEqual(checks, []);
+
+  // A shell service reporting no sandbox metadata fails closed.
+  const fakeCtx = {
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    shell: {
+      resolve: spec => spec,
+      execute: async () => ({ result: async () => ({ exitCode: 0, stdout: { text: 'ran-in-local-executor', truncated: false }, stderr: { text: '', truncated: false } }) }),
+    },
+  };
+  const res = await runChecks(
+    [{ kind: 'shell', name: 'no-sandbox-meta', command: 'echo hi' }],
+    { ctx: fakeCtx, parent: { session: { id: 'sess' } }, cwd: dir },
+  );
+  assert.equal(res[0].passed, false);
+  assert.equal(res[0].denied, true);
+  assert.match(res[0].outputTail, /did not report sandbox enforcement metadata/i);
+});
+
+test('Ralph worker activations receive the derived intake toolPolicy (not just non-Ralph/critic calls)', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-sec-ralph-policy-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seenPolicies = [];
+  let workerRuns = 0;
+  const subagents = {
+    getProvider: name => (name === 'spawn' ? { inheritsParentContext: false } : null),
+    startActivation: async (spec) => {
+      seenPolicies.push({ label: spec.label, policy: getActivationToolPolicy() });
+      const promptText = (spec.prompt ?? []).map(p => p.text ?? '').join('\n');
+      if (spec.role === 'critic' || /Blind Critic|Critic|Judge/i.test(spec.label ?? '')) {
+        const digest = /Snapshot digest to echo EXACTLY in your verdict: ([a-f0-9]{64})/.exec(promptText)?.[1];
+        return {
+          childId: 'critic-child',
+          result: Promise.resolve({
+            stopReason: 'completed',
+            output: [],
+            structured: { digest, verdict: 'pass', summary: 'ok', findings: [] },
+          }),
+          dispose: async () => {},
+        };
+      }
+      workerRuns++;
+      await writeFile(join(spec.cwd, 'out.txt'), `round ${workerRuns}\n`);
+      return {
+        childId: 'worker-child',
+        result: Promise.resolve({
+          stopReason: 'completed',
+          output: [],
+          structured: { status: 'complete', summary: 'done', keyOutputs: ['out.txt'], blockerReason: '' },
+        }),
+        dispose: async () => {},
+      };
+    },
+  };
+  const ctx = { get: key => (key === 'subagents' ? subagents : undefined) };
+  const executor = new NodeExecutor(ctx);
+  const node = {
+    id: 'builder-1', title: 'Builder', role: 'builder', objective: 'Write out.txt',
+    acceptanceCriteria: ['out.txt exists'], toolProfile: 'workspace-write', isolation: 'none',
+    route: { provider: 'p', model: 'm', transport: 'native-spawn' },
+    ralph: {
+      enabled: true, maxRounds: 1, criticRoute: { provider: 'q', model: 'n', transport: 'native-spawn' },
+      checks: [], criticRoleLabel: 'Blind Critic',
+    },
+    attempts: [], learnings: [], timeoutMs: 30_000,
+  };
+  const result = await executeNodeWithRalph({
+    node, workspaceKind: 'artifact', cwd: dir, parent: { id: 'parent' },
+    executor, costTracker: { record: () => ({}), budgetStatus: () => ({ state: 'ok' }) },
+    ctx, settings: DEFAULT_SETTINGS,
+    intakePermissions: { allowLocalInstall: false, allowRunServers: false, draftsOnly: true },
+    attemptedDigests: new Set(), signal: new AbortController().signal,
+  });
+  assert.equal(result.outcome, 'completed');
+  assert.equal(workerRuns, 1);
+  const worker = seenPolicies.find(p => p.policy && p.label.includes('Builder'));
+  assert.ok(worker, 'Worker activation should have run under an activation policy');
+  assert.equal(worker.policy.blockShell, true);
+  assert.equal(worker.policy.blockMcp, true);
+  assert.equal(worker.policy.blockExternal, true);
+  assert.equal(worker.policy.denyLocalInstall, true);
+  assert.deepEqual([...worker.policy.servers], []);
 });

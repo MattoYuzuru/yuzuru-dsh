@@ -265,14 +265,32 @@ async function runShellCheck(check, { ctx, parent, cwd, maxOutputBytes, signal, 
       const stderr = extractShellOutput(res.stderr);
       const combined = redactSecrets([stdout.trimEnd(), stderr.trim() ? `[stderr]\n${stderr.trimEnd()}` : ''].filter(Boolean).join('\n'));
       const runnerFailed = Boolean(res.sandbox?.runnerFailed);
-      const passed = res.exitCode === 0 && !res.timedOut && !res.aborted && !res.sandbox?.denied && !runnerFailed;
+      const sandboxInfo = res.sandbox && typeof res.sandbox === 'object' ? res.sandbox : null;
+      const sandboxMissing = !sandboxInfo || typeof sandboxInfo.mode !== 'string';
+      if (sandboxMissing) {
+        return {
+          kind: 'shell',
+          name: check.name,
+          passed: false,
+          exitCode: res.exitCode,
+          timedOut: Boolean(res.timedOut),
+          denied: true,
+          runnerFailed: true,
+          durationMs: Date.now() - startedAt,
+          outputTail: trimTail(redactSecrets([
+            'Refused shell check: the configured shell executor did not report sandbox enforcement metadata (possible unsandboxed executor).',
+            combined,
+          ].filter(Boolean).join('\n')), maxOutputBytes),
+        };
+      }
+      const passed = res.exitCode === 0 && !res.timedOut && !res.aborted && !sandboxInfo.denied && !runnerFailed;
       return {
         kind: 'shell',
         name: check.name,
         passed,
         exitCode: res.exitCode,
         timedOut: Boolean(res.timedOut),
-        denied: Boolean(res.sandbox?.denied),
+        denied: Boolean(sandboxInfo.denied),
         ...(runnerFailed ? { runnerFailed: true } : {}),
         durationMs: Date.now() - startedAt,
         ...(combined ? { outputTail: trimTail(combined, maxOutputBytes) } : {}),

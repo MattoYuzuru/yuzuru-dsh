@@ -191,7 +191,7 @@ export function detectQuotaOrRateLimitBanner(rawText = '', { strict = false, max
     matched: true,
     kind,
     resetIn,
-    snippet,
+    snippet: redactSecrets(snippet),
   };
 }
 
@@ -561,7 +561,7 @@ export class NodeExecutor {
           rawText,
           stopReason: res.stopReason ?? (res.ok === false ? (failureKind || 'error') : 'completed'),
           failureKind,
-          error: res.error ?? (failBanner.matched ? failBanner.snippet : null),
+          error: res.error !== undefined && res.error !== null ? redactSecrets(res.error) : (failBanner.matched ? failBanner.snippet : null),
           resetIn: res.resetIn ?? failBanner.resetIn ?? null,
           usage,
           costUsd: res.costUsd ?? null,
@@ -727,7 +727,7 @@ export class NodeExecutor {
           rawText: extractTextFromActivationResult(result),
           stopReason: 'timeout',
           failureKind: 'timeout',
-          error: localAbort.signal.reason?.message ?? 'Attempt timed out',
+          error: redactSecrets(localAbort.signal.reason?.message ?? 'Attempt timed out'),
           resetIn: null,
           ...metrics,
           durationMs: Date.now() - startedAt,

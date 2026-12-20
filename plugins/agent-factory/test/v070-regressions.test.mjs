@@ -176,8 +176,8 @@ test('v0.7.0 Storage, CheckRunner (CollectedOutput.text), Snapshot & WorktreeMan
           resolve: spec => spec,
           execute: async spec => ({
             result: async () => (spec.command.includes('sandbox-err')
-              ? { exitCode: 0, stdout: { text: 'ok', truncated: false }, stderr: { text: 'runner failed', truncated: false }, sandbox: { runnerFailed: true } }
-              : { exitCode: 0, stdout: { text: 'hello from rc1 CollectedOutput', truncated: false }, stderr: { text: '', truncated: false } }),
+              ? { exitCode: 0, stdout: { text: 'ok', truncated: false }, stderr: { text: 'runner failed', truncated: false }, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full', runnerFailed: true } }
+              : { exitCode: 0, stdout: { text: 'hello from rc1 CollectedOutput', truncated: false }, stderr: { text: '', truncated: false }, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } }),
           }),
         },
       },
