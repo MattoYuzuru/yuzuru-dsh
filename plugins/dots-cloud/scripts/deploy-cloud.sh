@@ -84,6 +84,15 @@ load_dotenv() {
 
 load_dotenv "$REPO_DIR/.env"
 
+normalize_abs_path() {
+  local p="$1"
+  p="$(printf '%s' "$p" | tr -s '/')"
+  if [[ "$p" != "/" ]]; then
+    p="${p%/}"
+  fi
+  printf '%s' "$p"
+}
+
 SSH_HOST="${DSH_DOTS_SSH_HOST:-}"
 REMOTE_DIR="/srv/dsh-dots"
 WITH_BROWSER=0
@@ -124,6 +133,13 @@ NODE_IMAGE="${DSH_DOTS_NODE_IMAGE:-node:24-slim}"
 CORE_IMAGE="${DSH_DOTS_IMAGE:-local/dsh-dots-cloud:1.0.0}"
 STEEL_IMAGE="${DSH_DOTS_STEEL_IMAGE:-ghcr.io/steel-dev/steel-browser:latest}"
 TELEGRAM_IMAGE="${DSH_DOTS_TELEGRAM_IMAGE:-local/dsh-dots-telegram-mcp:1.0.0}"
+
+DATA_ROOT="$(normalize_abs_path "$DATA_ROOT")"
+CONFIG_DIR="$(normalize_abs_path "$CONFIG_DIR")"
+TELEGRAM_DATA_DIR="$(normalize_abs_path "$TELEGRAM_DATA_DIR")"
+TELEGRAM_ENV_FILE="$(normalize_abs_path "$TELEGRAM_ENV_FILE")"
+VAULT_HOST_PATH="$(normalize_abs_path "$VAULT_HOST_PATH")"
+TELEGRAM_BUILD_CONTEXT="$(printf '%s' "$TELEGRAM_BUILD_CONTEXT" | tr -s '/')"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -268,6 +284,10 @@ if [[ "$CONFIG_DIR" == "$REMOTE_DIR" ]]; then
   echo "Invalid DSH_DOTS_CONFIG_DIR: must not equal the install directory $REMOTE_DIR" >&2
   exit 2
 fi
+if [[ "$DATA_ROOT" == "$REMOTE_DIR" || "$TELEGRAM_DATA_DIR" == "$REMOTE_DIR" ]]; then
+  echo "Invalid data directory: must not equal the install directory $REMOTE_DIR" >&2
+  exit 2
+fi
 validate_cidr DSH_DOTS_DOCKER_SUBNET "$DOCKER_SUBNET"
 validate_cidr DSH_DOTS_BROWSER_SUBNET "$BROWSER_SUBNET"
 IFS=',' read -r -a _protected_list <<< "$PROTECTED_SUBNETS"
@@ -383,6 +403,33 @@ if [[ "$HEALTH_HOST" == *:* && "$HEALTH_HOST" != \[* ]]; then
   HEALTH_HOST="[${HEALTH_HOST}]"
 fi
 
+RSYNC_PROTECTED_PATHS=()
+add_rsync_protected_path() {
+  local p="${1%/}"
+  [[ "$p" == "${REMOTE_DIR}/"* ]] || return 0
+  local rel="${p#"${REMOTE_DIR}"/}"
+  [[ -z "$rel" || "$rel" == "." || "$rel" == ".." ]] && return 0
+  local existing
+  for existing in "${RSYNC_PROTECTED_PATHS[@]:-}"; do
+    [[ "$existing" == "/${rel}" ]] && return 0
+  done
+  RSYNC_PROTECTED_PATHS+=("/${rel}")
+}
+if [[ "$CONFIG_DIR" != "${REMOTE_DIR}/config" ]]; then
+  add_rsync_protected_path "$CONFIG_DIR"
+fi
+add_rsync_protected_path "$DATA_ROOT"
+add_rsync_protected_path "$TELEGRAM_DATA_DIR"
+if [[ "$TELEGRAM_BUILD_CONTEXT" == /* ]]; then
+  add_rsync_protected_path "$TELEGRAM_BUILD_CONTEXT"
+else
+  CTX_REL="${TELEGRAM_BUILD_CONTEXT#./}"
+  CTX_REL="${CTX_REL%/}"
+  if [[ -n "$CTX_REL" && "$CTX_REL" != "." && "$CTX_REL" != ".." ]]; then
+    RSYNC_PROTECTED_PATHS+=("/${CTX_REL}")
+  fi
+fi
+
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes)
 EMPTY_ARG_SENTINEL='%EMPTY_ARG%'
 encode_arg() {
@@ -433,6 +480,7 @@ if [[ "$PRINT_CONFIG" -eq 1 ]]; then
   printf 'COMPOSE_PROFILES=%s\n' "$COMPOSE_PROFILES_CSV"
   printf 'DSH_DOTS_STEEL_ENABLED=%s\n' "$STEEL_ENABLED"
   printf 'DSH_DOTS_TELEGRAM_MODE=%s\n' "$TELEGRAM_MODE"
+  printf 'RSYNC_PROTECTED_PATHS=%s\n' "${RSYNC_PROTECTED_PATHS[*]:-}"
   exit 0
 fi
 
@@ -484,23 +532,10 @@ RSYNC_ARGS=(
   --exclude '.DS_Store'
 )
 # Protect user-managed directories inside the deploy tree from rsync --delete:
-# custom config directories and custom Telegram build contexts (relative or absolute inside REMOTE_DIR).
-CONFIG_DIR_CLEAN="${CONFIG_DIR%/}"
-if [[ "$CONFIG_DIR_CLEAN" != "${REMOTE_DIR}/config" && "$CONFIG_DIR_CLEAN" == "${REMOTE_DIR}/"* ]]; then
-  RSYNC_ARGS+=(--exclude "/${CONFIG_DIR_CLEAN#"${REMOTE_DIR}"/}")
-fi
-if [[ "$TELEGRAM_BUILD_CONTEXT" == /* ]]; then
-  CTX_CLEAN="${TELEGRAM_BUILD_CONTEXT%/}"
-  if [[ "$CTX_CLEAN" == "${REMOTE_DIR}/"* ]]; then
-    RSYNC_ARGS+=(--exclude "/${CTX_CLEAN#"${REMOTE_DIR}"/}")
-  fi
-else
-  CTX_REL="${TELEGRAM_BUILD_CONTEXT#./}"
-  CTX_REL="${CTX_REL%/}"
-  if [[ -n "$CTX_REL" && "$CTX_REL" != "telegram-mcp" ]]; then
-    RSYNC_ARGS+=(--exclude "/${CTX_REL}")
-  fi
-fi
+# custom config/data dirs and custom Telegram build contexts.
+for _protected in "${RSYNC_PROTECTED_PATHS[@]}"; do
+  RSYNC_ARGS+=(--exclude "$_protected")
+done
 rsync "${RSYNC_ARGS[@]}" "$REPO_DIR/" "${SSH_HOST}:${REMOTE_DIR}/"
 
 echo "[deploy] 4. Installing systemd unit, compose.env, seal helper, firewall guard & backup cron..."

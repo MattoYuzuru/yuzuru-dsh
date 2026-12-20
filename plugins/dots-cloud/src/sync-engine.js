@@ -333,6 +333,9 @@ function stripTombstonedReferences(result, tombstonedIds) {
     ...result,
     conflicts: Array.isArray(result.conflicts) ? result.conflicts.filter(c => !isTombstonedRef(c)) : result.conflicts,
     rejected: Array.isArray(result.rejected) ? result.rejected.filter(r => !isTombstonedRef(r)) : result.rejected,
+    ackedKeys: Array.isArray(result.ackedKeys)
+      ? result.ackedKeys.filter(k => ![...tombstonedIds].some(tid => String(k).includes(tid)))
+      : result.ackedKeys,
   }
 }
 
@@ -385,6 +388,7 @@ export class SyncEngine {
     const conflicts = []
     const appliedSeqs = []
     const tombstonedEntityIds = new Set()
+    let liveResult = null
 
     this.store.transaction(() => {
       for (const rawMut of mutations) {
@@ -489,11 +493,12 @@ export class SyncEngine {
         const safeResult = stripTombstonedReferences(sanitizeBatchResult(result), tombstonedEntityIds)
         this.store.saveSyncBatch(batchId, nodeId, safeResult, this.nowFn())
       }
+      liveResult = sanitizeBatchResult(result)
       return result
     })
 
     if (batchId) {
-      return sanitizeBatchResult(this.store.getSyncBatch(batchId))
+      return liveResult || sanitizeBatchResult(this.store.getSyncBatch(batchId))
     }
     return {
       batchId,
@@ -522,6 +527,22 @@ export class SyncEngine {
   _applySingleMutation(mut) {
     const { entityType, entityId, compartment, op, payload, hlcTs, originNode } = mut
     const now = this.nowFn()
+
+    // Permanent forget tombstone wins for every entity type (life, SOUL, tasks, bots,
+    // forensic/audit events, etc.); only tombstone mutations themselves may proceed.
+    const isTombstoneMutation = entityType === 'forget_tombstone' || entityType === 'tombstone' || op === 'TOMBSTONE'
+    if (!isTombstoneMutation && this.store.isTombstoned(entityId)) {
+      return {
+        applied: false,
+        rejected: false,
+        conflict: {
+          resolution: 'tombstone_wins_zombie_blocked',
+          message: `Entity ${entityId} has a ForgetTombstone and cannot be resurrected`,
+        },
+        logOp: 'TOMBSTONE_BLOCKED',
+        logPayload: { entityId, blockedOrigin: originNode },
+      }
+    }
 
     // A. Append-only forensic events (commutative union)
     if (entityType === 'forensic_event' || entityType === 'forensic') {
@@ -566,20 +587,6 @@ export class SyncEngine {
       return { applied: true, logOp: 'TOMBSTONE' }
     }
 
-    // Permanent forget tombstone wins for every entity type (life, SOUL, daily tasks, bots, etc.).
-    if (this.store.isTombstoned(entityId)) {
-      return {
-        applied: false,
-        rejected: false,
-        conflict: {
-          resolution: 'tombstone_wins_zombie_blocked',
-          message: `Entity ${entityId} has a ForgetTombstone and cannot be resurrected`,
-        },
-        logOp: 'TOMBSTONE_BLOCKED',
-        logPayload: { entityId, blockedOrigin: originNode },
-      }
-    }
-
     // D. Life Graph Entities (ForgetTombstone anti-zombie + TEPA REVOKED_BY + Taint Floor + T0 3-way merge)
     if (entityType === 'life_entity' || entityType === 'memory') {
       if (this.store.isTombstoned(entityId)) {
@@ -597,7 +604,9 @@ export class SyncEngine {
 
       const existing = this.store.getLifeEntity(entityId)
       const incomingTier = normalizeTrustTier(payload.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
-      const incomingTaint = payload.taintLevel ?? (TAINT_RANK[incomingTier] ?? 1)
+      const incomingTierRank = TAINT_RANK[incomingTier] ?? 1
+      const rawTaint = Number(payload.taintLevel)
+      const incomingTaint = Number.isFinite(rawTaint) ? Math.max(incomingTierRank, rawTaint) : incomingTierRank
       const incomingStatus = op === 'REVOKE' ? 'revoked' : (payload.status || 'active')
 
       if (!existing) {
@@ -624,7 +633,8 @@ export class SyncEngine {
         : existing.revokedBy
 
       // 2. Taint Floor: No Taint Laundering across sync (`max(taint)`)
-      const finalTaint = Math.max(existing.taintLevel ?? 0, incomingTaint)
+      const existingTierRank = TAINT_RANK[normalizeTrustTier(existing.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)] ?? 0
+      const finalTaint = Math.max(Number(existing.taintLevel) || 0, existingTierRank, incomingTaint)
 
       // 3. T2_PROPOSED -> T2_CONFIRMED monotonic promotion
       let finalTier = existing.trustTier

@@ -81,6 +81,7 @@ export function createDotsCloudServer(opts = {}) {
     nodeId,
     peerNodeId,
     activeMissionIds,
+    redactor: vault.redactor,
   })
 
   const telegramClient = opts.telegramClient !== undefined

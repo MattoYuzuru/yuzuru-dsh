@@ -10,7 +10,7 @@
 
 import crypto from 'node:crypto'
 import { buildKvCacheSafeInjectPlan } from './llm-client.js'
-import { TAINT_RANK, TRUST_TIERS } from './store.js'
+import { normalizeTrustTier, TAINT_RANK, TRUST_TIERS } from './store.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
 import { parseDurationMs, parseTelegramCommand } from './telegram-mcp-client.js'
 
@@ -389,6 +389,9 @@ export class CloudRunner {
       ? this.store.getMission(missionInput)
       : this.store.upsertMission(missionInput)
     if (!mission) throw new Error('Mission not found')
+    if (this.store.isTombstoned(mission.id)) {
+      return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned' }
+    }
 
     if (this.atc.isStopped()) {
       return { missionId: mission.id, status: 'paused', reason: 'emergency_stop_all' }
@@ -415,6 +418,9 @@ export class CloudRunner {
             text: `[dsh-dot] Mission '${mission.title}' needs Mac (${cap}) — parked in waiting_local_bridge for next wake.`,
           }).catch(() => {})
         }
+        if (parked?.forgotten || this.store.isTombstoned(mission.id)) {
+          return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned' }
+        }
         return { missionId: mission.id, status: 'waiting_local_bridge', handoffId: parked.handoffId }
       }
 
@@ -439,6 +445,9 @@ export class CloudRunner {
           idempotencyKey: mission.payload?.idempotencyKey || `${mission.id}:step_${mission.stepIndex ?? 0}`,
           preferredNodeId: node.nodeId,
         })
+        if (this.store.isTombstoned(mission.id)) {
+          return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned_during_run' }
+        }
         this.store.upsertMission({
           ...mission,
           status: 'completed',
@@ -450,8 +459,14 @@ export class CloudRunner {
         this.store.finishRun(runId, { status: 'completed', output: result, finishedAtMs: this.nowFn() })
         return { missionId: mission.id, status: 'completed', result }
       } catch (err) {
+        if (err?.code === 'ENTITY_FORGOTTEN' || this.store.isTombstoned(mission.id)) {
+          return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned_during_run' }
+        }
         if (err?.code === 'BRIDGE_DISCONNECTED' || err?.code === 'BRIDGE_UNAVAILABLE') {
           const parked = this.bridgeHub.parkMissionForLocalBridge(mission, { reason: err.code })
+          if (parked?.forgotten) {
+            return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned' }
+          }
           this.store.finishRun(runId, { status: 'parked', summary: err.code, finishedAtMs: this.nowFn() })
           return { missionId: mission.id, status: 'waiting_local_bridge', handoffId: parked.handoffId }
         }
@@ -513,6 +528,9 @@ export class CloudRunner {
         || mission.payload?.alertMessage
         || (scraped ? `Scraped ${scraped.url}: ${String(scraped.content).slice(0, 240)}` : `Completed mission: ${mission.title}`)
       const summaryText = this.redactor ? this.redactor.redactString(String(rawSummaryText)) : String(rawSummaryText)
+      if (this.store.isTombstoned(mission.id)) {
+        return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned_during_run' }
+      }
 
       let delivery = null
       let approval = null
@@ -573,6 +591,9 @@ export class CloudRunner {
 
       return { missionId: mission.id, status: approval ? 'waiting_approval' : 'completed', result }
     } catch (err) {
+      if (err?.code === 'ENTITY_FORGOTTEN' || this.store.isTombstoned(mission.id)) {
+        return { missionId: mission.id, status: 'cancelled', reason: 'tombstoned_during_run' }
+      }
       const safeErr = this._safeError(err)
       this.store.upsertMission({ ...mission, status: 'failed', errorText: safeErr.message, updatedAtMs: this.nowFn() })
       this.store.finishRun(runId, { status: 'failed', summary: safeErr.message, finishedAtMs: this.nowFn() })
@@ -886,7 +907,11 @@ export class CloudRunner {
     const proposals = []
     for (const [comp, events] of byComp.entries()) {
       if (events.length === 0) continue
-      const maxTaint = Math.max(...events.map(e => e.taintLevel ?? TAINT_RANK.T1_VERIFIED_LOCAL))
+      const maxTaint = Math.max(...events.map((e) => {
+        const tierFloor = TAINT_RANK[normalizeTrustTier(e.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)] ?? 1
+        const raw = Number(e.taintLevel)
+        return Math.max(tierFloor, Number.isFinite(raw) ? raw : tierFloor)
+      }))
       const taintedByExternal = maxTaint >= TAINT_RANK.T3_EXTERNAL_UNTRUSTED
       const id = `dream_nrem_${effectiveDate}_${comp.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
       const summary = `NREM ${effectiveDate} [${comp}]: consolidated ${events.length} forensic event(s)`

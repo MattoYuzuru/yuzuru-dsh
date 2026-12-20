@@ -329,6 +329,17 @@ function parseBool(raw, fallback) {
   return fallback
 }
 
+function configBoolean(value, fallback = false) {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const s = value.trim().toLowerCase()
+    if (['1', 'true', 'yes', 'on'].includes(s)) return true
+    if (['0', 'false', 'no', 'off', ''].includes(s)) return false
+  }
+  if (typeof value === 'number') return value !== 0
+  return fallback
+}
+
 function parseNumber(raw, fallback) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
   const n = Number(raw)
@@ -410,10 +421,11 @@ export function loadRuntimeConfig({ env = process.env, configPath = undefined, d
   if (!config.telegram.mcpUrl) config.telegram.mcpUrl = null
 
   // steel env overrides
+  const baseSteelEnabled = configBoolean(config.steel.enabled, false)
   if (env.DSH_DOTS_STEEL_ENABLED !== undefined) {
-    config.steel.enabled = parseBool(env.DSH_DOTS_STEEL_ENABLED, Boolean(config.steel.enabled))
+    config.steel.enabled = parseBool(env.DSH_DOTS_STEEL_ENABLED, baseSteelEnabled)
   } else {
-    config.steel.enabled = Boolean(config.steel.enabled)
+    config.steel.enabled = baseSteelEnabled
   }
   if (env.DSH_DOTS_STEEL_URL && String(env.DSH_DOTS_STEEL_URL).trim()) {
     config.steel.baseUrl = String(env.DSH_DOTS_STEEL_URL).trim()
@@ -432,14 +444,17 @@ export function loadRuntimeConfig({ env = process.env, configPath = undefined, d
   if (env.DSH_DOTS_LLM_ROUTING_POLICY && String(env.DSH_DOTS_LLM_ROUTING_POLICY).trim()) {
     config.llm.routingPolicy = String(env.DSH_DOTS_LLM_ROUTING_POLICY).trim()
   }
+  const baseAllowCash = configBoolean(config.llm.allowCashFallback, false)
   if (env.DSH_DOTS_ALLOW_CASH_FALLBACK !== undefined) {
-    config.llm.allowCashFallback = parseBool(env.DSH_DOTS_ALLOW_CASH_FALLBACK, Boolean(config.llm.allowCashFallback))
+    config.llm.allowCashFallback = parseBool(env.DSH_DOTS_ALLOW_CASH_FALLBACK, baseAllowCash)
   } else {
-    config.llm.allowCashFallback = Boolean(config.llm.allowCashFallback)
+    config.llm.allowCashFallback = baseAllowCash
   }
   if (env.DSH_DOTS_DAILY_CASH_BUDGET_USD !== undefined) {
     config.llm.dailyCashBudgetUsd = parseNumber(env.DSH_DOTS_DAILY_CASH_BUDGET_USD, config.llm.dailyCashBudgetUsd)
   }
+  config.dreamer.enabled = configBoolean(config.dreamer.enabled, true)
+  config.atc.deepFocusBlockNonP0 = configBoolean(config.atc.deepFocusBlockNonP0, true)
 
   return config
 }

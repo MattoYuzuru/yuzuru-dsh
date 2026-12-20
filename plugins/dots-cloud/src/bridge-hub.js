@@ -40,6 +40,7 @@ export class BridgeHub extends EventEmitter {
     this.nodeId = opts.nodeId || 'cloud'
     this.peerNodeId = opts.peerNodeId || 'peer'
     this.activeMissionIds = opts.activeMissionIds || new Set()
+    this.redactor = opts.redactor || null
 
     /** @type {Map<string, { ws: import('./ws.js').WebSocketConnection, nodeId: string, state: 'online'|'draining'|'offline', capabilities: Map<string, any>, screenUnlocked: boolean, batteryPct: number|null, acPower: boolean|null, bridgeVersion: string, connectedAtMs: number, lastHeartbeatMs: number, activeRpcs: number }>} */
     this.nodes = new Map()
@@ -83,6 +84,11 @@ export class BridgeHub extends EventEmitter {
     } catch {
       return false
     }
+  }
+
+  _redactText(input) {
+    const text = String(input ?? '')
+    return this.redactor ? this.redactor.redactString(text) : text
   }
 
   _safeAudit(event) {
@@ -270,7 +276,7 @@ export class BridgeHub extends EventEmitter {
       if (msg.ok) {
         pending.resolve(msg.result)
       } else {
-        const err = new Error(msg.error || 'Reverse-RPC failed on Mac bridge')
+        const err = new Error(this._redactText(msg.error || 'Reverse-RPC failed on Mac bridge'))
         err.code = msg.code || 'BRIDGE_RPC_ERROR'
         pending.reject(err)
       }
@@ -359,6 +365,9 @@ export class BridgeHub extends EventEmitter {
    * Park a LocalBound mission into `waiting_local_bridge` with a durable `HandoffEnvelope`.
    */
   parkMissionForLocalBridge(mission, { reason = 'mac_bridge_offline', confirmedProgress = [], openRequirements = [] } = {}) {
+    if (mission?.id && this.store?.isTombstoned?.(mission.id)) {
+      return { mission: null, handoffId: null, parked: false, forgotten: true }
+    }
     const now = this.nowFn()
     const epoch = this.getCurrentFencingEpoch()
     const updated = this.store.upsertMission({
@@ -569,6 +578,11 @@ export class BridgeHub extends EventEmitter {
         // 1. Cancellation-First Protocol!
         const cancelCheck = await this.shouldCancelParkedMission(mission)
         if (cancelCheck.cancel) {
+          if (this.store.isTombstoned(mission.id)) {
+            summary.cancelled += 1
+            summary.details.push({ missionId: mission.id, outcome: 'cancelled', reason: cancelCheck.reason })
+            continue
+          }
           this.store.upsertMission({
             ...mission,
             status: 'cancelled',
@@ -628,6 +642,11 @@ export class BridgeHub extends EventEmitter {
             idempotencyKey: mission.payload?.idempotencyKey || `${mission.id}:step_${mission.stepIndex ?? 0}`,
             preferredNodeId: node.nodeId,
           })
+          if (this.store.isTombstoned(mission.id)) {
+            summary.cancelled += 1
+            summary.details.push({ missionId: mission.id, outcome: 'cancelled', reason: 'tombstoned_during_rpc' })
+            continue
+          }
           this.store.upsertMission({
             ...mission,
             status: 'completed',
@@ -646,24 +665,30 @@ export class BridgeHub extends EventEmitter {
           summary.dispatched += 1
           summary.details.push({ missionId: mission.id, outcome: 'completed', result })
         } catch (err) {
+          if (err?.code === 'ENTITY_FORGOTTEN' || this.store.isTombstoned(mission.id)) {
+            summary.cancelled += 1
+            summary.details.push({ missionId: mission.id, outcome: 'cancelled', reason: 'tombstoned_during_rpc' })
+            continue
+          }
           if (err?.code === 'BRIDGE_DISCONNECTED' || err?.code === 'BRIDGE_UNAVAILABLE') {
             this.parkMissionForLocalBridge(mission, { reason: err.code })
             summary.deferred += 1
             summary.details.push({ missionId: mission.id, outcome: 're_parked', reason: err.code })
           } else {
+            const safeMessage = this._redactText(err?.message || String(err))
             this.store.upsertMission({
               ...mission,
               status: 'failed',
-              errorText: err?.message || String(err),
+              errorText: safeMessage,
               updatedAtMs: this.nowFn(),
             })
             this.store.finishRun(runId, {
               status: 'failed',
-              summary: err?.message || String(err),
+              summary: safeMessage,
               finishedAtMs: this.nowFn(),
             })
             summary.failed += 1
-            summary.details.push({ missionId: mission.id, outcome: 'failed', error: err?.message })
+            summary.details.push({ missionId: mission.id, outcome: 'failed', error: safeMessage })
           }
         } finally {
           inFlight -= 1

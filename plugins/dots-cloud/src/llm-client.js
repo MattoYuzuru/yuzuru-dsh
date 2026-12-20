@@ -137,8 +137,11 @@ export class CloudLlmClient {
     this.vault = opts.vault
     this.routes = (opts.routes && opts.routes.length > 0 ? opts.routes : DEFAULT_LLM_ROUTES).map(r => ({ ...r }))
     this.routingPolicy = opts.routingPolicy || 'subscription_first'
-    this.allowCashFallback = Boolean(opts.allowCashFallback)
-    this.dailyCashBudgetUsd = Number(opts.dailyCashBudgetUsd ?? 1.5)
+    this.allowCashFallback = opts.allowCashFallback === true
+    const rawBudget = opts.dailyCashBudgetUsd
+    const parsedBudget = rawBudget === undefined || rawBudget === null ? 1.5 : Number(rawBudget)
+    // Invalid/negative/non-finite budgets fail closed to 0 (no cash routes eligible).
+    this.dailyCashBudgetUsd = Number.isFinite(parsedBudget) && parsedBudget >= 0 ? parsedBudget : 0
     this.fetchFn = opts.fetchFn || globalThis.fetch
     this.timeoutMs = opts.timeoutMs ?? 45_000
     this.nowFn = opts.nowFn || (() => Date.now())
@@ -282,7 +285,12 @@ export class CloudLlmClient {
     }
 
     const errors = []
+    let cashUsageAborted = false
     for (const route of candidates) {
+      if (route.tier === 'cash') {
+        this._rolloverCashBudget()
+        if (!this.allowCashFallback || cashUsageAborted || this.spentCashTodayUsd >= this.dailyCashBudgetUsd) continue
+      }
       const apiKey = this._resolveRouteKey(route)
       if (!apiKey) continue
       try {
@@ -297,6 +305,7 @@ export class CloudLlmClient {
           if (!res.usagePresent) {
             this.spentCashTodayUsd = Math.max(this.spentCashTodayUsd, this.dailyCashBudgetUsd)
             if (this.persistSpent) this.persistSpent(this.spentCashDay, this.spentCashTodayUsd)
+            cashUsageAborted = true
             throw new Error('Cash LLM route returned no valid token usage; budget marked exhausted')
           }
         }

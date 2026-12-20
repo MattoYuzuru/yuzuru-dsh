@@ -273,6 +273,38 @@ test('Cash budget gate: config-only enablement, explicit pricing, persisted dail
   await assert.rejects(() => missingUsage.complete({ messages: [{ role: 'user', content: 'hi' }] }), /no valid token usage/)
   assert.deepEqual(missingUsage.selectRoutes().map(r => r.id), [], 'missing usage must exhaust budget')
 
+  // With two cash routes, missing usage on the first must stop before calling the second paid endpoint.
+  let cashCalls = 0
+  const twoCash = new CloudLlmClient({
+    vault,
+    routes: [
+      { id: 'deepseek-official', tier: 'cash', protocol: 'openai', baseUrl: 'https://cash1.example/v1', model: 'm1', vaultKey: 'deepseek_api_key', priority: 1, costPer1kIn: 0.00027, costPer1kOut: 0.0011 },
+      { id: 'cash-two', tier: 'cash', protocol: 'openai', baseUrl: 'https://cash2.example/v1', model: 'm2', vaultKey: 'deepseek_api_key', priority: 2, costPer1kIn: 0.00027, costPer1kOut: 0.0011 },
+    ],
+    allowCashFallback: true,
+    dailyCashBudgetUsd: 1.5,
+    nowFn: () => now,
+    fetchFn: async () => {
+      cashCalls += 1
+      return { ok: true, headers: new Headers(), body: null, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) }
+    },
+  })
+  await assert.rejects(() => twoCash.complete({ messages: [{ role: 'user', content: 'hi' }] }), /no valid token usage/)
+  assert.equal(cashCalls, 1, 'second cash route must not be called after missing-usage budget abort')
+  assert.deepEqual(twoCash.selectRoutes().map(r => r.id), [])
+
+  // Invalid/non-finite budgets fail closed to zero (cash disabled).
+  for (const invalidBudget of ['abc', Infinity, -1]) {
+    const badBudget = new CloudLlmClient({
+      vault,
+      routes: [{ id: 'deepseek-official', tier: 'cash', protocol: 'openai', baseUrl: 'https://cash.example/v1', model: 'm', vaultKey: 'deepseek_api_key', priority: 1, costPer1kIn: 0.00027, costPer1kOut: 0.0011 }],
+      allowCashFallback: true,
+      dailyCashBudgetUsd: invalidBudget,
+      fetchFn: async () => { throw new Error('bad budget must not call cash route') },
+    })
+    assert.deepEqual(badBudget.selectRoutes().map(r => r.id), [], `invalid budget ${String(invalidBudget)} must disable cash`)
+  }
+
   // Concurrent completions are serialized: only one can pass the budget before spend is recorded.
   const concurrent = new CloudLlmClient({
     vault,
@@ -494,6 +526,113 @@ test('Forget tombstones are entity-type aware: SOUL, conflicts and daily tasks a
   store.close()
 })
 
+test('Forget tombstone purges every stored table, exact proposal prefixes, and blocks re-creation at store/API/runner', async () => {
+  const store = new CloudStore(':memory:')
+  const secret = 'TOMBSTONE_TABLE_SECRET_PHRASE'
+  store.upsertLifeEntity({ id: 'ent_forget_target', compartment: 'WORK', content: 'base' })
+  store.upsertLifeEdge({ id: 'edge_forget', srcId: 'ent_forget_target', dstId: 'other_node', relation: 'related', metadata: { note: secret } })
+  store.upsertBot({ id: 'bot_forget', name: 'Forget bot' })
+  store.upsertTrigger({ id: 'trig_forget', botId: 'bot_forget', kind: 'interval', spec: { note: secret } })
+  store.upsertProspectiveTrigger({ id: 'pt_forget', botId: 'bot_forget', cueSignature: secret, then: secret })
+  store.upsertMission({ id: 'mis_forget', botId: 'bot_forget', title: secret, payload: { note: secret } })
+  store.createRun({ id: 'run_forget', missionId: 'mis_forget', botId: 'bot_forget', output: { note: secret } })
+  store.upsertHandoffEnvelope({ id: 'hof_forget', missionId: 'mis_forget', openRequirements: [secret] })
+  store.upsertApproval({ id: 'apr_linked', missionId: 'mis_forget', title: secret, summary: secret })
+  store.recordDelivery({ id: 'del_linked', missionId: 'mis_forget', approvalId: 'apr_linked', body: secret })
+  store.appendForensicEvent({ eventId: 'for_forget', eventType: 'note', payload: { note: secret } })
+  const auditEvent = store.appendAuditEvent({ eventType: 'note', actor: 'cloud', subjectId: 'mis_forget', payload: { note: secret } })
+  assert.ok(auditEvent.eventId)
+
+  // Exact prefix/case-sensitive proposal purge: unrelated proposal-like IDs must survive.
+  store.upsertLifeEntity({ id: 'ent_1__proposal_111', compartment: 'WORK', content: 'derived' })
+  store.upsertLifeEntity({ id: 'entX1__proposal_222', compartment: 'WORK', content: 'keep-case-wildcard' })
+  store.upsertLifeEntity({ id: 'ENT_ABC__proposal_1', compartment: 'WORK', content: 'keep-case-release' })
+  store.upsertLifeEntity({ id: 'keep__proposal_9', compartment: 'WORK', content: 'keep-percent' })
+  store.recordTombstone({ entityId: 'ent_1', compartment: 'WORK' })
+  assert.equal(store.getLifeEntity('ent_1__proposal_111'), null)
+  assert.ok(store.getLifeEntity('entX1__proposal_222'))
+  store.recordTombstone({ entityId: 'ent_abc', compartment: 'WORK' })
+  assert.ok(store.getLifeEntity('ENT_ABC__proposal_1'))
+  store.recordTombstone({ entityId: '%', compartment: 'WORK' })
+  assert.ok(store.getLifeEntity('keep__proposal_9'))
+
+  // Purge all tables for the forgotten IDs and linked foreign-key ownership.
+  store.recordTombstone({ entityId: 'bot_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'trig_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'pt_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'mis_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'run_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'hof_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'del_linked', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'for_forget', compartment: 'WORK' })
+  store.recordTombstone({ entityId: 'edge_forget', compartment: 'WORK' })
+  for (const table of ['missions', 'runs', 'handoff_envelopes', 'approvals', 'deliveries', 'forensic_events', 'life_edges', 'triggers', 'prospective_triggers']) {
+    const row = store.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get()
+    assert.equal(Number(row.cnt), 0, `table ${table} still has rows after tombstone purge`)
+  }
+  // Audit payload is scrubbed while the hash chain remains verifiable.
+  assert.equal(JSON.stringify(store.listAuditEvents(100)).includes(secret), false)
+  assert.equal(store.verifyAuditChain().ok, true)
+  assert.equal(JSON.stringify(store.listAuditEvents(100)).includes('forgotten'), true)
+
+  // Direct store writes for a forgotten ID fail closed.
+  store.recordTombstone({ entityId: 'ent_forget_target', compartment: 'WORK' })
+  assert.throws(() => store.upsertBot({ id: 'bot_forget', name: 'resurrect' }), err => err.code === 'ENTITY_FORGOTTEN' && err.statusCode === 410)
+  assert.throws(() => store.upsertLifeEntity({ id: 'ent_forget_target', compartment: 'WORK', content: 'resurrect' }), err => err.code === 'ENTITY_FORGOTTEN')
+  assert.equal(store.upsertDailyTask({ taskId: 'task_ok', title: 'ok' }).taskId, 'task_ok')
+
+  // HTTP API rejects resurrection after forget with 410.
+  const token = 'tombstone-api-token-123456'
+  const vault = new VaultBroker()
+  vault.load({ allowEnvFallback: false, secrets: { dsh_dots_auth_token: token } })
+  const cloud = createDotsCloudServer({ vault, config: { steel: { enabled: false }, telegram: { mode: 'mac_bridge' }, dreamer: { enabled: false } } })
+  const { port } = await cloud.listen({ host: '127.0.0.1', port: 0 })
+  try {
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+    const createBot = await fetch(`http://127.0.0.1:${port}/api/bots`, {
+      method: 'POST', headers, body: JSON.stringify({ id: 'api_forget_bot', name: 'to forget' }),
+    })
+    assert.equal(createBot.status, 200)
+    const forget = await fetch(`http://127.0.0.1:${port}/api/memory/forget`, {
+      method: 'POST', headers, body: JSON.stringify({ entityId: 'api_forget_bot' }),
+    })
+    assert.equal(forget.status, 200)
+    const resurrect = await fetch(`http://127.0.0.1:${port}/api/bots`, {
+      method: 'POST', headers, body: JSON.stringify({ id: 'api_forget_bot', name: 'resurrect' }),
+    })
+    assert.equal(resurrect.status, 410)
+    assert.equal(cloud.store.getBot('api_forget_bot'), null)
+  } finally {
+    await cloud.close({ timeoutMs: 500 }).catch(() => {})
+  }
+
+  // A running mission tombstoned while awaiting the LLM must not re-upsert its result.
+  const cloud2 = createDotsCloudServer({
+    vault: new VaultBroker(),
+    config: { steel: { enabled: false }, telegram: { mode: 'mac_bridge' }, dreamer: { enabled: false } },
+    llmClient: {
+      async complete() {
+        cloud2.store.recordTombstone({ entityId: 'mis_midflight', compartment: 'WORK' })
+        return { routeId: 'fake', model: 'm', tier: 'subscription', text: 'forgotten result', tokensIn: 1, tokensOut: 1, costUsd: 0 }
+      },
+    },
+  })
+  try {
+    const outcome = await cloud2.runner.dispatchMission({
+      id: 'mis_midflight',
+      botId: 'b',
+      title: 'midflight forget',
+      locality: 'CloudAutonomous',
+      payload: { prompt: 'hi' },
+    })
+    assert.equal(outcome.status, 'cancelled')
+    assert.equal(cloud2.store.getMission('mis_midflight'), null)
+  } finally {
+    await cloud2.close({ timeoutMs: 500 }).catch(() => {})
+  }
+  store.close()
+})
+
 test('WebSocket upgrade shares HTTP auth failure rate limiting', async () => {
   const token = 'ws-rate-limit-token-123456'
   const vault = new VaultBroker()
@@ -664,6 +803,60 @@ test('Prompt recall excludes T3/taint-4 memories while preserving the trust-tier
   assert.deepEqual(store.queryPromptEntities({ compartment: 'WORK' }).map(e => e.id), ['t0'])
   assert.equal(normalizeTrustTier('t2_confirmed'), TRUST_TIERS.T2_CONFIRMED)
   assert.equal(normalizeTrustTier('bogus'), TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
+
+  // Explicit low taintLevel cannot lower the tier floor or launder T3 content into T1.
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'taint_launder_seed',
+      entityType: 'life_entity',
+      entityId: 'taint_launder_entity',
+      compartment: 'WORK',
+      hlcTs: '0000018c10000000:0000:mac-peer',
+      payload: { content: 'EXTERNAL_LAUNDER_SECRET_TEXT', trustTier: TRUST_TIERS.T3_EXTERNAL_UNTRUSTED, taintLevel: 0 },
+    }],
+  })
+  const seededTainted = store.getLifeEntity('taint_launder_entity')
+  assert.equal(seededTainted.trustTier, TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
+  assert.equal(seededTainted.taintLevel, 4)
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'taint_launder_update',
+      entityType: 'life_entity',
+      entityId: 'taint_launder_entity',
+      compartment: 'WORK',
+      hlcTs: '0000018c20000000:0000:mac-peer',
+      payload: { content: 'EXTERNAL_LAUNDER_SECRET_TEXT', metadata: { reviewed: true }, trustTier: TRUST_TIERS.T1_VERIFIED_LOCAL, taintLevel: 1 },
+    }],
+  })
+  const afterLaunder = store.getLifeEntity('taint_launder_entity')
+  assert.equal(afterLaunder.trustTier, TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
+  assert.equal(afterLaunder.taintLevel, 4)
+  const recalledAfterLaunder = store.queryPromptEntities({ compartment: 'WORK' })
+  assert.equal(recalledAfterLaunder.some(e => e.id === 'taint_launder_entity'), false)
+  const planAfterLaunder = buildKvCacheSafeInjectPlan({
+    frozenSystemPrompt: 'rules',
+    recalledMemories: recalledAfterLaunder,
+    userPrompt: 'go',
+  })
+  assert.equal(JSON.stringify(planAfterLaunder).includes('EXTERNAL_LAUNDER_SECRET_TEXT'), false)
+
+  // Forensic T3 event with explicit taint 0 still produces a taint-4 Dreamer proposal.
+  store.appendForensicEvent({
+    eventId: 'for_taint_zero',
+    eventType: 'web_scrape',
+    compartment: 'GENERAL',
+    trustTier: TRUST_TIERS.T3_EXTERNAL_UNTRUSTED,
+    taintLevel: 0,
+    payload: { url: 'https://public.example/taint' },
+    createdAtMs: now,
+  })
+  const taintForensic = store.listForensicEvents(20).find(e => e.eventId === 'for_taint_zero')
+  assert.equal(taintForensic.taintLevel, 4)
+  const runner2 = new CloudRunner({ store, bridgeHub: {}, nowFn: () => now })
+  const report2 = await runner2.runNightlyDreamer({ dateKey: '2026-12-21' })
+  assert.ok(report2.nremProposals.some(p => p.maxTaint === 4 && p.trustTier === TRUST_TIERS.T3_EXTERNAL_UNTRUSTED))
   store.close()
 })
 
@@ -752,6 +945,29 @@ test('Bridge hub enforces maxConcurrentLocalRpcs and default stub handlers are n
   hub._handleMessage(node, { type: 'rpc.result', call_id: call.call_id, ok: true, result: { done: true } })
   assert.deepEqual(await first, { done: true })
   hub.closeAll('test')
+
+  // RPC errors are redacted with the vault redactor before rejection/persistence.
+  const secretToken = 'sk-bridge-rpc-secret-123456789'
+  const vault = new VaultBroker()
+  vault.load({ allowEnvFallback: false, secrets: { openai_api_key: secretToken } })
+  const redactedHub = new BridgeHub({ store, redactor: vault.redactor, defaultRpcTimeoutMs: 1000, nowFn: () => Date.now() })
+  const sent2 = []
+  const node2 = {
+    ...node,
+    nodeId: 'peer-redact',
+    ws: { isOpen: true, sendJson: m => sent2.push(m), close: () => {} },
+    activeRpcs: 0,
+  }
+  redactedHub.nodes.set('peer-redact', node2)
+  const pending = redactedHub.invokeLocalTool({ capability: 'local.test', action: 'fail', args: {} })
+  const call2 = sent2.find(m => m.type === 'rpc.call')
+  redactedHub._handleMessage(node2, { type: 'rpc.result', call_id: call2.call_id, ok: false, error: `Mac failed with ${secretToken}` })
+  await assert.rejects(() => pending, (err) => {
+    assert.equal(err.message.includes(secretToken), false)
+    assert.match(err.message, /\[REDACTED\]/)
+    return true
+  })
+  redactedHub.closeAll('test')
   store.close()
 
   const bridge = new MacLaptopBridge({
@@ -768,6 +984,12 @@ test('Bridge hub enforces maxConcurrentLocalRpcs and default stub handlers are n
   assert.equal(caps.get('local.cua').healthy, false)
   assert.equal(caps.get('local.telegram').healthy, true)
   await assert.rejects(() => bridge.handlers['local.siyuan']('read', {}), /not implemented/)
+  // A throwing outbox read must not leave _syncing stuck forever.
+  const originalGetReady = bridge.outbox.getReady.bind(bridge.outbox)
+  bridge.outbox.getReady = () => { throw new Error('outbox boom') }
+  await assert.rejects(() => bridge.syncNow(), /outbox boom/)
+  assert.equal(bridge._syncing, false)
+  bridge.outbox.getReady = originalGetReady
   bridge.outbox.close()
 })
 
@@ -874,6 +1096,11 @@ test('Browser egress firewall rules and deploy helper custom path/firewall env v
     assert.match(log, /-s 172\.30\.43\.0\/24 -d 169\.254\.0\.0\/16 -j DROP/)
     assert.match(log, /-s 172\.30\.43\.0\/24 -d 10\.0\.0\.0\/8 -j DROP/)
     assert.match(log, /-i eth0 -d 172\.30\.42\.0\/24 -j DROP/)
+    assert.match(log, /-I INPUT -s 172\.30\.43\.0\/24 -j DROP/)
+    assert.match(log, /-s 172\.30\.43\.0\/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT/)
+    const insertLines = log.split('\n').filter(l => l.includes('-I DOCKER-USER') && l.includes('-s 172.30.43.0/24'))
+    assert.ok(insertLines.length > 0)
+    assert.ok(insertLines[insertLines.length - 1].includes('ESTABLISHED,RELATED'), 'ESTABLISHED accept must be inserted after/above browser DROP rules')
 
     const deploy = path.join(REPO_DIR, 'scripts', 'deploy-cloud.sh')
     const script = fs.readFileSync(deploy, 'utf8')
@@ -901,6 +1128,13 @@ test('Browser egress firewall rules and deploy helper custom path/firewall env v
 
 test('Nested OAuth grant secrets are registered recursively for redaction', () => {
   const vault = new VaultBroker()
+  const deepGrant = { kind: 'grant', payload: {} }
+  let deepCursor = deepGrant.payload
+  for (let i = 0; i < 12; i++) {
+    deepCursor.wrapper = {}
+    deepCursor = deepCursor.wrapper
+  }
+  deepCursor.refresh_token = 'deep-nested-refresh-token-abcdef123456'
   vault.load({
     allowEnvFallback: false,
     secrets: {
@@ -912,14 +1146,15 @@ test('Nested OAuth grant secrets are registered recursively for redaction', () =
           nested: [{ token: 'deep-array-token-789012' }],
         },
       },
+      gmail_readonly_oauth: deepGrant,
     },
   })
-  const raw = 'leak nested-refresh-token-123456 and nested-access-token-abcdef and deep-array-token-789012'
+  const raw = 'leak nested-refresh-token-123456 and nested-access-token-abcdef and deep-array-token-789012 and deep-nested-refresh-token-abcdef123456'
   const clean = vault.redactor.redactString(raw)
-  for (const secret of ['nested-refresh-token-123456', 'nested-access-token-abcdef', 'deep-array-token-789012']) {
+  for (const secret of ['nested-refresh-token-123456', 'nested-access-token-abcdef', 'deep-array-token-789012', 'deep-nested-refresh-token-abcdef123456']) {
     assert.equal(clean.includes(secret), false, `nested OAuth secret leaked: ${secret}`)
   }
-  assert.equal((clean.match(/\[REDACTED\]/g) || []).length, 3)
+  assert.equal((clean.match(/\[REDACTED\]/g) || []).length, 4)
   const redactedObj = vault.redactor.redactObject({ grant: { refresh_token: 'anything', payload: { accessToken: 'x' } } })
   assert.equal(redactedObj.grant.refresh_token, '[REDACTED]')
   assert.equal(redactedObj.grant.payload.accessToken, '[REDACTED]')
@@ -928,6 +1163,7 @@ test('Nested OAuth grant secrets are registered recursively for redaction', () =
   // Bank card PAN detection requires standalone boundaries and must not reject random hex tokens.
   assert.equal(containsBankCardPan('card 4111 1111 1111 1111'), true)
   assert.equal(containsBankCardPan('token a4111111111111111f embedded'), false)
+  assert.equal(containsBankCardPan('x_4111111111111111'), false)
   assert.equal(classifySecret('dsh_dots_auth_token', 'a4111111111111111f').allowed, true)
   for (let i = 0; i < 300; i++) {
     const token = (i.toString(16).padStart(2, '0') + '4111111111111111' + 'abcdef0123456789'.repeat(4)).slice(0, 64)
@@ -958,7 +1194,7 @@ test('sync_batches cache never persists conflict sidecar content and scrubs esca
     nodeId: 'mac-peer',
     mutations: [
       {
-        idempotencyKey: 'conflict_upsert',
+        idempotencyKey: 'mac:life_entity:ent_batch_secret:conflict',
         entityType: 'life_entity',
         entityId: 'ent_batch_secret',
         compartment: 'WORK',
@@ -966,7 +1202,7 @@ test('sync_batches cache never persists conflict sidecar content and scrubs esca
         payload: { content: phrase, trustTier: TRUST_TIERS.T0_USER_EXPLICIT, status: 'active' },
       },
       {
-        idempotencyKey: 'same_batch_tombstone',
+        idempotencyKey: 'mac:forget_tombstone:ent_batch_secret:tombstone',
         entityType: 'forget_tombstone',
         entityId: 'ent_batch_secret',
         compartment: 'WORK',
@@ -1140,7 +1376,7 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     assert.equal(print.stdout.includes('should/not/be/loaded'), false)
 
     const scriptText = fs.readFileSync(path.join(REPO_DIR, 'scripts', 'deploy-cloud.sh'), 'utf8')
-    assert.match(scriptText, /RSYNC_ARGS\+=\(--exclude "\/\$\{CONFIG_DIR_CLEAN/)
+    assert.match(scriptText, /RSYNC_ARGS\+=\(--exclude "\$_protected"\)/)
     assert.match(scriptText, /backup\.env/)
     assert.match(scriptText, /export DSH_DOTS_DB_PATH=/)
     assert.match(scriptText, /DSH_DOTS_TELEGRAM_ENV_FILE\}.*systemd|sed .*telegram_mcp\.env/)
@@ -1196,6 +1432,43 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     })
     assert.equal(samePaths.status, 2)
     assert.match(samePaths.stderr, /must differ/)
+
+    // Duplicate slashes normalize; custom data/config dirs inside the deploy tree are rsync-protected.
+    const remoteTree = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], {
+      encoding: 'utf8',
+      env: {
+        ...cleanEnv,
+        DSH_DOTS_DATA_ROOT: '/srv/dsh-dots//data',
+        DSH_DOTS_CONFIG_DIR: '/srv/dsh-dots//custom-config',
+        DSH_DOTS_TELEGRAM_DATA_DIR: '/srv/dsh-dots//tgdata',
+      },
+    })
+    assert.equal(remoteTree.status, 0, remoteTree.stderr)
+    const treeResolved = Object.fromEntries(remoteTree.stdout.trim().split('\n').map(l => {
+      const idx = l.indexOf('=')
+      return [l.slice(0, idx), l.slice(idx + 1)]
+    }))
+    assert.equal(treeResolved.DSH_DOTS_DATA_ROOT, '/srv/dsh-dots/data')
+    assert.equal(treeResolved.DSH_DOTS_CONFIG_DIR, '/srv/dsh-dots/custom-config')
+    assert.equal(treeResolved.DSH_DOTS_TELEGRAM_DATA_DIR, '/srv/dsh-dots/tgdata')
+    const protectedPaths = treeResolved.RSYNC_PROTECTED_PATHS.split(' ')
+    for (const expected of ['/data', '/custom-config', '/tgdata']) {
+      assert.ok(protectedPaths.includes(expected), `missing rsync-protected path ${expected}: ${treeResolved.RSYNC_PROTECTED_PATHS}`)
+    }
+    const equalRemote = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], {
+      encoding: 'utf8',
+      env: { ...cleanEnv, DSH_DOTS_DATA_ROOT: '/srv/dsh-dots' },
+    })
+    assert.equal(equalRemote.status, 2)
+    assert.match(equalRemote.stderr, /must not equal the install directory/)
 
     // backup-sqlite.sh derives DB/backup paths from DSH_DOTS_DATA_ROOT.
     const backup = spawnSync('bash', [path.join(REPO_DIR, 'deploy', 'backup-sqlite.sh')], {

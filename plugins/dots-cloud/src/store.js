@@ -427,6 +427,17 @@ export class CloudStore {
     }
   }
 
+  _assertNotForgotten(id) {
+    const key = id === undefined || id === null ? '' : String(id)
+    if (!key) return
+    if (this.isTombstoned(key)) {
+      const err = new Error(`Entity '${key}' was permanently forgotten`)
+      err.code = 'ENTITY_FORGOTTEN'
+      err.statusCode = 410
+      throw err
+    }
+  }
+
   // ---------- KV State ----------
 
   getKv(key, fallback = null) {
@@ -521,6 +532,7 @@ export class CloudStore {
   // ---------- Bots & Triggers ----------
 
   upsertBot(bot) {
+    this._assertNotForgotten(bot.id)
     const now = bot.updatedAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO bots (id, name, kind, locality, schedule_cron, interval_ms, enabled, config_json, hlc_ts, updated_at_ms)
@@ -583,6 +595,7 @@ export class CloudStore {
   }
 
   upsertTrigger(t) {
+    this._assertNotForgotten(t.id)
     const now = t.updatedAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO triggers (id, bot_id, kind, spec_json, enabled, last_fired_at_ms, next_fire_at_ms, hlc_ts, updated_at_ms)
@@ -642,6 +655,7 @@ export class CloudStore {
   }
 
   upsertProspectiveTrigger(pt) {
+    this._assertNotForgotten(pt.id)
     const now = pt.updatedAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO prospective_triggers (
@@ -726,6 +740,7 @@ export class CloudStore {
   upsertMission(m) {
     const now = m.updatedAtMs ?? Date.now()
     const id = m.id || `mis_${crypto.randomUUID()}`
+    this._assertNotForgotten(id)
     this.db.prepare(`
       INSERT INTO missions (
         id, bot_id, title, locality, required_capability, priority, status,
@@ -822,6 +837,8 @@ export class CloudStore {
 
   createRun(run) {
     const id = run.id || `run_${crypto.randomUUID()}`
+    this._assertNotForgotten(id)
+    this._assertNotForgotten(run.missionId)
     this.db.prepare(`
       INSERT INTO runs (id, mission_id, bot_id, status, model_route, tokens_in, tokens_out, cost_usd, summary, output_json, started_at_ms, finished_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -843,6 +860,8 @@ export class CloudStore {
   }
 
   finishRun(id, patch) {
+    const runRow = this.db.prepare('SELECT mission_id FROM runs WHERE id = ?').get(id)
+    if (runRow?.mission_id) this._assertNotForgotten(runRow.mission_id)
     this.db.prepare(`
       UPDATE runs SET
         status = ?,
@@ -886,6 +905,8 @@ export class CloudStore {
 
   upsertHandoffEnvelope(env) {
     const id = env.id || `hof_${crypto.randomUUID()}`
+    this._assertNotForgotten(id)
+    this._assertNotForgotten(env.missionId)
     const now = env.updatedAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO handoff_envelopes (
@@ -966,27 +987,51 @@ export class CloudStore {
             source_events_json = '[]', base_sha256 = NULL, content_sha256 = ?, updated_at_ms = ?
         WHERE id = ?
       `).run(sha256(''), deletedAtMs, entityId)
-      const proposalRows = this.db.prepare('SELECT id FROM life_entities WHERE id LIKE ?').all(`${entityId}__proposal_%`)
+      const proposalPrefix = `${entityId}__proposal_`
+      const proposalRows = this.db.prepare('SELECT id FROM life_entities').all()
+        .filter(row => String(row.id).startsWith(proposalPrefix))
       for (const row of proposalRows) {
         this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(row.id)
         this.db.prepare('DELETE FROM life_entities WHERE id = ?').run(row.id)
       }
       this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(entityId)
-      this.db.prepare("UPDATE life_edges SET status = 'forgotten', metadata_json = '{}', updated_at_ms = ? WHERE src_id = ? OR dst_id = ?").run(deletedAtMs, entityId, entityId)
-      this.db.prepare('DELETE FROM life_edges WHERE id = ?').run(entityId)
+      this.db.prepare('DELETE FROM life_edges WHERE id = ? OR src_id = ? OR dst_id = ?').run(entityId, entityId, entityId)
       this.db.prepare('DELETE FROM soul_documents WHERE doc_id = ?').run(entityId)
       this.db.prepare('DELETE FROM daily_tasks WHERE task_id = ?').run(entityId)
       this.db.prepare('DELETE FROM bots WHERE id = ?').run(entityId)
       this.db.prepare('DELETE FROM triggers WHERE id = ?').run(entityId)
       this.db.prepare('DELETE FROM prospective_triggers WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM runs WHERE mission_id = ?').run(entityId)
+      this.db.prepare('DELETE FROM runs WHERE id = ? OR mission_id = ?').run(entityId, entityId)
       this.db.prepare('DELETE FROM missions WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM approvals WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM deliveries WHERE approval_id = ? OR mission_id = ?').run(entityId, entityId)
+      this.db.prepare('DELETE FROM handoff_envelopes WHERE id = ? OR mission_id = ?').run(entityId, entityId)
+      this.db.prepare('DELETE FROM approvals WHERE id = ? OR mission_id = ?').run(entityId, entityId)
+      this.db.prepare('DELETE FROM deliveries WHERE id = ? OR approval_id = ? OR mission_id = ?').run(entityId, entityId, entityId)
+      this.db.prepare('DELETE FROM forensic_events WHERE event_id = ?').run(entityId)
+      this._scrubAuditEventsForEntity(entityId)
       // Scrub historical sync payloads for this entity so reconnecting peers cannot recover it.
       this.db.prepare("UPDATE sync_log SET payload_json = '{\"forgotten\":true}' WHERE entity_id = ?").run(entityId)
       this.scrubSyncBatchesForEntity(entityId)
     })
+  }
+
+  _scrubAuditEventsForEntity(entityId) {
+    const rows = this.db.prepare('SELECT * FROM audit_events ORDER BY seq ASC').all()
+    if (rows.length === 0) return
+    const upd = this.db.prepare('UPDATE audit_events SET payload_json = ?, prev_hash = ?, event_hash = ? WHERE seq = ?')
+    let prev = 'GENESIS'
+    for (const row of rows) {
+      let payloadJson = row.payload_json
+      const refsEntity = row.event_id === entityId
+        || (row.subject_id !== null && row.subject_id !== undefined && String(row.subject_id) === String(entityId))
+        || String(payloadJson || '').includes(String(entityId))
+      if (refsEntity) payloadJson = '{"forgotten":true}'
+      const canonical = `${prev}|${row.event_id}|${row.event_type}|${row.actor}|${row.subject_id ?? ''}|${row.created_at_ms}|${payloadJson}`
+      const hash = sha256(canonical)
+      if (payloadJson !== row.payload_json || row.prev_hash !== prev || row.event_hash !== hash) {
+        upd.run(payloadJson, prev, hash, row.seq)
+      }
+      prev = hash
+    }
   }
 
   /** Delete cached batch results that reference an entity (structurally parsed, handles escaped IDs). */
@@ -1003,6 +1048,7 @@ export class CloudStore {
       }
       const conflicts = Array.isArray(parsed?.conflicts) ? parsed.conflicts : []
       const rejected = Array.isArray(parsed?.rejected) ? parsed.rejected : []
+      const acked = Array.isArray(parsed?.ackedKeys) ? parsed.ackedKeys : []
       const mentioned = conflicts.some((c) => {
         if (String(c?.entityId ?? '') === entityId) return true
         const proposalId = String(c?.proposalId ?? '')
@@ -1010,17 +1056,24 @@ export class CloudStore {
         const sidecarName = String(c?.sidecarName ?? c?.sidecar?.sidecarName ?? '')
         return sidecarName !== '' && sidecarName.startsWith(`${String(entityId).replace(/\.md$/i, '')}.conflict-`)
       }) || rejected.some(r => String(r?.entityId ?? '') === entityId)
+        || acked.some(k => String(k).includes(String(entityId)))
       if (mentioned) del.run(row.batch_id)
     }
   }
 
   upsertLifeEntity(entity) {
+    this._assertNotForgotten(entity.id)
+    if (entity.metadata && entity.metadata.targetEntityId) {
+      this._assertNotForgotten(entity.metadata.targetEntityId)
+    }
     const now = entity.updatedAtMs ?? Date.now()
     const content = String(entity.content ?? '')
     const l0 = String(entity.l0Abstract ?? content.slice(0, 256))
     const contentHash = entity.contentSha256 || sha256(content)
     const trustTier = normalizeTrustTier(entity.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
-    const taintLevel = entity.taintLevel ?? (TAINT_RANK[trustTier] ?? 1)
+    const tierRank = TAINT_RANK[trustTier] ?? 1
+    const numericTaint = Number(entity.taintLevel)
+    const taintLevel = Number.isFinite(numericTaint) ? Math.max(tierRank, numericTaint) : tierRank
     const status = entity.status || 'active'
 
     this.transaction(() => {
@@ -1183,6 +1236,9 @@ export class CloudStore {
   }
 
   upsertLifeEdge(edge) {
+    this._assertNotForgotten(edge.id)
+    this._assertNotForgotten(edge.srcId)
+    this._assertNotForgotten(edge.dstId)
     const now = edge.updatedAtMs ?? Date.now()
     const id = edge.id || `${edge.srcId}:${edge.relation}:${edge.dstId}`
     this.db.prepare(`
@@ -1216,7 +1272,11 @@ export class CloudStore {
 
   appendForensicEvent(ev) {
     const id = ev.eventId || `for_${crypto.randomUUID()}`
+    this._assertNotForgotten(id)
     const trustTier = normalizeTrustTier(ev.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
+    const tierRank = TAINT_RANK[trustTier] ?? 1
+    const numericTaint = Number(ev.taintLevel)
+    const taintLevel = Number.isFinite(numericTaint) ? Math.max(tierRank, numericTaint) : tierRank
     const res = this.db.prepare(`
       INSERT OR IGNORE INTO forensic_events (event_id, event_type, compartment, origin_node, trust_tier, taint_level, payload_json, hlc_ts, created_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1226,7 +1286,7 @@ export class CloudStore {
       ev.compartment || 'GENERAL',
       ev.originNode || 'cloud',
       trustTier,
-      ev.taintLevel ?? (TAINT_RANK[trustTier] ?? 1),
+      taintLevel,
       JSON.stringify(ev.payload || {}),
       ev.hlcTs || '',
       ev.createdAtMs ?? Date.now(),
@@ -1252,6 +1312,9 @@ export class CloudStore {
 
   recordDelivery(d) {
     const id = d.id || `del_${crypto.randomUUID()}`
+    this._assertNotForgotten(id)
+    this._assertNotForgotten(d.approvalId)
+    this._assertNotForgotten(d.missionId)
     const now = d.createdAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO deliveries (id, channel, target, mission_id, approval_id, level, body, external_message_id, status, error_text, created_at_ms, sent_at_ms)
@@ -1297,6 +1360,8 @@ export class CloudStore {
 
   upsertApproval(ap) {
     const id = ap.id || `apr_${crypto.randomUUID().slice(0, 8)}`
+    this._assertNotForgotten(id)
+    this._assertNotForgotten(ap.missionId)
     const now = ap.updatedAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO approvals (
@@ -1410,6 +1475,7 @@ export class CloudStore {
   }
 
   saveSoulDocument(doc) {
+    this._assertNotForgotten(doc.docId || 'SOUL.md')
     const now = doc.updatedAtMs ?? Date.now()
     const content = String(doc.content ?? '')
     const hash = doc.sha256 || sha256(content)
@@ -1459,6 +1525,7 @@ export class CloudStore {
   }
 
   upsertDailyTask(task) {
+    this._assertNotForgotten(task.taskId)
     const now = task.updatedAtMs ?? Date.now()
     this.db.prepare(`
       INSERT INTO daily_tasks (task_id, date_key, title, notes, status, priority, schedule_json, tags_json, hlc_ts, field_hlcs_json, origin_node, updated_at_ms)

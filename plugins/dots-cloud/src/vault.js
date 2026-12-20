@@ -118,7 +118,7 @@ export function containsBankCardPan(text) {
   if (typeof text !== 'string' || text.length < 13) return false
   // Require non-alphanumeric boundaries so a digit run inside a random hex/API token
   // is not mistaken for a standalone bank card PAN.
-  const candidates = text.match(/(?<![A-Za-z0-9])(?:\d[ -]?){13,19}(?![A-Za-z0-9])/g)
+  const candidates = text.match(/(?<![A-Za-z0-9_])(?:\d[ -]?){13,19}(?![A-Za-z0-9_])/g)
   if (!candidates) return false
   for (const raw of candidates) {
     const digits = raw.replace(/\D/g, '')
@@ -269,22 +269,23 @@ export class RedactionEngine {
 
   registerSecret(value) {
     const seen = new WeakSet()
-    const visit = (val, depth) => {
-      if (depth > 8 || val === null || val === undefined) return
+    const stack = [value]
+    while (stack.length > 0) {
+      const val = stack.pop()
+      if (val === null || val === undefined) continue
       if (typeof val === 'string') {
         if (val.length >= 6) this._secrets.add(val)
-        return
+        continue
       }
-      if (typeof val !== 'object') return
-      if (seen.has(val)) return
+      if (typeof val !== 'object') continue
+      if (seen.has(val)) continue
       seen.add(val)
       if (Array.isArray(val)) {
-        for (const item of val) visit(item, depth + 1)
-        return
+        for (const item of val) stack.push(item)
+        continue
       }
-      for (const v of Object.values(val)) visit(v, depth + 1)
+      for (const v of Object.values(val)) stack.push(v)
     }
-    visit(value, 0)
   }
 
   clear() {

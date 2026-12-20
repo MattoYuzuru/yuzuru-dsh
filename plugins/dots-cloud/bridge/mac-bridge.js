@@ -880,11 +880,11 @@ export class MacLaptopBridge extends EventEmitter {
     if (this._syncing) return { skipped: true, reason: 'already_syncing' }
     this._syncing = true
     const now = this.nowFn()
-
-    const ready = this.outbox.getReady(200, now)
-    const keys = ready.map(m => m.idempotencyKey)
+    let keys = []
 
     try {
+      const ready = this.outbox.getReady(200, now)
+      keys = ready.map(m => m.idempotencyKey)
       if (this.activeTransport === 'offline' || this.activeTransport === 'disconnected') {
         await this.resolveTransport()
       }

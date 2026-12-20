@@ -152,6 +152,18 @@ test('Config loader: portable loopback defaults, full YAML parsing, env override
     () => loadRuntimeConfig({ env: { DSH_DOTS_CONFIG: path.join(REPO_DIR, 'does-not-exist.yaml') } }),
     /Config file not found/,
   )
+  // Quoted YAML boolean-looking strings must not become truthy.
+  const quoteTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-config-quoted-'))
+  try {
+    const quotedConfig = path.join(quoteTmp, 'dots.yaml')
+    fs.writeFileSync(quotedConfig, 'steel:\n  enabled: "false"\nllm:\n  allowCashFallback: "false"\ndreamer:\n  enabled: "false"\n')
+    const quoted = loadRuntimeConfig({ env: {}, configPath: quotedConfig })
+    assert.equal(quoted.steel.enabled, false)
+    assert.equal(quoted.llm.allowCashFallback, false)
+    assert.equal(quoted.dreamer.enabled, false)
+  } finally {
+    fs.rmSync(quoteTmp, { recursive: true, force: true })
+  }
 
   // Bind parsing and loopback enforcement.
   assert.deepEqual(parseBind('127.0.0.1:4000'), { host: '127.0.0.1', port: 4000 })

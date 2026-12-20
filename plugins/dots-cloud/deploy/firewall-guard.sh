@@ -193,8 +193,10 @@ echo "[firewall-guard] Verified DOCKER-USER rules blocking unsolicited ${PUBLIC_
 
 # Network-layer SSRF containment for the Steel sidecar: browser_egress containers may reach
 # public internet destinations, but never loopback, RFC1918, CGNAT, link-local metadata,
-# documentation/benchmarking or reserved/multicast destinations. This blocks DNS rebinding,
-# dynamic redirects, meta-refresh and JS navigation inside Chromium regardless of app checks.
+# documentation/benchmarking or reserved/multicast destinations. DOCKER-USER rules stop
+# forwarded private destinations; an INPUT rule stops host-local delivery (bridge gateway,
+# host LAN/VPN or 0.0.0.0 services). Return traffic for connections initiated by the brain
+# (brain -> Steel) is allowed via conntrack ESTABLISHED,RELATED above the DROP rules.
 if [[ "$BROWSER_EGRESS_GUARD" == "true" ]]; then
   validate_ipv4_cidr "$BROWSER_SUBNET"
   for dest in \
@@ -203,7 +205,11 @@ if [[ "$BROWSER_EGRESS_GUARD" == "true" ]]; then
     198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4; do
     ensure_rule DOCKER-USER -s "$BROWSER_SUBNET" -d "$dest" -j DROP
   done
-  echo "[firewall-guard] Verified browser egress restriction: ${BROWSER_SUBNET} -> private/metadata/reserved destinations DROP"
+  # Keep replies to brain-initiated requests working; insert after drops so it sits above them.
+  ensure_rule DOCKER-USER -s "$BROWSER_SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  # Containers must not reach host-local listeners (bridge gateway, host LAN/VPN, 0.0.0.0).
+  ensure_rule INPUT -s "$BROWSER_SUBNET" -j DROP
+  echo "[firewall-guard] Verified browser egress restriction: ${BROWSER_SUBNET} -> private/metadata/reserved DROP, host-local INPUT DROP"
 fi
 
 # Optional host-specific VPN forward-chain allowance (opt-in via three env variables).
