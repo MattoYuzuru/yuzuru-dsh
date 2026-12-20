@@ -433,11 +433,13 @@ export class MacLaptopBridge extends EventEmitter {
 
     this.capabilities = opts.capabilities || [
       { id: 'local.fs', roots: this.allowedFsRoots, healthy: this.allowedFsRoots.length > 0 },
-      { id: 'local.siyuan', endpoint: 'http://127.0.0.1:6806', healthy: true },
-      { id: 'local.agent_chrome', cdp: 'http://127.0.0.1:9223', healthy: true },
-      { id: 'local.cua', provider: 'peekaboo', requires_unlocked_screen: true, healthy: true },
-      { id: 'local.voice', stt: 'voice-whisper', tts: 'apple-silicon', healthy: true },
-      { id: 'local.cli_agents', agents: ['codex', 'antigravity', 'claude-code', 'ollama'], healthy: true },
+      // Placeholder capabilities are advertised unhealthy until a real handler is supplied
+      // via opts.handlers/opts.capabilities; prevents false "completed" missions.
+      { id: 'local.siyuan', endpoint: 'http://127.0.0.1:6806', healthy: false },
+      { id: 'local.agent_chrome', cdp: 'http://127.0.0.1:9223', healthy: false },
+      { id: 'local.cua', provider: 'peekaboo', requires_unlocked_screen: true, healthy: false },
+      { id: 'local.voice', stt: 'voice-whisper', tts: 'apple-silicon', healthy: false },
+      { id: 'local.cli_agents', agents: ['codex', 'antigravity', 'claude-code', 'ollama'], healthy: false },
       { id: 'local.telegram', endpoint: this.localTelegramMcpUrl, healthy: true },
     ]
 
@@ -501,12 +503,18 @@ export class MacLaptopBridge extends EventEmitter {
           throw new Error(`local.fs path outside allowed roots: ${target}`)
         }
         if (action === 'read' || action === 'read_file') {
-          const stat = fs.statSync(realTarget)
-          if (!stat.isFile()) throw new Error('local.fs read target is not a regular file')
-          if (stat.size > MAX_LOCAL_FS_READ_BYTES) {
-            throw new Error(`local.fs read target exceeds ${MAX_LOCAL_FS_READ_BYTES} bytes`)
+          const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)
+          const fd = fs.openSync(realTarget, flags)
+          try {
+            const stat = fs.fstatSync(fd)
+            if (!stat.isFile()) throw new Error('local.fs read target is not a regular file')
+            if (stat.size > MAX_LOCAL_FS_READ_BYTES) {
+              throw new Error(`local.fs read target exceeds ${MAX_LOCAL_FS_READ_BYTES} bytes`)
+            }
+            return { path: realTarget, content: fs.readFileSync(fd).toString('utf8') }
+          } finally {
+            try { fs.closeSync(fd) } catch {}
           }
-          return { path: realTarget, content: fs.readFileSync(realTarget, 'utf8') }
         }
         if (action === 'list' || action === 'ls') {
           return { path: realTarget, entries: fs.readdirSync(realTarget) }
@@ -522,14 +530,14 @@ export class MacLaptopBridge extends EventEmitter {
         const res = await client.callTool(action, args || {})
         return res.raw
       },
-      'local.siyuan': async (action, args) => ({ ok: true, provider: 'siyuan', action, args }),
-      'local.agent_chrome': async (action, args) => ({ ok: true, provider: 'agent_chrome', action, args }),
+      'local.siyuan': async () => { throw new Error('local.siyuan handler is not implemented in the default bridge; provide a custom handler') },
+      'local.agent_chrome': async () => { throw new Error('local.agent_chrome handler is not implemented in the default bridge; provide a custom handler') },
       'local.cua': async (action, args) => {
         if (!this.screenUnlocked) throw new Error('Screen is locked; CUA blocked')
-        return { ok: true, provider: 'peekaboo', action, args }
+        throw new Error('local.cua handler is not implemented in the default bridge; provide a custom handler')
       },
-      'local.voice': async (action, args) => ({ ok: true, provider: 'voice-whisper', action, args }),
-      'local.cli_agents': async (action, args) => ({ ok: true, provider: 'cli_agents', action, args }),
+      'local.voice': async () => { throw new Error('local.voice handler is not implemented in the default bridge; provide a custom handler') },
+      'local.cli_agents': async () => { throw new Error('local.cli_agents handler is not implemented in the default bridge; provide a custom handler') },
     }
   }
 

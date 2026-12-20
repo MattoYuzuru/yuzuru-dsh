@@ -26,7 +26,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DEFAULT_BRIDGE_AUTH_FILE, ensureBridgeAuth } from '../src/auth.js'
-import { classifySecret, encryptVaultEnvelope, RedactionEngine } from '../src/vault.js'
+import { classifySecret, encryptVaultEnvelope, RedactionEngine, TIER_C2_ALLOWED_KEYS } from '../src/vault.js'
 
 const PROVIDER_TO_VAULT_KEY = Object.freeze({
   deepseek: 'deepseek_api_key',
@@ -515,9 +515,18 @@ export function extractAllowlistedSecrets(parsedYaml, {
     if (isOAuthGrantObject(v)) {
       // OAuth grants for CLI subscriptions (codex, claude-code, antigravity, chatgpt, browser-session)
       // MUST be recorded as candidates so DLP logs their hard Tier C3 block!
-      const grantKey = candidates[`${slug}_oauth`]
-        ? `${lowerK.replace(/[^a-z0-9_-]+/g, '_')}_oauth`
-        : `${slug}_oauth`
+      const canonicalSlug = slug.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+      const canonicalGrantKey = canonicalSlug.endsWith('_oauth') ? canonicalSlug : `${canonicalSlug}_oauth`
+      let grantKey
+      if (TIER_C2_ALLOWED_KEYS.has(canonicalGrantKey)) {
+        grantKey = canonicalGrantKey
+      } else if (slug.endsWith('_oauth')) {
+        grantKey = slug
+      } else if (candidates[`${slug}_oauth`]) {
+        grantKey = `${lowerK.replace(/[^a-z0-9_-]+/g, '_')}_oauth`
+      } else {
+        grantKey = `${slug}_oauth`
+      }
       addCandidate(grantKey, v)
       return
     }

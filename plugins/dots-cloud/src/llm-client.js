@@ -101,7 +101,12 @@ export function buildKvCacheSafeInjectPlan({
 
   // Tier 3: Volatile tail injection (recalled T0/T1/T2_CONFIRMED memories + current task)
   const tailParts = []
-  const safeMemories = recalledMemories.filter(m => m && m.trustTier !== 'T2_PROPOSED' && m.status !== 'revoked' && m.status !== 'forgotten')
+  const safeMemories = recalledMemories.filter(m => m
+    && m.trustTier !== 'T2_PROPOSED'
+    && m.trustTier !== 'T3_EXTERNAL_UNTRUSTED'
+    && Number(m.taintLevel ?? 0) < 4
+    && m.status !== 'revoked'
+    && m.status !== 'forgotten')
   if (safeMemories.length > 0) {
     const memLines = safeMemories.map(m => `- (${m.trustTier}|${m.compartment}) ${m.l0Abstract || m.content}`)
     tailParts.push(`<recalled_memory>\n${memLines.join('\n')}\n</recalled_memory>`)
@@ -136,7 +141,41 @@ export class CloudLlmClient {
     this.dailyCashBudgetUsd = Number(opts.dailyCashBudgetUsd ?? 1.5)
     this.fetchFn = opts.fetchFn || globalThis.fetch
     this.timeoutMs = opts.timeoutMs ?? 45_000
+    this.nowFn = opts.nowFn || (() => Date.now())
     this.spentCashTodayUsd = 0
+    this.spentCashDay = this._dayKey()
+    this.getPersistedSpent = typeof opts.getPersistedSpent === 'function' ? opts.getPersistedSpent : null
+    this.persistSpent = typeof opts.persistSpent === 'function' ? opts.persistSpent : null
+    this._syncPersistedSpend()
+  }
+
+  _dayKey() {
+    return new Date(this.nowFn()).toISOString().slice(0, 10)
+  }
+
+  _rolloverCashBudget() {
+    const today = this._dayKey()
+    if (today !== this.spentCashDay) {
+      this.spentCashDay = today
+      this.spentCashTodayUsd = 0
+    }
+    this._syncPersistedSpend()
+  }
+
+  _syncPersistedSpend() {
+    if (!this.getPersistedSpent) return
+    const persisted = Number(this.getPersistedSpent(this.spentCashDay))
+    if (Number.isFinite(persisted) && persisted > this.spentCashTodayUsd) {
+      this.spentCashTodayUsd = persisted
+    }
+  }
+
+  _hasValidPricing(route) {
+    const inCost = route?.costPer1kIn
+    const outCost = route?.costPer1kOut
+    return inCost !== undefined && inCost !== null && outCost !== undefined && outCost !== null
+      && Number.isFinite(Number(inCost)) && Number(inCost) >= 0
+      && Number.isFinite(Number(outCost)) && Number(outCost) >= 0
   }
 
   _redactText(text) {
@@ -187,11 +226,14 @@ export class CloudLlmClient {
    * Select ordered eligible routes honoring `subscription_first` and the cash API gate.
    */
   selectRoutes({ preferredRouteId = null, allowCash = this.allowCashFallback } = {}) {
+    this._rolloverCashBudget()
     const available = this.routes.filter((r) => {
       const key = this._resolveRouteKey(r)
       if (!key) return false
       if (r.tier === 'cash') {
         if (!allowCash) return false
+        // Metered routes without explicit pricing cannot be budgeted safely -> exclude.
+        if (!this._hasValidPricing(r)) return false
         if (this.spentCashTodayUsd >= this.dailyCashBudgetUsd) return false
       }
       return true
@@ -218,9 +260,10 @@ export class CloudLlmClient {
     temperature = 0.2,
     maxTokens = 1024,
     preferredRouteId = null,
-    allowCash = this.allowCashFallback,
   }) {
-    const candidates = this.selectRoutes({ preferredRouteId, allowCash })
+    // Cash spending is enabled exclusively by server/config construction, never by a mission payload.
+    this._rolloverCashBudget()
+    const candidates = this.selectRoutes({ preferredRouteId, allowCash: this.allowCashFallback })
     if (candidates.length === 0) {
       const err = new Error('No eligible LLM route available (check subscription keys or cash gate)')
       err.code = 'LLM_NO_ELIGIBLE_ROUTE'
@@ -241,7 +284,9 @@ export class CloudLlmClient {
         const costUsd = ((res.tokensIn / 1000) * (route.costPer1kIn || 0))
           + ((res.tokensOut / 1000) * (route.costPer1kOut || 0))
         if (route.tier === 'cash') {
+          this._rolloverCashBudget()
           this.spentCashTodayUsd += costUsd
+          if (this.persistSpent) this.persistSpent(this.spentCashDay, this.spentCashTodayUsd)
         }
 
         return {

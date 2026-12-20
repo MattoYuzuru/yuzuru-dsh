@@ -19,10 +19,21 @@ import { TAINT_RANK, TRUST_TIERS } from './store.js'
 export const DENIED_CLOUD_COMPARTMENTS = new Set([
   'ownerlocalonly',
   'owner_local_only',
+  'ownerlocal',
+  'owner_only',
   'confidential_nda',
   'secret_no_memory',
   'mac_only',
 ])
+
+/** Canonicalize separator/case variants (`MAC-ONLY`, `Secret No Memory`, `mac.only`). */
+function canonicalToken(value) {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
 
 const STATUS_LATTICE = Object.freeze({
   active: 0,
@@ -102,20 +113,27 @@ export class HybridLogicalClock {
 // ---------- Compartment Privacy Filter ----------
 
 export function isMacOnlyCompartment(compartment, payload = {}) {
-  const syncPolicy = String(payload?.syncPolicy || payload?.sync_policy || '').trim().toLowerCase()
+  const syncPolicy = canonicalToken(payload?.syncPolicy || payload?.sync_policy || '')
   if (syncPolicy === 'mac_only' || syncPolicy === 'owner_local_only') return true
-  if (payload?.ownerLocalOnly === true || payload?.owner_local_only === true) return true
+  if (syncPolicy.startsWith('mac_only') || syncPolicy.includes('owner_local_only')) return true
+  const ownerFlag = payload?.ownerLocalOnly ?? payload?.owner_local_only
+  if (ownerFlag === true || ownerFlag === 1) return true
+  if (typeof ownerFlag === 'string' && ['true', 'yes', 'on', '1'].includes(ownerFlag.trim().toLowerCase())) return true
 
-  const comp = String(compartment || payload?.compartment || '').trim().toLowerCase()
+  const comp = canonicalToken(compartment || payload?.compartment || '')
   if (!comp) return false
   for (const denied of DENIED_CLOUD_COMPARTMENTS) {
-    if (comp === denied || comp.startsWith(`${denied}/`) || comp.includes(`/${denied}`) || comp.includes(denied)) {
+    const deniedCanonical = canonicalToken(denied)
+    if (comp === deniedCanonical || comp.startsWith(`${deniedCanonical}_`) || comp.endsWith(`_${deniedCanonical}`) || comp.includes(deniedCanonical)) {
       return true
     }
   }
-  const confidentiality = String(payload?.confidentiality || '').trim().toLowerCase()
+  const confidentiality = canonicalToken(payload?.confidentiality || '')
   if (confidentiality && DENIED_CLOUD_COMPARTMENTS.has(confidentiality)) {
     return true
+  }
+  for (const denied of DENIED_CLOUD_COMPARTMENTS) {
+    if (confidentiality.includes(canonicalToken(denied))) return true
   }
   return false
 }

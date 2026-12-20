@@ -17,6 +17,8 @@ set -euo pipefail
 
 PUBLIC_IF="${DSH_DOTS_PUBLIC_IF:-}"
 DOTS_SUBNETS_CSV="${DSH_DOTS_PROTECTED_SUBNETS:-${DSH_DOTS_DOCKER_SUBNET:-172.30.42.0/24},${DSH_DOTS_BROWSER_SUBNET:-172.30.43.0/24}}"
+BROWSER_SUBNET="${DSH_DOTS_BROWSER_SUBNET:-172.30.43.0/24}"
+BROWSER_EGRESS_GUARD="${DSH_DOTS_BROWSER_EGRESS_GUARD:-true}"
 DOTS_BRAIN_IP="${DSH_DOTS_BRAIN_IP:-172.30.42.10}"
 NF_TABLE="${DSH_DOTS_NFT_TABLE:-}"
 NF_CHAIN="${DSH_DOTS_NFT_CHAIN:-}"
@@ -188,6 +190,21 @@ for subnet in "${SUBNETS[@]}"; do
 done
 
 echo "[firewall-guard] Verified DOCKER-USER rules blocking unsolicited ${PUBLIC_IF} -> ${DOTS_SUBNETS_CSV}"
+
+# Network-layer SSRF containment for the Steel sidecar: browser_egress containers may reach
+# public internet destinations, but never loopback, RFC1918, CGNAT, link-local metadata,
+# documentation/benchmarking or reserved/multicast destinations. This blocks DNS rebinding,
+# dynamic redirects, meta-refresh and JS navigation inside Chromium regardless of app checks.
+if [[ "$BROWSER_EGRESS_GUARD" == "true" ]]; then
+  validate_ipv4_cidr "$BROWSER_SUBNET"
+  for dest in \
+    0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 \
+    172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 \
+    198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4; do
+    ensure_rule DOCKER-USER -s "$BROWSER_SUBNET" -d "$dest" -j DROP
+  done
+  echo "[firewall-guard] Verified browser egress restriction: ${BROWSER_SUBNET} -> private/metadata/reserved destinations DROP"
+fi
 
 # Optional host-specific VPN forward-chain allowance (opt-in via three env variables).
 if [[ -n "$NF_TABLE" && -n "$NF_CHAIN" && -n "$NF_IFACES_CSV" ]]; then

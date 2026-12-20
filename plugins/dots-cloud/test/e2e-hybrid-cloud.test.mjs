@@ -155,7 +155,7 @@ test('Full E2E: self-hosted cloud Dot Brain + Mock Telegram MCP + Mock Steel + R
     maxSessions: 2,
     dnsLookup: async () => [{ address: '93.184.216.34' }],
     // Deterministic redirect probe (no external network in tests).
-    redirectProbeFetch: async () => ({ status: 200, headers: new Headers(), body: null }),
+    redirectProbeRequest: async () => ({ status: 200, location: null }),
   })
   const llmClient = new CloudLlmClient({
     vault,

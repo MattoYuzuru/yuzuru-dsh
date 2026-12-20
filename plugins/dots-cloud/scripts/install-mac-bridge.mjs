@@ -229,6 +229,8 @@ export function renderBridgePlist(rawOpts = {}) {
     <string>${xmlEscape(cfg.cloudUrl)}</string>
 ${optionalEnvXml}    <key>DSH_DOTS_SSH_LOCAL_PORT</key>
     <string>${xmlEscape(String(cfg.sshLocalPort))}</string>
+    <key>DSH_DOTS_SSH_REMOTE_PORT</key>
+    <string>${xmlEscape(String(cfg.sshRemotePort ?? 3840))}</string>
     <key>DSH_DOTS_BRIDGE_HTTP_PORT</key>
     <string>${xmlEscape(String(cfg.httpPort))}</string>
     <key>DSH_DOTS_BRIDGE_DATA_DIR</key>

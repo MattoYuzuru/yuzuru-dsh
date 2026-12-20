@@ -39,6 +39,7 @@ export class BridgeHub extends EventEmitter {
     this.telegramMode = opts.telegramMode || 'auto'
     this.nodeId = opts.nodeId || 'cloud'
     this.peerNodeId = opts.peerNodeId || 'peer'
+    this.activeMissionIds = opts.activeMissionIds || new Set()
 
     /** @type {Map<string, { ws: import('./ws.js').WebSocketConnection, nodeId: string, state: 'online'|'draining'|'offline', capabilities: Map<string, any>, screenUnlocked: boolean, batteryPct: number|null, acPower: boolean|null, bridgeVersion: string, connectedAtMs: number, lastHeartbeatMs: number, activeRpcs: number }>} */
     this.nodes = new Map()
@@ -414,6 +415,12 @@ export class BridgeHub extends EventEmitter {
       throw err
     }
 
+    if (node.activeRpcs >= this.maxConcurrentLocalRpcs) {
+      const err = new Error(`Bridge node ${node.nodeId} reached maxConcurrentLocalRpcs (${this.maxConcurrentLocalRpcs})`)
+      err.code = 'BRIDGE_RPC_LIMIT'
+      throw err
+    }
+
     const callId = `rpc_${crypto.randomUUID()}`
     const effectiveEpoch = fencingEpoch ?? this.getCurrentFencingEpoch()
     const effectiveIdem = idempotencyKey || `${missionId || callId}:step_${stepIndex}:epoch_${effectiveEpoch}`
@@ -583,8 +590,14 @@ export class BridgeHub extends EventEmitter {
           summary.details.push({ missionId: mission.id, outcome: 'deferred', reason: !node ? 'capability_not_ready' : 'concurrency_cap' })
           continue
         }
+        if (this.activeMissionIds.has(mission.id)) {
+          summary.deferred += 1
+          summary.details.push({ missionId: mission.id, outcome: 'deferred', reason: 'mission_already_active' })
+          continue
+        }
 
         inFlight += 1
+        this.activeMissionIds.add(mission.id)
         this.store.upsertMission({
           ...mission,
           status: 'running',
@@ -649,6 +662,7 @@ export class BridgeHub extends EventEmitter {
           }
         } finally {
           inFlight -= 1
+          this.activeMissionIds.delete(mission.id)
         }
       }
     } finally {

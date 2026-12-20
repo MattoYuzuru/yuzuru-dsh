@@ -269,7 +269,7 @@ export class CloudRunner {
     this._started = false
     this._pollingTg = false
     this._ticking = false
-    this._activeMissionIds = new Set()
+    this._activeMissionIds = opts.activeMissionIds || new Set()
   }
 
   start({ schedulerIntervalMs = 10_000, telegramPollIntervalMs = null, dreamerCheckIntervalMs = 60_000 } = {}) {
@@ -322,6 +322,7 @@ export class CloudRunner {
 
   async _tickSchedulerInner() {
     const now = this.nowFn()
+    this.store.resumeDueSnoozedApprovals(now)
     const triggers = this.store.listTriggers(true)
     const fired = []
 
@@ -330,9 +331,18 @@ export class CloudRunner {
       const bot = this.store.getBot(trig.botId)
       if (!bot || !bot.enabled) continue
 
-      const intervalMs = Number(trig.spec?.intervalMs || bot.intervalMs || 0)
+      const spec = trig.spec || {}
+      const intervalMs = Number(spec.intervalMs ?? bot.intervalMs ?? 0)
+      const isOneShot = spec.oneShot === true || spec.once === true || trig.kind === 'once' || trig.kind === 'one-shot'
+      // Never fire a trigger that has no real interval/one-shot schedule (e.g. a cron-like
+      // trigger whose cron expression is not evaluated); firing every tick would be a storm.
+      if (!(intervalMs > 0) && !isOneShot) continue
+      if (isOneShot && trig.lastFiredAtMs != null) continue
+      if (spec.oneShot === false && trig.kind === 'once') continue
+
       this.store.upsertTrigger({
         ...trig,
+        enabled: isOneShot ? false : trig.enabled,
         lastFiredAtMs: now,
         nextFireAtMs: intervalMs > 0 ? now + intervalMs : null,
         updatedAtMs: now,
@@ -496,7 +506,6 @@ export class CloudRunner {
         llmOut = await this.llmClient.complete({
           messages,
           preferredRouteId: mission.payload?.preferredRouteId || null,
-          allowCash: mission.payload?.allowCash,
         })
       }
 
@@ -629,6 +638,7 @@ export class CloudRunner {
     const processed = []
 
     try {
+      this.store.resumeDueSnoozedApprovals(this.nowFn())
       const lastId = this.store.getKv('telegram_last_message_id', 0)
       const { messages, nextAfterId, via } = await this.telegramClient.pollMessages({ afterId: lastId || null })
       const sentIds = new Set(
@@ -770,14 +780,25 @@ export class CloudRunner {
     if (!Array.isArray(allowedRaw) || allowedRaw.length === 0) return true
     const allowed = new Set(allowedRaw.map(v => String(v).trim().toLowerCase().replace(/^@/, '')).filter(Boolean))
     if (allowed.size === 0) return true
+    // Only immutable numeric sender IDs and explicit username fields are trusted.
+    // Free-form display names (`sender`, `from.name`, `name`) are mutable/spoofable.
     const candidates = []
-    for (const field of ['sender', 'sender_username', 'username', 'from', 'sender_id', 'senderId', 'from_id', 'fromId', 'user_id', 'userId']) {
+    for (const field of ['sender_id', 'senderId', 'senderID', 'from_id', 'fromId', 'fromID', 'user_id', 'userId', 'userID']) {
       const value = msg?.[field]
       if (value !== undefined && value !== null && typeof value !== 'object') candidates.push(value)
-      if (value && typeof value === 'object') {
-        for (const sub of ['id', 'username', 'name']) {
-          if (value[sub] !== undefined && value[sub] !== null) candidates.push(value[sub])
-        }
+    }
+    for (const container of [msg?.from, msg?.sender]) {
+      if (container && typeof container === 'object') {
+        if (container.id !== undefined && container.id !== null) candidates.push(container.id)
+      }
+    }
+    for (const field of ['username', 'sender_username', 'senderUsername']) {
+      const value = msg?.[field]
+      if (typeof value === 'string' && value.trim() !== '') candidates.push(value)
+    }
+    for (const container of [msg?.from, msg?.sender]) {
+      if (container && typeof container === 'object' && typeof container.username === 'string' && container.username.trim() !== '') {
+        candidates.push(container.username)
       }
     }
     return candidates.some(v => allowed.has(String(v).trim().toLowerCase().replace(/^@/, '')))

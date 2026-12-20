@@ -121,6 +121,9 @@ export function ensureBridgeAuth({
   let hmacSecret = (typeof existing.dsh_dots_hmac_secret === 'string' && existing.dsh_dots_hmac_secret.trim())
     ? existing.dsh_dots_hmac_secret.trim()
     : (fromFile.dsh_dots_hmac_secret || null)
+  const bridgePubkey = (typeof existing.dsh_dots_bridge_pubkey === 'string' && existing.dsh_dots_bridge_pubkey.trim())
+    ? existing.dsh_dots_bridge_pubkey.trim()
+    : (fromFile.dsh_dots_bridge_pubkey || null)
 
   let generatedAuthToken = false
   let generatedHmacSecret = false
@@ -148,7 +151,7 @@ export function ensureBridgeAuth({
       saveBridgeAuthFileAtomic(authFile, {
         dsh_dots_auth_token: authToken,
         dsh_dots_hmac_secret: hmacSecret,
-        ...(existing.dsh_dots_bridge_pubkey ? { dsh_dots_bridge_pubkey: existing.dsh_dots_bridge_pubkey } : {}),
+        ...(bridgePubkey ? { dsh_dots_bridge_pubkey: bridgePubkey } : {}),
       })
       persisted = true
     }
@@ -157,6 +160,7 @@ export function ensureBridgeAuth({
   return {
     dsh_dots_auth_token: authToken,
     dsh_dots_hmac_secret: hmacSecret,
+    ...(bridgePubkey ? { dsh_dots_bridge_pubkey: bridgePubkey } : {}),
     loadedFromFile: Boolean(fromFile.dsh_dots_auth_token || fromFile.dsh_dots_hmac_secret),
     generated,
     persisted,

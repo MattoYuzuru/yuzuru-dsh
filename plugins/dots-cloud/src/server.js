@@ -68,6 +68,7 @@ export function createDotsCloudServer(opts = {}) {
   const store = opts.store || new CloudStore(opts.dbPath || ':memory:')
   const nodeId = config?.server?.nodeId || 'cloud'
   const peerNodeId = config?.peerNodeId || 'peer'
+  const activeMissionIds = new Set()
   const syncEngine = opts.syncEngine || new SyncEngine(store, {
     nodeId,
     nowFn,
@@ -79,6 +80,7 @@ export function createDotsCloudServer(opts = {}) {
     telegramMode: config?.telegram?.mode || 'auto',
     nodeId,
     peerNodeId,
+    activeMissionIds,
   })
 
   const telegramClient = opts.telegramClient !== undefined
@@ -101,6 +103,9 @@ export function createDotsCloudServer(opts = {}) {
         routingPolicy: config?.llm?.routingPolicy || 'subscription_first',
         allowCashFallback: config?.llm?.allowCashFallback === true,
         dailyCashBudgetUsd: config?.llm?.dailyCashBudgetUsd ?? 1.5,
+        nowFn,
+        getPersistedSpent: (dayKey) => Number(store.getKv(`llm_cash_spent_usd:${dayKey}`, 0) || 0),
+        persistSpent: (dayKey, spentUsd) => store.setKv(`llm_cash_spent_usd:${dayKey}`, Number(spentUsd) || 0, nowFn()),
       })
 
   const steelClient = opts.steelClient !== undefined
@@ -123,6 +128,7 @@ export function createDotsCloudServer(opts = {}) {
     config,
     nodeId,
     redactor: vault.redactor,
+    activeMissionIds,
     nowFn,
   })
 
@@ -440,7 +446,19 @@ export function createDotsCloudServer(opts = {}) {
 
   // Authenticated RFC 6455 WebSocket upgrade for Mac Laptop Bridge
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url || '/', 'http://localhost')
+    if (isRateLimited(req)) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    let url
+    try {
+      url = new URL(req.url || '/', 'http://localhost')
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+      socket.destroy()
+      return
+    }
     if (url.pathname !== '/api/bridge/ws') {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
       socket.destroy()
@@ -448,10 +466,12 @@ export function createDotsCloudServer(opts = {}) {
     }
     const authResult = authenticator.verify(req, '')
     if (!authResult.ok) {
+      recordAuthFailure(req)
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       socket.destroy()
       return
     }
+    clearAuthFailures(req)
     bridgeHub.handleUpgrade(req, socket, head)
   })
 

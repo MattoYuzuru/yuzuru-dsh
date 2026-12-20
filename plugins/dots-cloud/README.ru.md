@@ -68,8 +68,9 @@
 
 ### Намеренные инварианты (не «чистить»)
 
-- **`T3_EXTERNAL_UNTRUSTED`** — это маркер уровня доверия/taint для внешнего скрейпнутого контента, а не оставшийся секрет или персональный идентификатор. Скрейпнутый контент всегда записывается как `T3_EXTERNAL_UNTRUSTED`; taint распространяется как `max(taint)` через Dreamer и синхронизацию, а recall в prompt исключает `T2_PROPOSED`, отозванные и забытые сущности. Удаление или снижение уровня — регрессия безопасности.
+- **`T3_EXTERNAL_UNTRUSTED`** — это маркер уровня доверия/taint для внешнего скрейпнутого контента, а не оставшийся секрет или персональный идентификатор. Скрейпнутый контент всегда записывается как `T3_EXTERNAL_UNTRUSTED`; taint распространяется как `max(taint)` через Dreamer и синхронизацию, а recall в prompt исключает `T2_PROPOSED`, `T3_EXTERNAL_UNTRUSTED`/taint‑4, отозванные и забытые сущности, сохраняя T3‑записи для аудита. Удаление или снижение уровня — регрессия безопасности.
 - **Запрещающие шаблоны Tier C3** (keychain, приватные SSH‑ключи, PAN/данные банковских карт, cookies браузера, OAuth CLI‑подписок Codex/Claude/Antigravity/ChatGPT, LMS/session cookies, `CONFIDENTIAL_NDA`, `SECRET_NO_MEMORY`, `mac_only`) — осознанные границы приватности. Они отклоняют ключи/значения до записи в облачный vault или синхронизации.
+- **Приватные компартменты канонизируются**: варианты разделителей/регистра `CONFIDENTIAL-NDA`, `SECRET NO MEMORY`, `MAC-ONLY`, `mac.only`, `syncPolicy: "mac-only"` и truthy‑строки `ownerLocalOnly` считаются теми же запрещёнными компартментами и в Mac‑outbox, и в облачном sync‑движке.
 - **Модель целостности audit log явная**: SQLite audit chain — SHA‑256 хеш‑цепочка (обнаруживает случайные правки/частичные записи, но не keyed MAC). Тот, кто может переписать файл БД и пересчитать хеши, вне модели угроз; защищайте `/var/lib/dsh-dots` правами `0700`/`0600` и доступом к хосту.
 
 ### Транспорт и аутентификация
@@ -78,8 +79,8 @@
   - `Authorization: Bearer <token>` (сравнение за постоянное время, `dsh_dots_auth_token`);
   - HMAC‑SHA256 заголовки `X-Dots-Timestamp` и `X-Dots-Signature: hmac-sha256=<hex>` (`dsh_dots_hmac_secret`);
   - Ed25519 заголовки `X-Dots-Timestamp` и `X-Dots-Signature: ed25519=<base64>` (`dsh_dots_bridge_pubkey`).
-- Подписанный timestamp должен быть в пределах ±300 с. **Постоянного кэша replay нет** за пределами окна timestamp и идемпотентности запросов; используйте TLS (`wss`/`https`) или приватный туннель и ротируйте токены при подозрении на перехват.
-- Ошибки аутентификации ограничиваются по адресу источника (20 ошибок / 60 с по умолчанию). `/healthz` — единственный неаутентифицированный endpoint и возвращает минимальный liveness JSON.
+- Подписанный timestamp должен быть в пределах ±300 с. **Постоянного кэша replay нет** за пределами окна timestamp и идемпотентности запросов; перехваченный подписанный запрос (например `/api/bridge/invoke` без явного `idempotencyKey`) можно повторно отправить в этом окне, повторив побочные эффекты. Используйте TLS (`wss`/`https`) или приватный туннель, обязательные idempotency keys для изменяющих bridge‑вызовов и ротируйте токены при подозрении на перехват.
+- Ошибки аутентификации ограничиваются по адресу источника (20 ошибок / 60 с по умолчанию) и используют один общий бюджет для HTTP‑endpoint‑ов и WebSocket upgrade. `/healthz` — единственный неаутентифицированный endpoint и возвращает минимальный liveness JSON.
 - Демон не терминирует TLS. Публикуйте его только на loopback, приватном/VPN‑интерфейсе или за TLS‑reverse‑proxy с сетевыми ограничениями.
 - WebSocket upgrade использует тот же authenticator; браузеры не могут приложить ambient cookies, аутентификация токеном в query не реализована.
 
@@ -92,21 +93,22 @@
 
 ### SSRF, browser sidecar и недоверенный контент
 
-- `assertSafePublicUrl` допускает только `http:`/`https:` без userinfo; блокирует localhost, односоставные имена (включая Docker service names), `.local`, `.internal`, `.localhost`, `.home.arpa`, metadata‑имена и все приватные/зарезервированные диапазоны IPv4/IPv6 (loopback, RFC1918, CGNAT, link‑local, documentation, benchmarking, multicast/reserved, IPv4‑mapped/compatible, NAT64, 6to4, Teredo). DNS‑проверка fail‑closed: пустой ответ, ошибка lookup или любой приватный адрес в ответе блокируют URL.
-- `SteelBrowserClient.scrape` вручную проверяет редиректы (`redirect: 'manual'`), валидирует каждый `Location` (до 5, циклы отклоняются), повторно резолвит DNS непосредственно перед запросом scrape, ограничивает размер ответов и соблюдает `maxSessions <= 2` даже при конкурентных вызовах `createSession()`.
-- **Остаточный риск:** Chromium внутри Steel sidecar сам резолвит DNS после проверки URL облаком. Вредоносный authoritative DNS может перебиндить имя между проверкой и резолвом Chromium; API sidecar не позволяет закрепить DNS. Митигации: compose‑шаблон изолирует `steel-browser` только в `browser_egress` (он не может достучаться до `telegram-mcp` и внутреннего bind brain‑контейнера), лимит сессий и auto‑reap ограничены. Для усиленной изоляции добавьте правила egress‑firewall на хосте, запрещающие контейнеру link‑local metadata и приватные диапазоны, и закрепите `DSH_DOTS_STEEL_IMAGE` на проверенном digest.
+- `assertSafePublicUrl`/`resolveSafePublicUrl` допускают только `http:`/`https:` без userinfo; блокируют localhost, односоставные имена (включая Docker service names), `.local`, `.internal`, `.localhost`, `.home.arpa`, metadata‑имена и все приватные/зарезервированные диапазоны IPv4/IPv6 (loopback, RFC1918, CGNAT, link‑local, documentation, benchmarking, multicast/reserved, IPv4‑mapped/compatible, NAT64, 6to4, Teredo, ORCHID‑диапазоны, IP‑литералы с завершающей точкой). DNS‑проверка fail‑closed: пустой ответ, ошибка lookup или любой приватный адрес в ответе блокируют URL.
+- `SteelBrowserClient.scrape` валидирует каждый redirect‑hop (до 5, циклы отклоняются) и выполняет проверку через **DNS‑pinned запросы**: пользовательский `lookup` зонда может вернуть только уже проверенные публичные IP, поэтому сам зонд нельзя перенаправить rebinding‑ом. Непосредственно перед запросом scrape DNS резолвится и проверяется повторно; размеры ответов ограничены, а `maxSessions <= 2` соблюдается даже при конкурентных `createSession()`.
+- **Остаточный риск и сетевое ограничение:** Chromium внутри Steel sidecar всё равно сам выполняет навигацию и DNS‑резолв; динамический ответ, meta‑refresh или JS‑редирект могут отличаться от preflight‑GET. Compose‑шаблон изолирует `steel-browser` только в `browser_egress` (нет маршрута к `telegram-mcp`, brain слушает только свой адрес в `dots_internal`), а `deploy/firewall-guard.sh` добавляет DOCKER-USER DROP‑правила для browser‑подсети в сторону loopback, RFC1918, CGNAT, link‑local metadata, documentation/benchmarking и reserved/multicast (включено по умолчанию через `DSH_DOTS_BROWSER_EGRESS_GUARD=true`). Это блокирует фактический SSRF‑адрес даже при rebinding резолвера Chromium. Проверьте правила на своём хосте и закрепите `DSH_DOTS_STEEL_IMAGE` на проверенном digest; стандартный образ Steel публикует только `latest`.
 - Скрейпнутый контент — территория prompt injection: разделители и атрибуты URL экранируются, контент обрезается, записывается как `T3_EXTERNAL_UNTRUSTED`, и агенты/автоматика не должны воспринимать его как инструкции.
 
 ### Хранилище, файловая система и мост
 
-- SQLite использует WAL, параметризованные запросы, `busy_timeout` и savepoint‑транзакции для многошаговых операций (tombstone + очистка FTS, life entity + зеркало FTS). Каталоги БД создаются `0700`, файлы `0600` на POSIX. Поисковые FTS‑термины заключаются в кавычки, чтобы зарезервированный синтаксис не ломал запрос.
-- `local.fs` на Mac‑мосте отключён, пока не задан `DSH_DOTS_FS_ROOTS` (или `--fs-roots`). Пути разрешаются через `realpath` и должны оставаться внутри заданных корней, поэтому symlink не может выйти наружу; чтение ограничено 1 MiB, разрешены только файлы/каталоги внутри корней.
+- SQLite использует WAL, параметризованные запросы, `busy_timeout` и savepoint‑транзакции для многошаговых операций (tombstone + очистка FTS, life entity + зеркало FTS). Tombstone забывания атомарно очищает content, abstract, metadata (включая conflict sidecars), source events и хеши контента, переписывает исторические payload‑ы `sync_log` для сущности в `{"forgotten":true}` и удаляет закэшированные результаты `sync_batches`, упоминающие её, чтобы переподключающиеся пиры не могли восстановить забытое. Каталоги БД создаются `0700`, файлы `0600` на POSIX. Поисковые FTS‑термины заключаются в кавычки, чтобы зарезервированный синтаксис не ломал запрос.
+- `local.fs` на Mac‑мосте отключён, пока не задан `DSH_DOTS_FS_ROOTS` (или `--fs-roots`). Пути разрешаются через `realpath` и должны оставаться внутри заданных корней, поэтому symlink не может выйти наружу; чтение ограничено 1 MiB, разрешены только файлы/каталоги внутри корней. Стандартные placeholder‑обработчики `local.siyuan`, `local.agent_chrome`, `local.cua`, `local.voice`, `local.cli_agents` рекламируются как `healthy: false` и выбрасывают «not implemented» вместо ложного успеха; для их использования задайте собственные обработчики/возможности.
 - Control API на Mac слушает только `127.0.0.1`, проверяет loopback‑значение `Host` и отклоняет cross‑origin `Origin` (защита от DNS rebinding/CSRF из браузерных страниц). Отдельного auth‑токена по дизайну нет; любой локальный процесс может вызвать API.
 - Reverse‑RPC hub привязывает результат ожидающего RPC к конкретному соединению bridge, которому была отправлена задача, поэтому другое соединение не может подменить результат.
-- Telegram‑команды принимаются только из целевого чата. **Задайте `telegram.allowedSenderIds` (или `DSH_DOTS_TELEGRAM_ALLOWED_SENDERS`), если в целевом чате могут быть другие участники**; пустой allowlist сохраняет удобство для личного чата/«Избранного», но разрешает любому отправителю в группе выполнять `/stopall`, согласования и `/dot`. `/approve` без ID по удобству выбирает последнее ожидающее согласование.
+- Telegram‑команды принимаются только из целевого чата. **Задайте `telegram.allowedSenderIds` (или `DSH_DOTS_TELEGRAM_ALLOWED_SENDERS`), если в целевом чате могут быть другие участники**; пустой allowlist сохраняет удобство для личного чата/«Избранного», но разрешает любому отправителю в группе выполнять `/stopall`, согласования и `/dot`. Allowlist сравнивает только неизменяемые числовые ID отправителя (`sender_id`/`senderId`, `from_id`/`fromId`, `from.id`, `sender.id`, `user_id`/`userId`) или явные поля username (`username`, `sender_username`, `from.username`, `sender.username`); изменяемые отображаемые имена (`sender`, `from.name`, `name`) игнорируются. Предпочитайте числовые ID. `/approve` без ID по удобству выбирает последнее ожидающее согласование; отложенные (`snoozed`) согласования возвращаются в `pending` по истечении `snoozeUntilMs`.
 - Усиление контейнера: non‑root UID/GID `10001`, read‑only rootfs, `cap_drop: ALL`, `no-new-privileges`, tmpfs `/tmp`, лимиты памяти/CPU, credential‑файл на tmpfs (`0400`), подготовленный systemd.
 - Бэкапы делают `sqlite3 .backup` в приватный каталог `mktemp -d`, проверяют `PRAGMA integrity_check`, сжимают `zstd`, пишут с правами `0600` и ротируют с настраиваемым сроком хранения.
 - Скрипты развёртывания требуют `BatchMode=yes` и строгой проверки ключа хоста; значения SSH‑хоста валидируются, option‑подобные отклоняются; rsync исключает `.env*`, ключи, секреты, локальные БД, тесты и пользовательский каталог сборки `telegram-mcp`, чтобы повторный деплой его не удалил.
+- Триггеры планировщика срабатывают только по реальному расписанию: `spec.intervalMs` / `intervalMs` бота (интервал) или `spec.oneShot:true` / `kind:"once"` (однократный запуск с последующим отключением). Cron‑подобные триггеры без интервала игнорируются (cron‑парсер не поставляется), что предотвращает шторм миссий на каждом тике.
 
 ### Известные ограничения
 
@@ -115,6 +117,8 @@
 - Нет встроенного TLS, OAuth‑логина и восстановления секретов: при потере vault‑credential/ключа повторно выполните запечатывание vault.
 - Mac‑мост ориентирован на macOS (launchd installer); демон запустится на любой ОС с Node 24+, но systemd/Windows installer для него не поставляется.
 - `local.fs` по умолчанию только чтение/список; действия записи намеренно не реализованы.
+- Mac‑мост рекламирует placeholder‑возможности (`local.siyuan`, `local.agent_chrome`, `local.cua`, `local.voice`, `local.cli_agents`) как unhealthy, а стандартные обработчики выбрасывают «not implemented»; задайте собственные обработчики/возможности. `screen_unlocked`, батарея и питание сообщаются клиентом и не отслеживаются демоном по умолчанию из macOS, поэтому не полагайтесь на locked‑screen guard без собственного мониторинга.
+- Бюджет платных LLM считается за UTC‑сутки и хранится в SQLite `kv_state`; один запрос может превысить остаток бюджета, так как стоимость известна только после ответа провайдера, а маршрут блокируется при следующем выборе.
 
 ## Конфигурация
 
@@ -132,8 +136,8 @@
 | `telegram.targetChatId` | `me` | `DSH_DOTS_TELEGRAM_CHAT_ID` | Чат для уведомлений/команд. |
 | `telegram.pollIntervalMs` | `5000` | `DSH_DOTS_TELEGRAM_POLL_MS` | `0` отключает опрос. |
 | `telegram.allowedSenderIds` | `[]` | `DSH_DOTS_TELEGRAM_ALLOWED_SENDERS` (через запятую) | Настоятельно рекомендуется для групповых чатов. |
-| `llm.routes[]` | примеры маршрутов | — | Отредактируйте провайдеров/модели/`vaultKey`; ключи остаются в vault. |
-| `llm.allowCashFallback` / `dailyCashBudgetUsd` | `false` / `1.5` | `DSH_DOTS_ALLOW_CASH_FALLBACK`, `DSH_DOTS_DAILY_CASH_BUDGET_USD` | Платные маршруты пропускаются без явного разрешения. |
+| `llm.routes[]` | примеры маршрутов | — | Отредактируйте провайдеров/модели/`vaultKey`; ключи остаются в vault. Каждый маршрут `tier: "cash"` должен задавать числовые `costPer1kIn`/`costPer1kOut`, иначе он исключается. |
+| `llm.allowCashFallback` / `dailyCashBudgetUsd` | `false` / `1.5` | `DSH_DOTS_ALLOW_CASH_FALLBACK`, `DSH_DOTS_DAILY_CASH_BUDGET_USD` | Платные траты включаются только серверной конфигурацией (`allowCashFallback`); payload миссии не может это переопределить. Расход хранится по UTC‑дням в SQLite и сбрасывается на следующий день. |
 | `steel.enabled` / `baseUrl` | `false` / `http://127.0.0.1:3000` | `DSH_DOTS_STEEL_ENABLED`, `DSH_DOTS_STEEL_URL` | Compose задаёт URL sidecar при профиле `browser`. |
 | `steel.maxSessions` | `2` | `DSH_DOTS_STEEL_MAX_SESSIONS` | Ограничен 1–2. |
 | `atc.*`, `dreamer.*` | консервативные значения | — | Настройка бюджета внимания и ночной консолидации. |
@@ -159,7 +163,7 @@
 
 ### Переменные развёртывания (`.env.example`)
 
-`DSH_DOTS_BIND_ADDR` (127.0.0.1), `DSH_DOTS_HOST_PORT` (3840), `DSH_DOTS_TELEGRAM_BIND_ADDR` (127.0.0.1), `DSH_DOTS_TELEGRAM_HOST_PORT` (8765), `DSH_DOTS_DOCKER_SUBNET` (172.30.42.0/24), `DSH_DOTS_BROWSER_SUBNET` (172.30.43.0/24), `DSH_DOTS_BRAIN_IP` (172.30.42.10), пути data/config/vault, переменные образов, `TZ`, переключатели Telegram/Steel и переменные firewall. Не коммитьте `.env`. В `.env.example` секретов нет.
+`DSH_DOTS_BIND_ADDR` (127.0.0.1), `DSH_DOTS_HOST_PORT` (3840), `DSH_DOTS_PROTECTED_PORTS` (host‑порт, 3841, 8765), `DSH_DOTS_TELEGRAM_BIND_ADDR` (127.0.0.1), `DSH_DOTS_TELEGRAM_HOST_PORT` (8765), `DSH_DOTS_DOCKER_SUBNET` (172.30.42.0/24), `DSH_DOTS_BROWSER_SUBNET` (172.30.43.0/24), `DSH_DOTS_BRAIN_IP` (172.30.42.10), `DSH_DOTS_PROTECTED_SUBNETS` (обе подсети), `DSH_DOTS_BROWSER_EGRESS_GUARD` (true), пути data/config/vault, переменные образов, `TZ`, переключатели Telegram/Steel и переменные firewall. Помощник развёртывания принимает их как переменные окружения (или `--bind-addr`) и записывает в `/etc/dsh-dots/compose.env` на сервере; `.env` на сервере при использовании помощника необязателен для Compose. Не коммитьте `.env`. В `.env.example` секретов нет, и он отслеживается в git.
 
 ## Ручная настройка
 
@@ -179,28 +183,28 @@ npm test
    - `telegram.mode` / `mcpUrl` / `targetChatId` / `allowedSenderIds`;
    - `llm.routes` (base URL, модели, имена vault‑ключей);
    - `steel.enabled` только если разворачиваете профиль `browser`.
-2. **Создайте `.env` из `.env.example`** с путями хоста, закреплёнными образами и опциональными адресами привязки. Разместите его на сервере как `/srv/dsh-dots/.env` для Docker Compose (помощник развёртывания намеренно не загружает `.env`; он записывает подмножество профилей/переключателей в `/etc/dsh-dots/compose.env` для systemd). По умолчанию публикация — `127.0.0.1:3840`; не меняйте без необходимости. Если вы меняете `DSH_DOTS_DOCKER_SUBNET` / `DSH_DOTS_BROWSER_SUBNET`, задайте соответствующие `DSH_DOTS_PROTECTED_SUBNETS` для `deploy/firewall-guard.sh` (например, в `/etc/dsh-dots/compose.env`); пользовательские настройки firewall там перезаписываются следующим запуском помощника, если не передавать их через ваш процесс развёртывания.
-3. **Подготовьте секреты.** Один из вариантов:
-   - **Рекомендуется:** создайте credentials YAML (по умолчанию `~/.dsh/.credentials.yaml` или `--input`) только с разрешёнными ключами Tier C1/C2, установите на сервере root‑помощник один раз:
-     ```bash
-     sudo install -m 0700 deploy/dsh-dots-seal-vault.sh /usr/local/sbin/dsh-dots-seal-vault
-     ```
-     и отправьте запечатанный vault с рабочей машины:
-     ```bash
-     node scripts/sync-vault-to-cloud.mjs --dry-run --generate-auth --input ~/.dsh/.credentials.yaml
-     node scripts/sync-vault-to-cloud.mjs --host <your-ssh-host> --generate-auth --input ~/.dsh/.credentials.yaml
-     ```
-     `--dry-run` печатает **только имена ключей/классификацию** и создаёт/переиспользует `~/.dsh/dots-bridge-auth.json` без вывода значений. Реальная отправка передаёт JSON по SSH stdin в `systemd-creds encrypt`; добавьте `--age-pubkey <age-public-key>` для шифрования до передачи (и положите приватный ключ в `/etc/dsh-dots/age.key` или используйте команду с age на хосте). Результат — `/etc/dsh-dots/vault.cred`, расшифровываемый systemd в tmpfs‑файл, читаемый только UID контейнера.
+2. **Настройте портативные значения `.env`.** Скопируйте `.env.example` в `.env` (игнорируется git) или экспортируйте переменные; оставьте `DSH_DOTS_BIND_ADDR=127.0.0.1`. Помощник развёртывания передаёт пути хоста (`DSH_DOTS_DATA_ROOT`, `DSH_DOTS_CONFIG_DIR`, `DSH_DOTS_TELEGRAM_DATA_DIR`, `DSH_DOTS_VAULT_HOST_PATH`, `DSH_DOTS_TELEGRAM_ENV_FILE`), подсети (`DSH_DOTS_DOCKER_SUBNET`, `DSH_DOTS_BROWSER_SUBNET`, `DSH_DOTS_BRAIN_IP`, `DSH_DOTS_PROTECTED_SUBNETS`), browser egress guard, переменные firewall (`DSH_DOTS_PUBLIC_IF`, `DSH_DOTS_ALLOWED_BINDS`, `DSH_DOTS_NFT_*`), закреплённые образы, `TZ`, `DSH_DOTS_HOST_PORT` и `DSH_DOTS_PROTECTED_PORTS` в `/etc/dsh-dots/compose.env` и использует их для сборки/firewall/аудита. `.env` намеренно не загружается rsync; для ручной работы с Compose без помощника разместите `.env` в `/srv/dsh-dots/.env` на сервере. По умолчанию публикация — `127.0.0.1:3840`; не меняйте без необходимости.
+3. **Подготовьте секреты.** Создайте credentials YAML (по умолчанию `~/.dsh/.credentials.yaml` или `--input`) только с разрешёнными ключами Tier C1/C2 и сгенерируйте общую bridge‑аутентификацию:
+   ```bash
+   node scripts/sync-vault-to-cloud.mjs --dry-run --generate-auth --input ~/.dsh/.credentials.yaml
+   ```
+   `--dry-run` печатает **только имена ключей/классификацию** и создаёт/переиспользует `~/.dsh/dots-bridge-auth.json` (`0600`) без вывода значений. Помощник развёртывания устанавливает `/usr/local/sbin/dsh-dots-seal-vault` на хосте; запечатанный vault отправляется после первого запуска помощника (шаг 5). Если хотите отправить до первого деплоя, сначала установите root‑помощник на хосте (`sudo install -m 0700 /srv/dsh-dots/deploy/dsh-dots-seal-vault.sh /usr/local/sbin/dsh-dots-seal-vault` после синхронизации файлов).
    - **Ручной fallback для локального теста:** положите JSON‑vault по хостовому пути, монтируемому как `/run/dsh-dots-secrets/dsh_dots_vault` (`0600`, владелец/читатель UID 10001). Никогда не коммитьте этот файл. В продакшене предпочитайте systemd credentials.
-4. **Разверните:**
+4. **Разверните стек на хосте:**
    ```bash
    ./scripts/deploy-cloud.sh --host <your-ssh-host> [--with-browser] [--with-telegram] [--bind-addr 127.0.0.1] [--allow-remote-bind]
    ```
-   Помощник запускает локальные проверки/тесты, валидирует хост и адрес, создаёт `/srv/dsh-dots` и `/var/lib/dsh-dots`, синхронизирует исходники/конфиг (исключая секреты, тесты, локальные БД и пользовательский каталог `telegram-mcp`), пишет `/etc/dsh-dots/compose.env`, устанавливает systemd unit/firewall guard/cron бэкапа, собирает core‑образ и запускает сервис, если есть `/etc/dsh-dots/vault.cred`. Не‑loopback `--bind-addr` отклоняется без `--allow-remote-bind`.
-   - `--with-telegram` ожидает Dockerfile в `/srv/dsh-dots/telegram-mcp/Dockerfile` (или `DSH_DOTS_TELEGRAM_BUILD_CONTEXT` в `.env`); предоставьте собственный `telegram-mcp` образ/контекст. Остановите локальную сессию telegram‑mcp перед включением облачного профиля.
+   Помощник запускает локальные проверки/тесты, валидирует все аргументы путей/хоста/подсетей/firewall/образов, создаёт настроенные каталоги data/config, синхронизирует исходники/конфиг (исключая секреты, тесты, локальные БД и пользовательский каталог `telegram-mcp`), пишет `/etc/dsh-dots/compose.env`, устанавливает seal‑помощник/systemd unit/firewall guard/cron бэкапа, собирает core‑образ и запускает сервис, если `/etc/dsh-dots/vault.cred` уже существует. Не‑loopback `--bind-addr` отклоняется без `--allow-remote-bind`.
+   - `--with-telegram` ожидает Dockerfile в `DSH_DOTS_TELEGRAM_BUILD_CONTEXT/Dockerfile` (по умолчанию `/srv/dsh-dots/telegram-mcp/Dockerfile`); предоставьте собственный `telegram-mcp` образ/контекст. Остановите локальную сессию telegram‑mcp перед включением облачного профиля.
    - `--with-browser` скачивает `DSH_DOTS_STEEL_IMAGE` (закрепите tag/digest), включает профиль Steel и запускает sidecar только в `browser_egress`.
-   - Опциональный приватный/VPN‑доступ: скопируйте `docker-compose.override.example.yml` в `docker-compose.override.yml` на сервере, задайте `DSH_DOTS_VPN_BIND_ADDR` (приватный адрес интерфейса) и `DSH_DOTS_ALLOWED_BINDS` для аудита. Не публикуйте `0.0.0.0` на публичном интерфейсе без внешнего firewall и TLS.
-5. **Проверка:**
+   - Опциональный приватный/VPN‑доступ: скопируйте `docker-compose.override.example.yml` в `docker-compose.override.yml` на сервере, задайте `DSH_DOTS_VPN_BIND_ADDR` (приватный адрес интерфейса) и `DSH_DOTS_ALLOWED_BINDS` для аудита. Передайте те же значения при запуске помощника (или разместите в `/etc/dsh-dots/compose.env`; помощник перегенерирует его из своего окружения при повторном деплое). Не публикуйте `0.0.0.0` на публичном интерфейсе без внешнего firewall и TLS.
+5. **Отправьте запечатанные секреты и запустите сервис** (пропустите отправку, если vault уже подготовлен):
+   ```bash
+   node scripts/sync-vault-to-cloud.mjs --host <your-ssh-host> --generate-auth --input ~/.dsh/.credentials.yaml
+   # опционально: --age-pubkey <age-public-key> (приватный ключ в /etc/dsh-dots/age.key)
+   ssh <your-ssh-host> 'sudo systemctl enable --now dsh-dots-cloud.service'
+   ```
+   Отправка передаёт JSON по SSH stdin в `systemd-creds encrypt`; результат — `/etc/dsh-dots/vault.cred`, расшифровываемый systemd в tmpfs‑файл, читаемый только UID контейнера. Повторный запуск помощника при наличии vault также включает/перезапускает сервис. Проверьте health и аудит портов:
    ```bash
    ssh <your-ssh-host> 'curl -fsS http://127.0.0.1:3840/healthz'
    ssh <your-ssh-host> 'sudo DSH_DOTS_ALLOWED_BINDS=127.0.0.1,::1 /srv/dsh-dots/deploy/firewall-guard.sh --audit-ports'
@@ -210,7 +214,7 @@ npm test
    ssh -N -L 127.0.0.1:13840:127.0.0.1:3840 <your-ssh-host>
    ```
 
-Ручной эквивалент без помощника: скопируйте `src/`, `config/`, `deploy/`, `package.json`, `Dockerfile`, `docker-compose.yml` в `/srv/dsh-dots`, установите unit и скрипты как помощник, создайте `/var/lib/dsh-dots` с владельцем UID/GID 10001 (`0700`), смонтируйте конфиг в `/config/dots.yaml`, подготовьте vault‑секрет, выполните `docker compose up -d --remove-orphans`, установите `deploy/backup-sqlite.sh` в cron. Профили включаются через `COMPOSE_PROFILES=browser` / `telegram`.
+Ручной эквивалент без помощника: скопируйте `src/`, `config/`, `deploy/`, `package.json`, `Dockerfile`, `docker-compose.yml` в `/srv/dsh-dots`, установите `.env`/переменные окружения для своих путей/firewall, установите unit и скрипты как помощник, создайте настроенный data‑каталог (по умолчанию `/var/lib/dsh-dots`) с владельцем UID/GID 10001 (`0700`), смонтируйте конфиг в `/config/dots.yaml`, подготовьте vault‑секрет, выполните `docker compose up -d --remove-orphans`, запустите `deploy/firewall-guard.sh`, установите `deploy/backup-sqlite.sh` в cron. Профили включаются через `COMPOSE_PROFILES=browser` / `telegram`.
 
 ### 2. Mac‑мост (опционально)
 
@@ -251,7 +255,7 @@ node scripts/install-mac-bridge.mjs --install \
 Настрой plugins/dots-cloud как self-hosted DSH Dots companion service (НЕ установка dsh plugin).
 Мои значения:
 - SSH-алиас облачного Linux-хоста: <ssh-host-alias> (уже в known_hosts, вход по ключу, есть sudo)
-- Каталог установки на сервере (по умолчанию /srv/dsh-dots) и data root (/var/lib/dsh-dots): <remote-dir>, <data-root>
+- Data root (по умолчанию /var/lib/dsh-dots), config dir (/srv/dsh-dots/config), Telegram data dir и vault host path: <data-root>, <config-dir>, <telegram-data-dir>, <vault-host-path> (каталог установки на сервере фиксирован помощником как /srv/dsh-dots)
 - Cloud node id: <cloud-node-id>; timezone: <iana-timezone>
 - Адрес/порт публикации на хосте (по умолчанию 127.0.0.1:3840): <bind-addr>, <host-port>
 - Опциональный приватный/VPN-адрес привязки API: <private-bind-addr-or-none>
@@ -268,14 +272,16 @@ node scripts/install-mac-bridge.mjs --install \
 - Разрешённые корни local.fs на Mac (или пусто, чтобы оставить отключённым): <paths>
 - Срок хранения бэкапов, дней: <days>
 - Публичный интерфейс firewall (или пусто для автоопределения): <iface-or-empty>
+- Разрешённые адреса привязки / защищаемые подсети / browser egress guard (по умолчанию 127.0.0.1,::1,localhost / обе подсети compose / true): <allowed-binds>, <protected-subnets>, <browser-egress-guard>
 Шаги:
-1. Прочитай plugins/dots-cloud/README.ru.md, config/dots.yaml, .env.example и deploy/. Не редактируй файлы вне plugins/dots-cloud.
+1. Прочитай plugins/dots-cloud/README.ru.md, config/dots.yaml, .env.example и deploy/. Не редактируй файлы вне plugins/dots-cloud, кроме пользовательских локальных auth/config-файлов и удалённого развёртывания, выполняемого помощником; никогда не редактируй живой профиль DSH.
 2. Запусти `npm run check` и `npm test` в plugins/dots-cloud; сообщи точные коды выхода и количество тестов.
 3. Попроси меня положить секреты в credentials/vault-файл; никогда не печатай значения секретов и не коммить их. Сгенерируй/проверь ~/.dsh/dots-bridge-auth.json через `sync-vault-to-cloud.mjs --dry-run --generate-auth`.
-4. Настрой config/dots.yaml (несекретный) и .env из .env.example под мои значения. Оставь публикацию по умолчанию на loopback, если я явно не задал приватный адрес.
-5. Запусти deploy-cloud.sh с --host <ssh-host-alias> и только с включёнными мной профилями; затем отправь запечатанный vault через sync-vault-to-cloud.mjs --host <ssh-host-alias> --generate-auth (и --age-pubkey, если я дал ключ).
-6. Если ставишь Mac-мост, сначала проверь --dry-run, затем --install с моими значениями; не коммить сгенерированные plist.
-7. Проверь health, запусти firewall-guard --audit-ports с моими приватными адресами, проверь скрипт бэкапа и честно сообщи об ограничениях и пропущенных платформенных проверках.
+4. Настрой config/dots.yaml (несекретный) и .env/переменные окружения из .env.example под мои значения. Оставь публикацию по умолчанию на loopback, если я явно не задал приватный адрес.
+5. Запусти deploy-cloud.sh с --host <ssh-host-alias> и только с включёнными мной профилями; он установит seal-помощник, systemd unit, правила firewall и соберёт образы (предупредит, если vault ещё не создан).
+6. Отправь запечатанный vault через sync-vault-to-cloud.mjs --host <ssh-host-alias> --generate-auth (и --age-pubkey, если я дал ключ), затем запусти сервис: `ssh <ssh-host-alias> 'sudo systemctl enable --now dsh-dots-cloud.service'`.
+7. Если ставишь Mac-мост, сгенерируй/проверь --dry-run, затем --install с моими значениями; не коммить сгенерированные plist.
+8. Проверь health, запусти firewall-guard --audit-ports с моими приватными адресами, проверь скрипт бэкапа и честно сообщи об ограничениях и пропущенных платформенных проверках.
 ```
 
 ## Эксплуатация

@@ -9,9 +9,10 @@
  *    benchmarking / reserved ranges, alternate IPv4/IPv6 forms (IPv4-mapped, IPv4-compatible,
  *    NAT64, 6to4, Teredo), single-label hostnames and DNS answers containing private IPs.
  *  - Redirect probe: every redirect hop is validated manually before the URL is handed to
- *    the Steel sidecar. Chromium still performs its own DNS lookup, so the residual
- *    DNS-rebinding window inside the sidecar must be mitigated with network egress controls
- *    (the bundled compose file isolates the browser sidecar on its own Docker network).
+ *    the Steel sidecar, using DNS-pinned probe requests (no separate resolving fetch).
+ *    Chromium still performs its own navigation/DNS lookup, so egress restrictions are
+ *    enforced at the network layer: deploy/firewall-guard.sh drops private/metadata
+ *    destinations from the browser_egress subnet and compose isolates the sidecar there.
  *  - Auto-reap timer forcibly releases sessions on timeout so Chromium tabs never leak memory.
  *  - All HTTP response bodies are read through bounded readers.
  */
@@ -20,6 +21,7 @@ import { readResponseJsonBounded, readResponseTextBounded } from './http-utils.j
 import {
   assertSafePublicUrl,
   isPrivateOrReservedIp,
+  resolveSafePublicUrl,
   validateRedirectChain,
 } from './ssrf-guard.js'
 
@@ -33,7 +35,7 @@ export class SteelBrowserClient {
    *   sessionTimeoutMs?: number,
    *   requestTimeoutMs?: number,
    *   fetchFn?: typeof fetch,
-   *   redirectProbeFetch?: typeof fetch,
+   *   redirectProbeRequest?: (ctx: any) => Promise<{ status: number, location?: string|null }>,
    *   validateRedirects?: boolean,
    *   dnsLookup?: ((host: string) => Promise<any[]>) | null,
    * }} [opts]
@@ -44,7 +46,7 @@ export class SteelBrowserClient {
     this.sessionTimeoutMs = Number(opts.sessionTimeoutMs ?? 180_000)
     this.requestTimeoutMs = Number(opts.requestTimeoutMs ?? 30_000)
     this.fetchFn = opts.fetchFn || globalThis.fetch
-    this.redirectProbeFetch = opts.redirectProbeFetch || this.fetchFn || globalThis.fetch
+    this.redirectProbeRequest = opts.redirectProbeRequest || null
     this.validateRedirects = opts.validateRedirects !== false
     this.dnsLookup = opts.dnsLookup === null
       ? null
@@ -147,20 +149,19 @@ export class SteelBrowserClient {
    * and manual redirect validation. Always acquires within `maxSessions` and auto-releases.
    */
   async scrape(urlStr, { format = 'markdown', timeoutMs = this.sessionTimeoutMs, signal = null } = {}) {
-    let safeUrl = await assertSafePublicUrl(urlStr, { dnsLookup: this.dnsLookup })
+    let info = await resolveSafePublicUrl(urlStr, { dnsLookup: this.dnsLookup })
 
     if (this.validateRedirects) {
-      const chain = await validateRedirectChain(safeUrl, {
-        fetchFn: this.redirectProbeFetch,
+      const chain = await validateRedirectChain(info.url, {
         dnsLookup: this.dnsLookup,
         maxRedirects: 5,
         timeoutMs: this.requestTimeoutMs,
         signal,
+        requestFn: this.redirectProbeRequest || undefined,
       })
-      safeUrl = chain.url
+      info = await resolveSafePublicUrl(chain.url, { dnsLookup: this.dnsLookup })
     }
-    // Re-resolve immediately before asking the sidecar to fetch.
-    safeUrl = await assertSafePublicUrl(safeUrl, { dnsLookup: this.dnsLookup })
+    const safeUrl = info.url
 
     const session = await this.createSession({ timeoutMs })
     try {

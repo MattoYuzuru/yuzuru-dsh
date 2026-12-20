@@ -63,36 +63,52 @@ function rawHttpRequest(port, reqPath, { method = 'GET', headers = {} } = {}) {
 }
 
 test('Portability: repository contains no personal infrastructure strings or shipped plists', () => {
-  const forbidden = [
-    ['f3', 'cloud'].join(''),
-    ['yu', 'zuru'].join(''),
-    ['10', '77', '.'].join(''),
-    ['179', '254', '161', '121'].join('.'),
-    ['172', '28', '42'].join('.'),
-    ['Europe', 'Moscow'].join('/'),
-    ['Amnezia', 'WG'].join(''),
-    ['macbook', '-', 'yu', 'zuru'].join(''),
-    ['com', '.', 'yu', 'zuru'].join(''),
-    ['awg', '0'].join(''),
-    ['ens', '3'].join(''),
+  const files = walkFiles(REPO_DIR)
+  const personalHomePatterns = [
+    new RegExp('/' + 'Users' + '/[A-Za-z0-9._-]+/'),
+    new RegExp('/' + 'home' + '/[A-Za-z0-9._-]+/'),
   ]
-  const files = walkFiles(REPO_DIR).filter(f => !f.includes(`${path.sep}navigator`)) // no-op guard
+  const ipv4Pattern = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g
   for (const file of files) {
     const rel = path.relative(REPO_DIR, file)
-    if (rel === path.join('test', 'portability-and-security.test.mjs')) continue
     const stat = fs.statSync(file)
     if (stat.size > 2 * 1024 * 1024) continue
     let text
     try { text = fs.readFileSync(file, 'utf8') } catch { continue }
     if (text.includes('\u0000')) continue
-    for (const needle of forbidden) {
-      assert.equal(text.includes(needle), false, `personal/legacy string found in ${rel}: ${needle}`)
+    for (const pattern of personalHomePatterns) {
+      assert.equal(pattern.test(text), false, `personal absolute home path found in ${rel}`)
+    }
+    // Production files, configs, deploy scripts and docs must not hardcode public IP literals;
+    // tests may use public documentation/example resolvers for DNS mocks.
+    if (!rel.startsWith(`test${path.sep}`)) {
+      for (const ip of text.match(ipv4Pattern) || []) {
+        assert.equal(isPrivateOrReservedIp(ip), true, `hardcoded public IP literal found in ${rel}: ${ip}`)
+      }
     }
   }
   const bridgeFiles = fs.readdirSync(path.join(REPO_DIR, 'bridge'))
   assert.deepEqual(bridgeFiles.filter(f => f.endsWith('.plist')), [], 'no static plist files may be committed')
   assert.equal(BRIDGE_LABEL, 'com.dshdots.bridge')
   assert.equal(MIDNIGHT_LABEL, 'com.dshdots.sync-midnight')
+})
+
+test('Packaging: package.json files manifest entries exist and .env.example is present/tracked', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'package.json'), 'utf8'))
+  assert.equal(pkg.name, 'dsh-dots-cloud')
+  assert.equal(pkg.private, true)
+  assert.equal(pkg.engines.dsh, undefined, 'standalone companion service must not claim a DSH plugin engine')
+  for (const entry of pkg.files) {
+    assert.equal(fs.existsSync(path.join(REPO_DIR, entry)), true, `package.json files entry missing: ${entry}`)
+  }
+  const envTemplate = fs.readFileSync(path.join(REPO_DIR, '.env.example'), 'utf8')
+  assert.match(envTemplate, /DSH_DOTS_BIND_ADDR=127\.0\.0\.1/)
+  assert.match(envTemplate, /DSH_DOTS_BROWSER_SUBNET=/)
+  const gitRoot = path.resolve(REPO_DIR, '..', '..')
+  if (fs.existsSync(path.join(gitRoot, '.git'))) {
+    const tracked = spawnSync('git', ['-C', gitRoot, 'ls-files', '--error-unmatch', 'plugins/dots-cloud/.env.example'], { encoding: 'utf8' })
+    assert.equal(tracked.status, 0, '.env.example must be force-added/tracked despite root .env.* ignore rule')
+  }
 })
 
 test('Config loader: portable loopback defaults, full YAML parsing, env overrides, remote-bind opt-in', () => {
@@ -182,9 +198,12 @@ test('SSRF guard: alternate IP forms, complete reserved ranges, fail-closed DNS 
   assert.equal(isPrivateOrReservedIp('127.0.0.1'), true)
   assert.equal(isPrivateOrReservedIp('::ffff:7f00:1'), true)
   assert.equal(isPrivateOrReservedIp('64:ff9b::7f00:1'), true)
+  assert.equal(isPrivateOrReservedIp('2001:11::1'), true)
+  assert.equal(isPrivateOrReservedIp('2001:21::1'), true)
   assert.equal(isPrivateOrReservedIp('93.184.216.34'), false)
   assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false)
   assert.equal(isPrivateOrReservedIp('not-an-ip'), true)
+  await assert.rejects(() => assertSafePublicUrl('http://127.0.0.1./', { dnsLookup: null }), /SSRF|Blocked/)
 
   // DNS validation fails closed on empty answers, lookup errors, and mixed private answers.
   await assert.rejects(
@@ -213,7 +232,7 @@ test('SSRF guard: alternate IP forms, complete reserved ranges, fail-closed DNS 
   await assert.rejects(
     () => validateRedirectChain('https://public.example/start', {
       dnsLookup: publicDns,
-      fetchFn: async () => ({ status: 302, headers: new Headers({ location: 'http://169.254.169.254/latest/meta-data/' }), body: null }),
+      requestFn: async () => ({ status: 302, location: 'http://169.254.169.254/latest/meta-data/' }),
     }),
     err => err.code === 'SSRF_BLOCKED_IP',
   )
@@ -222,11 +241,11 @@ test('SSRF guard: alternate IP forms, complete reserved ranges, fail-closed DNS 
   await assert.rejects(
     () => validateRedirectChain('https://public.example/start', {
       dnsLookup: publicDns,
-      fetchFn: async () => {
+      requestFn: async () => {
         hop += 1
         return hop === 1
-          ? { status: 301, headers: new Headers({ location: '/next' }), body: null }
-          : { status: 302, headers: new Headers({ location: 'http://[::ffff:127.0.0.1]/admin' }), body: null }
+          ? { status: 301, location: '/next' }
+          : { status: 302, location: 'http://[::ffff:127.0.0.1]/admin' }
       },
     }),
     err => err.code === 'SSRF_BLOCKED_IP',
@@ -235,10 +254,9 @@ test('SSRF guard: alternate IP forms, complete reserved ranges, fail-closed DNS 
   await assert.rejects(
     () => validateRedirectChain('https://public.example/a', {
       dnsLookup: publicDns,
-      fetchFn: async (url) => ({
+      requestFn: async (ctx) => ({
         status: 302,
-        headers: new Headers({ location: url.endsWith('/a') ? '/b' : '/a' }),
-        body: null,
+        location: ctx.url.endsWith('/a') ? '/b' : '/a',
       }),
     }),
     err => err.code === 'SSRF_REDIRECT_LOOP',
@@ -246,14 +264,14 @@ test('SSRF guard: alternate IP forms, complete reserved ranges, fail-closed DNS 
   await assert.rejects(
     () => validateRedirectChain('https://public.example/a', {
       dnsLookup: publicDns,
-      fetchFn: async () => { throw new Error('network down') },
+      requestFn: async () => { throw new Error('network down') },
     }),
     err => err.code === 'SSRF_REDIRECT_PROBE_FAILED',
   )
   await assert.rejects(
     () => validateRedirectChain('https://public.example/a', {
       dnsLookup: publicDns,
-      fetchFn: async (url) => ({ status: 302, headers: new Headers({ location: `${url}x` }), body: null }),
+      requestFn: async (ctx) => ({ status: 302, location: `${ctx.url}x` }),
     }),
     err => err.code === 'SSRF_TOO_MANY_REDIRECTS',
   )
@@ -261,10 +279,10 @@ test('SSRF guard: alternate IP forms, complete reserved ranges, fail-closed DNS 
   let okHops = 0
   const chain = await validateRedirectChain('https://public.example/start', {
     dnsLookup: publicDns,
-    fetchFn: async () => {
+    requestFn: async () => {
       okHops += 1
-      if (okHops === 1) return { status: 302, headers: new Headers({ location: 'https://public.example/final' }), body: null }
-      return { status: 200, headers: new Headers(), body: null }
+      if (okHops === 1) return { status: 302, location: 'https://public.example/final' }
+      return { status: 200, location: null }
     },
   })
   assert.equal(chain.url, 'https://public.example/final')
@@ -306,7 +324,7 @@ test('SteelBrowserClient: concurrent maxSessions invariant, redirect SSRF and DN
   const redirectClient = new SteelBrowserClient({
     baseUrl: 'http://steel.mock:3000',
     dnsLookup: async () => [{ address: '93.184.216.34' }],
-    redirectProbeFetch: async () => ({ status: 302, headers: new Headers({ location: 'http://169.254.169.254/' }), body: null }),
+    redirectProbeRequest: async () => ({ status: 302, location: 'http://169.254.169.254/' }),
     fetchFn: async () => { steelCalls += 1; return { ok: true, headers: new Headers(), json: async () => ({ id: 'x' }) } },
   })
   await assert.rejects(() => redirectClient.scrape('https://public.example/'), err => err.code === 'SSRF_BLOCKED_IP')
@@ -321,7 +339,7 @@ test('SteelBrowserClient: concurrent maxSessions invariant, redirect SSRF and DN
       dnsCalls += 1
       return [{ address: dnsCalls === 1 ? '93.184.216.34' : '127.0.0.1' }]
     },
-    redirectProbeFetch: async () => ({ status: 200, headers: new Headers(), body: null }),
+    redirectProbeRequest: async () => ({ status: 200, location: null }),
     fetchFn: async () => { sessionCalls += 1; return { ok: true, headers: new Headers(), json: async () => ({ id: 'x' }) } },
   })
   await assert.rejects(() => rebindClient.scrape('https://rebind.example/'), err => err.code === 'SSRF_BLOCKED_DNS_IP')
@@ -333,11 +351,11 @@ test('SteelBrowserClient: concurrent maxSessions invariant, redirect SSRF and DN
   const okClient = new SteelBrowserClient({
     baseUrl: 'http://steel.mock:3000',
     dnsLookup: async () => [{ address: '93.184.216.34' }],
-    redirectProbeFetch: async () => {
+    redirectProbeRequest: async () => {
       probes += 1
       return probes === 1
-        ? { status: 302, headers: new Headers({ location: 'https://public.example/final' }), body: null }
-        : { status: 200, headers: new Headers(), body: null }
+        ? { status: 302, location: 'https://public.example/final' }
+        : { status: 200, location: null }
     },
     fetchFn: async (url, opts) => {
       scrapeCalls.push({ url, opts })
@@ -520,8 +538,8 @@ test('Telegram sender allowlist, untrusted prompt delimiter escaping & T3 taint 
       return {
         via: 'cloud_mcp',
         messages: [
-          { id: 11, sender: 'stranger', text: '/stopall' },
-          { id: 12, sender: 'owner', text: '/status' },
+          { id: 11, sender_id: 999, username: 'mallory', text: '/stopall' },
+          { id: 12, sender_id: 42, username: 'owner', text: '/status' },
         ],
         nextAfterId: 12,
       }
@@ -683,13 +701,12 @@ test('Portable installer, deploy validation and firewall listening-port audit', 
     const cfg = resolveInstallOptions({ homeDir: tmpDir, env: cleanEnv })
     assert.equal(cfg.cloudUrl, 'http://127.0.0.1:3840')
     assert.equal(cfg.sshHost, '')
-    assert.ok(!cfg.bridgeLabel.includes('yuzuru'))
+    assert.equal(cfg.bridgeLabel, BRIDGE_LABEL)
     assert.equal(cfg.bridgePlistPath, path.join(tmpDir, 'Library', 'LaunchAgents', `${BRIDGE_LABEL}.plist`))
     const bridgeXml = renderBridgePlist(cfg)
     const midnightXml = renderMidnightSyncPlist(cfg)
     assert.ok(bridgeXml.includes(tmpDir))
     assert.ok(bridgeXml.includes(REPO_DIR))
-    assert.ok(!bridgeXml.includes('macbook-yuzuru'))
     assert.ok(!bridgeXml.includes('DSH_DOTS_SSH_HOST'))
     assert.equal(assertPlistContainsNoSecrets(bridgeXml), true)
     assert.equal(assertPlistContainsNoSecrets(midnightXml), true)

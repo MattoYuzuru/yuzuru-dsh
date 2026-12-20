@@ -1,5 +1,5 @@
 /**
- * Shared SSRF / private-network guard.
+ * Shared SSRF / private-network guard with DNS-pinned redirect probing.
  *
  * Security invariants:
  *  - Only `http:` and `https:` URLs without userinfo are allowed.
@@ -10,11 +10,21 @@
  *    IPv4-mapped / IPv4-compatible IPv6, NAT64, 6to4 and Teredo forms.
  *  - DNS validation fails closed: empty answers, unparseable answers, or any private
  *    address in the answer set blocks the URL.
- *  - Redirect probing inspects `Location` headers manually so a public URL that redirects
- *    to a private/metadata address is rejected before being handed to a browser sidecar.
+ *  - Redirect probing uses the already-validated IP addresses: the probe opens its HTTP(S)
+ *    request with a custom `lookup` that can only return those pinned addresses, so the
+ *    probe itself cannot be redirected by DNS rebinding. Every redirect hop is re-resolved
+ *    and validated before opening its pinned request.
+ *
+ * Residual risk: the Steel/Chromium sidecar performs its own navigation and DNS lookups.
+ * A separate preflight GET cannot bind Chromium's resolver; the deployment therefore
+ * enforces egress firewall rules on the `browser_egress` subnet (see deploy/firewall-guard.sh)
+ * so even DNS rebinding, meta-refresh, JS redirects or dynamic responses inside Chromium
+ * cannot reach loopback, RFC1918, link-local metadata or other private destinations.
  */
 
 import dns from 'node:dns/promises'
+import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -63,7 +73,6 @@ function parseIpv6Bytes(input) {
   let s = normalizeIpText(input)
   if (!s || !net.isIPv6(s) || s.includes('%')) return null
 
-  // Normalize embedded dotted IPv4 tail into two hex groups.
   const lastColon = s.lastIndexOf(':')
   if (lastColon >= 0) {
     const tail = s.slice(lastColon + 1)
@@ -105,11 +114,10 @@ function ipv6IsBlocked(input) {
   if (!bytes) return true // fail closed on malformed input
 
   // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96) forms are blocked outright.
-  const firstTenZero = bytes.slice(0, 10).every(b => b === 0)
-  if (firstTenZero) return true
+  if (bytes.slice(0, 10).every(b => b === 0)) return true
   if (bytes.slice(0, 12).every(b => b === 0)) return true // includes :: and ::1
 
-  // NAT64 well-known prefix 64:ff9b::/96 (could embed private IPv4).
+  // NAT64 well-known prefix 64:ff9b::/96 (and local-use 64:ff9b:1::/48).
   if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b) return true
 
   // Only global unicast 2000::/3 is eligible; this already excludes fc00::/7,
@@ -124,11 +132,11 @@ function ipv6IsBlocked(input) {
     if (g2 === 0x0000) return true // Teredo
     if (g2 === 0x0db8) return true // documentation
     if (g2 === 0x0002 && bytes[4] === 0 && bytes[5] === 0) return true // benchmarking
-    if (g2 === 0x0010) return true // ORCHID
-    if (g2 === 0x0020) return true // ORCHIDv2
+    if ((g2 & 0xfff0) === 0x0010) return true // ORCHID 2001:10::/28
+    if ((g2 & 0xfff0) === 0x0020) return true // ORCHIDv2 2001:20::/28
+    if (g2 === 0x0001) return true // 2001:1::/32 special
   }
   if (bytes[0] === 0x3f && bytes[1] === 0xff && (bytes[2] & 0xf0) === 0) return true // 3fff::/20 documentation
-  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x01) return true // 2001:1::/32 special
   return false
 }
 
@@ -160,10 +168,11 @@ function normalizeHostname(host) {
 }
 
 /**
- * Validate a URL against SSRF rules, resolving DNS when a lookup function is available.
- * Pass `{ dnsLookup: null }` only for offline literal/hostname checks (tests, config validation).
+ * Validate a URL and return its normalized URL plus the validated public IP addresses.
+ * When DNS is checked, `addresses` is non-empty and every entry is public; fail closed
+ * on lookup errors, empty answers, or any private address in the answer set.
  */
-export async function assertSafePublicUrl(urlStr, { dnsLookup = undefined } = {}) {
+export async function resolveSafePublicUrl(urlStr, { dnsLookup = undefined } = {}) {
   let parsed
   try {
     parsed = new URL(String(urlStr))
@@ -187,20 +196,22 @@ export async function assertSafePublicUrl(urlStr, { dnsLookup = undefined } = {}
     throw makeError(`Blocked internal/reserved hostname: ${host}`, 'SSRF_BLOCKED_HOST')
   }
 
-  const ipCandidate = rawHost.replace(/^\[|\]$/g, '')
-  if (net.isIP(ipCandidate)) {
-    if (isPrivateOrReservedIp(ipCandidate)) {
-      throw makeError(`Blocked private/loopback/link-local IP: ${ipCandidate}`, 'SSRF_BLOCKED_IP')
+  const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80)
+  // Check the normalized host (so `127.0.0.1.` cannot bypass in offline DNS mode).
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw makeError(`Blocked private/loopback/link-local IP: ${host}`, 'SSRF_BLOCKED_IP')
     }
-    return parsed.toString()
+    const family = net.isIPv6(host) ? 6 : 4
+    return { url: parsed.toString(), hostname: host, port, isHttps: parsed.protocol === 'https:', addresses: [{ address: host, family }] }
   }
 
-  // Single-label hostnames cover Docker service names (`steel-browser`, `telegram-mcp`,
-  // intranet names) and cannot be distinguished from internal DNS without a public suffix.
+  // Single-label hostnames cover Docker service names and intranet names.
   if (!host.includes('.')) {
     throw makeError(`Blocked internal/single-label hostname: ${host}`, 'SSRF_BLOCKED_HOST')
   }
 
+  let addresses = []
   const effectiveLookup = dnsLookup === null
     ? null
     : (typeof dnsLookup === 'function' ? dnsLookup : ((name) => dns.lookup(name, { all: true })))
@@ -216,86 +227,155 @@ export async function assertSafePublicUrl(urlStr, { dnsLookup = undefined } = {}
       throw makeError(`DNS resolution returned no records for host: ${host}`, 'SSRF_DNS_NO_RECORDS')
     }
     for (const rec of records) {
-      const ip = typeof rec === 'string' ? rec : (rec && typeof rec === 'object' ? rec.address : null)
-      if (!ip || typeof ip !== 'string' || isPrivateOrReservedIp(ip)) {
+      const rawIp = typeof rec === 'string' ? rec : (rec && typeof rec === 'object' ? rec.address : null)
+      const ip = typeof rawIp === 'string' ? rawIp.replace(/^\[|\]$/g, '') : ''
+      if (!ip || isPrivateOrReservedIp(ip)) {
         throw makeError(`Blocked DNS resolution to private/reserved IP (${host} -> ${ip || 'unknown'})`, 'SSRF_BLOCKED_DNS_IP')
       }
+      const family = (rec && typeof rec === 'object' && (rec.family === 4 || rec.family === 6))
+        ? Number(rec.family)
+        : (net.isIPv6(ip) ? 6 : 4)
+      addresses.push({ address: ip, family })
     }
   }
 
-  return parsed.toString()
+  return { url: parsed.toString(), hostname: host, port, isHttps: parsed.protocol === 'https:', addresses }
 }
 
 /**
- * Follow redirects manually using an injected fetch implementation, validating every hop.
+ * Validate a URL against SSRF rules, resolving DNS when a lookup function is available.
+ * Pass `{ dnsLookup: null }` only for offline literal/hostname checks (tests, config validation).
+ */
+export async function assertSafePublicUrl(urlStr, { dnsLookup = undefined } = {}) {
+  const info = await resolveSafePublicUrl(urlStr, { dnsLookup })
+  return info.url
+}
+
+/**
+ * Issue a minimal GET against a URL using ONLY the already-validated IP addresses via a
+ * custom DNS lookup. No second resolver call is made, so DNS rebinding cannot affect the
+ * probe. Only response status and Location header are retained; the body is discarded.
+ */
+export function pinnedRedirectProbe({ url, hostname, port, isHttps, addresses, timeoutMs = 10_000, signal = null, path: reqPath = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const pinned = Array.isArray(addresses) ? addresses.filter(a => a && a.address && !isPrivateOrReservedIp(a.address)) : []
+    if (pinned.length === 0) {
+      reject(makeError('No validated DNS address available for pinned probe', 'SSRF_DNS_REQUIRED'))
+      return
+    }
+    const parsed = new URL(url)
+    const pathAndQuery = reqPath || `${parsed.pathname}${parsed.search}`
+    const lookup = (_hostname, options, callback) => {
+      if (typeof options === 'function') {
+        callback = options
+        options = {}
+      }
+      if (options && options.all) {
+        callback(null, pinned.map(a => ({ address: a.address, family: a.family === 6 ? 6 : 4 })))
+      } else {
+        callback(null, pinned[0].address, pinned[0].family === 6 ? 6 : 4)
+      }
+    }
+    const mod = isHttps ? https : http
+    let settled = false
+    const finishErr = (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+    let req
+    try {
+      req = mod.request({
+        protocol: isHttps ? 'https:' : 'http:',
+        hostname,
+        port,
+        path: pathAndQuery,
+        method: 'GET',
+        headers: {
+          accept: 'text/html,application/xhtml+xml,*/*;q=0.5',
+          'user-agent': 'dsh-dots-cloud-ssrf-preflight/1.0',
+          host: parsed.host,
+        },
+        lookup,
+        ...(isHttps && !net.isIP(hostname) ? { servername: hostname } : {}),
+        ...(signal ? { signal } : {}),
+      }, (res) => {
+        if (settled) {
+          try { res.destroy() } catch {}
+          return
+        }
+        settled = true
+        const status = Number(res.statusCode || 0)
+        const location = res.headers?.location ?? null
+        try { res.destroy() } catch {}
+        resolve({ status, location })
+      })
+    } catch (err) {
+      finishErr(err)
+      return
+    }
+    req.setTimeout(timeoutMs, () => {
+      try { req.destroy(new Error('pinned redirect probe timeout')) } catch {}
+    })
+    req.on('error', (err) => finishErr(err))
+    req.end()
+  })
+}
+
+/**
+ * Follow redirects using DNS-pinned requests, validating every hop before connecting.
  * Fails closed when the probe cannot be completed. Returns the final validated URL.
  */
 export async function validateRedirectChain(startUrl, {
-  fetchFn = globalThis.fetch,
   dnsLookup = undefined,
   maxRedirects = 5,
   timeoutMs = 10_000,
   signal = null,
+  requestFn = null,
 } = {}) {
-  if (typeof fetchFn !== 'function') {
-    throw makeError('Redirect probe fetch implementation is unavailable', 'SSRF_REDIRECT_PROBE_FAILED')
-  }
-  let current = await assertSafePublicUrl(startUrl, { dnsLookup })
+  let current = await resolveSafePublicUrl(startUrl, { dnsLookup })
   const visited = new Set()
+  const probe = requestFn || ((ctx) => pinnedRedirectProbe(ctx))
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    if (visited.has(current)) {
+    if (visited.has(current.url)) {
       throw makeError('Blocked redirect loop while validating URL', 'SSRF_REDIRECT_LOOP')
     }
-    visited.add(current)
+    visited.add(current.url)
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    timer.unref?.()
-    const onAbort = () => controller.abort()
-    if (signal) {
-      if (signal.aborted) controller.abort()
-      else signal.addEventListener('abort', onAbort, { once: true })
-    }
     let res
     try {
-      res = await fetchFn(current, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          accept: 'text/html,application/xhtml+xml,*/*;q=0.5',
-          'user-agent': 'dsh-dots-cloud-ssrf-preflight/1.0',
-        },
+      res = await probe({
+        url: current.url,
+        hostname: current.hostname,
+        port: current.port,
+        isHttps: current.isHttps,
+        addresses: current.addresses,
+        timeoutMs,
+        signal,
       })
-    } catch {
+    } catch (err) {
+      if (err?.code === 'SSRF_DNS_REQUIRED') throw err
       throw makeError('Redirect probe failed before scraping', 'SSRF_REDIRECT_PROBE_FAILED')
-    } finally {
-      clearTimeout(timer)
-      if (signal) signal.removeEventListener('abort', onAbort)
     }
 
     const status = Number(res?.status ?? 0)
     if (status >= 300 && status < 400) {
-      let location = null
-      try { location = res.headers?.get?.('location') ?? null } catch {}
-      try { res.body?.cancel?.() } catch {}
-      if (!location) return { url: current, hops: hop, redirects: [...visited] }
+      const location = res?.location ?? res?.headers?.get?.('location') ?? null
+      if (!location) return { url: current.url, hops: hop, redirects: [...visited] }
       if (hop === maxRedirects) {
         throw makeError(`Blocked URL exceeding maxRedirects (${maxRedirects})`, 'SSRF_TOO_MANY_REDIRECTS')
       }
       let nextUrl
       try {
-        nextUrl = new URL(String(location), current).toString()
+        nextUrl = new URL(String(location), current.url).toString()
       } catch {
         throw makeError('Blocked malformed redirect Location header', 'SSRF_INVALID_REDIRECT')
       }
-      current = await assertSafePublicUrl(nextUrl, { dnsLookup })
+      current = await resolveSafePublicUrl(nextUrl, { dnsLookup })
       continue
     }
-
-    try { res?.body?.cancel?.() } catch {}
-    return { url: current, hops: hop, redirects: [...visited] }
+    return { url: current.url, hops: hop, redirects: [...visited] }
   }
 
   throw makeError(`Blocked URL exceeding maxRedirects (${maxRedirects})`, 'SSRF_TOO_MANY_REDIRECTS')

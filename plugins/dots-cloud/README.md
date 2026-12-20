@@ -68,8 +68,9 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 
 ### Intentional invariants (do not "clean up")
 
-- **`T3_EXTERNAL_UNTRUSTED`** is a trust-tier/taint marker for scraped external content, not a leftover secret or personal identifier. Scraped content is always recorded as `T3_EXTERNAL_UNTRUSTED`; taint propagates with `max(taint)` through Dreamer consolidation and sync, and prompt recall excludes `T2_PROPOSED`, revoked and forgotten entities. Removing or lowering this tier would be a security regression.
+- **`T3_EXTERNAL_UNTRUSTED`** is a trust-tier/taint marker for scraped external content, not a leftover secret or personal identifier. Scraped content is always recorded as `T3_EXTERNAL_UNTRUSTED`; taint propagates with `max(taint)` through Dreamer consolidation and sync, and prompt recall excludes `T2_PROPOSED`, `T3_EXTERNAL_UNTRUSTED`/taint-level-4, revoked and forgotten entities while preserving T3 records for audit. Removing or lowering this tier would be a security regression.
 - **Tier C3 deny patterns** (keychain, SSH private keys, bank PAN/card data, browser cookies, CLI subscription OAuth such as Codex/Claude/Antigravity/ChatGPT, LMS/session cookies, `CONFIDENTIAL_NDA`, `SECRET_NO_MEMORY`, `mac_only`) are deliberate privacy boundaries. They reject keys/values before anything is stored in the cloud vault or synced.
+- **Privacy compartments are canonicalized**: separator/case variants such as `CONFIDENTIAL-NDA`, `SECRET NO MEMORY`, `MAC-ONLY`, `mac.only`, `syncPolicy: "mac-only"` and truthy `ownerLocalOnly` strings are treated as the same denied compartments on both the Mac outbox and the cloud sync engine.
 - **No-tampers assumptions are explicit**: the SQLite audit log is a SHA-256 hash chain (tamper-evident for accidental edits/partial writes, not a keyed MAC). Anyone who can rewrite the database file and recompute hashes is outside this threat model; protect `/var/lib/dsh-dots` with `0700`/`0600` permissions and host access control.
 
 ### Transport and authentication
@@ -78,8 +79,8 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
   - `Authorization: Bearer <token>` (constant-time comparison, `dsh_dots_auth_token`);
   - HMAC-SHA256 headers `X-Dots-Timestamp` and `X-Dots-Signature: hmac-sha256=<hex>` (`dsh_dots_hmac_secret`);
   - Ed25519 headers `X-Dots-Timestamp` and `X-Dots-Signature: ed25519=<base64>` (`dsh_dots_bridge_pubkey`).
-- Signed timestamps must be within ±300 s. There is **no persistent replay cache** beyond the timestamp window and request idempotency; use TLS (`wss`/`https`) or a private tunnel, and rotate tokens if traffic could be captured.
-- Authentication failures are rate-limited per source socket address (20 failures / 60 s by default). `/healthz` is the only unauthenticated endpoint and returns minimal liveness JSON.
+- Signed timestamps must be within ±300 s. There is **no persistent replay cache** beyond the timestamp window and request idempotency; a captured signed request (for example `/api/bridge/invoke` without an explicit `idempotencyKey`) can be replayed within that window and repeat side effects. Use TLS (`wss`/`https`) or a private tunnel, mandatory idempotency keys for mutating bridge calls, and rotate tokens if traffic could be captured.
+- Authentication failures are rate-limited per source socket address (20 failures / 60 s by default) and share one failure budget across HTTP endpoints and the WebSocket upgrade path. `/healthz` is the only unauthenticated endpoint and returns minimal liveness JSON.
 - The daemon does not terminate TLS. Expose it only on loopback, a private/VPN interface, or behind a TLS-terminating reverse proxy with its own network restrictions.
 - WebSocket upgrade uses the same authenticator; browsers cannot attach ambient cookies to it and no token-in-query authentication is implemented.
 
@@ -92,21 +93,22 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 
 ### SSRF, browser sidecar and untrusted content
 
-- `assertSafePublicUrl` only allows `http:`/`https:` without userinfo; blocks localhost, single-label hostnames (including Docker service names), `.local`, `.internal`, `.localhost`, `.home.arpa`, metadata hostnames and all private/reserved IPv4 and IPv6 ranges (loopback, RFC1918, CGNAT, link-local, documentation, benchmarking, multicast/reserved, IPv4-mapped/compatible, NAT64, 6to4, Teredo). DNS resolution fails closed on empty answers, lookup errors, or any private address in the answer set.
-- `SteelBrowserClient.scrape` probes redirects manually with `redirect: 'manual'`, validates every `Location` hop (max 5, loops rejected), re-resolves DNS immediately before requesting the scrape, bounds response sizes, and enforces `maxSessions <= 2` even under concurrent `createSession()` calls.
-- **Residual risk:** Chromium inside the Steel sidecar performs its own DNS lookup after the cloud validates the URL. A malicious authoritative DNS server could rebind between validation and Chromium's resolve; no API-level DNS pinning is possible for the sidecar. Mitigations: the compose template isolates `steel-browser` on `browser_egress` only (it cannot reach `telegram-mcp` or the brain's internal bind), and `maxSessions`/auto-reap are bounded. For stronger isolation, add host/egress firewall rules blocking container access to link-local metadata and private ranges, and pin `DSH_DOTS_STEEL_IMAGE` to a reviewed digest.
+- `assertSafePublicUrl`/`resolveSafePublicUrl` only allow `http:`/`https:` without userinfo; block localhost, single-label hostnames (including Docker service names), `.local`, `.internal`, `.localhost`, `.home.arpa`, metadata hostnames and all private/reserved IPv4 and IPv6 ranges (loopback, RFC1918, CGNAT, link-local, documentation, benchmarking, multicast/reserved, IPv4-mapped/compatible, NAT64, 6to4, Teredo, ORCHID ranges, trailing-dot IP literals). DNS resolution fails closed on empty answers, lookup errors, or any private address in the answer set.
+- `SteelBrowserClient.scrape` validates every redirect hop (max 5, loops rejected) and performs the probe with **DNS-pinned requests**: the probe's custom `lookup` can only return the already-validated public IPs, so the probe itself cannot be redirected by rebinding. DNS is re-resolved and validated again immediately before requesting the scrape; response sizes are bounded and `maxSessions <= 2` is enforced even under concurrent `createSession()` calls.
+- **Residual risk and network-layer containment:** Chromium inside the Steel sidecar still performs its own navigation and DNS resolution; a dynamic response, meta-refresh or JS redirect can differ from the preflight GET. The compose template isolates `steel-browser` on `browser_egress` only (no route to `telegram-mcp`, and the brain listens only on its `dots_internal` address), while `deploy/firewall-guard.sh` adds DOCKER-USER DROP rules for the browser subnet toward loopback, RFC1918, CGNAT, link-local metadata, documentation/benchmarking and reserved/multicast destinations (enabled by default via `DSH_DOTS_BROWSER_EGRESS_GUARD=true`). This blocks the actual SSRF destination even when Chromium's resolver rebinds. Verify the rules on your host and pin `DSH_DOTS_STEEL_IMAGE` to a reviewed digest; the default Steel image publishes only `latest`.
 - Scraped content is prompt-injection territory: delimiters and URL attributes are escaped, content is truncated, recorded as `T3_EXTERNAL_UNTRUSTED`, and should never be treated as instructions by agents or automatic approval logic.
 
 ### Data store, filesystem and bridge
 
-- SQLite uses WAL, parameterized queries, `busy_timeout`, and savepoint transactions for multi-statement operations (tombstone + FTS purge, life-entity + FTS mirror). Database directories are created `0700` and files `0600` on POSIX. FTS search terms are quoted so reserved syntax cannot crash the query.
-- `local.fs` on the Mac bridge is disabled until `DSH_DOTS_FS_ROOTS` (or `--fs-roots`) is configured. Paths are resolved with `realpath` and must stay inside the configured roots, so symlinks cannot escape; reads are capped at 1 MiB and only files/directories inside roots are allowed.
+- SQLite uses WAL, parameterized queries, `busy_timeout`, and savepoint transactions for multi-statement operations (tombstone + FTS purge, life-entity + FTS mirror). A forget tombstone atomically clears content, abstract, metadata (including conflict sidecars), source events and content hashes, rewrites historical `sync_log` payloads for that entity to `{"forgotten":true}`, and removes cached `sync_batches` results mentioning it, so reconnecting peers cannot recover forgotten content. Database directories are created `0700` and files `0600` on POSIX. FTS search terms are quoted so reserved syntax cannot crash the query.
+- `local.fs` on the Mac bridge is disabled until `DSH_DOTS_FS_ROOTS` (or `--fs-roots`) is configured. Paths are resolved with `realpath` and must stay inside the configured roots, so symlinks cannot escape; reads are capped at 1 MiB and only files/directories inside roots are allowed. The default placeholder handlers for `local.siyuan`, `local.agent_chrome`, `local.cua`, `local.voice` and `local.cli_agents` are advertised `healthy: false` and throw "not implemented" rather than returning fake success; supply real custom handlers/capabilities to use them.
 - The Mac control API listens on `127.0.0.1` only, validates `Host` as loopback, and rejects cross-origin `Origin` requests (guards against DNS rebinding/CSRF from browser pages). It has no separate auth token by design; any local process can call it.
 - The reverse-RPC hub binds pending RPC results to the specific bridge connection that received the call, so another connection cannot spoof a result.
-- Telegram commands are accepted only from the target chat. **Set `telegram.allowedSenderIds` (or `DSH_DOTS_TELEGRAM_ALLOWED_SENDERS`) whenever the target chat can contain other participants**; an empty allowlist preserves single-user/Saved-Messages convenience but lets any sender in a group chat issue `/stopall`, approvals and `/dot` prompts. `/approve` with no ID falls back to the newest pending approval for convenience.
+- Telegram commands are accepted only from the target chat. **Set `telegram.allowedSenderIds` (or `DSH_DOTS_TELEGRAM_ALLOWED_SENDERS`) whenever the target chat can contain other participants**; an empty allowlist preserves single-user/Saved-Messages convenience but lets any sender in a group chat issue `/stopall`, approvals and `/dot` prompts. The allowlist matches only immutable numeric sender IDs (`sender_id`/`senderId`, `from_id`/`fromId`, `from.id`, `sender.id`, `user_id`/`userId`) or explicit username fields (`username`, `sender_username`, `from.username`, `sender.username`); mutable display names (`sender`, `from.name`, `name`) are ignored. Prefer numeric IDs. `/approve` with no ID falls back to the newest pending approval for convenience; snoozed approvals return to pending when `snoozeUntilMs` expires.
 - Container hardening: non-root UID/GID `10001`, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, tmpfs `/tmp`, memory/CPU limits, systemd tmpfs-staged credential file (`0400`).
 - Backups use `sqlite3 .backup` into a private `mktemp -d` directory, verify `PRAGMA integrity_check`, compress with `zstd`, write mode `0600`, and rotate with configurable retention.
 - Deployment helpers require `BatchMode=yes` and strict host-key checking; SSH host values are validated and option-like values rejected; rsync excludes `.env*`, keys, secrets, local DBs, tests, and the user-provided `telegram-mcp` build directory so redeploys do not delete it.
+- Scheduler triggers fire only on a real schedule: `spec.intervalMs` / bot `intervalMs` (interval) or `spec.oneShot:true` / `kind:"once"` (single run, then disabled). Cron-like triggers without an interval are ignored (no cron parser is shipped), preventing repeated every-tick mission storms.
 
 ### Known limitations
 
@@ -115,6 +117,8 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 - No built-in TLS, no built-in OAUTH login flow, no secret recovery: if the vault credential/key is lost, re-run the sealed vault push.
 - The Mac bridge is macOS-first (launchd installer); the daemon itself runs on any Node 24+ OS but has no systemd/Windows service installer.
 - `local.fs` is read/list only; write actions are intentionally not implemented in the default handler.
+- The Mac bridge advertises placeholder capabilities (`local.siyuan`, `local.agent_chrome`, `local.cua`, `local.voice`, `local.cli_agents`) as unhealthy and their default handlers throw "not implemented"; supply your own custom handlers/capabilities. `screen_unlocked`, battery and AC values are reported by the client and are not monitored from macOS by the default CLI daemon, so do not rely on the locked-screen guard without your own monitoring.
+- Cash LLM budget is tracked per UTC day and persisted in SQLite `kv_state`; a single completion can exceed the remaining budget because cost is known only after the provider response, and the route is blocked on the next selection.
 
 ## Configuration
 
@@ -132,8 +136,8 @@ Values are non-secret. Environment variables override the listed keys. A JSON co
 | `telegram.targetChatId` | `me` | `DSH_DOTS_TELEGRAM_CHAT_ID` | Chat used for alerts/commands. |
 | `telegram.pollIntervalMs` | `5000` | `DSH_DOTS_TELEGRAM_POLL_MS` | `0` disables polling. |
 | `telegram.allowedSenderIds` | `[]` | `DSH_DOTS_TELEGRAM_ALLOWED_SENDERS` (comma-separated) | Strongly recommended for group chats. |
-| `llm.routes[]` | example routes | — | Edit providers/models/`vaultKey`; keys stay in the vault. |
-| `llm.allowCashFallback` / `dailyCashBudgetUsd` | `false` / `1.5` | `DSH_DOTS_ALLOW_CASH_FALLBACK`, `DSH_DOTS_DAILY_CASH_BUDGET_USD` | Cash routes are skipped unless explicitly allowed. |
+| `llm.routes[]` | example routes | — | Edit providers/models/`vaultKey`; keys stay in the vault. Every `tier: "cash"` route must define numeric `costPer1kIn` and `costPer1kOut` or it is excluded. |
+| `llm.allowCashFallback` / `dailyCashBudgetUsd` | `false` / `1.5` | `DSH_DOTS_ALLOW_CASH_FALLBACK`, `DSH_DOTS_DAILY_CASH_BUDGET_USD` | Cash spending is enabled only by server/config (`allowCashFallback`); mission payloads cannot override it. Spend is persisted per UTC day in SQLite and resets on the next day. |
 | `steel.enabled` / `baseUrl` | `false` / `http://127.0.0.1:3000` | `DSH_DOTS_STEEL_ENABLED`, `DSH_DOTS_STEEL_URL` | Compose sets the sidecar URL when the `browser` profile is enabled. |
 | `steel.maxSessions` | `2` | `DSH_DOTS_STEEL_MAX_SESSIONS` | Clamped to 1–2. |
 | `atc.*`, `dreamer.*` | conservative defaults | — | Tune attention budget and nightly consolidation. |
@@ -159,7 +163,7 @@ Other server environment variables: `DSH_DOTS_DATA_DIR` (default `./.data`), `DS
 
 ### Deployment variables (`.env.example`)
 
-`DSH_DOTS_BIND_ADDR` (default `127.0.0.1`), `DSH_DOTS_HOST_PORT` (3840), `DSH_DOTS_TELEGRAM_BIND_ADDR` (127.0.0.1), `DSH_DOTS_TELEGRAM_HOST_PORT` (8765), `DSH_DOTS_DOCKER_SUBNET` (172.30.42.0/24), `DSH_DOTS_BROWSER_SUBNET` (172.30.43.0/24), `DSH_DOTS_BRAIN_IP` (172.30.42.10), data/config/vault paths, image variables, `TZ`, Telegram/Steel feature toggles and firewall variables. Keep `.env` out of version control. `.env.example` contains no secrets.
+`DSH_DOTS_BIND_ADDR` (default `127.0.0.1`), `DSH_DOTS_HOST_PORT` (3840), `DSH_DOTS_PROTECTED_PORTS` (host port, 3841, 8765), `DSH_DOTS_TELEGRAM_BIND_ADDR` (127.0.0.1), `DSH_DOTS_TELEGRAM_HOST_PORT` (8765), `DSH_DOTS_DOCKER_SUBNET` (172.30.42.0/24), `DSH_DOTS_BROWSER_SUBNET` (172.30.43.0/24), `DSH_DOTS_BRAIN_IP` (172.30.42.10), `DSH_DOTS_PROTECTED_SUBNETS` (both subnets), `DSH_DOTS_BROWSER_EGRESS_GUARD` (true), data/config/vault paths, image variables, `TZ`, Telegram/Steel feature toggles and firewall variables. The deploy helper accepts these as environment variables (or `--bind-addr`) and writes them to `/etc/dsh-dots/compose.env` on the server; `.env` on the server is optional for Compose when using the helper. Keep `.env` out of version control. `.env.example` contains no secrets and is tracked in git.
 
 ## Manual setup
 
@@ -179,28 +183,28 @@ npm test
    - `telegram.mode` / `mcpUrl` / `targetChatId` / `allowedSenderIds`;
    - `llm.routes` (base URLs, models, vault key names);
    - `steel.enabled` only if you deploy the `browser` profile.
-2. **Create `.env` from `.env.example`** with your host paths, image pins, and optional bind addresses. Place it on the server as `/srv/dsh-dots/.env` for Docker Compose (the deploy helper intentionally does not upload `.env` files; it writes the profile/toggle subset to `/etc/dsh-dots/compose.env` for systemd). Default publishing is `127.0.0.1:3840`; leave it unless you deliberately configure a private interface or override file. If you change `DSH_DOTS_DOCKER_SUBNET` / `DSH_DOTS_BROWSER_SUBNET`, set the matching `DSH_DOTS_PROTECTED_SUBNETS` for `deploy/firewall-guard.sh` (for example in `/etc/dsh-dots/compose.env`); custom firewall settings there are overwritten by a later deploy helper run unless you pass them through your deployment workflow.
-3. **Prepare secrets.** Choose one:
-   - **Recommended:** create a credentials YAML (default `~/.dsh/.credentials.yaml`, or pass `--input`) containing only allowlisted Tier C1/C2 keys, then on the server install the root sealing helper once:
-     ```bash
-     sudo install -m 0700 deploy/dsh-dots-seal-vault.sh /usr/local/sbin/dsh-dots-seal-vault
-     ```
-     and push the sealed vault from your workstation:
-     ```bash
-     node scripts/sync-vault-to-cloud.mjs --dry-run --generate-auth --input ~/.dsh/.credentials.yaml
-     node scripts/sync-vault-to-cloud.mjs --host <your-ssh-host> --generate-auth --input ~/.dsh/.credentials.yaml
-     ```
-     `--dry-run` prints **key names/classification only** and generates/reuses `~/.dsh/dots-bridge-auth.json` without printing values. The real push streams JSON over SSH stdin to `systemd-creds encrypt`; add `--age-pubkey <age-public-key>` to encrypt before transport (and place the matching private key at `/etc/dsh-dots/age.key`, or use a command that handles age on the host). The resulting encrypted credential is `/etc/dsh-dots/vault.cred`, decrypted by systemd into a tmpfs-backed file readable only by the container UID.
+2. **Configure portable `.env` values.** Copy `.env.example` to `.env` (git-ignored) or export the variables; keep default `DSH_DOTS_BIND_ADDR=127.0.0.1`. The deploy helper passes host paths (`DSH_DOTS_DATA_ROOT`, `DSH_DOTS_CONFIG_DIR`, `DSH_DOTS_TELEGRAM_DATA_DIR`, `DSH_DOTS_VAULT_HOST_PATH`, `DSH_DOTS_TELEGRAM_ENV_FILE`), subnets (`DSH_DOTS_DOCKER_SUBNET`, `DSH_DOTS_BROWSER_SUBNET`, `DSH_DOTS_BRAIN_IP`, `DSH_DOTS_PROTECTED_SUBNETS`), browser egress guard, firewall variables (`DSH_DOTS_PUBLIC_IF`, `DSH_DOTS_ALLOWED_BINDS`, `DSH_DOTS_NFT_*`), image pins, `TZ`, `DSH_DOTS_HOST_PORT` and `DSH_DOTS_PROTECTED_PORTS` to `/etc/dsh-dots/compose.env` and uses them for build/firewall/audit. `.env` is intentionally not uploaded by rsync; for manual Compose operation without the helper, place `.env` at `/srv/dsh-dots/.env` on the server. Default publishing is `127.0.0.1:3840`; leave it unless you deliberately configure a private interface or override file.
+3. **Prepare secrets.** Create a credentials YAML (default `~/.dsh/.credentials.yaml`, or pass `--input`) containing only allowlisted Tier C1/C2 keys and generate the shared bridge auth:
+   ```bash
+   node scripts/sync-vault-to-cloud.mjs --dry-run --generate-auth --input ~/.dsh/.credentials.yaml
+   ```
+   `--dry-run` prints **key names/classification only** and creates/reuses `~/.dsh/dots-bridge-auth.json` (`0600`) without printing values. The deploy helper installs `/usr/local/sbin/dsh-dots-seal-vault` on the host; the sealed vault is pushed after the first helper run (step 5). If you prefer to push before the first deploy, first install the root sealing helper on the host (`sudo install -m 0700 /srv/dsh-dots/deploy/dsh-dots-seal-vault.sh /usr/local/sbin/dsh-dots-seal-vault` after syncing the files).
    - **Manual fallback for local testing:** place a JSON vault at the host path mounted as `/run/dsh-dots-secrets/dsh_dots_vault` (`0600`, owned by UID 10001 or readable by it). Never commit this file. For production, prefer systemd credentials.
-4. **Deploy:**
+4. **Deploy the host stack:**
    ```bash
    ./scripts/deploy-cloud.sh --host <your-ssh-host> [--with-browser] [--with-telegram] [--bind-addr 127.0.0.1] [--allow-remote-bind]
    ```
-   The helper runs local checks/tests, validates the host/bind arguments, creates `/srv/dsh-dots` and `/var/lib/dsh-dots`, rsyncs the source/config (excluding secrets, tests, local DBs, and the user-provided `telegram-mcp` directory), writes `/etc/dsh-dots/compose.env`, installs the systemd unit/firewall guard/cron backup, builds the core image, and starts the service if `/etc/dsh-dots/vault.cred` exists. It refuses non-loopback `--bind-addr` unless `--allow-remote-bind` is passed.
-   - `--with-telegram` expects a Dockerfile at `/srv/dsh-dots/telegram-mcp/Dockerfile` (or `DSH_DOTS_TELEGRAM_BUILD_CONTEXT` in `.env`); supply your own `telegram-mcp` image/context. Stop any local telegram-mcp session before enabling the cloud profile.
+   The helper runs local checks/tests, validates all path/host/subnet/firewall/image arguments, provisions the configured data/config directories, rsyncs source/config (excluding secrets, tests, local DBs, and the user-provided `telegram-mcp` directory), writes `/etc/dsh-dots/compose.env`, installs the sealing helper/systemd unit/firewall guard/cron backup, builds the core image, and starts the service if `/etc/dsh-dots/vault.cred` already exists. It refuses non-loopback `--bind-addr` unless `--allow-remote-bind` is passed.
+   - `--with-telegram` expects a Dockerfile at `DSH_DOTS_TELEGRAM_BUILD_CONTEXT/Dockerfile` (default `/srv/dsh-dots/telegram-mcp/Dockerfile`); supply your own `telegram-mcp` image/context. Stop any local telegram-mcp session before enabling the cloud profile.
    - `--with-browser` pulls `DSH_DOTS_STEEL_IMAGE` (pin a tag/digest), enables the Steel profile, and starts the sidecar on `browser_egress` only.
-   - Optional private/VPN exposure: copy `docker-compose.override.example.yml` to `docker-compose.override.yml` on the server, set `DSH_DOTS_VPN_BIND_ADDR` to your private interface address, and set `DSH_DOTS_ALLOWED_BINDS` for the audit guard. Do not publish `0.0.0.0` on the public interface without an external firewall and TLS.
-5. **Verify:**
+   - Optional private/VPN exposure: copy `docker-compose.override.example.yml` to `docker-compose.override.yml` on the server, set `DSH_DOTS_VPN_BIND_ADDR` to your private interface address, and set `DSH_DOTS_ALLOWED_BINDS` for the audit guard. Pass the same values when running the deploy helper (or place them in `/etc/dsh-dots/compose.env` and note the helper regenerates it from its environment on redeploy). Do not publish `0.0.0.0` on the public interface without an external firewall and TLS.
+5. **Push sealed secrets and start the service** (skip the push if you already staged a vault):
+   ```bash
+   node scripts/sync-vault-to-cloud.mjs --host <your-ssh-host> --generate-auth --input ~/.dsh/.credentials.yaml
+   # optional: --age-pubkey <age-public-key> (matching private key at /etc/dsh-dots/age.key)
+   ssh <your-ssh-host> 'sudo systemctl enable --now dsh-dots-cloud.service'
+   ```
+   The push streams JSON over SSH stdin to `systemd-creds encrypt`; the resulting encrypted credential is `/etc/dsh-dots/vault.cred`, decrypted by systemd into a tmpfs-backed file readable only by the container UID. Re-running the deploy helper with the vault present also enables/restarts the service. Verify health and the listening-port audit:
    ```bash
    ssh <your-ssh-host> 'curl -fsS http://127.0.0.1:3840/healthz'
    ssh <your-ssh-host> 'sudo DSH_DOTS_ALLOWED_BINDS=127.0.0.1,::1 /srv/dsh-dots/deploy/firewall-guard.sh --audit-ports'
@@ -210,7 +214,7 @@ npm test
    ssh -N -L 127.0.0.1:13840:127.0.0.1:3840 <your-ssh-host>
    ```
 
-Manual equivalent without the helper: copy `src/`, `config/`, `deploy/`, `package.json`, `Dockerfile`, `docker-compose.yml` to `/srv/dsh-dots`, install the systemd unit and helper scripts as the helper does, create `/var/lib/dsh-dots` owned by UID/GID 10001 (`0700`), mount your config at `/config/dots.yaml`, stage the vault secret, run `docker compose up -d --remove-orphans`, and install `deploy/backup-sqlite.sh` in cron. Set `COMPOSE_PROFILES=browser` / `telegram` to enable profiles.
+Manual equivalent without the helper: copy `src/`, `config/`, `deploy/`, `package.json`, `Dockerfile`, `docker-compose.yml` to `/srv/dsh-dots`, install `.env`/environment values for custom paths/firewall, install the systemd unit and helper scripts as the helper does, create the configured data directory (default `/var/lib/dsh-dots`) owned by UID/GID 10001 (`0700`), mount your config at `/config/dots.yaml`, stage the vault secret, run `docker compose up -d --remove-orphans`, run `deploy/firewall-guard.sh`, and install `deploy/backup-sqlite.sh` in cron. Set `COMPOSE_PROFILES=browser` / `telegram` to enable profiles.
 
 ### 2. Mac bridge (optional)
 
@@ -251,7 +255,7 @@ Copy this block, replace every `<...>` placeholder with your own values, and giv
 Set up plugins/dots-cloud as a self-hosted DSH Dots companion service (NOT a dsh plugin install).
 Values I supply:
 - SSH host alias for my cloud Linux host: <ssh-host-alias> (already in known_hosts, key-only auth, sudo available)
-- Remote install dir (default /srv/dsh-dots) and data root (default /var/lib/dsh-dots): <remote-dir>, <data-root>
+- Data root (default /var/lib/dsh-dots), config dir (default /srv/dsh-dots/config), Telegram data dir and vault host path: <data-root>, <config-dir>, <telegram-data-dir>, <vault-host-path> (remote install dir is fixed at /srv/dsh-dots by the deploy helper)
 - Cloud node id: <cloud-node-id>; timezone: <iana-timezone>
 - Host publish address/port (default 127.0.0.1:3840): <bind-addr>, <host-port>
 - Optional private/VPN bind address for the cloud API: <private-bind-addr-or-none>
@@ -268,14 +272,16 @@ Values I supply:
 - Mac local.fs allowed roots (or empty to keep disabled): <paths>
 - Backup retention days: <days>
 - Firewall public interface (or empty to auto-detect): <iface-or-empty>
+- Firewall allowed bind addresses / protected subnets / browser egress guard (defaults: 127.0.0.1,::1,localhost / both compose subnets / true): <allowed-binds>, <protected-subnets>, <browser-egress-guard>
 Steps:
-1. Read plugins/dots-cloud/README.md, config/dots.yaml, .env.example and deploy/ scripts. Do not edit files outside plugins/dots-cloud.
+1. Read plugins/dots-cloud/README.md, config/dots.yaml, .env.example and deploy/ scripts. Do not edit files outside plugins/dots-cloud except user-local auth/config files and remote deployment performed by the helper; never edit the live DSH profile.
 2. Run `npm run check` and `npm test` in plugins/dots-cloud; report exact exit codes/counts.
 3. Ask me to put secrets in my credentials/vault file; never print secret values or commit them. Generate/verify ~/.dsh/dots-bridge-auth.json with `sync-vault-to-cloud.mjs --dry-run --generate-auth`.
-4. Configure config/dots.yaml (non-secret) and .env from .env.example for my values. Keep the default loopback publishing unless I explicitly gave a private bind address.
-5. Run deploy-cloud.sh with --host <ssh-host-alias> and only the profiles I enabled; then push the sealed vault with sync-vault-to-cloud.mjs --host <ssh-host-alias> --generate-auth (and --age-pubkey if I gave one).
-6. If installing the Mac bridge, preview with --dry-run, then --install with my values; do not commit generated plists.
-7. Verify health, run firewall-guard --audit-ports with my private bind addresses, test backup script, and report any limitations or skipped platform checks honestly.
+4. Configure config/dots.yaml (non-secret) and .env/environment variables from .env.example for my values. Keep default loopback publishing unless I explicitly gave a private bind address.
+5. Run deploy-cloud.sh with --host <ssh-host-alias> and only the profiles I enabled; it installs the sealing helper, systemd unit, firewall rules, and builds images (it warns if no vault exists yet).
+6. Push the sealed vault with sync-vault-to-cloud.mjs --host <ssh-host-alias> --generate-auth (and --age-pubkey if I gave one), then start the service with `ssh <ssh-host-alias> 'sudo systemctl enable --now dsh-dots-cloud.service'`.
+7. If installing the Mac bridge, generate/preview with --dry-run, then --install with my values; do not commit generated plists.
+8. Verify health, run firewall-guard --audit-ports with my private bind addresses, test the backup script, and report any limitations or skipped platform checks honestly.
 ```
 
 ## Operations

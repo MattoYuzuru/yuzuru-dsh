@@ -949,10 +949,18 @@ export class CloudStore {
         ON CONFLICT(entity_id) DO NOTHING
       `).run(entityId, entityType, compartment, reason, originNode, hlcTs, deletedAtMs)
 
-      // Cascade purge from active Life Graph and FTS5 index atomically
-      this.db.prepare("UPDATE life_entities SET status = 'forgotten', content = '', l0_abstract = '', updated_at_ms = ? WHERE id = ?").run(deletedAtMs, entityId)
+      // Cascade purge from active Life Graph, metadata/source fields and FTS5 index atomically
+      this.db.prepare(`
+        UPDATE life_entities
+        SET status = 'forgotten', content = '', l0_abstract = '', metadata_json = '{}',
+            source_events_json = '[]', base_sha256 = NULL, content_sha256 = ?, updated_at_ms = ?
+        WHERE id = ?
+      `).run(sha256(''), deletedAtMs, entityId)
       this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(entityId)
-      this.db.prepare("UPDATE life_edges SET status = 'forgotten', updated_at_ms = ? WHERE src_id = ? OR dst_id = ?").run(deletedAtMs, entityId, entityId)
+      this.db.prepare("UPDATE life_edges SET status = 'forgotten', metadata_json = '{}', updated_at_ms = ? WHERE src_id = ? OR dst_id = ?").run(deletedAtMs, entityId, entityId)
+      // Scrub historical sync payloads for this entity so reconnecting peers cannot recover it.
+      this.db.prepare("UPDATE sync_log SET payload_json = '{\"forgotten\":true}' WHERE entity_id = ?").run(entityId)
+      this.db.prepare('DELETE FROM sync_batches WHERE instr(result_json, ?) > 0').run(entityId)
     })
   }
 
@@ -1064,7 +1072,8 @@ export class CloudStore {
   }
 
   /**
-   * Prompt-safe recall: physically excludes T2_PROPOSED, revoked, and forgotten entities!
+   * Prompt-safe recall: physically excludes T2_PROPOSED, T3_EXTERNAL_UNTRUSTED,
+   * taint level >= 4, revoked, and forgotten entities!
    */
   queryPromptEntities({ compartment = null, search = null, limit = 20, nowMs = Date.now() } = {}) {
     let rows
@@ -1077,25 +1086,32 @@ export class CloudStore {
         WHERE life_entities_fts MATCH ?
           AND e.status = 'active'
           AND e.trust_tier != 'T2_PROPOSED'
+          AND e.trust_tier != 'T3_EXTERNAL_UNTRUSTED'
+          AND e.taint_level < 4
           ${compartment ? 'AND e.compartment = ?' : ''}
         LIMIT ?
       `).all(...(compartment ? [ftsQuery, compartment, safeLimit * 2] : [ftsQuery, safeLimit * 2]))
     } else if (compartment) {
       rows = this.db.prepare(`
         SELECT * FROM life_entities
-        WHERE status = 'active' AND trust_tier != 'T2_PROPOSED' AND compartment = ?
+        WHERE status = 'active' AND trust_tier != 'T2_PROPOSED'
+          AND trust_tier != 'T3_EXTERNAL_UNTRUSTED' AND taint_level < 4 AND compartment = ?
         ORDER BY updated_at_ms DESC LIMIT ?
       `).all(compartment, safeLimit * 2)
     } else {
       rows = this.db.prepare(`
         SELECT * FROM life_entities
         WHERE status = 'active' AND trust_tier != 'T2_PROPOSED'
+          AND trust_tier != 'T3_EXTERNAL_UNTRUSTED' AND taint_level < 4
         ORDER BY updated_at_ms DESC LIMIT ?
       `).all(safeLimit * 2)
     }
 
     return rows
       .map(r => this._mapLifeEntity(r))
+      .filter(e => e.trustTier !== TRUST_TIERS.T2_PROPOSED
+        && e.trustTier !== TRUST_TIERS.T3_EXTERNAL_UNTRUSTED
+        && Number(e.taintLevel ?? 0) < TAINT_RANK.T3_EXTERNAL_UNTRUSTED)
       .map(e => ({
         ...e,
         retentionScore: computeActrRetention({
@@ -1309,6 +1325,19 @@ export class CloudStore {
       createdAtMs: r.created_at_ms,
       updatedAtMs: r.updated_at_ms,
     }))
+  }
+
+  /** Move due snoozed approvals back to pending so they do not disappear forever. */
+  resumeDueSnoozedApprovals(nowMs = Date.now()) {
+    const rows = this.db.prepare(
+      "SELECT id FROM approvals WHERE status = 'snoozed' AND snooze_until_ms IS NOT NULL AND snooze_until_ms <= ?",
+    ).all(nowMs)
+    if (rows.length === 0) return []
+    const upd = this.db.prepare("UPDATE approvals SET status = 'pending', snooze_until_ms = NULL, updated_at_ms = ? WHERE id = ?")
+    this.transaction(() => {
+      for (const row of rows) upd.run(nowMs, row.id)
+    })
+    return rows.map(r => r.id)
   }
 
   // ---------- SOUL Documents & Daily Tasks ----------
