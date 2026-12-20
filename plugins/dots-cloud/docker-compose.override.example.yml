@@ -1,0 +1,16 @@
+# Optional override for binding the cloud API on a private/VPN interface in addition
+# to loopback. Copy to docker-compose.override.yml on the server and set the values:
+#
+#   DSH_DOTS_VPN_BIND_ADDR=<private interface IPv4 address on the server>
+#
+# Never bind to 0.0.0.0 on a public interface. Verify with:
+#   sudo DSH_DOTS_ALLOWED_BINDS=127.0.0.1,::1,<private interface IPv4> deploy/firewall-guard.sh --audit-ports
+services:
+  dsh-dots-cloud:
+    ports:
+      - "${DSH_DOTS_VPN_BIND_ADDR:?set DSH_DOTS_VPN_BIND_ADDR}:${DSH_DOTS_VPN_HOST_PORT:-3840}:3840"
+  # Uncomment both the service block and the port line if the Telegram MCP profile is
+  # enabled and should also be reachable over the private interface:
+  # telegram-mcp:
+  #   ports:
+  #     - "${DSH_DOTS_TELEGRAM_VPN_BIND_ADDR:?set DSH_DOTS_TELEGRAM_VPN_BIND_ADDR}:${DSH_DOTS_TELEGRAM_HOST_PORT:-8765}:8765"
