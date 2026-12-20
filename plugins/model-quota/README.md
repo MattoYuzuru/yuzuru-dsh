@@ -1,6 +1,8 @@
+English | [Русский](README.ru.md)
+
 # @local/dsh-model-quota — Universal Model & Subscription Quota
 
-A provider-agnostic, event-driven DeepSeek Harness bundle (`0.5.0`, compatible with DSH `0.2.2-rc.5` through `0.3.x`) that displays live subscription quotas, rate-limit windows, API balances, and tracked API budgets directly inside the **composer input toolbar** beside the model selector — while exposing an extensible `localModelQuota` Cordis service for sibling plugins such as `@local/dsh-agent-factory`.
+A provider-agnostic, event-driven DeepSeek Harness bundle (package version `0.5.3`, requires DSH `^0.3.0-rc.1`) that displays live subscription quotas, rate-limit windows, API balances, and tracked API budgets directly inside the **composer input toolbar** beside the model selector — while exposing an extensible `localModelQuota` Cordis service for sibling plugins such as `@local/dsh-agent-factory`.
 
 ## Architecture
 

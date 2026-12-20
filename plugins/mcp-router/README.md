@@ -1,3 +1,5 @@
+English | [Русский](README.ru.md)
+
 # `@local/dsh-mcp-router`
 
 Universal Progressive Meta-MCP Gateway (`dsh-mcp-router`) + Companion Cordis Scope & Write-Approval Guard (`@local/dsh-mcp-scope` / `ctx.localMcpScope`) for DeepSeek Harness.

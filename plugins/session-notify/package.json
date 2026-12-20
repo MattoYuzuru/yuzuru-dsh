@@ -23,6 +23,7 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "README.ru.md",
     "docs/*.md",
     "scripts/*.py"
   ],
