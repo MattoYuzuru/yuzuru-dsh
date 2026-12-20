@@ -170,10 +170,10 @@ export class RamGuard {
       const sileroProjected = ollama.totalMb + sttMb + LOCAL_TTS_RAM_MB['local-silero-v5'] + extraMb;
       if (sileroProjected <= effectiveBudgetMb && ttsEngineId !== 'local-silero-v5' && ttsEngineId !== 'silero-v5') {
         fallbackEngineId = 'local-silero-v5';
-        recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB Mac. Recommend local-silero-v5 (200 MB CPU) or Cloud TTS.`;
+        recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB machine. Recommend local-silero-v5 (200 MB CPU) or browser/cloud TTS.`;
       } else {
-        fallbackEngineId = 'gemini-3.8-flash-lite-tts';
-        recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB Mac. Recommend Cloud TTS (gemini-3.8-flash-lite-tts) or downgrading STT to parakeet-v3 (592 MB).`;
+        fallbackEngineId = 'browser-webspeech';
+        recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB machine. Recommend browser/cloud TTS or downgrading STT to parakeet-v3 (592 MB).`;
       }
     }
 

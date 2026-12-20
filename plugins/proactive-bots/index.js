@@ -59,18 +59,21 @@ export const inject = ['storageDomain', 'connection', 'tools'];
 export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides = {}) {
   const clock = overrides.clock ?? (() => new Date());
   const fence = createDisposalFence('proactive-bots');
+  const agentBotRegistry = new Map();
   const storageDomain = getOptionalService(ctx, 'storageDomain');
   const env = overrides.env ?? process.env;
+  const envTz = env.DSH_DOTS_TIMEZONE
+    ? validateTimeZone(env.DSH_DOTS_TIMEZONE, 'DSH_DOTS_TIMEZONE', 'UTC')
+    : null;
+  const applyEnvTz = (s) => (envTz ? { ...(s ?? {}), defaultTimezone: envTz } : (s ?? {}));
   const effectiveRawConfig = { ...rawConfig };
-  if (!effectiveRawConfig.defaultTimezone && env.DSH_DOTS_TIMEZONE) {
-    effectiveRawConfig.defaultTimezone = validateTimeZone(env.DSH_DOTS_TIMEZONE, 'DSH_DOTS_TIMEZONE', 'UTC');
-  }
+  if (envTz) effectiveRawConfig.defaultTimezone = envTz;
 
   const repository = overrides.repository
     ?? (storageDomain
       ? await DomainProactiveRepository.open(storageDomain, { configDefaults: effectiveRawConfig, clock })
       : new MemoryProactiveRepository({ initialSettings: effectiveRawConfig, clock }));
-  let settings = await repository.getSettings();
+  let settings = applyEnvTz(await repository.getSettings());
   let integrations = resolveIntegrationsConfig({
     hostConfig: effectiveRawConfig,
     env,
@@ -78,7 +81,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   });
 
   let sqliteStore = null;
-  const dataDir = effectiveRawConfig.dataDir || env.DSH_DOTS_DATA_DIR || path.join(os.homedir(), '.dsh', 'proactive-bots');
+  const dataDir = env.DSH_DOTS_DATA_DIR || effectiveRawConfig.dataDir || path.join(os.homedir(), '.dsh', 'proactive-bots');
   try {
     let resolvedDbPath = overrides.dbPath;
     let resolvedForensicPath = overrides.forensicJsonlPath;
@@ -210,6 +213,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     ollamaBaseUrl: integrations.models.ollamaBaseUrl,
     models: integrations.models.catalog.length > 0 ? integrations.models.catalog : null,
   });
+  if (overrides.modelRouter === undefined && typeof modelRouter.refreshHostCatalog === 'function') {
+    await modelRouter.refreshHostCatalog();
+  }
   const jobsAnchor = overrides.jobsAnchor ?? new ProactiveJobsAnchor(ctx);
   const actuationGateway = overrides.actuationGateway ?? new ActuationGateway({
     killSwitch,
@@ -356,10 +362,24 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     integrations,
     env,
     settings,
+    hostConfig: effectiveRawConfig,
+    agentBotRegistry,
     cloudBridgeUrl: overrides.cloudBridgeUrl ?? null,
   };
+  services.getEffectiveSettings = async () => applyEnvTz(await repository.getSettings().catch(() => settings));
+  services.resolveIntegrationsFor = (storedSettings = {}) => resolveIntegrationsConfig({
+    hostConfig: effectiveRawConfig,
+    env,
+    settings: { integrations: storedSettings?.integrations ?? {} },
+  });
+  services.getInheritedIntegrations = () => resolveIntegrationsConfig({
+    hostConfig: effectiveRawConfig,
+    env,
+    settings: {},
+  });
   services.applyIntegrations = async () => {
-    const liveSettings = await repository.getSettings().catch(() => settings);
+    const liveStored = await repository.getSettings().catch(() => settings);
+    const liveSettings = applyEnvTz(liveStored);
     settings = liveSettings;
     services.settings = settings;
     const next = resolveIntegrationsConfig({
@@ -383,6 +403,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
       ollamaBaseUrl: next.models.ollamaBaseUrl,
       catalog: next.models.catalog,
     });
+    if (overrides.modelRouter === undefined && typeof services.modelRouter?.refreshHostCatalog === 'function') {
+      await services.modelRouter.refreshHostCatalog();
+    }
     if (services.actuationGateway?.localChrome) {
       services.actuationGateway.localChrome.cdpEndpoint = next.browser.cdpUrl;
     }
@@ -486,7 +509,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
         try {
           const now = clock();
           const nowMs = now.getTime();
-          const liveSettings = await repository.getSettings().catch(() => settings);
+          const liveSettings = applyEnvTz(await repository.getSettings().catch(() => settings));
           if (liveSettings?.dotsEnabled === false) return;
 
           scheduler.sweepInactivityWatchdog(now);

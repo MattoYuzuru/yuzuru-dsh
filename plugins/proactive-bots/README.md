@@ -46,7 +46,7 @@ binaries, model aliases, or timezones are baked into the source.
 From a clone of the repository:
 
 ```bash
-dsh plugin --profile <profile> add "file:/absolute/path/to/yuzuru-dsh/plugins/proactive-bots"
+dsh plugin --profile <profile> add "file:/absolute/path/to/plugins/proactive-bots"
 dsh plugin --profile <profile> list
 ```
 
@@ -121,8 +121,10 @@ Open **Plugins → Dots** or **Settings → Dots** (also `Cmd/Ctrl+Shift+P` open
 
 Precedence (highest wins): **environment (`DSH_DOTS_*`) > host/plugin config
 (`config.integrations` in `cordis.patch.yml`) > saved Dots settings > built-in defaults**.
-Invalid values fail with a `ValidationError` naming the field. Host/plugin config values are
-admin-managed deployment defaults; use the settings UI for interactive setup.
+This includes `DSH_DOTS_TIMEZONE` and `DSH_DOTS_DATA_DIR`, which always win over host config and
+saved settings. The settings UI shows effective values, but saving unrelated settings only
+persists fields that differ from the inherited env/host/default baseline. Invalid values fail
+with a `ValidationError` naming the field.
 
 | Setting (`integrations.*`) | Default | Env variable | Notes |
 |---|---|---|---|
@@ -203,9 +205,15 @@ classify them correctly.
   with a short TTL (a client boolean is not accepted). Slash-command approval cannot bypass
   step-up.
 - **Privilege non-escalation.** Elevated scope creation/update requires approval; clones start
-  from least privilege with no capabilities, secrets, MCP servers, or grants inherited; draft
-  bots cannot be triggered or activated with elevated scopes without approval; budget increases,
-  autonomy increases, capability broadening, and memory-scope changes require approval.
+  from least privilege (filesystem disabled, shell disabled, no browser/MCP/secrets/grants
+  inherited); draft bots cannot be triggered or activated with elevated scopes without approval;
+  budget increases, autonomy increases, capability broadening, memory-scope changes, and
+  routing/billing loosening require approval.
+- **Bound control-plane tools.** Mutating fleet/control tools require a caller bot bound through
+  the spawned agent/session registry; fleet administration is restricted to the chief meta-bot,
+  and unbound agent-tool calls are rejected. Filesystem modes with no explicit roots are confined
+  to the session workspace; symlink escapes and denied/forbidden roots are rejected via real-path
+  checks.
 - **Deterministic capability guard.** Worker tool calls are checked in host code against the
   bot manifest: filesystem modes/roots/denied paths, shell enable/allowlist/metacharacters,
   browser/web domain allowlists, computer-use allowlists, and MCP server allowlists (MCP scope

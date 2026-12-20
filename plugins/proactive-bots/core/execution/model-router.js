@@ -512,6 +512,39 @@ export function parseLiveModelSwitchIntent(rawText) {
   return parseSwitchIntent(text);
 }
 
+function buildHostModelEntry(provider, raw = {}) {
+  const id = String(raw.id ?? raw.model ?? '').trim();
+  if (!id) return null;
+  const name = String(raw.name ?? id);
+  const lower = `${id} ${name}`.toLowerCase();
+  const fastHint = /(?:flash|mini|lite|nano|small|fast|haiku|turbo|instant|edge|reflex|chat)/.test(lower);
+  const deepHint = /(?:pro|max|large|opus|sonnet|neon|orchestrat|thinking|reason|deep|r1|o[134]|ultra|preview)/.test(lower);
+  const tiers = new Set();
+  if (fastHint) tiers.add('T0_REFLEX');
+  tiers.add('T1_WORKER');
+  if (deepHint) { tiers.add('T2_DEEP_REASONER'); tiers.add('T3_ARCHITECT_PLANNER'); }
+  if (tiers.size === 1) {
+    // Unknown naming: let the user's only route serve any tier rather than failing portability.
+    tiers.add('T0_REFLEX'); tiers.add('T2_DEEP_REASONER'); tiers.add('T3_ARCHITECT_PLANNER');
+  }
+  const rawEfforts = Array.isArray(raw.reasoning?.efforts)
+    ? raw.reasoning.efforts.map(e => (typeof e === 'string' ? e : e?.id)).filter(Boolean)
+    : (Array.isArray(raw.efforts) ? raw.efforts : null);
+  const efforts = rawEfforts && rawEfforts.length
+    ? [...new Set(rawEfforts.map(e => String(e).toLowerCase()))]
+    : ['off', 'low', 'medium', 'high', 'max'];
+  return {
+    provider: String(raw.provider ?? provider),
+    id,
+    name,
+    capabilityTiers: [...tiers],
+    contextWindow: Math.max(8_000, Number(raw.contextWindow ?? raw.context?.contextWindow ?? raw.context_window) || 128_000),
+    maxTokens: Math.max(1_024, Number(raw.maxTokens ?? raw.defaultMaxTokens ?? raw.max_output_tokens) || 16_384),
+    efforts,
+    benchmarks: { coding: 75, research: 75, reasoning: 75, review: 75, writing: 75, speed: fastHint ? 92 : 80 },
+  };
+}
+
 export class ModelRouter {
   /**
    * @param {{ ctx?: object, models?: any[], quotaService?: any, cashGuard?: CashGuard, ollamaBaseUrl?: string, fetchImpl?: Function, clock?: () => Date }} [options]
@@ -526,7 +559,10 @@ export class ModelRouter {
     clock = () => new Date(),
   } = {}) {
     this.ctx = ctx;
-    this.models = models ? structuredClone(models) : structuredClone(DEFAULT_CONNECTED_MODELS);
+    this._builtinModels = structuredClone(DEFAULT_CONNECTED_MODELS);
+    this._modelsExplicit = models !== null && models !== undefined;
+    this.models = this._modelsExplicit ? structuredClone(models) : structuredClone(DEFAULT_CONNECTED_MODELS);
+    this._hostDiscoveryApplied = false;
     this._quotaService = quotaService;
     this.cashGuard = cashGuard ?? new CashGuard({ clock });
     this.ollamaBaseUrl = ollamaBaseUrl;
@@ -540,8 +576,81 @@ export class ModelRouter {
   configure({ ollamaBaseUrl, catalog } = {}) {
     if (typeof ollamaBaseUrl === 'string' && ollamaBaseUrl) this.ollamaBaseUrl = ollamaBaseUrl.replace(/\/+$/, '');
     if (Array.isArray(catalog)) {
-      this.models = structuredClone(catalog.length > 0 ? catalog : DEFAULT_CONNECTED_MODELS);
+      if (catalog.length > 0) {
+        this._modelsExplicit = true;
+        this.models = structuredClone(catalog);
+      } else {
+        this._modelsExplicit = false;
+        this.models = this._hostDiscoveryApplied ? [] : structuredClone(this._builtinModels);
+      }
     }
+  }
+
+  /**
+   * Discover the live DSH host model catalog (`ctx.llm.listProviders()` + `listModels(provider)`).
+   * When the host exposes the LLM service, automatic routing is restricted to providers/models
+   * the user actually configured; maintainer-published catalog entries are only used as
+   * benchmark metadata for matching routes (or as a standalone fallback when no LLM service
+   * is mounted, e.g. unit tests). Empty host configuration fails closed with a clear reason.
+   */
+  async refreshHostCatalog() {
+    const llm = getOptionalService(this.ctx, 'llm');
+    if (!llm || typeof llm.listProviders !== 'function') {
+      this._hostDiscoveryApplied = false;
+      return this.listRouteOptions();
+    }
+    if (this._modelsExplicit) return this.listRouteOptions();
+    this._hostDiscoveryApplied = true;
+    let providers;
+    try {
+      providers = await Promise.resolve(llm.listProviders());
+    } catch {
+      providers = [];
+    }
+    const list = Array.isArray(providers) ? providers : [];
+    const models = [];
+    const seen = new Set();
+    const builtinByKey = new Map(this._builtinModels.map(m => [`${String(m.provider).toLowerCase()}/${String(m.id).toLowerCase()}`, m]));
+    for (const p of list) {
+      const pid = String(typeof p === 'string' ? p : (p?.id ?? p?.provider ?? '')).trim();
+      if (!pid) continue;
+      let listed = null;
+      if (typeof llm.listModels === 'function') {
+        try {
+          const res = await Promise.resolve(llm.listModels(pid));
+          listed = Array.isArray(res) ? res : (Array.isArray(res?.models) ? res.models : []);
+        } catch {
+          listed = [];
+        }
+      }
+      if (listed && listed.length > 0) {
+        for (const raw of listed) {
+          const id = String(raw?.id ?? raw?.model ?? '').trim();
+          if (!id) continue;
+          const provider = String(raw?.provider ?? pid);
+          const key = `${provider.toLowerCase()}/${id.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const builtin = builtinByKey.get(key);
+          if (builtin) models.push({ ...structuredClone(builtin), provider, id, ...(raw?.name ? { name: String(raw.name) } : {}) });
+          else {
+            const entry = buildHostModelEntry(provider, raw);
+            if (entry) models.push(entry);
+          }
+        }
+      } else if (typeof llm.listModels !== 'function') {
+        // Adapter has no catalog API: fall back to any reference entries for this provider id.
+        for (const m of this._builtinModels) {
+          if (String(m.provider).toLowerCase() !== pid.toLowerCase()) continue;
+          const key = `${String(m.provider).toLowerCase()}/${String(m.id).toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          models.push(structuredClone(m));
+        }
+      }
+    }
+    this.models = models;
+    return this.listRouteOptions();
   }
 
   /** Public, non-secret route list for UI model pickers (no personal defaults). */
@@ -700,6 +809,14 @@ export class ModelRouter {
       quotaGuard: { ...DEFAULT_MODEL_ROUTING_POLICY.quotaGuard, ...(policy?.quotaGuard ?? {}) },
     };
     const billingPolicy = effectivePolicy.billingPolicy;
+    if (this._hostDiscoveryApplied && !this._modelsExplicit && this.models.length === 0) {
+      return {
+        selected: null,
+        action: billingPolicy === 'free_only' ? 'free_only_unavailable' : 'pause_and_ask',
+        reason: 'no_host_models_configured: configure a model provider in DeepSeek Harness or set integrations.models.catalog',
+        failoverStage: 'no_host_models',
+      };
+    }
     const targetTier = tier && tier !== 'auto'
       ? tier
       : (effectivePolicy.tier && effectivePolicy.tier !== 'auto' ? effectivePolicy.tier : 'T1_WORKER');

@@ -21,6 +21,7 @@ import { ProactiveBotsError, PolicyDeniedError, SecurityInvariantError, Validati
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { applyTwoSpeedEmaFeedback } from '../governor/initiative-governor.js';
 import { createPrefixedId, createRunId } from '../shared/ids.js';
+import { parseIntegrationsOverrides } from '../domain/integrations-config.js';
 
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15 MB
 const MAX_JSON_BODY_BYTES = 24 * 1024 * 1024; // base64 overhead for one max-size attachment + JSON
@@ -578,11 +579,15 @@ export class ProactiveBotsHttpController {
               const nextMem = pendingOp.memoryScopePatch
                 ? { ...(bot.memoryScope ?? {}), ...pendingOp.memoryScopePatch }
                 : bot.memoryScope;
+              const nextRouting = pendingOp.modelRoutingPatch
+                ? { ...(bot.modelRouting ?? {}), ...pendingOp.modelRoutingPatch }
+                : bot.modelRouting;
               return {
                 ...bot,
                 capabilities: nextCaps,
                 governance: nextGov,
                 memoryScope: nextMem,
+                modelRouting: nextRouting,
                 ...(pendingOp.activateOnApprove && bot.status === 'draft' ? { status: 'active' } : {}),
               };
             };
@@ -1042,24 +1047,55 @@ export class ProactiveBotsHttpController {
     }
   }
 
+  async _effectiveSettingsView() {
+    const storedRaw = await this.services.repository.getSettings();
+    const effective = typeof this.services.getEffectiveSettings === 'function'
+      ? await this.services.getEffectiveSettings()
+      : storedRaw;
+    const integrations = typeof this.services.resolveIntegrationsFor === 'function'
+      ? this.services.resolveIntegrationsFor(storedRaw)
+      : (this.services.integrations ?? storedRaw.integrations ?? {});
+    return { settings: { ...effective, integrations }, stored: storedRaw };
+  }
+
   async handleSettings(request) {
     try {
       if (request.method === 'GET') {
-        const settings = await this.services.repository.getSettings();
-        return jsonOk({
-          settings: {
-            ...settings,
-            integrations: this.services.integrations ?? settings.integrations ?? {},
-          },
-        });
+        const view = await this._effectiveSettingsView();
+        return jsonOk({ settings: view.settings });
       }
       const body = await readJsonBody(request);
-      const settings = await this.services.repository.saveSettings(body.settings ?? body, {
+      const submitted = body.settings ?? body;
+      const savePatch = { ...submitted };
+      if (submitted && submitted.integrations !== undefined) {
+        const submittedIntegrations = parseIntegrationsOverrides(submitted.integrations);
+        const inherited = typeof this.services.getInheritedIntegrations === 'function'
+          ? this.services.getInheritedIntegrations()
+          : {};
+        const diff = {};
+        for (const [section, values] of Object.entries(submittedIntegrations)) {
+          if (!values || typeof values !== 'object') continue;
+          const sectionDiff = {};
+          for (const [key, value] of Object.entries(values)) {
+            const inheritedValue = inherited?.[section]?.[key];
+            if (JSON.stringify(value) !== JSON.stringify(inheritedValue)) sectionDiff[key] = value;
+          }
+          if (Object.keys(sectionDiff).length > 0) diff[section] = sectionDiff;
+        }
+        savePatch.integrations = diff;
+      }
+      // Environment-provided timezone always wins and is never persisted by unrelated saves.
+      if (this.services.env?.DSH_DOTS_TIMEZONE && savePatch && 'defaultTimezone' in savePatch) {
+        delete savePatch.defaultTimezone;
+      }
+      await this.services.repository.saveSettings(savePatch, {
         expectedRevision: body.expectedRevision,
       });
       if (typeof this.services.applyIntegrations === 'function') {
         await this.services.applyIntegrations();
       }
+      const view = await this._effectiveSettingsView();
+      const settings = view.stored;
       this.services.cashGuard?.hydrateFromSettings?.(settings);
       if (this.services.attentionState) {
         if (typeof this.services.attentionState.updateSettings === 'function') {
@@ -1068,8 +1104,8 @@ export class ProactiveBotsHttpController {
           this.services.attentionState.settings = settings;
         }
       }
-      this.services.eventBus?.publish?.('settings/updated', { settings });
-      return jsonOk({ settings });
+      this.services.eventBus?.publish?.('settings/updated', { settings: view.settings });
+      return jsonOk({ settings: view.settings });
     } catch (error) {
       return jsonError(error, this.services.redactor);
     }

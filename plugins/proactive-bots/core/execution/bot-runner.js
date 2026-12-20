@@ -109,13 +109,17 @@ function isMutatingToolCall(toolName, args = {}) {
 }
 
 
-const FS_READ_TOOL_RE = /(?:^|[_.:/-])(?:read_file|read_text|read_image|view_file|list_dir|list_files|glob|grep_search|find_by_name|search_files|stat_file|fs_read|fs_list|fs_glob|fs_grep)(?:$|[_.:/-])/i;
-const FS_MUTATE_TOOL_RE = /(?:^|[_.:/-])(?:write_file|edit_file|apply_patch|patch_file|patch|create_file|delete_file|remove_file|move_file|rename_file|copy_file|mkdir|make_dir|fs_write|fs_edit|fs_apply_patch|fs_delete|fs_move)(?:$|[_.:/-])/i;
+const FS_READ_TOOL_RE = /(?:^|[_.:/-])(?:read|read_file|read_text|read_image|view_file|list_dir|list_files|ls|glob|grep|grep_search|find_by_name|search_files|stat_file|fs_read|fs_list|fs_glob|fs_grep)(?:$|[_.:/-])/i;
+const FS_MUTATE_TOOL_RE = /(?:^|[_.:/-])(?:write|edit|write_file|edit_file|apply_patch|patch_file|patch|create_file|delete_file|remove_file|move_file|rename_file|copy_file|mkdir|make_dir|fs_write|fs_edit|fs_apply_patch|fs_delete|fs_move)(?:$|[_.:/-])/i;
 const SHELL_TOOL_RE = /^(?:shell|bash|run_command|run_shell|shell_exec|execute_command|exec_command|exec|terminal|command)$/i;
-const WEB_TOOL_RE = /^(?:web_search|web_fetch|search_web|fetch_url|http_get|http_post|http_request|browser_[a-z_]+|chrome_[a-z_]+|playwright_[a-z_]+)$/i;
+const WEB_TOOL_RE = /^(?:web_search|web_fetch|web_extract|search_web|fetch_url|http_get|http_post|http_request|browser_[a-z_]+|chrome_[a-z_]+|playwright_[a-z_]+)$/i;
 const COMPUTER_USE_TOOL_RE = /(?:^|[_.:/-])(?:computer_use|cua_[a-z_]+|mouse_[a-z_]+|keyboard_[a-z_]+|hud_[a-z_]+)(?:$|[_.:/-])/i;
 const EXTERNAL_UNTRUSTED_READ_TOOL_RE = /^(?:web_|browser_|chrome_|playwright_|fetch_url|http_|read_url|lms_|university)/i;
 const UNTRUSTED_READ_BOT_TOOLS = new Set(['bot_sessions_query', 'bot_university_lms', 'bot_site_auth']);
+const FLEET_ADMIN_BOT_TOOLS = new Set([
+  'bot_create', 'bot_update', 'bot_clone', 'bot_archive', 'bot_grant_scope',
+  'bot_trigger_now', 'bot_mission_manage', 'bot_send_to_bot', 'swarm_dispatch', 'routing_switch_model',
+]);
 
 function expandPolicyPath(rawPath, cwd) {
   let p = String(rawPath ?? '').trim();
@@ -130,7 +134,46 @@ function isPathWithin(target, root) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function collectToolPaths(args, depth = 0) {
+/** Resolve symlinks on the deepest existing ancestor while keeping non-existent tails. */
+function realResolvePolicyPath(absPath) {
+  let cur = path.resolve(absPath);
+  const tail = [];
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return absPath;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+  return absPath;
+}
+
+function isInsideForbiddenRoot(resolved) {
+  for (const forbidden of FORBIDDEN_FS_ROOTS) {
+    if (forbidden === '/') {
+      if (resolved === '/') return true;
+      continue;
+    }
+    if (resolved === forbidden || isPathWithin(resolved, forbidden)) return true;
+  }
+  return false;
+}
+
+function collectPatchPaths(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = /^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/.exec(line)
+      ?? /^\*\*\* Move to:\s*(.+)$/.exec(line);
+    if (m && m[1]) out.push(m[1].trim());
+  }
+  return out;
+}
+
+function collectToolPaths(args, depth = 0, { patchMode = false } = {}) {
   const out = [];
   if (!args || typeof args !== 'object' || depth > 4) return out;
   const pathKeys = new Set(['path', 'paths', 'file_path', 'filePath', 'target_file', 'targetFile', 'directory', 'dir', 'root', 'filename', 'file', 'cwd']);
@@ -140,12 +183,10 @@ function collectToolPaths(args, depth = 0) {
       for (const v of values) {
         if (typeof v === 'string' && v.trim() && !v.includes('\u0000')) out.push(v);
       }
-    } else if (typeof value === 'string' && /patch|diff/i.test(key)) {
-      for (const m of value.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/gm)) {
-        if (m[1]) out.push(m[1].trim());
-      }
+    } else if (typeof value === 'string' && ((patchMode && key === 'input') || /patch|diff/i.test(key))) {
+      out.push(...collectPatchPaths(value));
     } else if (value && typeof value === 'object') {
-      out.push(...collectToolPaths(value, depth + 1));
+      out.push(...collectToolPaths(value, depth + 1, { patchMode }));
     }
   }
   return out;
@@ -164,52 +205,101 @@ function extractShellCommand(args) {
 
 /**
  * Deterministic manifest capability guard evaluated before every worker tool call.
- * Prompt instructions cannot bypass these checks.
+ * Prompt instructions cannot bypass these checks. Supports both the real DSH
+ * 0.3 tool names (`read`, `read_image`, `write`, `edit`, `apply_patch`, `glob`,
+ * `grep`, `bash`, `web_*`) and common aliases (`read_file`, `write_file`, ...).
  */
 export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferredCwd = process.cwd(), integrations = null } = {}) {
   const name = String(toolName ?? '').trim();
-  if (!name || name.startsWith('bot_')) return { allowed: true };
+  if (!name) return { allowed: false, reason: 'capability_unknown_tool' };
   const caps = bot?.capabilities ?? {};
-  const fsCaps = caps.filesystem ?? {};
-  const fsMode = fsCaps.mode ?? 'none';
-  const deniedPaths = Array.isArray(fsCaps.deniedPaths) && fsCaps.deniedPaths.length > 0 ? fsCaps.deniedPaths : [];
   const cwd = preferredCwd || process.cwd();
 
-  if (FS_READ_TOOL_RE.test(name) || FS_MUTATE_TOOL_RE.test(name)) {
-    const isMutating = FS_MUTATE_TOOL_RE.test(name) && !FS_READ_TOOL_RE.test(name);
+  if (/^mcp__/i.test(name)) {
+    const allowedServers = Array.isArray(caps.mcpServers) ? caps.mcpServers : [];
+    const excludedServers = new Set((integrations?.mcp?.excludedServers ?? []).map(String));
+    let server = '';
+    if (name.startsWith('mcp__mcp__') || name.startsWith('mcp__local_mcp_router__')) {
+      server = String(toolArgs?.server ?? '').trim();
+      if (!server && /search_tools|catalog/i.test(name)) {
+        if (allowedServers.length === 0) return { allowed: false, reason: 'capability_mcp_no_servers_allowed' };
+        return { allowed: true };
+      }
+    } else {
+      server = name.split('__')[1] ?? '';
+    }
+    if (!server || excludedServers.has(server) || !allowedServers.includes(server)) {
+      return { allowed: false, reason: `capability_mcp_server_not_allowed:${server || 'unknown'}` };
+    }
+    return { allowed: true };
+  }
+
+  if (name.startsWith('bot_')) {
+    if (!isMutatingToolCall(name, toolArgs)) return { allowed: true };
+    const isChief = bot?.role === 'chief_meta' || bot?.id === PRIME_BOT_ID;
+    if (FLEET_ADMIN_BOT_TOOLS.has(name) && !isChief) {
+      return { allowed: false, reason: `capability_control_plane_denied:${name}` };
+    }
+    return { allowed: true };
+  }
+
+  const fsRead = FS_READ_TOOL_RE.test(name);
+  const fsMutate = FS_MUTATE_TOOL_RE.test(name);
+  if (fsRead || fsMutate) {
+    const fsCaps = caps.filesystem ?? {};
+    const fsMode = fsCaps.mode ?? 'none';
+    const deniedPaths = Array.isArray(fsCaps.deniedPaths) && fsCaps.deniedPaths.length > 0 ? fsCaps.deniedPaths : [];
+    const isMutating = fsMutate && !fsRead;
     if (fsMode === 'none') return { allowed: false, reason: `capability_fs_disabled:${name}` };
     if (isMutating && fsMode === 'read_only') return { allowed: false, reason: `capability_fs_read_only:${name}` };
-    const paths = collectToolPaths(toolArgs);
-    if (isMutating && paths.length === 0) {
-      return { allowed: false, reason: `capability_path_unverifiable:${name}` };
+
+    const patchMode = /apply_patch/i.test(name);
+    let paths = collectToolPaths(toolArgs, 0, { patchMode });
+    const isSearchOrRead = /^(?:read|read_image|glob|grep)$/i.test(name) || fsRead;
+    if (paths.length === 0) {
+      if (isMutating) return { allowed: false, reason: `capability_path_unverifiable:${name}` };
+      if (isSearchOrRead) paths = [cwd]; // default search/read target is the session workspace
     }
     const configuredRoots = Array.isArray(fsCaps.allowedRoots) ? fsCaps.allowedRoots.filter(Boolean) : [];
     let roots;
     if (fsMode === 'full_home') roots = [os.homedir()];
-    else if (isMutating) roots = configuredRoots.length > 0 ? configuredRoots : [cwd];
-    else roots = configuredRoots; // read-only/workspace reads: restrict only when roots are configured
+    else if (configuredRoots.length > 0) roots = configuredRoots;
+    else roots = [cwd];
+    const realRoots = roots.map(raw => realResolvePolicyPath(expandPolicyPath(raw, cwd)));
+
     for (const rawPath of paths) {
       const resolved = expandPolicyPath(rawPath, cwd);
       if (!resolved) continue;
-      if (FORBIDDEN_FS_ROOTS.includes(resolved)) {
-        return { allowed: false, reason: `capability_forbidden_fs_root:${name}` };
+      if (resolved.includes('\u0000')) return { allowed: false, reason: `capability_invalid_path:${name}` };
+      let realResolved;
+      try {
+        // Reject dangling symlinks outright (write would follow them outside the checked path).
+        const lst = fs.lstatSync(resolved);
+        if (lst.isSymbolicLink()) {
+          const linkTarget = fs.realpathSync(resolved);
+          realResolved = realResolvePolicyPath(linkTarget);
+        } else {
+          realResolved = realResolvePolicyPath(resolved);
+        }
+      } catch (err) {
+        if (err?.code === 'ELOOP' || err?.code === 'ENOTDIR') {
+          return { allowed: false, reason: `capability_symlink_denied:${name}` };
+        }
+        realResolved = realResolvePolicyPath(resolved);
       }
-      if (resolved.split(path.sep).includes('..')) {
-        return { allowed: false, reason: `capability_path_traversal:${name}` };
+      if (isInsideForbiddenRoot(resolved) || isInsideForbiddenRoot(realResolved)) {
+        return { allowed: false, reason: `capability_forbidden_fs_root:${name}` };
       }
       for (const deniedRaw of deniedPaths) {
         const denied = expandPolicyPath(deniedRaw, cwd);
-        if (denied && (resolved === denied || isPathWithin(resolved, denied))) {
+        if (!denied) continue;
+        const realDenied = realResolvePolicyPath(denied);
+        if (resolved === denied || isPathWithin(resolved, denied) || realResolved === realDenied || isPathWithin(realResolved, realDenied)) {
           return { allowed: false, reason: `capability_denied_path:${name}` };
         }
       }
-      if (roots && roots.length > 0) {
-        const inside = roots.some(rootRaw => {
-          const root = expandPolicyPath(rootRaw, cwd);
-          return root && (resolved === root || isPathWithin(resolved, root));
-        });
-        if (!inside) return { allowed: false, reason: `capability_path_outside_roots:${name}` };
-      }
+      const inside = realRoots.some(root => realResolved === root || isPathWithin(realResolved, root));
+      if (!inside) return { allowed: false, reason: `capability_path_outside_roots:${name}` };
     }
     return { allowed: true };
   }
@@ -250,7 +340,7 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
       collectUrls(toolArgs);
       for (const raw of urls) {
         let host = '';
-        try { host = new URL(raw).hostname.toLowerCase(); } catch { return { allowed: false, reason: `capability_browser_bad_url:${name}` }; }
+        try { host = new URL(raw).hostname.toLowerCase().replace(/\.+$/, ''); } catch { return { allowed: false, reason: `capability_browser_bad_url:${name}` }; }
         const ok = allowedDomains.some(d => host === d || host.endsWith(`.${d}`));
         if (!ok) return { allowed: false, reason: `capability_browser_domain_not_allowed:${host}` };
       }
@@ -269,25 +359,11 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
     return { allowed: true };
   }
 
-  if (/^mcp__/i.test(name)) {
-    const allowedServers = Array.isArray(caps.mcpServers) ? caps.mcpServers : [];
-    const excludedServers = new Set((integrations?.mcp?.excludedServers ?? []).map(String));
-    let server = '';
-    if (name.startsWith('mcp__mcp__') || name.startsWith('mcp__local_mcp_router__')) {
-      server = String(toolArgs?.server ?? '').trim();
-      if (!server && /search_tools|catalog/i.test(name)) {
-        if (allowedServers.length === 0) return { allowed: false, reason: 'capability_mcp_no_servers_allowed' };
-        return { allowed: true };
-      }
-    } else {
-      server = name.split('__')[1] ?? '';
-    }
-    if (!server || excludedServers.has(server) || !allowedServers.includes(server)) {
-      return { allowed: false, reason: `capability_mcp_server_not_allowed:${server || 'unknown'}` };
-    }
-    return { allowed: true };
+  // Unknown filesystem-looking tool names fail closed instead of slipping past renamed tools.
+  const bare = name.toLowerCase().replace(/^.*?(?:__|[.:/-])/, '');
+  if (/^(?:read|write|edit|patch|file|files|fs|glob|grep|dir|list|mkdir|rm|delete|move|copy)/.test(bare)) {
+    return { allowed: false, reason: `capability_unknown_fs_tool:${name}` };
   }
-
   return { allowed: true };
 }
 
@@ -1215,6 +1291,15 @@ export class BotRunner {
         : ((isPrime || hasMcp) ? undefined : 'proactive-worker');
 
       const activationAgentId = `proactive_${runId}`;
+      const agentBotRegistry = this.servicesRef?.agentBotRegistry ?? this.agentBotRegistry ?? null;
+      const registeredAgentKeys = [];
+      const bindAgentToBot = (agentKey, botId) => {
+        if (!agentBotRegistry || !agentKey) return;
+        agentBotRegistry.set(String(agentKey), botId);
+        registeredAgentKeys.push(String(agentKey));
+      };
+      bindAgentToBot(activationAgentId, bot.id);
+      bindAgentToBot(runId, bot.id);
       const policyKeys = [...new Set([activationAgentId, runId, parent?.id, parent?.session?.id].filter(Boolean))];
       const scopedIdSet = new Set(policyKeys);
 
@@ -1336,6 +1421,7 @@ export class BotRunner {
           // Register exact spawned child handle IDs immediately BEFORE awaiting `activation.result`!
           const spawnedIds = [activation?.childId, activation?.sessionId, activation?.agent?.id].filter(Boolean);
           for (const childKey of spawnedIds) {
+            bindAgentToBot(childKey, bot.id);
             if (!scopedIdSet.has(childKey)) {
               scopedIdSet.add(childKey);
               policyKeys.push(childKey);
@@ -1390,6 +1476,11 @@ export class BotRunner {
           if (hasSetAgentPolicy && typeof localMcpScope.clearAgentPolicy === 'function') {
             for (const key of policyKeys) {
               try { localMcpScope.clearAgentPolicy(key); } catch {}
+            }
+          }
+          if (agentBotRegistry) {
+            for (const key of registeredAgentKeys) {
+              if (agentBotRegistry.get(key) === bot.id) agentBotRegistry.delete(key);
             }
           }
           try { await activation?.dispose?.(); } catch {}

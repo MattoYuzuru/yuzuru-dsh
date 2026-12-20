@@ -190,7 +190,7 @@ test('RamGuard enforces Apple Silicon 24 GB 10,240 MB safe budget, probes Ollama
   const danger = await guardPressure.check({ ttsEngineId: 'local-cosyvoice3-0.5b', sttModelId: 'whisper-large-v3' });
   assert.equal(danger.allowed, false);
   assert.equal(danger.projectedMb, 3946 + 4200 + 6500);
-  assert.equal(danger.fallbackEngineId, 'gemini-3.8-flash-lite-tts');
+  assert.equal(danger.fallbackEngineId, 'browser-webspeech');
   assert.equal(danger.sttDowngradeSuggestion, 'parakeet-v3');
 
   // Medium pressure where silero-v5 (200 MB) DOES fit: Ollama 6.5 GB + GigaAM 1773 + Qwen3-1.7B 2800 = 11073 > 10240

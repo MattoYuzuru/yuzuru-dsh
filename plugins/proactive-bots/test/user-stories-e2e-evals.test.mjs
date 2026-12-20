@@ -270,7 +270,7 @@ function makeUniversityPortalServer({ username, password }) {
 
     if (req.method === 'GET' && reqUrl.pathname === '/login') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><html><head><title>Central University Student Portal</title></head><body>
+      res.end(`<!doctype html><html><head><title>Example University Student Portal</title></head><body>
         <h1>Вход в личный кабинет студента</h1>
         <form method="POST" action="/login">
           <input type="email" name="email" autocomplete="username" />
@@ -707,11 +707,11 @@ test('Story 2: 5-turn multi-domain trajectory with seeded DendrEM memory, remind
       compartment: 'INTERNAL',
       trustTier: 'T0_USER_EXPLICIT',
       status: 'confirmed',
-      summary: 'Primary user studying at Central University.',
+      summary: 'Primary user studying at Example University.',
     }, { caller: 'user', actor: 'user', botId: kaito.id });
 
     const seededEntities = [
-      { kind: 'organization', canonicalName: 'Central University', domainSlice: 'study', summary: 'University LMS and course deadlines.' },
+      { kind: 'organization', canonicalName: 'Example University', domainSlice: 'study', summary: 'University LMS and course deadlines.' },
       { kind: 'project', canonicalName: 'Guanxi Course Project', domainSlice: 'study', summary: 'Final defense slides prepared yesterday.' },
       { kind: 'project', canonicalName: 'DRIP', domainSlice: 'project', summary: 'Rust telemetry pipeline benchmark p99 = 14ms.' },
       { kind: 'preference', canonicalName: 'Watchlist', domainSlice: 'personal', summary: 'MOEX/NASDAQ tickers: SBER, YDEX, NVDA, TSMC. Alerts via Telegram + DSH Inbox.' },
@@ -780,7 +780,7 @@ test('Story 2: 5-turn multi-domain trajectory with seeded DendrEM memory, remind
             kind: 'cron',
             horizon: 'H2_daily',
             cron: { expression: '0 9 * * *', timezone: 'UTC' },
-            promptTemplate: 'Проверь дедлайны Central University LMS и пришли сводку в DSH Inbox.',
+            promptTemplate: 'Проверь дедлайны Example University LMS и пришли сводку в DSH Inbox.',
           },
           {
             id: 'trg_tg_important',
@@ -910,7 +910,7 @@ test('Story 3: Autonomous University Portal login via SealedSiteVault + real age
     // Save credentials into SealedSiteVault and verify 0600 + AES-256-GCM encryption
     const savedSite = vault.saveSiteSecret({
       domain: '127.0.0.1',
-      label: 'Central University Loopback Portal',
+      label: 'Example University Loopback Portal',
       username: portalUser,
       password: portalPassword,
       loginUrl: `${portalBaseUrl}/login`,

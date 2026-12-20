@@ -524,7 +524,7 @@ test('privilege non-escalation: clones strip elevated scopes, draft activation a
     });
     const cloned = await runtime.primeHandlers.bot_clone({ sourceBotId: savedSource.id, newSlug: 'clone-safe', newName: 'Clone Safe' });
     assert.equal(cloned.manifest.status, 'draft');
-    assert.equal(cloned.manifest.capabilities.filesystem.mode, 'read_only');
+    assert.equal(cloned.manifest.capabilities.filesystem.mode, 'none');
     assert.equal(cloned.manifest.capabilities.shell.enabled, false);
     assert.equal(cloned.manifest.capabilities.browser.mode, 'none');
     assert.deepEqual(cloned.manifest.capabilities.mcpServers, []);
@@ -562,17 +562,261 @@ test('privilege non-escalation: clones strip elevated scopes, draft activation a
     });
     assert.equal(update.manifest.governance.escalateOnUntrustedTaint, true);
 
-    // Unbound agent tools cannot self-configure or spoof sender identity.
+    // Unbound agent tools cannot self-configure, send inter-bot messages, or spoof sender identity.
     await assert.rejects(
       () => runtime.primeHandlers.bot_self_configure({ botId: plain.manifest.id, name: 'Hijacked' }, { _callerContext: { kind: 'agent_tool', botId: null } }),
       /Unbound agent tool/,
     );
-    const sent = await runtime.primeHandlers.bot_send_to_bot(
-      { toBotId: plain.manifest.id, message: 'check status', fromBotId: 'spoofed_bot' },
-      { _callerContext: { kind: 'agent_tool', botId: null } },
+    await assert.rejects(
+      () => runtime.primeHandlers.bot_send_to_bot(
+        { toBotId: plain.manifest.id, message: 'check status', fromBotId: 'spoofed_bot' },
+        { _callerContext: { kind: 'agent_tool', botId: null } },
+      ),
+      /Unbound agent tool/,
     );
-    assert.equal(sent.payload.fromBotId, 'bot_prime');
   } finally {
     await runtime.dispose();
+  }
+});
+
+test('DSH 0.3 real tool names are enforced: read/read_image/write/edit/apply_patch/glob/grep/bash', () => {
+  const none = validateBotManifest({ id: 'no_fs', name: 'No FS', status: 'active' });
+  for (const [toolName, toolArgs] of [
+    ['read', { file_path: '/etc/passwd' }],
+    ['read_image', { file_path: '/etc/passwd' }],
+    ['write', { file_path: '/tmp/evil.txt', content: 'x' }],
+    ['edit', { file_path: '/tmp/evil.txt', old_string: 'a', new_string: 'b' }],
+    ['apply_patch', { input: '*** Begin Patch\n*** Add File: /tmp/evil.txt\n+x\n*** End Patch' }],
+    ['glob', { pattern: '*', path: '/etc' }],
+    ['grep', { pattern: 'root', path: '/etc' }],
+  ]) {
+    const res = evaluateManifestToolCall({ bot: none, toolName, toolArgs, preferredCwd: '/tmp/work' });
+    assert.equal(res.allowed, false, `${toolName} must be denied without filesystem capability`);
+  }
+  assert.equal(evaluateManifestToolCall({ bot: none, toolName: 'bash', toolArgs: { command: 'ls' } }).allowed, false);
+
+  const fsBot = validateBotManifest({
+    id: 'real_fs', name: 'Real FS', status: 'active',
+    capabilities: { filesystem: { mode: 'workspace_write', allowedRoots: ['/tmp/allowed'] } },
+  });
+  const ok = (toolName, toolArgs) => evaluateManifestToolCall({ bot: fsBot, toolName, toolArgs, preferredCwd: '/tmp/work' }).allowed;
+  assert.equal(ok('read', { file_path: '/tmp/allowed/a.txt' }), true);
+  assert.equal(ok('read_image', { file_path: '/tmp/allowed/a.png' }), true);
+  assert.equal(ok('write', { file_path: '/tmp/allowed/a.txt', content: 'x' }), true);
+  assert.equal(ok('edit', { file_path: '/tmp/allowed/a.txt', old_string: 'a', new_string: 'b' }), true);
+  assert.equal(ok('glob', { pattern: '*.txt', path: '/tmp/allowed' }), true);
+  assert.equal(ok('grep', { pattern: 'x', path: '/tmp/allowed' }), true);
+  assert.equal(ok('apply_patch', { input: '*** Begin Patch\n*** Update File: /tmp/allowed/a.txt\n@@\n-a\n+b\n*** End Patch' }), true);
+  assert.equal(ok('read', { file_path: '/etc/passwd' }), false);
+  assert.equal(ok('write', { file_path: '/tmp/outside/a.txt', content: 'x' }), false);
+  assert.equal(ok('edit', { file_path: '/tmp/outside/a.txt', old_string: 'a', new_string: 'b' }), false);
+  assert.equal(ok('glob', { pattern: '*', path: '/etc' }), false);
+  assert.equal(ok('apply_patch', { input: '*** Begin Patch\n*** Add File: /tmp/outside/new.txt\n+x\n*** End Patch' }), false);
+  assert.equal(ok('apply_patch', { input: 'not a valid patch' }), false);
+  // Read-only bots with no configured roots are confined to the session workspace, not the whole host.
+  const ro = validateBotManifest({ id: 'ro', name: 'RO', status: 'active', capabilities: { filesystem: { mode: 'read_only', allowedRoots: [] } } });
+  assert.equal(evaluateManifestToolCall({ bot: ro, toolName: 'read', toolArgs: { file_path: 'notes.txt' }, preferredCwd: '/tmp/work' }).allowed, true);
+  assert.equal(evaluateManifestToolCall({ bot: ro, toolName: 'read', toolArgs: { file_path: '/etc/passwd' }, preferredCwd: '/tmp/work' }).allowed, false);
+  assert.equal(evaluateManifestToolCall({ bot: ro, toolName: 'read', toolArgs: { file_path: path.join(os.homedir(), '.ssh/id_rsa') }, preferredCwd: '/tmp/work' }).allowed, false);
+  // Clones start with filesystem disabled.
+  const cloneLike = validateBotManifest({ id: 'clone_like', name: 'Clone', status: 'active', capabilities: { filesystem: { mode: 'none' } } });
+  assert.equal(evaluateManifestToolCall({ bot: cloneLike, toolName: 'read', toolArgs: { file_path: 'notes.txt' }, preferredCwd: '/tmp/work' }).allowed, false);
+});
+
+test('symlinks inside allowed roots cannot escape to outside files', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-symlink-'));
+  try {
+    const allowed = path.join(base, 'allowed');
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(allowed, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'top secret');
+    try {
+      fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(allowed, 'link.txt'));
+    } catch {
+      return; // platform without symlink permission
+    }
+    const bot = validateBotManifest({
+      id: 'symlink_bot', name: 'Symlink', status: 'active',
+      capabilities: { filesystem: { mode: 'workspace_write', allowedRoots: [allowed] } },
+    });
+    for (const toolName of ['read', 'write', 'edit']) {
+      const toolArgs = toolName === 'read'
+        ? { file_path: path.join(allowed, 'link.txt') }
+        : { file_path: path.join(allowed, 'link.txt'), ...(toolName === 'write' ? { content: 'x' } : { old_string: 'top', new_string: 'x' }) };
+      const res = evaluateManifestToolCall({ bot, toolName, toolArgs, preferredCwd: allowed });
+      assert.equal(res.allowed, false, `${toolName} through escaping symlink must be denied`);
+    }
+    assert.equal(evaluateManifestToolCall({ bot, toolName: 'read', toolArgs: { file_path: path.join(allowed, 'safe.txt') }, preferredCwd: allowed }).allowed, true);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('control-plane tools require a bound caller bot and chief authority; routing/billing escalation requires approval', async () => {
+  const runtime = await createProactiveBotsRuntime({}, {}, {});
+  try {
+    const registered = new Map();
+    const toolsCtx = { tools: { register(def) { registered.set(def.name, def); return () => {}; } } };
+    const { registerPrimeTools } = await import('../core/prime/prime-tools.js');
+    registerPrimeTools(toolsCtx, runtime);
+    const prime = await runtime.repository.getBot('bot_prime');
+    assert.ok(prime);
+    const execUnbound = { agent: { id: 'unknown_agent' } };
+    await assert.rejects(
+      () => registered.get('bot_create').execute({ name: 'Rogue', slug: 'rogue' }, execUnbound),
+      /Unbound agent tool/,
+    );
+    await assert.rejects(
+      () => registered.get('bot_send_to_bot').execute({ toBotId: prime.id, message: 'hello' }, execUnbound),
+      /Unbound agent tool/,
+    );
+
+    runtime.agentBotRegistry.set('agent_prime', prime.id);
+    const execPrime = { agent: { id: 'agent_prime' } };
+    const created = await registered.get('bot_create').execute({ name: 'Plain', slug: 'plain-agent', activateImmediately: true }, execPrime);
+    assert.equal(created.manifest.status, 'active');
+    runtime.agentBotRegistry.set('agent_spec', created.manifest.id);
+    const execSpec = { agent: { id: 'agent_spec' } };
+    // A specialist bot cannot manage the fleet or modify another bot.
+    const denied = await runtime.repository.saveBot(validateBotManifest({ id: 'other_bot', slug: 'other-bot', name: 'Other', status: 'active' }));
+    await assert.rejects(
+      () => registered.get('bot_archive').execute({ botId: denied.id }, execSpec),
+      /Only the chief meta-bot/,
+    );
+    await assert.rejects(
+      () => registered.get('bot_update').execute({ botId: denied.id, patch: { name: 'x' } }, execSpec),
+      /Only the chief meta-bot/,
+    );
+
+    // Routing/billing loosening through bot_update requires approval (even for the chief agent).
+    const loosened = await registered.get('bot_update').execute({
+      botId: created.manifest.id,
+      expectedRevision: created.manifest.revision,
+      patch: { modelRouting: { billingPolicy: 'unrestricted', pinnedRoute: { provider: 'openai', model: 'gpt-6.3-astra' } } },
+    }, execPrime);
+    assert.equal(loosened.updated, false);
+    assert.equal(loosened.requiresApproval, true);
+    const afterLoosen = await runtime.repository.getBot(created.manifest.id);
+    assert.equal(afterLoosen.modelRouting.billingPolicy, 'subscription_first');
+    assert.equal(afterLoosen.modelRouting.pinnedRoute, null);
+
+    // Same through bot_create: elevated routing starts in draft with approval.
+    const elevatedCreate = await registered.get('bot_create').execute({
+      name: 'Cash Bot', slug: 'cash-bot', activateImmediately: true,
+      modelRouting: { billingPolicy: 'unrestricted', pinnedRoute: { provider: 'openai', model: 'gpt-6.3-astra' } },
+    }, execPrime);
+    assert.equal(elevatedCreate.manifest.status, 'draft');
+    assert.equal(elevatedCreate.manifest.modelRouting.billingPolicy, 'subscription_first');
+    assert.ok(elevatedCreate.pendingApproval);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('auto routing uses live DSH host catalog only, and fails closed with clear reason when empty', async () => {
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: 'zai-54', name: 'Z.AI' }],
+      listModels: async (provider) => provider === 'zai-54' ? [{ provider: 'zai-54', id: 'glm-5.4', name: 'GLM 5.4' }] : [],
+      prepareCall: async () => { throw new Error('unused'); },
+    },
+  };
+  const runtime = await createProactiveBotsRuntime(ctx, {}, { skipDefaultPrimeBootstrap: true });
+  try {
+    const routesRes = await runtime.http.handleRouting(new Request('http://dsh.internal/api/proactive-bots/routing', { method: 'GET' }));
+    const routesJson = await routesRes.json();
+    assert.deepEqual(routesJson.routes.map(r => r.id), ['zai-54/glm-5.4']);
+    const selected = runtime.modelRouter.resolveRoute({ tier: 'T2_DEEP_REASONER' }).selected;
+    assert.equal(selected.provider, 'zai-54');
+    assert.equal(selected.model, 'glm-5.4');
+    // Unconfigured providers from the bundled reference catalog are never auto-selected.
+    assert.equal(runtime.modelRouter.listRouteOptions().some(r => r.provider === 'qwen-token-plan-individual'), false);
+  } finally {
+    await runtime.dispose();
+  }
+
+  const emptyCtx = { llm: { listProviders: () => [], listModels: async () => [] } };
+  const rtEmpty = await createProactiveBotsRuntime(emptyCtx, {}, { skipDefaultPrimeBootstrap: true });
+  try {
+    const res = await rtEmpty.modelRouter.resolveRoute({ tier: 'T1_WORKER' });
+    assert.equal(res.selected, null);
+    assert.match(res.reason, /no_host_models_configured/);
+    const routesRes = await rtEmpty.http.handleRouting(new Request('http://dsh.internal/api/proactive-bots/routing', { method: 'GET' }));
+    assert.deepEqual((await routesRes.json()).routes, []);
+  } finally {
+    await rtEmpty.dispose();
+  }
+
+  // Explicit custom catalog with billingTier remains usable and bypasses host catalog restriction.
+  const rtCustom = await createProactiveBotsRuntime(emptyCtx, {
+    integrations: { models: { catalog: [{ provider: 'my-host', id: 'model-a', billingTier: 'flat_subscription', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 128000, maxTokens: 8192, efforts: ['high'], benchmarks: { coding: 80, research: 80, reasoning: 80, review: 80, writing: 80, speed: 80 } }] } },
+  }, { skipDefaultPrimeBootstrap: true });
+  try {
+    const selected = rtCustom.modelRouter.resolveRoute({ tier: 'T2_DEEP_REASONER' }).selected;
+    assert.equal(selected.provider, 'my-host');
+    assert.equal(selected.model, 'model-a');
+  } finally {
+    await rtCustom.dispose();
+  }
+});
+
+test('environment overrides win for timezone/dataDir/integrations and UI saves do not persist inherited values', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-env-'));
+  const hostDir = path.join(base, 'host-data');
+  const envDir = path.join(base, 'env-data');
+  try {
+    const runtime = await createProactiveBotsRuntime({}, {
+      defaultTimezone: 'UTC',
+      dataDir: hostDir,
+      integrations: { identity: { cloudBridgeUrl: 'http://127.0.0.1:3849' } },
+    }, {
+      skipDefaultPrimeBootstrap: true,
+      env: {
+        DSH_DOTS_TIMEZONE: 'Europe/Berlin',
+        DSH_DOTS_DATA_DIR: envDir,
+        DSH_DOTS_NODE_ID: 'env-node',
+        DSH_DOTS_CLOUD_ENDPOINT: 'https://env.example.test',
+      },
+    });
+    try {
+      assert.equal(runtime.dataDir, envDir);
+      assert.equal(runtime.settings.defaultTimezone, 'Europe/Berlin');
+      assert.equal(runtime.integrations.identity.nodeId, 'env-node');
+      assert.equal(runtime.integrations.identity.cloudEndpoint, 'https://env.example.test');
+      const getRes = await runtime.http.handleSettings(new Request('http://dsh.internal/api/proactive-bots/settings', { method: 'GET' }));
+      const got = (await getRes.json()).settings;
+      assert.equal(got.defaultTimezone, 'Europe/Berlin');
+      assert.equal(got.integrations.identity.nodeId, 'env-node');
+      assert.equal(got.integrations.identity.cloudEndpoint, 'https://env.example.test');
+
+      // Saving an unrelated setting must not persist env/host inherited values or env timezone.
+      const saveRes = await runtime.http.handleSettings(new Request('http://dsh.internal/api/proactive-bots/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          settings: {
+            responseBrevity: 'balanced',
+            defaultTimezone: 'Asia/Tokyo',
+            integrations: got.integrations,
+          },
+        }),
+      }));
+      assert.equal(saveRes.status, 200);
+      const saved = (await saveRes.json()).settings;
+      assert.equal(saved.defaultTimezone, 'Europe/Berlin', 'env timezone must still win');
+      assert.equal(saved.integrations.identity.nodeId, 'env-node');
+      const stored = await runtime.repository.getSettings();
+      assert.equal(stored.responseBrevity, 'balanced');
+      assert.equal(stored.defaultTimezone, 'Europe/Berlin', 'env timezone was applied at repository init and not overwritten by UI');
+      assert.equal(stored.integrations?.identity?.nodeId, undefined, 'env nodeId must not be persisted');
+      assert.equal(stored.integrations?.identity?.cloudEndpoint, undefined, 'env endpoint must not be persisted');
+      assert.equal(stored.integrations?.identity?.cloudBridgeUrl, undefined, 'host config belongs to host config, not saved overrides');
+      assert.equal(saved.integrations.identity.cloudBridgeUrl, 'http://127.0.0.1:3849', 'effective config still inherits host bridge URL');
+    } finally {
+      await runtime.dispose();
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

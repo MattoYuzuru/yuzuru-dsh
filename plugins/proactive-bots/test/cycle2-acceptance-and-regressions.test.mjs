@@ -847,7 +847,7 @@ test('3. Memory Isolation (C3, H12-H15): unbound agent blocked, SQL overwrite bl
     const ingestRes = await runtime.memoryIngestor.ingestTurn({
       bot: botA,
       runId: 'run_mem_1',
-      userText: 'Запомни: я предпочитаю DuckDB для аналитики и учусь в Central University',
+      userText: 'Запомни: я предпочитаю DuckDB для аналитики и учусь в Example University',
       assistantText: 'Принято, запомнил!',
       source: 'user_chat',
       tainted: false,

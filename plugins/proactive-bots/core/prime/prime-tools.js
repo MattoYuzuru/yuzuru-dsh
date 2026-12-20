@@ -13,6 +13,7 @@ import { resolveChatReply, normalizeChatPrompt } from '../shared/chat-reply.js';
  */
 
 import { applyFleetLimits } from '../execution/model-router.js';
+import { classifyBillingTier } from '../execution/cash-guard.js';
 import { PRIME_BOT_ID, resolvePrimaryCompanionBot } from '../domain/prime-bootstrap.js';
 import {
   collectBotRuntimeSnapshot,
@@ -98,6 +99,29 @@ function isAutonomyIncrease(prevGov, nextGov) {
     }
   }
   return false;
+}
+
+const BILLING_POLICY_RANK = Object.freeze({
+  free_only: 0,
+  subscription_first: 1,
+  budget_cash_allowed: 2,
+  unrestricted: 3,
+});
+
+function routingEscalationReasons(prevRouting = {}, nextRouting = {}) {
+  const reasons = [];
+  const prev = prevRouting ?? {};
+  const next = nextRouting ?? {};
+  const prevRank = BILLING_POLICY_RANK[prev.billingPolicy ?? 'subscription_first'] ?? 1;
+  const nextRank = BILLING_POLICY_RANK[next.billingPolicy ?? 'subscription_first'] ?? 1;
+  if (nextRank > prevRank) reasons.push(`routing:billing_policy:${next.billingPolicy}`);
+  if (next.allowFactoryHandoff === true && prev.allowFactoryHandoff !== true) reasons.push('routing:factory_handoff');
+  const prevPin = prev.pinnedRoute?.provider && prev.pinnedRoute?.model ? `${prev.pinnedRoute.provider}/${prev.pinnedRoute.model}` : null;
+  const nextPin = next.pinnedRoute?.provider && next.pinnedRoute?.model ? `${next.pinnedRoute.provider}/${next.pinnedRoute.model}` : null;
+  if (nextPin && nextPin !== prevPin && classifyBillingTier(next.pinnedRoute.provider) === 'cash_api') {
+    reasons.push(`routing:pinned_cash:${nextPin}`);
+  }
+  return reasons;
 }
 
 async function resolveDefaultBot(repository) {
@@ -210,13 +234,20 @@ export function createPrimeToolHandlers(services) {
         validateRiskOverrides(args.governance.riskOverrides);
       }
 
-      const elevatedReasons = hasElevatedCapabilities(args.capabilities, args.governance, args.memoryScope);
+      const requestedRouting = args.modelRouting && typeof args.modelRouting === 'object' ? args.modelRouting : {};
+      const elevatedReasons = [
+        ...hasElevatedCapabilities(args.capabilities, args.governance, args.memoryScope),
+        ...routingEscalationReasons({}, requestedRouting),
+      ];
       const botId = createBotId();
 
       // Strip elevated capabilities until user approves!
       const safeCapabilities = structuredClone(args.capabilities ?? {});
       const safeMemoryScope = structuredClone(args.memoryScope ?? {});
       const safeGovernance = structuredClone(args.governance ?? {});
+      const safeRouting = elevatedReasons.length > 0
+        ? { ...requestedRouting, billingPolicy: 'subscription_first', pinnedRoute: null, allowFactoryHandoff: false }
+        : requestedRouting;
       let approval = null;
 
       if (elevatedReasons.length > 0) {
@@ -248,7 +279,7 @@ export function createPrimeToolHandlers(services) {
         description: args.description ?? '',
         createdBy: parentBot?.id ?? PRIME_BOT_ID,
         parentBotId: parentBot?.id ?? PRIME_BOT_ID,
-        modelRouting: args.modelRouting ?? {},
+        modelRouting: safeRouting,
         capabilities: safeCapabilities,
         governance: safeGovernance,
         memoryScope: safeMemoryScope,
@@ -278,6 +309,7 @@ export function createPrimeToolHandlers(services) {
           capabilitiesPatch: args.capabilities ?? {},
           governancePatch: args.governance ?? {},
           memoryScopePatch: args.memoryScope ?? {},
+          ...(Object.keys(requestedRouting).length > 0 ? { modelRoutingPatch: requestedRouting } : {}),
           activateOnApprove: Boolean(args.activateImmediately),
         };
         approval = await policyGate.createApprovalRequest({
@@ -377,10 +409,14 @@ export function createPrimeToolHandlers(services) {
         const next = Number(nextGov.budgets?.[field] ?? prev);
         return prev > 0 && next > prev * 2;
       });
+      const nextRouting = patch.modelRouting
+        ? { ...(existing.modelRouting ?? {}), ...patch.modelRouting }
+        : (existing.modelRouting ?? {});
+      const routingReasons = patch.modelRouting ? routingEscalationReasons(existing.modelRouting ?? {}, nextRouting) : [];
       const autonomyJump = isAutonomyIncrease(existing.governance ?? {}, nextGov);
       const draftingActivation = existing.status !== 'active' && patch.status === 'active'
-        && hasElevatedCapabilities(mergedCapabilities, nextGov, mergedMemoryScope).length > 0;
-      const capEscalations = [...new Set([...nextReasons, ...(otherBudgetJumps.map(f => `budget:${f}`))])];
+        && (hasElevatedCapabilities(mergedCapabilities, nextGov, mergedMemoryScope).length > 0 || routingEscalationReasons({}, nextRouting).length > 0);
+      const capEscalations = [...new Set([...nextReasons, ...(otherBudgetJumps.map(f => `budget:${f}`)), ...routingReasons])];
 
       if (autonomyJump || budgetJump || capEscalations.length > 0 || draftingActivation) {
         const isL4 = isL4CapabilityReasons(capEscalations);
@@ -390,12 +426,13 @@ export function createPrimeToolHandlers(services) {
           governancePatch: nextGov,
           ...(patch.capabilities ? { capabilitiesPatch: patch.capabilities } : {}),
           ...(patch.memoryScope ? { memoryScopePatch: patch.memoryScope } : {}),
+          ...(patch.modelRouting ? { modelRoutingPatch: patch.modelRouting } : {}),
           ...(draftingActivation ? { activateOnApprove: true } : {}),
         };
         const previewParts = [];
         if (autonomyJump) previewParts.push('Autonomy increased');
         if (budgetJump) previewParts.push(`Budget $${prevDailyBudget} -> $${nextDailyBudget}`);
-        if (capEscalations.length > 0) previewParts.push(`Elevated caps: ${capEscalations.join(', ')}`);
+        if (capEscalations.length > 0) previewParts.push(`Elevated caps/routing: ${capEscalations.join(', ')}`);
         if (draftingActivation) previewParts.push('Activating draft with elevated capabilities');
         const approval = await policyGate.createApprovalRequest({
           botId: existing.id,
@@ -431,7 +468,7 @@ export function createPrimeToolHandlers(services) {
         ...(patch.status !== undefined ? { status: existing.immutableSystemBot && patch.status === 'archived' ? existing.status : patch.status } : {}),
         ...(patch.description !== undefined ? { description: patch.description } : {}),
         ...(patch.initiative ? { initiative: { ...existing.initiative, ...patch.initiative } } : {}),
-        ...(patch.modelRouting ? { modelRouting: { ...existing.modelRouting, ...patch.modelRouting } } : {}),
+        ...(patch.modelRouting ? { modelRouting: nextRouting } : {}),
         ...(patch.channels ? { channels: { ...existing.channels, ...patch.channels } } : {}),
         ...(patch.capabilities ? { capabilities: mergedCapabilities } : {}),
         ...(patch.memoryScope ? { memoryScope: mergedMemoryScope } : {}),
@@ -559,7 +596,7 @@ export function createPrimeToolHandlers(services) {
         createdBy: 'bot_prime',
         parentBotId: PRIME_BOT_ID,
         capabilities: {
-          filesystem: { mode: 'read_only', allowedRoots: [] },
+          filesystem: { mode: 'none', allowedRoots: [] },
           shell: { enabled: false, mode: 'read_only', commandAllowlist: [] },
           browser: { mode: 'none', maxConcurrentTabs: 1 },
           computerUse: { enabled: false, allowedBundleIds: [] },
@@ -934,12 +971,15 @@ export function createPrimeToolHandlers(services) {
 
     async bot_send_to_bot(args = {}, { signal, _callerContext = null } = {}) {
       const primaryFrom = await resolveDefaultBot(repository);
-      const callerBotId = _callerContext?.kind === 'agent_tool' ? _callerContext.botId : null;
+      const isAgentTool = _callerContext?.kind === 'agent_tool';
+      const callerBotId = isAgentTool ? _callerContext.botId : null;
+      if (isAgentTool && !callerBotId) {
+        throw new PolicyDeniedError('Unbound agent tool cannot send inter-bot messages');
+      }
       if (callerBotId && args.fromBotId && args.fromBotId !== callerBotId) {
         throw new PolicyDeniedError('Inter-bot messages must use the authenticated sender bot');
       }
-      const fromBotId = callerBotId
-        ?? (_callerContext?.kind === 'agent_tool' ? PRIME_BOT_ID : (args.fromBotId ?? primaryFrom?.id ?? PRIME_BOT_ID));
+      const fromBotId = callerBotId ?? args.fromBotId ?? primaryFrom?.id ?? PRIME_BOT_ID;
       const toBot = args.toBotId
         ? await repository.getBot(args.toBotId)
         : (args.toSlug ? await repository.getBotBySlug(args.toSlug) : null);
@@ -1120,9 +1160,16 @@ export function createPrimeToolHandlers(services) {
       if (callerBotId && (args.soul !== undefined || args.description !== undefined)) {
         throw new PolicyDeniedError('SOUL/description changes require explicit owner action');
       }
-      if (callerBotId && ['budget_cash_allowed', 'unrestricted'].includes(args.billingPolicy)
-        && !['budget_cash_allowed', 'unrestricted'].includes(bot.modelRouting?.billingPolicy)) {
-        throw new PolicyDeniedError('Agent self-configure cannot relax billing policy; ask the owner');
+      if (isAgentTool && args.billingPolicy) {
+        const curRank = BILLING_POLICY_RANK[bot.modelRouting?.billingPolicy ?? 'subscription_first'] ?? 1;
+        const nextRank = BILLING_POLICY_RANK[args.billingPolicy] ?? 1;
+        if (nextRank > curRank) {
+          throw new PolicyDeniedError('Agent self-configure cannot relax billing policy; ask the owner');
+        }
+      }
+      if (isAgentTool && args.modelRoute && classifyBillingTier(args.modelRoute.provider) === 'cash_api'
+        && (BILLING_POLICY_RANK[bot.modelRouting?.billingPolicy ?? 'subscription_first'] ?? 1) < BILLING_POLICY_RANK.unrestricted) {
+        throw new PolicyDeniedError('Agent self-configure cannot pin a cash API route; ask the owner');
       }
 
       const changes = [];
@@ -1489,6 +1536,19 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
   ];
 
   const readOnlyTools = new Set(['bot_list', 'bot_get', 'bot_audit_query', 'bot_runtime_status', 'bot_sessions_query']);
+  const FLEET_ADMIN_TOOL_NAMES = new Set([
+    'bot_create', 'bot_update', 'bot_clone', 'bot_archive', 'bot_grant_scope',
+    'bot_trigger_now', 'bot_mission_manage', 'bot_send_to_bot', 'swarm_dispatch', 'routing_switch_model',
+  ]);
+  const isReadOnlyToolCall = (toolName, args = {}) => {
+    if (readOnlyTools.has(toolName)) return true;
+    if (toolName === 'bot_inspect_memory') return (args?.op ?? args?.operation ?? 'read') === 'read';
+    if (toolName === 'bot_lanes_manage') return (args?.action ?? 'list') === 'list';
+    if (toolName === 'bot_site_auth') return ['status', 'request_auth_card'].includes(String(args?.action ?? 'status'));
+    if (toolName === 'bot_university_lms') return String(args?.action ?? 'performance').trim() !== 'clear-session';
+    if (toolName === 'routing_switch_model') return String(args?.action ?? '').trim() === 'status';
+    return false;
+  };
   const renderJsonOutput = (_args, value) => [{
     type: 'text',
     text: typeof value === 'string' ? value : JSON.stringify(value ?? {}),
@@ -1514,21 +1574,48 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
         isConcurrencySafe: () => readOnlyTools.has(spec.name),
         async execute(args, exec) {
           exec?.signal?.throwIfAborted?.();
+          const callArgs = args ?? {};
           const readOnly = Boolean(exec?.readOnly || exec?.dryRun);
-          if (readOnly && !readOnlyTools.has(spec.name)
-            && !(spec.name === 'bot_inspect_memory' && (args?.op ?? args?.operation ?? 'read') === 'read')
-            && !(spec.name === 'bot_lanes_manage' && (args?.action ?? 'list') === 'list')
-            && !(spec.name === 'bot_site_auth' && (args?.action ?? 'status') === 'status')
-            && !(spec.name === 'bot_university_lms' && String(args?.action ?? '').trim() !== 'clear-session')) {
+          const readOnlyCall = isReadOnlyToolCall(spec.name, callArgs);
+          if (readOnly && !readOnlyCall) {
             throw new PolicyDeniedError('Operation blocked in read-only mode');
           }
-          return handlers[spec.name](args ?? {}, {
+          const registry = services.agentBotRegistry;
+          const candidateIds = [
+            boundBotId,
+            exec?.agent?.id,
+            exec?.agent?.sessionId,
+            exec?.agent?.parentId,
+            exec?.agentId,
+            exec?.sessionId,
+            exec?.botId,
+          ].filter(Boolean).map(String);
+          let callerBotId = null;
+          for (const id of candidateIds) {
+            const bound = registry?.get?.(id);
+            if (bound) { callerBotId = bound; break; }
+          }
+          if (!callerBotId && boundBotId) callerBotId = boundBotId;
+          if (!readOnlyCall) {
+            if (!callerBotId) {
+              throw new PolicyDeniedError(`Unbound agent tool cannot execute mutating proactive-bots operation "${spec.name}"`);
+            }
+            const callerBot = await services.repository?.getBot?.(callerBotId).catch(() => null);
+            if (!callerBot) {
+              throw new PolicyDeniedError(`Unknown caller bot "${callerBotId}" for proactive-bots operation "${spec.name}"`);
+            }
+            const isChief = callerBot.role === 'chief_meta' || callerBot.id === PRIME_BOT_ID;
+            if (FLEET_ADMIN_TOOL_NAMES.has(spec.name) && !isChief) {
+              throw new PolicyDeniedError(`Only the chief meta-bot may execute fleet operation "${spec.name}"`);
+            }
+          }
+          return handlers[spec.name](callArgs, {
             signal: exec?.signal,
             readOnly,
             _callerContext: {
               kind: 'agent_tool',
-              agentId: exec?.agent?.id ?? null,
-              botId: boundBotId || exec?.botId || exec?.agent?.proactiveBotId || null,
+              agentId: exec?.agent?.id ?? exec?.agentId ?? null,
+              botId: callerBotId,
             },
           });
         },
