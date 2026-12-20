@@ -1,9 +1,0 @@
-# Antigravity direct: the `antigravity` model route forwards each turn of a
-# session to a persistent `agy acp --sandbox` session in the session's working
-# directory. The catalog (Orchestrator, Gemini 4, Claude) is read from `agy`.
-# Row config (all optional): command, args, permissions, idleTimeoutMs,
-# includeClaude, graceMs.
-- insert:
-    - id: llm-antigravity
-      name: '@local/dsh-llm-antigravity'
-      config: {}
