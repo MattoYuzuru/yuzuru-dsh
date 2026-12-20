@@ -87,9 +87,23 @@ load_dotenv "$REPO_DIR/.env"
 normalize_abs_path() {
   local p="$1"
   p="$(printf '%s' "$p" | tr -s '/')"
+  while [[ "$p" == *"/./"* ]]; do p="${p//\/.\//\/}"; done
+  if [[ "$p" == *"/." ]]; then p="${p%/.}"; fi
+  while [[ "$p" == *"/./"* ]]; do p="${p//\/.\//\/}"; done
+  [[ -z "$p" ]] && p="/"
   if [[ "$p" != "/" ]]; then
     p="${p%/}"
   fi
+  printf '%s' "$p"
+}
+
+normalize_rel_path() {
+  local p="$1"
+  p="$(printf '%s' "$p" | tr -s '/')"
+  while [[ "$p" == ./* ]]; do p="${p#./}"; done
+  while [[ "$p" == *"/./"* ]]; do p="${p//\/.\//\/}"; done
+  if [[ "$p" == *"/." ]]; then p="${p%/.}"; fi
+  [[ "$p" == "." ]] && p=""
   printf '%s' "$p"
 }
 
@@ -139,7 +153,11 @@ CONFIG_DIR="$(normalize_abs_path "$CONFIG_DIR")"
 TELEGRAM_DATA_DIR="$(normalize_abs_path "$TELEGRAM_DATA_DIR")"
 TELEGRAM_ENV_FILE="$(normalize_abs_path "$TELEGRAM_ENV_FILE")"
 VAULT_HOST_PATH="$(normalize_abs_path "$VAULT_HOST_PATH")"
-TELEGRAM_BUILD_CONTEXT="$(printf '%s' "$TELEGRAM_BUILD_CONTEXT" | tr -s '/')"
+if [[ "$TELEGRAM_BUILD_CONTEXT" == /* ]]; then
+  TELEGRAM_BUILD_CONTEXT="$(normalize_abs_path "$TELEGRAM_BUILD_CONTEXT")"
+else
+  TELEGRAM_BUILD_CONTEXT="$(normalize_rel_path "$TELEGRAM_BUILD_CONTEXT")"
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -232,8 +250,8 @@ validate_abs_path() {
   local IFS='/'
   local part
   for part in ${value#/}; do
-    if [[ "$part" == ".." ]]; then
-      echo "Invalid $name (must not contain '..' segments): $value" >&2
+    if [[ "$part" == ".." || "$part" == "." ]]; then
+      echo "Invalid $name (must not contain '.' or '..' segments): $value" >&2
       exit 2
     fi
   done
@@ -275,8 +293,8 @@ if [[ ! "$TELEGRAM_BUILD_CONTEXT" =~ ^[A-Za-z0-9._/@-]+$ ]]; then
 fi
 IFS='/' read -r -a _context_parts <<< "$TELEGRAM_BUILD_CONTEXT"
 for _part in "${_context_parts[@]}"; do
-  if [[ "$_part" == ".." ]]; then
-    echo "Invalid DSH_DOTS_TELEGRAM_BUILD_CONTEXT (must not contain '..'): $TELEGRAM_BUILD_CONTEXT" >&2
+  if [[ "$_part" == ".." || "$_part" == "." ]]; then
+    echo "Invalid DSH_DOTS_TELEGRAM_BUILD_CONTEXT (must not contain '.' or '..'): $TELEGRAM_BUILD_CONTEXT" >&2
     exit 2
   fi
 done
@@ -509,6 +527,8 @@ sudo install -d -o 10001 -g 10001 -m 0700 \
 sudo install -d -m 0755 "$CONFIG_DIR"
 sudo chown -R 10001:10001 "$DATA_ROOT/db" "$DATA_ROOT/forensic" "$DATA_ROOT/archive" "$DATA_ROOT/soul" "$DATA_ROOT/backups" "$TELEGRAM_DATA_DIR"
 sudo chown -R "$(id -un):$(id -gn)" /srv/dsh-dots
+# Re-assert container ownership after the app-tree chown so protected data dirs inside /srv stay writable.
+sudo chown -R 10001:10001 "$DATA_ROOT" "$TELEGRAM_DATA_DIR"
 EOF
 
 echo "[deploy] 3. Syncing dsh-dots-cloud source & config to $SSH_HOST:$REMOTE_DIR..."

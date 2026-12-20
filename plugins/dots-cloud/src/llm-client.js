@@ -326,6 +326,9 @@ export class CloudLlmClient {
           costUsd,
         }
       } catch (err) {
+        // Any paid-route error (HTTP 5xx, timeout/abort, malformed 2xx body, stream/parse error)
+        // may have consumed unknown usage; fail closed and stop further cash candidates.
+        if (route.tier === 'cash') cashUsageAborted = true
         const safeErr = this.vault?.redactor ? this.vault.redactor.redactError(err) : err
         errors.push(`${route.id}: ${safeErr.message}`)
       }

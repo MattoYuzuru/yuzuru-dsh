@@ -636,18 +636,17 @@ export class SyncEngine {
       const existingTierRank = TAINT_RANK[normalizeTrustTier(existing.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)] ?? 0
       const finalTaint = Math.max(Number(existing.taintLevel) || 0, existingTierRank, incomingTaint)
 
-      // 3. T2_PROPOSED -> T2_CONFIRMED monotonic promotion
-      let finalTier = existing.trustTier
-      if (existing.trustTier === TRUST_TIERS.T2_PROPOSED && incomingTier === TRUST_TIERS.T2_CONFIRMED) {
+      // 3. Monotonic trust tier: never lower tier/taint (only T2_PROPOSED -> T2_CONFIRMED promotes)
+      const existingTier = normalizeTrustTier(existing.trustTier, TRUST_TIERS.T1_VERIFIED_LOCAL)
+      let finalTier = existingTier
+      if (existingTier === TRUST_TIERS.T2_PROPOSED && incomingTier === TRUST_TIERS.T2_CONFIRMED) {
         finalTier = TRUST_TIERS.T2_CONFIRMED
-      } else if (existing.trustTier === TRUST_TIERS.T2_CONFIRMED && incomingTier === TRUST_TIERS.T2_PROPOSED) {
+      } else if (existingTier === TRUST_TIERS.T2_CONFIRMED && incomingTier === TRUST_TIERS.T2_PROPOSED) {
         finalTier = TRUST_TIERS.T2_CONFIRMED
-      } else if (compareHlc(hlcTs, existing.hlcTs) >= 0) {
-        // Never allow untrusted taint to promote to T0/T1
-        finalTier = finalTaint >= TAINT_RANK.T3_EXTERNAL_UNTRUSTED
-          ? TRUST_TIERS.T3_EXTERNAL_UNTRUSTED
-          : incomingTier
+      } else if ((TAINT_RANK[incomingTier] ?? 1) >= (TAINT_RANK[existingTier] ?? 1)) {
+        finalTier = incomingTier
       }
+      if (finalTaint >= TAINT_RANK.T3_EXTERNAL_UNTRUSTED) finalTier = TRUST_TIERS.T3_EXTERNAL_UNTRUSTED
 
       // 4. T0_USER_EXPLICIT / PINNED_HARD never-lose-user-edit protection
       if (existing.trustTier === TRUST_TIERS.T0_USER_EXPLICIT || existing.decayClass === 'PinnedHard') {

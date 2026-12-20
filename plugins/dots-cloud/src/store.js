@@ -457,6 +457,7 @@ export class CloudStore {
 
   appendAuditEvent({ eventId, eventType, actor = 'cloud', subjectId = null, payload = {}, createdAtMs = Date.now() }) {
     const id = eventId || `aud_${crypto.randomUUID()}`
+    this._assertNotForgotten(id)
     const existing = this.db.prepare('SELECT * FROM audit_events WHERE event_id = ?').get(id)
     if (existing) {
       return {
@@ -978,52 +979,115 @@ export class CloudStore {
         ON CONFLICT(entity_id) DO NOTHING
       `).run(entityId, entityType, compartment, reason, originNode, hlcTs, deletedAtMs)
 
-      // Cascade purge across every stored entity table for this ID (fail-closed privacy).
-      // Life Graph keeps a cleared 'forgotten' row for tombstone/audit visibility; derived
-      // quarantined proposals (`<id>__proposal_*`) are removed as well.
+      // Cascade purge across every stored entity table for this ID and its owned/linked
+      // records (fail-closed privacy). Life Graph keeps a cleared 'forgotten' row for
+      // tombstone visibility; derived quarantined proposals are removed as well.
+      const idsToScrub = new Set([String(entityId)])
+      const missionIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id FROM missions WHERE bot_id = ?').all(entityId)) {
+        missionIds.add(String(row.id))
+        idsToScrub.add(String(row.id))
+      }
+      const triggerIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id FROM triggers WHERE id = ? OR bot_id = ?').all(entityId, entityId)) {
+        triggerIds.add(String(row.id))
+        idsToScrub.add(String(row.id))
+      }
+      const prospectiveIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id FROM prospective_triggers WHERE id = ? OR bot_id = ?').all(entityId, entityId)) {
+        prospectiveIds.add(String(row.id))
+        idsToScrub.add(String(row.id))
+      }
+      const runIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id, mission_id, bot_id FROM runs').all()) {
+        if (row.id === entityId || missionIds.has(String(row.mission_id)) || row.bot_id === entityId) {
+          runIds.add(String(row.id))
+          idsToScrub.add(String(row.id))
+        }
+      }
+      const approvalIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id, mission_id, bot_id, kind, payload_json FROM approvals').all()) {
+        let payload = {}
+        try { payload = JSON.parse(row.payload_json || '{}') } catch {}
+        const soulProposalMatch = row.kind === 'soul_proposal'
+          && (String(payload?.docId ?? '') === String(entityId) || String(payload?.entityId ?? '') === String(entityId))
+        if (row.id === entityId || missionIds.has(String(row.mission_id)) || row.bot_id === entityId || soulProposalMatch
+          || String(payload?.missionId ?? '') === String(entityId)) {
+          approvalIds.add(String(row.id))
+          idsToScrub.add(String(row.id))
+        }
+      }
+      const deliveryIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id, approval_id, mission_id FROM deliveries').all()) {
+        if (row.id === entityId || approvalIds.has(String(row.approval_id)) || missionIds.has(String(row.mission_id))) {
+          deliveryIds.add(String(row.id))
+          idsToScrub.add(String(row.id))
+        }
+      }
+      const handoffIds = new Set([String(entityId)])
+      for (const row of this.db.prepare('SELECT id, mission_id FROM handoff_envelopes').all()) {
+        if (row.id === entityId || missionIds.has(String(row.mission_id))) {
+          handoffIds.add(String(row.id))
+          idsToScrub.add(String(row.id))
+        }
+      }
+      const proposalPrefix = `${entityId}__proposal_`
+      const proposalRows = this.db.prepare('SELECT id FROM life_entities').all()
+        .filter(row => String(row.id).startsWith(proposalPrefix))
+      const proposalIds = new Set(proposalRows.map(row => String(row.id)))
+      for (const id of proposalIds) idsToScrub.add(id)
+      const edgeIds = new Set()
+      for (const row of this.db.prepare('SELECT id, src_id, dst_id FROM life_edges').all()) {
+        if (row.id === entityId || row.src_id === entityId || row.dst_id === entityId
+          || proposalIds.has(String(row.src_id)) || proposalIds.has(String(row.dst_id))) {
+          edgeIds.add(String(row.id))
+          idsToScrub.add(String(row.id))
+        }
+      }
       this.db.prepare(`
         UPDATE life_entities
         SET status = 'forgotten', content = '', l0_abstract = '', metadata_json = '{}',
             source_events_json = '[]', base_sha256 = NULL, content_sha256 = ?, updated_at_ms = ?
         WHERE id = ?
       `).run(sha256(''), deletedAtMs, entityId)
-      const proposalPrefix = `${entityId}__proposal_`
-      const proposalRows = this.db.prepare('SELECT id FROM life_entities').all()
-        .filter(row => String(row.id).startsWith(proposalPrefix))
-      for (const row of proposalRows) {
-        this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(row.id)
-        this.db.prepare('DELETE FROM life_entities WHERE id = ?').run(row.id)
+      for (const pid of proposalIds) {
+        this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(pid)
+        this.db.prepare('DELETE FROM life_entities WHERE id = ?').run(pid)
       }
       this.db.prepare('DELETE FROM life_entities_fts WHERE entity_id = ?').run(entityId)
-      this.db.prepare('DELETE FROM life_edges WHERE id = ? OR src_id = ? OR dst_id = ?').run(entityId, entityId, entityId)
+      for (const id of edgeIds) this.db.prepare('DELETE FROM life_edges WHERE id = ?').run(id)
       this.db.prepare('DELETE FROM soul_documents WHERE doc_id = ?').run(entityId)
       this.db.prepare('DELETE FROM daily_tasks WHERE task_id = ?').run(entityId)
       this.db.prepare('DELETE FROM bots WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM triggers WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM prospective_triggers WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM runs WHERE id = ? OR mission_id = ?').run(entityId, entityId)
-      this.db.prepare('DELETE FROM missions WHERE id = ?').run(entityId)
-      this.db.prepare('DELETE FROM handoff_envelopes WHERE id = ? OR mission_id = ?').run(entityId, entityId)
-      this.db.prepare('DELETE FROM approvals WHERE id = ? OR mission_id = ?').run(entityId, entityId)
-      this.db.prepare('DELETE FROM deliveries WHERE id = ? OR approval_id = ? OR mission_id = ?').run(entityId, entityId, entityId)
-      this.db.prepare('DELETE FROM forensic_events WHERE event_id = ?').run(entityId)
-      this._scrubAuditEventsForEntity(entityId)
-      // Scrub historical sync payloads for this entity so reconnecting peers cannot recover it.
-      this.db.prepare("UPDATE sync_log SET payload_json = '{\"forgotten\":true}' WHERE entity_id = ?").run(entityId)
-      this.scrubSyncBatchesForEntity(entityId)
+      for (const id of triggerIds) this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id)
+      for (const id of prospectiveIds) this.db.prepare('DELETE FROM prospective_triggers WHERE id = ?').run(id)
+      for (const id of missionIds) this.db.prepare('DELETE FROM missions WHERE id = ?').run(id)
+      for (const id of runIds) this.db.prepare('DELETE FROM runs WHERE id = ?').run(id)
+      for (const id of handoffIds) this.db.prepare('DELETE FROM handoff_envelopes WHERE id = ?').run(id)
+      for (const id of approvalIds) this.db.prepare('DELETE FROM approvals WHERE id = ?').run(id)
+      for (const id of deliveryIds) this.db.prepare('DELETE FROM deliveries WHERE id = ?').run(id)
+      for (const id of idsToScrub) this.db.prepare('DELETE FROM forensic_events WHERE event_id = ?').run(id)
+      this._scrubAuditEventsForEntity(idsToScrub)
+      const scrubLog = this.db.prepare("UPDATE sync_log SET payload_json = '{\"forgotten\":true}' WHERE entity_id = ?")
+      for (const id of idsToScrub) {
+        scrubLog.run(id)
+        this.scrubSyncBatchesForEntity(id)
+      }
     })
   }
 
-  _scrubAuditEventsForEntity(entityId) {
+  _scrubAuditEventsForEntity(entityIds) {
+    const ids = entityIds instanceof Set ? [...entityIds] : (Array.isArray(entityIds) ? entityIds : [entityIds])
+    const idSet = new Set(ids.map(String))
     const rows = this.db.prepare('SELECT * FROM audit_events ORDER BY seq ASC').all()
     if (rows.length === 0) return
     const upd = this.db.prepare('UPDATE audit_events SET payload_json = ?, prev_hash = ?, event_hash = ? WHERE seq = ?')
     let prev = 'GENESIS'
     for (const row of rows) {
       let payloadJson = row.payload_json
-      const refsEntity = row.event_id === entityId
-        || (row.subject_id !== null && row.subject_id !== undefined && String(row.subject_id) === String(entityId))
-        || String(payloadJson || '').includes(String(entityId))
+      const refsEntity = idSet.has(String(row.event_id))
+        || (row.subject_id !== null && row.subject_id !== undefined && idSet.has(String(row.subject_id)))
+        || ids.some(id => String(payloadJson || '').includes(String(id)))
       if (refsEntity) payloadJson = '{"forgotten":true}'
       const canonical = `${prev}|${row.event_id}|${row.event_type}|${row.actor}|${row.subject_id ?? ''}|${row.created_at_ms}|${payloadJson}`
       const hash = sha256(canonical)
@@ -1077,6 +1141,22 @@ export class CloudStore {
     const status = entity.status || 'active'
 
     this.transaction(() => {
+      // Monotonic trust/taint floor on overwrite: never lower an existing tier or taint level
+      // (only the explicit T2_PROPOSED -> T2_CONFIRMED confirmation transition may promote).
+      const existingRow = this.db.prepare('SELECT trust_tier, taint_level FROM life_entities WHERE id = ?').get(entity.id)
+      let effectiveTier = trustTier
+      let effectiveTaint = taintLevel
+      if (existingRow) {
+        const existingTier = normalizeTrustTier(existingRow.trust_tier, TRUST_TIERS.T1_VERIFIED_LOCAL)
+        const existingTierRank = TAINT_RANK[existingTier] ?? 1
+        const existingRawTaint = Number(existingRow.taint_level)
+        const existingTaint = Number.isFinite(existingRawTaint) ? Math.max(existingTierRank, existingRawTaint) : existingTierRank
+        const confirmedProposal = existingTier === TRUST_TIERS.T2_PROPOSED && effectiveTier === TRUST_TIERS.T2_CONFIRMED
+        if (!confirmedProposal && existingTierRank > (TAINT_RANK[effectiveTier] ?? 1)) {
+          effectiveTier = existingTier
+        }
+        effectiveTaint = Math.max(existingTaint, effectiveTaint, TAINT_RANK[effectiveTier] ?? 1)
+      }
       this.db.prepare(`
         INSERT INTO life_entities (
           id, compartment, kind, trust_tier, taint_level, decay_class, status, revoked_by,
@@ -1107,8 +1187,8 @@ export class CloudStore {
         entity.id,
         entity.compartment || 'GENERAL',
         entity.kind || 'Observation',
-        trustTier,
-        taintLevel,
+        effectiveTier,
+        effectiveTaint,
         entity.decayClass || 'Semantic',
         status,
         entity.revokedBy ?? null,
@@ -1236,11 +1316,11 @@ export class CloudStore {
   }
 
   upsertLifeEdge(edge) {
-    this._assertNotForgotten(edge.id)
+    const id = edge.id || `${edge.srcId}:${edge.relation}:${edge.dstId}`
+    this._assertNotForgotten(id)
     this._assertNotForgotten(edge.srcId)
     this._assertNotForgotten(edge.dstId)
     const now = edge.updatedAtMs ?? Date.now()
-    const id = edge.id || `${edge.srcId}:${edge.relation}:${edge.dstId}`
     this.db.prepare(`
       INSERT INTO life_edges (id, src_id, dst_id, relation, compartment, weight, status, taint_level, metadata_json, hlc_ts, origin_node, created_at_ms, updated_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

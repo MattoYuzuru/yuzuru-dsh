@@ -98,6 +98,7 @@ test('Packaging: package.json files manifest entries exist and .env.example is p
   assert.equal(pkg.name, 'dsh-dots-cloud')
   assert.equal(pkg.private, true)
   assert.equal(pkg.engines.dsh, undefined, 'standalone companion service must not claim a DSH plugin engine')
+  assert.ok(pkg.files.includes('test'), 'package files manifest should include tests so packed npm test runs')
   for (const entry of pkg.files) {
     assert.equal(fs.existsSync(path.join(REPO_DIR, entry)), true, `package.json files entry missing: ${entry}`)
   }

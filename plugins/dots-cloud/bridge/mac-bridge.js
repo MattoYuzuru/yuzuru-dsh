@@ -49,6 +49,34 @@ function parsePortOption(value, fallback, name) {
   return num
 }
 
+function jsonReferencesId(rawJson, entityId) {
+  const id = String(entityId ?? '')
+  if (!id) return false
+  let parsed
+  try {
+    parsed = JSON.parse(String(rawJson ?? ''))
+  } catch {
+    return String(rawJson ?? '').includes(id)
+  }
+  const seen = new WeakSet()
+  const stack = [parsed]
+  while (stack.length > 0) {
+    const value = stack.pop()
+    if (typeof value === 'string') {
+      if (value === id) return true
+      continue
+    }
+    if (!value || typeof value !== 'object' || seen.has(value)) continue
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) stack.push(item)
+    } else {
+      for (const item of Object.values(value)) stack.push(item)
+    }
+  }
+  return false
+}
+
 /** Bounded LRU/Ring idempotency cache with FencingEpoch monotonicity check. */
 export class FencingIdempotencyRing {
   constructor(maxEntries = 512) {
@@ -181,7 +209,7 @@ export class BridgeOutboxStore {
     )
     if (mut.entityType === 'forget_tombstone' || mut.entityType === 'tombstone' || mut.op === 'TOMBSTONE') {
       this.scrubPulledChanges(mut.entityId)
-      this.db.prepare('DELETE FROM sync_outbox WHERE entity_id = ? AND idempotency_key != ?').run(mut.entityId, idempotencyKey)
+      this.scrubOutboxReferences(mut.entityId, idempotencyKey)
     }
     return { enqueued: true, idempotencyKey }
   }
@@ -271,14 +299,29 @@ export class BridgeOutboxStore {
   scrubPulledChanges(entityId) {
     const id = String(entityId ?? '')
     if (!id) return
-    this.db.prepare('DELETE FROM pulled_changes WHERE entity_id = ?').run(id)
+    const rows = this.db.prepare('SELECT server_seq, entity_id, payload_json FROM pulled_changes').all()
+    const del = this.db.prepare('DELETE FROM pulled_changes WHERE server_seq = ?')
+    for (const row of rows) {
+      if (String(row.entity_id) === id || jsonReferencesId(row.payload_json, id)) del.run(row.server_seq)
+    }
+  }
+
+  scrubOutboxReferences(entityId, keepIdempotencyKey = null) {
+    const id = String(entityId ?? '')
+    if (!id) return
+    const rows = this.db.prepare('SELECT idempotency_key, entity_id, payload_json FROM sync_outbox').all()
+    const del = this.db.prepare('DELETE FROM sync_outbox WHERE idempotency_key = ?')
+    for (const row of rows) {
+      if (keepIdempotencyKey && row.idempotency_key === keepIdempotencyKey) continue
+      if (String(row.entity_id) === id || jsonReferencesId(row.payload_json, id)) del.run(row.idempotency_key)
+    }
   }
 
   scrubEntity(entityId) {
     const id = String(entityId ?? '')
     if (!id) return
     this.scrubPulledChanges(id)
-    this.db.prepare('DELETE FROM sync_outbox WHERE entity_id = ?').run(id)
+    this.scrubOutboxReferences(id)
   }
 
   close() {

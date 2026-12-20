@@ -293,6 +293,35 @@ test('Cash budget gate: config-only enablement, explicit pricing, persisted dail
   assert.equal(cashCalls, 1, 'second cash route must not be called after missing-usage budget abort')
   assert.deepEqual(twoCash.selectRoutes().map(r => r.id), [])
 
+  // Ambiguous paid failures (HTTP 5xx, malformed 2xx body, timeout/abort) also stop further cash routes.
+  for (const mode of ['http500', 'malformed', 'abort']) {
+    let ambiguousCalls = 0
+    const ambiguous = new CloudLlmClient({
+      vault,
+      routes: [
+        { id: 'deepseek-official', tier: 'cash', protocol: 'openai', baseUrl: 'https://cash1.example/v1', model: 'm1', vaultKey: 'deepseek_api_key', priority: 1, costPer1kIn: 0.00027, costPer1kOut: 0.0011 },
+        { id: 'cash-two', tier: 'cash', protocol: 'openai', baseUrl: 'https://cash2.example/v1', model: 'm2', vaultKey: 'deepseek_api_key', priority: 2, costPer1kIn: 0.00027, costPer1kOut: 0.0011 },
+      ],
+      allowCashFallback: true,
+      dailyCashBudgetUsd: 1.5,
+      nowFn: () => now,
+      fetchFn: async () => {
+        ambiguousCalls += 1
+        if (mode === 'abort') throw new Error('request aborted after dispatch')
+        if (mode === 'http500') return { ok: false, status: 500, headers: new Headers(), body: null, text: async () => 'provider error' }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          body: null,
+          json: async () => { throw new Error('malformed JSON / stream error') },
+        }
+      },
+    })
+    await assert.rejects(() => ambiguous.complete({ messages: [{ role: 'user', content: 'hi' }] }))
+    assert.equal(ambiguousCalls, 1, `ambiguous ${mode} failure must stop further cash candidates`)
+  }
+
   // Invalid/non-finite budgets fail closed to zero (cash disabled).
   for (const invalidBudget of ['abc', Infinity, -1]) {
     const badBudget = new CloudLlmClient({
@@ -633,6 +662,86 @@ test('Forget tombstone purges every stored table, exact proposal prefixes, and b
   store.close()
 })
 
+test('Forget tombstone cascades bot ownership, soul-proposal approvals, edge history and computed edge IDs', () => {
+  const store = new CloudStore(':memory:')
+  const sync = new SyncEngine(store)
+  const edgePhrase = 'EDGE_SECRET_PHRASE'
+  const botPhrase = 'BOT_SECRET_PHRASE'
+  const soulPhrase = 'SOUL_PROPOSAL_SECRET_PHRASE'
+
+  // Bot tombstone removes bot-owned triggers, prospective triggers, missions, runs, approvals, deliveries.
+  store.upsertBot({ id: 'bot_owner', name: 'Owner bot' })
+  store.upsertTrigger({ id: 'trig_owned', botId: 'bot_owner', kind: 'interval', spec: { note: botPhrase } })
+  store.upsertProspectiveTrigger({ id: 'pt_owned', botId: 'bot_owner', cueSignature: botPhrase, predicate: { note: botPhrase } })
+  store.upsertMission({ id: 'mis_owned', botId: 'bot_owner', title: botPhrase, payload: { note: botPhrase } })
+  store.createRun({ id: 'run_owned', missionId: 'mis_owned', botId: 'bot_owner', output: { note: botPhrase } })
+  store.upsertApproval({ id: 'apr_owned', missionId: 'mis_owned', botId: 'bot_owner', title: botPhrase, summary: botPhrase })
+  store.recordDelivery({ id: 'del_owned', missionId: 'mis_owned', approvalId: 'apr_owned', botId: 'bot_owner', body: botPhrase })
+  store.recordTombstone({ entityId: 'bot_owner', compartment: 'WORK' })
+  for (const table of ['bots', 'triggers', 'prospective_triggers', 'missions', 'runs', 'approvals', 'deliveries']) {
+    assert.equal(Number(store.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get().cnt), 0, `bot-owned table ${table} not purged`)
+  }
+
+  // Edge history in sync_log and Mac pulled caches is scrubbed when an endpoint entity is forgotten.
+  store.upsertLifeEntity({ id: 'ent_edge_src', compartment: 'WORK', content: 'src' })
+  store.upsertLifeEntity({ id: 'ent_edge_dst', compartment: 'WORK', content: 'dst' })
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'edge_seed',
+      entityType: 'life_edge',
+      entityId: 'edge_derived',
+      compartment: 'WORK',
+      payload: { srcId: 'ent_edge_src', dstId: 'ent_edge_dst', relation: 'links', metadata: { note: edgePhrase } },
+    }],
+  })
+  assert.ok(JSON.stringify(store.pullSyncLog({ sinceSeq: 0, limit: 1000 })).includes(edgePhrase))
+  store.recordTombstone({ entityId: 'ent_edge_src', compartment: 'WORK' })
+  assert.equal(Number(store.db.prepare("SELECT COUNT(*) AS cnt FROM life_edges WHERE src_id = 'ent_edge_src' OR dst_id = 'ent_edge_src'").get().cnt), 0)
+  assert.equal(JSON.stringify(store.pullSyncLog({ sinceSeq: 0, limit: 1000 })).includes(edgePhrase), false)
+  const outbox = new BridgeOutboxStore(':memory:')
+  outbox.recordPulledChanges([{
+    serverSeq: 33,
+    entityType: 'life_edge',
+    entityId: 'edge_derived',
+    payload: { srcId: 'ent_edge_src', dstId: 'ent_edge_dst', metadata: { note: edgePhrase } },
+    originNode: 'cloud',
+  }])
+  outbox.scrubEntity('ent_edge_src')
+  assert.equal(JSON.stringify(outbox.listPulledChanges()).includes(edgePhrase), false)
+  outbox.recordPulledChanges([{
+    serverSeq: 34,
+    entityType: 'life_edge',
+    entityId: 'edge_derived_2',
+    payload: { srcId: 'ent_local_edge', dstId: 'other', metadata: { note: edgePhrase } },
+    originNode: 'cloud',
+  }])
+  outbox.enqueue({ entityType: 'forget_tombstone', entityId: 'ent_local_edge', op: 'TOMBSTONE', payload: { reason: 'local' } })
+  assert.equal(JSON.stringify(outbox.listPulledChanges()).includes(edgePhrase), false)
+  outbox.close()
+
+  // SOUL proposal approvals are purged with the SOUL document.
+  store.upsertApproval({ id: 'apr_soul_proposal', kind: 'soul_proposal', title: 'SOUL proposal', payload: { docId: 'SOUL.md', proposedContent: soulPhrase } })
+  store.saveSoulDocument({ docId: 'SOUL.md', content: 'secret soul' })
+  store.recordTombstone({ entityId: 'SOUL.md', compartment: 'PERSONAL' })
+  assert.equal(store.getSoulDocument('SOUL.md'), null)
+  assert.equal(store.getApproval('apr_soul_proposal'), null)
+  assert.equal(JSON.stringify(store.listApprovals({ limit: 100 })).includes(soulPhrase), false)
+
+  // Tombstone boundary guards: audit event IDs and computed edge IDs cannot be recreated.
+  store.recordTombstone({ entityId: 'aud_forgotten', compartment: 'WORK' })
+  assert.throws(
+    () => store.appendAuditEvent({ eventId: 'aud_forgotten', eventType: 'test', actor: 'cloud', payload: { secret: botPhrase } }),
+    err => err.code === 'ENTITY_FORGOTTEN',
+  )
+  store.recordTombstone({ entityId: 'node_a:links:node_b', compartment: 'WORK' })
+  assert.throws(
+    () => store.upsertLifeEdge({ srcId: 'node_a', relation: 'links', dstId: 'node_b', metadata: { note: edgePhrase } }),
+    err => err.code === 'ENTITY_FORGOTTEN',
+  )
+  store.close()
+})
+
 test('WebSocket upgrade shares HTTP auth failure rate limiting', async () => {
   const token = 'ws-rate-limit-token-123456'
   const vault = new VaultBroker()
@@ -857,6 +966,48 @@ test('Prompt recall excludes T3/taint-4 memories while preserving the trust-tier
   const runner2 = new CloudRunner({ store, bridgeHub: {}, nowFn: () => now })
   const report2 = await runner2.runNightlyDreamer({ dateKey: '2026-12-21' })
   assert.ok(report2.nremProposals.some(p => p.maxTaint === 4 && p.trustTier === TRUST_TIERS.T3_EXTERNAL_UNTRUSTED))
+
+  // T2_PROPOSED quarantine cannot be lowered to prompt-visible T1 by a newer HLC mutation.
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'proposed_seed',
+      entityType: 'life_entity',
+      entityId: 'proposed_launder_entity',
+      compartment: 'WORK',
+      hlcTs: '0000018c30000000:0000:mac-peer',
+      payload: { content: 'unconfirmed synthetic claim', trustTier: TRUST_TIERS.T2_PROPOSED },
+    }],
+  })
+  assert.equal(store.queryPromptEntities({ compartment: 'WORK' }).some(e => e.id === 'proposed_launder_entity'), false)
+  sync.push({
+    nodeId: 'mac-peer',
+    mutations: [{
+      idempotencyKey: 'proposed_lower_tier',
+      entityType: 'life_entity',
+      entityId: 'proposed_launder_entity',
+      compartment: 'WORK',
+      hlcTs: '0000018c40000000:0000:mac-peer',
+      payload: { content: 'unconfirmed synthetic claim', trustTier: TRUST_TIERS.T1_VERIFIED_LOCAL, taintLevel: 1 },
+    }],
+  })
+  const proposedAfter = store.getLifeEntity('proposed_launder_entity')
+  assert.equal(proposedAfter.trustTier, TRUST_TIERS.T2_PROPOSED)
+  assert.ok(proposedAfter.taintLevel >= TAINT_RANK.T2_PROPOSED)
+  assert.equal(store.queryPromptEntities({ compartment: 'WORK' }).some(e => e.id === 'proposed_launder_entity'), false)
+
+  // Direct store overwrite cannot lower T3/taint-4 or T2_PROPOSED; confirmation transition still works.
+  store.upsertLifeEntity({ id: 'direct_t3_floor', compartment: 'WORK', content: 'external', trustTier: TRUST_TIERS.T3_EXTERNAL_UNTRUSTED, taintLevel: 4 })
+  store.upsertLifeEntity({ id: 'direct_t3_floor', compartment: 'WORK', content: 'external', trustTier: TRUST_TIERS.T1_VERIFIED_LOCAL, taintLevel: 1 })
+  const directFloor = store.getLifeEntity('direct_t3_floor')
+  assert.equal(directFloor.trustTier, TRUST_TIERS.T3_EXTERNAL_UNTRUSTED)
+  assert.equal(directFloor.taintLevel, 4)
+  assert.equal(store.queryPromptEntities({ compartment: 'WORK' }).some(e => e.id === 'direct_t3_floor'), false)
+  store.upsertLifeEntity({ id: 'direct_proposal', compartment: 'WORK', content: 'draft', trustTier: TRUST_TIERS.T2_PROPOSED })
+  store.upsertLifeEntity({ id: 'direct_proposal', compartment: 'WORK', content: 'draft', trustTier: TRUST_TIERS.T1_VERIFIED_LOCAL })
+  assert.equal(store.getLifeEntity('direct_proposal').trustTier, TRUST_TIERS.T2_PROPOSED)
+  store.upsertLifeEntity({ id: 'direct_proposal', compartment: 'WORK', content: 'confirmed', trustTier: TRUST_TIERS.T2_CONFIRMED })
+  assert.equal(store.getLifeEntity('direct_proposal').trustTier, TRUST_TIERS.T2_CONFIRMED)
   store.close()
 })
 
@@ -1469,6 +1620,39 @@ test('Deploy helper loads local .env safely, prints resolved config, rejects uns
     })
     assert.equal(equalRemote.status, 2)
     assert.match(equalRemote.stderr, /must not equal the install directory/)
+    const dotSegments = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], {
+      encoding: 'utf8',
+      env: {
+        ...cleanEnv,
+        DSH_DOTS_DATA_ROOT: '/srv/dsh-dots/./data',
+        DSH_DOTS_CONFIG_DIR: '/srv/dsh-dots//custom-config/.',
+      },
+    })
+    assert.equal(dotSegments.status, 0, dotSegments.stderr)
+    const dotResolved = Object.fromEntries(dotSegments.stdout.trim().split('\n').map(l => {
+      const idx = l.indexOf('=')
+      return [l.slice(0, idx), l.slice(idx + 1)]
+    }))
+    assert.equal(dotResolved.DSH_DOTS_DATA_ROOT, '/srv/dsh-dots/data')
+    assert.equal(dotResolved.DSH_DOTS_CONFIG_DIR, '/srv/dsh-dots/custom-config')
+    assert.ok(dotResolved.RSYNC_PROTECTED_PATHS.split(' ').includes('/data'))
+    assert.ok(dotResolved.RSYNC_PROTECTED_PATHS.split(' ').includes('/custom-config'))
+    const dotEqual = spawnSync('bash', [
+      path.join(pkgCopy, 'scripts', 'deploy-cloud.sh'),
+      '--host', 'cloud.example',
+      '--print-config',
+    ], { encoding: 'utf8', env: { ...cleanEnv, DSH_DOTS_DATA_ROOT: '/srv/dsh-dots/.' } })
+    assert.equal(dotEqual.status, 2)
+    assert.match(dotEqual.stderr, /must not equal the install directory/)
+    assert.ok(
+      scriptText.indexOf('chown -R 10001:10001 "$DATA_ROOT" "$TELEGRAM_DATA_DIR"')
+      > scriptText.indexOf('chown -R "$(id -un):$(id -gn)" /srv/dsh-dots'),
+      'data ownership must be re-asserted after the app-tree chown',
+    )
 
     // backup-sqlite.sh derives DB/backup paths from DSH_DOTS_DATA_ROOT.
     const backup = spawnSync('bash', [path.join(REPO_DIR, 'deploy', 'backup-sqlite.sh')], {

@@ -38,6 +38,7 @@
     "scripts",
     "deploy",
     "config",
+    "test",
     "Dockerfile",
     "docker-compose.yml",
     "docker-compose.override.example.yml",
