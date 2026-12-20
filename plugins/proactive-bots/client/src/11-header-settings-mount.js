@@ -7,6 +7,8 @@
       const [draft, setDraft] = useState(() => structuredClone(snap.settings));
       const [saving, setSaving] = useState(false);
       const [switchingModel, setSwitchingModel] = useState(false);
+      const [catalogText, setCatalogText] = useState(() => JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
+      const [catalogError, setCatalogError] = useState('');
       const [resetArmed, setResetArmed] = useState(false);
       const [resetting, setResetting] = useState(false);
       const baselineRef = useRef(snap.settings ?? null);
@@ -20,6 +22,8 @@
           const dirty = JSON.stringify(prev) !== JSON.stringify(previousBaseline);
           return dirty ? prev : structuredClone(snap.settings);
         });
+        setCatalogText(JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
+        setCatalogError('');
       }, [snap.settings?.revision]);
 
       useEffect(() => () => {
@@ -323,7 +327,8 @@
                 h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'workspaceRoots'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('identity', 'workspaceRoots', e.target.value) })),
               h('div', { className: 'dots-field' },
                 h('span', { className: 'dots-label' }, t('settings.shellAllowlist')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'shellAllowlist'), placeholder: 'git, ls, node, npm', onChange: e => setIntegrationList('identity', 'shellAllowlist', e.target.value) })))),
+                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'shellAllowlist'), placeholder: 'git, ls, node, npm', onChange: e => setIntegrationList('identity', 'shellAllowlist', e.target.value) })),
+              h('div', { className: 'dots-hint' }, t('settings.dataDirHostOnly')))),
 
           h('details', { className: 'dots-details' },
             h('summary', null, t('settings.integrationBrowser')),
@@ -399,7 +404,31 @@
                   h('input', { className: 'dots-input', value: integrationValue('sessions', 'cliPath'), placeholder: 'agent-sessions', onChange: e => setIntegration('sessions', 'cliPath', e.target.value) }))),
               h('div', { className: 'dots-field' },
                 h('span', { className: 'dots-label' }, t('settings.ttsPythonPath')),
-                h('input', { className: 'dots-input', value: integrationValue('tts', 'pythonPath'), placeholder: 'python3', onChange: e => setIntegration('tts', 'pythonPath', e.target.value) }))))),
+                h('input', { className: 'dots-input', value: integrationValue('tts', 'pythonPath'), placeholder: 'python3', onChange: e => setIntegration('tts', 'pythonPath', e.target.value) })),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('settings.modelCatalog')),
+                h('textarea', {
+                  className: 'dots-input',
+                  rows: 4,
+                  style: { fontFamily: 'var(--dots-code-font)', fontSize: 11 },
+                  value: catalogText,
+                  placeholder: '[]',
+                  onChange: e => {
+                    const text = e.target.value;
+                    setCatalogText(text);
+                    if (!text.trim()) { setCatalogError(''); setIntegration('models', 'catalog', []); return; }
+                    try {
+                      const parsed = JSON.parse(text);
+                      if (!Array.isArray(parsed)) throw new Error('JSON array required');
+                      setCatalogError('');
+                      setIntegration('models', 'catalog', parsed);
+                    } catch (err) {
+                      setCatalogError(String(err?.message || err));
+                    }
+                  },
+                }),
+                catalogError ? h('div', { className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError) : null,
+                h('div', { className: 'dots-hint' }, t('settings.modelCatalogHint')))))),
 
 
         // Reset Dots & Start Onboarding From Zero (2-click inline confirm)

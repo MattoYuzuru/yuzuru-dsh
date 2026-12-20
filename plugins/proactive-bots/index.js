@@ -17,7 +17,7 @@ import { createRunId } from './core/shared/ids.js';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveIntegrationsConfig, validateTimeZone } from './core/domain/integrations-config.js';
-import { ensurePrimeBootstrapped, resolvePrimaryCompanionBot } from './core/domain/prime-bootstrap.js';
+import { discoverDefaultPrimeMcpServers, ensurePrimeBootstrapped, resolvePrimaryCompanionBot } from './core/domain/prime-bootstrap.js';
 import { MemoryProactiveRepository } from './core/storage/repository.js';
 import { DomainProactiveRepository } from './core/storage/domain-repository.js';
 import { SqliteDendremStore } from './core/storage/sqlite-dendrem-store.js';
@@ -65,15 +65,26 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   const envTz = env.DSH_DOTS_TIMEZONE
     ? validateTimeZone(env.DSH_DOTS_TIMEZONE, 'DSH_DOTS_TIMEZONE', 'UTC')
     : null;
-  const applyEnvTz = (s) => (envTz ? { ...(s ?? {}), defaultTimezone: envTz } : (s ?? {}));
+  const hostTz = rawConfig.defaultTimezone
+    ? validateTimeZone(rawConfig.defaultTimezone, 'config.defaultTimezone', 'UTC')
+    : null;
+  const forcedTz = envTz ?? hostTz;
+  const applyEffectiveTz = (s) => {
+    const out = { ...(s ?? {}) };
+    if (forcedTz) out.defaultTimezone = forcedTz;
+    return out;
+  };
   const effectiveRawConfig = { ...rawConfig };
-  if (envTz) effectiveRawConfig.defaultTimezone = envTz;
+  // Host/configDefaults seed initial values, but timezone overrides are overlaid on every read
+  // (env > host config > stored settings > UTC) and are never persisted into stored settings.
+  const repositoryConfigDefaults = { ...effectiveRawConfig };
+  delete repositoryConfigDefaults.defaultTimezone;
 
   const repository = overrides.repository
     ?? (storageDomain
-      ? await DomainProactiveRepository.open(storageDomain, { configDefaults: effectiveRawConfig, clock })
-      : new MemoryProactiveRepository({ initialSettings: effectiveRawConfig, clock }));
-  let settings = applyEnvTz(await repository.getSettings());
+      ? await DomainProactiveRepository.open(storageDomain, { configDefaults: repositoryConfigDefaults, clock })
+      : new MemoryProactiveRepository({ initialSettings: repositoryConfigDefaults, clock }));
+  let settings = applyEffectiveTz(await repository.getSettings());
   let integrations = resolveIntegrationsConfig({
     hostConfig: effectiveRawConfig,
     env,
@@ -366,7 +377,8 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     agentBotRegistry,
     cloudBridgeUrl: overrides.cloudBridgeUrl ?? null,
   };
-  services.getEffectiveSettings = async () => applyEnvTz(await repository.getSettings().catch(() => settings));
+  services.getEffectiveSettings = async () => applyEffectiveTz(await repository.getSettings().catch(() => settings));
+  services.timezoneOverridden = Boolean(forcedTz);
   services.resolveIntegrationsFor = (storedSettings = {}) => resolveIntegrationsConfig({
     hostConfig: effectiveRawConfig,
     env,
@@ -377,9 +389,84 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     env,
     settings: {},
   });
-  services.applyIntegrations = async () => {
+  const reconcileIntegrationDefaults = async (cfg) => {
+    const roots = Array.isArray(cfg?.identity?.workspaceRoots) ? cfg.identity.workspaceRoots.filter(Boolean) : [];
+    const shellList = Array.isArray(cfg?.identity?.shellAllowlist) ? cfg.identity.shellAllowlist.filter(Boolean) : [];
+    const defaultMcp = discoverDefaultPrimeMcpServers(cfg);
+    if (roots.length === 0 && shellList.length === 0 && defaultMcp.length === 0) return;
+    const bots = await repository.listBots({ includeArchived: false }).catch(() => []);
+    const pending = await repository.listApprovals({ status: 'pending' }).catch(() => []);
+    for (const bot of bots) {
+      if (!bot || (bot.role !== 'chief_meta' && bot.id !== 'bot_prime')) continue;
+      const patchCaps = {};
+      const reasons = [];
+      let requiresApproval = false;
+      const fsCaps = bot.capabilities?.filesystem ?? {};
+      const oldRoots = Array.isArray(fsCaps.allowedRoots) ? fsCaps.allowedRoots : [];
+      if (roots.length > 0 && fsCaps.mode === 'workspace_write' && JSON.stringify(oldRoots) !== JSON.stringify(roots)) {
+        const oldSet = new Set(oldRoots);
+        const added = roots.filter(r => !oldSet.has(r));
+        if (added.length > 0) {
+          requiresApproval = true;
+          reasons.push(`filesystem roots +${added.join(',')}`);
+          patchCaps.filesystem = { ...fsCaps, allowedRoots: [...new Set([...oldRoots, ...roots])] };
+        } else {
+          patchCaps.filesystem = { ...fsCaps, allowedRoots: roots.filter(r => oldSet.has(r)) };
+        }
+      }
+      const shellCaps = bot.capabilities?.shell ?? {};
+      const oldShell = Array.isArray(shellCaps.commandAllowlist) ? shellCaps.commandAllowlist : [];
+      if (shellList.length > 0 && shellCaps.enabled === true && JSON.stringify(oldShell) !== JSON.stringify(shellList)) {
+        const oldSet = new Set(oldShell);
+        const added = shellList.filter(s => !oldSet.has(s));
+        if (added.length > 0) {
+          requiresApproval = true;
+          reasons.push(`shell allowlist +${added.join(',')}`);
+          patchCaps.shell = { ...shellCaps, commandAllowlist: [...new Set([...oldShell, ...shellList])] };
+        } else {
+          patchCaps.shell = { ...shellCaps, commandAllowlist: shellList.filter(s => oldSet.has(s)) };
+        }
+      }
+      const oldMcp = Array.isArray(bot.capabilities?.mcpServers) ? bot.capabilities.mcpServers : [];
+      if (defaultMcp.length > 0) {
+        const oldSet = new Set(oldMcp);
+        const added = defaultMcp.filter(s => !oldSet.has(s));
+        if (added.length > 0) {
+          requiresApproval = true;
+          reasons.push(`mcp servers +${added.join(',')}`);
+          patchCaps.mcpServers = [...new Set([...oldMcp, ...defaultMcp])];
+        }
+      }
+      if (Object.keys(patchCaps).length === 0) continue;
+      if (requiresApproval) {
+        const preview = reasons.join('; ');
+        const alreadyPending = pending.some(a => a.botId === bot.id && a.actionType === 'integration.defaults_reconcile' && a.preview === preview);
+        if (!alreadyPending && policyGate?.createApprovalRequest) {
+          const pendingOperation = { kind: 'apply_bot_capabilities', botId: bot.id, capabilitiesPatch: patchCaps };
+          await policyGate.createApprovalRequest({
+            botId: bot.id,
+            actionType: 'integration.defaults_reconcile',
+            riskTier: 'L3',
+            title: `Apply integration defaults to "${bot.name}"`,
+            preview,
+            reason: 'Integration defaults broaden existing bot capabilities; explicit approval required',
+            pendingOperation,
+            spec: { pendingOperation },
+          }).catch(() => null);
+        }
+      } else {
+        const updated = await repository.saveBot({
+          ...bot,
+          capabilities: { ...(bot.capabilities ?? {}), ...patchCaps },
+        }).catch(() => null);
+        if (updated) eventBus?.publish?.('bot/updated', { bot: updated });
+      }
+    }
+  };
+
+  services.applyIntegrations = async ({ reconcile = false } = {}) => {
     const liveStored = await repository.getSettings().catch(() => settings);
-    const liveSettings = applyEnvTz(liveStored);
+    const liveSettings = applyEffectiveTz(liveStored);
     settings = liveSettings;
     services.settings = settings;
     const next = resolveIntegrationsConfig({
@@ -411,6 +498,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     }
     if (services.ramGuard) services.ramGuard.ollamaBaseUrl = next.models.ollamaBaseUrl;
     services.ttsRouter?.configure?.({ pythonPath: next.tts.pythonPath });
+    if (reconcile) await reconcileIntegrationDefaults(next).catch(() => {});
     return next;
   };
   botRunner.servicesRef = services;
@@ -509,7 +597,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
         try {
           const now = clock();
           const nowMs = now.getTime();
-          const liveSettings = applyEnvTz(await repository.getSettings().catch(() => settings));
+          const liveSettings = applyEffectiveTz(await repository.getSettings().catch(() => settings));
           if (liveSettings?.dotsEnabled === false) return;
 
           scheduler.sweepInactivityWatchdog(now);

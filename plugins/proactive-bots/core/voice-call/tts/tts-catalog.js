@@ -1,8 +1,8 @@
 /**
  * Canonical December 2026 Multilingual (RU + EN) Streaming TTS Engine Catalog (`tts-catalog.js`).
  *
- * Calibrated for Apple Silicon Unified Memory & Dec 2026 live benchmarks; all engines
- * are optional and fall back to `browser-webspeech` when unavailable.
+ * Streaming TTS engine catalog for Dec 2026 benchmarks; all engines are optional and
+ * fall back to `browser-webspeech` when unavailable.
  * Explicitly EXCLUDES retired Hume Octave (discontinued Nov 13, 2026) and non-Russian
  * Kokoro-82M / Chatterbox Turbo.
  */
@@ -184,7 +184,7 @@ export const TTS_CATALOG = Object.freeze([
   }),
 
   // ---------------------------------------------------------------------------
-  // Local Apple Silicon Streaming TTS Engines (optional)
+  // Local MLX/Silero Streaming TTS Engines (optional)
   // ---------------------------------------------------------------------------
   Object.freeze({
     id: 'local-qwen3-tts-voicedesign',

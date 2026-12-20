@@ -1084,15 +1084,15 @@ export class ProactiveBotsHttpController {
         }
         savePatch.integrations = diff;
       }
-      // Environment-provided timezone always wins and is never persisted by unrelated saves.
-      if (this.services.env?.DSH_DOTS_TIMEZONE && savePatch && 'defaultTimezone' in savePatch) {
+      // Env/host-provided timezone always wins and is never persisted by UI saves.
+      if ((this.services.timezoneOverridden || this.services.env?.DSH_DOTS_TIMEZONE) && savePatch && 'defaultTimezone' in savePatch) {
         delete savePatch.defaultTimezone;
       }
       await this.services.repository.saveSettings(savePatch, {
         expectedRevision: body.expectedRevision,
       });
       if (typeof this.services.applyIntegrations === 'function') {
-        await this.services.applyIntegrations();
+        await this.services.applyIntegrations({ reconcile: true });
       }
       const view = await this._effectiveSettingsView();
       const settings = view.stored;

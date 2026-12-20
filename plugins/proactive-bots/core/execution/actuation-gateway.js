@@ -15,15 +15,54 @@
 import { DEFAULT_DENIED_BUNDLE_IDS } from '../domain/defaults.js';
 import { PolicyDeniedError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
 
+function parseIpv6Groups(host) {
+  let h = String(host ?? '').trim().toLowerCase();
+  if (!h.includes(':')) return null;
+  const lastColon = h.lastIndexOf(':');
+  const last = h.slice(lastColon + 1);
+  if (last.includes('.')) {
+    const p = last.split('.').map(Number);
+    if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    h = `${h.slice(0, lastColon + 1)}${((p[0] << 8) | p[1]).toString(16)}:${((p[2] << 8) | p[3]).toString(16)}`;
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+  const groups = halves.length === 1 ? left : [...left, ...Array(missing).fill('0'), ...right];
+  const nums = groups.map(g => (/^[0-9a-f]{1,4}$/.test(g) ? Number.parseInt(g, 16) : NaN));
+  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 65535)) return null;
+  return nums;
+}
+
 function isPrivateOrLoopbackHost(hostname) {
   const h = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!h) return true;
-  if (h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
+  if (h === 'localhost' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
     return true;
   }
-  // IPv6 private / link-local
-  if (/^(?:fc|fd|fe80:|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(h)) {
-    return true;
+  if (h.includes(':')) {
+    const g = parseIpv6Groups(h);
+    if (!g) return true;
+    const zeroPrefix = g.slice(0, 5).every(x => x === 0);
+    // :: unspecified and ::1 loopback
+    if (zeroPrefix && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+    // IPv4-mapped ::ffff:0:0/96 (WHATWG normalizes e.g. ::ffff:127.0.0.1 -> ::ffff:7f00:1)
+    if (zeroPrefix && g[5] === 0xffff) {
+      const mapped = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+      return isPrivateOrLoopbackHost(mapped);
+    }
+    // IPv4-compatible ::a.b.c.d
+    if (zeroPrefix && g[5] === 0 && g[6] === 0 && g[7] > 1) {
+      const compat = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+      return isPrivateOrLoopbackHost(compat);
+    }
+    // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+    if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xff00) === 0xff00) return true;
+    return false;
   }
   // IPv4 numeric check
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);

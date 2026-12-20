@@ -41,6 +41,31 @@ binaries, model aliases, or timezones are baked into the source.
   - A model-quota plugin exposing `localModelQuota` for quota-aware routing (optional).
 - No sibling plugin is required for the core UI, memory, scheduling, vault, or security plane.
 
+## Permissions
+
+- **DSH host services:** owner-only HTTP routes via `connection.fetch`, optional stream
+  `localProactiveBots/follow`, `llm` (model calls + live catalog discovery), `subagents`
+  (worker activations), `tools` (Prime host tools), optional `localVoice`/`speechToText`,
+  optional `localMcpScope`, optional `storageDomain` (DSH domain storage).
+- **Filesystem:** the plugin writes its SQLite memory store, encrypted vault, attachments and
+  optional storage-state under `dataDir` (`~/.dsh/proactive-bots` or `DSH_DOTS_DATA_DIR` /
+  host config, `0600` vault files). Worker file access is gated by each bot manifest's
+  `filesystem.mode`/`allowedRoots`/`deniedPaths`; empty roots confine a bot to the session
+  workspace/plugin root, not the whole host.
+- **Shell:** the host never interpolates commands into a shell; LMS helper, `agent-chrome`,
+  sessions CLI and local TTS run via `execFile`/`spawn` with argv and `shell:false`. Bot shell
+  tools run only when the manifest enables shell with an allowlist/workflow, and metacharacters
+  are rejected for allowlisted commands in every mode.
+- **Browser / Computer Use:** optional CDP browser (`agent-chrome` binary path/name) and CUA
+  operate through DSH/host tools. OS Accessibility/Screen Recording permissions for the helper
+  app are granted by you; manifest allowed bundle IDs are enforced, and raw code CUA tools
+  (`cua_run_code`/`cua`) are denied by the deterministic guard.
+- **Credentials & network:** site passwords are encrypted locally (AES-256-GCM key `0600`);
+  optional network contacts are limited to endpoints you configure (cloud bridge, LMS helper,
+  TTS providers, model routes via DSH). No maintainer endpoints or credentials are embedded.
+- **Approvals:** L3/L4 actions require explicit user approval; L4 additionally requires a
+  server-issued single-use step-up token bound to the pending operation.
+
 ## Installation
 
 From a clone of the repository:
@@ -128,7 +153,7 @@ with a `ValidationError` naming the field.
 
 | Setting (`integrations.*`) | Default | Env variable | Notes |
 |---|---|---|---|
-| `defaultTimezone` (top-level setting) | `UTC` | `DSH_DOTS_TIMEZONE` | IANA name; used by cron/quiet hours |
+| `defaultTimezone` (top-level setting) | `UTC` | `DSH_DOTS_TIMEZONE` | IANA name for cron/quiet hours. Env/host config override stored settings; omit it from host config to let the UI edit it. Inherited values are never persisted by UI saves. |
 | `identity.instanceName` | `""` | `DSH_DOTS_INSTANCE_NAME` | Display label |
 | `identity.nodeId` | `""` | `DSH_DOTS_NODE_ID` | Defaults to host hostname where reported |
 | `identity.cloudBridgeUrl` | `""` (disabled) | `DSH_DOTS_CLOUD_BRIDGE_URL` | Absolute http(s) URL; no embedded credentials |
@@ -151,10 +176,10 @@ with a `ValidationError` naming the field.
 | `mcp.defaultServers` | `[]` | `DSH_DOTS_MCP_DEFAULT_SERVERS` | Default MCP allowlist for new bots |
 | `mcp.excludedServers` | `[]` | `DSH_DOTS_MCP_EXCLUDED_SERVERS` | Always excluded/denied |
 | `models.ollamaBaseUrl` | `http://127.0.0.1:11434` | `DSH_DOTS_OLLAMA_URL` | Loopback default |
-| `models.catalog` | `[]` (built-in catalog) | — (host config) | Custom route list; each entry `{provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}`; non-empty replaces the built-in catalog |
+| `models.catalog` | `[]` (host catalog/reference) | — (host config; also editable as JSON in Settings → Integrations → Models, Local Runtime & Sessions) | Custom route list; each entry `{provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}`. Non-empty replaces the reference/host catalog; `billingTier` is honored by both ModelRouter and CashGuard. |
 | `tts.pythonPath` | `""` (auto) | `DSH_DOTS_TTS_PYTHON` (`DSH_TTS_PYTHON` legacy) | Optional Python executable for local MLX/Silero TTS sidecar |
 | `sessions.cliPath` | `""` | `DSH_DOTS_AGENT_SESSIONS_CLI` | Optional sessions CLI |
-| `dataDir` (top-level config) | `~/.dsh/proactive-bots` | `DSH_DOTS_DATA_DIR` | SQLite, vault, attachments |
+| `dataDir` (top-level config) | `~/.dsh/proactive-bots` | `DSH_DOTS_DATA_DIR` | SQLite, vault, attachments. Host/env-only setting (not editable in UI); restart required. |
 | Top-level model defaults | fast/deep `""` (auto), TTS `browser-webspeech` | — | Edited in Models/Voice settings |
 
 `cordis.patch.yml` example (all optional):
@@ -195,6 +220,13 @@ table cover common public provider IDs; for other providers, supply `models.cata
 (optionally with `billingTier: flat_subscription | free_local | cash_api`) so CashGuard can
 classify them correctly.
 
+`identity.workspaceRoots`, `identity.shellAllowlist`, and `mcp.defaultServers` are applied to
+new bots created via `bot_create`/onboarding and reconciled against existing chief/Prime bots
+when settings are saved: narrowing is applied immediately, while broadening queues an L3
+approval request (which can be approved in the Approvals view). `integrations.models.catalog`
+is also editable as a JSON array in the settings UI; invalid JSON or unknown fields fail with a
+clear validation error.
+
 ## Security model (summary)
 
 - **Owner-only transport.** HTTP routes under `/api/proactive-bots/*` and the follow stream rely
@@ -215,15 +247,19 @@ classify them correctly.
   to the session workspace; symlink escapes and denied/forbidden roots are rejected via real-path
   checks.
 - **Deterministic capability guard.** Worker tool calls are checked in host code against the
-  bot manifest: filesystem modes/roots/denied paths, shell enable/allowlist/metacharacters,
-  browser/web domain allowlists, computer-use allowlists, and MCP server allowlists (MCP scope
-  enforcement fails closed if required and `localMcpScope` is absent). Prompt text cannot bypass
-  these checks.
-- **Untrusted input & taint.** Recalled memory and external reads are treated as data; taint
-  escalation cannot be disabled. Tainted/T3 memory is wrapped as untrusted reference and taints
-  the run; after an untrusted external tool read (MCP/web/browser/LMS/sessions), later mutating
-  tool calls are denied for approval. Voice transcripts are stored as tainted T3 and never
-  auto-promote to T0 facts; the voice prewarmer filters restricted compartments/taint.
+  bot manifest for real DSH tool names (`read`, `read_image`, `write`, `edit`, `apply_patch`,
+  `glob`, `grep`, `bash`, `web_*`, MCP proxy) and common aliases: filesystem modes/roots/denied
+  paths with real-path symlink containment, shell enable/allowlist/metacharacters, browser/web
+  domain allowlists, computer-use allowed bundle lists (raw code CUA denied), and MCP server
+  allowlists (MCP scope enforcement fails closed if required and `localMcpScope` is absent).
+  Prompt text cannot bypass these checks.
+- **Untrusted input & taint.** Recalled memory, conversation history and voice call summaries
+  are delivered as untrusted reference-data blocks in the user message (not the system
+  envelope) and taint the run on both worker and fast-beat paths; taint escalation cannot be
+  disabled. After an untrusted external tool read (MCP proxy/web/browser/CUA/LMS/sessions),
+  later mutating tool calls (including MCP proxy mutations and CUA) are denied for approval.
+  Voice transcripts are stored as tainted T3 and never auto-promote to T0 facts; the voice
+  prewarmer filters restricted compartments/taint.
 - **Secret handling.** Site credentials are AES-256-GCM encrypted with a `0600` key, atomic
   writes, corrupt-vault fail-closed behavior, and never returned in plaintext by public APIs.
   Secrets are scrubbed from prompts/responses/events/voice TTS and the logs. Do not put secrets

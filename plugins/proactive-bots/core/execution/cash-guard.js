@@ -162,12 +162,13 @@ export function classifyCashSubTier(provider, model) {
 export function estimateTurnCostUsd({
   provider,
   model,
+  billingTier: explicitBillingTier = null,
   inputTokens = 0,
   cachedInputTokens = 0,
   outputTokens = 0,
   totalContextTokens = null,
 }) {
-  const billingTier = classifyBillingTier(provider);
+  const billingTier = explicitBillingTier || classifyBillingTier(provider);
   const tariff = lookupTariff(provider, model);
   const ctxTokens = totalContextTokens ?? (inputTokens + cachedInputTokens);
   const cliffTriggered = Boolean(tariff.cliffTokens && ctxTokens > tariff.cliffTokens);
@@ -308,12 +309,13 @@ export class CashGuard {
   reserveSpend({
     botId = 'fleet',
     provider,
+    billingTier: explicitBillingTier = null,
     estimatedUsd = 0,
     hardCapDailyUsd = null,
     botHardCapDailyUsd = null,
     now = this.clock(),
   }) {
-    const billingTier = classifyBillingTier(provider);
+    const billingTier = explicitBillingTier || classifyBillingTier(provider);
     const day = this._dayKey(now);
     const est = billingTier === 'cash_api' ? Math.max(0, Number(estimatedUsd) || 0) : 0;
 
@@ -407,6 +409,7 @@ export class CashGuard {
     const est = estimateTurnCostUsd({
       provider: route?.provider,
       model: route?.model,
+      billingTier: route?.billingTier || null,
       inputTokens,
       cachedInputTokens,
       outputTokens,

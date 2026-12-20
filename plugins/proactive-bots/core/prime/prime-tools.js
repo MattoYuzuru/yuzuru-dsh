@@ -14,7 +14,7 @@ import { resolveChatReply, normalizeChatPrompt } from '../shared/chat-reply.js';
 
 import { applyFleetLimits } from '../execution/model-router.js';
 import { classifyBillingTier } from '../execution/cash-guard.js';
-import { PRIME_BOT_ID, resolvePrimaryCompanionBot } from '../domain/prime-bootstrap.js';
+import { PRIME_BOT_ID, resolvePrimaryCompanionBot, discoverDefaultPrimeMcpServers } from '../domain/prime-bootstrap.js';
 import {
   collectBotRuntimeSnapshot,
   launchSelfRepairSession,
@@ -235,14 +235,37 @@ export function createPrimeToolHandlers(services) {
       }
 
       const requestedRouting = args.modelRouting && typeof args.modelRouting === 'object' ? args.modelRouting : {};
+      const identityDefaults = services.integrations?.identity ?? {};
+      const defaultMcpServers = discoverDefaultPrimeMcpServers(services.integrations);
+      const requestedCapabilities = structuredClone(args.capabilities ?? {});
+      if (requestedCapabilities.filesystem && Array.isArray(identityDefaults.workspaceRoots) && identityDefaults.workspaceRoots.length > 0) {
+        requestedCapabilities.filesystem = {
+          ...requestedCapabilities.filesystem,
+          allowedRoots: Array.isArray(requestedCapabilities.filesystem.allowedRoots) && requestedCapabilities.filesystem.allowedRoots.length > 0
+            ? requestedCapabilities.filesystem.allowedRoots
+            : [...identityDefaults.workspaceRoots],
+        };
+      }
+      if (requestedCapabilities.shell && Array.isArray(identityDefaults.shellAllowlist) && identityDefaults.shellAllowlist.length > 0) {
+        requestedCapabilities.shell = {
+          ...requestedCapabilities.shell,
+          commandAllowlist: Array.isArray(requestedCapabilities.shell.commandAllowlist) && requestedCapabilities.shell.commandAllowlist.length > 0
+            ? requestedCapabilities.shell.commandAllowlist
+            : [...identityDefaults.shellAllowlist],
+        };
+      }
+      if (Object.prototype.hasOwnProperty.call(requestedCapabilities, 'mcpServers') === false
+        && args.useDefaultMcpServers !== false && defaultMcpServers.length > 0) {
+        requestedCapabilities.mcpServers = [...defaultMcpServers];
+      }
       const elevatedReasons = [
-        ...hasElevatedCapabilities(args.capabilities, args.governance, args.memoryScope),
+        ...hasElevatedCapabilities(requestedCapabilities, args.governance, args.memoryScope),
         ...routingEscalationReasons({}, requestedRouting),
       ];
       const botId = createBotId();
 
       // Strip elevated capabilities until user approves!
-      const safeCapabilities = structuredClone(args.capabilities ?? {});
+      const safeCapabilities = structuredClone(requestedCapabilities);
       const safeMemoryScope = structuredClone(args.memoryScope ?? {});
       const safeGovernance = structuredClone(args.governance ?? {});
       const safeRouting = elevatedReasons.length > 0
@@ -306,7 +329,7 @@ export function createPrimeToolHandlers(services) {
         const pendingOperation = {
           kind: 'apply_bot_capabilities',
           botId: savedManifest.id,
-          capabilitiesPatch: args.capabilities ?? {},
+          capabilitiesPatch: requestedCapabilities,
           governancePatch: args.governance ?? {},
           memoryScopePatch: args.memoryScope ?? {},
           ...(Object.keys(requestedRouting).length > 0 ? { modelRoutingPatch: requestedRouting } : {}),
@@ -321,7 +344,7 @@ export function createPrimeToolHandlers(services) {
           reason: 'Prime created bot in draft pending user approval of elevated scopes',
           pendingOperation,
           spec: {
-            requestedCapabilities: args.capabilities ?? {},
+            requestedCapabilities,
             requestedGovernance: args.governance ?? {},
             requestedMemoryScope: args.memoryScope ?? {},
             stepUpRequired: isL4,
@@ -720,10 +743,6 @@ export function createPrimeToolHandlers(services) {
         throw new SecurityInvariantError('Security invariant violation: L4 risk tier can NEVER be set to "autonomous"');
       }
 
-      const riskTier = (grantKind === 'secret_binding' || grantKind === 'computer_use' || grantKind === 'shell')
-        ? 'L4'
-        : 'L3';
-
       const grantSpec = args.spec ?? {};
       let pendingOp = { kind: 'apply_bot_capabilities', botId: bot.id };
       if (grantKind === 'filesystem') pendingOp.capabilitiesPatch = { filesystem: grantSpec };
@@ -736,6 +755,19 @@ export function createPrimeToolHandlers(services) {
         const grantBotIds = [...new Set([...(bot.memoryScope?.crossBotReadGrants ?? []), ...(Array.isArray(grantSpec.botIds) ? grantSpec.botIds : (grantSpec.targetBotId ? [grantSpec.targetBotId] : []))])];
         pendingOp = { kind: 'cross_bot_grant', botId: bot.id, grantBotIds, memoryScopePatch: { crossBotReadGrants: grantBotIds } };
       } else if (grantKind === 'risk_override') pendingOp.governancePatch = { riskOverrides: grantSpec };
+
+      // Derive the approval risk tier from the resulting manifest state, not only the grant kind
+      // (e.g. filesystem full_home is L4 and must require a server step-up token).
+      // Evaluate elevation from the grant payload itself (unrelated existing scopes must not
+      // silently turn an L3 grant into L4, and full_home filesystem must become L4).
+      const grantCaps = structuredClone(pendingOp.capabilitiesPatch ?? {});
+      const grantGov = pendingOp.governancePatch ?? {};
+      const grantMem = pendingOp.memoryScopePatch ?? {};
+      const grantReasons = hasElevatedCapabilities(grantCaps, grantGov, grantMem);
+      const riskTier = (
+        grantKind === 'secret_binding' || grantKind === 'computer_use' || grantKind === 'shell'
+        || isL4CapabilityReasons(grantReasons)
+      ) ? 'L4' : 'L3';
 
       const approval = await policyGate.createApprovalRequest({
         botId: bot.id,
@@ -1089,7 +1121,7 @@ export function createPrimeToolHandlers(services) {
       return { count: events.length, events, chainVerification, runExplanation };
     },
 
-    async routing_switch_model(args = {}) {
+    async routing_switch_model(args = {}, opts = {}) {
       const bot = await resolveBotOrDefault(repository, { botId: args.botId });
       if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
 
@@ -1110,6 +1142,31 @@ export function createPrimeToolHandlers(services) {
       });
 
       if (res.ok && res.action !== 'status') {
+        const isAgentTool = opts?._callerContext?.kind === 'agent_tool';
+        const escalationReasons = routingEscalationReasons(bot.modelRouting ?? {}, res.policy ?? {});
+        if (isAgentTool && escalationReasons.length > 0) {
+          const pendingOperation = {
+            kind: 'apply_bot_capabilities',
+            botId: bot.id,
+            modelRoutingPatch: {
+              billingPolicy: res.policy.billingPolicy,
+              pinnedRoute: res.policy.pinnedRoute ?? null,
+              tier: res.policy.tier,
+              allowFactoryHandoff: Boolean(res.policy.allowFactoryHandoff),
+            },
+          };
+          const approval = await policyGate.createApprovalRequest({
+            botId: bot.id,
+            actionType: 'routing.switch',
+            riskTier: 'L3',
+            title: `Approve routing/billing change for "${bot.name}"`,
+            preview: `${escalationReasons.join(', ')} -> ${res.policy.billingPolicy}${res.policy.pinnedRoute ? ` (${res.policy.pinnedRoute.provider}/${res.policy.pinnedRoute.model})` : ''}`,
+            reason: 'Model/billing loosening requires explicit user approval',
+            pendingOperation,
+            spec: { requestedPolicy: res.policy, reasons: escalationReasons, pendingOperation },
+          });
+          return { botId: bot.id, ...res, ok: false, requiresApproval: true, approval };
+        }
         const updatedBot = await repository.saveBot({
           ...bot,
           modelRouting: res.policy,
@@ -1187,6 +1244,12 @@ export function createPrimeToolHandlers(services) {
         const sw = modelRouter.switchModel({ policy: updatedManifest.modelRouting, intentOrParams: intent });
         if (!sw.ok) {
           return { ok: false, error: sw.preflight?.reason || 'Model switch blocked by CashGuard/preflight', preflight: sw.preflight };
+        }
+        if (isAgentTool) {
+          const agentRoutingReasons = routingEscalationReasons(bot.modelRouting ?? {}, sw.policy ?? {});
+          if (agentRoutingReasons.length > 0) {
+            throw new PolicyDeniedError(`Agent self-configure cannot loosen routing/billing (${agentRoutingReasons.join(', ')}); ask the owner`);
+          }
         }
         updatedManifest = { ...updatedManifest, modelRouting: sw.policy };
         changes.push(`model=${sw.resolved?.selected ? `${sw.resolved.selected.provider}/${sw.resolved.selected.model}` : sw.policy.billingPolicy}`);
@@ -1596,18 +1659,15 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
             if (bound) { callerBotId = bound; break; }
           }
           if (!callerBotId && boundBotId) callerBotId = boundBotId;
-          if (!readOnlyCall) {
-            if (!callerBotId) {
-              throw new PolicyDeniedError(`Unbound agent tool cannot execute mutating proactive-bots operation "${spec.name}"`);
-            }
-            const callerBot = await services.repository?.getBot?.(callerBotId).catch(() => null);
-            if (!callerBot) {
-              throw new PolicyDeniedError(`Unknown caller bot "${callerBotId}" for proactive-bots operation "${spec.name}"`);
-            }
-            const isChief = callerBot.role === 'chief_meta' || callerBot.id === PRIME_BOT_ID;
-            if (FLEET_ADMIN_TOOL_NAMES.has(spec.name) && !isChief) {
-              throw new PolicyDeniedError(`Only the chief meta-bot may execute fleet operation "${spec.name}"`);
-            }
+          if (!callerBotId) {
+            throw new PolicyDeniedError(`Unbound agent tool cannot execute proactive-bots operation "${spec.name}"`);
+          }
+          const callerBot = await services.repository?.getBot?.(callerBotId).catch(() => null);
+          if (!callerBot) {
+            throw new PolicyDeniedError(`Unknown caller bot "${callerBotId}" for proactive-bots operation "${spec.name}"`);
+          }
+          if (!readOnlyCall && FLEET_ADMIN_TOOL_NAMES.has(spec.name) && callerBot.role !== 'chief_meta' && callerBot.id !== PRIME_BOT_ID) {
+            throw new PolicyDeniedError(`Only the chief meta-bot may execute fleet operation "${spec.name}"`);
           }
           return handlers[spec.name](callArgs, {
             signal: exec?.signal,

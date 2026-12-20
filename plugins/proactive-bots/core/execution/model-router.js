@@ -123,6 +123,7 @@ export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContext
   const est = estimateTurnCostUsd({
     provider: providerId(route.provider),
     model: route.model ?? '',
+    billingTier: route.billingTier || null,
     inputTokens: Math.max(0, Number(tokensIn) || 0),
     outputTokens: Math.max(0, Number(tokensOut) || 0),
     totalContextTokens,
@@ -138,7 +139,7 @@ export function reserveCashGuard(cashGuard, params = {}) {
   // underlying tariff, while leaving the actual invocation route untouched.
   const route = params.route ? { ...params.route, provider: providerId(params.route.provider) } : null;
   const provider = route?.provider ?? params.provider ?? '';
-  if (!cashGuard && classifyBillingTier(provider) === 'cash_api') {
+  if (!cashGuard && (route?.billingTier || classifyBillingTier(provider)) === 'cash_api') {
     return { allowed: false, ok: false, action: 'block', reason: 'cash_guard_unavailable', reservationId: null };
   }
   const pre = typeof cashGuard?.evaluatePreStep === 'function'
@@ -156,6 +157,7 @@ export function reserveCashGuard(cashGuard, params = {}) {
     const res = cashGuard.reserveSpend({
       botId: params.botId ?? 'fleet',
       provider,
+      billingTier: route?.billingTier || null,
       estimatedUsd,
       hardCapDailyUsd: cg.hardCapDailyUsd ?? params.hardCapDailyUsd ?? null,
       botHardCapDailyUsd: params.botHardCapDailyUsd ?? null,
@@ -649,6 +651,10 @@ export class ModelRouter {
         }
       }
     }
+    if (models.length === 1) {
+      const tiers = new Set([...(models[0].capabilityTiers ?? []), 'T0_REFLEX', 'T1_WORKER', 'T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER']);
+      models[0] = { ...models[0], capabilityTiers: [...tiers] };
+    }
     this.models = models;
     return this.listRouteOptions();
   }
@@ -1077,7 +1083,7 @@ export class ModelRouter {
     const defaultMaxTokens = Math.min(entry?.maxTokens ?? 65_536, 65_536);
     const compactionThreshold = Math.min(Math.floor(contextWindow * 0.8), Math.max(32_000, contextWindow - defaultMaxTokens * 2));
     const occupancyPct = Number(((estimatedContextTokens / contextWindow) * 100).toFixed(1));
-    const billingTier = classifyBillingTier(targetRoute.provider);
+    const billingTier = targetRoute.billingTier || classifyBillingTier(targetRoute.provider);
     const tariff = lookupTariff(providerId(targetRoute.provider), targetRoute.model);
     const cliffTriggered = billingTier === 'cash_api'
       && Boolean(tariff.cliffTokens)

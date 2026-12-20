@@ -938,6 +938,9 @@ window.__ModuleLoader__.load({
       "settings.useSystemTimezone": "Use system timezone",
       "approvals.stepUpHint": "Approving an L4 action requests a short-lived, single-use server step-up token bound to this exact operation.",
       "settings.ttsPythonPath": "Local TTS Python path (optional)",
+      "settings.modelCatalog": "Custom model catalog (JSON array)",
+      "settings.modelCatalogHint": "Optional routes for providers not in the built-in catalog. Each entry: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Leave [] to use the live host catalog.",
+      "settings.dataDirHostOnly": "Data directory is configured by host config / DSH_DOTS_DATA_DIR only and requires restart (not editable here).",
     };
 
     const ru = {
@@ -1535,6 +1538,9 @@ window.__ModuleLoader__.load({
       "settings.useSystemTimezone": "Системный часовой пояс",
       "approvals.stepUpHint": "Подтверждение действия L4 запрашивает краткоживущий одноразовый серверный токен подтверждения, привязанный к этой операции.",
       "settings.ttsPythonPath": "Путь к Python для локального TTS (опционально)",
+      "settings.modelCatalog": "Собственный каталог моделей (JSON-массив)",
+      "settings.modelCatalogHint": "Необязательные маршруты для провайдеров вне встроенного каталога. Поля: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Оставьте [], чтобы использовать живой каталог хоста.",
+      "settings.dataDirHostOnly": "Каталог данных задаётся только конфигом хоста / DSH_DOTS_DATA_DIR и требует перезапуска (здесь не редактируется).",
     };
 
     // -------------------------------------------------------------------------
@@ -16299,6 +16305,8 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState(() => structuredClone(snap.settings));
       const [saving, setSaving] = useState(false);
       const [switchingModel, setSwitchingModel] = useState(false);
+      const [catalogText, setCatalogText] = useState(() => JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
+      const [catalogError, setCatalogError] = useState('');
       const [resetArmed, setResetArmed] = useState(false);
       const [resetting, setResetting] = useState(false);
       const baselineRef = useRef(snap.settings ?? null);
@@ -16312,6 +16320,8 @@ window.__ModuleLoader__.load({
           const dirty = JSON.stringify(prev) !== JSON.stringify(previousBaseline);
           return dirty ? prev : structuredClone(snap.settings);
         });
+        setCatalogText(JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
+        setCatalogError('');
       }, [snap.settings?.revision]);
 
       useEffect(() => () => {
@@ -16615,7 +16625,8 @@ window.__ModuleLoader__.load({
                 h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'workspaceRoots'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('identity', 'workspaceRoots', e.target.value) })),
               h('div', { className: 'dots-field' },
                 h('span', { className: 'dots-label' }, t('settings.shellAllowlist')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'shellAllowlist'), placeholder: 'git, ls, node, npm', onChange: e => setIntegrationList('identity', 'shellAllowlist', e.target.value) })))),
+                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'shellAllowlist'), placeholder: 'git, ls, node, npm', onChange: e => setIntegrationList('identity', 'shellAllowlist', e.target.value) })),
+              h('div', { className: 'dots-hint' }, t('settings.dataDirHostOnly')))),
 
           h('details', { className: 'dots-details' },
             h('summary', null, t('settings.integrationBrowser')),
@@ -16691,7 +16702,31 @@ window.__ModuleLoader__.load({
                   h('input', { className: 'dots-input', value: integrationValue('sessions', 'cliPath'), placeholder: 'agent-sessions', onChange: e => setIntegration('sessions', 'cliPath', e.target.value) }))),
               h('div', { className: 'dots-field' },
                 h('span', { className: 'dots-label' }, t('settings.ttsPythonPath')),
-                h('input', { className: 'dots-input', value: integrationValue('tts', 'pythonPath'), placeholder: 'python3', onChange: e => setIntegration('tts', 'pythonPath', e.target.value) }))))),
+                h('input', { className: 'dots-input', value: integrationValue('tts', 'pythonPath'), placeholder: 'python3', onChange: e => setIntegration('tts', 'pythonPath', e.target.value) })),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('settings.modelCatalog')),
+                h('textarea', {
+                  className: 'dots-input',
+                  rows: 4,
+                  style: { fontFamily: 'var(--dots-code-font)', fontSize: 11 },
+                  value: catalogText,
+                  placeholder: '[]',
+                  onChange: e => {
+                    const text = e.target.value;
+                    setCatalogText(text);
+                    if (!text.trim()) { setCatalogError(''); setIntegration('models', 'catalog', []); return; }
+                    try {
+                      const parsed = JSON.parse(text);
+                      if (!Array.isArray(parsed)) throw new Error('JSON array required');
+                      setCatalogError('');
+                      setIntegration('models', 'catalog', parsed);
+                    } catch (err) {
+                      setCatalogError(String(err?.message || err));
+                    }
+                  },
+                }),
+                catalogError ? h('div', { className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError) : null,
+                h('div', { className: 'dots-hint' }, t('settings.modelCatalogHint')))))),
 
 
         // Reset Dots & Start Onboarding From Zero (2-click inline confirm)

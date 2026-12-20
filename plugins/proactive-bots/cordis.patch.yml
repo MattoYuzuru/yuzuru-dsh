@@ -38,7 +38,8 @@
     - id: proactive-bots
       name: '@local/dsh-proactive-bots'
       config:
-        defaultTimezone: UTC
+        # defaultTimezone is intentionally omitted so the Settings UI can edit it;
+        # set it here (or DSH_DOTS_TIMEZONE) to pin the fleet timezone.
         billingPolicy: subscription_first
         globalMaxUsdPerDay: 5.0
         globalSoftCapDailyUsd: 1.0

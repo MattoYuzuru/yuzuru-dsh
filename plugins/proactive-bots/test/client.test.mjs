@@ -780,6 +780,8 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
   assert.match(settingsText, /URL облачного моста/);
   assert.match(settingsText, /Помощник LMS/);
   assert.match(settingsText, /Область MCP/);
+  assert.match(settingsText, /Собственный каталог моделей/);
+  assert.match(settingsText, /DSH_DOTS_DATA_DIR/);
   assert.doesNotMatch(settingsText, /10\.77\.42|Europe\/Moscow|MacBook|центральный университет/i);
 
   // Active Voice Call Overlay (expanded + transparent STT/TTS stack + fallback alert + minimized pill)

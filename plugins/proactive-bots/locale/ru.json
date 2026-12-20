@@ -597,6 +597,9 @@
     "settings.timezoneHint": "Часовой пояс IANA (например, UTC, Europe/Berlin)",
     "settings.useSystemTimezone": "Системный часовой пояс",
     "approvals.stepUpHint": "Подтверждение действия L4 запрашивает краткоживущий одноразовый серверный токен подтверждения, привязанный к этой операции.",
-    "settings.ttsPythonPath": "Путь к Python для локального TTS (опционально)"
+    "settings.ttsPythonPath": "Путь к Python для локального TTS (опционально)",
+    "settings.modelCatalog": "Собственный каталог моделей (JSON-массив)",
+    "settings.modelCatalogHint": "Необязательные маршруты для провайдеров вне встроенного каталога. Поля: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Оставьте [], чтобы использовать живой каталог хоста.",
+    "settings.dataDirHostOnly": "Каталог данных задаётся только конфигом хоста / DSH_DOTS_DATA_DIR и требует перезапуска (здесь не редактируется)."
   }
 }

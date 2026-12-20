@@ -597,6 +597,9 @@
     "settings.timezoneHint": "IANA timezone (e.g. UTC, Europe/Berlin)",
     "settings.useSystemTimezone": "Use system timezone",
     "approvals.stepUpHint": "Approving an L4 action requests a short-lived, single-use server step-up token bound to this exact operation.",
-    "settings.ttsPythonPath": "Local TTS Python path (optional)"
+    "settings.ttsPythonPath": "Local TTS Python path (optional)",
+    "settings.modelCatalog": "Custom model catalog (JSON array)",
+    "settings.modelCatalogHint": "Optional routes for providers not in the built-in catalog. Each entry: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Leave [] to use the live host catalog.",
+    "settings.dataDirHostOnly": "Data directory is configured by host config / DSH_DOTS_DATA_DIR only and requires restart (not editable here)."
   }
 }

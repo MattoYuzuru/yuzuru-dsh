@@ -163,10 +163,10 @@ test('BargeInLedger snaps cleanly to word boundaries and formats canonical histo
 });
 
 // ============================================================================
-// 3. RAM Guard (Apple Silicon 24 GB)
+// 3. RAM Guard (24 GB machine)
 // ============================================================================
 
-test('RamGuard enforces Apple Silicon 24 GB 10,240 MB safe budget, probes Ollama /api/ps, and recommends fallback', async () => {
+test('RamGuard enforces 24 GB machine 10,240 MB safe budget, probes Ollama /api/ps, and recommends fallback', async () => {
   const m5Os = { totalmem: () => 25_769_803_776, freemem: () => 4_000_000_000 };
 
   // Profile 2: GigaAM-Dev (1773) + Qwen3-TTS-1.7B (2800) + Ollama idle (0) = 4573 MB -> ALLOWED
@@ -233,7 +233,7 @@ test('SpeculativePrewarmer debounces partials, runs strictly READ-ONLY DendrEM +
     botId: 'bot_prime',
     layer: 'working_core',
     title: 'Active DB Migration',
-    content: 'Target hardware is Apple Silicon 24 GB with DuckDB telemetry benchmarks.',
+    content: 'Target hardware is 24 GB machine with DuckDB telemetry benchmarks.',
     trustTier: 'T0_USER_EXPLICIT',
   }, { caller: 'user' });
 
