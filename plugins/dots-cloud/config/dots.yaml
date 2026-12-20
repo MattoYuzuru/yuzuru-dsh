@@ -1,0 +1,83 @@
+# Portable non-secret runtime configuration for dsh-dots-cloud.
+# Secrets are NEVER placed here; they load from the sealed vault / allowlisted env fallback.
+# Environment variables override the corresponding values below (see README / README.ru).
+
+server:
+  # Safe default: loopback only. Non-loopback binds require DSH_DOTS_ALLOW_REMOTE_BIND=true.
+  host: "127.0.0.1"
+  port: 3840
+  shutdownTimeoutMs: 1800
+  # Neutral node identifier; set DSH_DOTS_NODE_ID or your own value.
+  nodeId: "cloud"
+  timezone: "UTC"
+
+telegram:
+  # mode: "cloud_mcp" (direct Streamable-HTTP telegram-mcp), "mac_bridge" (Reverse-RPC via
+  #       the Mac bridge local.telegram capability), or "auto" (direct with bridge fallback).
+  mode: "mac_bridge"
+  # Empty by default. Set to your telegram-mcp URL (e.g. http://telegram-mcp:8765/mcp in compose).
+  mcpUrl: ""
+  targetChatId: "me"
+  pollIntervalMs: 5000
+  commandPrefix: "/"
+  # Strongly recommended for group chats: only these sender usernames/IDs may issue commands.
+  allowedSenderIds: []
+
+llm:
+  routingPolicy: "subscription_first"
+  allowCashFallback: false
+  dailyCashBudgetUsd: 1.5
+  # Example routes; edit to the providers/models you actually use and store keys in the vault.
+  routes:
+    - id: "qwen-token-plan-individual"
+      tier: "subscription"
+      protocol: "openai"
+      baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+      model: "qwen3-coder-plus"
+      vaultKey: "qwen_api_key"
+      priority: 1
+    - id: "zai-54"
+      tier: "subscription"
+      protocol: "openai"
+      baseUrl: "https://api.z.ai/api/coding/paas/v4"
+      model: "glm-5.4"
+      vaultKey: "zai_api_key"
+      priority: 2
+    - id: "deepseek-official"
+      tier: "cash"
+      protocol: "openai"
+      baseUrl: "https://api.deepseek.com/v1"
+      model: "deepseek-chat"
+      vaultKey: "deepseek_api_key"
+      priority: 3
+    - id: "gemini-official"
+      tier: "cash"
+      protocol: "gemini"
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta"
+      model: "gemini-2.5-flash"
+      vaultKey: "gemini_api_key"
+      priority: 4
+
+steel:
+  # Disabled by default. Enable only when the Steel sidecar is deployed and reachable.
+  enabled: false
+  baseUrl: "http://127.0.0.1:3000"
+  maxSessions: 2
+  sessionTimeoutMs: 180000
+  requestTimeoutMs: 30000
+
+atc:
+  maxL2PerHour: 2
+  maxL1SerendipityPerDay: 1
+  baseDismissBackoffMs: 900000
+  deepFocusBlockNonP0: true
+  euThresholdL1: 0.15
+  euThresholdL2: 0.45
+
+dreamer:
+  enabled: true
+  scheduleHourLocal: 3
+  scheduleMinuteLocal: 0
+  nremBudgetShare: 0.75
+  remBudgetShare: 0.25
+  maxMorningPostcards: 2

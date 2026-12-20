@@ -1,0 +1,134 @@
+name: dsh-dots
+
+# Portable, self-hosted deployment template. Copy .env.example to .env and edit values.
+# Host publishing defaults to loopback; remote/private binds are explicit opt-in.
+
+networks:
+  # Internal network for the cloud brain + telegram-mcp (not attached to the browser sidecar).
+  dots_internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: "${DSH_DOTS_DOCKER_SUBNET:-172.30.42.0/24}"
+  # Browser sidecar egress network. The Steel sidecar is attached ONLY to this network
+  # so untrusted web content cannot directly reach telegram-mcp or the brain's internal API.
+  browser_egress:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: "${DSH_DOTS_BROWSER_SUBNET:-172.30.43.0/24}"
+
+services:
+  dsh-dots-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NODE_IMAGE: "${DSH_DOTS_NODE_IMAGE:-node:24-slim}"
+    image: "${DSH_DOTS_IMAGE:-local/dsh-dots-cloud:1.0.0}"
+    container_name: dsh-dots-cloud
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.5
+    networks:
+      dots_internal:
+        ipv4_address: "${DSH_DOTS_BRAIN_IP:-172.30.42.10}"
+      browser_egress: {}
+    # Host publish address defaults to loopback. Set DSH_DOTS_BIND_ADDR explicitly
+    # (for example to a private tunnel IP) or add a docker-compose.override.yml.
+    ports:
+      - "${DSH_DOTS_BIND_ADDR:-127.0.0.1}:${DSH_DOTS_HOST_PORT:-3840}:3840"
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=384"
+      TMPDIR: "/tmp"
+      XDG_CACHE_HOME: "/tmp"
+      # Container-internal bind on the private compose network; host exposure is controlled by `ports`.
+      DSH_DOTS_BIND: "${DSH_DOTS_BRAIN_IP:-172.30.42.10}:3840"
+      DSH_DOTS_ALLOW_REMOTE_BIND: "true"
+      DSH_DOTS_DATA_DIR: "/data"
+      DSH_DOTS_CONFIG: "/config/dots.yaml"
+      DSH_DOTS_NODE_ID: "${DSH_DOTS_NODE_ID:-cloud}"
+      DSH_DOTS_VAULT_FILE: "/run/secrets/dsh_dots_vault"
+      DSH_DOTS_ALLOW_ENV_FALLBACK: "false"
+      DSH_DOTS_STEEL_ENABLED: "${DSH_DOTS_STEEL_ENABLED:-false}"
+      DSH_DOTS_STEEL_URL: "http://steel-browser:3000"
+      DSH_DOTS_TELEGRAM_MODE: "${DSH_DOTS_TELEGRAM_MODE:-mac_bridge}"
+      DSH_DOTS_TELEGRAM_MCP_URL: "http://telegram-mcp:8765/mcp"
+      DSH_DOTS_TELEGRAM_CHAT_ID: "${DSH_DOTS_TELEGRAM_CHAT_ID:-me}"
+      DSH_DOTS_TELEGRAM_ALLOWED_SENDERS: "${DSH_DOTS_TELEGRAM_ALLOWED_SENDERS:-}"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - "${DSH_DOTS_DATA_ROOT:-/var/lib/dsh-dots}:/data:rw"
+      - "${DSH_DOTS_CONFIG_DIR:-/srv/dsh-dots/config}:/config:ro"
+      # Volatile tmpfs credential staged by systemd LoadCredentialEncrypted (0400 uid 10001):
+      - "${DSH_DOTS_VAULT_HOST_PATH:-/run/dsh-dots-secrets/dsh_dots_vault}:/run/secrets/dsh_dots_vault:ro"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://'+(process.env.DSH_DOTS_BIND||'127.0.0.1:3840')+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Optional 24/7 headless browser sidecar (`docker compose --profile browser up -d`)
+  # Pin DSH_DOTS_STEEL_IMAGE to a reviewed tag or digest in production.
+  steel-browser:
+    profiles: ["browser"]
+    image: "${DSH_DOTS_STEEL_IMAGE:-ghcr.io/steel-dev/steel-browser:latest}"
+    container_name: dsh-dots-steel
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    shm_size: "1g"
+    mem_limit: 2560m
+    memswap_limit: 2560m
+    cpus: 1.5
+    networks:
+      browser_egress: {}
+    # No host ports exposed — reachable only by dsh-dots-cloud on the browser_egress network.
+    environment:
+      DOMAIN: "steel-browser:3000"
+      CDP_DOMAIN: "steel-browser:9223"
+      LOG_STORAGE_ENABLED: "false"
+      ENABLE_CDP_LOGGING: "false"
+    tmpfs:
+      - /tmp:rw,nosuid,size=256m
+
+  # Optional Mode 1: single 24/7 `telegram-mcp` reusing a user-provided MTProto session.
+  # Provide your own Dockerfile in DSH_DOTS_TELEGRAM_BUILD_CONTEXT. Stop any local
+  # telegram-mcp session before starting this profile to avoid AUTH_KEY_DUPLICATED.
+  telegram-mcp:
+    profiles: ["telegram"]
+    build:
+      context: "${DSH_DOTS_TELEGRAM_BUILD_CONTEXT:-./telegram-mcp}"
+      dockerfile: Dockerfile
+    image: "${DSH_DOTS_TELEGRAM_IMAGE:-local/dsh-dots-telegram-mcp:1.0.0}"
+    container_name: dsh-dots-telegram-mcp
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.5
+    networks:
+      dots_internal: {}
+    ports:
+      - "${DSH_DOTS_TELEGRAM_BIND_ADDR:-127.0.0.1}:${DSH_DOTS_TELEGRAM_HOST_PORT:-8765}:8765"
+    environment:
+      MCP_TRANSPORT: "streamable-http"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8765"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - "${DSH_DOTS_TELEGRAM_DATA_DIR:-/var/lib/dsh-dots/telegram-mcp}:/data:rw"
+    env_file:
+      - "${DSH_DOTS_TELEGRAM_ENV_FILE:-/run/dsh-dots-secrets/telegram_mcp.env}"
