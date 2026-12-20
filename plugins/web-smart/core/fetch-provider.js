@@ -1124,18 +1124,31 @@ export class SmartFetchProvider {
 		const minUsefulLen = transportError ? 20 : Math.max(originalCleaned.trim().length + 40, 80);
 
 		// Never leak private/local/intranet URLs (including paths & query tokens) to external fallback services.
-		let targetIsPrivate = false;
+		let targetParsed = null;
 		try {
-			targetIsPrivate = isPrivateHostname(new URL(targetUrl).hostname);
+			targetParsed = new URL(targetUrl);
 		} catch {
-			targetIsPrivate = true;
+			targetParsed = null;
 		}
-		if (targetIsPrivate) {
+		if (!targetParsed || isPrivateHostname(targetParsed.hostname)) {
 			return null;
 		}
 		if (dnsVerified === false) {
 			// Unverified (proxy-deferred) targets must never be forwarded to external fallback services.
 			return null;
+		}
+		if (this._usesDefaultFetch || this._hasCustomDnsLookup) {
+			// Re-verify the exact URL being handed to an external fallback (covers adapter
+			// original URLs and any DNS change since the initial check).
+			const fallbackCheck = await checkDnsSafety(targetParsed.hostname, {
+				dnsLookup: this.dnsLookup,
+				proxyActive: false,
+				allowLocalhost: false,
+				allowProxyDnsDefer: false
+			});
+			if (!fallbackCheck.allowed) {
+				return null;
+			}
 		}
 
 		// 1. Registered DSH fallback fetch providers (e.g. deepseek-fetch-api)

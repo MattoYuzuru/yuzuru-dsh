@@ -63,16 +63,20 @@ function resolveProxyUrlFor(url, env) {
   const httpProxy = pickEnv(env, 'http_proxy', 'HTTP_PROXY')
   const httpsProxy = pickEnv(env, 'https_proxy', 'HTTPS_PROXY')
   const allProxy = pickEnv(env, 'all_proxy', 'ALL_PROXY')
-  const raw = url.protocol === 'https:' ? (httpsProxy || allProxy) : (httpProxy || allProxy)
-  if (!raw) return null
-  let proxyUrl
-  try {
-    proxyUrl = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : `http://${raw}`)
-  } catch {
-    return null
+  const candidates = url.protocol === 'https:' ? [httpsProxy, httpProxy, allProxy] : [httpProxy, allProxy]
+  for (const raw of candidates) {
+    if (!raw) continue
+    let proxyUrl
+    try {
+      proxyUrl = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : `http://${raw}`)
+    } catch {
+      continue
+    }
+    if (proxyUrl.protocol === 'http:' || proxyUrl.protocol === 'https:') {
+      return proxyUrl.toString()
+    }
   }
-  if (proxyUrl.protocol !== 'http:' && proxyUrl.protocol !== 'https:') return null
-  return proxyUrl.toString()
+  return null
 }
 
 /**

@@ -74,6 +74,29 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Recursively copy a config patch/value while dropping prototype-pollution
+ * keys (`__proto__`, `constructor`, `prototype`). Only own enumerable
+ * properties are copied.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+export function sanitizeConfigObject(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => (item && typeof item === 'object' ? sanitizeConfigObject(item) : item));
+  }
+  if (!isPlainObject(value)) return value;
+  const out = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (FORBIDDEN_CONFIG_KEYS.has(key)) continue;
+    out[key] = entry && typeof entry === 'object' ? sanitizeConfigObject(entry) : entry;
+  }
+  return out;
+}
+
 function asBool(value, fallback) {
   return typeof value === 'boolean' ? value : fallback;
 }
@@ -121,7 +144,7 @@ function expandHome(inputPath) {
  * @param {Record<string, unknown>} [raw={}]
  */
 export function normalizeConfig(raw = {}) {
-  const input = isPlainObject(raw) ? raw : {};
+  const input = isPlainObject(raw) ? /** @type {Record<string, any>} */ (sanitizeConfigObject(raw)) : {};
   const rawSearch = isPlainObject(input.search) ? input.search : {};
   const rawGrounding = isPlainObject(rawSearch.googleGrounding) ? rawSearch.googleGrounding : {};
   const rawFetch = isPlainObject(input.fetch) ? input.fetch : {};
@@ -319,8 +342,11 @@ export function normalizeConfig(raw = {}) {
  * @returns {string}
  */
 export function resolveGeminiConfigDir(config = {}, env = process.env) {
+  const safeConfig = isPlainObject(config) ? /** @type {Record<string, any>} */ (sanitizeConfigObject(config)) : {};
   const configuredDir =
-    config?.search?.googleGrounding?.configDir || config?.googleGrounding?.configDir || config?.configDir;
+    safeConfig?.search?.googleGrounding?.configDir ||
+    safeConfig?.googleGrounding?.configDir ||
+    safeConfig?.configDir;
   if (typeof configuredDir === 'string' && configuredDir.trim().length > 0) {
     return expandHome(configuredDir.trim());
   }

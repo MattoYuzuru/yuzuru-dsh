@@ -8,6 +8,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { sanitizeConfigObject } from './config.js'
 import { SmartWebError, getOptionalService } from './errors.js'
 
 export const API_ROUTES = Object.freeze({
@@ -337,7 +338,7 @@ export class WebSmartHttpController {
         ? body.config
         : body
       // Defense-in-depth: disallow mutating filesystem paths over HTTP config patches.
-      const patch = { ...rawPatch }
+      const patch = sanitizeConfigObject(rawPatch)
       if (patch.cache && typeof patch.cache === 'object' && !Array.isArray(patch.cache)) {
         const { persistDir: _ignoredPersistDir, ...safeCache } = patch.cache
         patch.cache = safeCache

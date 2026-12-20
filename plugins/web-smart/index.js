@@ -14,7 +14,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { normalizeConfig, serializeConfigForPatch } from './core/config.js'
+import { normalizeConfig, sanitizeConfigObject, serializeConfigForPatch } from './core/config.js'
 import { getOptionalService, getSafeLogger } from './core/errors.js'
 import { SmartWebCache } from './core/cache.js'
 import { TelemetryStore } from './core/telemetry.js'
@@ -49,11 +49,20 @@ function mergeDeep(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return base
   const out = { ...base }
   for (const [k, v] of Object.entries(patch)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
     if (v === undefined) continue
-    if (v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) {
-      out[k] = mergeDeep(base[k], v)
+    const baseValue = Object.prototype.hasOwnProperty.call(base, k) ? base[k] : undefined
+    if (
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      baseValue &&
+      typeof baseValue === 'object' &&
+      !Array.isArray(baseValue)
+    ) {
+      out[k] = mergeDeep(baseValue, v)
     } else {
-      out[k] = v
+      out[k] = v && typeof v === 'object' ? sanitizeConfigObject(v) : v
     }
   }
   return out
@@ -177,7 +186,7 @@ function initWebSmartRuntime(ctx, rawConfig = {}, overrides = {}) {
   let runtimeObj = null
 
   const updateConfig = async (patch = {}) => {
-    const merged = mergeDeep(currentConfig, patch)
+    const merged = mergeDeep(currentConfig, sanitizeConfigObject(patch))
     const validated = normalizeConfig(merged)
 
     const entry = ctx?.fiber?.entry

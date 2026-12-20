@@ -331,6 +331,9 @@ export function createMcpHandler({
     const { id, method, params } = msg
     const isNotification = id === undefined || id === null
 
+    if (msg.jsonrpc !== '2.0') {
+      return isNotification ? null : rpcError(id, -32600, 'Invalid Request: jsonrpc must be "2.0"')
+    }
     if (typeof method !== 'string' || !method) {
       return isNotification ? null : rpcError(id, -32600, 'Invalid Request: missing method')
     }

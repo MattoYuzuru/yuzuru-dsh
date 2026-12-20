@@ -168,7 +168,6 @@ function groupsToIpv4(hi, lo) {
 
 function classifyEmbeddedIpv4(hi, lo) {
 	const addr = groupsToIpv4(hi, lo);
-	if (/^127\./.test(addr)) return "local";
 	return isPrivateIpv4(addr) ? "private" : "public";
 }
 
@@ -212,6 +211,7 @@ function classifyIpv6(ipv6) {
 	if (g[0] === 0x2001 && g[1] === 0x0002) return "private"; // benchmarking 2001:2::/48
 	if (g[0] === 0x2001 && g[1] === 0x0db8) return "private"; // documentation 2001:db8::/32
 	if (g[0] === 0x2001 && ((g[1] & 0xfff0) === 0x0010 || (g[1] & 0xfff0) === 0x0020)) return "private";
+	if (g[0] === 0x3fff && (g[1] & 0xf000) === 0x0000) return "private"; // documentation 3fff::/20
 
 	// Discard-only prefix (100::/64)
 	if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return "private";
@@ -335,6 +335,15 @@ export function isSafeRedirect(fromUrl, toUrl, { allowCrossOrigin = true, maxLen
 
 	const fromIsPrivate = isBlockedHostname(from.hostname, { allowLocalhost });
 	const toIsPrivate = isBlockedHostname(to.hostname, { allowLocalhost });
+
+	// Loopback relaxation for local development never permits a public origin to
+	// redirect into loopback/localhost targets.
+	if (classifyHostname(from.hostname) === "public" && classifyHostname(to.hostname) === "local") {
+		return {
+			allowed: false,
+			reason: `Blocked SSRF redirect from public host "${from.hostname}" to loopback host "${to.hostname}"`
+		};
+	}
 
 	if (!fromIsPrivate && toIsPrivate) {
 		return {

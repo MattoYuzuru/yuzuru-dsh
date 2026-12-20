@@ -11,6 +11,7 @@
  * @module @local/dsh-web-smart/core/extract-service
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { isBlockedHostname, validateUrl } from "./adapters.js";
 import { SmartWebCache } from "./cache.js";
@@ -1285,10 +1286,12 @@ export class WebExtractService {
 		const normalizedUrl = SmartWebCache.normalizeUrlKey(trimmedUrl) || trimmedUrl;
 		const llmPolicySuffix =
 			normalizedMode === "auto" && !wantedLlm ? "|no-llm" : "";
-		const extractCacheKey = SmartWebCache.normalizeQueryKey(
-			`${normalizedUrl}|${normalizedMode}|${effectiveMaxChars}|${trimmedFocus}${llmPolicySuffix}`,
-			"extract"
-		);
+		// Hash the exact case-sensitive URL/mode/limits/focus material: URLs with
+		// case-distinct paths or query values must never collide in cache.
+		const extractCacheKey = `x:${crypto
+			.createHash("sha256")
+			.update(`${normalizedUrl}|${normalizedMode}|${effectiveMaxChars}|${trimmedFocus}${llmPolicySuffix}`)
+			.digest("hex")}`;
 
 		const tryConsumeCachedExtract = (cachedExtract) => {
 			if (!cachedExtract?.hit || !cachedExtract.value || typeof cachedExtract.value.content !== "string") {

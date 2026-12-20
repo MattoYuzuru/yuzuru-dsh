@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { normalizeConfig } from '../core/config.js'
+import { normalizeConfig, sanitizeConfigObject } from '../core/config.js'
 import { SmartWebCache } from '../core/cache.js'
 import { SmartWebError } from '../core/errors.js'
 import { resolveDefaultFetch } from '../core/http-transport.js'
@@ -92,10 +92,14 @@ function readRuntimeConfigMirror(persistDir, { strict = false } = {}) {
 
 function buildConfigWithMirrored(env, mirrored) {
   const persistDir = env.DSH_WEB_SMART_CACHE_DIR || join(homedir(), '.dsh', 'cache', 'web-smart')
+  const safeMirrored =
+    mirrored && typeof mirrored === 'object' && !Array.isArray(mirrored)
+      ? sanitizeConfigObject(mirrored)
+      : {}
   const raw = {
-    ...mirrored,
+    ...safeMirrored,
     cache: {
-      ...(mirrored.cache ?? {}),
+      ...(safeMirrored.cache ?? {}),
       persistDir,
     },
   }
@@ -109,7 +113,7 @@ function buildConfigWithMirrored(env, mirrored) {
     raw.search = {
       ...(raw.search ?? {}),
       googleGrounding: {
-        ...(raw.search?.googleGrounding ?? {}),
+        ...(raw.search && typeof raw.search === 'object' ? (raw.search.googleGrounding ?? {}) : {}),
         model: env.DSH_WEB_SMART_GEMINI_MODEL,
       },
     }

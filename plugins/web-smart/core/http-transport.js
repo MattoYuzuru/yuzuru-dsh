@@ -1,10 +1,11 @@
 /**
  * Host-aware HTTP transport, proxy detection & DNS lookup helpers for `@local/dsh-web-smart`.
  *
- * Inside DeepSeek Harness Host, dynamically loads `undici` so requests obey
- * DSH's installed `undici.setGlobalDispatcher(...)` proxy policy and DNS checks
- * accurately detect active proxies. In standalone MCP or Node environments without
- * `undici`, falls back cleanly to `globalThis.fetch`.
+ * Loads `undici` dynamically for DNS-pinned transports and explicit proxy
+ * agents, detects proxy environment/dispatcher configuration, and provides a
+ * timeout-bounded cached DNS lookup. Fixed API endpoints (Gemini/DeepSeek) may
+ * still use `resolveDefaultFetch()`, which prefers `undici.fetch` when present
+ * and falls back to `globalThis.fetch`.
  *
  * @module @local/dsh-web-smart/core/http-transport
  */
@@ -64,11 +65,11 @@ export async function resolveDefaultFetch() {
 export function isBypassedByNoProxy(hostname, env = process.env, port = '') {
   const rawNoProxy = env?.no_proxy || env?.NO_PROXY || '';
   if (typeof rawNoProxy !== 'string' || !rawNoProxy.trim()) return false;
-  const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host) return false;
   const targetPort = port === undefined || port === null ? '' : String(port).trim();
 
-  for (const part of rawNoProxy.split(',')) {
+  for (const part of rawNoProxy.split(/[,\s]+/)) {
     const rule = part.trim().toLowerCase();
     if (!rule) continue;
     if (rule === '*') return true;
@@ -83,7 +84,7 @@ export function isBypassedByNoProxy(hostname, env = process.env, port = '') {
       ruleHost = rule.slice(0, idx);
       rulePort = rule.slice(idx + 1);
     }
-    ruleHost = ruleHost.replace(/^\[|\]$/g, '');
+    ruleHost = ruleHost.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
     if (!ruleHost) continue;
     if (rulePort && targetPort && rulePort !== targetPort) continue;
     if (ruleHost.startsWith('*.')) {

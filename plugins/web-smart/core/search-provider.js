@@ -568,11 +568,20 @@ export class SmartSearchProvider {
       tasks.push(
         primaryFallback
           .search({ ...request, query, maxResults: fetchMaxResults }, signal)
-          .then((res) => ({
-            kind: 'fallback',
-            provider: primaryFallback.id,
-            result: normalizeSearchResult(res),
-          }))
+          .then((res) => {
+            const normalized = normalizeSearchResult(res);
+            if (normalized.sources.length === 0 && normalized.content === undefined) {
+              throw new SmartWebError(
+                `Fallback provider "${primaryFallback.id}" returned no usable results`,
+                'WEB_PROVIDER_ERROR'
+              );
+            }
+            return {
+              kind: 'fallback',
+              provider: primaryFallback.id,
+              result: normalized,
+            };
+          })
       );
     }
 
