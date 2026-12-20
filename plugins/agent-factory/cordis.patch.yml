@@ -1,0 +1,138 @@
+- insert:
+    - id: factory-readonly-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: factory-readonly
+        name: Agent Factory Read-Only Specialist
+        description: Fresh read-only specialist for scouting, architecture, auditing, and independent blind review.
+        plugins:
+          - id: factory-readonly-mask
+            name: '@local/dsh-agent-factory/isolate-tools'
+            config:
+              mode: allow
+              allow: [read, glob, grep]
+              blockCua: true
+          - id: factory-readonly-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              readImage: false
+              write: false
+              edit: false
+              applyPatch: false
+          - id: factory-readonly-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+    - id: factory-builder-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: factory-builder
+        name: Agent Factory Builder
+        description: Fresh implementation specialist operating inside an isolated Git worktree or artifact workspace.
+        plugins:
+          - id: factory-builder-mask
+            name: '@local/dsh-agent-factory/isolate-tools'
+            config:
+              mode: allow
+              allow: [read, write, edit, apply_patch, glob, grep, bash]
+              blockCua: true
+          - id: factory-builder-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 24000
+          - id: factory-builder-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+              readImage: false
+          - id: factory-builder-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: factory-builder-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
+    - id: factory-integrator-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: factory-integrator
+        name: Agent Factory Integrator & Merge Specialist
+        description: Dedicated merge, conflict resolution, and full-suite integration verification specialist.
+        plugins:
+          - id: factory-integrator-mask
+            name: '@local/dsh-agent-factory/isolate-tools'
+            config:
+              mode: allow
+              allow: [read, write, edit, apply_patch, glob, grep, bash]
+              blockCua: true
+          - id: factory-integrator-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 24000
+          - id: factory-integrator-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+              readImage: false
+          - id: factory-integrator-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: factory-integrator-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
+    - id: factory-research-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: factory-research
+        name: Agent Factory Researcher
+        description: Fresh research, analysis & artifact writing specialist with read, search, shell, web, and task-scoped MCP tools.
+        plugins:
+          - id: factory-research-mask
+            name: '@local/dsh-agent-factory/isolate-tools'
+            config:
+              mode: scoped-research
+              allow: [read, write, edit, apply_patch, glob, grep, bash]
+              deny: [subagent, factory_orchestrate, factory_control, factory_inspect, verified_ralph]
+              blockCua: true
+          - id: factory-research-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 24000
+          - id: factory-research-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+              readImage: false
+          - id: factory-research-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: factory-research-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            config:
+              enableRunInBackground: false
+              promoteOnTimeout: false
+          - id: factory-research-web
+            name: '@deepseek-ai/dsh-tool-web'
+    - id: factory-external-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: factory-external
+        name: Agent Factory External Agent Passthrough
+        description: Clean passthrough session for external CLI/ACP agents (Codex, Claude Code, Antigravity) via Agent Hub.
+        plugins:
+          - id: factory-external-native-registry
+            name: '@deepseek-ai/dsh-tool-registry-native'
+          - id: factory-external-mask
+            name: '@local/dsh-agent-factory/isolate-tools'
+            config:
+              mode: allow
+              allow: []
+              blockCua: true
+    - id: agent-factory
+      name: '@local/dsh-agent-factory'
