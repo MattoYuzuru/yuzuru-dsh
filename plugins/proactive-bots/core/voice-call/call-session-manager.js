@@ -37,6 +37,7 @@ import { RamGuard } from './ram-guard.js';
 import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
 import { TtsRouter } from './tts/tts-router.js';
+import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
 const MAX_CONCURRENT_DEEP_LANES = 3;
@@ -1287,23 +1288,18 @@ export class CallSessionManager {
       const act = actionControl.action;
       const p = actionControl.params ?? {};
       try {
+        // Model-emitted control headers are NOT privileged actions. They must never change
+        // routing/billing, launch self-repair, or select paid cloud TTS autonomously.
+        // Only free/local/browser voice swaps are allowed; owner-initiated slash/HTTP
+        // controls and user-command parsing remain the authority for privileged changes.
         if (act === 'switch_voice' && p.engineId) {
-          await this.handleControl({ callId, action: 'switch_voice', engineId: p.engineId, voice: p.voice, style: p.style, persist: false });
-        } else if (act === 'switch_model' && this.servicesRef?.primeHandlers?.bot_self_configure) {
-          await this.servicesRef.primeHandlers.bot_self_configure({
-            botId: session.botId,
-            modelIntent: p.intent ?? p.phrase ?? transcript,
-            fastBrain: p.fastBrain,
-            deepBrain: p.deepBrain,
-          });
-        } else if (act === 'self_repair' && this.servicesRef?.primeHandlers?.bot_self_repair) {
-          await this.servicesRef.primeHandlers.bot_self_repair({
-            botId: session.botId,
-            issueSummary: p.issueSummary || transcript,
-            endCallOnComplete: Boolean(p.endCallOnComplete),
-            callId,
-          });
+          const meta = getTtsEngineMeta(String(p.engineId));
+          if (meta && meta.location !== 'cloud') {
+            await this.handleControl({ callId, action: 'switch_voice', engineId: p.engineId, voice: p.voice, style: p.style, persist: false });
+          }
         }
+        // switch_model / self_repair emitted by the model are intentionally ignored here;
+        // they require explicit owner confirmation/approval (settings, slash command, or approvals UI).
       } catch {
         // Non-fatal; System 1 already spoke cleanly
       }

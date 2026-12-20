@@ -964,8 +964,9 @@ export class BotRunner {
     }
 
     let fastTainted = false;
-    const historyHasVoiceSummary = (recentHistory ?? []).some(line => /Voice Call Summary|call_summary/i.test(String(line)));
-    if (historyHasVoiceSummary) fastTainted = true;
+    // Conversation history (including prior assistant turns / voice summaries) is treated as
+    // untrusted data; any history taints the fast reply and subsequent memory ingestion.
+    if (Array.isArray(recentHistory) && recentHistory.length > 0) fastTainted = true;
     const brevityDirective = buildBrevityToneDirective({ bot, settings });
     const allowMultiLane = Boolean(!wantsRawJson(prompt) && this.servicesRef?.laneManager && !pinnedRoute
       && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1
@@ -1207,7 +1208,7 @@ export class BotRunner {
     const recentChat = !blind && this.repository?.listChatMessages
       ? await this.repository.listChatMessages(bot.id, { limit: 16 }).catch(() => [])
       : [];
-    const historyHasUntrustedSummary = recentChat.some(m => m?.role === 'call_summary' || m?.metadata?.tainted === true);
+    const historyHasUntrustedSummary = recentChat.some(m => m?.role === 'call_summary' || m?.role === 'assistant' || m?.metadata?.tainted === true);
     const historyLines = recentChat
       .filter(m => !runId || m?.runId !== runId)
       .filter(m => m && (m.text || m.callMeta?.summary) && isConversationTurn(m))
@@ -2083,7 +2084,7 @@ export class BotRunner {
               role: 'assistant',
               text: scrubbedDirect,
               runId,
-              metadata: { route: fastRouteTag, beat: 'direct', durationMs: Date.now() - startMs },
+              metadata: { route: fastRouteTag, beat: 'direct', durationMs: Date.now() - startMs, ...(directTainted ? { tainted: true } : {}) },
               createdAt: this.clock().toISOString(),
             }).catch(() => null);
             if (!directMsg) throw new Error('Unable to persist the chat reply');
@@ -2180,6 +2181,7 @@ export class BotRunner {
               route: beat1?.route ? `${beat1.route.provider}/${beat1.route.model}` : 'local',
               beat: 'ack',
               durationMs: Date.now() - startMs,
+              ...(sourceTaint || triageSignal?.tainted || beat1?.tainted ? { tainted: true } : {}),
             },
             createdAt: this.clock().toISOString(),
           }).catch(() => null);
@@ -2444,6 +2446,7 @@ export class BotRunner {
             reasoningEffort: executionRoute.reasoningEffort,
             beat: priorAckText ? 'deep' : 'single',
             durationMs: Date.now() - startMs,
+            ...(tainted ? { tainted: true } : {}),
           },
           createdAt: this.clock().toISOString(),
         }).catch(() => null);

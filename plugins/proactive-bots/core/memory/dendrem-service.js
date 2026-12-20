@@ -230,6 +230,17 @@ export class DendremService {
         { attemptedTier: rawInput.trustTier },
       );
     }
+    // Proposals must never mutate an existing trusted entity by ID.
+    if (caller !== 'user' && rawInput?.id) {
+      const existingEntity = this.store.getEntityRaw(String(rawInput.id));
+      const trustedTiers = new Set(['T0_USER_EXPLICIT', 'T1_VERIFIED_LOCAL', 'T2_CONFIRMED']);
+      if (existingEntity && (trustedTiers.has(existingEntity.trustTier) || existingEntity.status === 'confirmed')) {
+        throw new PolicyDeniedError(
+          'Agent proposal cannot overwrite an existing trusted entity; create a new pending proposal and require owner confirmation',
+          { id: existingEntity.id, trustTier: existingEntity.trustTier },
+        );
+      }
+    }
 
     const entity = validateLifeGraphEntity({
       ...rawInput,
@@ -291,6 +302,13 @@ export class DendremService {
         { attemptedTier: rawInput.trustTier },
       );
     }
+    const existingById = caller !== 'user' && rawInput?.id ? this.store.getEdgeRaw(String(rawInput.id)) : null;
+    if (existingById && (existingById.trustTier !== 'T2_PROPOSED' || existingById.status === 'confirmed')) {
+      throw new PolicyDeniedError(
+        'Agent proposal cannot overwrite an existing trusted edge; create a new pending proposal and require owner confirmation',
+        { id: existingById.id, trustTier: existingById.trustTier },
+      );
+    }
 
     const candidate = validateLifeGraphEdge({
       ...rawInput,
@@ -316,6 +334,36 @@ export class DendremService {
     }
 
     if (contradicted.length > 0) {
+      // Agent proposals must not retract trusted records; keep them pending for owner confirmation.
+      if (caller !== 'user') {
+        const trustedContradictions = contradicted.filter(e => e.trustTier !== 'T2_PROPOSED' || e.status === 'confirmed');
+        if (trustedContradictions.length > 0) {
+          const pendingEdge = validateLifeGraphEdge({
+            ...candidate,
+            id: existingById ? undefined : candidate.id,
+            supersedesId: null,
+          }, { now });
+          this.store.appendForensicEvent({
+            actor,
+            botId,
+            eventType: 'life_graph.edge.propose_pending_confirmation',
+            compartment: pendingEdge.compartment,
+            trustTier: pendingEdge.trustTier,
+            tainted: pendingEdge.tainted,
+            payload: { newEdge: pendingEdge, blockedContradictionIds: trustedContradictions.map(e => e.id) },
+          });
+          this.store.upsertEdge(pendingEdge);
+          this.store.upsertWarmVector({
+            recordId: pendingEdge.id,
+            recordKind: 'edge',
+            compartment: pendingEdge.compartment,
+            text: `${pendingEdge.relation} ${pendingEdge.summaryText}`,
+            salience: pendingEdge.weight,
+            l0Abstract: pendingEdge.summaryText.slice(0, 200),
+          });
+          return { outcome: 'proposed_pending_confirmation', edge: pendingEdge, revokedIds: [], blockedContradictionIds: trustedContradictions.map(e => e.id) };
+        }
+      }
       const revokedIds = [];
       for (const oldEdge of contradicted) {
         const revokedOld = {
@@ -369,6 +417,8 @@ export class DendremService {
       const existVec = computeDeterministicEmbedding(`${existing.relation} ${existing.summaryText}`);
       const sim = cosineSimilarity(candVec, existVec);
 
+      // Agent proposals cannot reinforce/mutate trusted records either; insert a new pending proposal.
+      if (caller !== 'user' && (existing.trustTier !== 'T2_PROPOSED' || existing.status === 'confirmed')) continue;
       if (exactTriple || (existing.polarity === candidate.polarity && sim >= dedupThreshold)) {
         const reinforced = {
           ...existing,

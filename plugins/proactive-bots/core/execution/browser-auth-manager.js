@@ -1,7 +1,8 @@
 /**
  * CDP Browser Authentication Manager (`BrowserAuthManager`).
  *
- * Talks to shared `agent-chrome` at `cdpUrl` (default `http://127.0.0.1:9223`) with:
+ * Talks to a browser automation CDP endpoint when explicitly configured (`browser.cdpUrl`);
+ * disabled by default (no endpoint contacted, no binary launched).
  *  - Strict tab isolation: creates its own temporary `about:blank` tab and ALWAYS closes it in `finally`.
  *  - HTTPS enforcement for remote hosts (`http://127.0.0.1` / `http://localhost` allowed ONLY for loopback E2E).
  *  - Origin/SSO redirect pinning BEFORE injecting any vaulted password.
@@ -16,7 +17,7 @@ import { promisify } from 'node:util';
 import { normalizeDomain } from '../security/sealed-site-vault.js';
 
 const defaultExecFile = promisify(nodeExecFile);
-const DEFAULT_CDP_URL = 'http://127.0.0.1:9223';
+const DEFAULT_CDP_URL = '';
 
 /** Resolve a command name via PATH (or validate an explicit executable path). */
 export function resolveExecutablePath(command, { env = process.env } = {}) {
@@ -189,7 +190,7 @@ export class BrowserAuthManager {
    * @param {typeof globalThis.WebSocket} [options.WebSocketImpl]
    * @param {Function} [options.execFileImpl]
    * @param {object | null} [options.cdpDriver] - Optional test override driver
-   * @param {string} [options.agentChromeBin] - empty = resolve `agent-chrome` via PATH
+   * @param {string} [options.agentChromeBin] - explicit binary name/path; empty disables HITL launch
    * @param {Record<string, string[]>} [options.ssoAllowlist] - optional domain -> SSO host allowlist
    * @param {NodeJS.ProcessEnv} [options.env]
    */
@@ -208,7 +209,7 @@ export class BrowserAuthManager {
   } = {}) {
     this.sealedVault = sealedVault;
     this.redactor = redactor;
-    this.cdpUrl = String(cdpUrl || DEFAULT_CDP_URL).replace(/\/+$/, '');
+    this.cdpUrl = String(cdpUrl ?? DEFAULT_CDP_URL).trim().replace(/\/+$/, '');
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.WebSocketImpl = WebSocketImpl || globalThis.WebSocket;
     this.execFileImpl = execFileImpl;
@@ -221,7 +222,7 @@ export class BrowserAuthManager {
 
   /** Apply updated browser automation integration settings at runtime. */
   configure({ cdpUrl, agentChromeBin, ssoAllowlist, env } = {}) {
-    if (cdpUrl !== undefined) this.cdpUrl = String(cdpUrl || DEFAULT_CDP_URL).replace(/\/+$/, '');
+    if (cdpUrl !== undefined) this.cdpUrl = String(cdpUrl ?? DEFAULT_CDP_URL).trim().replace(/\/+$/, '');
     if (agentChromeBin !== undefined) this.agentChromeBin = String(agentChromeBin ?? '').trim();
     if (ssoAllowlist !== undefined) this.ssoAllowlist = normalizeSsoAllowlist(ssoAllowlist);
     if (env !== undefined) this.env = env;
@@ -271,6 +272,7 @@ export class BrowserAuthManager {
   }
 
   _validateCdpWebSocketUrl(wsUrl) {
+    if (!this.cdpUrl) throw new Error('cdp_not_configured: set Integrations -> Browser Automation -> CDP endpoint URL in Dots Settings');
     let base;
     let target;
     try {
@@ -293,6 +295,9 @@ export class BrowserAuthManager {
     if (this.cdpDriver && typeof this.cdpDriver.withOwnedTab === 'function') {
       return this.cdpDriver.withOwnedTab(fn);
     }
+    if (!this.cdpUrl) {
+      throw new Error('cdp_not_configured: set Integrations -> Browser Automation -> CDP endpoint URL in Dots Settings');
+    }
 
     let target = null;
     let createRes = await this.fetchImpl(`${this.cdpUrl}/json/new?about:blank`, { method: 'PUT' });
@@ -300,13 +305,13 @@ export class BrowserAuthManager {
       createRes = await this.fetchImpl(`${this.cdpUrl}/json/new`, { method: 'GET' });
     }
     if (!createRes.ok) {
-      throw new Error(`Failed to open isolated agent-chrome tab (HTTP ${createRes.status})`);
+      throw new Error(`Failed to open isolated browser tab (HTTP ${createRes.status})`);
     }
     target = await createRes.json();
     const targetId = target?.id;
     const rawWsUrl = target?.webSocketDebuggerUrl;
     if (!targetId || !rawWsUrl) {
-      throw new Error('agent-chrome returned target without id/webSocketDebuggerUrl');
+      throw new Error('Browser CDP endpoint returned target without id/webSocketDebuggerUrl');
     }
     const wsUrl = this._validateCdpWebSocketUrl(rawWsUrl);
 
@@ -660,7 +665,7 @@ export class BrowserAuthManager {
   }
 
   /**
-   * Launch visible GUI `agent-chrome login <url>` for HITL SSO/2FA/CAPTCHA completion.
+   * Launch visible GUI `browser CLI login <url>` for HITL SSO/2FA/CAPTCHA completion.
    */
   async launchHitlLogin({ domain, loginUrl = '' } = {}) {
     const normDomain = normalizeDomain(domain);
@@ -670,7 +675,16 @@ export class BrowserAuthManager {
       return { launched: false, code: 'UNTRUSTED_LOGIN_URL', domain: normDomain, error: urlCheck.error };
     }
 
-    const bin = this.agentChromeBin || 'agent-chrome';
+    const bin = this.agentChromeBin;
+    if (!bin) {
+      return {
+        launched: false,
+        code: 'AGENT_CHROME_NOT_CONFIGURED',
+        domain: normDomain,
+        loginUrl: urlCheck.url,
+        error: 'Browser automation binary is not configured. Set Integrations -> Browser Automation -> browser CLI binary in Dots Settings.',
+      };
+    }
     const resolvedBin = this.execFileImpl === defaultExecFile ? resolveExecutablePath(bin, { env: this.env }) : bin;
     if (this.execFileImpl === defaultExecFile && !resolvedBin) {
       return {
@@ -678,7 +692,7 @@ export class BrowserAuthManager {
         code: 'AGENT_CHROME_NOT_FOUND',
         domain: normDomain,
         loginUrl: urlCheck.url,
-        error: `Browser automation binary "${bin}" was not found on PATH. Set Integrations -> Browser automation -> agent-chrome binary in Dots Settings or install it.`,
+        error: `Browser automation binary "${bin}" was not found. Set Integrations -> Browser Automation -> browser CLI binary in Dots Settings or install it.`,
       };
     }
 
@@ -707,7 +721,7 @@ export class BrowserAuthManager {
   }
 
   /**
-   * Inspect non-expired cookies for `domain` in `agent-chrome` after HITL login.
+   * Inspect non-expired cookies for `domain` in `browser CLI` after HITL login.
    */
   async syncHitlSession({ domain, urls = [], verifySessionFn = this.verifySessionFn } = {}) {
     const normDomain = normalizeDomain(domain);
@@ -804,7 +818,7 @@ export class BrowserAuthManager {
         cookiesCleared = true;
       } catch (err) {
         const msg = this._scrubError(err);
-        cdpError = /ECONNREFUSED|fetch failed|Failed to open isolated agent-chrome tab/i.test(msg)
+        cdpError = /ECONNREFUSED|fetch failed|Failed to open isolated browser tab/i.test(msg)
           ? 'cdp_unreachable_cookies_not_cleared'
           : msg;
       }

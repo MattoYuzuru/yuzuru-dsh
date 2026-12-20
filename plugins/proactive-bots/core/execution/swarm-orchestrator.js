@@ -74,6 +74,9 @@ export class SwarmOrchestrator {
   }
 
   _assertBotNotPaused(bot) {
+    if (bot?.status && bot.status !== 'active') {
+      throw new PolicyDeniedError(`Swarm dispatch blocked: bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run`);
+    }
     if (this.killSwitch) {
       if (typeof this.killSwitch.assertCanRun === 'function') {
         this.killSwitch.assertCanRun(bot?.id);

@@ -355,7 +355,7 @@ test('MissionStateMachine: progress_hash 3x stall detector, repeated tool call 3
   const m3 = await sm.create({
     botId: 'bot_shop',
     title: 'Shop Cart Check',
-    objective: 'Check shop prices via local agent-chrome',
+    objective: 'Check shop prices via local browser CLI',
     status: 'active',
     locality: 'LocalBound',
     steps: [{ id: 's1', title: 'Open shop in local Chrome', status: 'in_progress', locality: 'LocalBound' }],

@@ -63,8 +63,8 @@
         #     workspaceRoots: []
         #     shellAllowlist: []
         #   browser:
-        #     cdpUrl: 'http://127.0.0.1:9223'
-        #     agentChromeBin: ''
+        #     cdpUrl: ''                # opt-in CDP endpoint (empty = disabled)
+        #     agentChromeBin: ''        # explicit browser CLI binary (empty = disabled)
         #   lms:
         #     enabled: false
         #     domain: ''

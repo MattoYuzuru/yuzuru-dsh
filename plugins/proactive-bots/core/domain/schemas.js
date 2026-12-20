@@ -131,6 +131,22 @@ function sanitizeDailySpendLedger(raw) {
   return out;
 }
 
+function sanitizeMonthlySpendLedger(raw) {
+  if (!isPlainObject(raw)) return {};
+  const entries = [];
+  for (const [monthKey, val] of Object.entries(raw)) {
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) continue;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) continue;
+    entries.push([monthKey, Number(num.toFixed(6))]);
+  }
+  entries.sort((a, b) => a[0].localeCompare(b[0]));
+  const recent = entries.slice(-12);
+  const out = {};
+  for (const [k, v] of recent) out[k] = v;
+  return out;
+}
+
 function sanitizeDailyBotSpendLedger(raw) {
   if (!isPlainObject(raw)) return {};
   const entries = [];
@@ -1265,6 +1281,7 @@ export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, {
     uiTheme: assertEnum(src.uiTheme ?? src.ambientTheme, UI_THEMES, 'settings.uiTheme', fb.uiTheme ?? 'abyssal_whale'),
     dailySpendLedger: sanitizeDailySpendLedger(src.dailySpendLedger !== undefined ? src.dailySpendLedger : fb.dailySpendLedger),
     dailyBotSpendLedger: sanitizeDailyBotSpendLedger(src.dailyBotSpendLedger !== undefined ? src.dailyBotSpendLedger : fb.dailyBotSpendLedger),
+    monthlySpendLedger: sanitizeMonthlySpendLedger(src.monthlySpendLedger !== undefined ? src.monthlySpendLedger : fb.monthlySpendLedger),
     integrations: parseIntegrationsOverrides(src.integrations !== undefined ? src.integrations : (fb.integrations ?? {})),
     revision: clampInt(src.revision, 0, 1_000_000, fb.revision ?? 0),
     updatedAt: assertIsoOrNow(src.updatedAt, nowIso),

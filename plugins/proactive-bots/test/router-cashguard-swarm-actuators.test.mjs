@@ -225,6 +225,7 @@ test('SwarmOrchestrator: all 5 patterns + strict Cross-Family Blind Skeptical Ve
 
   const bot = validateBotManifest({
     name: 'Swarm Bot',
+    status: 'active',
     modelRouting: { allowFactoryHandoff: true, maxParallelWorkers: 3 },
   });
 
@@ -282,7 +283,7 @@ test('ActuationGateway: local Chrome owned-tab isolation, Cloud Browser SSRF gua
   const cua = new MacOsComputerUseGuard({ maxActionsPerMin: 2 });
   const gateway = new ActuationGateway({ localChrome: chrome, cloudBrowser: cloud, computerUse: cua });
 
-  // 1. Local agent-chrome owned-tab isolation
+  // 1. Local browser CLI owned-tab isolation
   const tabA = await chrome.openOwnedTab('run_A', { url: 'https://shop.example' });
   const tabB = await chrome.openOwnedTab('run_B', { url: 'https://github.com' });
   // run_A CANNOT touch run_B's tab!
@@ -297,7 +298,7 @@ test('ActuationGateway: local Chrome owned-tab isolation, Cloud Browser SSRF gua
   assert.ok(tabA.pageId);
 
   // 2. Cloud Browser SSRF Guard blocks loopback, cloud metadata 169.254.169.254, and RFC1918!
-  assert.throws(() => assertCloudBrowserUrlSafe('http://127.0.0.1:9223/json'), SecurityInvariantError);
+  assert.throws(() => assertCloudBrowserUrlSafe('http://127.0.0.1:9777/json'), SecurityInvariantError);
   assert.throws(() => assertCloudBrowserUrlSafe('http://169.254.169.254/latest/meta-data/'), SecurityInvariantError);
   assert.throws(() => assertCloudBrowserUrlSafe('http://10.0.0.5:8080/healthz'), SecurityInvariantError);
   assert.throws(() => assertCloudBrowserUrlSafe('http://192.168.1.1/admin'), SecurityInvariantError);

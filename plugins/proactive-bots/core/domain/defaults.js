@@ -360,6 +360,7 @@ export const DEFAULT_FLEET_SETTINGS = Object.freeze({
   uiTheme: 'abyssal_whale',
   dailySpendLedger: Object.freeze({}),
   dailyBotSpendLedger: Object.freeze({}),
+  monthlySpendLedger: Object.freeze({}),
   integrations: Object.freeze({}),
   revision: 0,
   updatedAt: null,

@@ -160,12 +160,14 @@ export class SpeculativePrewarmer {
         const hits = await Promise.resolve(
           this.dendrem.search(requester ?? botId ?? 'bot_prime', query, { limit: 6, promptOnly: true }),
         );
-        return (hits ?? []).map(hit => ({
-          id: hit.edge?.id ?? hit.id ?? null,
-          relation: hit.edge?.relation ?? null,
-          summary: hit.edge?.summaryText ?? hit.summary ?? '',
-          score: hit.score ?? 0,
-        }));
+        return (hits ?? [])
+          .filter(hit => memoryPermitted(hit.edge ?? hit))
+          .map(hit => ({
+            id: hit.edge?.id ?? hit.id ?? null,
+            relation: hit.edge?.relation ?? null,
+            summary: hit.edge?.summaryText ?? hit.summary ?? '',
+            score: hit.score ?? 0,
+          }));
       } catch {
         return [];
       }

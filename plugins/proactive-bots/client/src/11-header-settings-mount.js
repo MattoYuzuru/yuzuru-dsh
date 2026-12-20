@@ -336,10 +336,10 @@
               h('div', { className: 'dots-grid-2' },
                 h('div', { className: 'dots-field' },
                   h('span', { className: 'dots-label' }, t('settings.cdpUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'cdpUrl', 'http://127.0.0.1:9223'), placeholder: 'http://127.0.0.1:9223', onChange: e => setIntegration('browser', 'cdpUrl', e.target.value) })),
+                  h('input', { className: 'dots-input', value: integrationValue('browser', 'cdpUrl'), placeholder: t('settings.cdpUrlPlaceholder'), onChange: e => setIntegration('browser', 'cdpUrl', e.target.value) })),
                 h('div', { className: 'dots-field' },
                   h('span', { className: 'dots-label' }, t('settings.agentChromeBin')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'agentChromeBin'), placeholder: 'agent-chrome', onChange: e => setIntegration('browser', 'agentChromeBin', e.target.value) }))))),
+                  h('input', { className: 'dots-input', value: integrationValue('browser', 'agentChromeBin'), placeholder: t('settings.agentChromePlaceholder'), onChange: e => setIntegration('browser', 'agentChromeBin', e.target.value) }))))),
 
           h('details', { className: 'dots-details' },
             h('summary', null, t('settings.integrationLms')),

@@ -24,7 +24,7 @@ const TINY_PNG_BYTES = Buffer.from(
   'base64',
 );
 
-const CDP_URL = process.env.DSH_DOTS_CDP_URL || 'http://127.0.0.1:9223';
+const CDP_URL = process.env.DSH_DOTS_CDP_URL || '';
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -884,10 +884,14 @@ test('Story 2: 5-turn multi-domain trajectory with seeded DendrEM memory, remind
 });
 
 // -----------------------------------------------------------------------------
-// Story 3: Autonomous University Portal Login, Grades & Clean Logout (Real CDP!)
+// Story 3: Autonomous University Portal Login, Grades & Clean Logout (Real CDP)
 // -----------------------------------------------------------------------------
 
-test('Story 3: Autonomous University Portal login via SealedSiteVault + real agent-chrome CDP, zero secret leak, clean logout & LMS auth card', async (t) => {
+test('Story 3: Autonomous University Portal login via SealedSiteVault + real CDP browser, zero secret leak, clean logout & LMS auth card', async (t) => {
+  if (!CDP_URL) {
+    t.skip('Set DSH_DOTS_CDP_URL to run the live CDP browser verification');
+    return;
+  }
   const tmpDir = makeTempDir('pb-story3-');
   const dbPath = path.join(tmpDir, 'dendrem.sqlite');
   const storageDomain = createMockStorageDomain();
@@ -994,7 +998,7 @@ test('Story 3: Autonomous University Portal login via SealedSiteVault + real age
     assert.ok(JSON.stringify(lmsToolRes).includes('9.4/10'));
     assert.ok(JSON.stringify(lmsToolRes).includes('9.8/10'));
 
-    // Real agent-chrome CDP login -> grade fetch -> zero secret leak -> logout & cookie wipe.
+    // Real browser CLI CDP login -> grade fetch -> zero secret leak -> logout & cookie wipe.
     // Optional live integration: skipped when no CDP browser is available on this machine.
     const cdpVersion = await probeAgentChrome(CDP_URL);
     if (!cdpVersion) {

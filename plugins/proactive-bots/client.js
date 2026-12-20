@@ -910,9 +910,9 @@ window.__ModuleLoader__.load({
       "settings.workspaceRoots": "Workspace roots (comma-separated)",
       "settings.shellAllowlist": "Default shell command allowlist",
       "settings.commaListPlaceholder": "Comma-separated values",
-      "settings.integrationBrowser": "Browser Automation (CDP / agent-chrome)",
+      "settings.integrationBrowser": "Browser Automation (CDP, opt-in)",
       "settings.cdpUrl": "CDP endpoint URL",
-      "settings.agentChromeBin": "agent-chrome binary (name or path)",
+      "settings.agentChromeBin": "Browser CLI binary (explicit name or path; empty disables HITL login)",
       "settings.integrationLms": "LMS / Portal Helper",
       "settings.lmsEnabled": "Enable LMS helper integration",
       "settings.lmsDomain": "Portal domain",
@@ -941,6 +941,8 @@ window.__ModuleLoader__.load({
       "settings.modelCatalog": "Custom model catalog (JSON array)",
       "settings.modelCatalogHint": "Optional routes for providers not in the built-in catalog. Each entry: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Leave [] to use the live host catalog.",
       "settings.dataDirHostOnly": "Data directory is configured by host config / DSH_DOTS_DATA_DIR only and requires restart (not editable here).",
+      "settings.cdpUrlPlaceholder": "Leave empty to disable browser automation",
+      "settings.agentChromePlaceholder": "Explicit CLI path/name (optional)",
     };
 
     const ru = {
@@ -1510,9 +1512,9 @@ window.__ModuleLoader__.load({
       "settings.workspaceRoots": "Корни рабочей области (через запятую)",
       "settings.shellAllowlist": "Разрешённые команды shell по умолчанию",
       "settings.commaListPlaceholder": "Значения через запятую",
-      "settings.integrationBrowser": "Автоматизация браузера (CDP / agent-chrome)",
+      "settings.integrationBrowser": "Автоматизация браузера (CDP, опционально)",
       "settings.cdpUrl": "URL CDP-эндпоинта",
-      "settings.agentChromeBin": "Бинарник agent-chrome (имя или путь)",
+      "settings.agentChromeBin": "Бинарник браузерного CLI (явное имя или путь; пусто = HITL отключён)",
       "settings.integrationLms": "Помощник LMS / портала",
       "settings.lmsEnabled": "Включить интеграцию LMS",
       "settings.lmsDomain": "Домен портала",
@@ -1541,6 +1543,8 @@ window.__ModuleLoader__.load({
       "settings.modelCatalog": "Собственный каталог моделей (JSON-массив)",
       "settings.modelCatalogHint": "Необязательные маршруты для провайдеров вне встроенного каталога. Поля: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Оставьте [], чтобы использовать живой каталог хоста.",
       "settings.dataDirHostOnly": "Каталог данных задаётся только конфигом хоста / DSH_DOTS_DATA_DIR и требует перезапуска (здесь не редактируется).",
+      "settings.cdpUrlPlaceholder": "Оставьте пустым, чтобы отключить автоматизацию браузера",
+      "settings.agentChromePlaceholder": "Явный путь/имя CLI (необязательно)",
     };
 
     // -------------------------------------------------------------------------
@@ -16634,10 +16638,10 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dots-grid-2' },
                 h('div', { className: 'dots-field' },
                   h('span', { className: 'dots-label' }, t('settings.cdpUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'cdpUrl', 'http://127.0.0.1:9223'), placeholder: 'http://127.0.0.1:9223', onChange: e => setIntegration('browser', 'cdpUrl', e.target.value) })),
+                  h('input', { className: 'dots-input', value: integrationValue('browser', 'cdpUrl'), placeholder: t('settings.cdpUrlPlaceholder'), onChange: e => setIntegration('browser', 'cdpUrl', e.target.value) })),
                 h('div', { className: 'dots-field' },
                   h('span', { className: 'dots-label' }, t('settings.agentChromeBin')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'agentChromeBin'), placeholder: 'agent-chrome', onChange: e => setIntegration('browser', 'agentChromeBin', e.target.value) }))))),
+                  h('input', { className: 'dots-input', value: integrationValue('browser', 'agentChromeBin'), placeholder: t('settings.agentChromePlaceholder'), onChange: e => setIntegration('browser', 'agentChromeBin', e.target.value) }))))),
 
           h('details', { className: 'dots-details' },
             h('summary', null, t('settings.integrationLms')),

@@ -570,9 +570,9 @@
     "settings.workspaceRoots": "Workspace roots (comma-separated)",
     "settings.shellAllowlist": "Default shell command allowlist",
     "settings.commaListPlaceholder": "Comma-separated values",
-    "settings.integrationBrowser": "Browser Automation (CDP / agent-chrome)",
+    "settings.integrationBrowser": "Browser Automation (CDP, opt-in)",
     "settings.cdpUrl": "CDP endpoint URL",
-    "settings.agentChromeBin": "agent-chrome binary (name or path)",
+    "settings.agentChromeBin": "Browser CLI binary (explicit name or path; empty disables HITL login)",
     "settings.integrationLms": "LMS / Portal Helper",
     "settings.lmsEnabled": "Enable LMS helper integration",
     "settings.lmsDomain": "Portal domain",
@@ -600,6 +600,8 @@
     "settings.ttsPythonPath": "Local TTS Python path (optional)",
     "settings.modelCatalog": "Custom model catalog (JSON array)",
     "settings.modelCatalogHint": "Optional routes for providers not in the built-in catalog. Each entry: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Leave [] to use the live host catalog.",
-    "settings.dataDirHostOnly": "Data directory is configured by host config / DSH_DOTS_DATA_DIR only and requires restart (not editable here)."
+    "settings.dataDirHostOnly": "Data directory is configured by host config / DSH_DOTS_DATA_DIR only and requires restart (not editable here).",
+    "settings.cdpUrlPlaceholder": "Leave empty to disable browser automation",
+    "settings.agentChromePlaceholder": "Explicit CLI path/name (optional)"
   }
 }

@@ -570,9 +570,9 @@
     "settings.workspaceRoots": "Корни рабочей области (через запятую)",
     "settings.shellAllowlist": "Разрешённые команды shell по умолчанию",
     "settings.commaListPlaceholder": "Значения через запятую",
-    "settings.integrationBrowser": "Автоматизация браузера (CDP / agent-chrome)",
+    "settings.integrationBrowser": "Автоматизация браузера (CDP, опционально)",
     "settings.cdpUrl": "URL CDP-эндпоинта",
-    "settings.agentChromeBin": "Бинарник agent-chrome (имя или путь)",
+    "settings.agentChromeBin": "Бинарник браузерного CLI (явное имя или путь; пусто = HITL отключён)",
     "settings.integrationLms": "Помощник LMS / портала",
     "settings.lmsEnabled": "Включить интеграцию LMS",
     "settings.lmsDomain": "Домен портала",
@@ -600,6 +600,8 @@
     "settings.ttsPythonPath": "Путь к Python для локального TTS (опционально)",
     "settings.modelCatalog": "Собственный каталог моделей (JSON-массив)",
     "settings.modelCatalogHint": "Необязательные маршруты для провайдеров вне встроенного каталога. Поля: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Оставьте [], чтобы использовать живой каталог хоста.",
-    "settings.dataDirHostOnly": "Каталог данных задаётся только конфигом хоста / DSH_DOTS_DATA_DIR и требует перезапуска (здесь не редактируется)."
+    "settings.dataDirHostOnly": "Каталог данных задаётся только конфигом хоста / DSH_DOTS_DATA_DIR и требует перезапуска (здесь не редактируется).",
+    "settings.cdpUrlPlaceholder": "Оставьте пустым, чтобы отключить автоматизацию браузера",
+    "settings.agentChromePlaceholder": "Явный путь/имя CLI (необязательно)"
   }
 }

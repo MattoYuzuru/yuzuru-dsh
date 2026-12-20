@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { ChatProgress } from './chat-progress.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../domain/defaults.js';
 import { createPrefixedId } from '../shared/ids.js';
+import { PolicyDeniedError } from '../shared/errors.js';
 import {
   applyFleetLimits,
   estimateStepUsd,
@@ -658,6 +659,9 @@ export class LaneManager {
     now = this.clock(),
   }) {
     if (!bot?.id) throw new Error('LaneManager.launchGroup requires bot');
+    if (bot.status && bot.status !== 'active' && dryRun !== true) {
+      throw new PolicyDeniedError(`Lane launch blocked: bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run (use dryRun for simulation)`);
+    }
     const capturedEpoch = startEpoch !== undefined ? startEpoch : (this.servicesRef?.resetEpoch ?? 0);
     if (this.repository?.getSettings) {
       bot = { ...bot, modelRouting: applyFleetLimits(bot.modelRouting, await this.repository.getSettings()) };
@@ -1008,6 +1012,9 @@ export class LaneManager {
     // Keep admission atomic and preserve the original bot's routing and governance policy.
     if (botOverride && botOverride.id !== group.botId) throw new Error('Bot does not own this group');
     const bot = group.bot;
+    if (bot?.status && bot.status !== 'active') {
+      throw new PolicyDeniedError(`Cannot add lane: bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run`);
+    }
     const idx = group.lanes.length + 1;
     const lane = {
       laneId: `lane_${idx}`,

@@ -1,6 +1,6 @@
 /**
  * Unified Actuation Gateway (`ActuationGateway`) across:
- *  1. `local_agent_chrome` (`127.0.0.1:9223`): strict owned-tab isolation (`ownedPageIds` per `runId`),
+ *  1. `local_agent_chrome` (configured CDP endpoint; disabled by default): strict owned-tab isolation (`ownedPageIds` per `runId`),
  *     forbids touching non-owned tabs, refuses headed mode while other agents have open tabs,
  *     closes all owned tabs in `finally` / Kill Switch.
  *  2. `cloud_browser` (Remote CDP / Steel): ephemeral isolated session + strict SSRF guard blocking
@@ -124,7 +124,7 @@ export function assertCloudBrowserUrlSafe(rawUrl, allowedDomains = []) {
 }
 
 export class LocalAgentChromeAdapter {
-  constructor({ cdpEndpoint = 'http://127.0.0.1:9223', tabDriver = null } = {}) {
+  constructor({ cdpEndpoint = '', tabDriver = null } = {}) {
     this.cdpEndpoint = cdpEndpoint;
     this.tabDriver = tabDriver;
     this.mode = 'headless';
@@ -171,13 +171,13 @@ export class LocalAgentChromeAdapter {
   }
 
   /**
-   * Switch shared agent-chrome to headed mode ONLY when no other agents have open tabs!
+   * Switch shared browser CLI to headed mode ONLY when no other agents have open tabs!
    */
   requestHeadedMode(runId) {
     const otherOwnedRuns = [...this._ownedTabsByRun.keys()].filter(r => r !== runId && this._ownedTabsByRun.get(r).size > 0);
     if (this._externalActiveTabCount > 0 || otherOwnedRuns.length > 0) {
       throw new PolicyDeniedError(
-        'Cannot switch shared agent-chrome to headed mode while other agents have open tabs',
+        'Cannot switch shared browser CLI to headed mode while other agents have open tabs',
         { externalTabs: this._externalActiveTabCount, otherRuns: otherOwnedRuns.length },
       );
     }

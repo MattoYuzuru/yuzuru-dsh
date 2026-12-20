@@ -200,6 +200,8 @@ export class CashGuard {
     this.attentionState = attentionState;
     this._dailyCashByDay = new Map(); // YYYY-MM-DD -> number
     this._dailyBotCash = new Map(); // `${day}:${botId}` -> number
+    this._monthlyCashByMonth = new Map(); // YYYY-MM -> number
+    this.monthlyCapUsd = null;
     this._reservations = new Map(); // reservationId -> { day, botId, provider, billingTier, reservedUsd }
     this._reservationSeq = 1;
     this._persistChain = Promise.resolve();
@@ -265,8 +267,40 @@ export class CashGuard {
         }
       }
     }
+    const monthLedger = settings?.monthlySpendLedger;
+    if (monthLedger && typeof monthLedger === 'object') {
+      this._monthlyCashByMonth.clear();
+      for (const [monthKey, val] of Object.entries(monthLedger)) {
+        if (!/^\d{4}-\d{2}$/.test(monthKey)) continue;
+        const num = Number(val);
+        if (Number.isFinite(num) && num >= 0) this._monthlyCashByMonth.set(monthKey, Number(num.toFixed(6)));
+      }
+    }
+    const monthlyCap = Number(settings?.globalMaxUsdPerMonth);
+    this.monthlyCapUsd = settings?.globalMaxUsdPerMonth !== undefined && Number.isFinite(monthlyCap) && monthlyCap >= 0 ? monthlyCap : null;
     this._pruneOldDays(14);
+    this._pruneOldMonths(12);
     this._syncAttentionStateForDay(this._dayKey());
+  }
+
+  _pruneOldMonths(maxMonths = 12) {
+    const months = [...this._monthlyCashByMonth.keys()].sort((a, b) => a.localeCompare(b));
+    if (months.length > maxMonths) {
+      for (const m of months.slice(0, months.length - maxMonths)) this._monthlyCashByMonth.delete(m);
+    }
+  }
+
+  getMonthlyCashUsd(now = this.clock()) {
+    const monthKey = (now instanceof Date ? now : new Date(now)).toISOString().slice(0, 7);
+    return this._monthlyCashByMonth.get(monthKey) ?? 0;
+  }
+
+  toMonthlySpendLedger() {
+    this._pruneOldMonths(12);
+    const entries = [...this._monthlyCashByMonth.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-12);
+    const out = {};
+    for (const [month, val] of entries) out[month] = val;
+    return out;
   }
 
   toDailySpendLedger() {
@@ -298,8 +332,9 @@ export class CashGuard {
     if (!this.repository || typeof this.repository.saveSettings !== 'function') return;
     const dailySpendLedger = this.toDailySpendLedger();
     const dailyBotSpendLedger = this.toDailyBotSpendLedger();
+    const monthlySpendLedger = this.toMonthlySpendLedger();
     this._persistChain = this._persistChain
-      .then(() => this.repository.saveSettings({ dailySpendLedger, dailyBotSpendLedger }))
+      .then(() => this.repository.saveSettings({ dailySpendLedger, dailyBotSpendLedger, monthlySpendLedger }))
       .catch(() => {});
   }
 
@@ -322,6 +357,11 @@ export class CashGuard {
     if (billingTier === 'cash_api') {
       const curGlobal = this._dailyCashByDay.get(day) ?? 0;
       const curBot = this._dailyBotCash.get(`${day}:${botId}`) ?? 0;
+      const monthKey = day.slice(0, 7);
+      const curMonth = this._monthlyCashByMonth.get(monthKey) ?? 0;
+      if (this.monthlyCapUsd !== null && curMonth + est > this.monthlyCapUsd) {
+        return { ok: false, reason: `hard_monthly_usd_cap_exceeded:$${(curMonth + est).toFixed(2)}>$${this.monthlyCapUsd.toFixed(2)}`, reservationId: null, reservedUsd: 0, day };
+      }
       if (hardCapDailyUsd !== null && curGlobal + est > hardCapDailyUsd) {
         return { ok: false, reason: 'hard_daily_usd_cap_exceeded', reservationId: null, reservedUsd: 0, day };
       }
@@ -330,6 +370,8 @@ export class CashGuard {
       }
       this._dailyCashByDay.set(day, Number((curGlobal + est).toFixed(6)));
       this._dailyBotCash.set(`${day}:${botId}`, Number((curBot + est).toFixed(6)));
+      this._monthlyCashByMonth.set(monthKey, Number((curMonth + est).toFixed(6)));
+      this._pruneOldMonths(12);
       this._syncAttentionStateForDay(day);
     }
 
@@ -356,7 +398,11 @@ export class CashGuard {
       const nextBot = Math.max(0, Number(((this._dailyBotCash.get(botKey) ?? 0) + delta).toFixed(6)));
       this._dailyCashByDay.set(res.day, nextGlobal);
       this._dailyBotCash.set(botKey, nextBot);
+      const monthKey = res.day.slice(0, 7);
+      const nextMonth = Math.max(0, Number(((this._monthlyCashByMonth.get(monthKey) ?? 0) + delta).toFixed(6)));
+      this._monthlyCashByMonth.set(monthKey, nextMonth);
       this._pruneOldDays(14);
+      this._pruneOldMonths(12);
       this._syncAttentionStateForDay(res.day);
       this._persistLedgerAsync();
     }
@@ -372,7 +418,10 @@ export class CashGuard {
     this._dailyCashByDay.set(day, Number(((this._dailyCashByDay.get(day) ?? 0) + amount).toFixed(6)));
     const botKey = `${day}:${botId}`;
     this._dailyBotCash.set(botKey, Number(((this._dailyBotCash.get(botKey) ?? 0) + amount).toFixed(6)));
+    const monthKey = day.slice(0, 7);
+    this._monthlyCashByMonth.set(monthKey, Number(((this._monthlyCashByMonth.get(monthKey) ?? 0) + amount).toFixed(6)));
     this._pruneOldDays(14);
+    this._pruneOldMonths(12);
     this._syncAttentionStateForDay(day);
     this._persistLedgerAsync();
     return this.getDailyCashUsd(now);
@@ -514,6 +563,19 @@ export class CashGuard {
         reason: `hard_daily_usd_cap_exceeded:$${(todayCashUsd + est.marginalCashUsd).toFixed(2)}>$${cg.hardCapDailyUsd.toFixed(2)}`,
         ...est,
         todayCashUsd,
+      };
+    }
+
+    // Hard Monthly USD Cap (across day rollovers)
+    const monthCashUsd = this.getMonthlyCashUsd(now);
+    if (this.monthlyCapUsd !== null && monthCashUsd + est.marginalCashUsd > this.monthlyCapUsd) {
+      return {
+        allowed: false,
+        action: 'block',
+        reason: `hard_monthly_usd_cap_exceeded:$${(monthCashUsd + est.marginalCashUsd).toFixed(2)}>$${this.monthlyCapUsd.toFixed(2)}`,
+        ...est,
+        todayCashUsd,
+        monthCashUsd,
       };
     }
 

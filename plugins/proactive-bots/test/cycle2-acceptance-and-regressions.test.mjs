@@ -1355,7 +1355,7 @@ test('4. Credentials, BrowserAuth & LMS (H1-H4): AES-256-GCM 0600, wrong/deleted
       sealedVault: vault,
       cdpDriver: {
         async withOwnedTab() {
-          throw new Error('Failed to open isolated agent-chrome tab: ECONNREFUSED');
+          throw new Error('Failed to open isolated browser CLI tab: ECONNREFUSED');
         },
       },
     });
@@ -1377,7 +1377,7 @@ test('4. Credentials, BrowserAuth & LMS (H1-H4): AES-256-GCM 0600, wrong/deleted
       loginUrl: `https://${TEST_LMS_DOMAIN}/`,
       scriptPath: '/opt/test/lms-helper.py',
       storageStatePath: path.join(tmpDir, 'lms-storage-state.json'),
-      cdpUrl: 'http://127.0.0.1:9223',
+      cdpUrl: 'http://127.0.0.1:9777',
       execFileImpl: async (_bin, cliArgs) => {
         execCalls.push(cliArgs);
         return {

@@ -28,7 +28,8 @@ export const DEFAULT_INTEGRATIONS = Object.freeze({
     shellAllowlist: Object.freeze([]),
   }),
   browser: Object.freeze({
-    cdpUrl: 'http://127.0.0.1:9223',
+    // Browser automation is opt-in: no endpoint is contacted or launched by default.
+    cdpUrl: '',
     agentChromeBin: '',
   }),
   lms: Object.freeze({
@@ -276,12 +277,16 @@ export function parseIntegrationsOverrides(raw) {
   if (Object.keys(browser).length) {
     const sec = {};
     if (browser.cdpUrl !== undefined) {
-      const url = validateUrlField(browser.cdpUrl, 'integrations.browser.cdpUrl', { allowEmpty: false });
-      const parsed = new URL(url);
-      if (parsed.pathname && parsed.pathname !== '/') {
-        throw new ValidationError('Configuration field "integrations.browser.cdpUrl" must be an origin URL without a path');
+      const url = validateUrlField(browser.cdpUrl, 'integrations.browser.cdpUrl', { allowEmpty: true });
+      if (!url) {
+        sec.cdpUrl = '';
+      } else {
+        const parsed = new URL(url);
+        if (parsed.pathname && parsed.pathname !== '/') {
+          throw new ValidationError('Configuration field "integrations.browser.cdpUrl" must be an origin URL without a path');
+        }
+        sec.cdpUrl = parsed.origin;
       }
-      sec.cdpUrl = parsed.origin;
     }
     if (browser.agentChromeBin !== undefined) sec.agentChromeBin = commandField(browser.agentChromeBin, 'integrations.browser.agentChromeBin');
     if (Object.keys(sec).length) out.browser = sec;

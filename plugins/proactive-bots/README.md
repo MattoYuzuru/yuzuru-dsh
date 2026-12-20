@@ -22,7 +22,7 @@ binaries, model aliases, or timezones are baked into the source.
 - **Zero-leak Secret Vault** — AES-256-GCM website credentials in the host data directory
   (`0600`), secret handle bindings for bots, redaction of prompts/logs/events, and HITL browser
   login without exposing passwords to the model.
-- **Optional integrations** — local/remote browser automation over CDP (e.g. `agent-chrome`),
+- **Optional integrations** — local/remote browser automation over CDP (opt-in; disabled by default),
   an LMS/portal helper CLI, a local bridge/cloud endpoint, MCP server/scope integration, local
   Ollama, and an optional sessions CLI.
 - **Voice Call overlay** — optional real-time call UI with STT/TTS engine fallback
@@ -52,11 +52,11 @@ binaries, model aliases, or timezones are baked into the source.
   host config, `0600` vault files). Worker file access is gated by each bot manifest's
   `filesystem.mode`/`allowedRoots`/`deniedPaths`; empty roots confine a bot to the session
   workspace/plugin root, not the whole host.
-- **Shell:** the host never interpolates commands into a shell; LMS helper, `agent-chrome`,
+- **Shell:** the host never interpolates commands into a shell; LMS helper, optional browser CLI,
   sessions CLI and local TTS run via `execFile`/`spawn` with argv and `shell:false`. Bot shell
   tools run only when the manifest enables shell with an allowlist/workflow, and metacharacters
   are rejected for allowlisted commands in every mode.
-- **Browser / Computer Use:** optional CDP browser (`agent-chrome` binary path/name) and CUA
+- **Browser / Computer Use:** optional CDP browser (explicitly configured CDP URL and browser CLI path/name; disabled by default) and CUA
   operate through DSH/host tools. OS Accessibility/Screen Recording permissions for the helper
   app are granted by you; manifest allowed bundle IDs are enforced, and raw code CUA tools
   (`cua_run_code`/`cua`) are denied by the deterministic guard.
@@ -94,8 +94,8 @@ Then configure it for me (do not edit plugin source code):
 - Node ID: <optional id; defaults to system hostname>
 - Cloud bridge URL: <optional, e.g. http://127.0.0.1:3849>   (leave empty to disable)
 - Public cloud endpoint: <optional display URL>
-- Browser automation CDP URL: <default http://127.0.0.1:9223>
-- agent-chrome binary: <command on PATH or absolute path; empty uses "agent-chrome" from PATH>
+- Browser automation CDP URL: <optional CDP endpoint; leave empty to disable>
+- Browser CLI binary: <explicit command/path if you use HITL browser login; empty disables it>
 - LMS/portal helper: enabled=<yes/no>, domain=<host>, login URL=<https URL>, label=<name>,
   script path=<path to helper CLI>, python binary=<python3 or venv path>,
   storage-state path=<optional path>, CDP URL override=<optional>, SSO hosts=<comma-separated>
@@ -128,7 +128,7 @@ Open **Plugins → Dots** or **Settings → Dots** (also `Cmd/Ctrl+Shift+P` open
 5. **Integrations & Instance** — collapsible cards:
    - *Instance, Bridge & Workspace*: instance name, node ID, cloud bridge URL, display endpoint,
      workspace roots, default shell allowlist.
-   - *Browser Automation*: CDP URL and `agent-chrome` binary.
+   - *Browser Automation*: CDP URL and optional browser CLI binary (both disabled when empty).
    - *LMS / Portal Helper*: enable switch, domain, label, login URL, helper script path, Python
      binary, storage-state path, CDP override, allowed SSO hosts.
    - *MCP Scope & Server Allowlists*: Cordis scope service name, router config path, default and
@@ -160,8 +160,8 @@ with a `ValidationError` naming the field.
 | `identity.cloudEndpoint` | `""` | `DSH_DOTS_CLOUD_ENDPOINT` | Display-only endpoint |
 | `identity.workspaceRoots` | `[]` | `DSH_DOTS_WORKSPACE_ROOTS` | Comma list; allowed roots for new bots |
 | `identity.shellAllowlist` | `[]` | `DSH_DOTS_SHELL_ALLOWLIST` | Comma list; default command allowlist |
-| `browser.cdpUrl` | `http://127.0.0.1:9223` | `DSH_DOTS_CDP_URL` | Origin URL only (no path) |
-| `browser.agentChromeBin` | `""` | `DSH_DOTS_AGENT_CHROME_BIN` | Empty resolves `agent-chrome` via PATH |
+| `browser.cdpUrl` | `""` (disabled) | `DSH_DOTS_CDP_URL` | Opt-in origin URL only (no path); nothing is contacted until set |
+| `browser.agentChromeBin` | `""` (disabled) | `DSH_DOTS_AGENT_CHROME_BIN` | Explicit binary name/path; empty disables HITL browser launch (no implicit execution) |
 | `lms.enabled` | `false` | `DSH_DOTS_LMS_ENABLED` | Boolean |
 | `lms.domain` | `""` | `DSH_DOTS_LMS_DOMAIN` | Bare hostname |
 | `lms.label` | `""` | `DSH_DOTS_LMS_LABEL` | Display label |
@@ -197,8 +197,8 @@ with a `ValidationError` naming the field.
         workspaceRoots: ['/home/me/work']
         shellAllowlist: ['git', 'ls', 'node', 'npm']
       browser:
-        cdpUrl: 'http://127.0.0.1:9223'
-        agentChromeBin: ''          # or /home/me/.local/bin/agent-chrome
+        cdpUrl: ''                  # opt-in CDP endpoint URL; empty = disabled
+        agentChromeBin: ''          # explicit browser CLI binary/command; empty = disabled
       lms:
         enabled: false
         domain: ''
@@ -283,11 +283,11 @@ npm test               # unit/integration/security tests
 
 The live CDP story test skips automatically when no browser automation endpoint is reachable
 (set `DSH_DOTS_CDP_URL` to run it). Tests do not require any personal endpoint, portal, or local
-agent-chrome installation.
+browser CLI installation.
 
 ## Limitations
 
-- Configuration is trusted admin data: a helper script path, `agent-chrome` binary, or custom
+- Configuration is trusted admin data: a helper script path, optional browser CLI binary, or custom
   CDP/bridge URL you provide is intentionally executed/contacted. Only point them at software you
   trust, and validate remote endpoints use HTTPS/tunnels.
 - Step-up tokens are issued by the same owner-authorized session; they harden against replay and
