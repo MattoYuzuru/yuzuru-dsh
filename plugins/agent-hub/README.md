@@ -1,74 +1,76 @@
-# `@local/dsh-agent-hub` (`v0.3.4`)
+English | [Русский](README.ru.md)
 
-Агностичный плагин-хаб подписок, главных оркестраторов и сабагентов для **DeepSeek Harness `0.3.0-rc.1`**.
+# `@local/dsh-agent-hub` (`v0.3.7`)
 
-Заменяет разрозненные плагины (`@deepseek-ai/dsh-subagent-claude-code`, `@deepseek-ai/dsh-subagent-codex`, `@local/dsh-antigravity-acp`, `@local/dsh-llm-antigravity`) единым расширением с нативной формой настройки прямо внутри **Plugins → Agent Hub** (`plugins.bundle.config`) и секцией подписок в **Settings → Models** (`settings.models.footer`).
+An agnostic hub plugin for subscriptions, main orchestrators, and subagents for **DeepSeek Harness `0.3.0-rc.1`**.
 
-## Возможности (`v0.3.4`)
+It replaces the separate plugins (`@deepseek-ai/dsh-subagent-claude-code`, `@deepseek-ai/dsh-subagent-codex`, `@local/dsh-antigravity-acp`, `@local/dsh-llm-antigravity`) with a single extension that has a native configuration form right inside **Plugins → Agent Hub** (`plugins.bundle.config`) and a subscriptions section in **Settings → Models** (`settings.models.footer`).
 
-- **Любая подписка и любой агент** через 5 универсальных драйверов:
-  - `acp` — Agent Client Protocol (stdio JSON-RPC 2.0): Google Antigravity (`agy acp --sandbox` → Gemini 4 Hydrogen/Neon/Carbon, Orchestrator, Claude 5.5), Gemini CLI (`gemini --experimental-acp`), OpenCode (`opencode acp`) или любой кастомный ACP-агент.
-  - `claude-code` — Anthropic Claude Code CLI (`--include-partial-messages` живой стриминг без дублирования блоков, безопасная передача промптов и изображений через `stdin`, трассировка `tool_use`/`tool_result`, `--mcp-config` через приватный временный файл, LRU `--resume` с авто-восстановлением).
-  - `codex` — OpenAI Codex CLI (`codex app-server --stdio` JSON-RPC 2.0, сериализация ходов на сессию, восстановление после краша без потери истории, изображения `localImage`/`image`, интерактивные подтверждения через `ctx.approval.request()`, трассировка `commandExecution`/`fileChange`, учёт `cachedInputTokens`/`reasoningOutputTokens`).
-  - `openai-compat` — OpenAI-совместимые и Google Gemini API подписки (Z.AI GLM Coding Plan, DeepSeek API, OpenRouter, OpenAI API, Gemini API, Ollama/vLLM): мультимодальные изображения (`image_url` / `inlineData`), заголовок `x-goog-api-key` (без ключа в URL), `generationConfig.thinkingConfig`, `max_completion_tokens`, сохранение `reasoning_content` при interleaved tool calling, параллельные tool calls через `StreamBlockWriter`. **Примечание:** в роли сабагента HTTP API выполняет stateless single-turn запрос без локальных файловых/shell инструментов — передавайте нужный контекст прямо в промпте.
-  - `cli-exec` — произвольный локальный CLI-агент (`stdin` или аргумент, `text` или `jsonl` в обеих ролях с дочитыванием последней строки на EOF и полным `env`/timeout в `probe`).
-- **Сохранение живых сессий при hot-reload**:
-  - При любом изменении конфигурации (`configEditor.edit` / `cordis.patch.yml`) активные сессии, запущенные ходы и незавершённые OAuth-логины сохраняются бесшовно; при изменении runtime-параметров конкретного провайдера активные ходы мягко завершаются (`drainAndDispose`) вместо обрыва с `exit code none, signal none`.
-- **Строгая политика песочницы (`ctx.sandboxPolicy` + `ctx.approval`)**:
-  - Полный обход песочницы/подтверждений включается в режиме `auto` **только** когда сессия одновременно находится в `sandbox: danger-full-access` и `approval: never`; режимы `read-only` и `workspace-write` строго соблюдаются во всех CLI-драйверах.
-- **Мгновенный старт без блокировки окна DSH**:
-  - `apply()` не запускает CLI-процессы при загрузке (0 spawn'ов на старте), мгновенно гидрирует каталог моделей из дискового кэша (`~/.dsh/cache/agent-hub/catalogs.json`), обновляет устаревшие каталоги отложенно в фоне и предпочитает стабильные релизы `codex` над alpha/prerelease сборками без синхронного `execFileSync`.
-- **Удобный UI и безопасные секреты**:
-  - Независимая блокировка кнопок по каждому провайдеру, парсер аргументов с учётом кавычек, двухшаговое подтверждение удаления, расширенные поля (`permissions`, `subagentPermission`, `permissionMode`, `includeClaude`, `subagentMcpServers`, `apiStyle`, `env`, `mcpServers`).
-  - API-ключи хранятся исключительно через `ctx.credentials` (никогда не попадают в `cordis.patch.yml`).
+## Features (`v0.3.7`)
 
-## Проверка и тесты
+- **Any subscription and any agent** through 5 universal drivers:
+  - `acp` — Agent Client Protocol (stdio JSON-RPC 2.0): Google Antigravity (`agy acp --sandbox` → Gemini 4 Hydrogen/Neon/Carbon, Orchestrator, Claude 5.5), Gemini CLI (`gemini --experimental-acp`), OpenCode (`opencode acp`), or any custom ACP agent.
+  - `claude-code` — Anthropic Claude Code CLI (`--include-partial-messages` live streaming without duplicate blocks, safe prompt and image delivery through `stdin`, `tool_use`/`tool_result` tracing, `--mcp-config` through a private temporary file, LRU `--resume` with automatic recovery).
+  - `codex` — OpenAI Codex CLI (`codex app-server --stdio` JSON-RPC 2.0, per-session turn serialization, crash recovery without losing history, `localImage`/`image` attachments, interactive approvals through `ctx.approval.request()`, `commandExecution`/`fileChange` tracing, `cachedInputTokens`/`reasoningOutputTokens` accounting).
+  - `openai-compat` — OpenAI-compatible and Google Gemini API subscriptions (Z.AI GLM Coding Plan, DeepSeek API, OpenRouter, OpenAI API, Gemini API, Ollama/vLLM): multimodal images (`image_url` / `inlineData`), `x-goog-api-key` header (no key in the URL), `generationConfig.thinkingConfig`, `max_completion_tokens`, preserving `reasoning_content` across interleaved tool calling, and parallel tool calls through `StreamBlockWriter`. **Note:** as a subagent, an HTTP API route performs a stateless single-turn request without local file/shell tools — pass the necessary context directly in the prompt.
+  - `cli-exec` — arbitrary local CLI agent (`stdin` or argument, `text` or `jsonl` in both roles with draining the last line on EOF, and full `env`/timeout support in `probe`).
+- **Keeping live sessions alive across hot reload**:
+  - On any configuration change (`configEditor.edit` / `cordis.patch.yml`), active sessions, running turns, and unfinished OAuth logins are preserved seamlessly; when runtime parameters of a specific provider change, active turns drain gracefully (`drainAndDispose`) instead of being cut off with `exit code none, signal none`.
+- **Strict sandbox policy (`ctx.sandboxPolicy` + `ctx.approval`)**:
+  - Full sandbox/approval bypass is enabled in `auto` mode **only** when the session is in both `sandbox: danger-full-access` and `approval: never`; `read-only` and `workspace-write` modes are strictly enforced in all CLI drivers.
+- **Instant startup without blocking the DSH window**:
+  - `apply()` does not launch CLI processes at load (0 spawns at startup), hydrates the model catalog instantly from the disk cache (`~/.dsh/cache/agent-hub/catalogs.json`), refreshes stale catalogs lazily in the background, and prefers stable `codex` releases over alpha/prerelease builds without synchronous `execFileSync`.
+- **Convenient UI and safe secrets**:
+  - Per-provider independent button locking, a quote-aware argument parser, two-step delete confirmation, and extended fields (`permissions`, `subagentPermission`, `permissionMode`, `includeClaude`, `subagentMcpServers`, `apiStyle`, `env`, `mcpServers`).
+  - API keys are stored exclusively through `ctx.credentials` (they never end up in `cordis.patch.yml`).
+
+## Verification and tests
 
 ```bash
-npm run check      # синтаксическая проверка всех JS/MJS файлов
-npm test           # модульные и интеграционные тесты
-npm run test:e2e   # реальные E2E-тесты с дочерними процессами и локальными HTTP/SSE серверами
-npm run bench      # замер производительности старта, бинарников и параллельных проверок
+npm run check      # syntax check of all JS/MJS files
+npm test           # unit and integration tests
+npm run test:e2e   # real E2E tests with child processes and local HTTP/SSE servers
+npm run bench      # benchmark for startup, binaries, and parallel checks
 ```
 
-Подробнее об архитектуре и изменении контракта изображений в DeepSeek Harness `0.3.0-rc.1` см. [ARCHITECTURE.md](./ARCHITECTURE.md).
+For architecture details and the image contract change in DeepSeek Harness `0.3.0-rc.1`, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
-### Синхронизация каталогов
+### Catalog sync
 
-В Plugins → Agent Hub включите автовыбор CLI или закрепите путь вручную.
-При запуске плагин использует кэш. Каждые десять минут он проверяет обновления.
-«Обновить модели» запускает проверку вручную.
+In Plugins → Agent Hub, enable automatic CLI selection or set the path manually.
+At startup the plugin uses its cache. Every ten minutes it checks for updates.
+“Refresh models” starts a check manually.
 
-В разделе «Каталоги API» можно подключить OpenAI, Qwen Token Plan и Kimi Coding.
-Встроенный адаптер pi-ai обслуживает запросы. Agent Hub получает список у
-провайдера и сохраняет изменения через ConfigEditor. OpenAI использует Responses.
-В списке остаётся последняя модель каждого семейства GPT-6 и новее. Старые
-версии можно закрепить через «Другие модели». Qwen и Kimi сохраняют настроенные
-модели и добавляют найденные текстовые модели. У новых моделей стоит проверить
-лимиты и возможности в настройках, так как API может вернуть только идентификатор.
-Приостановка сохраняет последний список. Для других совместимых сервисов выберите
-Custom OpenAI-Compatible API и задайте адрес сервиса и ключ.
+In the API catalogs section you can connect OpenAI, Qwen Token Plan, and Kimi for Coding.
+The built-in pi-ai adapter serves the requests. Agent Hub fetches the list from the
+provider and saves changes through ConfigEditor. OpenAI uses Responses.
+The list keeps the latest model of each GPT-6 and newer family. Older
+versions can be pinned through “Additional models”. Qwen and Kimi keep the configured
+models and add discovered text models. For new models, check the limits and capabilities
+in the settings, because the API may return only an identifier.
+Pausing sync keeps the last list. For other compatible services, choose
+Custom OpenAI-Compatible API and set the service URL and key.
 
-### Планирование в чате
+### Chat planning
 
-| Маршрут | Штатное ревью DSH |
+| Route | Native DSH review |
 | --- | --- |
-| Codex app-server 0.177.4 и последующие патчи 0.177 | Если DSH открыл ревью, структурированный ответ передаётся в `exit_plan_mode` напрямую или через объявленный SDK `run_code`. |
-| OpenAI-compatible | Существующий цикл инструментов DSH. |
-| ACP, Claude Code, CLI и несовместимые конфигурации Codex | Agent Hub сообщает об ограничении до запуска модели. Выход вручную через `/plan off`. |
+| Codex app-server 0.177.4 and later 0.177 patches | If DSH has opened a review, the structured response is passed to `exit_plan_mode` directly or through the declared `run_code` SDK. |
+| OpenAI-compatible | The existing DSH tool loop. |
+| ACP, Claude Code, CLI, and incompatible Codex configurations | Agent Hub reports the limitation before starting the model. Exit manually with `/plan off`. |
 
-Codex планирует в потоке с песочницей `read-only`. После Approve агент видит подтверждение только после записи выхода из режима в DSH. При Keep planning он получает замечания и может отправить новый план. Закрытое, прерванное или недостоверное ревью завершает шаг. Песочница Codex применяется к исполнению команд и файловым операциям. Для местных MCP-подключений действуют отдельные политики.
+Codex plans in a thread with a `read-only` sandbox. After Approve, the agent sees the confirmation only after the plan-mode exit has been written in DSH. On Keep planning, it receives the feedback and can send a new plan. A closed, interrupted, or unverified review ends the step. The Codex sandbox applies to command execution and file operations. Local MCP connections have separate policies.
 
-### Intelligent UI (с 0.3.4)
+### Intelligent UI (since 0.3.4)
 
-Если установлен плагин Intelligent UI, его инструкция по графикам, схемам и калькуляторам автоматически передаётся всем внешним маршрутам: ACP (Antigravity, Gemini CLI), Claude Code, Codex и CLI-агентам, включая маршруты, добавленные позже. Ничего включать не нужно. Передаётся только активная именованная секция плагина: если выключить плагин, передача прекращается везде. OpenAI-compatible маршруты получают системную подсказку DSH напрямую.
+If the Intelligent UI plugin is installed, its instruction for charts, diagrams, and calculators is passed automatically to all external routes: ACP (Antigravity, Gemini CLI), Claude Code, Codex, and CLI agents, including routes added later. Nothing needs to be enabled. Only the plugin’s active named section is forwarded: if the plugin is disabled, forwarding stops everywhere. OpenAI-compatible routes receive the DSH system prompt directly.
 
-Чтобы отключить подсказки для одного маршрута, снимите флажок «Intelligent UI: графики, схемы и калькуляторы в чате» в его параметрах (в конфигурации: `intelligentUi: false`). ACP и Claude Code получают инструкцию один раз за сессию агента и повторно, если она изменилась. CLI-агенты без состояния получают её в каждом ходе. Codex, как и в 0.3.3, получает её в каждом ходе, но теперь без отдельного флажка. Если раньше общая инструкция добавлялась кнопкой «Добавить в Agent Hub», её официальный текст не дублируется.
+To disable the guidance for one route, clear the “Intelligent UI: charts, diagrams and calculators in chat” checkbox in its settings (in configuration: `intelligentUi: false`). ACP and Claude Code receive the instruction once per agent session and again if it changes. Stateless CLI agents receive it on every turn. Codex, as in 0.3.3, receives it on every turn, but now without a separate checkbox. If the shared instruction was previously added with the “Add to Agent Hub” button, its official text is not duplicated.
 
-Для `run_code` Agent Hub собирает фиксированный вызов SDK из проверенных аргументов. В режиме PTC с сохраняемым состоянием автоматические действия доступны, пока с момента активации сессии запускались только проверенные вызовы моста. После другого инструмента или произвольного кода используйте новую сессию либо Standard. Решение проверяется по вложенному вызову в журнале DSH.
+For `run_code`, Agent Hub builds a fixed SDK call from validated arguments. In stateful PTC mode, automatic actions are available as long as only validated bridge calls have run since the session was activated. After another tool or arbitrary code, use a new session or Standard. The decision is verified against the nested call in the DSH log.
 
-### Цели и настройки
+### Goals and settings
 
-В разделе делегирования Agent Hub можно включить «Разрешить /go <цель> как короткую запись /goal» и сохранить настройки. Флаг конфигурации `goalAlias` по умолчанию выключен. Для управления используйте штатные `/goal pause`, `/goal resume`, `/goal edit`, `/goal clear`. Пустой `/go` не принимает план. При совпадении имени с уже зарегистрированной командой она сохраняет приоритет.
+In the Agent Hub delegation section, you can enable “Enable `/go <objective>` as a shortcut for `/goal`” and save the settings. The `goalAlias` configuration flag is off by default. Use the standard `/goal pause`, `/goal resume`, `/goal edit`, and `/goal clear` controls. An empty `/go` is rejected. If the name matches an already registered command, that command keeps priority.
 
-Маршрут Codex использует DSH `get_goal` и `update_goal` через реестр инструментов текущего шага. Применяются текущий идентификатор, версия и ограничения цели. Если автоматический раунд не может безопасно вызвать инструмент, автоматическое продолжение останавливается. Обычная переписка остаётся доступна. 
+The Codex route uses DSH `get_goal` and `update_goal` through the current step’s tool registry. The current goal identifier, revision, and constraints are enforced. If an automatic round cannot safely call the tool, automatic continuation stops. Ordinary chat remains available.

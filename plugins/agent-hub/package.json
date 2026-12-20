@@ -25,6 +25,7 @@
     "docs",
     "icon.svg",
     "README.md",
+    "README.ru.md",
     "ARCHITECTURE.md"
   ],
   "engines": {
