@@ -10846,7 +10846,11 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function InlineModelSwitcher({ bot, manifest, store, t, onClose }) {
+    function modelOptionsFor(snap) {
+      return Array.isArray(snap.routing?.routes) ? snap.routing.routes : DEFAULT_MODEL_OPTIONS;
+    }
+
+    function InlineModelSwitcher({ bot, manifest, routeOptions, store, t, onClose }) {
       const routing = manifest?.modelRouting ?? {};
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy ?? bot.billingPolicy ?? 'subscription_first');
       const [tier, setTier] = useState(routing.tier ?? 'auto');
@@ -10869,7 +10873,6 @@ window.__ModuleLoader__.load({
         ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}`
         : (routing.primary ? `${routing.primary.provider}/${routing.primary.model}` : bot.primaryRoute || '—');
 
-      const routeOptions = Array.isArray(snap.routing?.routes) ? snap.routing.routes : DEFAULT_MODEL_OPTIONS;
       const groupedModels = [
         { label: t('switcher.groupSub'), items: routeOptions.filter(o => o.billing === 'SUB') },
         { label: t('switcher.groupLocal'), items: routeOptions.filter(o => o.billing === 'LOCAL') },
@@ -11931,7 +11934,10 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dots-model-chip-name' }, activeModelShort),
                 h(SmallIcon, { kind: 'chevron', size: 12 })),
               switcherOpen
-                ? h(InlineModelSwitcher, { bot, manifest, store, t, onClose: () => setSwitcherOpen(false) })
+                ? h(InlineModelSwitcher, {
+                    bot, manifest, routeOptions: modelOptionsFor(snap), store, t,
+                    onClose: () => setSwitcherOpen(false),
+                  })
                 : null)),
 
           // Center: Clickable Mascot + Bot Name pill (opens Right Panel Bot Profile!)
@@ -12857,7 +12863,7 @@ window.__ModuleLoader__.load({
               disabled: busy,
               onClick: () => void applyModel('auto'),
             }, h('span', null, t('config.autoRoute')), h(Badge, { tone: 'accent' }, 'AUTO')),
-            ...(Array.isArray(snap.routing?.routes) ? snap.routing.routes : DEFAULT_MODEL_OPTIONS).map((o) => {
+            ...modelOptionsFor(snap).map((o) => {
               const full = `${o.provider}/${o.model}`;
               return h('button', {
                 key: full,

@@ -899,6 +899,36 @@ test('2b. BotChatCanvas renders Reply button only on eligible messages and keeps
   assert.equal(deliveryReactions.length, 1, 'proactive delivery must keep DeliveryReactionBar');
 });
 
+test('BotChatCanvas opens Auto before routes load and pins a model from the updated snapshot', async () => {
+  const { plugin, beginRender } = loadClientPluginWithHooks();
+  const { store, t } = createBootstrappedStore(plugin);
+  const calls = [];
+  store.switchRouting = async body => { calls.push(body); };
+  const render = () => {
+    beginRender();
+    return plugin.BotChatCanvas({ bot: BOT_A, store, snap: store.getSnapshot(), t });
+  };
+
+  const [chip] = collectNodes(render(), n => hasClass(n, 'dots-model-chip'));
+  assert.ok(flattenText(chip).includes('Auto'));
+  chip.props.onClick();
+  assert.equal(renderWithComponents(render(), n => n.props.role === 'dialog').length, 1);
+  assert.equal(calls.length, 0);
+
+  const route = { provider: 'test', model: 'alpha', label: 'Alpha', billing: 'SUB' };
+  store.setState(prev => ({ ...prev, routing: { ...prev.routing, routes: [route] } }));
+  const [option] = renderWithComponents(render(), n => hasClass(n, 'dots-engine-opt'));
+  assert.ok(flattenText(option).includes(route.label));
+  option.props.onClick();
+  await flushMicrotasks();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].botId, BOT_A.id);
+  assert.equal(calls[0].action, 'pin');
+  assert.equal(calls[0].target.provider, route.provider);
+  assert.equal(calls[0].target.model, route.model);
+  assert.equal(renderWithComponents(render(), n => n.props.role === 'dialog').length, 0);
+});
+
 // ---------------------------------------------------------------------------
 // 3. Composer Reply Preview, Escape, POST replyTo, Optimistic/Persisted Quotes, Jump
 // ---------------------------------------------------------------------------
