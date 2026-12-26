@@ -11,12 +11,12 @@ const ACTIONS = [
   ['paste', /^(?:paste|pasted|вставить|вставлено)(?: |$)/u, 'Check destination before pasting {{item}}', 'Проверить место вставки {{item}}'],
   ['download', /^(?:download|downloaded|скачать|скачано)(?: |$)/u, 'Check the download for {{file}}', 'Проверить загрузку {{file}}'],
   ['upload', /^(?:upload|uploaded|загрузить|загружено)(?: |$)/u, 'Review {{file}} before uploading', 'Проверить {{file}} перед отправкой на сервер'],
-  ['create', /^(?:create|created|new (?:file|project|folder|message|document|tab|draft|item|sheet|task|event|note|report)|создать|создано)(?: |$)/u, 'Prepare a draft for {{item}}', 'Подготовить черновик для {{item}}'],
+  ['create', /^(?:create|created|new (?:file|project|folder|message|document|tab|draft|item|sheet|task|event|note|report)|создать|создано|новое (?:письмо|сообщение|окно)|новый (?:файл|документ|проект)|новая (?:папка|запись|задача))(?: |$)/u, 'Prepare a draft for {{item}}', 'Подготовить черновик для {{item}}'],
   ['save', /^(?:save|saved|сохранить|сохранено)(?: |$)/u, 'Check destination {{file}} before saving', 'Проверить путь {{file}} перед сохранением'],
   ['send', /^(?:send|sent|publish|published|отправить|отправлено|опубликовать|опубликовано)(?: |$)/u, 'Verify {{recipient}} and stop before sending', 'Проверить адресата {{recipient}} и остановиться перед отправкой'],
   ['delete', /^(?:delete|deleted|remove|removed|move to trash|удалить|удалено|переместить в корзину)(?: |$)/u, 'Identify {{item}} and stop before deletion', 'Уточнить {{item}} и остановиться перед удалением'],
-  ['open', /^(?:open(?: (?:file|folder|document|in|project|link|report|with|recent|image|attachment|window|tab|settings)|$)|opened|открыть|открыто)(?: |$)/u, 'Locate {{item}} and check its contents', 'Найти {{item}} и проверить содержимое'],
-  ['review', /^(?:review|preview|проверить|просмотр|предварительный просмотр)(?: |$)/u, 'Review {{item}} against the expected result', 'Сверить {{item}} с ожидаемым результатом'],
+  ['open', /^(?:open(?: (?:in|with|recent)| (?:file|folder|document|project|link|report|image|attachment|window|tab|settings|photo|video|spreadsheet)$|$)|opened|открыть|открыто)(?: |$)/u, 'Locate {{item}} and check its contents', 'Найти {{item}} и проверить содержимое'],
+  ['review', /^(?:review|preview|quick look|проверить|просмотр|просмотреть|предварительный просмотр|быстрый просмотр)(?: |$)/u, 'Review {{item}} against the expected result', 'Сверить {{item}} с ожидаемым результатом'],
   ['window', /./su, 'Check the active view and expected state', 'Проверить открытое окно и его состояние'],
 ];
 const sensitive = /password|passphrase|passcode|парол|секрет|одноразов|код подтверждения|token|токен|api[ _-]?key|bearer|private[ _-]?key|secret|cookie|authorization|2fa|otp\b|keychain|bitwarden|keepass|lastpass|vault|связка ключей|[a-z][\w+.-]*:\/\/|www\.|@|[a-z0-9_-]{28,}|(?:\d[\s()+-]*){7}|\/(?:users|home|private)\/|[\u0000-\u001f\u007f\p{Cf}]/iu;
@@ -38,7 +38,7 @@ export function safeText(raw, max, redactor) {
 const latin = { а: 'a', с: 'c', е: 'e', і: 'i', к: 'k', о: 'o', р: 'p', ѕ: 's', х: 'x', у: 'y', '0': 'o' };
 const cyrillic = { a: 'а', c: 'с', e: 'е', k: 'к', o: 'о', p: 'р', x: 'х', y: 'у', '0': 'о' };
 function controlLabel(text) {
-  const clean = text.split(/[›»→>]/u).at(-1).replace(/([a-z])I(?=[a-z])/gu, '$1l')
+  const clean = text.split(/[›»→>]/u).at(-1).replace(/\s*[⌘⌥⇧⌃]+[\p{L}\d]$/u, '').replace(/([a-z])I(?=[a-z])/gu, '$1l')
     .toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim();
   const compact = /^(?:\p{L} ){2,}\p{L}$/u.test(clean) ? clean.replaceAll(' ', '') : clean;
   return compact.replace(/[\p{L}0]+/gu, word => {
@@ -52,16 +52,18 @@ function classify(text) {
   return ACTIONS.find(([_, re]) => re.test(clean)) ?? ACTIONS.at(-1);
 }
 
+const failedCue = /(?:^| )(?:unavailable|disabled|failed|cancelled|error|ошибка|недоступно|отменено|не удалось)(?: |$)/u;
+const proseCue = /(?:^| )(?:before|after|when|without|must|unless|because|if|перед|после|когда|если|чтобы|следует|нужно)(?: |$)/u;
+const outcomeCue = /^(?:[a-z]+ed|sent|[а-яё]+но)(?: |$)| (?:complete|completed|finished|successful|завершен[ао]?|успешно)(?: |$)/u;
+
 function classifyControls(lines) {
   const confirmations = new Set(), controls = new Set();
-  for (const raw of lines) {
+  for (const raw of lines.flatMap(line => line.split(/[|•·/]/u))) {
     const label = controlLabel(raw);
-    if (!label || label.split(' ').length > 6 ||
-        /(?:^| )(?:unavailable|disabled|failed|cancelled|error|ошибка|недоступно|отменено|не удалось)(?: |$)/u.test(label)) continue;
+    if (!label || label.split(' ').length > 6 || failedCue.test(label) || proseCue.test(label)) continue;
     const candidate = ACTIONS.find(([_, re]) => re.test(label));
     if (!candidate || candidate[0] === 'window') continue;
-    const confirmed = /^(?:[a-z]+ed|sent|[а-яё]+но)(?: |$)| (?:complete|completed|successful|завершен[ао]?|успешно)(?: |$)/u.test(label);
-    (confirmed ? confirmations : controls).add(candidate);
+    (outcomeCue.test(label) ? confirmations : controls).add(candidate);
   }
   // An outcome cue is stronger than a toolbar item. If multiple conflicting
   // controls remain, do not pick whichever happened to come first in the map.

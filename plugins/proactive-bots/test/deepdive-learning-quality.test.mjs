@@ -326,7 +326,8 @@ test('DeepDive challenge traces — fresh bilingual workflows with distractors a
     else differences.push({ app, locale, got });
   }
   t.diagnostic(JSON.stringify({ correct, predicted, total, neutral, exact, workflows: challenge.length, differences }));
-  assert.ok(correct >= 40 && correct / predicted >= 40 / 42 && exact >= 5);
+  assert.ok(correct >= 46 && exact >= 10, 'Lost ordered steps or complete workflows');
+  assert.equal(predicted, correct, 'Spurious or misordered action');
 });
 
 test('DeepDive never recalls a weaker cloud alternative when a stronger local-only match exists', async () => {
