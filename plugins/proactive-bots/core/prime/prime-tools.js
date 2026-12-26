@@ -242,6 +242,7 @@ export function createPrimeToolHandlers(services) {
           nextFireAt: nextFire,
           avatarSeed: b.avatarSeed ?? null,
           avatarStyle: b.avatarStyle ?? 'auto',
+          accentColor: b.accentColor ?? null,
           todayUsd: cashGuard.getBotDailyCashUsd(b.id),
           pendingApprovals: pendingApprovals.filter(a => a.botId === b.id).length,
           revision: b.revision,

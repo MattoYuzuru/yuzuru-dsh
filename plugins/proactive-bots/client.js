@@ -13214,6 +13214,7 @@ function DotsPerformanceSettings({ store, t }) {
       const titles = {
         reflex: tr('Quick reply', 'Быстрый ответ'), worker: tr('Main request', 'Основной запрос'),
         calculation: tr('Calculation', 'Расчёт'),
+        carry: tr('Transferred chat', 'Перенесённый диалог'),
         form: tr('Card', 'Генерация карточки'), cardReply: tr('Selection', 'Ответ на выбор'),
         lane: tr('Subtask', 'Подзадача'), synthesis: tr('Synthesis', 'Общий ответ'),
         verification: tr('Verification', 'Проверка'), triage: tr('Triage', 'Оценка события'),
@@ -13225,18 +13226,18 @@ function DotsPerformanceSettings({ store, t }) {
         h('span', null, label), h('strong', null, value), h('small', null, note));
       const section = (name, children) => h('section', { className: 'dots-card dp-sheet' },
         h('h3', { className: 'dots-card-title' }, name), ...children);
-      const stage = ([label, entry]) => {
+      const stage = ([label, entry], stamp = ms) => {
         if (!entry) return null;
         const total = (entry.count || 0) + (entry.failed || 0);
         const ratio = total ? Math.round(entry.withinTarget / total * 100) : null;
         return h('div', { key: label, className: 'dp-row' },
-          h('div', { className: 'dp-name' }, label, h('small', null, tr('Goal ', 'Цель ') + ms(entry.targetMs))),
+          h('div', { className: 'dp-name' }, label, h('small', null, tr('Goal ', 'Цель ') + stamp(entry.targetMs))),
           total ? h('div', { className: 'dp-chart' },
             h('div', { className: 'dp-track', 'aria-hidden': true },
               h('i', { style: { width: ratio + '%', background: ratio < 90 ? 'var(--dsw-alias-label-secondary)' : 'var(--dots-accent-text)' } })),
             h('small', null, tr('Within target ', 'В срок ') + entry.withinTarget + '/' + total))
             : h('small', null, tr('No samples', 'Нет замеров')),
-          h('div', { className: 'dp-end' }, ms(entry.p50Ms), h('small', null, 'P95 ' + ms(entry.p95Ms))));
+          h('div', { className: 'dp-end' }, stamp(entry.p50Ms), entry.p95Ms != null && h('small', null, 'P95 ' + stamp(entry.p95Ms))));
       };
       const feedback = data?.chat?.feedback;
       const heading = h('div', { className: 'dp-head' },
@@ -13259,6 +13260,9 @@ function DotsPerformanceSettings({ store, t }) {
           .dots-perf .dp-track i {display:block;border-radius:4px;height:4px}
           .dots-perf .dp-end {text-align:end}
           .dots-perf .dp-end small {white-space:nowrap}
+          .dots-perf .dp-voice {min-width:0;font-size:12px;overflow-wrap:anywhere}
+          .dots-perf .dp-voice summary {cursor:pointer;font-weight:600}
+          .dots-perf .dp-voice[open] summary {margin-bottom:10px}
           .dots-perf .dp-copy {font-size:12px;color:var(--dsw-alias-label-secondary)}
           @container (max-width:370px) {
             .dots-perf .dp-row {grid-template-columns:minmax(0,1fr) auto;gap:5px 9px}
@@ -13285,8 +13289,9 @@ function DotsPerformanceSettings({ store, t }) {
           h('div', { className: 'dp-copy' }, !feedback?.count && !cols.length && !data.timings.local?.count
             ? tr('Send a message or try /poll to start measuring.', 'Отправьте сообщение или попробуйте /опрос, чтобы получить первые замеры.')
             : tr('Chat errors · ', 'Ошибки в чате · ') + data.chat.failed + tr('   Fast path timeouts · ', '   Таймауты быстрого ответа · ') + data.chat.timedOut)),
-        data && section(tr('Chat & cards', 'Чат и карточки'), rows.map(stage)),
-        data && section(tr('Parallel work', 'Параллельная работа'), parallel.map(stage)),
+        data && section(tr('Chat & cards', 'Чат и карточки'), rows.map(row => stage(row))),
+        data?.voice && h(DotsVoicePerformance, { voice:data.voice, tr, fmt, stage, headline }),
+        data && section(tr('Parallel work', 'Параллельная работа'), parallel.map(row => stage(row))),
         data?.browser?.maxTasks > 0 && section(tr('Background browser', 'Фоновый браузер'), [
           h('div', { className: 'dp-grid' },
             headline('CPU', data.browser.cpuPercent == null ? '—' : data.browser.cpuPercent + '%',
@@ -13314,6 +13319,106 @@ function DotsPerformanceSettings({ store, t }) {
         data && h('div', { className: 'dp-copy' }, tr(
           'Local goals cover the last 128 samples per track until restart. The median is the typical successful time. P95 covers 95% of successes. Small samples vary. The first update can be a status, the first model text is measured separately. No message content is recorded here.',
           'Цели заданы в Dots. Храним до 128 замеров на группу до перезапуска, без текста сообщений. Справа указаны медиана и время, за которое завершились 95% успешных запросов. При малом числе замеров значения нестабильны. Первым откликом может быть статус. Текст от модели замеряется отдельно.')));
+    }
+
+    function DotsVoicePerformance({ voice, tr, fmt, stage, headline }) {
+      const timing = voice.timing;
+      const engine = id => id === 'other' ? tr('Other engine', 'Другой движок')
+        : id === 'browser-webspeech' ? tr('System voice', 'Системный голос')
+        : (typeof DEFAULT_TTS_ENGINES !== 'undefined' && DEFAULT_TTS_ENGINES.find(e => e.id === id)?.label) || id;
+      const duration = n => n == null ? '—' : n < 1000
+        ? (n < 10 ? '<10' : fmt(Math.round(n / 10) * 10)) + tr(' ms', ' мс')
+        : fmt(Math.round(n / 100) / 10) + tr(' s', ' с');
+      const samples = item => tr('samples · ', 'замеров · ') + fmt(item.count);
+      const value = (label, item) => headline(label, duration(item.p50Ms), samples(item));
+      const failures = voice.recognitionErrors + voice.answerErrors + voice.synthesisErrors + voice.playbackErrors;
+      const reasons = {
+        manual: tr('Selected manually', 'Выбор в звонке'),
+        retry: tr('Local retry requested', 'Запрошен повтор локально'),
+        policy: tr('Selection blocked by the local-only setting', 'Выбор запрещён локальным режимом'),
+        memory: tr('Insufficient memory. Used the backup engine', 'Не хватило памяти. Включён запасной движок'),
+        blocked: tr('Selection blocked by the memory limit', 'Выбор отклонён из-за лимита памяти'),
+        rate: tr('Provider limit. Used the backup engine', 'Лимит провайдера. Включён запасной движок'),
+        unavailable: tr('Preferred engine unavailable. Used the backup', 'Выбранный движок недоступен. Включён запасной'),
+        local: tr('Local-only mode. Used a local engine', 'Локальный режим. Включён местный движок'),
+      };
+      const measurements = [
+        [tr('End-of-speech pause', 'Ожидание конца фразы'), timing.endpoint],
+        [tr('Recognition', 'Распознавание'), timing.recognition],
+        [tr('After recognition to first phrase', 'После распознавания до фразы'), timing.preparation],
+        [tr('Final input to first phrase', 'От приёма до первой фразы'), timing.reply],
+        [tr('Phrase to first audio', 'От фразы до аудио'), timing.synthesis],
+        [tr('Final input to first audio', 'От приёма до аудио'), timing.audio],
+        [tr('Last speech to audio received', 'От речи до получения аудио'), timing.received],
+        [tr('Player startup', 'Запуск плеера'), timing.output],
+        [tr('Last speech to playback', 'От речи до воспроизведения'), timing.started],
+      ];
+      const slow = [
+        [timing.endpoint, tr('The pause detector is waiting longer. Check the long pauses option.',
+          'Дольше ждём конца фразы. Проверьте настройку длинных пауз.')],
+        [timing.recognition, tr('Speech recognition is over budget. Try a lighter recognition model.',
+          'Распознавание занимает больше времени. Попробуйте менее требовательную модель распознавания.')],
+        [timing.preparation, tr('Preparing the first phrase takes longer. Check the fast model in the call.',
+          'Первая фраза готовится долго. Проверьте быструю модель в звонке.')],
+        [timing.synthesis, tr('Generating audio takes longer. Compare voice engines below.',
+          'Синтез занимает много времени. Сравните движки ниже.')],
+        [timing.output, tr('The player starts slowly after delivery. Check the output device or system voice.',
+          'Плеер долго запускается. Проверьте устройство вывода или системный голос.')],
+      ].filter(([item]) => item.count >= 3 && item.p50Ms > item.targetMs)
+        .sort(([a],[b]) => (b.p50Ms - b.targetMs) - (a.p50Ms - a.targetMs))[0];
+      const summary = [
+        tr('Interruptions ', 'Перебиваний ') + fmt(voice.interruptions),
+        tr('Errors ', 'Ошибок ') + fmt(failures),
+        tr('Unconfirmed starts ', 'Без подтверждения старта ') + fmt(voice.unconfirmed),
+      ].join(' · ');
+      const detail = [
+        tr('Recognition ', 'Распознавание ') + fmt(voice.recognitionErrors),
+        tr('Reply ', 'Ответ ') + fmt(voice.answerErrors),
+        tr('Synthesis ', 'Синтез ') + fmt(voice.synthesisErrors),
+        tr('Playback ', 'Плеер ') + fmt(voice.playbackErrors),
+      ].join(' · ');
+      return h('section', { className:'dots-card dp-sheet' },
+        h('h3', { className:'dots-card-title' }, tr('Voice calls', 'Звонки')),
+        !voice.turns && !voice.changes.length ? h('div', { className:'dp-copy' }, tr(
+          'Speak during a call to measure speed. Screen sharing and typed messages are excluded.',
+          'Произнесите фразу в звонке, чтобы измерить скорость. Показ окна и ввод с клавиатуры не учитываются.')) :
+        h('div', { className:'dp-sheet' },
+          h('div', { className:'dp-grid' },
+            value(tr('Speech to playback', 'От речи до звука'), timing.started),
+            value(tr('Recognition', 'Распознавание'), timing.recognition),
+            value(tr('First phrase', 'Первая фраза'), timing.reply)),
+          h('small', null, tr(
+            'Playback includes the final pause. First phrase starts with receipt of the recording and includes recognition. Medians shown.',
+            'До звука считаем с конца речи, включая паузу. До первой фразы считаем с приёма записи, включая распознавание. Показаны медианы.')),
+          h('div', { className:'dp-copy' }, summary),
+          slow && h('div', { className:'dp-copy' }, slow[1]),
+          h('details', { className:'dp-voice' },
+            h('summary', null, tr('Timings, engines and voice changes', 'Этапы, движки и смена голоса')),
+            h('div', { className:'dp-sheet' },
+              ...measurements.filter(([, entry]) => entry.count).map(row => stage(row, duration)),
+              h('small', null, tr(
+                'Player startup runs from receipt of audio or a speech command to a Web Audio clock check or a system speech start event. Device latency is unknown. System voices supply no audio chunks. P95 appears after 20 samples.',
+                'Запуск плеера — от получения аудио или команды до старта по часам Web Audio или сигналу системы. Задержка динамиков неизвестна. Системный голос не передаёт аудиопорций. P95 появляется с 20 замеров.')),
+              h('strong', null, tr('Errors by stage', 'Ошибки по этапам')),
+              h('div', null, detail),
+              h('small', null, tr('Filtered or empty recordings ', 'Отфильтрованных и пустых записей ') + fmt(voice.filtered) +
+                tr('. Missing start confirmations may mean a pending response or a lost signal.', '. Подтверждение может ещё не прийти или потеряться.')),
+              ...voice.byEngine.map(item => h('div', { key:item.kind + item.id, className:'dp-head' },
+                h('div', null, engine(item.id), h('small', null,
+                  tr('Attempts ', 'Попыток ') + fmt(item.count) + tr(' · errors ', ' · ошибок ') + fmt(item.failed))),
+                h('div', { className:'dp-end' }, duration(item.typical.p50Ms),
+                  h('small', null, (item.kind === 'stt' ? tr('Recognition · ', 'Распознавание · ') :
+                    tr('Speech to playback · ', 'От речи до звука · ')) + samples(item.typical)),
+                  item.synthesis?.count > 0 && h('small', null, tr('Synthesis ', 'Синтез ') + duration(item.synthesis.p50Ms) +
+                    ' · ' + samples(item.synthesis))))),
+              h('strong', null, tr('Voice changes', 'Смена голоса')),
+              ...voice.changes.map(c => h('div', { key:[c.reason,c.from,c.to].join('/') },
+                engine(c.from) + (c.from === c.to ? '' : ' → ' + engine(c.to)) + ' × ' + fmt(c.count),
+                h('small', null, reasons[c.reason]))),
+              h('small', null, tr('Replies using a substitute voice ', 'Ответов с подобранным голосом ') + fmt(voice.mapped)),
+              h('small', null, tr(
+                'Only the last 128 hands-free recordings and 128 engine decisions are counted in memory. No speech, screen content, voice names or identifiers.',
+                'В памяти только счётчики и время по последним 128 фразам в режиме свободного разговора и 128 решениям по движкам. Без речи, содержимого окна, имён голосов и личных данных.'))))));
     }
 
     function dotsPresetSchedule(item, t) {
@@ -18886,6 +18991,8 @@ function DotsPerformanceSettings({ store, t }) {
     // Real-Time Web Audio Capture, AEC3 Barge-In VAD & Double-Buffered Playback
     // -------------------------------------------------------------------------
 
+    const callMonotonicMs = () => globalThis.performance?.now?.() ?? Date.now();
+
     function encodeWave16k(samples, sampleRate = 16000) {
       if (!(samples instanceof Float32Array) || sampleRate !== 16000) {
         throw new Error('Expected mono 16 kHz Float32Array samples');
@@ -19274,6 +19381,10 @@ function DotsPerformanceSettings({ store, t }) {
 
         if (!this.manualEndpoint && this.silentFrames >= requiredSilence) {
           const hadSpeech = this.voicedFrames >= this.minVoicedFrames && this.peakFrameRms >= this.minPeakRms;
+          // Take the clock before WAV/base64 conversion. Count the actual
+          // trailing VAD frames, including hesitation and long-pause settings.
+          const endpointMs = Math.round(this.silentFrames * this.frameMs);
+          const endpointAt = callMonotonicMs();
           const finalSamples = hadSpeech ? this._concatFrames(this.activeFrames) : null;
           const turnId = hadSpeech ? this._ensureTurnId() : null;
           const seq = hadSpeech ? ++this.seq : 0;
@@ -19283,7 +19394,7 @@ function DotsPerformanceSettings({ store, t }) {
               turnId,
               seq,
               isPartial: false,
-              samples: finalSamples,
+              samples: finalSamples, endpointMs, endpointAt,
             });
           }
         }
@@ -19603,12 +19714,15 @@ function DotsPerformanceSettings({ store, t }) {
      * 120 ms two-tone amendment chime (440 Hz -> 554 Hz @ -20 dBFS), and deterministic Web Speech fallback.
      */
     class CallPlaybackEngine {
-      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onLevel = () => {} } = {}) {
+      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onVoiceOutput = () => {}, onLevel = () => {} } = {}) {
         this.env = env;
         this.audioContext = audioContext;
         this._ownsContext = false;
         this.onSpeakingChange = onSpeakingChange;
         this.onVoiceResult = onVoiceResult;
+        this.onVoiceOutput = onVoiceOutput;
+        this._outputTimer = null;
+        this._output = null;
         this.onLevel = onLevel;
         this.clock = new PlaybackClock();
         this.masterGain = null;
@@ -19640,6 +19754,51 @@ function DotsPerformanceSettings({ store, t }) {
             this.env.speechSynthesis.addEventListener('voiceschanged', this._voicesListener);
           } catch {}
         }
+      }
+
+      speechIdentity() {
+        return { voice: this._speechVoice, lang: this._speechLang, epoch: this._voiceEpoch };
+      }
+
+      restoreSpeechIdentity(identity, resumedEpoch) {
+        // Chat increments the server epoch exactly once. A second increment
+        // means an explicit voice switch/retry and must not restore the old one.
+        if (!identity?.voice || !Number.isSafeInteger(resumedEpoch) || identity.epoch + 1 !== resumedEpoch) return;
+        this._speechVoice = identity.voice;
+        this._speechLang = identity.lang;
+        this._voiceEpoch = resumedEpoch;
+      }
+
+      noteEndpoint(turnId, endpointAt, endpointMs) {
+        clearTimeout(this._outputTimer);
+        this._output = Number.isFinite(endpointAt) && Number.isSafeInteger(endpointMs)
+          ? { turnId, endpointMs, lastVoiceAt: endpointAt - endpointMs } : null;
+      }
+
+      _reportOutput(seq, failed = false) {
+        const sample = this._output;
+        if (!sample || !Number.isSafeInteger(seq) || seq !== sample.playbackSeq) return;
+        this._output = null;
+        clearTimeout(this._outputTimer);
+        const { turnId, voiceEpoch, playbackSeq, endpointMs, receivedMs } = sample;
+        try {
+          this.onVoiceOutput({ turnId, voiceEpoch, playbackSeq, endpointMs, receivedMs,
+            ...(failed ? { failed:true } : { startedMs: Math.round(callMonotonicMs() - sample.lastVoiceAt) }) });
+        } catch {}
+      }
+
+      _observePcmStart(ctx, startAt, seq) {
+        if (this._output?.playbackSeq !== seq || !Number.isSafeInteger(seq)) return;
+        // source.start() schedules a future graph time. Never confirm playback
+        // solely because a buffer was queued, especially in a suspended tab.
+        const until = callMonotonicMs() + 5000;
+        const check = () => {
+          if (this._output?.playbackSeq !== seq) return;
+          if (ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(seq);
+          else if (ctx.state === 'closed' || callMonotonicMs() >= until) this._reportOutput(seq, true);
+          else this._outputTimer = setTimeout(check, ctx.state === 'running' ? 16 : 120);
+        };
+        check();
       }
 
       _getSpeechVoices() {
@@ -19780,10 +19939,22 @@ function DotsPerformanceSettings({ store, t }) {
         const epoch = Number.isSafeInteger(chunk.voiceEpoch) ? chunk.voiceEpoch : 0;
         if (epoch < this._voiceEpoch) return;
         if (epoch > this._voiceEpoch) {
-          if (this._voiceEpoch >= 0) this.stopImmediate();
+          if (this._voiceEpoch >= 0) {
+            const next = this._output;
+            this.stopImmediate();
+            if (next?.turnId === turnId && next.receivedMs == null) this._output = next;
+          }
           this._voiceEpoch = epoch;
           this._speechVoice = null;
           this._speechLang = null;
+        }
+
+        const measure = this._output;
+        if (measure && measure.turnId === turnId && !chunk.visual && !chunk.isAmendment &&
+            chunk.measureOutput === true && measure.receivedMs == null) {
+          measure.voiceEpoch = epoch;
+          measure.playbackSeq = chunk.playbackSeq;
+          measure.receivedMs = Math.round(callMonotonicMs() - measure.lastVoiceAt);
         }
 
         // Browser Web Speech fallback when engine is browser-webspeech, format is webspeech_directive, or fallbackSpeechText provided without PCM
@@ -19840,13 +20011,14 @@ function DotsPerformanceSettings({ store, t }) {
               }
             };
             utt.onstart = () => {
-              if (gen !== this._playbackGen) return;
+              if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
+              this._reportOutput(chunk.playbackSeq);
               this._setSpeaking(true, null, {});
             };
             const settle = ok => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
               this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok, voice:selectedVoice?.name || null,
-                mapped: Boolean(selectedVoice && voice && voice !== 'system-default' && voice !== selectedVoice.name)});
+                mapped: Boolean(selectedVoice && chunk.voiceExplicit !== false && voice && !['default','system-default',selectedVoice.name,selectedVoice.voiceURI].includes(voice))});
               finishUtterance();
             };
             // Some browser engines omit both callbacks after a device fault.
@@ -19868,7 +20040,7 @@ function DotsPerformanceSettings({ store, t }) {
 
         if (!rawPcmBase64) return;
         const ctx = this.ensureContext();
-        if (!ctx || !this.masterGain) return;
+        if (!ctx || !this.masterGain) return this._reportOutput(chunk.playbackSeq, true);
 
         // Immediately stop any fading sources from a prior barge-in so old audio NEVER overlaps new PCM!
         this._flushPendingFadeStop();
@@ -19879,7 +20051,7 @@ function DotsPerformanceSettings({ store, t }) {
         }
 
         const samples = pcm16Base64ToFloat32(rawPcmBase64, this.env);
-        if (!samples.length) return;
+        if (!samples.length) return this._reportOutput(chunk.playbackSeq, true);
 
         const rate = Number(sampleRate) || 24000;
         const audioBuf = ctx.createBuffer(1, samples.length, rate);
@@ -19917,6 +20089,8 @@ function DotsPerformanceSettings({ store, t }) {
         source.onended = () => {
           this.activeSources.delete(source);
           if (gen !== this._playbackGen) return;
+          // A short packet can finish before the first graph poll.
+          if (chunk.measureOutput && ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(chunk.playbackSeq);
           if (this.activeSources.size === 0 && this._pendingUtterances.size === 0) {
             const finished = this.clock.turnId ?? this._lastPlayedTurnId;
             this.lastDrain = this.clock.computeSpokenAt(Infinity);
@@ -19926,6 +20100,7 @@ function DotsPerformanceSettings({ store, t }) {
           }
         };
         source.start(startAt);
+        if (chunk.measureOutput) this._observePcmStart(ctx, startAt, chunk.playbackSeq);
       }
 
       /**
@@ -19940,6 +20115,8 @@ function DotsPerformanceSettings({ store, t }) {
           : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
         this.echo.clear();
+        clearTimeout(this._outputTimer);
+        this._output = null;
         // Bump generation immediately to neutralize all stale callbacks
         this._playbackGen += 1;
 
@@ -20483,6 +20660,7 @@ function DotsPerformanceSettings({ store, t }) {
                 turnId: seg.turnId,
                 seq: seg.seq,
                 isPartial: seg.isPartial,
+                ...(seg.endpointAt != null ? { endpointAt: seg.endpointAt, endpointMs: seg.endpointMs } : {}),
                 audioBase64,
                 wavBytes,
               });
@@ -21143,6 +21321,7 @@ function DotsPerformanceSettings({ store, t }) {
       const [sharing, setSharing] = useState(false);
       const interruptRef = useRef(null);
       const voiceIdentity = useRef(null);
+      const [playbackMs, setPlaybackMs] = useState(null);
       const [awaitingStt, setAwaitingStt] = useState([]);
       const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
@@ -21177,6 +21356,7 @@ function DotsPerformanceSettings({ store, t }) {
         setSharing(false);
         setAwaitingStt([]);
         voiceIdentity.current = null;
+        setPlaybackMs(null);
         setVoiceMenuOpen(false);
         setBrainMenuOpen(false);
         setStackInfoOpen(false);
@@ -21211,6 +21391,11 @@ function DotsPerformanceSettings({ store, t }) {
         abortedTurnIdsRef.current.clear();
         let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
+          onVoiceOutput: receipt => {
+            if (!isCurrent()) return;
+            setPlaybackMs(receipt.startedMs ?? null);
+            void store.sendCallControl('voice_output', receipt);
+          },
           onVoiceResult: result => {
             if (!isCurrent()) return;
             if (result.ok && result.voice) {
@@ -21237,10 +21422,7 @@ function DotsPerformanceSettings({ store, t }) {
         });
         // A round trip through chat recreates Web Audio, but must not pick a
         // new system voice when the OS changes its enumeration order.
-        if (voiceIdentity.current) {
-          playback._speechVoice = voiceIdentity.current.voice;
-          playback._speechLang = voiceIdentity.current.lang;
-        }
+        playback.restoreSpeechIdentity?.(voiceIdentity.current, call.resumeVoiceEpoch);
         playbackRef.current = playback;
 
         let errorToastId = null;
@@ -21316,6 +21498,8 @@ function DotsPerformanceSettings({ store, t }) {
               });
               return;
             }
+            setPlaybackMs(null);
+            if (!pushToTalk) playback.noteEndpoint?.(seg.turnId, seg.endpointAt, seg.endpointMs);
             recognizing = seg.turnId;
             setAwaitingStt(ids => [...ids, seg.turnId]);
             void store.sendCallAudioChunk({
@@ -21386,7 +21570,7 @@ function DotsPerformanceSettings({ store, t }) {
           playbackRef.current = null;
           pipelineRef.current = null;
           if (store.state.call.callId === call.callId && store.state.call.voiceInChat) {
-            voiceIdentity.current = { voice: playback._speechVoice, lang: playback._speechLang };
+            voiceIdentity.current = playback.speechIdentity?.() ?? null;
             store.setState(prev => ({ ...prev, call: { ...prev.call, lastVoiceTurn: pipeline.segmenter.turnCounter,
               lastSpeechSeq: speechSeq } }));
           }
@@ -21646,9 +21830,15 @@ function DotsPerformanceSettings({ store, t }) {
                       h('span', { style: { fontSize: 11.5 } }, String(call.fastBrain || '').split('/').pop() || '—'),
                       h('span', { className: 'dots-hint' }, t('call.stackDeep')),
                       h('span', { style: { fontSize: 11.5 } }, String(call.deepBrain || '').split('/').pop() || '—'),
+                      playbackMs != null
+                        ? h(Fragment, null,
+                            h('span', { className:'dots-hint' }, dotsText(t, 'Speech to player', 'От речи до плеера')),
+                            h('span', { style: { fontSize:11.5, fontWeight:600 } },
+                              '≈ ' + Math.max(10, Math.round(playbackMs / 10) * 10) + dotsText(t,' ms',' мс')))
+                        : null,
                       typeof call.ttfaMs === 'number'
                         ? h(Fragment, null,
-                            h('span', { className: 'dots-hint' }, t('call.stackTtfa')),
+                            h('span', { className: 'dots-hint' }, dotsText(t,'Server to first packet', 'На сервере до 1-й порции')),
                             h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, `${Math.round(call.ttfaMs)}ms`))
                         : null))
                 : null),

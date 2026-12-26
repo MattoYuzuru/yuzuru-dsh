@@ -884,7 +884,21 @@ export class BotRunner {
     }
   }
 
-  async _collectDirect({ route, system, userText, maxTokens = 1024, extraContentBlocks = [], signal, clock, usage }) {
+  async _collectDirect({ route, purpose, system, userText, maxTokens = 1024, extraContentBlocks = [], signal, clock, usage }) {
+    // The transfer dialog is an isolated reader. Host-wide defaults (tools,
+    // extra messages, account metadata) must not enter this provider request.
+    const carry = purpose === 'carry';
+    if (carry && (!Array.isArray(extraContentBlocks) || extraContentBlocks.length > 0)) {
+      throw new PolicyDeniedError('transfer_text_only');
+    }
+    const limited = controls => {
+      const effort = controls?.reasoningEffort;
+      return {
+        provider: route.provider, model: route.model, maxTokens,
+        ...(typeof effort === 'string' && /^(?:off|none|minimal|low|medium|high|xhigh|max|ultra)$/.test(effort)
+          ? { reasoningEffort: effort } : {}),
+      };
+    };
     const llm = getOptionalService(this.ctx, 'llm');
     signal?.throwIfAborted();
     if (!llm || typeof llm.prepareCall !== 'function') return null;
@@ -893,7 +907,7 @@ export class BotRunner {
       { provider: route.provider, model: route.model, maxTokens },
       signal,
       (controls, modelInfo) => {
-        const next = { ...controls, maxTokens };
+        const next = carry ? limited(controls) : { ...controls, maxTokens };
         const efforts = modelInfo?.reasoning?.efforts ?? [];
         if (efforts.length === 0) {
           delete next.reasoningEffort;
@@ -912,6 +926,7 @@ export class BotRunner {
     if (extraContentBlocks.some(block => block.type === 'image') && prepared?.inputModalities &&
         !prepared.inputModalities.includes('image')) throw new PolicyDeniedError('Selected model cannot see images. Choose a vision model.');
     if (typeof prepared?.stream !== 'function') {
+      if (carry) throw new PolicyDeniedError('transfer_stream_unavailable');
       if (interrupted(prepared)) throw new Error('LLM stream failed');
       const fallbackText = typeof prepared?.text === 'string' ? prepared.text : (await prepared?.collectText?.() ?? '');
       return { text: fallbackText, tokensIn: 0, tokensOut: 0 };
@@ -922,13 +937,14 @@ export class BotRunner {
     let tokensIn = 0;
     let tokensOut = 0;
     for await (const chunk of prepared.stream({
-      ...prepared.config,
+      ...(carry ? limited(prepared.config) : prepared.config),
       system,
       messages: [{ role: 'user', content: userContent }],
       signal,
     })) {
       signal?.throwIfAborted?.();
       if (interrupted(chunk)) throw new Error('LLM stream failed');
+      if (carry && /^tool[-_]/i.test(String(chunk?.type))) throw new PolicyDeniedError('transfer_tool_not_allowed');
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
         if (chunk.text.trim()) clock?.delta();
         text += chunk.text;

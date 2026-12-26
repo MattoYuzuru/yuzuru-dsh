@@ -9,7 +9,7 @@ export const TARGETS = Object.freeze({
   handoff: 5500, queue: 2500, lane: 45000, synthesis: 20000, research: 90000,
 });
 const WINDOW = 128;
-const ROLES = new Set(['reflex', 'worker', 'calculation', 'form', 'cardReply', 'triage', 'review', 'lane', 'synthesis', 'verification']);
+const ROLES = new Set(['reflex', 'worker', 'calculation', 'carry', 'form', 'cardReply', 'triage', 'review', 'lane', 'synthesis', 'verification']);
 const isCount = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e9;
 const count = v => isCount(v) ? v : 0;
 
