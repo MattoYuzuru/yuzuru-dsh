@@ -34,6 +34,10 @@ function mount(query = '') {
   const w = dom.window;
   const d = w.document;
   w.structuredClone = structuredClone;
+  w.URL.createObjectURL = URL.createObjectURL;
+  w.URL.revokeObjectURL = URL.revokeObjectURL;
+  // Link cancellation callbacks across the jsdom and native fetch realms.
+  w.AbortController = AbortController;
   w.Element.prototype.scrollIntoView = () => {};
   w.addEventListener('error', e => fatal.push(e.error));
   w.EventSource = class TestStream {
@@ -91,7 +95,7 @@ async function exerciseChat() {
     const prompt = 'Проверь связь';
     Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(composer, prompt);
     composer.dispatchEvent(new w.Event('input', { bubbles: true }));
-    await until(() => !find('.dots-send-dsh:not(.is-stop)')?.disabled, 'enabled send button');
+    await until(() => find('.dots-send-dsh:not(.is-stop)')?.disabled === false, 'enabled send button');
     const start = performance.now();
     find('.dots-send-dsh:not(.is-stop)').click();
     await until(() => d.body.textContent.includes(prompt), 'user bubble');
@@ -113,7 +117,25 @@ async function exerciseRefresh() {
     await until(() => page.find('.dots-model-chip')?.textContent.includes('qwen3.8-flash'), 'saved route after remount');
     await until(() => page.d.body.textContent.includes('Проверка связи'), 'saved text after remount');
     const img = await until(() => page.find('img[alt="demo.png"]'), 'saved image after remount');
-    assert.match(img.getAttribute('src'), /^(?:data:image\/png|\/api\/proactive-bots\/attachments)/);
+    const src = img.getAttribute('src');
+    assert.match(src, /^(?:blob:nodedata:|data:image\/png|\/api\/proactive-bots\/attachments)/);
+    if (src.startsWith('blob:')) {
+      const expected = requests.filter(r => r.method === 'GET' && r.path.endsWith('/attachments'));
+      assert.ok(expected.length >= 2, 'the scoped photo must be fetched after a remount');
+      assert.ok(expected.every(r => r.status === 200));
+      const blob = await (await fetch(src)).blob();
+      assert.equal(blob.type, 'image/png');
+      stats.photoBytes = blob.size;
+      assert.ok(blob.size > 0);
+    }
+    const chooser = page.find('.dots-model-chip');
+    chooser.click();
+    const auto = await until(() => page.find('.dots-auto-model'), 'Auto routing button');
+    assert.equal(auto.disabled, false);
+    auto.click();
+    await until(() => !page.find('[role=dialog]'), 'closed model picker');
+    assert.equal((await runtime.repository.getBot('bot_prime')).modelRouting.pinnedRoute ?? null, null);
+    stats.autoRestored = true;
     stats.remount = true;
   } finally { page.close(); }
 }
@@ -126,6 +148,16 @@ async function exerciseSettings(lang) {
     assert.ok(text.length > 200 && !text.includes('settings.appearanceSection'));
     if (lang === 'ru') assert.match(text, /[а-яё]{5}/i);
     if (lang === 'en') assert.match(text, /[a-z]{5}/i);
+    assert.equal(section.lang, lang);
+    assert.ok(section.querySelector('.dots-settings-markdown .dots-md-p'), 'settings Markdown rendered');
+    const next = lang === 'ru' ? 'en' : 'ru';
+    const switcher = [...section.querySelectorAll('.dots-language button')]
+      .find(b => b.textContent === (next === 'ru' ? 'Русский' : 'English'));
+    assert.ok(switcher, 'language switcher missing');
+    switcher.click();
+    await until(() => section.lang === next, 'language selection took effect');
+    assert.match(section.textContent, next === 'ru' ? /Язык интерфейса/ : /Interface language/);
+    assert.equal(page.w.localStorage.getItem('dsh.dots.interfaceLanguage'), JSON.stringify(next));
     stats[lang + 'Settings'] = true;
   } finally { page.close(); }
 }
