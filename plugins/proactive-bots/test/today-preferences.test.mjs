@@ -217,3 +217,30 @@ test('Voice settings explain synthesis and cloud processing in both languages', 
     assert.match(disclosure.type(disclosure.props).children.join(' '), text);
   }
 });
+
+test('First run can open preferences without creating a bot or enabling any feature', () => {
+  const { snap, render, t, reset, calls } = fixture();
+  snap.bots = [];
+  snap.selectedBotId = null;
+  const first = render('DotsStudioPage');
+  assert.ok(first.nodes.some(n => n.type?.name === 'FirstMeetOnboarding'));
+  first.one(n => n.type === 'button' && n.children.includes(t('settings.title'))).props.onClick();
+  reset();
+  const next = render('DotsStudioPage');
+  assert.ok(next.nodes.some(n => n.type?.name === 'DotsSettingsPage'));
+  assert.ok(!next.nodes.some(n => n.type === 'aside'));
+  assert.deepEqual(calls, []);
+});
+
+test('Settings leaves no hidden vault panel when switching categories', () => {
+  const { render } = fixture();
+  const page = () => render('DotsSettingsPage', 'studio');
+  const choose = id => page().one(n => n.props['data-dots-section'] === id).props.onClick({ currentTarget: {} });
+  choose('integrations');
+  page().one(n => n.type === 'details' && n.props.onToggle).props.onToggle({ currentTarget: { open: true } });
+  assert.ok(page().nodes.some(n => n.type?.name === 'AuthVaultPanel'));
+  choose('trust');
+  assert.ok(!page().nodes.some(n => n.type?.name === 'AuthVaultPanel'));
+  choose('general');
+  assert.ok(!page().nodes.some(n => n.props.className === 'dots-settings-extension'));
+});

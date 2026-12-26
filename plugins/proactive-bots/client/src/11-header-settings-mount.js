@@ -64,13 +64,9 @@
       const categories = dotsSettingsCategories(t);
       const target = view === 'studio' ? snap.dotsSettingsSection : null;
       const [selection, setSelection] = useState('general');
-      const [visited, setVisited] = useState({});
       const selected = target || selection;
       const current = categories.find(([id]) => id === selected) || categories[0];
-      const active = current[0];
-      useEffect(() => {
-        if (current[3]) setVisited(previous => previous[active] ? previous : { ...previous, [active]: true });
-      }, [active]);
+      const [active, , sectionName, Extension] = current;
       const choose = (id, event) => {
         if (view === 'studio') store.openDotsSettings(id);
         else setSelection(id);
@@ -243,11 +239,12 @@
             }, ...categories.map(([id, , name]) => h('option', { key: id, value: id }, name)))),
           h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group' },
           active === 'general' && h(DotsPreferencesStart, { t, categories, choose }),
-          ...categories.filter(([id, , , Component]) => Component && (id === active || visited[id]))
-            .map(([id, , name, Component]) => h('section', {
-              key: id, hidden: id !== active, 'aria-label': name,
-              className: 'dots-settings-extension', 'data-dots-pane': id,
-            }, h(Component, { store, snap, t, active: id === active }))),
+          // Only the active integration owns live controls. Never retain hidden
+          // credential inputs, permission prompts or feature polling loops.
+          Extension && h('section', {
+            key: active, 'aria-label': sectionName,
+            className: 'dots-settings-extension', 'data-dots-pane': active,
+          }, h(Extension, { store, snap, t, active: true })),
           section('general', 'settings.appearanceSection',
             toggle('settings.dotsEnabled', draft.dotsEnabled !== false, changeVisibility, 'settings.dotsEnabledHint', changingVisibility),
             h(DotsLanguagePicker, { store, t }),
@@ -320,7 +317,7 @@
             hint('settings.integrationsHint'),
             h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
               h('summary', null, t('auth.vaultTitle')),
-              sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
+              active === 'integrations' && sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
             details('settings.integrationBrowser',
               hint('settings.browserHint'),
               row(integration('browser', 'cdpUrl', 'settings.cdpUrl', t('settings.cdpUrlPlaceholder')),
@@ -368,7 +365,7 @@
               className: 'dots-btn dots-btn-sm ' + (resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'),
               disabled: busy, onBlur: () => setResetArmed(false), onClick: handleReset,
             }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding'))))),
-        h('div', { className: 'dots-settings-foot', hidden: !isDirty && (Boolean(current[3]) || active === 'reset') },
+        h('div', { className: 'dots-settings-foot', hidden: !isDirty && (Boolean(Extension) || active === 'reset') },
           h('span', { className: 'dots-hint', role: 'status' },
             catalogError && active !== 'integrations'
               ? h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
