@@ -82,6 +82,9 @@ export class TelegramRemote {
         online: () => this.#taskReady && this.#connected && !this.#life.signal.aborted && !this.#record.revoked
           && this.now() - this.#lastPoll < 35_000,
         probe: signal => this.#menu({ signal }),
+        button: this.#button.bind(this),
+        sendCard: (card, signal) => this.#deliver(card.text, card.rows, undefined,
+          AbortSignal.any([signal, this.#life.signal]), undefined, true),
         // A scheduled notification always goes directly to this verified owner.
         // No retry on an ambiguous send, including after process restart.
         send: (text, signal) => this.#call('sendMessage', {
@@ -114,7 +117,7 @@ export class TelegramRemote {
   }
 
   #commands() {
-    return commands(this.mode, { tasks: Boolean(this.tasks), watches: this.tasks?.watches });
+    return commands(this.mode, { tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects });
   }
 
   async #menu({ allowEmpty = false, signal, upgrade = false } = {}) {
@@ -122,7 +125,8 @@ export class TelegramRemote {
     if (allowEmpty && Array.isArray(list) && !list.length) return false;
     if (sameCommands(list, this.#commands())) return true;
     // Upgrade only the exact old menu of this mode, never a custom menu.
-    const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true }]
+    const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true },
+      { tasks: true, projects: true }, { tasks: true, watches: true, projects: true }]
       .some(options => sameCommands(list, commands(mode, options)));
     if (recognized(this.mode)) return !upgrade;
     const other = this.mode === 'local' ? 'cloud' : 'local';
@@ -281,7 +285,7 @@ export class TelegramRemote {
     if (!web && direct && text.startsWith('/')) {
       let action = command?.[1]?.toLowerCase();
       if (!this.#commands().some(row => row.command === action)) action = 'help';
-      const choice = ['model', 'bots', 'effort', 'tasks', 'remind', 'watch'].includes(action) ? command?.[3]?.trim() : undefined;
+      const choice = ['model', 'bots', 'effort', 'tasks', 'remind', 'watch', 'project'].includes(action) ? command?.[3]?.trim() : undefined;
       return this.#command({ action, choice });
     }
     if (!msg.text && !msg.photo && !msg.voice && !msg.video_note) {
@@ -351,11 +355,17 @@ export class TelegramRemote {
 
   async #command(cmd, messageId) {
     const { action, choice } = cmd;
-    if (this.tasks && (['tasks', 'remind', 'watch'].includes(action) || action.startsWith('task_'))) {
+    if (this.tasks && (['tasks', 'remind', 'watch', 'project'].includes(action) || action.startsWith('task_') || action.startsWith('project_'))) {
       const view = await this.#view();
       this.#life.signal.throwIfAborted();
       const card = this.tasks.handle({ cmd, view, button: this.#button.bind(this) });
-      return this.#deliver(card.text, card.rows, messageId);
+      if (!card.receipt) return this.#deliver(card.text, card.rows, messageId);
+      let delivered = false;
+      try {
+        await this.#deliver(card.text, card.rows, messageId, this.#life.signal, undefined, true);
+        delivered = true;
+      } finally { card.receipt(delivered); }
+      return;
     }
     if (action === 'drop' && messageId) {
       const index = this.#waiting.findIndex(entry => entry.id === cmd.id);
@@ -446,7 +456,7 @@ export class TelegramRemote {
     }
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
-      tasks: Boolean(this.tasks), watches: this.tasks?.watches,
+      tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
       notice: cmd.notice || (this.status().interrupted ? 'После перезапуска не повторяю прерванные запросы (' + (1 + (this.#record.waiting || 0)) + '). Отправьте их заново.' : ''),
     });
     return this.#deliver(card.text, card.rows, messageId);
@@ -456,7 +466,7 @@ export class TelegramRemote {
     return { text: this.scrub(text), command, style, id: randomBytes(12).toString('base64url') };
   }
 
-  async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo) {
+  async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo, strict = false) {
     const bindings = [];
     const inline_keyboard = rows.map(row => row.map(({ text, command, style, id }) => {
       bindings.push([id, command]);
@@ -474,11 +484,16 @@ export class TelegramRemote {
     let response;
     try { response = await send(); }
     catch (error) {
+      if (strict) throw error;
       if (error.code === 'unchanged') return messageId;
       if (error.code === 'request' && messageId) return this.#deliver(text, rows, null, signal);
       if (error.code !== 'rate' || error.retrySeconds > 10) throw error;
       await sleep(error.retrySeconds * 1000, undefined, { signal });
       response = await send();
+    }
+    if (strict && (!Number.isSafeInteger(response?.message_id) || response.message_id <= 0 ||
+      (messageId && messageId !== response.message_id) || (response.chat && String(response.chat.id) !== this.ownerId))) {
+      throw failure('network');
     }
     const target = response?.message_id || messageId;
     for (const [id, entry] of this.#buttons) {

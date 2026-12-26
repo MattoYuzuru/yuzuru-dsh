@@ -357,7 +357,7 @@ export class CloudLlmClient {
 
   // A selected remote route is pinned. An error must never silently forward the same
   // private message to a different provider or downgrade to another paid model.
-  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize }) {
+  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize, project }) {
     return this._serialize(async () => {
       signal.throwIfAborted()
       authorize()
@@ -369,8 +369,9 @@ export class CloudLlmClient {
       }
       const apiKey = this._resolveRouteKey(route)
       const safe = this._redactMessages(messages)
-      const maxTokens = Number.isInteger(route.maxTokens) && route.maxTokens > 0 && route.maxTokens <= 16384
+      const configured = Number.isInteger(route.maxTokens) && route.maxTokens > 0 && route.maxTokens <= 16384
         ? route.maxTokens : 2048
+      const maxTokens = project ? Math.min(configured, project.maxTokens) : configured
       const spent = this.spentCashTodayUsd
       const day = this.spentCashDay
       const persist = amount => {
@@ -383,6 +384,7 @@ export class CloudLlmClient {
         const inputBound = Buffer.byteLength(JSON.stringify(safe)) + 32 * safe.length + ((photo ? 1 : 0) + frames.length) * 8192
         const reserve = isDeepSeekSpeech(route) ? 182 * route.costPerHour / 3600 : audio ? route.reserveUsd
           : (inputBound * route.costPer1kIn + maxTokens * route.costPer1kOut) / 1000
+        if (project && (!(reserve <= project.maxUsd) || !(inputBound <= project.maxInput))) throw remoteFailure('budget')
         if (spent + reserve > this.dailyCashBudgetUsd) throw remoteFailure('budget')
         persist(spent + reserve)
       }
@@ -393,6 +395,7 @@ export class CloudLlmClient {
       let result
       try {
         result = await beforeAbort(options.signal, () => {
+          if (project) authorize()
           if (isDeepSeekSpeech(route)) return speech({
             fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize,
           })
@@ -413,6 +416,9 @@ export class CloudLlmClient {
         const cost = isDeepSeekSpeech(route) ? result.seconds * route.costPerHour / 3600
           : (result.tokensIn * route.costPer1kIn + result.tokensOut * route.costPer1kOut) / 1000
         persist(Number.isFinite(cost) ? spent + cost : this.dailyCashBudgetUsd)
+        if (project && (!(cost <= project.maxUsd) || result.tokensIn > project.maxInput || result.tokensOut > maxTokens)) {
+          throw remoteFailure('project_usage')
+        }
       }
       signal.throwIfAborted()
       authorize()

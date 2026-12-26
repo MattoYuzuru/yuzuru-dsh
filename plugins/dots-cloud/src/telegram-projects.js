@@ -1,0 +1,295 @@
+// Durable, single-owner Dots Cloud projects. Each network operation is fenced
+// by an encrypted write. Unknown results require a fresh owner decision.
+import { randomUUID } from 'node:crypto'
+import { beforeAbort } from './http-utils.js'
+import { intro, preview, progress, summary, unavailable } from './project-cards.js'
+import { parseAssignment, messagesFor, quote, orderFor, preparePart, readFee, maxCalls } from './project-plan.js'
+
+const day = 86_400_000
+const windowMs = 10 * 60_000
+const invalid = 'Проверьте выбранную модель и бюджет. Нужен персональный API DeepSeek Flash или Pro.'
+const expired = 'Карточка устарела. Используйте текущие кнопки.'
+const failed = 'Не удалось прочитать или сохранить проект. Работа остановлена. Проверьте хранилище Dots Cloud.'
+const remaining = p => orderFor(p).filter(step => step !== 'source' && !p.parts[step]).length
+const hasRoom = p => p.calls + remaining(p) <= maxCalls
+
+function interrupted(p, reason) {
+  if (p.step === 'source') Object.assign(p, { status: 'failed', reason: 'source' })
+  else if (!hasRoom(p)) Object.assign(p, { status: 'failed', reason: 'limited' })
+  else Object.assign(p, { status: 'interrupted', reason })
+}
+
+export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button }) {
+  const remote = config.telegramRemote
+  const settings = remote.tasks.projects
+  const owner = remote.ownerId
+  const enabled = () => remote.enabled === true && remote.ownerId === owner && remote.tasks?.enabled === true &&
+    remote.tasks.projects === settings && settings.enabled === true
+  const canRead = () => settings.read === true && remote.web === true
+  let data, draft, job, fault = false, closed = false
+  function save() {
+    if (closed || fault) return false
+    try { storage.write(data, nowFn()); return true }
+    catch {
+      fault = true
+      job?.controller.abort()
+      return false
+    }
+  }
+  function finish() {
+    data.active = null
+    job?.controller.abort()
+    save()
+  }
+  function clean() {
+    if (closed || fault) return
+    const now = nowFn()
+    if (draft && (draft.expires <= now || draft.created > now)) draft = null
+    const p = data.active
+    if (p && (p.until <= now || p.created > now + 5000)) finish()
+  }
+  try {
+    data = storage.read() ?? { active: null, starts: [] }
+    clean()
+    const p = data.active
+    if (p && ['arming', 'working', 'sending'].includes(p.status)) {
+      if (p.status === 'arming') Object.assign(p, { status: 'paused', reason: 'noReceipt' })
+      if (p.status === 'working') interrupted(p, 'restart')
+      if (p.status === 'sending') p.status = 'uncertain'
+      save()
+    }
+  } catch { fault = true }
+
+  function allowed(p) {
+    if (closed || fault || !enabled() || runner.atc.isStopped() || !adapter.taskAccess(p.botId, p.url ? p.modelId : null) ||
+      !remote.routeIds?.includes(p.modelId) || (p.url && !canRead()) || !Number.isFinite(settings.maxUsd) ||
+      settings.maxUsd > 0.25 || p.quote.total > Math.floor(settings.maxUsd * 1e6)) return false
+    const current = llmClient.routes.filter(r => r.id === p.modelId)
+    return current.length === 1 && JSON.stringify(quote(current[0], p.url)) === JSON.stringify(p.quote)
+  }
+  function payable(p, units) {
+    return allowed(p) && llmClient.selectRoutes({ remote: true }).some(r => r.id === p.modelId) &&
+      llmClient.spentCashTodayUsd + units / 1e6 <= llmClient.dailyCashBudgetUsd
+  }
+  function selected(view, p) {
+    return !view.paused && view.botId === p.botId && view.modelId === p.modelId
+  }
+  function show(note, extra) {
+    if (closed || fault) return intro(button, false, failed)
+    if (data.active && !allowed(data.active)) return unavailable(data.active, button)
+    return data.active ? progress(data.active, button, { note, ...extra }) : intro(button, canRead(), note)
+  }
+  function nextCost(p) { return p.step === 'source' ? readFee : p.quote.perCall }
+
+  // Publication of the start/resume receipt is part of consent. If the owner
+  // might have missed it, neither a restart nor a timer can start charging.
+  function arm(p) {
+    p.status = 'arming'
+    p.rev++
+    p.reason = null
+    if (!save()) return show()
+    const rev = p.rev
+    return {
+      ...show('', { publishing: true }),
+      receipt(ok) {
+        if (closed || fault || data.active !== p || p.rev !== rev || p.status !== 'arming') return
+        const now = nowFn()
+        p.window = Math.min(now + windowMs, p.until)
+        p.next = now + 4000
+        if (ok) p.status = p.step ? 'queue' : 'notice'
+        else Object.assign(p, { status: 'paused', reason: 'noReceipt' })
+        save()
+      },
+    }
+  }
+  function handle({ cmd, view }) {
+    clean()
+    if (closed || fault || !enabled()) return show()
+    const now = nowFn()
+    const p = data.active
+    const { action, choice } = cmd
+    if (action === 'project' && !choice) return draft && !p && allowed(draft) ? preview(draft, button) : show()
+    if (action === 'project' && /^(?:стоп|stop|отмена)$/iu.test(choice)) {
+      draft = null
+      if (p) finish()
+      return show('Проект остановлен. Новых запросов не будет. Уже отправленный запрос может быть оплачен.')
+    }
+    if (action === 'project') {
+      if (p) return show('Сначала завершите текущий проект или отправьте /project стоп.')
+      draft = null
+      const task = parseAssignment(choice, canRead())
+      if (task.error) return show(task.error)
+      if (!view.botId || !view.modelId || view.paused) return show(invalid)
+      const route = llmClient.selectRoutes({ remote: true }).find(r => r.id === view.modelId)
+      const pricing = quote(route, task.url)
+      if (!pricing) return show(invalid)
+      const proposal = {
+        ...task, id: randomUUID(), rev: 0, zone: remote.tasks.timeZone, botId: view.botId,
+        modelId: view.modelId, quote: pricing, created: now, expires: now + 180_000,
+        calls: 0, used: 0, parts: {}, format: 'long',
+      }
+      if (!payable(proposal, pricing.total)) return show('Смета превышает лимит проекта или дневной остаток. Проверьте настройки доступа и бюджета.')
+      draft = proposal
+      return preview(draft, button)
+    }
+    if (action === 'project_confirm' || action === 'project_discard') {
+      if (!draft || p || cmd.id !== draft.id) return show(expired)
+      const next = draft
+      draft = null
+      if (action === 'project_discard') return show('План удалён. Запросов к модели не было.')
+      if (!selected(view, next) || !payable(next, next.quote.total)) return show(invalid)
+      data.starts = data.starts.filter(time => time > now - day)
+      if (data.starts.length >= 3) return show('Уже запущено три проекта за 24 часа. Повторите позже.')
+      data.starts.push(now)
+      data.active = Object.assign(next, {
+        step: orderFor(next)[0], created: now, until: now + day, checkpoint: cmd.checkpoint === true,
+      })
+      return arm(next)
+    }
+    if (!p || cmd.id !== p.id || cmd.rev !== p.rev) return show(expired)
+    if (action !== 'project_stop' && !allowed(p)) return show()
+    if (action === 'project_refresh') return show()
+    if (action === 'project_part' && Object.hasOwn(p.parts, cmd.part) && p.status !== 'uncertain') {
+      return show('', { part: cmd.part, page: cmd.page })
+    }
+    if (action === 'project_stop' || (action === 'project_accept' && p.status === 'result')) {
+      finish()
+      return show(action === 'project_stop'
+        ? 'Остановлено. Отправленный запрос мог быть оплачен. Материалы проекта удалены из Dots.'
+        : 'Проект принят. Материалы удалены из Dots, результат остался в Telegram.')
+    }
+    if (action === 'project_pause' && ['queue', 'working', 'notice'].includes(p.status)) {
+      if (p.status === 'working') interrupted(p, 'failure')
+      else p.status = 'paused'
+      p.rev++
+      job?.controller.abort()
+      save()
+      return show()
+    }
+    if (action === 'project_reveal' && p.status === 'uncertain') {
+      p.status = p.target
+      p.rev++
+      save()
+      return show()
+    }
+    const resume = action === 'project_resume' && ['paused', 'interrupted'].includes(p.status)
+    const format = action === 'project_format' && p.status === 'question' && ['short', 'long'].includes(cmd.format)
+    const revise = action === 'project_revise' && p.status === 'result' && p.calls < maxCalls && !p.revision
+    if (!resume && !format && !revise) return show(expired)
+    if ((p.step || revise) && (!selected(view, p) || !payable(p, nextCost(p)))) {
+      return show('Верните исходную модель и проверьте дневной бюджет.')
+    }
+    if (format) p.format = cmd.format
+    if (revise) {
+      p.revision = true
+      p.step = 'revise'
+      p.format = p.format === 'short' ? 'long' : 'short'
+    }
+    return arm(p)
+  }
+
+  async function run(p, current) {
+    const { controller, rev } = current
+    const timeout = AbortSignal.timeout(Math.max(1, Math.min(70_000, p.until - nowFn(), p.window - nowFn())))
+    const signal = AbortSignal.any([controller.signal, timeout, runner.atc.stopSignal].filter(Boolean))
+    const valid = () => !closed && !fault && p === data.active && p.rev === rev
+    const authorize = () => {
+      signal.throwIfAborted()
+      if (!valid() || nowFn() >= p.until || nowFn() >= p.window || !allowed(p)) throw new Error('stopped')
+    }
+    try {
+      await beforeAbort(signal, () => probe(signal))
+      authorize()
+      if (!online()) return
+      if (p.status === 'notice') {
+        p.status = 'sending'
+        if (!save()) return
+        const card = progress({ ...p, status: p.target }, button)
+        const id = await beforeAbort(signal, () => {
+          authorize()
+          return sendCard(card, signal)
+        })
+        authorize()
+        if (!Number.isSafeInteger(id) || id < 1) throw new Error('receipt')
+        p.status = p.target
+        save()
+        return
+      }
+      const cost = nextCost(p)
+      if (!hasRoom(p) || p.used + cost > p.quote.total || !payable(p, cost)) {
+        Object.assign(p, { status: 'paused', reason: 'access' })
+        save()
+        return
+      }
+      const reading = p.step === 'source'
+      const messages = reading ? null : messagesFor(p)
+      p.used += cost
+      if (!reading) p.calls++
+      p.status = 'working'
+      if (!save()) return
+      const value = await beforeAbort(signal, async () => {
+        authorize()
+        const request = { routeId: p.modelId, signal, authorize }
+        if (reading) {
+          const [source] = await llmClient.lookupRemote({
+            ...request, web: { kind: 'read', value: p.url }, summarize: false,
+          })
+          return source?.url === p.url && source.excerpt
+        }
+        const { maxInput, maxTokens } = p.quote
+        return llmClient.completeRemote({
+          ...request, messages, effort: 'none', project: { maxInput, maxTokens, maxUsd: cost / 1e6 },
+        })
+      })
+      authorize()
+      const part = preparePart(p.step, value)
+      if (!part) throw new Error('empty')
+      p.parts[p.step] = part
+      const order = orderFor(p)
+      p.step = order[order.indexOf(p.step) + 1] ?? null
+      p.next = nowFn() + 2000
+      if (!p.step || (p.step === 'final' && p.checkpoint)) {
+        p.status = 'notice'
+        p.target = p.step ? 'question' : 'result'
+      } else p.status = 'queue'
+      save()
+    } catch (error) {
+      if (!valid()) return
+      if (p.status === 'sending') p.status = 'uncertain'
+      else if (p.status === 'working') {
+        if (error?.code === 'project_usage') Object.assign(p, { status: 'failed', reason: 'usage' })
+        else interrupted(p, 'failure')
+      } else Object.assign(p, { status: 'paused', reason: 'access' })
+      save()
+    }
+  }
+
+  async function tick() {
+    clean()
+    if (closed || fault || job || !online()) return
+    const p = data.active
+    if (!p || !['queue', 'notice'].includes(p.status) || p.next > nowFn()) return
+    if (p.window <= nowFn() || !allowed(p)) {
+      Object.assign(p, { status: 'paused', reason: p.window <= nowFn() ? 'timeout' : 'access' })
+      save()
+      return
+    }
+    job = { controller: new AbortController(), rev: p.rev }
+    try { await run(p, job) } finally { job = null }
+  }
+  const suspend = () => job?.controller.abort()
+  return {
+    handle, tick, suspend,
+    summary() {
+      clean()
+      if (fault) return failed
+      return data.active && !allowed(data.active) ? 'На паузе' : summary(data.active)
+    },
+    close(revoke) {
+      closed = true
+      suspend()
+      draft = null
+      try { if (revoke) storage.clear() } finally { storage.close() }
+    },
+  }
+}

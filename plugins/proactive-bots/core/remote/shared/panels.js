@@ -15,7 +15,7 @@ export function clip(text, max = 72) {
 
 export const privateScope = { type: 'all_private_chats' };
 
-export function commands(mode, { legacy = false, tasks = false, watches = false } = {}) {
+export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false } = {}) {
   return [
     ['start', 'Главное меню'],
     ['bots', 'Выбрать собеседника'],
@@ -23,7 +23,8 @@ export function commands(mode, { legacy = false, tasks = false, watches = false 
     ['effort', 'Глубина рассуждения'],
     ...(legacy ? [] : [['search', 'Найти в интернете'], ['read', 'Прочитать открытую страницу']]),
     ...(mode === 'cloud' && tasks ? [['tasks', 'Личные задачи'], ['remind', 'Напомнить в нужное время'],
-      ...(watches ? [['watch', 'Следить за открытой страницей']] : [])] : []),
+      ...(watches ? [['watch', 'Следить за открытой страницей']] : []),
+      ...(projects ? [['project', 'Проект с планом и проверкой']] : [])] : []),
     ['status', mode === 'cloud' ? 'Состояние Dots Cloud' : 'Состояние Dots на компьютере'],
     ['history', 'Последние сообщения из Telegram'],
     ['cancel', 'Остановить ответ'],
@@ -72,7 +73,7 @@ export function titleFor(entries, id, fallback) {
   return clip(entries?.find(e => e.id === id)?.title || id || fallback);
 }
 
-export function panel({ action, page = 0, view, mode, job, queued, button, notice, history, tasks, watches }) {
+export function panel({ action, page = 0, view, mode, job, queued, button, notice, history, tasks, watches, projects }) {
   const { bots, botId, models, modelId, effort, paused } = view;
   const current = models.find(m => m.id === modelId);
   const name = html(titleFor(bots, botId, 'Собеседник не выбран'));
@@ -123,6 +124,8 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
       ...(tasks ? ['', '<b>Личные задачи</b>   /tasks',
         'Напишите <code>/remind 10м Перезвонить</code> или <code>/remind ежедневно 09:00 Почта</code> и подтвердите создание.',
         ...(watches ? ['<code>/watch https://example.org/</code> · проверка страницы каждые 6 часов.'] : []),
+        ...(projects ? ['<code>/project Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽</code>',
+          'До запуска покажу план и предел расходов. Ход работы — /project, остановка — /project стоп.'] : []),
         'Команда /cancel останавливает ответы. Для отмены напоминаний откройте /tasks.'] : []),
       '', '<b>Выбор</b>   /bots · /model · /effort',
       '<b>Диалог</b>   /history · /cancel',
@@ -150,7 +153,7 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
     rows.push([go('Собеседник', 'bots', 'primary'), go('Модель', 'model')]);
     if (current?.efforts?.length > 1) rows.push([go('Глубина рассуждения', 'effort')]);
     rows.push([go('История', 'history'), go('Помощь', 'help')]);
-    if (tasks) rows.push([go('Личные задачи', 'tasks')]);
+    if (tasks) rows.push([go('Личные задачи', 'tasks'), ...(projects ? [go('Проект', 'project')] : [])]);
   }
   return { text: lines.join('\n'), rows };
 }

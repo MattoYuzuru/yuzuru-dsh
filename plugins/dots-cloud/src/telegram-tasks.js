@@ -7,6 +7,7 @@ import { shouldSkipMemory } from './memory-choices.js'
 import { validateWeb } from './deepseek-web.js'
 import { containsBankCardPan, containsPrivateKeyMaterial } from './vault.js'
 import { nextDaily, parseReminder, wallLabel } from './reminder-time.js'
+import { createProjects } from './telegram-projects.js'
 
 const hour = 3600_000
 const day = 24 * hour
@@ -33,14 +34,14 @@ function initialState() {
 
 // The channel changes on bot token rotation or reassignment. Consent and
 // encrypted content from a prior pairing never cross that boundary.
-function privateState(store, token, channelId) {
-  const name = 'telegram_tasks:' + token.split(':', 1)[0]
-  const key = Buffer.from(hkdfSync('sha256', token, channelId, 'Dots Cloud personal tasks v1', 32))
+function privateState(store, token, channelId, kind = 'tasks') {
+  const name = 'telegram_' + kind + ':' + token.split(':', 1)[0]
+  const key = Buffer.from(hkdfSync('sha256', token, channelId, 'Dots Cloud personal ' + kind + ' v1', 32))
   const aad = Buffer.from(name + ':' + channelId)
   return {
     read() {
       const row = store.getKv(name)
-      if (!row || row.channelId !== channelId) return initialState()
+      if (!row || row.channelId !== channelId) return null
       const bytes = Buffer.from(row.data, 'base64')
       const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
       cipher.setAAD(aad)
@@ -62,7 +63,8 @@ function privateState(store, token, channelId) {
   }
 }
 
-export function createTelegramTasks({ config, store, runner, llmClient, adapter, token, channelId, nowFn, send, online, probe }) {
+export function createTelegramTasks({ config, store, runner, llmClient, adapter, token, channelId, nowFn, send, online, probe,
+  button, sendCard }) {
   const remote = config.telegramRemote
   const settings = remote?.tasks
   if (settings?.enabled !== true) return null
@@ -73,7 +75,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
   let state, fault, job, timer, closed = false
   try { wallLabel(zone, nowFn()) } catch { fault = 'Проверьте часовой пояс в настройках задач Dots Cloud.' }
   try {
-    state = storage.read()
+    state = storage.read() ?? initialState()
     let recovered = false
     for (const task of [...state.items]) {
       if (task.status === 'checking') task.status = 'interrupted'
@@ -84,6 +86,11 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     }
     if (recovered && !fault) persist()
   } catch { fault = 'Не удалось прочитать задачи. Проверьте хранилище Dots Cloud.' }
+  const projects = settings.projects?.enabled === true && !fault && createProjects({
+    config, runner, llmClient, adapter, nowFn, probe, sendCard, button,
+    online: () => !closed && !fault && online(),
+    storage: privateState(store, token, channelId, 'projects'),
+  })
 
   function persist() {
     if (closed || fault) return false
@@ -107,7 +114,11 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     else {
       const active = state.items.filter(t => t.due).sort((a, b) => a.due - b.due)
       lines.push(html(zone) + '  ·  ' + active.length + ' из 8')
-      if (!active.length) lines.push('', 'Активных задач нет.')
+      if (projects) {
+        lines.push('', '<b>Проект</b>  ·  ' + html(projects.summary()))
+        rows.push([button('Открыть проект', { action: 'project' }, 'primary')])
+      }
+      if (!active.length) lines.push('', projects ? 'Напоминаний и наблюдений нет.' : 'Активных задач нет.')
       for (const task of active) {
         const status = !allowed(task) ? 'На паузе' : labels[task.status]
         const when = wallLabel(task.zone, task.due) + (task.zone === zone ? '' : ' ' + task.zone)
@@ -133,6 +144,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     if (fault || closed) return list(button)
     const now = nowFn()
     const { action, choice } = cmd
+    if (projects && (action === 'project' || action.startsWith('project_'))) return projects.handle({ cmd, view })
     for (const [id, draft] of drafts) if (draft.expires <= now) drafts.delete(id)
     const cancel = action === 'tasks' && /^(?:отменить|cancel)\s+№?([1-9]\d{0,8})$/iu.exec(choice || '')
     if (action === 'task_cancel' || cancel) {
@@ -318,7 +330,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     persist()
   }
 
-  async function tick() {
+  async function reminders() {
     for (const [id, draft] of drafts) if (draft.expires <= nowFn()) drafts.delete(id)
     if (closed || fault || job || !online() || runner.atc.isStopped()) return
     const now = nowFn()
@@ -330,14 +342,19 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     finally { job = null }
   }
 
+  async function tick() {
+    await Promise.all([reminders(), projects && projects.tick()])
+  }
+
   function suspend() {
     clearInterval(timer)
     timer = null
     job?.controller.abort()
+    projects?.suspend?.()
   }
 
   return {
-    handle, tick, watches, suspend,
+    handle, tick, watches, projects: Boolean(projects), suspend,
     start() {
       if (!closed && !fault && !timer) {
         timer = setInterval(() => { void tick().catch(() => {}) }, 2000)
@@ -349,7 +366,10 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       closed = true
       suspend()
       drafts.clear()
-      try { if (revoke) storage.clear() } finally { storage.close() }
+      try { if (revoke) storage.clear() } finally {
+        storage.close()
+        if (projects) projects.close(revoke)
+      }
     },
   }
 }
