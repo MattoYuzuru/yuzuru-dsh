@@ -215,6 +215,9 @@ test('Voice settings explain synthesis and cloud processing in both languages', 
     const page = render('DotsSettingsPage', 'page');
     const disclosure = page.one(n => n.type?.name === 'DotsVoiceDisclosure');
     assert.match(disclosure.type(disclosure.props).children.join(' '), text);
+    const hint = id => disclosure.type({ ...disclosure.props, engineId: id }).children.join(' ');
+    assert.match(hint('openai-gpt-realtime-2.1-mini'), lang === 'ru' ? /перефразировать/ : /rephrase/);
+    assert.doesNotMatch(hint('browser-webspeech'), /Realtime/);
   }
 });
 

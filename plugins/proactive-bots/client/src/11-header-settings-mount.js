@@ -23,10 +23,13 @@
       ].filter(Boolean);
     }
 
-    function DotsVoiceDisclosure({ t }) {
+    function DotsVoiceDisclosure({ t, engineId }) {
       return h('div', { className: 'dots-hint' }, dotsText(t,
         'Your bot speaks using AI-generated audio. Cloud voices send the text to the provider.',
-        'Голос бота создаёт ИИ. При выборе облачного голоса текст отправляется провайдеру.'));
+        'Голос бота создаёт ИИ. При выборе облачного голоса текст отправляется провайдеру.'),
+        engineId === 'openai-gpt-realtime-2.1-mini' ? dotsText(t,
+          ' Realtime may rephrase the text. Check the original for exact wording.',
+          ' Realtime может перефразировать текст. Если важна точность, сверьтесь с оригиналом.') : null);
     }
 
     function DotsPreferencesStart({ t, categories, choose }) {
@@ -290,7 +293,7 @@
               row(limit('settings.softCapUsd', 'globalSoftCapDailyUsd', 1), limit('settings.hardCapUsd', 'globalMaxUsdPerDay', 5)),
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
           section('voice', 'settings.voiceSection',
-            h(DotsVoiceDisclosure, { t }),
+            h(DotsVoiceDisclosure, { t, engineId: tts }),
             select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
               engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
               ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),

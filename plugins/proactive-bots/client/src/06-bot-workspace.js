@@ -2119,6 +2119,7 @@
             runtime?.stt?.modelId && h('code', {
               className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
             }, runtime.stt.modelId)),
+          typeof DotsVoiceDisclosure === 'function' && h(DotsVoiceDisclosure, { t, engineId: ttsEngineId }),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
             ...engines.map((eng) => {
               const ready = eng.configured !== false || eng.location === 'browser';
