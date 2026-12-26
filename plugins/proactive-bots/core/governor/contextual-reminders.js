@@ -1,0 +1,224 @@
+/**
+ * One-shot reminders in a future chat response. The trigger stores a reference
+ * only. Topic and task are derived from the live user fact after access checks.
+ * Nothing here schedules a job, invokes a model, or authorizes an action.
+ */
+import { visibleInPrompt } from '../memory/dendrem-service.js';
+import { isLocalFreeRoute, memoryRequester } from '../memory/route-policy.js';
+import { sha256Hex } from '../shared/hash.js';
+import { ProspectiveMatcher } from './prospective-matcher.js';
+
+const DAY_MS = 86_400_000;
+const LIMIT = 2;
+const KIND = 'contextual_reminder';
+const TOPIC_RU = /^(?:в следующий раз[, ]+)?(?:когда|если|как только)\s+(?:(?:мы|я|ты|снова|опять|будем|буду|будешь|в следующий раз)\s+)*(?:обсудим|обсужда(?:ть|ем)|говори(?:ть|м)|поговорим|заговорим|заговорю|вспомним|вспомню|спрошу|упомяну|упомянем|вернемся|речь зайдет|зайдет речь)\s+(?:(?:о|об|про|к|ко|на тему)\s+)?(.+)$/iu;
+const TOPIC_EN = /^(?:when(?:ever)?|if|(?:the )?next time)\s+(?:we|i|you)\s+(?:(?:are|start|next|again)\s+)*(?:discuss(?:ing)?|talk(?:ing)? about|chat about|ask about|speak about|mention|bring up|return to|revisit|go back to)\s+(.+)$/iu;
+const REMIND = /(?:^|[\s,;:—–-]+)(?:пожалуйста[, ]+|please )?(?:напомни(?: мне)?|remind me(?: to)?)[, :—–-]+/iu;
+const COMMITMENT = /^(?:(?:мне )?(?:нужно|надо) не забыть|не забыть|(?:я )?обещаю|(?:мне )?надо сделать|мне (?:нужно|надо|предстоит)|(?:i (?:need|have|promised)|don['’]t forget) to|my commitment is(?: to)?)\s+(.+)$/iu;
+const STOP_WORDS = new Set((
+  'the and for with from our your this that about next today tomorrow please need again before after then you them myself everything ' +
+  'week month morning tonight later monday tuesday wednesday thursday friday saturday sunday ' +
+  'мне для это этот про при как или над под что еще нам уже снова потом мой моя мои наш наша тебя тебе него меня теме тему ' +
+  'сегодня завтра послезавтра утром вечером позже через перед после надо нужно неделю недели месяц ' +
+  'понедельник вторник среду четверг пятницу субботу воскресенье'
+).split(' '));
+const ACRONYMS = new Set(['ai', 'ml', 'ui', 'ux', 'pr', 'qa', 'cv', 'дз', 'цу']);
+const GENERIC = /^(?:project|projects|проект[а-я]*|задач[а-я]*|task|thing|something|дел[аоу]?)$/u;
+
+function clean(value) {
+  return String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+}
+
+function words(value) {
+  return clean(value).toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+// Compare whole words and common case endings. Never use arbitrary substring
+// matches (e.g. "art" must not activate on "cart").
+function stem(word) {
+  if (/^[а-я]{5,}$/u.test(word)) {
+    const base = word.replace(/(?:иями|ами|ями|ому|ему|ого|его|иях|ах|ях|ой|ей|ом|ем|ам|ям|ов|ев|ий|ая|ую|ые|ый|а|е|у|ы|я|и|ю|ь)$/u, '');
+    if (base.length >= 4) return base;
+  }
+  return word;
+}
+
+function anchors(source, inferObject = false) {
+  const tokens = words(source);
+  // "send my passport" -> "passport", "сдать отчёт по DRIP" -> "отчёт", "DRIP".
+  if (inferObject && tokens.length > 1 && /(?:ть(?:ся)?|ти|чь)$|^[a-z]+$/u.test(tokens[0])) tokens.shift();
+  const specific = tokens.filter(t => ACRONYMS.has(t)
+    || (t.length >= 3 && !STOP_WORDS.has(t) && !GENERIC.test(t) && /\p{L}/u.test(t)));
+  return [...new Set(specific.map(stem))];
+}
+
+function parseReminder(text) {
+  const summary = clean(text).replace(/[.!]+$/u, '').replace(/^(?:запомни|remember(?: that)?)[,: ]+/iu, '');
+  if (!summary || summary.length > 260 || /[?<>]/u.test(summary)) return null;
+  const marker = REMIND.exec(summary);
+  let topic;
+  let task;
+  if (marker) {
+    let clause = summary.slice(0, marker.index);
+    task = summary.slice(marker.index + marker[0].length);
+    if (!clause) {
+      // "Remind me to check the visa when we talk about Tokyo."
+      const split = /[, ]+(?=(?:when(?:ever)?|if|next time|когда|если|как только)\s)/iu.exec(task);
+      if (!split) return null; // No calendar or time-based reminder promises.
+      clause = task.slice(split.index + split[0].length);
+      task = task.slice(0, split.index);
+    }
+    const normalized = clause.toLowerCase().replaceAll('ё', 'е');
+    topic = (TOPIC_RU.exec(normalized) ?? TOPIC_EN.exec(normalized))?.[1];
+    if (!topic) return null;
+  } else {
+    task = COMMITMENT.exec(summary)?.[1];
+    if (!task || /^(?:know|understand|ask you|знать|понять|ли|чтобы|не)\s/iu.test(task)) return null;
+  }
+  const action = anchors(task, true);
+  const keywords = topic ? anchors(topic) : action;
+  if (task.length < 3 || !keywords.length || (!topic && words(task).length < 2)) return null;
+  return { summary, task, action, keywords, explicit: Boolean(topic) };
+}
+
+export function extractReminderFacts(userText) {
+  const facts = [];
+  for (const sentence of String(userText ?? '').split(/(?<=[.!?])\s+|\n+/u)) {
+    const reminder = parseReminder(sentence);
+    if (!reminder) continue;
+    facts.push({
+      relation: 'commitment', kind: 'commitment',
+      canonicalName: ('Commitment: ' + reminder.summary).slice(0, 120),
+      summaryText: reminder.summary,
+      domainSlice: 'personal', decayClass: 'Semantic', polarity: 'positive',
+    });
+    if (facts.length >= 4) break;
+  }
+  return facts;
+}
+
+function eligible(edge, requester, dendrem, now) {
+  return edge?.provenance?.sourceKind === 'user_chat' && edge.provenance.botId === requester.botId
+    && edge.trustTier === 'T0_USER_EXPLICIT' && !edge.tainted && edge.status === 'confirmed'
+    && edge.polarity === 'positive' && !edge.expiredAt && Date.parse(edge.validFrom) <= now.getTime()
+    && ['commitment', 'academic_event', 'stated_fact'].includes(edge.relation)
+    && visibleInPrompt(edge) && dendrem.canRead(requester, edge)
+    && (edge.compartment === 'PUBLIC' || requester.lifeGraphReadSlices?.length !== 0);
+}
+
+const CANCEL = /(?:^| )(?:cancel(?:led|ed)?|stop reminding me|don t remind me|do not remind me|no longer need|no need to remind|forget (?:the |my )?reminder|не напоминай|не надо напоминать|больше не нужно|больше не надо|отмени(?:л[аи]?)?|отменен[аоы]?|забудь (?:про |об? )?напоминание|сними напоминание)(?: |$)/u;
+const DONE = /(?:^| )(?:done|completed|finished|готов[аоы]?|завершен[аоы]?|выполнен[аоы]?|сделан[аоы]?|сделал[аи]?|выполнил[аи]?|завершил[аи]?)(?: |$)/u;
+const UNCERTAIN = /(?:^| )(?:not|never|haven t|didn t|isn t|wasn t|won t|if|when|will|если|когда|пока не|не)(?: |$)/u;
+const IRREGULAR = new Map([
+  ['send', 'sent'], ['pay', 'paid'], ['buy', 'bought'], ['write', 'wrote'],
+  ['submit', 'submitted'], ['get', 'got'], ['make', 'made'], ['do', 'did'],
+]);
+
+function matches(query, keys) {
+  return keys.length > 0 && keys.every(k => query.has(k));
+}
+
+function completed(tokens, reminder) {
+  // "checked the passport" is not "renewed the passport". Only accept an
+  // explicit status or an action inflection belonging to the original task.
+  const [verb] = words(reminder.task);
+  if (!verb) return false;
+  if (/(?:ть|ться)$/u.test(verb)) {
+    const past = verb.replace(/(?:ть|ться)$/u, 'л');
+    return tokens.some(t => t === past || t === past + 'а' || t === past + 'и');
+  }
+  if (!/^[a-z]+$/u.test(verb)) return false;
+  const regular = verb.endsWith('e') ? verb + 'd' : verb + 'ed';
+  return tokens.includes(IRREGULAR.get(verb) ?? regular);
+}
+
+function classify(text) {
+  const clauses = String(text).split(/(?<=[.!?;])\s+|\n+/u).map(clause => {
+    const tokens = words(clause);
+    const normalized = tokens.join(' ');
+    const cancel = CANCEL.test(normalized);
+    const uncertain = clause.includes('?') || UNCERTAIN.test(normalized.replace(CANCEL, ' '));
+    return { keys: new Set(tokens.map(stem)), tokens, cancel, done: DONE.test(normalized), uncertain };
+  });
+  const suppress = clauses.some(c => c.cancel || c.done)
+    || extractReminderFacts(text).length > 0
+    || /^(?:i (?:have |already )?[a-z]+ed |я (?:уже )?[а-яё]+л[аи]? )/iu.test(clean(text))
+    || /^(?:translate|define|what is|переведи|что такое|дай определение)(?: |$)/iu.test(clean(text));
+  return { clauses, suppress };
+}
+
+function candidates({ store, dendrem, bot, route, now }, text, commit = false) {
+  if (!store?.listArmedProspectiveTriggers || !dendrem?.canRead || !bot?.id || !text?.trim()) return [];
+  const armed = store.listArmedProspectiveTriggers({ botId: bot.id })
+    .filter(t => t.payload?.kind === KIND && t.linkedEdgeIds.length === 1);
+  if (!armed.length) return [];
+  const requester = memoryRequester(bot);
+  const query = classify(text);
+  const local = isLocalFreeRoute(route);
+  const matcher = new ProspectiveMatcher(store);
+  const results = [];
+  for (const trigger of armed) {
+    if (matcher.checkCancellation(trigger, {}, now).cancelled) continue;
+    const edge = store.getEdgeRaw(trigger.linkedEdgeIds[0]);
+    if (!eligible(edge, requester, dendrem, now)) continue;
+    const reminder = parseReminder(edge.summaryText);
+    if (!reminder) continue;
+    let relevant = false;
+    let resolved = false;
+    let mentionsCompletion = false;
+    for (const clause of query.clauses) {
+      const topic = matches(clause.keys, reminder.keywords);
+      const task = matches(clause.keys, reminder.action);
+      if (topic) relevant = true;
+      const completion = task && (clause.done || completed(clause.tokens, reminder));
+      if (completion) mentionsCompletion = true;
+      if (!clause.uncertain && ((clause.cancel && (task || topic)) || completion)) resolved = true;
+    }
+    if (resolved) {
+      if (commit) matcher.cancel(trigger.id);
+      continue;
+    }
+    if (query.suppress || mentionsCompletion || !relevant) continue;
+    if (!local && (edge.syncPolicy === 'mac_only' || edge.compartment === 'CONFIDENTIAL_NDA')) continue;
+    results.push({ trigger, edge, reminder });
+  }
+  return results.sort((a, b) => Number(b.reminder.explicit) - Number(a.reminder.explicit)
+    || b.trigger.createdAt.localeCompare(a.trigger.createdAt)).slice(0, LIMIT);
+}
+
+/** Prompt preparation may be retried. Never consume a match here. */
+export function recallCommitments({ store, dendrem, bot, queryText, route, now = new Date() }) {
+  return candidates({ store, dendrem, bot, route, now }, queryText).map(({ edge, reminder }) => ({
+    cueSignature: reminder.task, ceilingLevel: 'I1', summaryText: reminder.summary, edgeId: edge.id,
+  }));
+}
+
+/** Called after a successful, untainted user_chat turn, even if it wrote no facts. */
+export function trackCommitments({ store, dendrem, bot, edges = [], userText, route, deliveredEdgeIds, now = new Date() }) {
+  if (!store?.listArmedProspectiveTriggers || !dendrem?.canRead || !bot?.id || !userText?.trim()) return;
+  const previous = candidates({ store, dendrem, bot, route, now }, userText, true);
+  for (const { trigger, edge } of previous) {
+    if (deliveredEdgeIds === undefined || deliveredEdgeIds.includes(edge.id)) {
+      store.updateProspectiveTriggerStatus(trigger.id, 'fired', now.toISOString());
+    }
+  }
+
+  if (!edges.length) return;
+  const requester = memoryRequester(bot);
+  const matcher = new ProspectiveMatcher(store, { clock: () => now });
+  const targets = new Set(extractReminderFacts(userText).map(f => f.summaryText.toLowerCase()));
+  // The same sentence can also match an academic or generic fact pattern.
+  // Prefer the dedicated commitment when present and register only once.
+  const ordered = [...edges].sort((a, b) => Number(b.relation === 'commitment') - Number(a.relation === 'commitment'));
+  for (const edge of ordered) {
+    if (!eligible(edge, requester, dendrem, now)) continue;
+    const reminder = parseReminder(edge.summaryText);
+    if (!reminder || !targets.delete(reminder.summary.toLowerCase())) continue;
+    matcher.register({
+      id: 'ctx_' + sha256Hex([bot.id, edge.id]),
+      botId: bot.id, linkedEdgeIds: [edge.id], compartment: edge.compartment,
+      cueSignature: KIND, ceilingLevel: 'I1', payload: { kind: KIND },
+      expiresAt: new Date(now.getTime() + (reminder.explicit ? 30 : 7) * DAY_MS).toISOString(),
+    });
+  }
+}
