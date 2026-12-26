@@ -13,6 +13,7 @@
 import http from 'node:http'
 import { RequestAuthenticator } from './auth.js'
 import { BridgeHub } from './bridge-hub.js'
+import { createBrowserReader } from './browser-read.js'
 import { CloudRunner } from './cloud-runner.js'
 import { CloudLlmClient } from './llm-client.js'
 import { SteelBrowserClient } from './steel-client.js'
@@ -27,18 +28,21 @@ function readRawBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
-    req.on('data', (chunk) => {
+    const onData = chunk => {
       total += chunk.length
       if (total > maxBytes) {
-        req.destroy()
+        req.off('data', onData)
+        if (maxBytes === MAX_BODY_BYTES) req.destroy()
+        else req.resume()
         const err = new Error('Payload too large')
         err.statusCode = 413
         reject(err)
         return
       }
       chunks.push(chunk)
-    })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    }
+    req.on('data', onData)
+    req.on('end', () => { if (total <= maxBytes) resolve(Buffer.concat(chunks).toString('utf8')) })
     req.on('error', reject)
   })
 }
@@ -64,6 +68,8 @@ export function createDotsCloudServer(opts = {}) {
   if (!opts.vault && opts.vaultOptions) {
     vault.load(opts.vaultOptions)
   }
+  vault.redactor.registerSecret(opts.hmacSecret)
+  vault.redactor.registerSecret(opts.authToken)
 
   const store = opts.store || new CloudStore(opts.dbPath || ':memory:')
   const nodeId = config?.server?.nodeId || 'cloud'
@@ -139,6 +145,7 @@ export function createDotsCloudServer(opts = {}) {
     getEd25519PublicKey: () => opts.ed25519PublicKey ?? vault.get('dsh_dots_bridge_pubkey'),
     nowFn,
   })
+  const readBrowser = createBrowserReader({ store, runner, steelClient, redactor: vault.redactor })
 
   const activeSockets = new Set()
   const authFailures = new Map()
@@ -192,12 +199,14 @@ export function createDotsCloudServer(opts = {}) {
       }
 
       const needsBody = method === 'POST' || method === 'PUT' || method === 'PATCH'
+      const browserRead = method === 'POST' && pathname === '/v1/browser/read'
+      const bodyLimit = browserRead ? 8192 : MAX_BODY_BYTES
       const hasSignatureHeader = Boolean(req.headers['x-dots-signature'])
       let rawBody = ''
       let bodyRead = false
       // For bearer/no-credential requests verify headers before buffering a body.
       if (needsBody && hasSignatureHeader) {
-        rawBody = await readRawBody(req)
+        rawBody = await readRawBody(req, bodyLimit)
         bodyRead = true
       }
 
@@ -210,8 +219,18 @@ export function createDotsCloudServer(opts = {}) {
       }
       clearAuthFailures(req)
       if (needsBody && !bodyRead) {
-        rawBody = await readRawBody(req)
+        rawBody = await readRawBody(req, bodyLimit)
         bodyRead = true
+      }
+
+      if (browserRead) {
+        if (req.url !== pathname || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          return sendJson(res, 400, { ok: false, error: 'invalid_browser_request' })
+        }
+        const cancel = new AbortController()
+        res.once('close', () => cancel.abort())
+        const result = await readBrowser(rawBody, cancel.signal)
+        return sendJson(res, result.status, result.body)
       }
 
       const parsedBody = rawBody ? JSON.parse(rawBody) : {}

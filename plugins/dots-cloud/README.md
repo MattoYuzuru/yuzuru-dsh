@@ -75,7 +75,7 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 
 ### Transport and authentication
 
-- All `/api/*`, `/sync/*` and `/api/bridge/ws` requests require one of:
+- All `/api/*`, `/sync/*`, `/v1/browser/read` and `/api/bridge/ws` requests require one of:
   - `Authorization: Bearer <token>` (constant-time comparison, `dsh_dots_auth_token`);
   - HMAC-SHA256 headers `X-Dots-Timestamp` and `X-Dots-Signature: hmac-sha256=<hex>` (`dsh_dots_hmac_secret`);
   - Ed25519 headers `X-Dots-Timestamp` and `X-Dots-Signature: ed25519=<base64>` (`dsh_dots_bridge_pubkey`).
@@ -90,6 +90,21 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 - Bridge auth lives in `~/.dsh/dots-bridge-auth.json` (or `DSH_DOTS_AUTH_FILE`), written atomically with mode `0600`; loaders refuse group/world-readable auth files and report an error without echoing token values.
 - Malformed vault/credentials JSON errors do not echo file fragments. Registered secrets—including nested OAuth grant tokens such as `payload.refresh_token`/`access_token`—and common token formats are redacted recursively from error messages, stored mission error text, and outbound LLM request messages. The redactor is best-effort pattern matching; never put unrelated secrets in memory/content you send to LLMs.
 - Vault strings live in JavaScript memory and are cleared from maps on shutdown; JavaScript cannot guarantee physical zeroization of immutable strings.
+
+### Delegated public browser reads
+
+Enable Steel as described below. Keep its browser-level CDP WebSocket on the same host as `steel.baseUrl`, on the API port or 9223, using WSS for HTTPS. The server requires an enabled cloud bot with locality `CloudAutonomous` or `HybridPreferLocal`. Set `config.capabilities.browser` on that bot using the existing authenticated `POST /api/bots`. Preserve the rest of the bot when updating it. For a **new** bot the body can be as small as
+
+```json
+{"id":"bot_news","enabled":true,"config":{"capabilities":{"browser":{"mode":"cloud_browser","allowedDomains":["news.example"],"maxConcurrentTabs":1}}}}
+```
+
+Send `POST /v1/browser/read` with `Content-Type: application/json` and only `{"botId":"bot_news","url":"https://news.example/latest"}`. Use a real approved public hostname in both places. For HMAC, pass the exact serialized body, method and path to `signHmacRequest` in `src/auth.js`. Keep the credentials in the trusted client. The daemon credentials also authorize administrative routes. Never give them to page scripts or models.
+
+- Mode must be `cloud_browser` or `hybrid`. Missing or empty domain lists deny access. The server rechecks the grant, private compartments and emergency stop before returning the page.
+- Each read uses an ephemeral Steel context. Only exact-host public HTTPS on port 443 is eligible. Up to five same-origin HTTP redirects are checked before rendering. Chromium receives bounded responses from DNS-pinned GETs. No request headers from the caller or browser, cookies or site login state are forwarded. Cross-origin resources, subsequent navigations and writes are blocked. Sites requiring a CDN, authentication or long-running scripts may be incomplete.
+- Public URLs are limited to 2048 characters, without userinfo or fragments. Use at most eight distinct query fields from `q, query, search, page, lang, limit, offset, sort, order, category, id, filter, view`, up to 180 characters each. Keep credentials and private data out of URLs. Automatic detection is best effort.
+- A successful read returns `{ok:true, text, origin, trustTier:"T3_EXTERNAL_UNTRUSTED"}`, with `truncated:true` when text exceeds 16 KiB. Treat the text as untrusted data. A disabled Steel client returns HTTP 503. Unsupported CDP sessions fail closed with no fallback to unrestricted scraping. Run `node --test test/browser-read.test.mjs` to exercise the signed HTTP route and synthetic CDP sidecar on loopback.
 
 ### SSRF, browser sidecar and untrusted content
 
