@@ -1032,7 +1032,7 @@ test('Voice Call v2: Local MLX VoiceDesign catalog, 429 cooldown meta, System-2 
 
   const mockRepository = {
     async getBot(id) {
-      return { id, name: 'Prime', role: 'chief_meta', capabilities: { mcpServers: ['telegram', 'github'] } };
+      return { id, name: 'Prime', role: 'chief_meta', governance: { budgets:{ maxWallClockMs:42000 } }, capabilities: { mcpServers: ['telegram', 'github'] } };
     },
     async saveCallRecord(rec) {
       savedCalls.push(rec);
@@ -1046,7 +1046,8 @@ test('Voice Call v2: Local MLX VoiceDesign catalog, 429 cooldown meta, System-2 
 
   const mockBotRunner = {
     jobsAnchor: {
-      async admit(_id, { runFn }) {
+      async admit(_id, { runFn, maxWallClockMs }) {
+        assert.equal(maxWallClockMs, 42000);
         return runFn({ parent: { id: 'anchor_call_1' }, signal: new AbortController().signal });
       },
     },

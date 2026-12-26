@@ -1258,6 +1258,7 @@ export class DualBrainOrchestrator {
           try {
             execRes = await this.botRunner.jobsAnchor.admit(runId, {
               botId: targetBot.id,
+              maxWallClockMs: targetBot.governance?.budgets?.maxWallClockMs,
               label: `Voice Deep Tool Run (${targetBot.slug})`,
               signal,
               runFn: ({ parent, signal: runSignal }) => this.botRunner.invokeIsolatedWorker({
