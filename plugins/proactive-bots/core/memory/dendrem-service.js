@@ -28,8 +28,6 @@ import {
   SecurityInvariantError,
 } from '../shared/errors.js';
 import {
-  computeDeterministicEmbedding,
-  cosineSimilarity,
   sha256Hex,
 } from '../shared/hash.js';
 
@@ -294,7 +292,7 @@ export class DendremService {
    *     `revokedBy = newEdge.id`, `validTo = now`, `expiredAt = now`, `status = 'retracted'`,
    *     and sets `newEdge.supersedesId = oldEdge.id`.
    *  4. **DEDUP SECOND** (only if NO contradiction was found):
-   *     Near-duplicate (`>= 0.85` cosine OR exact `(from, to, relation, polarity)`) merges via
+   *     Exact same fact and trust boundary merge via
    *     NOOP reinforcement (`proofCount++`, `accessCount++`), preserving `tainted` (`No Taint Laundering`).
    */
   upsertEdge(rawInput, { caller = 'agent', actor = 'bot_worker', botId = 'system', dedupThreshold = 0.85 } = {}) {
@@ -346,6 +344,7 @@ export class DendremService {
     // Fetch existing ACTIVE edges on the same subject + relation (or exclusivityKey)
     const activePeers = this.store.listEdgesRaw({
       fromEntityId: candidate.fromEntityId,
+      relation: candidate.exclusivityKey || candidate.supersedesId ? null : candidate.relation,
       includeRevoked: false,
     }).filter(e => e.id !== candidate.id && (
       e.relation === candidate.relation || e.id === candidate.supersedesId
@@ -445,7 +444,8 @@ export class DendremService {
     }
 
     // STEP 2: Near-Duplicate NOOP Reinforcement (only when NOT a contradiction)
-    const candVec = computeDeterministicEmbedding(`${candidate.relation} ${candidate.summaryText}`);
+    // Exact evidence identity matters for negation, numbers and dates. A
+    // high score from the small lexical hash alone cannot merge different facts.
     for (const existing of activePeers) {
       if (candidate.trustTier !== existing.trustTier || candidate.compartment !== existing.compartment
         || candidate.syncPolicy !== existing.syncPolicy || candidate.domainSlice !== existing.domainSlice
@@ -454,12 +454,9 @@ export class DendremService {
       const exactTriple = existing.toEntityId === candidate.toEntityId
         && existing.relation === candidate.relation
         && existing.polarity === candidate.polarity;
-      const existVec = computeDeterministicEmbedding(`${existing.relation} ${existing.summaryText}`);
-      const sim = cosineSimilarity(candVec, existVec);
-
       // Agent proposals cannot reinforce/mutate trusted records either; insert a new pending proposal.
       if (caller !== 'user' && (existing.trustTier !== 'T2_PROPOSED' || existing.status === 'confirmed')) continue;
-      if (exactTriple || (existing.polarity === candidate.polarity && sim >= dedupThreshold
+      if (exactTriple || (existing.polarity === candidate.polarity && dedupThreshold <= 1
         && candidate.summaryText.trim().toLowerCase() === existing.summaryText.trim().toLowerCase())) {
         const reinforced = {
           ...existing,
@@ -527,6 +524,9 @@ export class DendremService {
     if (kind === 'entity') {
       const entity = this.store.getEntityRaw(recordId);
       if (!entity) throw new NotFoundError(`Entity not found: ${recordId}`);
+      if (entity.trustTier !== 'T2_PROPOSED' || entity.revokedBy || entity.validTo || entity.expiredAt) {
+        throw new PolicyDeniedError('Only a current proposal can be confirmed');
+      }
       const updated = {
         ...entity,
         trustTier: 'T2_CONFIRMED',
@@ -548,6 +548,9 @@ export class DendremService {
 
     const edge = this.store.getEdgeRaw(recordId);
     if (!edge) throw new NotFoundError(`Edge not found: ${recordId}`);
+    if (edge.trustTier !== 'T2_PROPOSED' || edge.revokedBy || edge.validTo || edge.expiredAt) {
+      throw new PolicyDeniedError('Only a current proposal can be confirmed');
+    }
     const updated = {
       ...edge,
       trustTier: 'T2_CONFIRMED',
@@ -674,7 +677,7 @@ export class DendremService {
     for (const item of byId.values()) {
       const edge = item.edge;
       if (!this.canRead(requester, edge)) continue;
-      if (promptOnly && !visibleInPrompt(edge)) continue;
+      if (promptOnly && (!visibleInPrompt(edge) || Date.parse(edge.validFrom) > nowMs)) continue;
 
       const lastMs = Date.parse(edge.lastAccessedAt ?? edge.updatedAt ?? edge.createdAt);
       const elapsedSeconds = Math.max(0, (nowMs - (Number.isFinite(lastMs) ? lastMs : nowMs)) / 1000);

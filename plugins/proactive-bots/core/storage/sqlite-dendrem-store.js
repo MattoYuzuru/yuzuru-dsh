@@ -113,9 +113,20 @@ export class SqliteDendremStore {
 
   _runInTransaction(fn) {
     if (this._txDepth > 0) {
+      // Parent operations may handle individual rejected facts. Keep those
+      // writes and their mirrored events out of the committed outer turn.
+      const savepoint = `dendrem_${this._txDepth}`;
+      const pending = this._pendingMirror.length;
+      this.db.exec(`SAVEPOINT ${savepoint}`);
       this._txDepth += 1;
       try {
-        return fn();
+        const value = fn();
+        this.db.exec(`RELEASE ${savepoint}`);
+        return value;
+      } catch (error) {
+        this.db.exec(`ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
+        this._pendingMirror.length = pending;
+        throw error;
       } finally {
         this._txDepth -= 1;
       }
@@ -384,12 +395,21 @@ export class SqliteDendremStore {
           edge_id TEXT NOT NULL, bot_id TEXT NOT NULL, episode_id TEXT NOT NULL, run_id TEXT,
           PRIMARY KEY(edge_id, episode_id)
         );
+        CREATE INDEX IF NOT EXISTS idx_mem_evidence_episode ON memory_evidence(episode_id);
         CREATE INDEX IF NOT EXISTS idx_mem_evidence_bot ON memory_evidence(bot_id,run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_run ON bot_memory_records(bot_id,source_run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_date ON bot_memory_records(bot_id,created_at);
       `);
       if (firstUse) this.db.exec("INSERT INTO bot_memory_fts(bot_memory_fts) VALUES('rebuild')");
     });
+  }
+
+  findTurn(botId, runId) {
+    if (!botId || !runId) return null;
+    return this._hydrateBotMemory(this.db.prepare(`
+      SELECT * FROM bot_memory_records WHERE bot_id=? AND source_run_id=?
+      AND layer='episodic_run' AND instr(tags_json,'"conversation_turn"')>0 LIMIT 1
+    `).get(botId, runId));
   }
 
   suppressHistory(botId, runId) {

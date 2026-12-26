@@ -202,7 +202,12 @@ export class AutoMemoryIngestor {
   /**
    * Automatically persist substantive chat turns into DendrEM episodic + Life Graph memory.
    */
-  async ingestTurn({
+  async ingestTurn(options = {}) {
+    const run = () => this._writeTurn(options);
+    return this.sqliteStore?._runInTransaction ? this.sqliteStore._runInTransaction(run) : run();
+  }
+
+  _writeTurn({
     bot,
     runId = null,
     userText = '',
@@ -227,6 +232,10 @@ export class AutoMemoryIngestor {
     const prepared = this._preparedCues.get(cueKey);
     const deliveredEdgeIds = runId ? prepared?.prospectiveEdgeIds ?? [] : undefined;
     this._preparedCues.delete(cueKey);
+    const previous = this.sqliteStore?.findTurn?.(botId, runId);
+    if (previous || this.isHistorySuppressed(botId, runId)) {
+      return { skipped: 'already_ingested', episodicId: previous?.id ?? null, extractedCount: 0, digestUpdated: false };
+    }
     if (shouldSkipMemory(userClean) || shouldSkipMemory(assistantClean)) {
       this.sqliteStore?.suppressHistory?.(botId, runId);
       return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
@@ -460,7 +469,17 @@ export class AutoMemoryIngestor {
     const clearAll = opts?.clearAll === true;
     const reason = opts?.reason ?? 'user_requested';
 
-    if (layer && !validLayers.includes(layer)) {
+    if (opts?.targetId != null) {
+      if (!this.dendrem) throw new ValidationError('Memory deletion is unavailable');
+      const result = this.dendrem.hardForget(opts.targetId, { botId, reason });
+      return { ...result, clearedLifeGraph: false };
+    }
+    if (opts?.botId != null && !botId) throw new ValidationError('Invalid bot ID');
+    if (opts?.scope && ![...validLayers, 'all', 'bot_memory', 'life_graph'].includes(opts.scope)) {
+      throw new ValidationError('Invalid memory scope');
+    }
+    if (opts?.scope === 'life_graph' && !includeLifeGraph) throw new ValidationError('Graph clearing requires explicit inclusion');
+    if ((opts?.layer != null && !layer) || (layer && !validLayers.includes(layer))) {
       throw new ValidationError(`Invalid memory layer: ${JSON.stringify(layer)} (allowed: ${validLayers.join(', ')})`);
     }
     if (!botId && !layer && !includeLifeGraph && !clearAll) {
@@ -475,7 +494,7 @@ export class AutoMemoryIngestor {
     if (query && includeLifeGraph) throw new ValidationError('Use a graph record ID to forget a specific fact');
     let deletedBotMemories = 0;
     this.sqliteStore._runInTransaction(() => {
-      if (botId || layer || clearAll) {
+      if (opts?.scope !== 'life_graph' && (botId || layer || clearAll)) {
         const select = m => (!botId || m.botId === botId) && (!layer || m.layer === layer)
           && (!query || [m.title, m.content].some(text => String(text).toLowerCase().includes(query)));
         const memories = this.sqliteStore.listBotMemoriesRaw(botId, { layer, includeSuppressed: true }).filter(select);

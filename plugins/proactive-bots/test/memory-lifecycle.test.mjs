@@ -223,3 +223,78 @@ test('a remote cross-bot grant respects source expiry, compartment and locality 
   f.advance(86_400_000);
   assert.equal((await cross.queryCrossBotMemory({ ...query, isLocalRoute: true })).records.length, 0);
 });
+
+test('existing profile FTS is populated exactly once, stays current on edit and removes cleared rows', async t => {
+  const f = setup(t, true);
+  const rec = f.botMemory.upsert({ botId: f.bot.id, layer: 'semantic_note', title: 'Topic', content: 'Лимонад' });
+  // Simulate v2 without the new external-content index. This DB is disposable.
+  f.store.db.exec('DROP TRIGGER bot_memory_ai; DROP TRIGGER bot_memory_au; DROP TRIGGER bot_memory_ad; DROP TABLE bot_memory_fts');
+  f.reopen();
+  const search = term => f.store.listBotMemoriesRaw(f.bot.id, { recallTerms: [term], limit: 3 });
+  assert.equal(search('лимонад').length, 1);
+  f.botMemory.upsert({ ...rec, content: 'Кисель' });
+  assert.equal(search('лимонад').length, 0);
+  f.reopen();
+  assert.equal(search('кисель').length, 1);
+  await f.ingestor.clearMemory({ botId: f.bot.id, layer: 'semantic_note' });
+  assert.equal(search('кисель').length, 0);
+});
+
+test('one committed run records one observation and a failed correction cannot leak partial writes', async t => {
+  const f = setup(t, true);
+  const original = await f.say('first', 'I live in Perth.');
+  const retried = await f.say('first', 'I live in Perth.');
+  assert.equal(retried.episodicId, original.episodicId);
+  assert.equal(f.edges()[0].proofCount, 1);
+  const before = f.mirror();
+  const upsert = f.store.upsertEdge.bind(f.store);
+  f.store.upsertEdge = edge => {
+    if (edge.summaryText.includes('Boston')) throw new Error('injected failure');
+    return upsert(edge);
+  };
+  await assert.rejects(() => f.say('next', 'I live in Boston.'), /injected failure/);
+  assert.equal(f.mirror(), before);
+  assert.equal(f.store.findTurn(f.bot.id, 'next'), null);
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'first'), false);
+  assert.match((await f.recall('recall', 'Where do I live?')).markdown, /Perth/);
+  f.store.upsertEdge = upsert;
+  await f.say('next', 'I live in Boston.');
+  assert.match((await f.recall('recall', 'Where do I live?')).markdown, /Boston/);
+});
+
+test('inflected category chooses the right object and never a similar unrelated preference', async t => {
+  const f = setup(t);
+  await f.say('tea', 'Запомни, я предпочитаю чай сорта Малахит.');
+  await f.say('coffee', 'Предпочитаю кофе сорта Опал.');
+  const result = await f.recall('tea-query', 'Какой сорт чая я предпочитаю?');
+  assert.match(result.markdown, /Малахит/);
+  assert.doesNotMatch(result.markdown, /Опал/);
+  assert.equal((await f.recall('wine', 'Какой сорт вина я предпочитаю?')).markdown, '');
+});
+
+test('invalid selectors cannot turn a narrow request into a broad clear', async t => {
+  const f = setup(t);
+  const a = f.botMemory.upsert({ botId: f.bot.id, layer: 'semantic_note', title: 'one', content: 'Test' });
+  const b = f.botMemory.upsert({ botId: f.bot.id, layer: 'semantic_note', title: 'two', content: 'Other' });
+  for (const bad of [{ botId: ' ', clearAll: true }, { botId: f.bot.id, layer: ' ' }, { botId: f.bot.id, scope: 'typo' }]) {
+    await assert.rejects(() => f.ingestor.clearMemory(bad));
+  }
+  assert.equal(f.botMemory.list(f.bot.id).length, 2);
+  await f.ingestor.clearMemory({ botId: f.bot.id, targetId: a.id });
+  assert.equal(f.store.getBotMemoryRaw(a.id), null);
+  assert.ok(f.store.getBotMemoryRaw(b.id));
+});
+
+test('selection applies compartment and route before the candidate limit', async t => {
+  const f = setup(t);
+  const edge = (i, labels) => f.dendrem.upsertEdge({
+    fromEntityId: 'user', toEntityId: 'topic' + i, relation: 'build', domainSlice: 'project',
+    summaryText: 'Aurora ' + i, ...labels,
+  }, { caller: 'user' });
+  for (let i = 0; i < 10; i++) edge(i, { syncPolicy: 'mac_only' });
+  for (let i = 10; i < 20; i++) edge(i, { compartment: 'CONFIDENTIAL_NDA' });
+  edge('visible', { summaryText: 'Aurora allowed signal after many irrelevant confidential matches' });
+  const results = f.dendrem.search({ botId: f.bot.id, ...f.bot.memoryScope }, 'Aurora', { isLocalRoute: false, limit: 1 });
+  assert.equal(results.length, 1);
+  assert.match(results[0].edge.summaryText, /allowed signal/);
+});
