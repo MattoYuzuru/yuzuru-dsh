@@ -2,6 +2,9 @@
       const description = String(manifest?.description || bot.description || '').trim();
       const stock = 'Chief Meta-Bot & Personal Bot Architect — translates natural language (RU/EN) into proactive bots, schedules, memory governance, multi-model swarms, MCP automation, and self-configuration.';
       const defaultSuffix = ' — personal Chief Meta-Dot for proactive automation, cognitive memory, multi-model swarms, and daily workflows.';
+      const starterRu = 'Помогаю составить план на день, следить за сроками и не забывать о важном.';
+      const starterEn = 'I can help plan your day, keep track of deadlines and remind you about important tasks.';
+      if (description === starterRu || description === starterEn) return dotsText(t, starterEn, starterRu);
       if (!description || description === stock || description === (manifest?.name || bot.name) + defaultSuffix) {
         return t('chat.emptyHint');
       }

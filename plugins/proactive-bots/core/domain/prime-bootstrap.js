@@ -258,6 +258,12 @@ export async function createCompanionFromOnboarding(
   }
   const nowDate = now instanceof Date ? now : new Date(now);
   const currentSettings = await repository.getSettings();
+  // Older clients did not supply a UI language and received Russian greetings.
+  const language = /^en(?:[-_]|$)/i.test(String(payload?.language ?? '').trim()) ? 'en' : 'ru';
+  const russian = language === 'ru';
+  const description = russian
+    ? 'Помогаю составить план на день, следить за сроками и не забывать о важном.'
+    : 'I can help plan your day, keep track of deadlines and remind you about important tasks.';
   const brevity = ['concise', 'balanced', 'detailed'].includes(payload?.brevity)
     ? payload.brevity
     : (currentSettings.responseBrevity ?? 'concise');
@@ -297,7 +303,7 @@ export async function createCompanionFromOnboarding(
     status: 'active',
     horizon: 'H0_reactive',
     locality: 'HybridPreferLocal',
-    description: String(payload?.description ?? `${name} — personal Chief Meta-Dot for proactive automation, cognitive memory, multi-model swarms, and daily workflows.`).trim(),
+    description: String(payload?.description ?? description).trim(),
     createdBy: 'user',
     parentBotId: null,
     chatConfig: {
@@ -354,7 +360,9 @@ export async function createCompanionFromOnboarding(
   const soul = validateBotSoul({
     botId: manifest.id,
     version: 1,
-    identity: `${manifest.name} — personal Chief Meta-Bot & companion for DeepSeek Harness Dots.`,
+    identity: russian
+      ? `${manifest.name} — личный помощник в DeepSeek Harness Dots.`
+      : `${manifest.name} is your personal assistant in DeepSeek Harness Dots.`,
     toneAndVoice,
     coreDirectives: [
       brevityLine,
@@ -376,18 +384,20 @@ export async function createCompanionFromOnboarding(
   const tz = defaultTimezone || currentSettings.defaultTimezone || 'UTC';
   const rawRhythms = Array.isArray(payload?.rhythms) ? payload.rhythms : [];
   const triggers = [];
+  const prompts = russian ? {
+    study: 'Проверь ближайшие дедлайны, новые материалы в учебной системе и задачи по учёбе.',
+    digest: 'Подведи итоги дня. Коротко расскажи о непрочитанных сообщениях и главных задачах на завтра.',
+    morning: 'Составь короткий план на утро. Включи главные задачи, напоминания и важные новости.',
+  } : {
+    study: `Check pending deadlines, university LMS updates, and tasks for ${manifest.name}.`,
+    digest: "Compile a concise evening summary of today's progress, unread messages, and tomorrow's top priorities.",
+    morning: 'Prepare a concise morning briefing with key priorities, reminders, and important updates.',
+  };
   for (const r of rawRhythms) {
     const cronExpr = String(r?.cron ?? r?.cronExpr ?? '').trim();
     if (!r || !cronExpr) continue;
-    const rhythmName = String(r.name || r.label || r.id || 'Scheduled Rhythm').trim().slice(0, 120);
-    const promptTemplate = String(
-      r.promptTemplate
-      || (r.id === 'study'
-        ? `Check pending deadlines, university LMS updates, and tasks for ${manifest.name}.`
-        : (r.id === 'digest'
-            ? `Compile a concise evening summary of today's progress, unread messages, and tomorrow's top priorities.`
-            : `Prepare a concise morning briefing: key priorities, reminders, and important updates.`)),
-    ).trim();
+    const rhythmName = String(r.name || r.label || r.id || (russian ? 'По расписанию' : 'Scheduled task')).trim().slice(0, 120);
+    const promptTemplate = String(r.promptTemplate || (Object.hasOwn(prompts, r.id) ? prompts[r.id] : prompts.morning)).trim();
     triggers.push(validateTriggerSpec({
       id: createTriggerId(),
       botId: manifest.id,
@@ -413,7 +423,7 @@ export async function createCompanionFromOnboarding(
       botMemory.upsert({
         botId: savedManifest.id,
         layer: 'working_core',
-        title: 'User Onboarding Note',
+        title: russian ? 'Заметка при знакомстве' : 'First note',
         content: initialMemoryNote,
         tags: ['onboarding', 'user_explicit'],
         pinned: true,
@@ -429,7 +439,7 @@ export async function createCompanionFromOnboarding(
         id: `mem_onboard_${savedManifest.id}`,
         botId: savedManifest.id,
         layer: 'working_core',
-        title: 'User Onboarding Note',
+        title: russian ? 'Заметка при знакомстве' : 'First note',
         content: initialMemoryNote,
         tags: ['onboarding', 'user_explicit'],
         pinned: true,
@@ -497,15 +507,19 @@ export async function createCompanionFromOnboarding(
     chatFontSize: payload?.chatFontSize ?? payload?.fontSizePreset ?? currentSettings.chatFontSize,
   });
 
-  const welcomeText = tone === 'direct'
-    ? `На связи — я ${savedManifest.name}. Скажи, что автоматизировать или проверить, сделаю коротко и по делу.`
-    : `Привет! Я ${savedManifest.name} — твой главный Dot. Расскажи, с чего начнём сегодня, и я помогу без лишнего шума.`;
+  const welcomeText = russian
+    ? (tone === 'direct'
+        ? `Я ${savedManifest.name}. Что проверить или запланировать?`
+        : `Привет! Я ${savedManifest.name}. Могу помочь с планом на день, проверить сроки или напомнить о важном. С чего начнём?`)
+    : (tone === 'direct'
+        ? `I'm ${savedManifest.name}. What should I check or plan for you?`
+        : `Hi! I'm ${savedManifest.name}. I can help plan your day, check deadlines or set reminders. Where shall we start?`);
   const welcomeMessage = await repository.appendChatMessage({
     botId: savedManifest.id,
     role: 'assistant',
     text: welcomeText,
     createdAt: nowDate.toISOString(),
-    metadata: { kind: 'onboarding_welcome', onboarding: true },
+    metadata: { kind: 'onboarding_welcome', onboarding: true, language },
   });
 
   return {
