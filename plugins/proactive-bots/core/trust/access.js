@@ -5,6 +5,7 @@ import { FORBIDDEN_FS_ROOTS } from '../domain/defaults.js';
 import { discoverConnectedMcpServers } from '../prime/self-runtime.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { ValidationError } from '../shared/errors.js';
+import { READ_COMMANDS } from './terminal-access.js';
 import { eligibleBundle } from './computer.js';
 
 const serverId = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
@@ -66,6 +67,7 @@ export function validateScopePatch(services, bot, input, host) {
     const enabled = choice(shell.enabled, [true, false]);
     const mode = choice(shell.mode, ['read_only', 'workspace_write', 'unrestricted']);
     const commandAllowlist = list(shell.commandAllowlist, raw => /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(raw));
+    if (enabled && mode === 'read_only' && commandAllowlist.some(v => !READ_COMMANDS.includes(v))) reject();
     if (enabled && mode !== 'unrestricted' && !commandAllowlist.length) reject();
     if (mode === 'unrestricted' && commandAllowlist.length) reject();
     patch.shell = { enabled, mode, commandAllowlist };
@@ -138,7 +140,7 @@ export function hostAccess(services, computer, force = false) {
     mcp: { bound, configured, candidates }, excluded,
     computer: computer.status(),
     workspace: (integrations.identity?.workspaceRoots ?? []).filter(rootAllowed),
-    commands: (integrations.identity?.shellAllowlist ?? []).filter(v => /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v)),
+    commands: (integrations.identity?.shellAllowlist ?? []).filter(v => READ_COMMANDS.includes(v)),
     browser: { cloudConfigured: Boolean(env.DSH_DOTS_BROWSER_CLOUD_URL && env.DSH_DOTS_AUTH_FILE),
       localConfigured: Boolean(services.browserAuth?.activeEndpoint || services.browserAuth?.cdpUrl),
       managed: Boolean(managed?.available), cooldownSeconds: managed?.resources?.cooldownSeconds || 0 },
@@ -159,7 +161,9 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   const local = ['local_agent_chrome','hybrid'].includes(caps.browser.mode);
   const cloud = ['cloud_browser','hybrid'].includes(caps.browser.mode) && bot.locality !== 'LocalBound';
   const hasApp = caps.computerUse.enabled && host.computer.available;
-  const shell = caps.shell.enabled && (caps.shell.mode !== 'read_only' || caps.shell.commandAllowlist.length > 0);
+  const commands = caps.shell.commandAllowlist.filter(v => caps.shell.mode === 'read_only'
+    ? READ_COMMANDS.includes(v) : /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v));
+  const shell = caps.shell.enabled && (caps.shell.mode === 'unrestricted' || commands.length > 0);
   const allowedApps = hasApp ? caps.computerUse.allowedBundleIds.filter(b => eligibleBundle(b, bot.capabilities?.computerUse?.deniedBundleIds)) : [];
   const lms = host.lms.enabled && host.lms.domain && local && (!caps.browser.allowedDomains.length || caps.browser.allowedDomains.includes(host.lms.domain));
   const alert = [];
@@ -186,7 +190,7 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
       ? caps.filesystem.allowedRoots.filter(v => typeof v === 'string' && services.redactor?.scrubString?.(v) === v) : [],
     shell: shell && !paused && !dryRun ? caps.shell.mode : 'none',
     commands: shell && !paused && !dryRun && caps.shell.mode !== 'unrestricted'
-      ? caps.shell.commandAllowlist.filter(v => /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v)) : [],
+      ? commands : [],
     computer: { apps: paused || restricted ? [] : allowedApps, accessibility: host.computer.accessibility },
     mcp: { allowed: activeMcp, configured: activeMcp.filter(v => host.mcp.configured.includes(v)),
       telegram: activeMcp.some(v => /telegram/i.test(v)) },

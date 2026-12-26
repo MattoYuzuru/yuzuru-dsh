@@ -6,6 +6,7 @@ import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
 import { canReuseChatMessage, chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import { assembleContext, estimatedText, interactiveRequest } from './context-budget.js';
+import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
 import { compactSurfaceText } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
@@ -166,14 +167,23 @@ function realResolvePolicyPath(absPath) {
     try {
       const real = fs.realpathSync(cur);
       return tail.length ? path.join(real, ...tail.reverse()) : real;
-    } catch {
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return null;
+      // Do not mistake a dangling ancestor for a directory which has not
+      // been created yet. A later write could otherwise follow the link.
+      try {
+        fs.lstatSync(cur);
+        return null;
+      } catch (failure) {
+        if (failure?.code !== 'ENOENT') return null;
+      }
       const parent = path.dirname(cur);
-      if (parent === cur) return absPath;
+      if (parent === cur) return null;
       tail.push(path.basename(cur));
       cur = parent;
     }
   }
-  return absPath;
+  return null;
 }
 
 function isInsideForbiddenRoot(resolved) {
@@ -200,12 +210,12 @@ function collectPatchPaths(text) {
 function collectToolPaths(args, depth = 0, { patchMode = false } = {}) {
   const out = [];
   if (!args || typeof args !== 'object' || depth > 4) return out;
-  const pathKeys = new Set(['path', 'paths', 'file_path', 'filePath', 'target_file', 'targetFile', 'directory', 'dir', 'root', 'filename', 'file', 'cwd']);
+  const pathKeys = new Set(['path', 'paths', 'file_path', 'filePath', 'target_file', 'targetFile', 'directory', 'dir', 'root', 'filename', 'file', 'cwd', 'workdir', 'source', 'destination', 'fromPath', 'toPath', 'sourcePath', 'targetPath', 'src', 'dest']);
   for (const [key, value] of Object.entries(args)) {
     if (pathKeys.has(key)) {
       const values = Array.isArray(value) ? value : [value];
       for (const v of values) {
-        if (typeof v === 'string' && v.trim() && !v.includes('\u0000')) out.push(v);
+        if (typeof v === 'string' && v.trim()) out.push(v);
       }
     } else if (typeof value === 'string' && ((patchMode && key === 'input') || /patch|diff/i.test(key))) {
       out.push(...collectPatchPaths(value));
@@ -214,17 +224,6 @@ function collectToolPaths(args, depth = 0, { patchMode = false } = {}) {
     }
   }
   return out;
-}
-
-function extractShellCommand(args) {
-  if (typeof args === 'string') return args;
-  if (!args || typeof args !== 'object') return '';
-  for (const key of ['command', 'cmd', 'script', 'shell', 'input', 'code']) {
-    const v = args[key];
-    if (typeof v === 'string' && v.trim()) return v;
-    if (Array.isArray(v) && v.every(x => typeof x === 'string')) return v.join(' ');
-  }
-  return '';
 }
 
 /**
@@ -306,7 +305,8 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
     if (fsMode === 'full_home') roots = [os.homedir()];
     else if (configuredRoots.length > 0) roots = configuredRoots;
     else roots = [cwd];
-    const realRoots = roots.map(raw => realResolvePolicyPath(expandPolicyPath(raw, cwd)));
+    const realRoots = roots.map(raw => expandPolicyPath(raw, cwd)).filter(Boolean)
+      .map(realResolvePolicyPath).filter(Boolean);
 
     for (const rawPath of paths) {
       const resolved = expandPolicyPath(rawPath, cwd);
@@ -334,6 +334,7 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
       } else {
         realResolved = realResolvePolicyPath(resolved);
       }
+      if (!realResolved) return { allowed: false, reason: `capability_symlink_denied:${name}` };
       if (isInsideForbiddenRoot(resolved) || isInsideForbiddenRoot(realResolved)) {
         return { allowed: false, reason: `capability_forbidden_fs_root:${name}` };
       }
@@ -345,7 +346,7 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
         const denied = expandPolicyPath(deniedRaw, cwd);
         if (!denied) continue;
         const realDenied = realResolvePolicyPath(denied);
-        const protectedRoots = [canonical(denied), canonical(realDenied)];
+        const protectedRoots = [canonical(denied), canonical(realDenied || denied)];
         if (targets.some(target => protectedRoots.some(root => target === root || isPathWithin(target, root)
           || (recursive && isPathWithin(root, target))))) {
           return { allowed: false, reason: `capability_denied_path:${name}` };
@@ -362,25 +363,19 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
   }
 
   if (SHELL_TOOL_RE.test(name)) {
-    const shell = caps.shell ?? {};
-    if (shell.enabled !== true) return { allowed: false, reason: `capability_shell_disabled:${name}` };
-    const command = extractShellCommand(toolArgs).trim();
-    if (!command) return { allowed: false, reason: `capability_shell_command_missing:${name}` };
-    const allowlist = Array.isArray(shell.commandAllowlist) ? shell.commandAllowlist : [];
-    const firstToken = command.split(/\s+/)[0] ?? '';
-    const baseCmd = path.basename(firstToken);
-    if (allowlist.length > 0 && !allowlist.includes(baseCmd) && !allowlist.includes(firstToken)) {
-      return { allowed: false, reason: `capability_shell_command_not_allowed:${baseCmd}` };
-    }
-    if (allowlist.length > 0 && /[;&|`$<>()\n\r]/.test(command)) {
-      return { allowed: false, reason: `capability_shell_metacharacters:${name}` };
-    }
-    if (shell.mode === 'read_only') {
-      if (allowlist.length === 0) return { allowed: false, reason: `capability_shell_allowlist_required:${name}` };
-      const MUTATING_SHELL_RE = /(?:^|\s)(?:rm|rmdir|mv|cp|chmod|chown|mkdir|touch|tee|dd|truncate|install|ln|kill|pkill|launchctl|systemctl|defaults)\b|\bgit\s+(?:push|commit|reset|clean|checkout\s+--|rebase|merge)\b|\bnpm\s+(?:install|publish|uninstall)\b|\b(?:python3?|node|sh|bash|perl|ruby)\s+-[ce]\b|\bcurl\b[^\n]*(?:-o|-O|-d|--data|-X\s*(?:POST|PUT|DELETE|PATCH))/i;
-      if (MUTATING_SHELL_RE.test(command)) return { allowed: false, reason: `capability_shell_read_only_command:${name}` };
-    }
-    return { allowed: true };
+    const failure = terminalAccess({
+      shell: caps.shell, input: toolArgs, cwd,
+      checkPath(file, cmd) {
+        const access = evaluateManifestToolCall({ bot, toolName: 'read', toolArgs: { path: file },
+          preferredCwd: cwd, integrations, privateDataDir });
+        if (!access.allowed) return false;
+        try {
+          const info = fs.statSync(expandPolicyPath(file, cwd));
+          return info.isFile() || (cmd === 'ls' && info.isDirectory());
+        } catch { return false; }
+      },
+    });
+    return failure ? { allowed: false, reason: `capability_shell_${failure}:${name}` } : { allowed: true };
   }
 
   if (WEB_TOOL_RE.test(name)) {

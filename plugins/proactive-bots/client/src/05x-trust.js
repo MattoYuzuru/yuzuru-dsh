@@ -207,6 +207,9 @@
           details('shell', 'wrench', shell[effective.shell], initial.shell !== 'none', h(Fragment, null,
             select('shell', titles.shell, shell),
             ['read_only','workspace_write'].includes(fields.shell) ? input('commands', tr('Allowed command names', 'Имена разрешённых команд'), 'pwd, ls') : null,
+            fields.shell === 'read_only' ? hint(tr(
+              'Allowed read commands are pwd, date, ls, cat, head, tail, wc and git (status, branch name or commit ID). File arguments also need folder access.',
+              'Для чтения доступны pwd, date, ls, cat, head, tail, wc и git (статус, имя ветки или идентификатор коммита). Для чтения файлов нужен доступ к папке.')) :
             hint(tr('Commands run with your OS permissions. A list of names cannot restrict every argument. Only allow commands you trust.',
               'Команды выполняются с вашими правами в ОС. Список имён не ограничивает все аргументы. Разрешайте только доверенные команды.')))),
           details('computerUse', 'cpu', effective.computer.apps.length ? String(effective.computer.apps.length) : none, initial.mac, h(Fragment, null,
