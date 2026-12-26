@@ -23,6 +23,7 @@ import { DomainProactiveRepository } from './core/storage/domain-repository.js';
 import { SqliteDendremStore } from './core/storage/sqlite-dendrem-store.js';
 import { DendremService } from './core/memory/dendrem-service.js';
 import { BotMemoryService } from './core/memory/bot-memory-service.js';
+import { featureRegistry } from './core/features/index.js';
 import { NightlyDreamer } from './core/memory/dreamer.js';
 import { CrossBotMemoryProtocol } from './core/memory/cross-bot-protocol.js';
 import { AutoMemoryIngestor } from './core/memory/auto-memory-ingestor.js';
@@ -533,6 +534,10 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   }
   services.primeHandlers = createPrimeToolHandlers(services);
   const http = new ProactiveBotsHttpController(services);
+  services.http = http;
+  services.clock = clock;
+  const features = featureRegistry(services, overrides);
+  services.featureRegistry = features;
 
   const disposers = [];
   let disposed = false;
@@ -557,6 +562,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
         errors.push(e);
       }
     }
+    await features.dispose().catch(e => errors.push(e));
     if (pending.length > 0) await Promise.allSettled(pending);
     try { laneManager?.dispose?.(); } catch (e) { errors.push(e); }
     await voiceCall.dispose().catch(e => errors.push(e));
@@ -571,6 +577,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   };
 
   try {
+    await features.prepare();
     disposers.push(http.register(ctx));
     disposers.push(voiceCall.register(ctx));
     disposers.push(registerPrimeTools(ctx, services));
@@ -593,6 +600,8 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
       }
       return () => {};
     });
+
+    await features.start();
 
     // Live AdaptiveScheduler tick loop in real DSH Host runtime (30s cadence, unref'd, safe under kill switch & dotsEnabled)
     if (storageDomain || rawConfig.enableSchedulerLoop === true) {
@@ -625,9 +634,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
 
           const bots = await repository.listBots({ status: 'active' });
 
-          // Daily NightlyDreamer consolidation cycle (default 03:15 local time, once per calendar day)
+          // The reversible, reviewed dream service owns automatic learning by default.
           const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-          if (nextDreamAtMs > 0 && nowMs >= nextDreamAtMs && lastDreamDay !== todayKey) {
+          if (rawConfig.legacyAutoDreamer === true && nextDreamAtMs > 0 && nowMs >= nextDreamAtMs && lastDreamDay !== todayKey) {
             lastDreamDay = todayKey;
             for (const bot of bots) {
               if (disposed || killSwitch.isBotPaused(bot.id)) continue;

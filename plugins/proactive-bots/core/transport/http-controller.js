@@ -340,12 +340,41 @@ export class ProactiveBotsHttpController {
       { path: API_ROUTES.VAULT, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: req => this.handleVault(req) },
     ];
 
-    const disposers = routes.map(r => fetchRegistry.register(r));
+    for (const key of this.services.featureRegistry?.keys() ?? []) {
+      routes.push({
+        path: '/api/proactive-bots/' + key, methods: ['GET', 'POST'], requestBody: 'buffered',
+        fetch: request => this.handleFeature(key, request),
+      });
+    }
+    const disposers = [];
+    try {
+      for (const route of routes) disposers.push(fetchRegistry.register(route));
+    } catch (error) {
+      for (const dispose of disposers.reverse()) { try { dispose?.(); } catch {} }
+      throw error;
+    }
     return () => {
       for (const d of [...disposers].reverse()) {
         try { d?.(); } catch {}
       }
     };
+  }
+
+  async handleFeature(key, request) {
+    try {
+      const { method, signal } = request;
+      if (method !== 'GET' && method !== 'POST') throw new ValidationError('Unsupported HTTP method');
+      const query = new URL(request.url, 'http://dsh.internal').searchParams;
+      const body = method === 'POST' ? await readJsonBody(request) : {};
+      const result = await this.services.featureRegistry.invoke(key, { method, body, query, signal });
+      return jsonOk(result ?? {});
+    } catch (error) {
+      // Only public errors cross this boundary. Fetch, OS and provider failures
+      // can contain tokens, file paths or copies of a private input.
+      const safe = error instanceof ProactiveBotsError ? error :
+        new ProactiveBotsError('Dots could not complete this operation');
+      return jsonError(safe, this.services.redactor);
+    }
   }
 
   async handleBots(request) {
@@ -1492,6 +1521,7 @@ export class ProactiveBotsHttpController {
         // H8/H16: FIRST increment resetEpoch and abort ALL active controllers/lanes/calls BEFORE deleting storage/SQLite!
         this.services.resetEpoch = (Number(this.services.resetEpoch) || 0) + 1;
         this.services.killSwitch?.abortAllRuns?.({ reason: 'onboarding_reset' });
+        await this.services.featureRegistry?.reset();
         await this.services.laneManager?.cancelAll?.().catch?.(() => {});
         await this.services.callManager?.endAllCalls?.('onboarding_reset').catch?.(() => {});
         try {
