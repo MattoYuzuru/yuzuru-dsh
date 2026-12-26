@@ -331,6 +331,20 @@
       const lastPlayedTurnIdRef = useRef(null);
       const partialInFlightRef = useRef(false);
       const abortedTurnIdsRef = useRef(new Set());
+      const windowSpeech = useRef(null);
+      const liveWindow = typeof useDiveLiveWindow === 'function' ? useDiveLiveWindow({
+        store, call,
+        stopAudio:() => {
+          const id = windowSpeech.current;
+          if (!id) return;
+          windowSpeech.current = null;
+          abortedTurnIdsRef.current.add(id);
+          if (lastPlayedTurnIdRef.current === id) {
+            playbackRef.current?.stopImmediate();
+            lastPlayedTurnIdRef.current = null;
+          }
+        },
+      }) : null;
 
       useEffect(() => {
         abortedTurnIdsRef.current.clear();
@@ -511,6 +525,7 @@
 
         const offTts = store.onTtsChunk((chunk) => {
           if (!isCurrent()) return;
+          if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
           if (store.state.call.onHold && !store.state.call.pttActive) return;
@@ -526,6 +541,7 @@
             store.setState(prev => ({ ...prev, call: { ...prev.call, voiceLocked: true } }));
           }
           playbackSeq = chunk?.playbackSeq;
+          if (chunk?.visual) windowSpeech.current = chunk.turnId;
           if (chunk?.turnId) lastPlayedTurnIdRef.current = chunk.turnId;
           playback.enqueueChunk({ ...chunk, engineId: chunk?.engineId || store.state.call.ttsEngineId });
         });
@@ -617,8 +633,18 @@
 
       const transcribing = awaitingStt.some(id => !call.transcript?.some(row =>
         row.turnId === id && row.role === 'user' && !row.isPartial));
+      const windowStatus = liveWindow?.view ? h(DotsDiveLiveStatus, { live:liveWindow, t,
+        compact:!!(call.minimized || call.voiceInChat) }) : null;
+      const pauseCapture = action => {
+        if (store.state.call.callId !== call.callId) return;
+        void liveWindow?.stop('paused');
+        setSharing(false);
+        if (action === 'hangup') return store.endCall();
+        return store.sendCallControl(action);
+      };
       const changeChannel = async toChat => {
         if (!call.callId || store.state.call.callId !== call.callId || store.state.call.changingChannel) return;
+        if (toChat) void liveWindow?.stop('paused');
         // Close capture synchronously, including a pending permission request.
         // A failed handoff must never reopen the microphone by itself.
         store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: true,
@@ -659,12 +685,13 @@
             return;
           }
           store.setCallMinimized(false);
-          setSharing(true);
+          if (!liveWindow?.busy()) setSharing('once');
         }
       };
       if (call.voiceInChat) {
         return h('div', { className:'dots-overlay dots-call-pill', 'data-dots-theme':theme, role:'region',
           'aria-label':dotsText(t, 'Call in chat', 'Звонок в чате'), style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 24px)' } },
+          windowStatus,
           h('span', { className:'dots-hint', role:'status' }, call.botName, ' · ',
             dotsText(t, 'Mic off', 'Микрофон выкл.')),
           call.handoffFailed ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
@@ -674,13 +701,15 @@
             disabled:call.changingChannel, onClick:() => void changeChannel(false) },
             dotsText(t, 'Resume call', 'Вернуться в звонок')),
           h('button', { type:'button', className:'dots-icon-btn dots-icon-btn-xs is-danger',
-            title:t('call.hangup'), 'aria-label':t('call.hangup'), onClick:() => void store.endCall() },
+            title:t('call.hangup'), 'aria-label':t('call.hangup'), onClick:() => void pauseCapture('hangup') },
             h(SmallIcon, { kind:'phone-off', size:13 })));
       }
 
       // Minimized Floating Call Pill
       if (call.minimized) {
-        return h('div', { className: 'dots-overlay dots-call-pill', 'data-dots-theme': theme, role: 'region', 'aria-label': t('call.title') },
+        return h('div', { className: 'dots-overlay dots-call-pill', 'data-dots-theme': theme, role: 'region', 'aria-label': t('call.title'),
+          style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 32px)' } },
+          windowStatus,
           h('button', {
             type: 'button',
             className: 'dots-call-pill-main',
@@ -694,13 +723,13 @@
             type: 'button',
             className: 'dots-icon-btn dots-icon-btn-xs',
             title: call.muted ? t('call.unmute') : t('call.mute'),
-            onClick: () => void store.sendCallControl('mute'),
+            onClick: () => void pauseCapture('mute'),
           }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 13 })),
           h('button', {
             type: 'button',
             className: 'dots-icon-btn dots-icon-btn-xs is-danger',
             title: t('call.hangup'),
-            onClick: () => void store.endCall(),
+            onClick: () => void pauseCapture('hangup'),
           }, h(SmallIcon, { kind: 'phone-off', size: 13 })));
       }
 
@@ -740,7 +769,7 @@
       const onShare = async (text, { shareId } = {}) => {
         const failed = dotsText(t, 'Could not use that excerpt. Try again.', 'Не удалось использовать фрагмент. Попробуйте ещё раз.');
         const live = store.state.call;
-        if (!shareId || !live.active || live.callId !== shareCallId || live.voiceInChat || live.onHold) throw new Error(failed);
+        if (liveWindow?.busy() || !shareId || !live.active || live.callId !== shareCallId || live.voiceInChat || live.onHold) throw new Error(failed);
         if (playbackRef.current?.isSpeaking) interruptRef.current?.();
         const res = await store.sendCallControl('share_context', { text, shareId });
         if (!res?.ok || store.state.call.callId !== shareCallId) throw new Error(failed);
@@ -820,8 +849,9 @@
             title:dotsText(t, 'Send recent turns to this chat and turn the microphone off',
               'Перенести последние реплики в чат и выключить микрофон') },
             transcribing ? dotsText(t, 'Transcribing…', 'Распознаю…') : dotsText(t, 'To chat', 'В чат')),
-          typeof DotsDiveShare === 'function' ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
-            disabled:!call.callId || call.onHold, 'aria-expanded':sharing, onClick:() => setSharing(v => !v) },
+          typeof DotsDiveShare === 'function' && !liveWindow?.active ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:!call.callId || call.onHold, 'aria-expanded':!!sharing,
+            onClick:() => { liveWindow?.dismiss(); setSharing(v => v ? false : 'once'); } },
             dotsText(t, 'Window', 'Окно')) : null,
           h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:call.onHold,
             'aria-pressed':longPauses, onClick:() => setLongPauses(v => !v),
@@ -833,9 +863,28 @@
             onClick:() => interruptRef.current?.(playbackRef.current?.isSpeaking ? undefined :
               call.transcript.findLast(row => row.role === 'bot')?.turnId) },
             dotsText(t, 'Interrupt', 'Перебить')) : null),
-        sharing && typeof DotsDiveShare === 'function'
-          ? h('div', { style:{ overflowY:'auto', maxHeight:'45%', padding:'0 12px 8px' } },
-              h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
+        windowStatus,
+        sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
+          ? h('div', { style:{ overflowY:'auto', maxHeight:'48%', padding:'0 12px 8px' } },
+              liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
+                style:{ display:'flex', gap:6, marginBottom:8 } },
+                ...['once', 'live'].map(tab => h('button', { key:tab, type:'button', 'aria-pressed':sharing === tab,
+                  className:'dots-btn dots-btn-sm' + (sharing === tab ? ' dots-btn-primary' : ''),
+                  onClick:() => setSharing(tab) },
+                  tab === 'once' ? dotsText(t, 'Review one excerpt', 'Разовый фрагмент')
+                    : dotsText(t, 'Until paused', 'До паузы')))),
+              sharing === 'live' && liveWindow
+                ? call.muted || call.onHold ? h('div', { className:'dots-hint' },
+                    dotsText(t, 'Resume and unmute to share a window.', 'Возобновите звонок и включите микрофон для показа.'))
+                  : h(DotsDiveLiveSetup, { key:[call.callId, ttsShortLabel, call.fastBrain, call.ttsEngineId].join('|'),
+                      store, call, bot:activeBotObj, t, voiceLabel:ttsShortLabel || dotsText(t, 'call speech provider', 'сервис озвучки звонка'),
+                      busy:hasFloor || transcribing, onStart:body => {
+                        setSharing(false);
+                        setVoiceMenuOpen(false);
+                        setBrainMenuOpen(false);
+                        void liveWindow.start(body);
+                      } })
+                : h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
           : h('div', { className: 'dots-call-orb-wrap' },
           h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
           h('div', { className:'dots-hint', style:{ textAlign:'center', overflowWrap:'anywhere' } },
@@ -956,7 +1005,7 @@
               className: `dots-dock-btn${call.muted ? ' is-active' : ''}`,
               title: call.muted ? t('call.unmute') : t('call.mute'),
               'aria-pressed': call.muted,
-              onClick: () => void store.sendCallControl('mute'),
+              onClick: () => void pauseCapture('mute'),
             }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 15 })),
 
             h('button', {
@@ -966,21 +1015,23 @@
               'aria-pressed': call.onHold,
               onClick: event => {
                 if (event.detail) event.currentTarget.blur();
-                void store.sendCallControl('hold');
+                void pauseCapture('hold');
               },
             }, h(SmallIcon, { kind: 'pause', size: 14 }), h('span', { style: { fontSize: 11 } }, 'PTT')),
 
             h('button', {
               type: 'button',
               className: `dots-dock-btn${voiceMenuOpen ? ' is-active' : ''}`,
-              title: t('call.voiceEngine'),
+              disabled:liveWindow?.active,
+              title: liveWindow?.active ? dotsText(t, 'Stop sharing to change voice', 'Остановите показ для смены голоса') : t('call.voiceEngine'),
               onClick: () => { setVoiceMenuOpen(v => !v); setBrainMenuOpen(false); setStackInfoOpen(false); },
             }, h(SmallIcon, { kind: 'volume', size: 15 })),
 
             h('button', {
               type: 'button',
               className: `dots-dock-btn${brainMenuOpen ? ' is-active' : ''}`,
-              title: t('call.brainSwitcher'),
+              disabled:liveWindow?.active,
+              title: liveWindow?.active ? dotsText(t, 'Stop sharing to change model', 'Остановите показ для смены модели') : t('call.brainSwitcher'),
               onClick: () => { setBrainMenuOpen(v => !v); setVoiceMenuOpen(false); setStackInfoOpen(false); },
             }, h(SmallIcon, { kind: 'brain', size: 15 }))),
 
@@ -989,7 +1040,7 @@
             type: 'button',
             className: 'dots-dock-btn is-hangup',
             title: t('call.hangup'),
-            onClick: () => void store.endCall(),
+            onClick: () => void pauseCapture('hangup'),
           }, h(SmallIcon, { kind: 'phone-off', size: 15 }), t('call.hangup'))),
       );
     }
