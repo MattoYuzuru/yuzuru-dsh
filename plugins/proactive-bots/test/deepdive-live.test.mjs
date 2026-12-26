@@ -230,3 +230,63 @@ test('one-minute synthetic burst cannot exceed 60 reads, and elapsed time cannot
   assert.equal((await h.state()).reason,'timeout');
   assert.equal(h.physical[1].commands.filter(c => c.cmd === 'read').length,0);
 });
+
+test('barge-in releases a non-cooperative provider immediately and its late output cannot replace a newer answer', async t => {
+  const hanging = Promise.withResolvers();
+  const h = await setup(t, { answer:async () => h.calls.length === 1 ? hanging.promise : { text:'Новый ответ.' } });
+  await h.open('cloud');
+  const first = h.speak('Где фильтр?', 'one');
+  await waitFor(() => h.calls.length);
+  await h.control('barge_in', { turnId:'one' });
+  assert.equal((await first).aborted,true);
+  await waitFor(async () => (await h.state()).phase === 'ready');
+  assert.equal(h.settlements.length,1);
+  assert.equal(h.calls[0].signal.aborted,true);
+  h.advance();
+  const second = await h.speak('Где фильтр?', 'two');
+  assert.equal(second.spokenText,'Новый ответ.');
+  hanging.resolve({ text:'Старый ответ.' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.settlements.length,2);
+  assert.doesNotMatch(JSON.stringify(h.events('call.fast.delta')),/Старый ответ/);
+});
+
+test('registered values in speech or newly registered during review never reach a provider or renderer', async t => {
+  const h = await setup(t);
+  const target = await h.open('cloud');
+  h.redactor.registerSecret('fixture','Amber Marble');
+  assert.equal((await h.speak('Найди Amber Marble', 'one')).filtered,true);
+  assert.equal((await h.state()).reason,'private');
+  assert.equal(target.commands.length,2);
+  assert.equal(h.calls.length,0);
+  assert.doesNotMatch(JSON.stringify(h.events('call.transcript.final')),/Amber Marble/);
+  const response = Promise.withResolvers();
+  const late = await setup(t, { answer:async () => response.promise });
+  await late.open('cloud');
+  const result = late.speak('Где фильтр?', 'two');
+  await waitFor(() => late.calls.length);
+  late.redactor.registerSecret('fixture','Inventory sample');
+  response.resolve({ text:'Запрещённая подсказка.' });
+  await result;
+  assert.equal((await late.state()).reason,'private');
+  assert.equal(late.events('call.tts.chunk').length,0);
+  assert.doesNotMatch(JSON.stringify(late.events('call.fast.delta')),/Запрещённая/);
+});
+
+test('the 16 second owner disconnect watchdog drops a quiet picker without reading pixels', async t => {
+  const h = await setup(t,{ delayPicker:true });
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  await h.begin();
+  await new Promise(resolve => setImmediate(resolve));
+  const target = h.physical[0];
+  assert.ok(target);
+  t.mock.timers.tick(15000);
+  assert.equal((await h.state()).phase,'picking');
+  t.mock.timers.tick(15000);
+  assert.equal(target.closed,false);
+  t.mock.timers.tick(1001);
+  assert.equal(target.closed,true);
+  assert.equal(target.commands.length,2);
+  assert.equal((await h.state()).reason,'offline');
+  t.mock.timers.reset();
+});

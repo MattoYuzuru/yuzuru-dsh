@@ -61,7 +61,14 @@ enum FixtureFailure: Error { case writer, buffer, privacy, missing }
         let allowed = Guardrail.allowsScope(singleWindow: true, count: 1, multiple: false) &&
             Guardrail.allowsScope(singleWindow: false, count: 6, multiple: true) &&
             Guardrail.allowsApp(bundle: "test.reports", name: "Reports", title: "Inventory", exclusions: [])
+        guard VoiceWindow.matched(window: 17, pid: 3, selected: 17, owner: 3, visible: true, covered: false, frontmost: 3) else { throw FixtureFailure.privacy }
         let forbidden = [
+            VoiceWindow.matched(window: 18, pid: 3, selected: 17, owner: 3, visible: true, covered: false, frontmost: 3),
+            VoiceWindow.matched(window: 17, pid: 5, selected: 17, owner: 3, visible: true, covered: false, frontmost: 3),
+            VoiceWindow.matched(window: 17, pid: 3, selected: 17, owner: 3, visible: false, covered: false, frontmost: 3),
+            VoiceWindow.matched(window: 17, pid: 3, selected: 17, owner: 3, visible: true, covered: true, frontmost: 3),
+            VoiceWindow.matched(window: 17, pid: 3, selected: 17, owner: 3, visible: true, covered: false, frontmost: 4),
+            VoiceWindow.matched(window: 17, pid: 3, selected: 17, owner: 3, visible: true, covered: false, frontmost: nil),
             Guardrail.allowsScope(singleWindow: false, count: 1, multiple: false),
             Guardrail.allowsScope(singleWindow: true, count: 2, multiple: false),
             Guardrail.allowsScope(singleWindow: false, count: 0, multiple: true),

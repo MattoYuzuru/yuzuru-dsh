@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ConflictError, PolicyDeniedError } from '../shared/errors.js';
 import { safeText } from './learning-patterns.js';
 import { visualCues, guideReply } from './visual-cues.js';
-import { answerVisual, failWindow, visualRoute } from './visual-analysis.js';
+import { answerVisual, failWindow, visualRoute, windowTask } from './visual-analysis.js';
 
 const reasons = ['private','changed','limit','timeout','cancelled','capture','paused','stopped','route','hidden','offline','budget','empty'];
 const asReason = (reason, fallback) => reasons.includes(reason) ? reason : fallback;
@@ -51,7 +51,7 @@ export function createCallWindows({ services, native, supported, now, active, co
     if (!supported || !callId || !botId || signal.aborted || typeof services.redactor?.scrubString !== 'function' ||
         params.consent !== true || !['guide','local','cloud'].includes(params.mode) ||
         (params.mode === 'cloud' && params.cloudConsent !== true)) throw new PolicyDeniedError('dive_denied');
-    const { mode, route } = params;
+    const { mode, route, speechConsent } = params;
     if (typeof route !== 'string' || (mode === 'guide' ? route !== '' : !route || route.length > 285)) throw new PolicyDeniedError('dive_route');
     const chosen = { ...config({ language, style:params.style, palette:params.palette, exclusions:params.exclusions }), mode };
     const verify = (text, max) => guarded(text, max, services, chosen.exclusions, privateText);
@@ -154,7 +154,7 @@ export function createCallWindows({ services, native, supported, now, active, co
       try {
         verifyLife();
         const clean = verify(question, 1500);
-        const initialized = await resolve();
+        const initialized = await windowTask(stop, resolve);
         verifyLife();
         count++;
         const { rows, audit } = await observe(stop);
@@ -167,20 +167,25 @@ export function createCallWindows({ services, native, supported, now, active, co
         } else {
           // Re-fetch policy after recognition and recheck all OCR immediately
           // before dispatch, including text outside the rows used to answer.
-          const { bot, details } = await resolve();
+          const { bot, details } = await windowTask(stop, resolve);
           if (details.label !== initialized.details.label) failWindow('route');
           const protect = () => { verifyLife(); verify(audit, 16000); verify(clean, 1500); };
           text = await answerVisual({ services, bot, details, language, mode, question:clean, cues, previous,
             rows, signal:stop, check:protect, local });
         }
         verifyLife();
-        previous = cues;
         let cloudSpeech = mode === 'cloud';
-        if (mode === 'guide' && params.speechConsent === true) {
-          const { bot, details } = await resolve();
+        if (cloudSpeech) {
+          await windowTask(stop, resolve);
+          verifyLife();
+          verify(audit, 16000);
+        }
+        if (mode === 'guide' && speechConsent === true) {
+          const { bot, details } = await windowTask(stop, resolve);
           verifyLife();
           cloudSpeech = bot.locality !== 'LocalBound' && details.policy.billingPolicy !== 'free_only';
         }
+        previous = cues;
         return { text:verify(text, 560), mode, cloudSpeech };
       } catch (error) {
         if (turn.aborted) return { aborted:true };

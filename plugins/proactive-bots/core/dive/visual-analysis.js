@@ -7,15 +7,27 @@ import { safeText } from './learning-patterns.js';
 
 export const failWindow = reason => { throw new Error(reason); };
 
+// A provider or repository can ignore cancellation. Free the call turn now,
+// leave late results unobserved, and settle the original budget reservation.
+export async function windowTask(signal, operation) {
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers();
+  const onAbort = () => cancelled.reject(new Error('cancelled'));
+  signal.addEventListener('abort', onAbort, { once:true });
+  try {
+    return await Promise.race([Promise.resolve().then(() => { signal.throwIfAborted(); return operation(); }), cancelled.promise]);
+  } finally { signal.removeEventListener('abort', onAbort); }
+}
+
 // The detailed mode may read arbitrary window prose. Restrict its client to
 // literal loopback, without redirects, proxies, authentication or cloud aliases.
 export async function loopbackModel(path, payload, signal) {
-  const data = Buffer.from(JSON.stringify(payload));
+  const data = payload ? Buffer.from(JSON.stringify(payload)) : undefined;
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error('route'));
     const req = request({
-      hostname:'127.0.0.1', port:11434, agent:false, method:'POST', path, signal,
-      headers:{ 'Content-Type':'application/json', 'Content-Length':data.length },
+      hostname:'127.0.0.1', port:11434, agent:false, method:data ? 'POST' : 'GET', path, signal,
+      headers:data ? { 'Content-Type':'application/json', 'Content-Length':data.length } : {},
     }, res => {
       if (res.statusCode !== 200) { res.destroy(); return fail(); }
       let length = 0;
@@ -44,19 +56,29 @@ export async function visualRoute(services, bot, mode, callPolicy, signal, local
   const detailed = mode === 'local';
   if (!detailed && (bot.locality === 'LocalBound' || policy.billingPolicy === 'free_only' ||
       !services.botRunner?._streamDirectLlm)) return null;
+  const installed = new Set();
   if (detailed) {
     if (services.modelRouter?.ollamaBaseUrl !== 'http://127.0.0.1:11434') return null;
+    const inventory = await local('/api/tags', null, AbortSignal.any([signal, AbortSignal.timeout(900)]));
+    for (const tag of Array.isArray(inventory?.models) ? inventory.models : []) {
+      const model = tag.model || tag.name;
+      if (typeof model !== 'string' || tag.remote_host || tag.remote_model || /cloud|remote/i.test(model)) continue;
+      installed.add(model);
+      installed.add(model.replace(/:latest$/, ''));
+    }
+    if (!installed.size) return null;
     policy.billingPolicy = 'free_only';
     if (policy.pinnedRoute?.provider !== 'ollama') policy.pinnedRoute = null;
   }
   const route = services.modelRouter?.resolveRoute?.({
     policy, tier:'T1_WORKER', taskDomain:'writing', preferDirectApi:true, estimatedContextTokens:6000,
+    ...(detailed ? { ollamaInstalledModels:[...installed], ollamaWarmModels:[] } : {}),
   })?.selected;
   if (!route?.provider || !route.model || !/^[\w.:-]{1,100}$/.test(route.provider) ||
       !/^[\w./:@-]{1,180}$/.test(route.model) || isExternalCliProvider(route.provider) ||
       !isRoutePermittedByBillingPolicy(route, policy, { userPinned:route.userPinned === true })) return null;
   if (detailed) {
-    if (route.provider !== 'ollama' || /cloud|remote/i.test(route.model)) return null;
+    if (route.provider !== 'ollama' || !installed.has(route.model)) return null;
     const info = await local('/api/show', { model:route.model }, AbortSignal.any([signal, AbortSignal.timeout(1400)]));
     if (info?.remote_model || info?.remote_host || info?.details?.format !== 'gguf' ||
         !info.model_info?.['general.architecture'] || !(info.model_info['general.parameter_count'] > 0)) return null;
@@ -100,13 +122,19 @@ export async function answerVisual({ services, bot, details, language, mode, que
     check();
     let text;
     if (mode === 'local') {
-      const result = await local('/api/generate', { model:route.model, system, prompt:userText,
-        stream:false, think:false, options:{ temperature:0.1, num_predict:maxTokens } }, signal);
+      const result = await windowTask(signal, () => {
+        check();
+        return local('/api/generate', { model:route.model, system, prompt:userText,
+          stream:false, think:false, options:{ temperature:0.1, num_predict:maxTokens } }, signal);
+      });
       if (!result?.done || result.done_reason !== 'stop' || result.remote_host || result.remote_model) failWindow('route');
       text = result.response;
     } else {
-      const result = await services.botRunner._streamDirectLlm({
-        route, system, userText, signal, maxTokens, purpose:'visual', extraContentBlocks:[],
+      const result = await windowTask(signal, () => {
+        check();
+        return services.botRunner._streamDirectLlm({
+          route, system, userText, signal, maxTokens, purpose:'visual', extraContentBlocks:[],
+        });
       });
       usd = estimateStepUsd(route, result?.tokensIn || inputTokens, result?.tokensOut || maxTokens);
       text = result?.text;

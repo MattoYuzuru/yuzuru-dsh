@@ -24,11 +24,11 @@ try {
   const test = join(dir, 'video-fixture');
   await run('/usr/bin/xcrun', [
     'swiftc', '-parse-as-library', '-O', '-swift-version', '5', '-target', (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx15.2',
-    'native/deepdive/Capture.swift', 'test/deepdive-native.swift', '-o', test,
+    'native/deepdive/Capture.swift', 'native/deepdive/VoiceWindow.swift', 'test/deepdive-native.swift', '-o', test,
   ]);
   const { frames, privateScreenBlocked, forbiddenCases, samplingMs } = JSON.parse((await run(test, [])).stdout);
   assert.equal(privateScreenBlocked,true);
-  assert.equal(forbiddenCases,11);
+  assert.equal(forbiddenCases,17);
   assert.equal(frames.length,8);
   assert.equal(frames.some(f => f.hasPhoto),false);
   let onMessage;

@@ -1210,7 +1210,12 @@ export class CallSessionManager {
       throw new ValidationError('Either audioBase64 or text is required');
     }
 
-    transcript = this.redactor?.scrubString?.(transcript) ?? transcript;
+    const scrubbedTranscript = this.redactor?.scrubString?.(transcript) ?? transcript;
+    if (inputWindow && transcript !== scrubbedTranscript) {
+      inputWindow.close('private');
+      return { callId, turnId:effectiveTurnId, isPartial:Boolean(isPartial), text:'', filtered:true };
+    }
+    transcript = scrubbedTranscript;
     if (!transcript || sttMeta.filtered) {
       return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: sttMeta.filtered };
     }

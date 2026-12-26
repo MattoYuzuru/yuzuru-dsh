@@ -51,6 +51,7 @@ export async function windowFixture(opts = {}) {
     available:true, now:() => time,
     async localModel(path, payload, signal) {
       localCalls.push({ path, payload, signal });
+      if (path === '/api/tags') return { models:opts.models || [{ model:'test:4b' }] };
       if (path === '/api/show') return { details:{format:'gguf'}, model_info:{'general.architecture':'demo','general.parameter_count':1}, ...opts.info };
       return { done:true, done_reason:'stop', response:opts.localAnswer || 'На складе изменился остаток.' };
     },
