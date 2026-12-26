@@ -103,7 +103,12 @@
         ], onChange: setMode }),
         mode === 'manual' ? h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
           button(tr('Open sign-in page', 'Открыть вход'), launch, !valid, 'dots-btn-primary'),
-          button(tr('Check session', 'Проверить сессию'), sync, !valid || !ready))
+          button(tr('Check session', 'Проверить сессию'), sync, !valid || !ready),
+          existing?.sessionStatus?.method === 'hitl_pending' && ready
+            ? button(tr('Cancel sign-in', 'Отменить вход'), async post => {
+                await post({ action: 'cancel_hitl', domain });
+                return tr('Sign-in cancelled.', 'Вход отменён.');
+              }) : null)
         : h(Fragment, null,
             h('div', { className: 'dots-vault-badge' }, h(SmallIcon, { kind: 'lock', size: 12 }), t('auth.vaultBadge')),
             existing?.hasSecret ? h('div', { className: 'dots-hint' },
@@ -173,9 +178,66 @@
       const site = owner.view?.sites?.find(s => s.domain === host);
       return h('div', { className: 'dots-auth-card', key: host },
         h('strong', { dir: 'ltr', style: { overflowWrap: 'anywhere' } }, 'https://' + host),
-        h(SiteSignIn, { owner, fixedHost: host, initial: site?.loginUrl || 'https://' + host }),
+        h(SiteSignIn, { key: site?.siteId || host, owner, fixedHost: host, initial: site?.loginUrl || 'https://' + host }),
         owner.info,
         site && botId ? h(SiteDelegation, { owner, site, botId, inline: true }) : null);
+    }
+
+    function BrowserPermissions({ owner, botId }) {
+      const { view, t, store, button } = owner;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [id, setId] = useState(botId || '');
+      const [site, setSite] = useState('');
+      const [channel, setChannel] = useState('local');
+      const list = view?.browsers || [];
+      const bot = list.find(b => b.botId === id) || list[0];
+      if (!bot) return null;
+      const cloud = channel === 'cloud';
+      const domain = siteInputUrl(site)?.hostname;
+      const existing = (bot.allowedDomains || []);
+      const canCloud = view.configured.cloud && bot.locality !== 'LocalBound';
+      const request = async () => {
+        const mode = cloud ? 'cloud_browser' : 'local_agent_chrome';
+        const next = bot.mode === 'none' || bot.mode === mode ? mode : 'hybrid';
+        const allowedDomains = [...new Set([...existing, domain])];
+        await store.grantScope(bot.botId, 'browser', { mode: next, allowedDomains }, domain);
+        setSite('');
+        return tr('Review the exact domain list in Approvals.', 'Проверьте точный список доменов в разделе подтверждений.');
+      };
+      return h('details', null,
+        h('summary', { style: { cursor: 'pointer' } }, tr('Public pages and cloud browser', 'Публичные страницы и облачный браузер')),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8 } },
+          h('select', { className: 'dots-select', value: bot.botId, 'aria-label': tr('Choose a Dot', 'Выберите бота'),
+            onChange: e => setId(e.target.value) }, ...list.map(b => h('option', { key: b.botId, value: b.botId }, b.name))),
+          h(Segmented, { value: channel, onChange: setChannel, options: [
+            { value: 'local', label: tr('On this device', 'На устройстве') },
+            { value: 'cloud', label: tr('Cloud', 'Облако') },
+          ] }),
+          h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } },
+            cloud ? tr('Public pages only. The same Dot and domains must be enabled in Dots Cloud.',
+              'Только публичные страницы. В Dots Cloud нужно разрешить того же бота и те же домены.')
+            : tr('Without a browser connection Dots can read public page text without scripts or cookies.',
+              'Без подключения к браузеру Dots может прочитать текст публичной страницы без скриптов и cookies.')),
+          cloud && !canCloud ? h('div', { className: 'dots-hint' },
+            bot.locality === 'LocalBound' ? tr('This Dot runs only locally.', 'Бот работает только локально.')
+              : tr('Configure the Dots Cloud browser endpoint and private auth file on the host.',
+                'Настройте адрес браузера Dots Cloud и закрытый файл авторизации на хосте.')) : null,
+          h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } },
+            !['hybrid', cloud ? 'cloud_browser' : 'local_agent_chrome'].includes(bot.mode)
+              ? tr('Disabled for this Dot', 'Отключено для этого бота')
+              : existing.join(', ') || (cloud ? tr('No domains allowed', 'Доступных доменов нет')
+                : tr('All public domains. Adding a domain restricts access to the list.',
+                  'Все публичные домены. После добавления будут доступны только домены из списка.'))),
+          h('input', { className: 'dots-input', value: site, 'aria-label': t('auth.domainLabel'),
+            placeholder: 'example.com', onChange: e => setSite(e.target.value) }),
+          button(tr('Request domain access', 'Запросить доступ к домену'), request,
+            !domain || (cloud && !canCloud) || bot.status !== 'active'),
+          bot.mode !== 'none' ? button(tr('Request browser shutdown for this Dot', 'Запросить отключение браузера у бота'),
+            async () => {
+              await store.grantScope(bot.botId, 'browser', { mode: 'none', allowedDomains: [] });
+              return tr('Confirm in Approvals. Revoke account access separately below.',
+                'Подтвердите в разделе подтверждений. Доступ к аккаунтам отзывается отдельно ниже.');
+            }, false, 'dots-btn-danger') : null));
     }
 
     function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false }) {
@@ -191,6 +253,7 @@
           h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setAdding(v => !v) },
             adding ? t('auth.cancelBtn') : t('auth.addSite'))),
         adding ? h(SiteSignIn, { owner, onSaved: () => setAdding(false) }) : null,
+        h(BrowserPermissions, { owner, botId: snap.selectedBotId }),
         info,
         !sites.length && view ? h('div', { className: 'dots-hint' }, t('auth.vaultEmpty')) : null,
         ...sites.map(site => h('details', { key: site.siteId, className: 'dots-auth-card' },

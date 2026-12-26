@@ -247,3 +247,91 @@ test('desktop signs public cloud reads with owner-only key file and does not for
   await assert.rejects(() => browser(args), /AUTH_FILE_REQUIRED/);
   assert.equal(count, 1);
 });
+
+test('without CDP, public preview pins DNS, parses static text, forwards no cookies and never follows a redirect off origin', async t => {
+  const { runtime, browser } = await fixture(t);
+  const services = runtime.http.services;
+  services.browserAuth.cdpUrl = '';
+  let pins = 0;
+  let requests = 0;
+  let change = false;
+  let privateAnswers = false;
+  services.browserLookup = async () => {
+    pins++;
+    return [{ address: privateAnswers ? '10.0.0.9' : '93.184.216.34' }];
+  };
+  const secret = privateRandom();
+  services.browserGet = (u, options, done) => {
+    requests++;
+    assert.equal(options.agent, false);
+    assert.deepEqual(Object.keys(options.headers).sort(), ['accept', 'accept-encoding']);
+    options.lookup(domain, { all: true }, (err, records) => {
+      assert.ifError(err);
+      assert.deepEqual(records, [{ address: '93.184.216.34', family: 4 }]);
+    });
+    const first = u.pathname === '/projects';
+    done({
+      statusCode: first ? 302 : 200,
+      headers: { location: change ? 'https://other.example.test/next' : '/next', 'content-type': 'text/html', 'set-cookie': secret },
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from('<script>if (a < 0) alert(1)</script><style>body{}</style><p>A &amp; B</p><input value="' + secret + '">');
+      },
+      destroy() {},
+    });
+    return { once() {} };
+  };
+  const result = await browser({ action: 'read' });
+  assert.equal(result.mode, 'static');
+  assert.equal(result.text, 'A & B');
+  assert.equal(result.trustTier, 'T3_EXTERNAL_UNTRUSTED');
+  assert.equal(requests, 2);
+  assert.equal(pins, 2);
+  assert.equal(JSON.stringify(result).includes(secret), false);
+  change = true;
+  assert.equal((await browser({})).code, 'UNTRUSTED_REDIRECT');
+  assert.equal(requests, 3);
+  privateAnswers = true;
+  assert.equal((await browser({})).ok, false);
+  assert.equal(requests, 3);
+  assert.equal((await browser({ authenticated: true })).code, 'SITE_GRANT_REQUIRED');
+  assert.equal(requests, 3);
+});
+
+test('preview blocks private redirect answers before a second GET, oversized documents and login forms', async t => {
+  const { runtime, browser } = await fixture(t);
+  const services = runtime.http.services;
+  services.browserAuth.cdpUrl = '';
+  let calls = 0;
+  let dns = 0;
+  services.browserLookup = async () => [{ address: ++dns === 2 ? '10.0.0.1' : '93.184.216.34' }];
+  services.browserGet = (u, options, done) => {
+    const n = ++calls;
+    done({
+      statusCode: n === 1 ? 302 : 200,
+      headers: { location: '/next', 'content-type': 'text/html' },
+      async *[Symbol.asyncIterator]() {
+        yield n === 2 ? Buffer.alloc(2 * 1024 * 1024 + 1) : Buffer.from('<input type="password">');
+      },
+      destroy() {},
+    });
+    return { once() {} };
+  };
+  assert.equal((await browser({})).ok, false);
+  assert.equal(calls, 1);
+  assert.equal((await browser({})).code, 'UNSUPPORTED_PAGE');
+  assert.equal((await browser({})).code, 'AUTH_REQUIRED');
+});
+
+test('LocalBound bots and URLs containing known secrets never reach the cloud daemon', async t => {
+  const { runtime, browser, saved } = await fixture(t);
+  await saved();
+  const patch = locality => runtime.repository.patchBot(botId, bot => ({
+    ...bot, locality, capabilities: { ...bot.capabilities, browser: { ...bot.capabilities.browser, mode: 'hybrid', allowedDomains: [domain] } },
+  }));
+  await patch('LocalBound');
+  await assert.rejects(() => browser({ channel: 'cloud' }), /LOCALITY_DENIED/);
+  await patch('HybridPreferLocal');
+  const value = randomBytes(9).toString('hex');
+  runtime.redactor.registerSecret('fixture', value);
+  await assert.rejects(() => browser({ channel: 'cloud', url: url + '?q=' + value }), /SENSITIVE_URL/);
+});

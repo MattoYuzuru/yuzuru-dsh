@@ -24,6 +24,7 @@ export async function assertPublicAnswers(host, resolve = lookup) {
     return !family || (family === 6 && !publicV6.check(address, 'ipv6'))
       || blocked.check(address, family === 6 ? 'ipv6' : 'ipv4');
   })) throw new PolicyDeniedError('BROWSER_PUBLIC_DNS_REQUIRED');
+  return records.map(({ address }) => ({ address, family: isIP(address) }));
 }
 
 const publicKey = /^(q|query|search|page|lang|limit|offset|sort|order|category|id|filter|view)$/i;
@@ -34,12 +35,13 @@ export function browserUrl(raw, { login = false } = {}) {
   if (typeof raw !== 'string' || raw.length > 2048 || !/^https:\/\//i.test(raw)
       || /[\u0000-\u0020\\#]/.test(raw) || raw.split('/')[2].includes('@')) fail();
   let u;
-  let path;
-  try { u = new URL(raw); path = decodeURIComponent(u.pathname); } catch { fail(); }
+  let path, decoded;
+  try { u = new URL(raw); path = decodeURIComponent(u.pathname); decoded = decodeURIComponent(u.href); } catch { fail(); }
   if (u.protocol !== 'https:' || u.port || u.username || u.password || u.href.length > (login ? 500 : 2048)
       || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(u.hostname)
       || /(?:\.internal|\.local|\.localhost|\.localdomain|\.home\.arpa|\.onion)$/.test(u.hostname)
-      || isIP(u.hostname) || protectedText.test(path)
+      || isIP(u.hostname) || protectedText.test(path) || /%[0-9a-f]{2}/i.test(decoded)
+      || (!login && /(?:^|[\/;])(?:auth|session|token|password|credential|secret|api[_-]?key|oauth|login)(?:[\/=;]|$)/i.test(path))
       || (login && u.search) || u.searchParams.size > 8) fail();
   const keys = new Set();
   for (const [k, v] of u.searchParams) {
@@ -85,19 +87,25 @@ export function browserSteps(steps) {
 export function pageResult(raw, u, redactor, steps = []) {
   if (raw?.ok !== true) {
     const safeCodes = ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'SENSITIVE_PAGE', 'SENSITIVE_CONTROL', 'UNTRUSTED_REDIRECT',
-      'CONTROL_NOT_FOUND', 'AMBIGUOUS_CONTROL', 'CDP_NOT_CONFIGURED', 'CDP_UNAVAILABLE', 'SESSION_CHANGED', 'ABORTED', 'CLOUD_DENIED'];
+      'CONTROL_NOT_FOUND', 'AMBIGUOUS_CONTROL', 'CDP_NOT_CONFIGURED', 'CDP_UNAVAILABLE', 'SESSION_CHANGED', 'ABORTED', 'CLOUD_DENIED',
+      'UNSUPPORTED_PAGE', 'READ_ONLY', 'NAVIGATION_TIMEOUT', 'NAVIGATION_FAILED', 'RENDERER_REQUIRED'];
     return { ok: false, code: safeCodes.includes(raw?.code) ? raw.code : 'BROWSER_UNAVAILABLE' };
   }
   if (raw.origin !== u.origin || (steps.length && raw.actionsTaken !== steps.length)) {
     return { ok: false, code: 'UNVERIFIED_BROWSER_RESULT' };
   }
   const clean = (input, n) => redactor.scrubString(typeof input === 'string' ? input : '')
+    .replace(/https?:\/\/[^\s]+/gi, '[URL]')
+    .replace(/(?:\d[ -]?){13,19}/g, '[redacted]')
+    .replace(/-----BEGIN [^-]+PRIVATE KEY-----[\s\S]*/gi, '[redacted]')
+    .replace(/[<>]/g, c => c === '<' ? '&lt;' : '&gt;')
     .replace(/(?:authorization|cookie|session|password|token|secret|api[_-]?key)\s*[:=]\s*[^\r\n]*/gi, '[redacted]')
     .replace(/[A-Za-z0-9+_/=-]{40,}/g, '[redacted]')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .slice(0, n);
   return {
     ok: true, trustTier: 'T3_EXTERNAL_UNTRUSTED', origin: u.origin, actionsTaken: steps.length,
+    ...(raw.mode === 'static' ? { mode: 'static' } : {}),
     title: clean(raw.title, 180), text: clean(raw.text, 12000),
     truncated: Boolean(raw.truncated || raw.text?.length > 12000 || raw.controls?.length > 40),
     controls: Array.isArray(raw.controls) ? raw.controls.slice(0, 40).map(c => ({

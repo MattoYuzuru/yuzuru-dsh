@@ -1760,6 +1760,16 @@ export class ProactiveBotsHttpController {
         return jsonOk({ access: await siteAccess(this.services).setAccess(body) });
       }
 
+      if (action === 'cancel_hitl') {
+        const domain = exactSite(body.domain);
+        const result = await browserAuth?.cancelHitlLogin?.({ domain });
+        if (vault?.getSitePublic?.(domain)?.sessionStatus?.method === 'hitl_pending') {
+          vault.recordSessionStatus(domain, { authenticated: false, method: 'cancelled' });
+        }
+        this.services.eventBus?.publish?.('vault/updated', { domain });
+        return jsonOk({ result });
+      }
+
       if (action === 'save_secret') {
         if (!vault?.saveSiteSecret) throw new ValidationError('SealedSiteVault is not available');
         const host = exactSite(body.domain);
