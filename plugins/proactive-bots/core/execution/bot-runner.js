@@ -1118,6 +1118,8 @@ export class BotRunner {
     signal,
     dryRun = false,
     readOnly = false,
+    noTools = false,
+    remoteChannel = null,
     riskTier = null,
     tainted = false,
     priorAckText = '',
@@ -1136,7 +1138,7 @@ export class BotRunner {
     // C2: Evaluate PolicyGate BEFORE computing effectiveDryRun, effectiveReadOnly, agentPreset, mcpPolicy,
     // or invoking ANY execution path (`workerInvoker`, `subagents.startActivation`, `llm.prepareCall`)!
     let effectiveDryRun = Boolean(dryRun || bot.governance?.defaultMode === 'dry_run');
-    let effectiveReadOnly = Boolean(blind || readOnly || effectiveDryRun);
+    let effectiveReadOnly = Boolean(blind || readOnly || noTools || effectiveDryRun);
     if (this.policyGate && typeof this.policyGate.evaluate === 'function') {
       const requestedRiskTier = riskTier ?? (effectiveReadOnly ? 'L0' : 'L1');
       const policyDecision = this.policyGate.evaluate(bot, {
@@ -1211,12 +1213,12 @@ export class BotRunner {
       userPinned: Boolean(pin && pin.provider === route.provider && pin.model === route.model),
     })) throw new PolicyDeniedError('fleet_worker_route_forbidden');
     const soul = blind ? null : await this.repository?.getSoul?.(bot.id).catch(() => null);
-    const selfAwareness = blind ? '' : await buildBotSelfAwarenessPrompt({
+    const selfAwareness = blind || remoteChannel ? '' : await buildBotSelfAwarenessPrompt({
       bot, route,
       services: this.servicesRef ?? { ctx: this.ctx, repository: this.repository, modelRouter: this.modelRouter },
       mode: 'chat',
     }).catch(() => '');
-    const memBlockRes = blind ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
+    const memBlockRes = blind || remoteChannel ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
       bot, runId,
       queryText: String(prompt ?? ''),
       route: route ? { provider: route.provider, model: route.model } : undefined,
@@ -1233,6 +1235,7 @@ export class BotRunner {
       : [];
     // Real conversation history only: exclude the current run's own ack/progress/status rows.
     const conversationHistory = recentChat
+      .filter(m => !remoteChannel || (m?.metadata?.source === 'telegram' && m.metadata.channelId === remoteChannel))
       .filter(m => !runId || m?.runId !== runId)
       .filter(m => !this.servicesRef?.memoryIngestor?.isHistorySuppressed?.(bot.id, m?.runId))
       .filter(m => m && (m.text || m.callMeta?.summary) && isConversationTurn(m));
@@ -1327,7 +1330,7 @@ export class BotRunner {
     };
 
     signal?.throwIfAborted();
-    if (typeof this.workerInvoker === 'function') {
+    if (!noTools && typeof this.workerInvoker === 'function') {
       const res = await this.workerInvoker({
         bot,
         runId,
@@ -1357,7 +1360,7 @@ export class BotRunner {
     const hasMcp = Array.isArray(bot.capabilities?.mcpServers) && bot.capabilities.mcpServers.length > 0;
 
 
-    if (subagents && typeof subagents.startActivation === 'function' && parent?.id) {
+    if (!noTools && subagents && typeof subagents.startActivation === 'function' && parent?.id) {
       const needsMcpEnforcement = Boolean(
         effectiveReadOnly
         || effectiveDryRun
@@ -1663,7 +1666,7 @@ export class BotRunner {
     if (bot?.status && bot.status !== 'active' && options.dryRun !== true) {
       throw new PolicyDeniedError(`Bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run (use dryRun for simulation).`);
     }
-    if ((options.directUserRequest || options.triggerKind === 'user_chat') &&
+    if (!options.noTools && !options.source && (options.directUserRequest || options.triggerKind === 'user_chat') &&
         !options.attachments?.length && isTaskStatus(options.promptOverride)) {
       return answerTaskStatus(this, options);
     }
@@ -1695,6 +1698,10 @@ export class BotRunner {
     bypassStage0 = false,
     directUserRequest = false,
     trustedUserText = false,
+    readOnly = false,
+    noTools = false,
+    source = null,
+    channelId = null,
     tainted: externalTaint = false,
     runId: externalRunId = null,
     skipUserMessagePersist = false,
@@ -1707,6 +1714,13 @@ export class BotRunner {
     const startEpoch = this.servicesRef?.resetEpoch ?? 0;
     const runId = externalRunId || createRunId();
     let effectiveDryRun = dryRun === true || bot.governance?.defaultMode === 'dry_run';
+    // Internal channels cannot grant authority. Policy is rechecked at the worker.
+    const origin = ['telegram', 'surface'].includes(source) ? source : null;
+    const remoteChannel = origin === 'telegram' && typeof channelId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(channelId) ? channelId : null;
+    if (origin === 'telegram' && !remoteChannel) throw new PolicyDeniedError('unpaired_telegram_channel');
+    noTools = noTools || origin === 'surface';
+    const restricted = Boolean(readOnly || noTools || remoteChannel);
+    const originMeta = origin ? { source: origin, ...(remoteChannel ? { channelId: remoteChannel } : {}) } : {};
     const isDirectUser = directUserRequest === true || triggerKind === 'user_chat';
 
     // Always obey Global & Per-Bot Kill Switch even on direct user requests!
@@ -1812,16 +1826,20 @@ export class BotRunner {
         ? this.servicesRef.resolveTrustedAttachments(attachments, { botId: bot.id })
         : (Array.isArray(attachments) ? attachments.filter(a => a && typeof a === 'object' && !a.localPath && !a.dshRef) : []);
       const safeAttachments = trustedAttachments.map(sanitizeAttachmentMeta).filter(Boolean);
-      const sourceTaint = Boolean(externalTaint || trustedAttachments.length > 0 || triggerKind === 'event_bus');
+      const sourceTaint = Boolean(restricted || externalTaint || trustedAttachments.length > 0 || triggerKind === 'event_bus');
       let userChatMsg = null;
       if (isDirectUser && promptOverride && !skipUserMessagePersist && live() && typeof this.repository?.appendChatMessage === 'function') {
+        const extras = chatExtras(safeAttachments, replyTo);
+        if (sourceTaint || origin) extras.metadata = {
+          ...extras.metadata, ...(sourceTaint ? { tainted: true } : {}), ...originMeta,
+        };
         userChatMsg = await this.repository.appendChatMessage({
           botId: bot.id,
           role: 'user',
           text: String(promptOverride),
           runId,
           dryRun: effectiveDryRun,
-          ...chatExtras(safeAttachments, replyTo),
+          ...extras,
           createdAt: now.toISOString(),
         }).catch(() => null);
         if (userChatMsg && live()) this.eventBus?.publish?.('chat/message', userChatMsg);
@@ -1942,7 +1960,7 @@ export class BotRunner {
 
       // C2: Evaluate PolicyGate BEFORE CashGuard reservation, Two-Beat execution, or worker invocation!
       const attachmentReview = isDirectUser && trustedAttachments.length > 0;
-      const requestedRiskTier = effectiveDryRun ? 'L0' : attachmentReview ? 'L1' : (triageSignal?.tainted ? 'L2' : 'L1');
+      const requestedRiskTier = effectiveDryRun ? 'L0' : (attachmentReview || restricted) ? 'L1' : (triageSignal?.tainted ? 'L2' : 'L1');
       if (this.policyGate && typeof this.policyGate.evaluate === 'function') {
         const policyDecision = this.policyGate.evaluate(bot, {
           riskTier: requestedRiskTier,
@@ -2002,6 +2020,7 @@ export class BotRunner {
       const twoBeatEnabled = Boolean(
         isDirectUser
         && promptOverride
+        && !restricted
         && !effectiveDryRun
         && bot.chatConfig?.twoBeat !== false
         && (!this.workerInvoker || typeof this.fastChatInvoker === 'function')
@@ -2013,7 +2032,7 @@ export class BotRunner {
       let typingStatusLabel = isDirectUser ? (/[А-Яа-яЁё]/u.test(prompt) ? 'Думает и проверяет…' : 'Thinking & using tools…') : `Running ${bot.name}…`;
 
       const intent = chatIntent(prompt, trustedAttachments);
-      const webRequired = isDirectUser && !effectiveDryRun && !attachmentReview && requiresLiveSearch(prompt);
+      const webRequired = isDirectUser && !noTools && !effectiveDryRun && !attachmentReview && requiresLiveSearch(prompt);
       const pin = bot.modelRouting?.pinnedRoute;
       const canPlan = !pin && !trustedAttachments.length && this.servicesRef?.laneManager
         && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1 && CHAT_MULTI_LANE_RE.test(prompt) && !NO_PARALLEL_RE.test(prompt);
@@ -2191,11 +2210,11 @@ export class BotRunner {
       const configuredTier = bot.modelRouting?.tier;
       const needsVision = trustedAttachments.some(a => a.kind === 'image');
       const isLookup = intent?.kind === 'web' && selectDynamicEffort(prompt) !== 'high';
-      const autoTier = isDirectUser && !isLookup ? 'T2_DEEP_REASONER' : 'T1_WORKER';
+      const autoTier = isDirectUser && !isLookup && !noTools ? 'T2_DEEP_REASONER' : 'T1_WORKER';
       const routeRes = this.modelRouter.resolveRoute({
         policy: bot.modelRouting,
         tier: !configuredTier || configuredTier === 'auto' ? autoTier : configuredTier,
-        requiresTools: webRequired, requiresImage: needsVision, preferDirectApi: Boolean(isLookup || needsVision),
+        requiresTools: webRequired, requiresImage: needsVision, preferDirectApi: Boolean(isLookup || needsVision || noTools),
         taskDomain: intent?.kind === 'web' ? 'research' : 'hybrid',
         prompt, estimatedContextTokens: Math.max(8000, estimateTokensFromText(prompt)),
       });
@@ -2312,7 +2331,9 @@ export class BotRunner {
           prompt: withChatReply(prompt, replyTo),
           route: executionRoute,
           dryRun: effectiveDryRun,
-          readOnly: effectiveDryRun || attachmentReview,
+          readOnly: restricted || effectiveDryRun || attachmentReview,
+          noTools,
+          remoteChannel,
           webRequired,
           riskTier: requestedRiskTier,
           tainted: Boolean(sourceTaint || triageSignal?.tainted || beat1?.tainted),
@@ -2540,6 +2561,7 @@ export class BotRunner {
             route: `${executionRoute.provider}/${executionRoute.model}`,
             reasoningEffort: executionRoute.reasoningEffort,
             beat: priorAckText ? 'deep' : 'single',
+            ...originMeta,
             durationMs: Date.now() - startMs,
             ...(tainted ? { tainted: true } : {}),
           },
@@ -2552,7 +2574,7 @@ export class BotRunner {
       }
 
       // Ingest turn into DendrEM cognitive memory + emit update event
-      if (live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
+      if (!noTools && !remoteChannel && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
         await this.servicesRef.memoryIngestor.ingestTurn({
           bot,
           runId,
