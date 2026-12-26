@@ -6275,6 +6275,7 @@ window.__ModuleLoader__.load({
       style.textContent = [
         CSS,
         typeof DOTS_SURFACE_CARD_CSS === 'string' ? DOTS_SURFACE_CARD_CSS : '',
+        typeof DOTS_OFFER_CSS === 'string' ? DOTS_OFFER_CSS : '',
         typeof DOTS_TODAY_CSS === 'string' ? DOTS_TODAY_CSS : '',
         typeof DOTS_SETTINGS_CSS === 'string' ? DOTS_SETTINGS_CSS : '',
         typeof DOTS_PRESET_CSS === 'string' ? DOTS_PRESET_CSS : '',
@@ -13169,6 +13170,8 @@ function DotsPerformanceSettings({ store, t }) {
       return [
         { title: tr('Choose an answer', 'Выбор ответа'), code: tr('/poll How much detail? | Brief | Step by step', '/опрос Как ответить? | Кратко | По шагам') },
         { title: tr('Demo seating plan', 'Пример схемы зала'), code: tr('/seats', '/места') },
+        { title: tr('Dates and time', 'Даты и время'), code: tr('/dates', '/даты') },
+        { title: tr('Compare prices', 'Сравнить цены'), code: tr('/compare Demo · Plans\nStarter | 10 USD | 5 GB\nPlus | 15 USD | 20 GB', '/сравнить Пример · Тарифы\nСтарт | 300 RUB | 5 ГБ\nПлюс | 500 RUB | 20 ГБ') },
       ];
     }
 
@@ -13179,6 +13182,8 @@ function DotsPerformanceSettings({ store, t }) {
         h('div', null, tr('Ask for clickable options or type / in a Dots chat to insert a local example. You can edit the question and answers before sending.',
           'Попросите бота показать варианты с кнопками или введите / в чате Dots, чтобы вставить пример. Перед отправкой можно изменить вопрос и ответы.')),
         ...dotsSurfaceExamples(t).map(({ title, code }) => h(MarkdownCodeBlock, { key: code, lang: title, code, t })),
+        h('div', null, tr('Compare 2–8 offers in one currency. To check a source later, add | and a short public HTTPS link after the description. Leave out passwords, tokens and URL parameters.',
+          'Для сравнения укажите 2–8 предложений в одной валюте. Чтобы вернуться к источнику, добавьте после описания знак | и короткую публичную HTTPS-ссылку без паролей, ключей и параметров.')),
         h('div', { className: 'dots-hint' }, tr('Review and edit your selection before sending it. The bot receives your answer as a message. This does not reserve seats or authorize a payment.',
           'Проверьте выбор перед отправкой. Бот получит ответ в чате. Билеты не бронируются, деньги не списываются.')));
     }
@@ -13539,6 +13544,8 @@ function DotsPerformanceSettings({ store, t }) {
 }
 .dots-surface-options {
   display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  max-height: min(22rem, 55vh); max-height: clamp(9rem, 55dvh, 22rem);
+  overflow-y: auto; padding: 5px; margin: -5px; scroll-padding-block: 6px;
 }
 .dots-surface-option, .dots-surface-input, .dots-surface-seat {
   appearance: none; background: var(--dots-surface); color: inherit; border: 1px solid var(--dsw-alias-border-l2);
@@ -13546,6 +13553,24 @@ function DotsPerformanceSettings({ store, t }) {
   width: 100%; min-width: 0; overflow-wrap: anywhere; white-space: normal;
 }
 .dots-surface-input { resize: vertical; white-space: pre-wrap; }
+.dots-surface-date label { display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr); }
+.dots-surface-date input {
+  appearance: auto; resize: none; line-height: 1.4; min-height: 40px;
+  white-space: nowrap; font-variant-numeric: tabular-nums; max-width: 100%; color-scheme: inherit;
+}
+.dots-surface-date input:disabled { opacity: .65; }
+.dots-surface-date input[aria-invalid=true] { border-color: var(--dsw-alias-state-error-primary); }
+.dots-surface-field [role=alert] { color: var(--dsw-alias-state-error-primary); }
+.dots-surface-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.dots-surface-quick .dots-btn {
+  padding: 6px 10px; height: auto; min-height: 34px; min-width: 0; max-width: 100%;
+  font-variant-numeric: tabular-nums; white-space: normal; border-radius: 12px;
+}
+.dots-surface-quick .dots-btn[aria-pressed=true] {
+  background: var(--pick-tint); color: var(--dots-accent-text); border-color: var(--pick-border);
+  font-weight: 600;
+}
+.dots-surface-summary time { font-weight: 550; font-variant-numeric: tabular-nums; }
 .dots-surface-option, .dots-surface-seat {
   cursor: pointer; transition: background-color 120ms, border-color 120ms;
   display: flex; align-items: center; gap: 9px; text-align: start;
@@ -13592,6 +13617,7 @@ function DotsPerformanceSettings({ store, t }) {
 }
 .dots-surface-viewport {
   overflow: auto; min-width: 0; max-height: 350px; flex: 1 1 auto; scroll-padding: 7px 7px 7px 46px;
+  max-height: clamp(9rem, 52dvh, 350px);
 }
 .dots-surface-plan { width: max-content; margin-inline: auto; padding: 5px; display: grid; gap: 6px; }
 .dots-surface-row {
@@ -13647,9 +13673,15 @@ function DotsPerformanceSettings({ store, t }) {
 .dots-surface-actions .dots-btn { min-height: 34px; height: auto; white-space: normal; padding-block: 6px; max-width: 100%; }
 @container dots-pick (max-width: 380px) {
   .dots-surface-actions .dots-btn { flex: 1 1 100%; }
+  .dots-surface-quick .dots-btn { flex: 1 1 5em; padding-inline: 5px; }
   .dots-surface-head, .dots-surface-body, .dots-surface-foot { padding-inline: 10px; }
   .dots-surface-theatre { gap: 5px; padding: 4px; }
   .dots-surface-row { grid-template-columns: 2em repeat(var(--seat-cols), 30px); gap: 5px; }
+}
+@media (pointer: coarse) {
+  .dots-surface-option, .dots-surface-date input, .dots-surface-quick .dots-btn,
+  .dots-surface-actions .dots-btn { min-height: 44px; }
+  .dots-surface-date input { font-size: max(16px, 1em); }
 }
 @media (forced-colors: active) {
   .dots-surface-seat[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -4px; }
@@ -13670,11 +13702,40 @@ function DotsPerformanceSettings({ store, t }) {
         : block.options;
     }
 
-    function dotsSurfaceAnswerValid(block, answer, allowEmpty = false) {
+    // Date and time answers are civil values. Never convert them to an instant in
+    // the device time zone (including skipped or repeated hours at DST changes).
+    function dotsSurfaceMoment(mode, value) {
+      if (typeof value !== 'string') return false;
+      const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+      if (mode === 'time') return clock.test(value);
+      if (mode === 'datetime-local') {
+        if (value.length !== 16 || value[10] !== 'T' || !clock.test(value.slice(11))) return false;
+      } else if (mode !== 'date' || value.length !== 10) return false;
+      const day = value.slice(0, 10);
+      if (!/^(?!0000)\d{4}-\d\d-\d\d$/.test(day)) return false;
+      const date = new Date(day + 'T00:00:00Z');
+      return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+    }
+
+    function dotsSurfaceRange(block, answers) {
+      const min = block.minFrom ? answers[block.minFrom] : block.min;
+      const max = block.maxFrom ? answers[block.maxFrom] : block.max;
+      const missing = [block.minFrom, block.maxFrom].find(id => id && !dotsSurfaceMoment(block.mode, answers[id]));
+      return { min, max, missing, conflict: Boolean(min && max && min > max) };
+    }
+
+    function dotsSurfaceAnswerValid(block, answer, allowEmpty = false, answers = {}) {
+      if (block.kind === 'datetime') {
+        const { min, max, missing, conflict } = dotsSurfaceRange(block, answers);
+        if (conflict) return false;
+        if (allowEmpty && answer === '') return true;
+        return dotsSurfaceMoment(block.mode, answer) && (!missing || allowEmpty)
+          && (!min || answer >= min) && (!max || answer <= max);
+      }
       if (block.kind === 'question') {
         return (allowEmpty && answer === '') || dotsSurfaceText(answer, 280, block.multiline);
       }
-      const limit = block.kind === 'seats' ? block.max : block.multiple ? 8 : 1;
+      const limit = block.kind === 'seats' ? block.max : block.kind === 'choice' && block.multiple ? 8 : 1;
       return Array.isArray(answer) && (allowEmpty || answer.length > 0) && answer.length <= limit
         && new Set(answer).size === answer.length
         && answer.every(value => dotsSurfaceValues(block).some(item => item.value === value));
@@ -13688,6 +13749,8 @@ function DotsPerformanceSettings({ store, t }) {
       if (!id(surface?.surfaceId) || !['1.0', 'v0.9.1', 'v0.9'].includes(surface.version)
         || !list(surface.blocks, 20)) return false;
       const fields = new Set();
+      const dates = new Map();
+      const initial = {};
       let map = false;
       for (const block of surface.blocks) {
         if (block?.kind === 'divider') continue;
@@ -13697,7 +13760,19 @@ function DotsPerformanceSettings({ store, t }) {
         fields.add(block.id);
         const values = new Set();
         const unique = value => id(value) && !values.has(value) && values.add(value);
-        if (block.kind === 'choice') {
+        if (block.kind === 'offers') {
+          if (typeof dotsOfferShapeValid !== 'function' || typeof DotsSurfaceOffers !== 'function'
+            || typeof DotsOfferSelection !== 'function' || !dotsOfferShapeValid(block)) return false;
+        } else if (block.kind === 'datetime') {
+          if (surface.version !== '1.0' || !['date', 'time', 'datetime-local'].includes(block.mode)) return false;
+          for (const bound of ['min', 'max']) {
+            const value = block[bound], from = block[bound + 'From'];
+            if (value !== undefined && !dotsSurfaceMoment(block.mode, value)) return false;
+            if (from !== undefined && (value !== undefined || dates.get(from) !== block.mode)) return false;
+          }
+          dates.set(block.id, block.mode);
+          initial[block.id] = block.initial;
+        } else if (block.kind === 'choice') {
           if (typeof block.multiple !== 'boolean' || !list(block.options, 24)
             || !block.options.every(option => text(option?.label, 96) && unique(option.value))
             || new Set(block.options.map(option => option.label)).size !== block.options.length) return false;
@@ -13725,9 +13800,9 @@ function DotsPerformanceSettings({ store, t }) {
           }
           if (!dotsSurfaceValues(block).length || values.size > 180) return false;
         } else return false;
-        if (!dotsSurfaceAnswerValid(block, block.initial, true)) return false;
+        if (!dotsSurfaceAnswerValid(block, block.initial, true, initial)) return false;
         if (surface.submitted != null && (!Object.hasOwn(surface.submitted, block.id)
-          || !dotsSurfaceAnswerValid(block, surface.submitted[block.id]))) return false;
+          || !dotsSurfaceAnswerValid(block, surface.submitted[block.id], false, surface.submitted))) return false;
       }
       return fields.size > 0 && fields.size <= 6;
     }
@@ -13764,6 +13839,9 @@ function DotsPerformanceSettings({ store, t }) {
 
     // Only show a total if every selected seat has a quote.
     function DotsSurfaceSelection({ block, answer, t }) {
+      if (block.kind === 'offers') return h(DotsOfferSelection, { block, answer, t });
+      if (block.kind === 'datetime') return h('time', { dateTime: answer }, dotsSurfaceDateLabel(answer, t),
+        block.mode === 'date' ? null : dotsText(t, ' · local time', ' · местное время'));
       if (block.kind === 'question') return h('span', { className: 'dots-surface-answer' }, answer.trim());
       if (block.kind === 'choice') return h('div', { className: 'dots-surface-pills' },
         ...block.options.filter(option => answer.includes(option.value))
@@ -13869,6 +13947,152 @@ function DotsPerformanceSettings({ store, t }) {
             : atLimit && block.max > 1 ? tr('Deselect a seat to choose another.', 'Чтобы выбрать другое место, снимите одно из выделений.') : null));
     }
 
+    function dotsSurfaceDateLabel(value, t, compact = false) {
+      if (value.length === 5) return value;
+      const date = new Date(value.slice(0, 10) + 'T00:00:00Z');
+      const label = date.toLocaleDateString(detectLocaleLang(t), {
+        timeZone: 'UTC', day: 'numeric', month: compact ? 'short' : 'long',
+        ...(compact ? {} : { year: 'numeric', weekday: 'short' }),
+      });
+      return label + (value.length > 10 ? ' · ' + value.slice(11) : '');
+    }
+
+    // Generate a few shortcuts inside the current range. Keep a previously
+    // chosen time when switching dates; always show the exact proposed time.
+    function dotsSurfaceDates(block, answer, { min, max }, t, now = new Date()) {
+      const pad = n => String(n).padStart(2, '0');
+      const options = [];
+      const add = (value, label) => {
+        if (!dotsSurfaceMoment(block.mode, value) || (min && value < min) || (max && value > max)) return;
+        if (!options.some(option => option.value === value)) options.push({ value, label });
+      };
+      if (block.mode === 'time') {
+        const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+        const start = min ? minutes(min) : Math.max(0, minutes(max || '23:59') - 60);
+        const times = min || max ? [start, start + 30, start + 60] : [540, 780, 1080];
+        for (const n of times) {
+          const value = pad(Math.floor(n / 60)) + ':' + pad(n % 60);
+          add(value, value);
+        }
+        if (max && options.length < 3) add(max, max);
+        return options;
+      }
+      const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const lower = min?.slice(0, 10), upper = max?.slice(0, 10);
+      const first = lower && (lower > today || block.minFrom) ? lower : today;
+      const ending = upper && upper < first;
+      const at = (day, offset) => {
+        const d = new Date(day + 'T00:00:00Z');
+        d.setUTCDate(d.getUTCDate() + offset);
+        return d.toISOString().slice(0, 10);
+      };
+      const tomorrow = at(today, 1);
+      for (let i = 0; i < 3; i++) {
+        const day = ending ? at(upper, i - 2) : at(first, i);
+        if (!dotsSurfaceMoment('date', day)) continue;
+        let value = day;
+        if (block.mode === 'datetime-local') {
+          const time = dotsSurfaceMoment(block.mode, answer) ? answer.slice(11) : '09:00';
+          value += 'T' + time;
+          if (day === lower && value < min) value = min;
+          if (day === upper && value > max) value = max;
+        }
+        const relative = day === today ? dotsText(t, 'Today', 'Сегодня')
+          : day === tomorrow ? dotsText(t, 'Tomorrow', 'Завтра') : '';
+        const label = relative ? relative + (value.length > 10 ? ' · ' + value.slice(11) : '')
+          : dotsSurfaceDateLabel(value, t, true);
+        add(value, label);
+      }
+      return options;
+    }
+
+    function DotsSurfaceDate({ block, answer, answers, fields, change, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const bounds = dotsSurfaceRange(block, answers);
+      const { min, max, missing, conflict } = bounds;
+      const disabled = Boolean(missing || conflict);
+      const invalid = Boolean(answer && !disabled && !dotsSurfaceAnswerValid(block, answer, false, answers));
+      const label = id => fields.find(field => field.id === id)?.label;
+      const hint = missing ? tr('First choose ', 'Сначала выберите ') + '«' + label(missing) + '»'
+        : conflict ? tr('This range is empty. Change the earlier selection.', 'Диапазон пуст. Измените предыдущий выбор.')
+        : invalid && !dotsSurfaceMoment(block.mode, answer) ? tr('Check the format.', 'Проверьте формат.')
+        : [min && tr('From ', 'От ') + dotsSurfaceDateLabel(min, t),
+          max && tr('Through ', 'До ') + dotsSurfaceDateLabel(max, t)].filter(Boolean).join(' · ');
+      const description = invalid ? tr('Choose another value. ', 'Измените выбор. ') + hint : hint;
+      const quick = disabled ? [] : dotsSurfaceDates(block, answer, bounds, t);
+      const local = block.mode === 'date' ? '' : tr('Local time', 'Местное время');
+      return h('div', { className: 'dots-surface-field dots-surface-date' },
+        h('label', null,
+          h('span', { className: 'dots-surface-label' }, h('strong', null, block.label),
+            local ? h('span', null, local) : null),
+          h('input', {
+            type: block.mode, className: 'dots-surface-input', required: true,
+            'aria-label': block.label, 'aria-description': [local, description].filter(Boolean).join(' · '),
+            'aria-invalid': invalid, value: answer, min: disabled ? undefined : min, max: disabled ? undefined : max,
+            disabled, autoComplete: 'off', onChange: event => change(event.target.value),
+          })),
+        description ? h('small', { role: invalid || conflict ? 'alert' : 'status' }, description) : null,
+        quick.length ? h('div', { className: 'dots-surface-quick', role: 'group',
+          'aria-label': tr('Suggestions', 'Подсказки') + ' · ' + block.label },
+          ...quick.map(option => h('button', {
+            key: option.value, type: 'button', className: 'dots-btn',
+            'aria-pressed': option.value === answer, title: dotsSurfaceDateLabel(option.value, t),
+            onClick: () => change(option.value),
+          }, option.label))) : null);
+    }
+
+    function DotsSurfaceOptions({ block, answer, change, max, t }) {
+      const buttons = useRef(new Map());
+      const [cursor, setCursor] = useState(answer[0] ?? block.options[0].value);
+      const open = block.options.filter(option => !block.multiple || answer.length < max || answer.includes(option.value));
+      const active = open.some(option => option.value === cursor) ? cursor : open[0].value;
+      const move = (event, value) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const index = open.findIndex(option => option.value === value);
+        const positions = { Home: 0, End: open.length - 1, ArrowLeft: index - 1, ArrowRight: index + 1,
+          ArrowUp: index - 1, ArrowDown: index + 1 };
+        if (!Object.hasOwn(positions, event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        let next = positions[event.key];
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          // Prefer the same visual column when the grid has two or more columns.
+          const current = buttons.current.get(value);
+          const step = event.key === 'ArrowDown' ? 1 : -1;
+          if (current?.offsetLeft != null) {
+            for (let i = index + step; open[i]; i += step) {
+              const el = buttons.current.get(open[i].value);
+              if (el?.offsetLeft === current.offsetLeft && el.offsetTop !== current.offsetTop) { next = i; break; }
+            }
+          }
+        }
+        const target = open[(next + open.length) % open.length].value;
+        setCursor(target);
+        buttons.current.get(target)?.focus();
+      };
+      return h('div', {
+        className: 'dots-surface-options', role: 'group', 'aria-label': block.label,
+        'aria-description': dotsText(t, 'Move with the arrow keys. Press Space to select.',
+          'Для перемещения используйте стрелки, для выбора нажмите пробел.'),
+      },
+        ...block.options.map(option => {
+          const selected = answer.includes(option.value);
+          const locked = !selected && block.multiple && answer.length >= max;
+          return h('button', {
+            type: 'button', key: option.value, className: 'dots-surface-option',
+            disabled: locked, 'aria-pressed': selected, tabIndex: active === option.value ? 0 : -1,
+            ref: el => { if (el) buttons.current.set(option.value, el); else buttons.current.delete(option.value); },
+            onFocus: () => setCursor(option.value), onKeyDown: e => move(e, option.value),
+            onClick: () => {
+              if (locked) return;
+              setCursor(option.value);
+              change(selected ? answer.filter(v => v !== option.value) : block.multiple ? [...answer, option.value] : [option.value]);
+            },
+          }, h('span', { className: block.multiple ? 'is-multi' : undefined, 'aria-hidden': true },
+            selected ? h(SmallIcon, { kind: 'check', size: 13 }) : null), option.label);
+        }));
+    }
+
     function DotsSurfaceField({ block, answer, change, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const isChoice = block.kind === 'choice';
@@ -13876,35 +14100,25 @@ function DotsPerformanceSettings({ store, t }) {
       const max = isQuestion ? 280 : isChoice ? (block.multiple ? Math.min(block.options.length, 8) : 1) : block.max;
       const hint = isQuestion ? tr('Your answer', 'Ваш ответ') : max === 1 ? tr('Pick one', 'Один вариант')
         : tr('Up to ', 'До ') + max;
-      return h('div', { className: 'dots-surface-field', role: 'group', 'aria-label': block.label },
+      return h('div', { className: 'dots-surface-field', role: isChoice ? undefined : 'group',
+        'aria-label': isChoice ? undefined : block.label },
         h('div', { className: 'dots-surface-label' },
           h('strong', null, block.label),
-          h('span', null, !isQuestion && !answer.length ? hint : answer.length + ' / ' + max)),
+          h('span', { 'aria-live': isChoice ? 'polite' : undefined },
+            !isQuestion && !answer.length ? hint : answer.length + ' / ' + max)),
         isQuestion ? h(block.multiline ? 'textarea' : 'input', {
           className: 'dots-surface-input', 'aria-label': block.label, value: answer, placeholder: hint,
           rows: block.multiline ? 3 : undefined, autoComplete: 'off', spellCheck: false, maxLength: max,
           onChange: event => change(event.target.value.slice(0, max)),
-        }) : isChoice ? h('div', { className: 'dots-surface-options' },
-          ...block.options.map(option => {
-            const selected = answer.includes(option.value);
-            const locked = !selected && block.multiple && answer.length >= max;
-            return h('button', {
-              type: 'button', key: option.value, className: 'dots-surface-option',
-              disabled: locked, 'aria-pressed': selected,
-              onClick: () => {
-                if (locked) return;
-                change(selected ? answer.filter(v => v !== option.value) : block.multiple ? [...answer, option.value] : [option.value]);
-              },
-            }, h('span', { className: block.multiple ? 'is-multi' : undefined, 'aria-hidden': true },
-              selected ? h(SmallIcon, { kind: 'check', size: 13 }) : null), option.label);
-          })) : h(DotsSurfaceSeats, { block, answer, change, t }),
+        }) : isChoice ? h(DotsSurfaceOptions, { block, answer, change, max, t })
+          : h(DotsSurfaceSeats, { block, answer, change, t }),
         isQuestion && answer.trim() && !dotsSurfaceAnswerValid(block, answer)
           ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
     }
 
     function DotsSurfaceForm({ surface, store, t, botId, messageId }) {
       const tr = (en, ru) => dotsText(t, en, ru);
-      const fields = surface.blocks.filter(block => ['choice', 'question', 'seats'].includes(block.kind));
+      const fields = surface.blocks.filter(block => ['choice', 'question', 'seats', 'offers', 'datetime'].includes(block.kind));
       const [draft, setDraft] = useState(() => Object.fromEntries(fields.map(block => [block.id, block.initial])));
       const [phase, setPhase] = useState('edit');
       const [failureStatus, setFailureStatus] = useState(null);
@@ -13917,7 +14131,7 @@ function DotsPerformanceSettings({ store, t }) {
       const failed = phase === 'failed' && !sent;
       const hasSeats = fields.some(block => block.kind === 'seats');
       const answers = surface.submitted ?? draft;
-      const ready = fields.every(block => dotsSurfaceAnswerValid(block, answers[block.id]));
+      const ready = fields.every(block => dotsSurfaceAnswerValid(block, answers[block.id], false, answers));
       const transition = next => {
         focusAfterTransition.current = true;
         setPhase(next);
@@ -13955,7 +14169,11 @@ function DotsPerformanceSettings({ store, t }) {
               return h(tag, { key, className: 'dots-surface-text' }, block.text);
             }
             const answer = answers[block.id];
-            return editing ? h(DotsSurfaceField, { key, block, answer, t,
+            const editor = block.kind === 'offers' ? DotsSurfaceOffers
+              : block.kind === 'datetime' ? DotsSurfaceDate : DotsSurfaceField;
+            return editing ? h(editor, { key, block, answer, t,
+              ...(block.kind === 'offers' ? { store, botId, messageId } : {}),
+              ...(block.kind === 'datetime' ? { answers, fields } : {}),
               change: value => setDraft(prev => ({ ...prev, [block.id]: value })) })
               : h('div', { key, className: 'dots-surface-summary' },
                 h('small', null, block.label), h(DotsSurfaceSelection, { block, answer, t }));
@@ -13964,7 +14182,7 @@ function DotsPerformanceSettings({ store, t }) {
           editing && fields.some(block => block.kind === 'question')
             ? h('small', null, tr('Keep passwords, login codes and payment details out of chat.',
                 'Не указывайте пароли, коды входа и платёжные данные.')) : null,
-          hasSeats ? h('small', null, tr('This only sends a chat reply. No booking or payment.',
+          hasSeats || fields.some(block => block.kind === 'offers') ? h('small', null, tr('This only sends a chat reply. No booking or payment.',
             'Ответ уйдёт в чат. Бронирования и оплаты не будет.')) : null,
           failed ? h('div', { role: 'alert' }, failureStatus === 409
             ? tr('This card has another reply. Check the chat.', 'На карточку уже отвечают или ответили. Проверьте чат.')
@@ -14002,6 +14220,239 @@ function DotsPerformanceSettings({ store, t }) {
       const key = JSON.stringify([botId, messageId, surface.surfaceId, surface.version, surface.blocks]);
       return h(DotsSurfaceForm, { key, surface, store, t, botId, messageId });
     }
+
+    // Keep the command parser and the link target in agreement. Check the raw
+    // authority before URL normalization (for example it strips explicit :443).
+    function dotsOfferSourceUrl(raw) {
+      if (typeof raw !== 'string' || raw.length > 300 || /[\s\\?#\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(raw)) return null;
+      const host = /^https:\/\/([a-z0-9.-]{1,253})(?:\/|$)/i.exec(raw)?.[1]?.toLowerCase();
+      if (!host) return null;
+      const labels = host.split('.');
+      if (labels.length < 2 || !/^[a-z]{2,63}$/.test(labels.at(-1))
+        || labels.some(part => part.startsWith('xn--') || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+        || /\.(?:intranet|localhost|local|lan|internal|home|localdomain|arpa|onion|invalid|test|example|corp|private)$/.test(host)
+        || /(?:^|\.)(?:nip\.io|sslip\.io|xip\.io|lvh\.me|localtest\.me|local\.gd)$/.test(host)) return null;
+      // Only accept short catalogue-style paths. Do this before parsing so
+      // encoded delimiters, dot segments and normalized traversal never vanish.
+      const path = raw.slice('https://'.length + host.length);
+      if (path && !/^\/(?:[a-z0-9][a-z0-9_-]{0,39}\/)*[a-z0-9][a-z0-9_-]{0,39}(?:\.(?:html?|pdf))?\/?$/i.test(path) && path !== '/') return null;
+      const sensitive = /(?:^|[\/._-])(?:tokens?|access|auth|oauth2?|login|logout|signin|password|passwd|pass|secrets?|api[_-]?keys?|keys?|credentials?|session(?:id)?|bearer|private|signature|signed|reset|invite|recovery|verify|confirm|magic|code|jwt|sk|ghp|github_pat)(?=$|[\/._-])/i;
+      if (sensitive.test(host + path) || /[a-z0-9]{24}|[a-f0-9]{16}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(host + path)) return null;
+      try {
+        const url = new URL(raw);
+        return url.protocol === 'https:' && url.hostname === host && !url.port && !url.username && !url.password
+          && !url.search && !url.hash && url.href.length <= 300 ? url : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function dotsOfferShapeValid(block) {
+      const exact = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj)
+        && Object.keys(obj).every(k => keys.includes(k));
+      const id = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)
+        && !['__proto__', 'prototype', 'constructor'].includes(value);
+      const text = (value, limit) => dotsSurfaceText(value, limit) && value === value.trim()
+        && !/(?:[a-z][a-z0-9+.-]*:\/\/|\b(?:data|file|javascript|mailto|tel|blob):|(?:^|[\s(\[])(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?=$|[\s/:?#)\]]))/iu.test(value.normalize('NFKC'));
+      if (!exact(block, ['kind', 'id', 'label', 'currency', 'options', 'initial'])
+        || block.kind !== 'offers' || !id(block.id) || !text(block.label, 96)
+        || !['RUB', 'USD', 'EUR', 'GBP'].includes(block.currency)
+        || !Array.isArray(block.initial) || block.initial.length
+        || !Array.isArray(block.options) || block.options.length < 2 || block.options.length > 8) return false;
+      const values = new Set();
+      const names = new Set();
+      for (const [index, option] of block.options.entries()) {
+        if (!exact(option, ['value', 'label', 'price', 'description', 'source'])
+          || !id(option.value) || values.has(option.value) || !text(option.label, 96) || names.has(option.label)
+          || (Object.hasOwn(option, 'description') && !text(option.description, 180))
+          || (Object.hasOwn(option, 'source') && option.source !== index + 1)
+          || !Number.isFinite(option.price) || option.price < 0 || option.price > 1e7
+          || Math.round(option.price * 100) / 100 !== option.price) return false;
+        values.add(option.value);
+        names.add(option.label);
+      }
+      return true;
+    }
+
+    // A source is a one-based row number, never an address. Only resolve it
+    // against a single original owner command paired with this local reply.
+    function dotsOfferSource({ store, botId, messageId, block }, option) {
+      if (!option?.source || typeof botId !== 'string' || !botId || typeof messageId !== 'string' || !messageId) return null;
+      const messages = store?.state?.chatMessagesByBot?.[botId];
+      if (!Array.isArray(messages)) return null;
+      const clean = message => message?.botId === botId && [message, message.metadata].every(row =>
+        !row?.tainted && !row?.source && !row?.channelId && !row?.context && !row?.draft
+        && !row?.dryRun && !row?.optimistic && !row?.partial && !row?.streaming && !row?.error);
+      const replies = messages.filter(row => row?.id === messageId);
+      const reply = replies[0];
+      if (replies.length !== 1 || !clean(reply) || reply.role !== 'assistant' || reply.metadata?.localSurface !== true
+        || reply.metadata.ownerOfferSources !== true
+        || typeof reply.runId !== 'string' || !reply.runId.trim()) return null;
+      const owners = messages.filter(row => row?.role === 'user' && row.botId === botId && row.runId === reply.runId);
+      if (owners.length !== 1 || !clean(owners[0]) || owners[0].attachments?.length) return null;
+      const text = owners[0].text;
+      if (typeof text !== 'string' || text.length > 8192) return null;
+      const [command, ...lines] = text.split(/\r?\n/);
+      const title = /^\/(?:compare|сравнить) +(.+)$/iu.exec(command)?.[1]?.trim();
+      if (title !== block.label || lines.length !== block.options.length) return null;
+      let url = null;
+      for (let i = 0; i < lines.length; i++) {
+        const fields = lines[i].split('|').map(v => v.trim());
+        if (fields.length < 2 || fields.length > 4) return null;
+        const [name, quote, description = '', link] = fields;
+        const amount = /^([0-9]{1,8}(?:[.,]\d{1,2})?)\s+(RUB|USD|EUR|GBP)$/iu.exec(quote);
+        const row = block.options[i];
+        if (!amount || row.label !== name || row.price !== Number(amount[1].replace(',', '.'))
+          || block.currency !== amount[2].toUpperCase() || (row.description || '') !== description) return null;
+        if (link === undefined && row.source === undefined) continue;
+        const target = dotsOfferSourceUrl(link);
+        if (!target || row.source !== i + 1) return null;
+        if (row.value === option.value) url = target;
+      }
+      return url;
+    }
+
+    function DotsOfferSelection({ block, answer, t }) {
+      const option = block.options.find(o => o.value === answer[0]);
+      if (!option) return null;
+      return h('div', { className: 'dots-offer-summary' },
+        h('strong', null, option.label),
+        h('strong', { className: 'dots-offer-price' }, dotsSurfaceMoney(option.price, block.currency, t)),
+        h('span', { className: 'dots-offer-terms' }, option.description || dotsText(t, 'Terms not specified', 'Условия не указаны')));
+    }
+
+    function DotsSurfaceOffers(props) {
+      const { block, answer, change, t } = props;
+      const say = (a, b) => dotsText(t, a, b);
+      const money = n => dotsSurfaceMoney(n, block.currency, t);
+      const buttons = useRef(new Map());
+      const offers = block.options;
+      const selected = offers.find(o => o.value === answer[0]);
+      const minimum = Math.min(...offers.map(o => o.price));
+      const compare = offers.some(o => o.price > minimum);
+      const url = dotsOfferSource(props, selected);
+      const move = (event, i) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const last = offers.length - 1;
+        const prev = i === 0 ? last : i - 1;
+        const next = i === last ? 0 : i + 1;
+        const keys = { Home: 0, End: last, ArrowUp: prev, ArrowLeft: prev, ArrowDown: next, ArrowRight: next };
+        if (!Object.hasOwn(keys, event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const value = offers[keys[event.key]].value;
+        change([value]);
+        buttons.current.get(value)?.focus();
+      };
+      const verifyTarget = event => {
+        if (dotsOfferSource(props, selected)?.href !== url.href) event.preventDefault();
+      };
+      return h('div', { className: 'dots-surface-field dots-surface-offers' },
+        h('div', { className: 'dots-surface-label' },
+          h('strong', null, block.label), h('span', null, say('Pick one', 'Один вариант'))),
+        h('div', { role: 'radiogroup', 'aria-label': block.label, className: 'dots-offer-list' },
+          ...offers.map((offer, i) => {
+            const checked = offer === selected;
+            const delta = Math.round(offer.price * 100) - Math.round(minimum * 100);
+            const difference = !compare ? '' : delta === 0 ? say('Lowest price', 'Самая низкая цена') : '+' + money(delta / 100);
+            return h('button', {
+              key: offer.value, type: 'button', role: 'radio', className: 'dots-offer-option',
+              'aria-checked': checked, tabIndex: checked || (!selected && !i) ? 0 : -1,
+              ref: el => { if (el) buttons.current.set(offer.value, el); else buttons.current.delete(offer.value); },
+              onKeyDown: event => move(event, i),
+              onClick: () => { if (!checked) change([offer.value]); },
+            },
+              h('span', { className: 'dots-offer-mark', 'aria-hidden': true },
+                checked ? h(SmallIcon, { kind: 'check', size: 12 }) : null),
+              h('span', { className: 'dots-offer-copy' },
+                h('strong', null, offer.label),
+                h('span', { className: 'dots-offer-terms' }, offer.description || say('Terms not specified', 'Условия не указаны'))),
+              h('span', { className: 'dots-offer-quote' },
+                h('strong', { className: 'dots-offer-price' }, money(offer.price)),
+                difference && h('span', { className: 'dots-offer-difference', 'data-best': delta === 0,
+                  'aria-label': delta ? money(delta / 100) + say(' above the lowest price', ' сверх минимальной цены') : undefined },
+                  difference)));
+          })),
+        selected && h('div', { className: 'dots-offer-actions' },
+          url && h('a', {
+            className: 'dots-offer-link', href: url.href, target: '_blank', rel: 'noopener noreferrer',
+            referrerPolicy: 'no-referrer', onClick: verifyTarget, onAuxClick: verifyTarget,
+          }, h(SmallIcon, { kind: 'external', size: 13 }), say('Your link', 'Ваша ссылка'), ' · ', h('bdi', null, url.hostname)),
+          h('button', { type: 'button', className: 'dots-offer-clear', onClick: () => {
+            change([]);
+            buttons.current.get(offers[0].value)?.focus();
+          } }, say('Clear choice', 'Снять выбор'))));
+    }
+
+    const DOTS_OFFER_CSS = `
+.dots-surface-card .dots-offer-list {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
+}
+.dots-surface-card .dots-offer-option {
+  appearance: none; padding: 12px; text-align: start; width: 100%; min-width: 0;
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) minmax(0, max-content);
+  gap: 8px 11px; align-items: start; cursor: pointer;
+  font: inherit; white-space: normal; overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary); background: var(--dots-surface);
+  border: 1px solid var(--pick-line); border-radius: 12px;
+}
+.dots-surface-card .dots-offer-option:hover { border-color: var(--pick-border); }
+.dots-surface-card .dots-offer-option[aria-checked=true] {
+  border-color: var(--dots-accent); background: var(--pick-tint);
+  box-shadow: inset 0 0 0 1px var(--pick-border);
+}
+.dots-surface-card .dots-offer-mark {
+  display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  border: 1px solid var(--pick-muted); margin-top: 2px;
+}
+.dots-surface-card .dots-offer-option[aria-checked=true] .dots-offer-mark {
+  background: var(--dots-accent); color: var(--pick-on); border-color: transparent;
+}
+.dots-surface-card .dots-offer-copy, .dots-surface-card .dots-offer-quote {
+  display: grid; gap: 3px; min-width: 0;
+}
+.dots-surface-card .dots-offer-copy strong, .dots-surface-card .dots-offer-summary strong { font-weight: 600; }
+.dots-surface-card .dots-offer-terms { color: var(--pick-muted); font-size: .92em; }
+.dots-surface-card .dots-offer-quote { justify-items: end; text-align: end; }
+.dots-surface-card .dots-offer-price, .dots-surface-card .dots-offer-difference {
+  font-variant-numeric: tabular-nums; min-width: 0;
+}
+.dots-surface-card .dots-offer-price { font-weight: 650; font-size: 1.06em; }
+.dots-surface-card .dots-offer-difference { color: var(--pick-muted); font-size: .84em; }
+.dots-surface-card .dots-offer-difference[data-best=true] { color: var(--dots-accent-text); font-weight: 550; }
+.dots-surface-card .dots-offer-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px;
+  min-width: 0; font-size: .9em;
+}
+.dots-surface-card .dots-offer-link, .dots-surface-card .dots-offer-clear {
+  cursor: pointer; display: inline-flex; gap: 5px; padding: 4px 2px; align-items: center;
+  min-height: 30px; line-height: 1.35; border-radius: 5px;
+}
+.dots-surface-card .dots-offer-link {
+  color: var(--dots-accent-text); text-decoration: none; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere;
+}
+.dots-surface-card .dots-offer-link bdi { text-decoration: underline; text-underline-offset: 3px; }
+.dots-surface-card .dots-offer-clear {
+  margin-inline-start: auto; font: inherit; color: var(--pick-muted); background: transparent; border: 0;
+}
+.dots-surface-card .dots-offer-clear:hover, .dots-surface-card .dots-offer-link:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.dots-surface-card .dots-offer-summary {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 3px 12px;
+}
+.dots-surface-card .dots-offer-summary .dots-offer-terms { grid-column: 1 / -1; }
+@container dots-pick (max-width: 375px) {
+  .dots-surface-card .dots-offer-option { grid-template-columns: 18px minmax(0, 1fr); padding: 10px; }
+  .dots-surface-card .dots-offer-quote {
+    grid-column: 2; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; text-align: start;
+  }
+  .dots-surface-card .dots-offer-summary { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) {
+  .dots-surface-card .dots-offer-option[aria-checked=true] { outline: 2px solid Highlight; outline-offset: -4px; }
+}
+`;
 
     // Day boundaries follow the same timezone as the schedule. The view derives
     // everything from the current snapshot and keeps no separate activity log.
