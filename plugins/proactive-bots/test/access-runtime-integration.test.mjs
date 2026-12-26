@@ -63,6 +63,23 @@ async function setup(t, overrides = {}) {
     advance(ms) { time += ms; } };
 }
 
+test('host startup rolls back all previously registered routes if a call route conflicts', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'dots-runtime-registration-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const registered = new Map(), attempted = [];
+  const ctx = { connection: { fetch: { register(route) {
+    attempted.push(route.path);
+    if (route.path.endsWith('/call/control')) throw new Error('registration conflict');
+    registered.set(route.path, route);
+    return () => registered.delete(route.path);
+  } } } };
+  await assert.rejects(createProactiveBotsRuntime(ctx, { dataDir }, {
+    dbPath: ':memory:', forensicJsonlPath: null, env: {}, available: false,
+  }), /registration conflict/);
+  assert.ok(attempted.some(path => path.endsWith('/call/start')));
+  assert.deepEqual([...registered.keys()], []);
+});
+
 test('permission step-up in the owner route controls the registered agent tool and a separate one-shot action', async t => {
   const f = await setup(t);
   const press = { ...device, operation: 'press', label: 'Search' };
