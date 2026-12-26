@@ -62,7 +62,7 @@ function fixture(t) {
       send: async (text, signal) => {
         signal.throwIfAborted()
         sent.push(text)
-        return stub.send?.(signal)
+        return stub.send ? stub.send(signal) : { message_id: sent.length }
       },
       probe: async signal => stub.probe?.(signal),
       llmClient: { lookupRemote: async request => {
@@ -386,4 +386,58 @@ test('No tasks by default. Capacity limits, invalid timezones and unreadable enc
   await f.tick()
   assert.match(f.act('tasks').text, /хранилище/)
   assert.equal(f.sent.length + f.lookups.length, 0)
+})
+
+test('Loss of storage before an occurrence prevents sending, and shutdown mid-send never retries on restart', async t => {
+  const f = fixture(t)
+  f.create('remind', '1м private appointment')
+  f.stub.now += 60_000
+  f.store.setKv = () => { throw new Error('disk full') }
+  await f.tick()
+  assert.match(f.act('tasks').text, /Планировщик остановлен/)
+  assert.equal(f.sent.length, 0)
+  f.reopen()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.stub.send = signal => { entered.resolve(signal); return release.promise }
+  const inFlight = f.tick()
+  const signal = await entered.promise
+  f.reopen()
+  assert.equal(signal.aborted, true)
+  assert.match(f.act('tasks').text, /Доставка не подтверждена/)
+  assert.doesNotMatch(f.act('tasks').text, /private appointment/)
+  release.resolve({ message_id: 7 })
+  await inFlight
+  await f.tick()
+  assert.equal(f.sent.length, 1)
+  assert.match(f.act('tasks').text, /Доставка не подтверждена/)
+})
+
+test('Watches stop after three failures, respect the rolling rate across replacement and expire after 30 days', async t => {
+  const f = fixture(t)
+  f.create('watch', url)
+  f.stub.lookup = () => { throw new Error('unavailable') }
+  f.stub.now += 5000
+  for (let i = 0; i < 4; i++) {
+    await f.tick()
+    f.stub.now += 6 * hour
+  }
+  assert.equal(f.lookups.length, 3)
+  assert.match(f.act('tasks').text, /Остановлено после ошибок/)
+  f.stub.lookup = null
+  f.stub.now += day
+  for (let n = 0; n < 9; n++) {
+    f.create('watch', url)
+    f.stub.now += 5000
+    await f.tick()
+    if (n < 8) f.act({ action: 'task_cancel', id: n + 2 })
+    f.reopen()
+  }
+  assert.equal(f.lookups.length, 3 + 8)
+  assert.match(f.act('tasks').text, /Достигнут лимит/)
+  f.stub.now += 31 * day
+  await f.tick()
+  assert.match(f.act('tasks').text, /Срок наблюдения истёк/)
+  assert.equal(f.lookups.length, 3 + 8)
+  assert.equal(f.sent.length, 0)
 })

@@ -74,9 +74,15 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
   try { wallLabel(zone, nowFn()) } catch { fault = 'Проверьте часовой пояс в настройках задач Dots Cloud.' }
   try {
     state = storage.read()
-    for (const task of state.items) {
+    let recovered = false
+    for (const task of [...state.items]) {
       if (task.status === 'checking') task.status = 'interrupted'
+      if (task.status === 'uncertain' && !task.due) {
+        finish(task, 'uncertain')
+        recovered = true
+      }
     }
+    if (recovered && !fault) persist()
   } catch { fault = 'Не удалось прочитать задачи. Проверьте хранилище Dots Cloud.' }
 
   function persist() {
@@ -300,7 +306,8 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     current.sending = true
     try {
       authorize()
-      await send(content + '\n\n№' + task.id + ' · /tasks', signal)
+      const receipt = await send(content + '\n\n№' + task.id + ' · /tasks', signal)
+      if (!Number.isSafeInteger(receipt?.message_id) || receipt.message_id <= 0) throw new Error('receipt')
       authorize()
       task.status = watch ? 'changed' : 'sent'
     } catch (error) {
