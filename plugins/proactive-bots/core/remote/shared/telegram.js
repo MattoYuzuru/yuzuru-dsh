@@ -43,6 +43,7 @@ export class TelegramRemote {
     this.taskTimeoutMs = taskTimeoutMs;
     this.onPair = onPair;
     this.onRevoke = onRevoke;
+    this.videoFrames = options.videoFrames;
     this.scrub = text => this.#api.scrub(scrub ? scrub(String(text ?? '')) : text);
     this.#state = state;
     const saved = state.read();
@@ -207,8 +208,8 @@ export class TelegramRemote {
         ...(!fresh && { text: 'Откройте свежее меню через /start' }),
       }).catch(() => {});
       if (!fresh) return;
-      this.#buttons.delete(cb.data);
-      return this.#command(entry.command, msg.message_id);
+      if (!entry.command.preserve) this.#buttons.delete(cb.data);
+      return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id);
     }
     const text = this.scrub(msg.text ?? msg.caption).trim();
     if (typeof msg.text === 'string' && text.startsWith('/')) {
@@ -362,6 +363,7 @@ export class TelegramRemote {
       signal.throwIfAborted();
       const result = await this.adapter.ask({
         ...selection(view), text, media, signal, requestId: job.id, channelId: this.#record.channelId, onProgress: progress,
+        videoFrames: this.videoFrames,
       });
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw failure('failed');
@@ -370,7 +372,7 @@ export class TelegramRemote {
         if (i > 0) await sleep(1050, undefined, { signal });
         const current = await this.#view();
         if (current.paused || current.botId !== view.botId) throw failure('paused');
-        const footer = i === output.length - 1 ? [[this.#button('Меню', { action: 'status' }), this.#button('Модель', { action: 'model' })]] : [];
+        const footer = i === output.length - 1 ? [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]] : [];
         await this.#deliver(output[i], footer, i ? undefined : messageId, signal);
       }
     } catch (error) {

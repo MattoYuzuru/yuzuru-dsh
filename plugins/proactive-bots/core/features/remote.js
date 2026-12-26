@@ -30,6 +30,7 @@ export function createFeature(services, overrides = {}) {
         ownerId: null, error: error || null, ...remote?.status(),
         pendingOwnerId: config?.pendingOwnerId || null,
         expiresAt: config?.expiresAt || null,
+        videoFrames: config?.videoFrames ?? (services.env?.DSH_DOTS_TELEGRAM_VIDEO_FRAMES === '1'),
         persistent: Boolean(dir && dir !== ':memory:'),
       }, ...extra,
     };
@@ -68,6 +69,7 @@ export function createFeature(services, overrides = {}) {
     const instance = new TelegramRemote({
       mode: 'local', adapter, token: record.token, ownerId: record.ownerId, initialBotId: record.botId,
       initialOffset: record.initialOffset,
+      videoFrames: record.videoFrames,
       fetchImpl: overrides.fetchImpl ?? services.fetchImpl ?? globalThis.fetch,
       claimDelayMs: overrides.claimDelayMs, taskTimeoutMs: overrides.taskTimeoutMs,
       nowFn: now, scrub: value => services.redactor?.scrubString?.(value) ?? value,
@@ -132,6 +134,7 @@ export function createFeature(services, overrides = {}) {
       const pairingCode = ownerId ? null : randomBytes(18).toString('base64url');
       const record = {
         token, ownerId, botId,
+        videoFrames: typeof body.videoFrames === 'boolean' ? body.videoFrames : undefined,
         ...(pairingCode && { pairHash: digest(pairingCode).toString('hex'), expiresAt: now() + 10 * 60_000 }),
       };
       const instance = build(record);
@@ -157,7 +160,7 @@ export function createFeature(services, overrides = {}) {
       clearTimeout(timer);
       await previous.dispose();
       if (disposed) throw new DisposedError();
-      const record = { token: config.token, botId: config.botId, ownerId, initialOffset: config.state?.offset };
+      const record = { token: config.token, botId: config.botId, ownerId, initialOffset: config.state?.offset, videoFrames: config.videoFrames };
       save(record);
       await activate(build(record));
       return result();
@@ -165,6 +168,12 @@ export function createFeature(services, overrides = {}) {
     if (body?.action === 'retry' && remote && config?.ownerId) {
       await remote.dispose();
       await activate(build(config));
+      return result();
+    }
+    if (body?.action === 'frames' && remote && config?.ownerId && typeof body.enabled === 'boolean') {
+      if (remote.status().running) throw new ConflictError('telegram_busy');
+      save({ ...config, videoFrames: body.enabled });
+      remote.videoFrames = body.enabled;
       return result();
     }
     throw new ValidationError('telegram_request');

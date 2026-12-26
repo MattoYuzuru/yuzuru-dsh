@@ -1,5 +1,6 @@
 import { buildKvCacheSafeInjectPlan } from './llm-client.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
+import { extractFrames } from './remote-shared/video-frames.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -136,6 +137,21 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           transcript = clean(await llmClient.completeRemote({ ...request, routeId, audio: media })).slice(0, 12000)
         }
         authorize()
+        let frames = [], mediaNote
+        if (media?.kind === 'video_note' && options.videoFrames === true) {
+          if (route.vision === true) {
+            try {
+              const samples = await extractFrames({
+                bytes: media.bytes, duration: media.duration, signal: combined,
+                ffmpegPath: options.ffmpegPath ?? options.localSpeech?.ffmpegPath ?? '/usr/bin/ffmpeg',
+              })
+              frames = samples.map(bytes => ({ mime: 'image/jpeg', bytes }))
+            } catch { authorize() }
+          }
+          mediaNote = frames.length ? 'Кадров из кружка: ' + frames.length
+            : 'Кадры недоступны. Использована только расшифровка.'
+        }
+        authorize()
         const prompt = [clean(text).trim(), transcript].filter(Boolean).join('\n\n')
           || (photo ? 'Опиши фотографию.' : '')
         if (!prompt) fail('unavailable')
@@ -147,12 +163,12 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           userPrompt: prompt.slice(0, 16384),
         })
         const answer = clean(await llmClient.completeRemote({
-          ...request, routeId: route.id, messages, effort, photo,
+          ...request, routeId: route.id, messages, effort, photo, frames,
         })).slice(0, 16000)
         authorize()
         recent.push({ role: 'user', text: prompt.slice(0, 2048) }, { role: 'assistant', text: answer.slice(0, 2048) })
         store.setKv(key, recent.slice(-16))
-        return { text: answer, ...(transcript ? { transcript } : {}) }
+        return { text: answer, ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}) }
       } catch (error) {
         if (stopped() || runner.atc.stopSignal?.aborted) fail('paused')
         if (combined.aborted) throw new DOMException('Cancelled', 'AbortError')

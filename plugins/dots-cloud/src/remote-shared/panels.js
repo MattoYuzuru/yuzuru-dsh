@@ -127,12 +127,12 @@ export function panel({ action, page = 0, view, mode, job, button, notice, histo
 
 // Break on paragraph or word boundaries, never between a surrogate pair.
 // The 4096 limit applies after Telegram has parsed HTML.
-export function answers({ title, text, transcript }) {
+export function answers({ title, text, transcript, mediaNote }) {
   const body = String(text ?? '').trim();
   const output = [];
   let remaining = body;
   while (remaining && output.length < 12) {
-    const max = output.length ? 3600 : 2950;
+    const max = output.length ? 3600 : 2840;
     let end = max;
     if (remaining.length > max) {
       const boundary = Math.max(remaining.lastIndexOf('\n', max), remaining.lastIndexOf(' ', max));
@@ -144,6 +144,7 @@ export function answers({ title, text, transcript }) {
     let prefix = '';
     if (!output.length) {
       prefix = `<b>${html(clip(title))}</b>\n\n`;
+      if (mediaNote) prefix += `<i>${html(clip(mediaNote, 145))}</i>\n`;
       if (transcript) prefix += `<blockquote expandable>${html(clip(transcript, 800))}</blockquote>\n\n`;
     }
     const formatted = html(part).replace(/```(?:\w+)?\n([\s\S]*?)```|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g,

@@ -9,6 +9,7 @@
  */
 
 import { readResponseJsonBounded, readResponseTextBounded } from './http-utils.js'
+import { deepSeekOptions, isDeepSeekSpeech, isOfficial, speech } from './deepseek-remote.js'
 
 export const DEFAULT_LLM_ROUTES = Object.freeze([
   {
@@ -184,6 +185,7 @@ export class CloudLlmClient {
   }
 
   _hasValidPricing(route) {
+    if (isDeepSeekSpeech(route)) return Number.isFinite(route.costPerHour) && route.costPerHour > 0
     const inCost = route?.costPer1kIn
     const outCost = route?.costPer1kOut
     return inCost !== undefined && inCost !== null && outCost !== undefined && outCost !== null
@@ -293,12 +295,19 @@ export class CloudLlmClient {
   }
 
   _safeRemoteRoute(route) {
-    if (!['openai', 'gemini'].includes(route.protocol) || typeof route.model !== 'string' || !route.model.trim()) return false
-    if (route.task === 'transcription' && route.protocol !== 'openai') return false
     if (this.routes.filter(r => r.id === route.id).length !== 1) return false
     const keys = [route.vaultKey, ...(Array.isArray(route.fallbackVaultKeys) ? route.fallbackVaultKeys : [])]
     if (keys.some(key => typeof key !== 'string' || !/^[a-z0-9_]+_api_key$/.test(key))) return false
     if (typeof this._resolveRouteKey(route) !== 'string') return false
+    // The dedicated DeepSeek credential is never a generic proxy key.
+    if (keys.includes('deepseek_api_key') || isOfficial(route)) {
+      if (!isOfficial(route) || route.vaultKey !== 'deepseek_api_key' || keys.length !== 1 || route.tier !== 'cash') return false
+      if (isDeepSeekSpeech(route)) return this._hasValidPricing(route)
+      if (route.task === 'transcription' || route.protocol !== 'openai') return false
+      if (route.vision && route.model === 'deepseek-v4-pro') return false
+    }
+    if (!['openai', 'gemini'].includes(route.protocol) || typeof route.model !== 'string' || !route.model.trim()) return false
+    if (route.task === 'transcription' && route.protocol !== 'openai') return false
     try {
       const url = new URL(this._validateRouteEndpoint(route))
       if (url.protocol !== 'https:' && !['127.0.0.1', '[::1]'].includes(url.hostname)) return false
@@ -315,7 +324,7 @@ export class CloudLlmClient {
 
   // A selected remote route is pinned. An error must never silently forward the same
   // private message to a different provider or downgrade to another paid model.
-  completeRemote({ routeId, messages, effort, photo, audio, signal, authorize }) {
+  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize }) {
     return this._serialize(async () => {
       signal.throwIfAborted()
       authorize()
@@ -338,19 +347,22 @@ export class CloudLlmClient {
       if (route.tier === 'cash') {
         // Reserve before network access. Keep the reservation on cancellation,
         // ambiguous failures or a crash. Audio has no portable client-side tokenizer.
-        const inputBound = Buffer.byteLength(JSON.stringify(safe)) + 32 * safe.length + (photo ? 8192 : 0)
-        const reserve = audio ? route.reserveUsd
+        const inputBound = Buffer.byteLength(JSON.stringify(safe)) + 32 * safe.length + ((photo ? 1 : 0) + frames.length) * 8192
+        const reserve = isDeepSeekSpeech(route) ? 182 * route.costPerHour / 3600 : audio ? route.reserveUsd
           : (inputBound * route.costPer1kIn + maxTokens * route.costPer1kOut) / 1000
         if (spent + reserve > this.dailyCashBudgetUsd) throw remoteFailure('budget')
         persist(spent + reserve)
       }
 
       const timeout = AbortSignal.timeout(this.timeoutMs)
-      const options = { temperature: 0.2, maxTokens, effort, photo, signal: AbortSignal.any([signal, timeout]) }
+      const options = { temperature: 0.2, maxTokens, effort, photo, frames, signal: AbortSignal.any([signal, timeout]) }
       const target = { ...route, baseUrl: this._validateRouteEndpoint(route) }
       let result
       try {
-        if (audio) result = await this._transcribe(target, apiKey, audio, options.signal)
+        if (isDeepSeekSpeech(route)) result = await speech({
+          fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize,
+        })
+        else if (audio) result = await this._transcribe(target, apiKey, audio, options.signal)
         else if (route.protocol === 'gemini') result = await this._callGemini(target, apiKey, safe, options)
         else result = await this._callOpenAiCompatible(target, apiKey, safe, options)
       } catch {
@@ -363,7 +375,8 @@ export class CloudLlmClient {
           persist(this.dailyCashBudgetUsd)
           throw remoteFailure('budget')
         }
-        const cost = (result.tokensIn * route.costPer1kIn + result.tokensOut * route.costPer1kOut) / 1000
+        const cost = isDeepSeekSpeech(route) ? result.seconds * route.costPerHour / 3600
+          : (result.tokensIn * route.costPer1kIn + result.tokensOut * route.costPer1kOut) / 1000
         persist(Number.isFinite(cost) ? spent + cost : this.dailyCashBudgetUsd)
       }
       signal.throwIfAborted()
@@ -461,13 +474,15 @@ export class CloudLlmClient {
     throw agg
   }
 
-  async _callOpenAiCompatible(route, apiKey, messages, { temperature, maxTokens, effort, photo, signal }) {
+  async _callOpenAiCompatible(route, apiKey, messages, { temperature, maxTokens, effort, photo, frames = [], signal }) {
     const endpoint = `${route.baseUrl.replace(/\/+$/, '')}/chat/completions`
-    if (photo) {
+    if (photo || frames.length) {
       const last = messages.at(-1)
       last.content = [
         { type: 'text', text: last.content },
-        { type: 'image_url', image_url: { url: `data:${photo.mime};base64,${photo.bytes.toString('base64')}` } },
+        ...(photo ? [photo] : frames).map(image => ({
+          type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.bytes.toString('base64')}` },
+        })),
       ]
     }
     const requestSignal = signal ?? AbortSignal.timeout(this.timeoutMs)
@@ -481,7 +496,7 @@ export class CloudLlmClient {
       body: JSON.stringify({
         model: route.model,
         messages,
-        ...(effort || route.completionTokens === true
+        ...(isOfficial(route) ? deepSeekOptions(maxTokens, effort) : effort || route.completionTokens === true
           ? { max_completion_tokens: maxTokens, ...(effort ? { reasoning_effort: effort } : {}) }
           : { temperature, max_tokens: maxTokens }),
       }),
@@ -498,7 +513,7 @@ export class CloudLlmClient {
     return normalizedUsage(text, data?.usage?.prompt_tokens, data?.usage?.completion_tokens)
   }
 
-  async _callGemini(route, apiKey, messages, { temperature, maxTokens, photo, signal }) {
+  async _callGemini(route, apiKey, messages, { temperature, maxTokens, photo, frames = [], signal }) {
     const endpoint = `${route.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(route.model)}:generateContent`
     const systemParts = messages.filter(m => m.role === 'system').map(m => ({ text: String(m.content) }))
     const contents = messages
@@ -508,7 +523,9 @@ export class CloudLlmClient {
         parts: [{ text: String(m.content) }],
       }))
 
-    if (photo) contents.at(-1).parts.push({ inlineData: { mimeType: photo.mime, data: photo.bytes.toString('base64') } })
+    for (const image of (photo ? [photo] : frames)) {
+      contents.at(-1).parts.push({ inlineData: { mimeType: image.mime, data: image.bytes.toString('base64') } })
+    }
     const requestSignal = signal ?? AbortSignal.timeout(this.timeoutMs)
     const res = await this.fetchFn(endpoint, {
       method: 'POST',

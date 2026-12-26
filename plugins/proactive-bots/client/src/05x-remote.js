@@ -19,6 +19,7 @@
         owner: tr('Use your numeric Telegram user ID or leave it blank.', 'Укажите числовой ID своего аккаунта в Telegram или оставьте поле пустым.'),
         pair: tr('The code expired or the account changed. Start over.', 'Код истёк или изменился аккаунт. Начните заново.'),
         bot: tr('Choose an existing Dot.', 'Выберите доступного бота.'),
+        busy: tr('Wait for the current reply or send /cancel.', 'Дождитесь ответа или отправьте /cancel.'),
         expired: tr('The code expired. Connect again for a new one.', 'Код истёк. Подключитесь ещё раз, чтобы получить новый.'),
         webhook: tr('This bot already has an active webhook. Use a separate bot.', 'У этого бота активен вебхук. Создайте отдельного бота.'),
         conflict: tr('Another service or Dots Cloud is using this bot. Disconnect it there first.', 'Этот бот уже подключён к другому сервису или Dots Cloud. Сначала отключите его там.'),
@@ -59,6 +60,7 @@
           secret.current.value = '';
         }
         if (action === 'confirm') body.ownerId = status.pendingOwnerId;
+        if (action === 'frames') body.enabled = !status.videoFrames;
         setBusy(true);
         setWarning('');
         const revision = ++version.current;
@@ -132,6 +134,11 @@
           status?.ownerId ? hint(tr('Send /start. Choose a Dot with /bots, a model with /model and reasoning depth with /effort. Stop a reply with /cancel.',
             'Отправьте /start. Выберите бота через /bots, модель через /model и глубину рассуждения через /effort. Команда /cancel остановит ответ.')) : null,
           status?.modelId ? hint([bots.find(item => item.id === status.botId)?.name, status.modelId, status.effort].filter(Boolean).join(' · ')) : null,
+          status?.ownerId ? row(h(Switch, {
+            checked: status.videoFrames, disabled: busy || status.running,
+            label: tr('Include video frames', 'Анализировать кадры кружков'), onChange: () => void run('frames'),
+          }), hint(tr('Share up to two still frames per video note with the selected vision model.',
+            'Передавать до двух кадров из кружка выбранной модели с поддержкой изображений.'))) : null,
           status?.enabled && !status.persistent ? hint(tr('This connection lasts only until Harness restarts.', 'Это подключение действует только до перезапуска Harness.')) : null,
           status?.enabled ? (confirming ? h('div', null,
             hint(tr('This stops replies and removes the local token. Your chat history stays.', 'Ответы остановятся. Dots удалит локальный токен. История чата сохранится.')),
