@@ -54,11 +54,13 @@
           limit: Number(limit), ttlDays: Number(ttl), output, field: output === 'status' ? '' : field.trim(),
         };
         if (!renew) {
-          if (!(secret.current?.value.length >= 4) || (basic && !login.current?.value.trim())) {
+          const typed = secret.current?.value || '';
+          const value = basic ? typed : entry.kind === 'bearer' ? typed.trim().replace(/^Bearer +/i, '') : typed.trim();
+          if (value.length < 4 || value.length > 4096 || (basic ? !login.current?.value.trim() : !/^[!-~]+$/.test(value))) {
             setInvalid(true);
             return;
           }
-          body.value = secret.current.value;
+          body.value = value;
           secret.current.value = '';
           if (basic) {
             body.username = login.current.value;
@@ -68,8 +70,10 @@
         setInvalid(false);
         void run(body, tr('Access saved. This Dot can use the approved address.', 'Доступ выдан. Бот может обратиться по разрешённому адресу.'));
       };
+      const keepLocal = event => event.stopPropagation();
       const privateInput = (ref, title, size) => h('label', { className: 'dots-label' }, title,
         h('input', { type: 'password', autoComplete: 'new-password', autoCapitalize: 'none', spellCheck: false,
+          onPaste: keepLocal, onInput: keepLocal, onKeyDown: keepLocal, onKeyUp: keepLocal, onDrop: keepLocal,
           ref, className: 'dots-input', maxLength: size, disabled: busy, 'aria-label': title }));
       const select = (title, value, set, options) => h('label', { className: 'dots-label', style: { flex: '1 1 124px' } },
         title, h('select', { className: 'dots-select', value, disabled: busy, onChange: e => set(e.target.value) },
@@ -91,11 +95,13 @@
           ' ', tr('I trust this address and allow this Dot to use it.', 'Я доверяю этому адресу и разрешаю боту доступ.')),
         verified && !renew ? h(Fragment, null,
           basic ? privateInput(login, tr('Login', 'Логин'), 320) : null,
-          privateInput(secret, basic ? tr('Password', 'Пароль') : tr('Key or token without a prefix', 'Ключ или токен без префикса'), 4096),
+          privateInput(secret, basic ? tr('Password', 'Пароль') : entry.kind === 'bearer'
+            ? tr('Token with or without Bearer', 'Токен с префиксом Bearer или без него')
+            : tr('API key without a prefix', 'Ключ API без префикса'), entry.kind === 'bearer' ? 4104 : 4096),
           h('div', { className: 'dots-hint' }, tr('Enter credentials here only. They stay out of chat.',
             'Вводите данные только здесь. В переписку они не попадут.'))) : null,
-        invalid ? h('div', { role: 'alert', className: 'dots-hint' }, tr('Complete all fields. Minimum secret length is 4.',
-          'Заполните все поля. Минимальная длина секрета — 4 символа.')) : null,
+        invalid ? h('div', { role: 'alert', className: 'dots-hint' }, tr('Fill in every required field. Use 4–4096 characters. Tokens cannot contain spaces.',
+          'Заполните обязательные поля. Допустимо от 4 до 4096 символов. В самом токене не должно быть пробелов.')) : null,
         h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
           button(renew ? tr('Renew access', 'Продлить доступ') : tr('Save and allow', 'Сохранить и разрешить'), submit, !verified, 'dots-btn-primary'),
           button(tr('Cancel', 'Отмена'), onCancel)));
@@ -127,7 +133,16 @@
           saved ? tr('Requests left', 'Осталось запросов') + ' ' + entry.remaining + ' · ' : '',
           tr('Until ', 'До ') + date(entry.expiresAt)),
         entry.last ? h('div', { className: 'dots-hint' }, date(entry.last.at) + ' · ' + dotsApiOutcome(tr, entry.last)) : null,
-        mode === 'revoke' ? h(Fragment, null,
+        mode === 'last' && entry.status === 'ready' ? h(Fragment, null,
+          h('div', { className: 'dots-hint', role: 'alert' }, tr('This test will use the last request. The Dot will need renewed access.',
+            'Проверка израсходует последний запрос. Чтобы бот смог обратиться к API, придётся продлить доступ.')),
+          h('div', { className: 'dots-actions' },
+            button(tr('Use the last request', 'Потратить последний запрос'), () => {
+              setMode('');
+              send('vault.check')();
+            }, entry.busy),
+            button(tr('Cancel', 'Отмена'), () => setMode(''))))
+        : mode === 'revoke' ? h(Fragment, null,
           h('div', { className: 'dots-hint' }, tr('This removes the saved credential from Dots. Revoke the key itself at the provider.',
             'Данные будут удалены из Dots. Сам ключ можно отозвать у провайдера.')),
           h('div', { className: 'dots-actions' },
@@ -136,7 +151,7 @@
         : mode && editable ? h(DotsApiGrant, { entry, owner, mode, onCancel: () => setMode('') })
         : h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
           editable && !saved ? button(tr('Review request', 'Рассмотреть запрос'), () => setMode('grant'), false, 'dots-btn-primary') : null,
-          entry.status === 'ready' ? button(tr('Test · uses 1 request', 'Проверить · 1 запрос'), send('vault.check'), entry.busy) : null,
+          entry.status === 'ready' ? button(tr('Test · uses 1 request', 'Проверить · 1 запрос'), entry.remaining === 1 ? () => setMode('last') : send('vault.check'), entry.busy) : null,
           editable && saved ? button(tr('Renew', 'Продлить'), () => setMode('renew')) : null,
           editable && saved ? button(tr('Replace', 'Заменить'), () => setMode('grant')) : null,
           button(saved ? tr('Revoke', 'Отозвать') : tr('Decline', 'Отклонить'),
@@ -149,7 +164,7 @@
       const [id, setId] = useState('');
       const [kind, setKind] = useState('bearer');
       const [endpoint, setEndpoint] = useState('');
-      const bots = view.bots.filter(b => b.active);
+      const bots = view.bots.filter(b => b.active && (!owner.selectedBotId || owner.selectedBotId === b.id));
       const botId = bots.find(b => b.id === id)?.id || bots[0]?.id;
       if (!bots.length) return h('div', { className: 'dots-hint' }, tr('Activate a Dot to add access.', 'Для выдачи доступа активируйте бота.'));
       if (!open) return h('div', null, button(tr('Add API access', 'Добавить доступ к API'), () => setOpen(true)));
@@ -175,9 +190,11 @@
           button(tr('Cancel', 'Отмена'), () => { setOpen(false); setEndpoint(''); })));
     }
 
-    function DotsTrustVault({ store, snap, t, requestId, botId }) {
+    function DotsTrustVault({ store, snap, t, requestId, botId, selectedBotId, initialVault }) {
       const tr = (en, ru) => dotsText(t, en, ru);
-      const [view, setView] = useState(null);
+      const [view, setView] = useState(initialVault || null);
+      const [showAll, setShowAll] = useState(false);
+      const locked = useRef(false);
       const [busy, setBusy] = useState(false);
       const [note, setNote] = useState('');
       const seq = useRef(0);
@@ -190,11 +207,16 @@
         } catch { if (seq.current === version) setView({ available: false }); }
       };
       useEffect(() => {
-        void refresh();
+        // Settings already fetched a complete owner snapshot. Inline cards still
+        // require their own request-to-Dot binding check on the server.
+        if (initialVault && !requestId) {
+          if (!locked.current) setView(initialVault);
+        } else void refresh();
         return () => { seq.current++; };
-      }, [store, requestId, botId, snap?.vaultSites]);
+      }, [store, requestId, botId, initialVault, snap?.vaultSites]);
       const run = async (body, message) => {
-        if (busy) return false;
+        if (busy || locked.current) return false;
+        locked.current = true;
         setBusy(true);
         setNote('');
         seq.current++;
@@ -216,12 +238,17 @@
             : tr('Check the latest access status and try again.', 'Проверьте текущий статус доступа и повторите попытку.'));
           await refresh();
           return false;
-        } finally { setBusy(false); }
+        } finally { locked.current = false; setBusy(false); }
       };
       const button = (label, onClick, disabled, style = '') =>
         h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + style, disabled: busy || disabled, onClick }, label);
-      const owner = { tr, view, run, button, busy };
-      const entries = (view?.entries || []).filter(r => !requestId || (r.id === requestId && r.botId === botId && r.status !== 'unbound'));
+      const owner = { tr, view, run, button, busy, selectedBotId };
+      const rows = view?.entries || [];
+      const entries = rows.filter(r => requestId ? (r.id === requestId && r.botId === botId && r.status !== 'unbound')
+        : !selectedBotId || showAll || r.botId === selectedBotId)
+        .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
+      const pending = entries.filter(row => row.status === 'pending').length;
+      const others = !requestId && selectedBotId && rows.some(r => r.botId !== selectedBotId);
       const reload = button(tr('Refresh', 'Обновить'), () => { setNote(''); void refresh(); });
       if (!view) return h('div', { className: 'dots-hint' }, tr('Checking access…', 'Проверяю доступ…'));
       if (!view.available) return h('div', { className: 'dots-hint' },
@@ -229,6 +256,12 @@
       return h('section', { style: { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } },
         h('div', { className: 'dots-actions', style: { justifyContent: 'space-between', flexWrap: 'wrap' } },
           h('strong', null, h(SmallIcon, { kind: 'lock', size: 14 }), ' ', tr('API access', 'Доступ к API')), reload),
+        !requestId ? h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
+          h('span', { className: 'dots-hint' }, showAll || !selectedBotId ? tr('All Dots', 'Все боты') :
+            view.bots.find(b => b.id === selectedBotId)?.name || selectedBotId, ' · ',
+            tr('Pending', 'Ждут решения'), ' ', pending),
+          others ? button(showAll ? tr('Only selected Dot', 'Только выбранный бот') : tr('Show all Dots', 'Показать всех ботов'),
+            () => setShowAll(!showAll)) : null) : null,
         !view.persistent && entries.length ? h('div', { className: 'dots-hint' }, tr(
           'Temporary storage. Keys will be lost on restart.', 'Временное хранилище. После перезапуска ключи исчезнут.')) : null,
         !requestId ? h(DotsApiRequest, { owner }) : null,

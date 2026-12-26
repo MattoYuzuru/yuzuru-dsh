@@ -114,6 +114,7 @@ test('wrong caller, stale forms, expired grants, pause, re-created Dot and untru
   await assert.rejects(() => f.owner('renew', { endpoint: 'https://other.example.com' }));
   await assert.rejects(() => f.owner('renew', { output: 'string' }));
   await assert.rejects(() => f.owner('renew', { output: 'number', field: 'prototype.key' }));
+  await assert.rejects(() => f.owner('renew', { output: 'number', field: 'account.pin' }));
   await assert.rejects(() => f.owner('grant', { value: 'bad\r\nheader' }));
   f.advance(2);
   assert.equal((await f.first()).status, 'expired');
@@ -325,7 +326,12 @@ test('user interface trusts only the verified request, clears credentials before
   const password = verified.find(el => el.props.type === 'password');
   assert.equal(password.props.value, undefined);
   assert.equal(password.props.onChange, undefined);
-  password.props.ref.current = { value: credential };
+  let stopped = 0;
+  for (const event of ['onKeyDown','onKeyUp','onPaste','onDrop','onInput']) {
+    password.props[event]({ stopPropagation: () => { stopped++; } });
+  }
+  assert.equal(stopped, 5);
+  password.props.ref.current = { value: 'Bearer ' + credential };
   verified.find(el => el.children[0] === 'Save and allow').props.onClick();
   const saved = await send;
   assert.equal(saved.vault.entries[0].status, 'ready');
@@ -371,4 +377,54 @@ test('redactor covers error metadata, keys, JSON escapes and form-encoded secret
     [value]: error, escaped: JSON.stringify(value), encoded: new URLSearchParams({ q: value }).toString(),
   });
   assert.ok(!JSON.stringify(result).includes(value.slice(0, 16)));
+});
+
+test('settings reuse the owner snapshot, select the current Dot for API access and confirm a final test request', async () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
+  const state = [];
+  let cursor = 0;
+  let loads = 0;
+  const env = {
+    h, Fragment: 'fragment', SmallIcon: 'icon', dotsText: (_, en) => en, URL,
+    useEffect: fn => { fn(); }, useRef: current => ({ current }),
+    useState(initial) {
+      const current = cursor++;
+      if (state[current] === undefined) state[current] = initial;
+      return [state[current], next => { state[current] = next; }];
+    },
+  };
+  const src = readFileSync(new URL('../client/src/05x-trust-vault.js', import.meta.url), 'utf8');
+  const { DotsTrustVault, DotsApiRequest, DotsApiEntry } = runInNewContext(src + '\n;({ DotsTrustVault, DotsApiRequest, DotsApiEntry })', env);
+  const elements = node => Array.isArray(node) ? node.flatMap(elements) : node && typeof node === 'object'
+    ? [node, ...node.children.flatMap(elements)] : [];
+  const render = (component, props) => {
+    cursor = 0;
+    return elements(component(props));
+  };
+  const botIds = ['first', 'second'];
+  const bots = botIds.map(id => ({ id, name: id, active: true }));
+  const entries = botIds.map(id => ({ id, botId: id, endpoint, kind: 'bearer', status: 'ready', hasCredential: true,
+    output: 'status', expiresAt: new Date().toISOString(), remaining: 1 }));
+  const props = { selectedBotId: 'second', initialVault: { available: true, persistent: true, entries, bots },
+    store: { api() { loads++; } } };
+  const panel = render(DotsTrustVault, props);
+  assert.equal(loads, 0);
+  assert.deepEqual(panel.filter(node => node.type === DotsApiEntry).map(node => node.props.entry.id), ['second']);
+  panel.find(node => node.children[0] === 'Show all Dots').props.onClick();
+  assert.equal(render(DotsTrustVault, props).filter(node => node.type === DotsApiEntry).length, 2);
+  const owner = panel.find(node => node.type === DotsApiRequest).props.owner;
+  state.length = 0;
+  render(DotsApiRequest, { owner }).find(node => node.children[0] === 'Add API access').props.onClick();
+  const select = render(DotsApiRequest, { owner }).find(node => node.props['aria-label'] === 'Dot');
+  assert.equal(select.props.value, 'second');
+  assert.equal(select.children.length, 1);
+  state.length = 0;
+  const calls = [];
+  const entryProps = { owner: { ...owner, run: body => calls.push(body) }, entry: entries[1] };
+  render(DotsApiEntry, entryProps).find(node => node.children[0] === 'Test · uses 1 request').props.onClick();
+  assert.equal(calls.length, 0);
+  render(DotsApiEntry, entryProps).find(node => node.children[0] === 'Use the last request').props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'vault.check');
+  assert.equal(calls[0].id, 'second');
 });

@@ -383,5 +383,7 @@
           ...view.bots.map(row => h('option', { key: row.id, value: row.id }, row.name))) : null,
         busy || note ? h('div', { className: 'dots-hint', role: 'status' }, busy ? tr('Checking…', 'Проверяю…') : note) : null,
         bot ? h(DotsTrustEditor, { key: bot.id + ':' + bot.revision, bot, host: view.host, tr, busy: busy || failed, perform, inspect, apps, cloudRequest }) : null,
-        typeof DotsTrustVault === 'function' ? h(DotsTrustVault, { store, snap, t }) : null);
+        view && typeof DotsTrustVault === 'function' ? h(DotsTrustVault, {
+          key: 'api:' + (bot?.id || ''), store, snap, t, selectedBotId: bot?.id, initialVault: view.vault,
+        }) : null);
     }

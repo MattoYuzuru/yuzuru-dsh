@@ -107,6 +107,8 @@
         onSaved?.(domain);
         return ready ? status(data?.loginResult) : t('auth.savedNeedsLogin');
       };
+      const stop = ev => ev.stopPropagation();
+      const loginField = { onPaste: stop, onInput: stop, onKeyDown: stop, onKeyUp: stop, onDrop: stop, spellCheck: false, autoCapitalize: 'none' };
       const input = (extra, title) => h('input', { className: 'dots-input', disabled: busy, placeholder: title, 'aria-label': title, ...extra });
       return h('div', { className: 'dots-auth-card' },
         h('label', { className: 'dots-label' }, t('auth.loginUrlLabel'),
@@ -137,8 +139,8 @@
             existing?.hasSecret ? h('div', { className: 'dots-hint' },
               tr('Saving replaces the login and revokes existing grants.', 'Сохранение заменит данные входа и отзовёт выданные права.')) : null,
             input({ value: label, onChange: e => setLabel(e.target.value) }, t('auth.labelOptional')),
-            input({ ref: user, autoComplete: 'off', maxLength: 320 }, t('auth.usernameLabel')),
-            input({ ref: pass, type: 'password', autoComplete: 'new-password', maxLength: 4096 }, t('auth.passwordLabel')),
+            input({ ...loginField, ref: user, autoComplete: 'off', maxLength: 320 }, t('auth.usernameLabel')),
+            input({ ...loginField, ref: pass, type: 'password', autoComplete: 'new-password', maxLength: 4096 }, t('auth.passwordLabel')),
             button(ready ? t('auth.saveAndLogin') : tr('Save to vault', 'Сохранить в сейф'), save, !valid, 'dots-btn-primary')),
         existing?.hasSecret && ready ? button(tr('Use saved login', 'Войти с сохранённым паролем'),
           async post => {

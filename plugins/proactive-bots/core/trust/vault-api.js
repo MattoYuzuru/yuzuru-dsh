@@ -21,7 +21,7 @@ export function apiProjection({ output = 'status', field = '' }, redactor) {
   if (!['status', 'count', 'boolean', 'number'].includes(output) || typeof field !== 'string'
       || field.length > 96 || (output === 'status' && field)
       || (field && !/^[a-z][a-z0-9_]{0,23}(?:\.[a-z][a-z0-9_]{0,23}){0,3}$/i.test(field))
-      || /passw|secret|token|key|auth|cookie|credential|session|signature|otp|^pin$|constructor|prototype/i.test(field)
+      || /passw|secret|token|key|auth|cookie|credential|session|signature|otp|(?:^|\.)pin(?:\.|$)|constructor|prototype/i.test(field)
       || redactor.scrubString(field) !== field) invalid();
   return { output, field };
 }
