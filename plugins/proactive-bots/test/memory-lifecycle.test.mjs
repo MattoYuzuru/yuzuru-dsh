@@ -440,6 +440,24 @@ test('named task lookup is exact before top-k and still respects access boundari
   assert.equal((await f.recall('restricted', 'When is my deadline for Orion-2?')).markdown, '');
 });
 
+test('upgrading a legacy named deadline preserves one authorized match until the owner changes it', async t => {
+  const f = setup(t, true);
+  await f.say('initial', 'My deadline for Altair: 2026-04-15.');
+  const old = f.edges()[0];
+  f.store.upsertEdge({ ...old, exclusivityKey: null });
+  f.reopen();
+  const query = 'When is my deadline for Altair?';
+  assert.match((await f.recall('before', query)).markdown, /2026-04-15/);
+  assert.equal(f.store.getEdgeRaw(old.id).exclusivityKey, null);
+  await f.say('change', 'My deadline for Altair is Friday.');
+  assert.equal(f.store.getEdgeRaw(old.id).status, 'retracted');
+  assert.match((await f.recall('after', query)).markdown, /Friday/);
+  await f.say('remove', 'My deadline for Altair: cancelled.');
+  const result = await f.recall('after-cancel', query);
+  assert.match(result.markdown, /cancelled/);
+  assert.doesNotMatch(result.markdown, /Friday|2026-04-15/);
+});
+
 test('older asynchronous correction cannot replace an owner reaffirmation or re-enter through an episode', async t => {
   const f = setup(t, true);
   await f.say('now', 'I live in Perth.');

@@ -3,7 +3,8 @@
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
 import { dreamHints } from './dream-patterns.js';
-import { requestedDeadline, shouldBypassMemory } from './fact-extractor.js';
+import { shouldBypassMemory } from './fact-extractor.js';
+import { deadlineSlot, requestedDeadline } from './named-deadline.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
@@ -282,6 +283,15 @@ function candidates(ingestor, requester, local, intent, now) {
       hits = ingestor.dendrem.search(requester, graphQuery.join(' '), {
         limit: 32, promptOnly: true, isLocalRoute: local, now, exclusivityKey: intent.deadlineKey,
       });
+      if (intent.deadlineKey && !hits.length) {
+        // Older profiles lack slot keys. Keep the same access checks, avoid
+        // mutating the profile and never guess between competing old dates.
+        const older = ingestor.dendrem.search(requester, graphQuery.join(' '), {
+          limit: 100, promptOnly: true, isLocalRoute: local, now,
+        }).filter(({ edge }) => !edge.exclusivityKey && edge.relation === 'academic_event'
+          && edge.trustTier === 'T0_USER_EXPLICIT' && deadlineSlot(edge.summaryText) === intent.deadlineKey);
+        if (older.length === 1) hits = older;
+      }
     } catch (error) {
       // Keep separately authorized bot records if the graph index is unavailable.
       if (error.code !== 'ERR_SQLITE_ERROR') throw error;

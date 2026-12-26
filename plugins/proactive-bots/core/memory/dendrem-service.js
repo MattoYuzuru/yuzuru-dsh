@@ -32,6 +32,7 @@ import {
 } from '../shared/hash.js';
 
 import { forgetGraphRecords, hardForget, retireMemory } from './memory-lineage.js';
+import { deadlineSlot } from './named-deadline.js';
 
 const FUNCTIONAL_EXCLUSIVE_RELATIONS = new Set([
   'name_is',
@@ -516,7 +517,11 @@ export class DendremService {
   _isContradiction(existing, candidate) {
     if (candidate.supersedesId === existing.id) return true;
     const sameTarget = existing.toEntityId === candidate.toEntityId;
-    const sameSlot = candidate.exclusivityKey && existing.exclusivityKey === candidate.exclusivityKey;
+    const legacy = !existing.exclusivityKey && existing.relation === 'academic_event'
+      && candidate.relation === 'academic_event' && candidate.exclusivityKey?.startsWith('deadline:')
+      && existing.provenance?.sourceKind === 'user_chat' && existing.trustTier === 'T0_USER_EXPLICIT';
+    const slot = legacy ? deadlineSlot(existing.summaryText) : existing.exclusivityKey;
+    const sameSlot = candidate.exclusivityKey && slot === candidate.exclusivityKey;
     if ((sameTarget || sameSlot) && existing.polarity !== candidate.polarity) return true;
     if (sameSlot && (!sameTarget || candidate.relation !== existing.relation)) return true;
     if (existing.relation !== candidate.relation) return false;
