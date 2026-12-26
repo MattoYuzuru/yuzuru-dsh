@@ -19,9 +19,13 @@ enum Guardrail {
         return privateText.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil ||
             exclusions.contains { !$0.isEmpty && text.localizedCaseInsensitiveContains($0) }
     }
-    static func allows(_ filter: SCContentFilter, exclusions: [String]) -> Bool {
-        guard filter.style == .window, filter.includedWindows.count == 1,
-              let window = filter.includedWindows.first, let app = window.owningApplication,
+    static func allows(_ filter: SCContentFilter, exclusions: [String], multiple: Bool) -> Bool {
+        guard multiple ? (1...6).contains(filter.includedWindows.count) :
+                (filter.style == .window && filter.includedWindows.count == 1) else { return false }
+        return filter.includedWindows.allSatisfy { allows($0, exclusions: exclusions) }
+    }
+    private static func allows(_ window: SCWindow, exclusions: [String]) -> Bool {
+        guard let app = window.owningApplication,
               !app.bundleIdentifier.isEmpty, !blockedBundles.contains(app.bundleIdentifier) else { return false }
         let title = window.title ?? ""
         if title.isEmpty && app.bundleIdentifier.range(of: "safari|chrome|arc\\.|browser|firefox|edge|brave|opera", options: [.regularExpression, .caseInsensitive]) != nil { return false }
@@ -88,8 +92,8 @@ enum VisionAnalysis {
         }
     }
 
-    static func capture(_ filter: SCContentFilter, exclusions: [String], picture: Bool) async throws -> Sample {
-        guard Guardrail.allows(filter, exclusions: exclusions) else { throw AnalysisError.sensitive }
+    static func capture(_ filter: SCContentFilter, exclusions: [String], picture: Bool, multiple: Bool) async throws -> Sample {
+        guard Guardrail.allows(filter, exclusions: exclusions, multiple: multiple), !multiple || !picture else { throw AnalysisError.sensitive }
         let config = SCStreamConfiguration()
         let size = filter.contentRect.size
         guard size.width > 0 && size.height > 0 else { throw AnalysisError.sensitive }
@@ -97,6 +101,7 @@ enum VisionAnalysis {
         config.width = max(1, Int(size.width * scale))
         config.height = max(1, Int(size.height * scale))
         config.showsCursor = false
+        config.includeChildWindows = false
         config.capturesAudio = false
         config.captureMicrophone = false
         config.ignoreShadowsSingleWindow = true
@@ -110,11 +115,11 @@ enum VisionAnalysis {
 // access to SCShareableContent, accessibility, input events or clipboard.
 final class WindowPicker: NSObject, SCContentSharingPickerObserver {
     var selected: ((SCContentFilter?, Bool) -> Void)?
-    func present(_ callback: @escaping (SCContentFilter?, Bool) -> Void) {
+    func present(multiple: Bool, _ callback: @escaping (SCContentFilter?, Bool) -> Void) {
         selected = callback
         let picker = SCContentSharingPicker.shared
         var config = SCContentSharingPickerConfiguration()
-        config.allowedPickerModes = [.singleWindow]
+        config.allowedPickerModes = multiple ? [.multipleWindows] : [.singleWindow]
         config.excludedBundleIDs = Guardrail.blockedBundles
         config.allowsChangingSelectedContent = false
         picker.defaultConfiguration = config

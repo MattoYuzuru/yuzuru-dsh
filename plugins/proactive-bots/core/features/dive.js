@@ -64,7 +64,7 @@ export function createFeature(services = {}, overrides = {}) {
     return {
       supported,
       session: s ? {
-        id: s.id, botId: s.botId, phase: s.phase, source: s.source, mode: s.mode, manual: s.manual,
+        id: s.id, botId: s.botId, phase: s.phase, source: s.source, mode: s.mode, manual: s.manual, multiple: s.multiple,
         count: s.events.length, reason: s.reason, pictureCount: s.pictures.size, native: !!s.bridge,
         startedAt: s.startedAt, expiresAt: s.expiresAt, analyzing: !!s.analyzing,
       } : null,
@@ -110,19 +110,17 @@ export function createFeature(services = {}, overrides = {}) {
     const values = [msg.app, ...msg.labels];
     // Fail closed on sensitive evidence, including previews whose OCR had to
     // be redacted. Never forward a partially scrubbed picture.
-    if (values.some(value => typeof value !== 'string' || sensitive.test(value) ||
-      s.exclusions.some(word => value.toLowerCase().includes(word.toLowerCase())) ||
-      !safeText(value, 96, services.redactor))) {
-      if (s.mode === 'cloud' || values.some(value => sensitive.test(String(value)) ||
-        s.exclusions.some(word => String(value).toLowerCase().includes(word.toLowerCase())) ||
-        services.redactor?.scrubString?.(value) !== undefined && services.redactor.scrubString(value) !== value)) {
-        s.phase = 'blocked';
-        s.reason = 'private';
-        erase(s);
-        s.bridge?.close();
-        s.bridge = null;
-        return;
-      }
+    const blocked = values.some(value => typeof value !== 'string' || value.length > 96 ||
+      sensitive.test(value) || s.exclusions.some(word => value.toLowerCase().includes(word.toLowerCase())) ||
+      (services.redactor && services.redactor.scrubString(value) !== value) ||
+      (s.mode === 'cloud' && !safeText(value, 96, services.redactor)));
+    if (blocked) {
+      s.phase = 'blocked';
+      s.reason = 'private';
+      erase(s);
+      s.bridge?.close();
+      s.bridge = null;
+      return;
     }
     const app = safeText(msg.app, 64, services.redactor);
     if (!app) return;
@@ -168,15 +166,18 @@ export function createFeature(services = {}, overrides = {}) {
     const { action, botId } = body;
     await active(botId);
     signal?.throwIfAborted();
-    if (current && (current.botId !== botId || current.id !== body.id || ACTIVE.includes(current.phase) || current.phase === 'review')) throw conflict();
+    if (current && (current.botId !== botId || (current.id !== body.id && action !== 'snapshot') ||
+        ACTIVE.includes(current.phase) || current.phase === 'review')) throw conflict();
     if (action !== 'demo' && !supported) throw new ValidationError('dive_mac');
     if (action === 'window' && body.continuous && body.consent !== true) throw denied();
     const options = config(body);
     if (action === 'snapshot' || action === 'demo') options.mode = 'local';
+    const multiple = action === 'window' && body.multiple === true;
+    if (multiple && options.mode !== 'local') throw denied();
     stop(current);
     const s = {
       ...options, id: randomUUID(), botId, source: action === 'show' ? '' : action,
-      manual: body.continuous !== true, phase: action === 'demo' ? 'review' : 'starting',
+      manual: body.continuous !== true, multiple, phase: action === 'demo' ? 'review' : 'starting',
       events: [], pictures: new Map(), startedAt: now(), reason: '', abort: new AbortController(),
     };
     register(s);
@@ -200,7 +201,7 @@ export function createFeature(services = {}, overrides = {}) {
       signal?.throwIfAborted();
       check(s);
       s.bridge.send({ cmd: 'configure', ...options });
-      if (action !== 'show') s.bridge.send({ cmd: action, manual: s.manual });
+      if (action !== 'show') s.bridge.send({ cmd: action, manual: s.manual, multiple });
       return metadata(s);
     } catch {
       s.bridge?.close();

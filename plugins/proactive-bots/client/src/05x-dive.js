@@ -52,6 +52,7 @@
       const [busy, setBusy] = useState('');
       const [mode, setMode] = useState('local');
       const [automatic, setAutomatic] = useState(false);
+      const [multiple, setMultiple] = useState(false);
       const [exclude, setExclude] = useState('');
       const [note, setNote] = useState('');
       const [result, setResult] = useState(null);
@@ -87,7 +88,7 @@
         setBusy(action);
         try {
           const setup = ['demo', 'show', 'window', 'video'].includes(action) ? {
-            ...diveOptions(bot, t), mode, continuous: automatic, consent: automatic,
+            ...diveOptions(bot, t), mode, continuous: automatic, consent: automatic, multiple: mode === 'local' && multiple,
             exclusions: exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean),
           } : {};
           const data = await divePost(store, { botId: id, id: s?.id, action, ...setup, ...extra });
@@ -143,16 +144,19 @@
               h('label', { className: 'dots-field dots-label' }, tr('Exclude apps and words, separated by commas', 'Исключить приложения и слова через запятую'),
                 h('input', { className: 'dots-input', value: exclude, maxLength: 300, autoComplete: 'off',
                   placeholder: tr('For example, Calendar, Personnel', 'Например, Календарь, Кадры'), onChange: e => setExclude(e.target.value) })),
+              mode === 'local' && h('label', { style: diveRow, className: 'dots-label' },
+                h('input', { type:'checkbox', checked:multiple, disabled:!!busy, onChange:e => setMultiple(e.target.checked) }),
+                tr('Select up to six windows together. Local only.', 'Выбрать до шести окон одновременно. Только на Mac.')),
               h('div', { className: 'dots-card-head' },
                 h('strong', { className: 'dots-card-title' }, tr('Observe changes continuously', 'Следить за изменениями непрерывно')),
                 h(Switch, { checked: automatic, onChange: setAutomatic, disabled: !!busy, label: tr('Continuous mode', 'Непрерывный режим') })),
               h('div', { className: 'dots-hint' }, automatic
-                ? tr('One selected window every two seconds for up to 15 min or 120 changes. Switching apps pauses recording. Stop from the island.',
-                  'Одно выбранное окно каждые две секунды, до 15 минут или 120 изменений. При смене приложения включится пауза. Остановить можно с панели.')
-                : tr('Choose one window and press Mark step on the island after each action. No audio or keystrokes.',
-                  'Выберите одно окно. После каждого действия нажимайте «Шаг» на панели. Звук и нажатия клавиш не записываются.')),
+                ? tr('Selected windows every two seconds for up to 15 min or 120 changes. Switching to another app pauses recording. Stop from the island.',
+                  'Выбранные окна каждые две секунды, до 15 минут или 120 изменений. В другом приложении включится пауза. Остановить можно с панели.')
+                : tr('Select a source and press Mark step on the island after each action. No audio or keystrokes.',
+                  'Выберите источник. После каждого действия нажимайте «Шаг» на панели. Звук и нажатия клавиш не записываются.')),
               h('div', { style: diveRow },
-                diveButton(automatic ? tr('Record changes', 'Записать изменения') : tr('Choose window', 'Выбрать окно'), () => run('window'),
+                diveButton(automatic ? tr('Record changes', 'Записать изменения') : multiple && mode === 'local' ? tr('Choose windows', 'Выбрать окна') : tr('Choose window', 'Выбрать окно'), () => run('window'),
                   { icon: 'play', css: 'dots-btn-primary', disabled: !canStart }),
                 diveButton(tr('Video up to 15 min', 'Видео до 15 мин'), () => run('video'), { icon: 'file', disabled: !canStart }),
                 diveButton(s?.native ? tr('Update island', 'Обновить панель') : tr('Show island', 'Показать панель'), () => run('show'),

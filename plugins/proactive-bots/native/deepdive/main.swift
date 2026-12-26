@@ -24,6 +24,9 @@ func send(_ message: [String: Any]) {
     private var mode = "local"
     private var lastTimer = -1
     private var screenWasActive = false
+    private var multiple = false
+    private var graceUntil = Date()
+    private var idleTicks = 0
     private var pendingMark = false
     private let standalone: Bool
 
@@ -94,7 +97,8 @@ func send(_ message: [String: Any]) {
 
     private func tick() {
         guard configured else { return }
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        idleTicks = (idleTicks + 1) % 10
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && (state.live || idleTicks == 0) {
             island.view.tick = (island.view.tick + 1) % 64
             island.view.needsDisplay = true
         }
@@ -112,8 +116,9 @@ func send(_ message: [String: Any]) {
         }
         guard state.live, state.source == "window", let filter else { return }
         // Suspend automatic observations as soon as the user switches applications.
-        if !state.manual && NSWorkspace.shared.frontmostApplication?.processIdentifier != filter.includedWindows.first?.owningApplication?.processID {
-            if screenWasActive || elapsed >= 5 { pause() }
+        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if !state.manual && !filter.includedWindows.contains(where: { $0.owningApplication?.processID == foreground }) {
+            if screenWasActive || Date() >= graceUntil { pause() }
             return
         }
         screenWasActive = true
@@ -146,12 +151,14 @@ func send(_ message: [String: Any]) {
             guard state.phase == "paused", filter != nil else { return }
             state.phase = "recording"
             screenWasActive = false
+            graceUntil = Date().addingTimeInterval(6)
             nextSample = Date()
             push()
         case "stop":
             if state.busy { finish(state.count > 0 ? "review" : "idle", state.count == 0 ? "empty" : "") }
         case "window", "video", "snapshot":
             guard !state.busy, state.phase != "review" else { return }
+            multiple = cmd == "window" && mode == "local" && data["multiple"] as? Bool == true
             start(cmd, manual: (data["manual"] as? Bool) != false)
         default: break
         }
@@ -197,11 +204,13 @@ func send(_ message: [String: Any]) {
         }
         let picker = WindowPicker()
         selection = picker
-        picker.present { [weak self, weak picker] result, failed in
+        picker.present(multiple: multiple) { [weak self, weak picker] result, failed in
             guard let self, let picker, self.selection === picker else { return }
             guard self.state.phase == "picking" else { self.finish("idle", "cancelled"); return }
             guard let result else { self.finish(failed ? "failed" : "idle", failed ? "picker" : "cancelled"); return }
-            guard Guardrail.allows(result, exclusions: self.exclusions) else { self.finish("blocked", "private"); return }
+            guard Guardrail.allows(result, exclusions: self.exclusions, multiple: self.multiple) else { self.finish("blocked", "private"); return }
+            result.includeMenuBar = false
+            self.graceUntil = Date().addingTimeInterval(6)
             self.filter = result
             self.started = Date()
             self.state.phase = "recording"
@@ -213,15 +222,17 @@ func send(_ message: [String: Any]) {
     private func sample(mark: Bool) {
         guard let filter, job == nil, state.live else { return }
         let token = generation
-        let app = filter.includedWindows.first?.owningApplication?.applicationName ?? "App"
+        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let owner = filter.includedWindows.first { $0.owningApplication?.processID == foreground }
+        let app = (owner ?? filter.includedWindows.first)?.owningApplication?.applicationName ?? "App"
         let time = Int(Date().timeIntervalSince(started) * 1000)
         nextSample = Date().addingTimeInterval(2)
         job = Task {
             do {
-                let frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: mode == "cloud" && state.source != "snapshot")
+                let frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: mode == "cloud" && state.source != "snapshot", multiple: multiple)
                 guard token == generation else { return }
                 job = nil
-                guard Guardrail.allows(filter, exclusions: exclusions) else { finish("blocked", "private"); return }
+                guard Guardrail.allows(filter, exclusions: exclusions, multiple: multiple) else { finish("blocked", "private"); return }
                 accept(frame, app: app, atMs: time, mark: mark)
                 if state.source == "snapshot" { finish(state.count > 0 ? "review" : "idle", state.count > 0 ? "" : "empty") }
                 else if pendingMark { pendingMark = false; sample(mark: true) }
