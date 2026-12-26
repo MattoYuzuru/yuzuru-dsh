@@ -32,6 +32,8 @@ import { ProactiveBotsError, ValidationError } from '../shared/errors.js';
 const VAULT_FILE_NAME = 'sealed-site-vault.json';
 const KEY_FILE_NAME = 'vault.key';
 const VAULT_SCHEMA_VERSION = 1;
+// Bind the complete inventory, constraints and credentials in a distinct GCM context.
+const API_CONTEXT = Buffer.from('dots-typed-api-vault-v1');
 
 export function normalizeDomain(input) {
   const raw = String(input ?? '').trim();
@@ -78,6 +80,10 @@ function writeFileAtomic0600(filePath, content) {
 }
 
 export class SealedSiteVault {
+  #apiEnvelope = null;
+  #wipeListeners = new Set();
+
+
   /**
    * @param {{ dataDir?: string | null, redactor?: import('./redactor.js').RedactionEngine | null, clock?: () => Date }} [options]
    */
@@ -102,7 +108,7 @@ export class SealedSiteVault {
   _assertHealthy() {
     if (this._corrupted) {
       throw new ProactiveBotsError(
-        `vault_corrupted: Sealed site vault is corrupted; refusing mutation to prevent data loss (${this._corruptError?.message || 'parse_error'})`,
+        'vault_corrupted: Sealed site vault is corrupted; refusing mutation to prevent data loss',
         { code: 'proactive_bots/vault_corrupted', status: 500 },
       );
     }
@@ -120,7 +126,7 @@ export class SealedSiteVault {
       const parsed = JSON.parse(rawText);
       const hasEntries = Array.isArray(parsed?.entries) && parsed.entries.length > 0;
       const hasSites = parsed?.sites && typeof parsed.sites === 'object' && Object.keys(parsed.sites).length > 0;
-      return hasEntries || hasSites;
+      return hasEntries || hasSites || Object.hasOwn(parsed, 'apiEnvelope');
     } catch {
       // Unparseable non-empty vault file MUST be treated as existing data (fail closed!)
       return true;
@@ -186,9 +192,10 @@ export class SealedSiteVault {
     }
   }
 
-  _encryptPayload(payload) {
+  _encryptPayload(payload, context = null) {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this._key, iv);
+    if (context) cipher.setAAD(context);
     const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     const tag = cipher.getAuthTag();
@@ -200,12 +207,14 @@ export class SealedSiteVault {
     };
   }
 
-  _decryptPayload(envelope) {
+  _decryptPayload(envelope, context = null) {
     if (!envelope || !envelope.iv || !envelope.tag || !envelope.ciphertext) return null;
     const iv = Buffer.from(envelope.iv, 'base64');
     const tag = Buffer.from(envelope.tag, 'base64');
     const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+    if (tag.length !== 16 || iv.length !== 12 || envelope.alg !== 'aes-256-gcm') throw new Error('Invalid vault envelope');
     const decipher = createDecipheriv('aes-256-gcm', this._key, iv);
+    if (context) decipher.setAAD(context);
     decipher.setAuthTag(tag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     return JSON.parse(plaintext.toString('utf8'));
@@ -249,6 +258,11 @@ export class SealedSiteVault {
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
         throw new Error('Invalid vault schema (expected entries array)');
       }
+      if (Object.hasOwn(parsed, 'apiEnvelope')) {
+        if (!parsed.apiEnvelope) throw new Error('Invalid API envelope');
+        this.#apiEnvelope = parsed.apiEnvelope;
+        for (const row of this.#apiRows()) this.#trackCredential(row.entry.id, row.credential);
+      }
       for (const entry of parsed.entries) {
         const domain = normalizeDomain(entry?.domain);
         if (!domain || this._entries.has(domain)) throw new Error('Invalid or duplicate site record');
@@ -268,13 +282,14 @@ export class SealedSiteVault {
     }
   }
 
-  _persistEntriesSnapshot(entriesIterable) {
+  _persistEntriesSnapshot(entriesIterable, apiEnvelope = this.#apiEnvelope) {
     if (!this.vaultPath) return;
     this._assertHealthy();
     const doc = {
       schemaVersion: VAULT_SCHEMA_VERSION,
       updatedAt: this.clock().toISOString(),
       entries: [...entriesIterable],
+      ...(apiEnvelope ? { apiEnvelope } : {}),
     };
     writeFileAtomic0600(this.vaultPath, JSON.stringify(doc, null, 2));
   }
@@ -583,11 +598,89 @@ export class SealedSiteVault {
     return true;
   }
 
+  #apiRows() {
+    this._assertHealthy();
+    if (!this.#apiEnvelope) return [];
+    const payload = this._decryptPayload(this.#apiEnvelope, API_CONTEXT);
+    if (!Array.isArray(payload?.rows) || payload.version !== 1) throw new Error('Invalid API vault');
+    return payload.rows;
+  }
+
+  #trackCredential(id, credential) {
+    if (!credential || !this.redactor) return;
+    this.redactor.registerSecret('api:' + id, credential.value);
+    if (credential.username) {
+      this.redactor.registerSecret('api-login:' + id, credential.username);
+      this.redactor.registerSecret('api-pair:' + id, credential.username + ':' + credential.value);
+    }
+  }
+
+  #forgetCredential(id) {
+    for (const prefix of ['api:', 'api-login:', 'api-pair:']) this.redactor?.unregisterSecret(prefix + id);
+  }
+
+  listApiEntries() {
+    return this.#apiRows().map(({ entry, credential }) => ({ ...entry, hasCredential: Boolean(credential) }));
+  }
+
+  // Metadata cannot be used to move a credential to another Dot, endpoint or header.
+  saveApiEntry({ hasCredential, ...entry }, credential = undefined) {
+    const rows = this.#apiRows();
+    let row = rows.find(r => r.entry.id === entry.id);
+    if (!row) {
+      row = { entry, credential: null };
+      rows.push(row);
+    }
+    const before = row.entry;
+    if (['botId', 'botCreatedAt', 'kind', 'endpoint'].some(k => before[k] !== entry[k])) {
+      throw new ValidationError('VAULT_SCOPE_CHANGED');
+    }
+    row.entry = entry;
+    if (credential !== undefined) row.credential = credential;
+    this.#saveApiRows(rows);
+    if (credential !== undefined) {
+      this.#forgetCredential(entry.id);
+      this.#trackCredential(entry.id, credential);
+    }
+  }
+
+  #saveApiRows(rows) {
+    this._assertExistingEntriesDecryptable();
+    const envelope = rows.length ? this._encryptPayload({ version: 1, rows }, API_CONTEXT) : null;
+    this._persistEntriesSnapshot(this._entries.values(), envelope);
+    this.#apiEnvelope = envelope;
+  }
+
+  deleteApiEntry(id) {
+    const rows = this.#apiRows();
+    const keep = rows.filter(r => r.entry.id !== id);
+    if (keep.length === rows.length) return false;
+    this.#saveApiRows(keep);
+    this.#forgetCredential(id);
+    return true;
+  }
+
+  // Host code only. The owner and tool APIs can select a grant, never a callback.
+  withApiCredentialForHostOnly(id, revision, consume) {
+    const row = this.#apiRows().find(r => r.entry.id === id && r.entry.revision === revision);
+    if (!row?.credential) throw new ValidationError('VAULT_ACCESS_CHANGED');
+    return consume(row.credential);
+  }
+
+  onVaultWipe(fn) {
+    this.#wipeListeners.add(fn);
+    return () => this.#wipeListeners.delete(fn);
+  }
+
   wipeAll() {
     this._assertHealthy();
     this._assertExistingEntriesDecryptable();
-    const count = this._entries.size;
-    this._persistEntriesSnapshot([]);
+    const rows = this.#apiRows();
+    const count = this._entries.size + rows.length;
+    this._persistEntriesSnapshot([], null);
+    this.#apiEnvelope = null;
+    for (const { entry } of rows) this.#forgetCredential(entry.id);
+    for (const fn of this.#wipeListeners) fn();
     for (const entry of this._entries.values()) {
       this._unregisterSecrets(entry.siteId, entry.domain);
       this._accessChanged(entry.domain);

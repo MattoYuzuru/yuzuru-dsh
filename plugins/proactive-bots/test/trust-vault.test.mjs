@@ -1,0 +1,222 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SealedSiteVault } from '../core/security/sealed-site-vault.js';
+import { KillSwitch } from '../core/security/kill-switch.js';
+import { RedactionEngine } from '../core/security/redactor.js';
+import { createTrustVault } from '../core/trust/vault.js';
+
+const endpoint = 'https://api.example.com/v1/quota';
+const botId = 'dot-1';
+const fresh = () => randomBytes(16).toString('hex');
+const request = { botId, action: 'request', endpoint, kind: 'bearer' };
+const publicRecords = [{ address: '93.184.216.34', family: 4 }];
+function fixture(t, { dataDir = ':memory:', ...overrides } = {}) {
+  const events = [];
+  const calls = [];
+  const redactor = new RedactionEngine();
+  let time = Date.UTC(2026, 6, 1);
+  const clock = () => new Date(time);
+  const bots = [botId, 'dot-2'].map(id => ({ id, name: id, status: 'active', createdAt: clock().toISOString() }));
+  const sealedVault = new SealedSiteVault({ redactor, clock, dataDir });
+  const killSwitch = new KillSwitch();
+  const repo = { getBot: async id => bots.find(b => b.id === id), listBots: async () => bots };
+  const services = {
+    sealedVault, repository: repo, redactor, killSwitch,
+    eventBus: { publish: (...e) => events.push(e) }, auditLedger: { append: async e => events.push(e) },
+  };
+  const response = { statusCode: 200, json: { data: { remaining: 0 } } };
+  const vault = createTrustVault(services, {
+    resolve: async () => publicRecords,
+    get: (url, opts, send) => {
+      calls.push({ url, opts });
+      const res = Readable.from([Buffer.from(response.raw ?? JSON.stringify(response.json))]);
+      res.statusCode = response.statusCode;
+      res.headers = { 'content-type': 'application/json' };
+      queueMicrotask(() => send(res));
+      return new EventEmitter();
+    },
+    ...overrides,
+  });
+  t.after(() => vault.dispose());
+  const first = async () => (await vault.snapshot()).entries[0];
+  const owner = async (action, opts = {}) => {
+    const { id, revision } = await first();
+    return vault.handle({ action: 'vault.' + action, id, revision, ...opts });
+  };
+  const grant = async (opts = {}, kind = 'bearer') => {
+    const { entry } = await vault.agent({ ...request, kind });
+    await owner('grant', { value: fresh(), ...opts });
+    return entry.id;
+  };
+  return {
+    ...services, vault, first, owner, grant, bots, response, events, calls,
+    advance: days => { time += days * 86_400_000; },
+    use: (id, opts) => vault.agent({ botId, action: 'use', id, ...opts }),
+  };
+}
+
+test('vault request → owner-only approval → exact pinned GET → minimal result, no readback', async t => {
+  const f = fixture(t);
+  const { entry, visualSpec } = await f.vault.agent(request);
+  assert.equal(entry.status, 'pending');
+  assert.match(entry.id, /^vlt_[a-z0-9]{26}$/);
+  assert.deepEqual(visualSpec.blocks, [{ type: 'vault_request', requestId: entry.id }]);
+  assert.equal((await f.vault.agent(request)).entry.id, entry.id);
+  assert.equal((await f.vault.snapshot()).entries.length, 1);
+  await assert.rejects(() => f.use(entry.id));
+  const value = fresh();
+  const granted = await f.owner('grant', { value, output: 'number', field: 'data.remaining' });
+  assert.equal(f.calls.length, 0);
+  f.response.json.echo = value;
+  const used = await f.use(entry.id);
+  assert.deepEqual(used.result, { ok: true, status: 200, code: 'success', value: 0 });
+  assert.equal(used.entry.status, 'exhausted');
+  await assert.rejects(() => f.use(entry.id));
+  assert.equal(f.calls.length, 1);
+  const { url, opts } = f.calls[0];
+  assert.equal(url.href, endpoint);
+  assert.ok(opts.headers.Authorization === 'Bearer ' + value);
+  assert.equal(opts.agent, false);
+  assert.equal(opts.rejectUnauthorized, true);
+  opts.lookup(url.hostname, { all: true }, (err, records) => { assert.ifError(err); assert.deepEqual(records, publicRecords); });
+  opts.lookup('other.example.com', {}, err => assert.ok(err));
+  const status = await f.vault.agent({ action: 'status', botId });
+  assert.ok(!JSON.stringify([granted, used, f.events, status, await f.vault.snapshot()]).includes(value));
+  assert.equal(status.entries[0].revision, undefined);
+  assert.deepEqual(f.sealedVault.listSites(), []);
+  assert.ok(!f.redactor.scrubString(value).includes(value));
+  await f.owner('renew', { limit: 3, ttlDays: 7 });
+  assert.equal((await f.first()).remaining, 3);
+  assert.equal((await f.owner('check')).result.value, undefined);
+  await f.owner('revoke');
+  await assert.rejects(() => f.use(entry.id));
+  assert.equal(await f.first(), undefined);
+});
+
+test('wrong caller, stale forms, expired grants, pause, re-created Dot and untrusted fields fail closed', async t => {
+  const f = fixture(t);
+  const id = await f.grant();
+  const { revision } = await f.first();
+  for (const extra of [{ endpoint }, { method: 'PUT' }, { headers: {} }, { approved: true }, { value: fresh() }, { botId: 'dot-2' }]) {
+    await assert.rejects(() => f.use(id, extra));
+  }
+  assert.deepEqual(await f.vault.agent({ botId: 'dot-2', action: 'status' }), { entries: [] });
+  await assert.rejects(() => f.vault.agent({ botId, action: 'vault.grant', id }));
+  await assert.rejects(() => f.owner('renew', { endpoint: 'https://other.example.com' }));
+  await assert.rejects(() => f.owner('renew', { output: 'string' }));
+  await assert.rejects(() => f.owner('renew', { output: 'number', field: 'prototype.key' }));
+  await assert.rejects(() => f.owner('grant', { value: 'bad\r\nheader' }));
+  f.advance(2);
+  assert.equal((await f.first()).status, 'expired');
+  await assert.rejects(() => f.use(id));
+  await f.owner('renew');
+  await assert.rejects(() => f.vault.handle({ action: 'vault.grant', value: fresh(), id, revision }));
+  f.killSwitch.globalPaused = true;
+  await assert.rejects(() => f.use(id));
+  f.killSwitch.globalPaused = false;
+  f.bots[0].governance = { defaultMode: 'dry_run' };
+  await assert.rejects(() => f.use(id));
+  f.bots[0].governance = {};
+  f.bots[0].createdAt = new Date(0).toISOString();
+  await assert.rejects(() => f.use(id));
+  assert.deepEqual(await f.vault.agent({ botId, action: 'status' }), { entries: [] });
+  assert.equal((await f.first()).status, 'unbound');
+  await f.owner('revoke');
+  assert.equal(f.calls.length, 0);
+});
+
+test('only canonical HTTPS routes, no private DNS answers, retryable DNS failures do not debit', async t => {
+  const f = fixture(t, { resolve: async () => publicRecords.concat({ address: '::1', family: 6 }) });
+  for (const endpoint of ['http://api.example.com', 'https://a.example.org:444', 'https://user@example.com',
+    'https://127.0.0.1', 'https://thing.local', 'https://api.example.com/../private', 'https://example.com/%2f',
+    'https://example.com/path?token=x', 'https://api.example.com/path#secret', 'https://*.example.com']) {
+    await assert.rejects(() => f.vault.agent({ ...request, endpoint }));
+  }
+  const id = await f.grant();
+  assert.equal((await f.use(id)).result.code, 'dns_failed');
+  assert.equal((await f.first()).remaining, 1);
+  assert.equal(f.calls.length, 0);
+});
+
+test('Basic and X-API-Key header injection, refuse redirects, invalid JSON, echoed text and oversized responses', async t => {
+  const f = fixture(t);
+  const username = fresh();
+  const value = fresh();
+  const id = await f.grant({ username, value, output: 'count', limit: 5 }, 'basic');
+  f.response.json = [value, username];
+  assert.equal((await f.use(id)).result.value, 2);
+  const encoded = Buffer.from(username + ':' + value).toString('base64');
+  assert.ok(f.calls[0].opts.headers.Authorization === 'Basic ' + encoded);
+  assert.ok(!f.redactor.scrubString(encoded).includes(encoded));
+  for (const raw of [JSON.stringify(value), '{', ' '.repeat(262145) + '[]']) {
+    f.response.raw = raw;
+    assert.equal((await f.use(id)).result.code, 'unexpected_data');
+  }
+  f.response.statusCode = 302;
+  assert.equal((await f.use(id)).result.code, 'redirect');
+  assert.equal(f.calls.length, 5);
+  await f.owner('revoke');
+  const next = await f.grant({ value, output: 'boolean' }, 'api_key');
+  f.response.statusCode = 200;
+  f.response.raw = 'false';
+  assert.equal((await f.use(next)).result.value, false);
+  assert.ok(f.calls.at(-1).opts.headers['X-API-Key'] === value);
+  assert.ok(!JSON.stringify(f.events).includes(value));
+});
+
+test('durable sealed grant shares site writes, survives restart, wipe and corruption are safe', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dots-vault-test-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const f = fixture(t, { dataDir });
+  const value = fresh();
+  const id = await f.grant({ value, limit: 2 });
+  const { vaultPath, keyPath } = f.sealedVault;
+  f.sealedVault.saveSiteSecret({ domain: 'other.example.com', password: fresh() });
+  await f.use(id);
+  const raw = readFileSync(vaultPath, 'utf8');
+  assert.ok(![value, id, endpoint].some(s => raw.includes(s)));
+  for (const path of [vaultPath, keyPath]) assert.equal(statSync(path).mode & 0o777, 0o600);
+  f.vault.dispose();
+  const g = fixture(t, { dataDir });
+  assert.ok(!g.redactor.scrubString(value).includes(value));
+  assert.equal((await g.first()).remaining, 1);
+  assert.equal((await g.use(id)).entry.status, 'exhausted');
+  assert.equal(g.sealedVault.listSites().length, 1);
+  g.sealedVault.deleteSite('other.example.com');
+  const pristine = readFileSync(vaultPath, 'utf8');
+  const damaged = JSON.parse(pristine);
+  damaged.apiEnvelope.tag = fresh();
+  writeFileSync(vaultPath, JSON.stringify(damaged));
+  const broken = fixture(t, { dataDir });
+  assert.equal((await broken.vault.snapshot()).available, false);
+  assert.throws(() => broken.sealedVault.wipeAll());
+  assert.throws(() => broken.sealedVault.saveSiteSecret({ domain: 'other.example.com' }));
+  writeFileSync(vaultPath, pristine);
+  rmSync(keyPath);
+  assert.throws(() => new SealedSiteVault({ dataDir }), /vault_corrupted/);
+  const memory = fixture(t);
+  await memory.grant();
+  assert.equal(memory.sealedVault.wipeAll().wiped, 1);
+  assert.equal(await memory.first(), undefined);
+});
+
+test('serial use, revoke while resolving, abort before header injection', async t => {
+  const start = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const f = fixture(t, { resolve: () => { start.resolve(); return release.promise; } });
+  const id = await f.grant();
+  const pending = f.use(id);
+  await start.promise;
+  await assert.rejects(() => f.use(id), /VAULT_BUSY/);
+  await f.owner('revoke');
+  release.resolve(publicRecords);
+  await assert.rejects(pending);
+  assert.equal(f.calls.length, 0);
+  assert.equal(await f.first(), undefined);
+});
