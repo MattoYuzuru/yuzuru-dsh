@@ -1,0 +1,43 @@
+// No network access here. Only explicit commands in a direct owner's text
+// message can produce a web request. Captions, transcripts and model output cannot.
+import { isIP } from 'node:net';
+
+const privateHost = /(?:^|\.)(?:localhost|local|internal|lan|home|localdomain|onion|test|invalid|example|arpa|corp|intranet)$/i;
+const hidden = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
+const sensitive = /(?:\[REDACTED\]|(?:\b(?:token|secret|password|signature|api[_-]?key|session|bearer|auth|code)\b\s*[=:]\s*[\w-]+)|\b(?:sk-[\w-]{12,}|gh[pours]_[\w-]{12,}|\d{5,16}:[\w-]{20,}))/i;
+
+// A display filter, in addition to the adapters' provider-specific controls.
+// Never put model-generated URLs into HTML links or fetch them locally.
+export function sourceLink(value) {
+  if (typeof value !== 'string' || value.length > 1024 || hidden.test(value)
+    || /[\s<>"'\\#]/.test(value) || !/^https:\/\//i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash
+      || !/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(host) || privateHost.test(host)
+      || host.includes('..') || isIP(host) || url.href.length > 1024) return null;
+    const decoded = decodeURIComponent(url.href);
+    if (hidden.test(decoded) || sensitive.test(decoded)) return null;
+    return url;
+  } catch { return null; }
+}
+
+export function webIntent(text, command) {
+  let kind, value;
+  if (command) {
+    kind = command[1].toLowerCase();
+    if (!['search', 'read'].includes(kind)) return null;
+    value = command[3] || '';
+  } else {
+    const search = /^(?:найди|поищи)\s+в\s+(?:интернете|сети)(?:\s*[:,—-]?\s+|:\s*|$)([\s\S]*)$/iu.exec(text);
+    const read = /^прочитай\s+(?:страницу|ссылку)(?:\s*[:,—-]?\s+|:\s*|$)(https:\/\/\S+)$/iu.exec(text);
+    if (!search && !read) return null;
+    kind = search ? 'search' : 'read';
+    value = (search || read)[1];
+  }
+  value = value.trim();
+  if (!value || hidden.test(value) || sensitive.test(value)
+    || (kind === 'read' ? !sourceLink(value) : value.length > 512)) return { kind, error: 'web_input' };
+  return { kind, value };
+}
