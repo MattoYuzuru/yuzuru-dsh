@@ -11,6 +11,7 @@ import { BrowserAuthManager } from '../core/execution/browser-auth-manager.js';
 import { ManagedChrome } from '../core/execution/managed-chrome.js';
 import { SealedSiteVault } from '../core/security/sealed-site-vault.js';
 import { RedactionEngine } from '../core/security/redactor.js';
+import { LmsConnector } from '../core/execution/lms-connector.js';
 import { SiteAccess } from '../core/security/site-access.js';
 
 const domain = 'portal.example.test';
@@ -41,9 +42,27 @@ function sandbox(t) {
           case 'Target.attachToTarget': return reply({ sessionId: 'session-' + id });
           case 'Target.getTargetInfo': return reply({ targetInfo: { url } });
           case 'Network.getCookies': return reply({ cookies: state.value ? [{ domain, name: 'session', value: state.value }] : [] });
+          case 'Fetch.takeResponseBodyAsStream': return reply({ stream: 'body' });
+          case 'IO.read': {
+            state.onRead?.();
+            return reply({ eof: true, base64Encoded: true, data: Buffer.from(JSON.stringify(state.payload)).toString('base64') });
+          }
+          case 'Fetch.continueRequest':
+            if (state.api && params.interceptResponse) {
+              send({ method: 'Fetch.requestPaused', params: { ...state.api, responseStatusCode: state.http || 200,
+                responseHeaders: state.headers ?? [{ name: 'content-type', value: 'application/json; charset=utf-8' }] } });
+              state.api = null;
+            }
+            return reply({});
           case 'Page.navigate': {
             const request = { requestId: 'main', resourceType: 'Document', request: { url: params.url, method: 'GET' } };
             const pause = params => send({ method: 'Fetch.requestPaused', params });
+            if (params.url.includes('/api/')) {
+              state.api = request;
+              state.destination = params.url;
+              pause(request);
+              return; // the intercepted navigation is cancelled by the driver
+            }
             pause(request);
             pause({ ...request, responseStatusCode: state.http || 200,
               responseHeaders: [{ name: 'content-type', value: 'text/html' }] });
@@ -75,10 +94,12 @@ function sandbox(t) {
     const auth = new BrowserAuthManager({ sealedVault: vault, managedChrome, idleMs: 40 });
     const sites = new SiteAccess({
       redactor, browserAuth: auth, sealedVault: vault,
+      lmsConnector: new LmsConnector({ enabled: true, domain, browserAuth: auth }),
       repository: { async getBot(id) { return { ...bot, id }; }, async listBots() { return [bot]; } },
       browserLookup: async () => [{ address: '93.184.216.34' }],
     });
     Object.assign(state, { sites, auth, vault,
+      lms: args => sites.lmsTool(args, ctx),
       read: () => sites.tool({ url, authenticated: true }, ctx),
       grant: (scope, autoRenew = false) => sites.setAccess({ domain, botId, scope, autoRenew }),
       open: async () => {
@@ -188,4 +209,109 @@ test('foreign directory, symlink and live Chrome lock cannot be adopted or recur
   symlinkSync('busy', join(dir, 'SingletonLock'));
   assert.equal((await f.sites.manageProfile('forget')).ok, false);
   assert.ok(existsSync(dir));
+});
+
+test('CU API uses only fixed GETs inside the scoped browser, strips student details, honors revocation and deadline filters', async t => {
+  const f = sandbox(t);
+  await f.open();
+  const prompt = await f.lms({ action: 'me' });
+  assert.equal(prompt.code, 'AUTH_REQUIRED');
+  assert.equal(prompt.authVisualSpec.blocks[0].domain, domain);
+  await f.auth.syncHitlSession({ domain });
+  await f.grant('read');
+  await f.sites.release();
+  f.boot();
+  const pii = randomUUID();
+  f.payload = { id: pii, studyLevel: 'Year 2', lateDaysBalance: 5, firstName: pii, email: pii };
+  const me = await f.lms({ action: 'me' });
+  assert.equal(me.ok, true);
+  assert.equal(me.data.lateDaysBalance, 5);
+  assert.ok(!JSON.stringify(me).includes(pii));
+  assert.equal(f.destination, 'https://' + domain + '/api/micro-lms/students/me');
+  assert.equal(f.calls.includes('Runtime.evaluate'), false);
+  assert.ok(f.calls.includes('Fetch.failRequest') && f.calls.includes('IO.close'));
+  const t1 = { id: 1, exercise: { name: 'Labs' }, course: { id: 42, name: 'Biology' }, deadline: '2099-12-01', state: 'backlog', reviewer: pii };
+  f.payload = [t1, { ...t1, id: 2, deadline: '2000-01-01' }, { ...t1, id: 3, state: 'submitted' },
+    { ...t1, id: 4, state: 'reworking', submitAt: '2021-01-01' }, { ...t1, id: 5, course: { id: 43 } }];
+  const tasks = await f.lms({ action: 'deadlines', courseId: '42', pending: true });
+  assert.deepEqual(tasks.data.matches.map(row => row.taskId), [1, 4]);
+  assert.ok(!JSON.stringify(tasks).includes(pii));
+  f.payload = { courses: [{ name: 'AI', grade: 9.5, student: { name: pii }, token: pii }] };
+  const grades = await f.lms({ action: 'performance' });
+  assert.deepEqual(grades.data.courses, [{ name: 'AI', grade: 9.5 }]);
+  assert.equal(grades.trustTier, 'T3_EXTERNAL_UNTRUSTED');
+  f.payload = [{ courseName: 'Algorithms', eventRows: [{ eventType: 'lab', calendarEvent: { schedule: 'Mon 10:00', hosts: [pii] } }] }];
+  const schedule = await f.lms({ action: 'timetable' });
+  assert.equal(schedule.data.items[0].eventRows[0].calendarEvent.schedule, 'Mon 10:00');
+  assert.ok(!JSON.stringify(schedule).includes(pii));
+  await assert.rejects(() => f.lms({ action: 'clear-session' }));
+  await assert.rejects(() => f.lms({ action: 'course-progress', courseId: '../other' }));
+  await assert.rejects(() => f.lms({ action: 'performance', storageState: 'untrusted' }));
+  f.onRead = () => f.vault.setSiteAccess(domain, botId, null);
+  const revoked = await f.lms({ action: 'timetable' });
+  assert.equal(revoked.ok, false);
+  assert.equal(revoked.data, undefined);
+});
+
+test('unexpected media, oversize bodies, redirects and 403 never deliver data or retry credentials', async t => {
+  const f = sandbox(t);
+  await f.open();
+  await f.password();
+  f.payload = { courses: [{ name: 'Confidential' }] };
+  for (const [status, headers] of [[200, [{ name: 'content-type', value: 'text/html' }]],
+    [200, [{ name: 'content-type', value: 'application/json' }, { name: 'content-length', value: '99999999' }]],
+    [302, [{ name: 'location', value: 'https://other.example.test/' }]], [403]]) {
+    f.http = status; f.headers = headers;
+    const result = await f.lms({ action: 'performance' });
+    assert.equal(result.ok, false);
+    assert.ok(!JSON.stringify(result).includes('Confidential'));
+    assert.equal(f.submits, 1);
+  }
+  assert.equal(f.calls.includes('IO.read'), false);
+  f.http = 200;
+  f.headers = undefined;
+  f.payload = { courses: ['X'.repeat(2100000)] };
+  assert.equal((await f.lms({ action: 'performance' })).ok, false);
+  assert.equal(f.calls.at(-1), 'Target.closeTarget');
+});
+
+test('legacy LMS helper stays read-only and caller-bound. No CLI diagnostics, secret fields or resync reach an agent', async t => {
+  const f = sandbox(t);
+  const calls = [];
+  let expired = false;
+  const privateData = randomUUID();
+  f.sites.s.lmsConnector = new LmsConnector({ enabled: true, domain, scriptPath: '/test/helper.py',
+    execFileImpl: async (bin, argv) => {
+      calls.push(argv);
+      return expired ? { stdout: '{"ok":false,"status":401}', stderr: privateData }
+        : { stdout: JSON.stringify({ courses: [{ name: 'Math', grade: '9/10', student: privateData }], password: privateData }) };
+    } });
+  await assert.rejects(() => f.lms({ action: 'performance' }), /LMS_HELPER_OWNER_REQUIRED/);
+  const prime = { _callerContext: { ...ctx._callerContext, botId: 'bot_prime' } };
+  const read = () => f.sites.lmsTool({ action: 'performance' }, prime);
+  const result = await read();
+  assert.equal(result.data.courses[0].name, 'Math');
+  assert.ok(!JSON.stringify(result).includes(privateData));
+  expired = true;
+  const failed = await read();
+  assert.equal(failed.code, 'AUTH_REQUIRED');
+  assert.ok(!JSON.stringify(failed).includes(privateData));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(args => args[1]), ['performance', 'performance']);
+  assert.equal(f.launches.length, 0);
+});
+
+test('wipe interrupts a renewed profile before submission and grants no future wake', async t => {
+  const f = sandbox(t);
+  await f.open();
+  await f.password();
+  f.value = '';
+  f.onIsolate = () => f.vault.wipeAll();
+  assert.equal((await f.read()).ok, false);
+  assert.equal(f.submits, 1);
+  await f.sites.release();
+  f.boot();
+  assert.deepEqual(await f.sites.grantedSites(botId), []);
+  assert.equal((await f.read()).code, 'SITE_GRANT_REQUIRED');
+  assert.equal(f.launches.length, 1);
 });

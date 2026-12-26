@@ -6,6 +6,7 @@ import { createPrefixedId } from '../shared/ids.js';
 import { PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { assertBrowserScope, assertPublicAnswers, browserSteps, browserUrl, exactSite, pageResult } from './browser-boundary.js';
 import { readCloudPage } from '../execution/cloud-browser-reader.js';
+import { lmsRequest, readLmsPage, studyFields } from '../trust/browser-lms.js';
 import { readPublicPage } from '../execution/public-page-reader.js';
 
 const byRuntime = new WeakMap();
@@ -237,6 +238,50 @@ export class SiteAccess {
     return { domain, action, scope: active ? grant.scope : 'none', authenticated: active === true, needsRenewal: Boolean(grant && !active) };
   }
 
+  async lmsTool(args, ctx) {
+    const botId = requireCaller(args, ctx);
+    const request = lmsRequest(args);
+    const { lmsConnector: lms, browserAuth, repository, killSwitch, redactor } = this.s;
+    if (!lms?.enabled || !lms.domain) return { ok: false, code: 'INTEGRATION_NOT_CONFIGURED' };
+    const domain = exactSite(lms.domain);
+    const bot = await repository.getBot(botId);
+    killSwitch?.assertCanRun(botId);
+    assertBrowserScope(bot, domain, 'local');
+    const grant = this._grant(bot, domain);
+    const action = request.action;
+    const prompt = () => {
+      const visualSpec = browserAuth.buildAuthPromptVisualSpec({ domain });
+      return { ok: false, action, domain, code: 'AUTH_REQUIRED', visualSpec, authVisualSpec: visualSpec,
+        markdownFence: '\x60\x60\x60dsh-visual\n' + JSON.stringify(visualSpec) + '\n\x60\x60\x60' };
+    };
+    if (lms.scriptPath && !grant?.profile && !browserAuth?.managedStatus?.().persistent) {
+      // A configured helper owns a separate account. A website grant cannot
+      // delegate that account to a specialist or permit session management.
+      if (bot.role !== 'chief_meta' && bot.id !== 'bot_prime') throw new PolicyDeniedError('LMS_HELPER_OWNER_REQUIRED');
+      const result = await lms.query(action, {
+        ...(request.courseId ? { courseId: request.courseId } : {}),
+        ...(['my-tasks', 'list-courses', 'performance', 'timetable', 'attendance', 'deadlines'].includes(action) ? { limit: request.limit } : {}),
+        pending: request.pending && ['my-tasks', 'deadlines'].includes(action),
+        archived: request.archived && ['performance', 'attendance'].includes(action),
+        includePast: request.includePast && action === 'deadlines',
+      }, { signal: ctx.signal, agent: true });
+      ctx.signal?.throwIfAborted();
+      killSwitch?.assertCanRun(botId);
+      const current = await repository.getBot(botId);
+      assertBrowserScope(current, domain, 'local');
+      if (current.createdAt !== bot.createdAt || domain !== lms.domain || !lms.enabled) return { ok: false, code: 'ABORTED' };
+      if (result.code === 'AUTH_REQUIRED') return prompt();
+      if (result.ok) {
+        try { return { ok: true, action, data: studyFields(result.data, redactor), trustTier: 'T3_EXTERNAL_UNTRUSTED' }; }
+        catch { /* never expose raw stdout or errors */ }
+      }
+      return { ok: false, action, code: 'LMS_QUERY_FAILED' };
+    }
+    if (!grant || !browserAuth?.managed?.endpoint && !grant.profile) return prompt();
+    const res = await this._visit({ bot, u: browserUrl('https://' + domain), channel: 'local', grant, signal: ctx.signal, lms: request });
+    return ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'SESSION_CHANGED'].includes(res.code) ? prompt() : { action, ...res };
+  }
+
   async tool(args, ctx) {
     const botId = requireCaller(args, ctx);
     const allowed = ['action', 'url', 'authenticated', 'channel', 'steps', 'botId'];
@@ -332,7 +377,7 @@ export class SiteAccess {
     }, signal, changed, { visible: Boolean(grant.renewal) });
   }
 
-  async _visit({ bot, u, channel, grant, signal, steps = [], approvalId = null }) {
+  async _visit({ bot, u, channel, grant, signal, steps = [], approvalId = null, lms = null }) {
     const { browserAuth, killSwitch, auditLedger, redactor, env, fetchImpl } = this.s;
     const host = u.hostname;
     const botId = bot.id;
@@ -361,7 +406,10 @@ export class SiteAccess {
         if (!localEndpoint(browserAuth) && !grant?.profile) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
         await assertPublicAnswers(host, this.s.browserLookup);
         combined.throwIfAborted();
-        const run = identity => browserAuth.visit({
+        const run = identity => lms ? readLmsPage(browserAuth, {
+          host, request: lms, signal: combined, redactor,
+          verify: material => !combined.aborted && this._identity(host, material) === identity,
+        }) : browserAuth.visit({
           url: u.href, authenticated: Boolean(grant), steps, signal: combined, maxChars: 12000,
           verifySessionIdentity: grant ? material => !combined.aborted && this._identity(host, material) === identity : undefined,
         });
@@ -376,12 +424,15 @@ export class SiteAccess {
       if (current.createdAt !== bot.createdAt || (grant && this._grant(current, host)?.id !== grant.id)) {
         return { ok: false, code: 'ABORTED' };
       }
-      const result = pageResult(raw, u, redactor, steps);
+      if (lms && (!this.s.lmsConnector?.enabled || this.s.lmsConnector.domain !== host)) return { ok: false, code: 'ABORTED' };
+      const result = lms && raw?.ok
+        ? { ok: true, trustTier: 'T3_EXTERNAL_UNTRUSTED', data: raw.data }
+        : lms && raw?.code === 'LMS_QUERY_FAILED' ? { ok: false, code: 'LMS_QUERY_FAILED' } : pageResult(raw, u, redactor, steps);
       await auditLedger?.append({
         actor: 'browser', botId, actionType: steps.length ? 'browser.actions' : 'browser.read',
         riskTier: steps.length ? 'L4' : 'L0', tainted: true, approvalId,
         policyDecision: result.ok ? (approvalId ? 'approved_by_user' : 'allowed') : 'denied',
-        redactedSummary: channel + ' · ' + host + ' · ' + (result.ok ? 'ok' : result.code),
+        redactedSummary: (lms ? 'LMS ' + lms.action : channel) + ' · ' + host + ' · ' + (result.ok ? 'ok' : result.code),
       });
       return combined.aborted ? { ok: false, code: 'ABORTED' } : result;
     } finally {

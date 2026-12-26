@@ -362,11 +362,13 @@
                 const data = await post({ action: 'logout_site', domain: site.domain });
                 return data?.result?.ok === false ? tpl(t('auth.logoutIncomplete'), { msg: site.domain }) : t('toast.saved');
               }, false, 'dots-btn-danger')))),
-        sites.length ? button(armed === '*' ? t('auth.wipeConfirm') : t('auth.wipeVault'),
+        sites.length ? button(armed === '*' ? tr('Confirm removal of all site logins and API keys', 'Подтвердить удаление всех входов и API-ключей')
+          : tr('Clear site logins and API keys', 'Удалить входы на сайты и API-ключи'),
           async post => {
             if (armed !== '*') {
               setArmed('*');
-              return tr('This removes all saved logins and grants. Browser cookies remain.', 'Все данные входа и разрешения будут удалены из сейфа. Cookies браузера сохранятся.');
+              return tr('All saved site logins, API keys and grants will be removed. Chrome data remains until you remove its profile.',
+                'Из сейфа удалятся все данные входа на сайты, API-ключи и разрешения. Данные Chrome сохранятся до удаления профиля.');
             }
             setArmed('');
             await post({ action: 'wipe_vault' });
