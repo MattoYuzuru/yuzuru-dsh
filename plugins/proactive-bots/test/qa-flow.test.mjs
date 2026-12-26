@@ -25,7 +25,7 @@ async function waitFor(read, description) {
   assert.fail('Timed out waiting for ' + description);
 }
 
-async function setup(t, { reflex = () => ack, catalog = [fast, deep], noController = false } = {}) {
+async function setup(t, { reflex = () => ack, catalog = [fast, deep], noController = false, mcp } = {}) {
   const routes = new Map(), guards = new Set();
   const events = [], streams = [], workers = [], jobs = [];
   let offset = 0;
@@ -36,7 +36,7 @@ async function setup(t, { reflex = () => ack, catalog = [fast, deep], noControll
     } } },
     localVoice: { status: () => ({ sttModelId: 'offline-fixture' }) },
     tools: { guard(fn) { guards.add(fn); return () => guards.delete(fn); } },
-    localMcpScope: { setAgentPolicy() {}, clearAgentPolicy() {} },
+    localMcpScope: mcp?.service ?? { setAgentPolicy() {}, clearAgentPolicy() {} },
     llm: {
       listProviders: () => catalog.map(m => m.provider),
       listModels: provider => catalog.filter(m => m.provider === provider).map(m => ({ id: m.model })),
@@ -65,7 +65,8 @@ async function setup(t, { reflex = () => ack, catalog = [fast, deep], noControll
       return { result: result.promise };
     } },
   };
-  const runtime = await createProactiveBotsRuntime(ctx, {}, {
+  const config = mcp ? { integrations: { mcp: mcp.config } } : {};
+  const runtime = await createProactiveBotsRuntime(ctx, config, {
     dbPath: ':memory:', forensicJsonlPath: null, env: {},
     fetchImpl: async () => { throw new Error('Offline test'); },
     clock: () => new Date(Date.now() + offset),
@@ -329,4 +330,54 @@ test('empty host catalog produces a visible terminal error and never uses a refe
   assert.equal(f.streams.length, 0);
   assert.equal(f.workers.length, 0);
   assert.equal(f.jobs.length, 0);
+});
+
+test('switching a direct pin from high to auto changes the actual provider effort', async t => {
+  const f = await setup(t, { reflex: () => direct('Добрый день!') });
+  for (const reasoningEffort of ['high', 'auto']) {
+    const target = { ...fast, reasoningEffort };
+    assert.equal((await f.route('pin', { target })).ok, true);
+    assert.deepEqual((await f.route('status')).policy.pinnedRoute, target);
+    const turn = await f.send('Привет!');
+    assert.equal((await f.run(turn)).status, 'completed');
+    const sent = f.streams.at(-1);
+    const answer = (await f.history()).at(-1);
+    assert.equal(answer.metadata.beat, 'direct');
+    assert.equal(answer.metadata.route, tag(target));
+    assert.equal(tag(sent), tag(target));
+    assert.equal(sent.reasoningEffort, reasoningEffort === 'high' ? 'high' : 'low');
+  }
+  assert.equal(f.streams.length, 2);
+  assert.equal(f.workers.length, 0);
+});
+
+test('MCP search uses only configured servers and releases the scoped policy on completion', async t => {
+  const policies = new Map(), calls = [];
+  const mcp = {
+    config: { defaultServers: ['qa-search', 'disabled'], excludedServers: ['disabled'] },
+    service: {
+      setAgentPolicy: (id, policy) => policies.set(id, policy),
+      clearAgentPolicy: id => policies.delete(id),
+      evaluateCall(request, policy) {
+        calls.push(request);
+        return { decision: policy.allowServers.includes(request.server) ? 'allow' : 'deny' };
+      },
+    },
+  };
+  const f = await setup(t, { mcp });
+  const turn = await f.send('Найди в интернете адрес музея.');
+  const w = await f.worker();
+  assert.deepEqual(policies.get(w.id)?.allowServers, ['qa-search']);
+  const search = server => f.guard(w, 'mcp__mcp__call', {
+    server, tool: 'search_web', arguments: { query: 'музей' },
+  });
+  assert.equal(search('disabled')?.kind, 'deny');
+  assert.equal(search('qa-search'), undefined);
+  assert.deepEqual(calls, [{ server: 'qa-search', tool: 'search_web', args: { query: 'музей' } }]);
+  w.finish({ status: 'completed', text: 'Улица Примерная, дом 10.' });
+  const result = await f.run(turn);
+  assert.equal(result.taintedByExternalInput, true);
+  assert.equal(result.metrics.toolCallCount, 1);
+  assert.equal(policies.size, 0);
+  assert.equal(f.guards.size, 0);
 });
