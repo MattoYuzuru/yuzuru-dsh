@@ -6,7 +6,8 @@ export async function voiceChatContext({ repository, servicesRef, redactor }, { 
   const rows = await repository?.listChatMessages?.(botId, { limit: 16 });
   if (!Array.isArray(rows)) return [];
   return rows.filter(row => row?.botId === botId && row.callId !== callId && !row.dryRun
-    && !row.metadata?.channelId && !['voice_note', 'telegram'].includes(row.metadata?.source)
+    && !row.metadata?.channelId && !['voice_note', 'telegram', 'deepdive'].includes(row.metadata?.source)
+    && !row.metadata?.localOnly
     && ['user', 'assistant', 'call_summary'].includes(row.role) && isConversationTurn(row)
     && !servicesRef?.memoryIngestor?.isHistorySuppressed?.(botId, row.runId)
     && typeof row.text === 'string' && row.text.trim())
@@ -40,9 +41,9 @@ export function handoffText(session, turns) {
 
 // Only generated playback can be the source of an echo. Short answers and
 // corrections with new words should not be swallowed by a fuzzy matcher.
-export function matchesPlayback(text, played) {
+export function matchesPlayback(text, played, isControl = false) {
   const normalize = value => String(value || '').toLowerCase().replaceAll('ё', 'е')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const heard = normalize(text);
-  return heard.length >= 10 && heard.includes(' ') && (' ' + normalize(played) + ' ').includes(' ' + heard + ' ');
+  return (isControl || (heard.length >= 10 && heard.includes(' '))) && heard.length > 0 && (' ' + normalize(played) + ' ').includes(' ' + heard + ' ');
 }

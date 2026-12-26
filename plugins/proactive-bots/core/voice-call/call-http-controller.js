@@ -162,6 +162,9 @@ export class CallHttpController {
       if (!body.callId || typeof body.callId !== 'string') {
         throw new ValidationError('callId is required');
       }
+      if ('reviewedExcerpt' in body || 'shareId' in body) {
+        throw new ValidationError('Use share_context for a reviewed window excerpt');
+      }
       const result = await this.callManager.handleAudioChunk({
         callId: body.callId,
         turnId: body.turnId,

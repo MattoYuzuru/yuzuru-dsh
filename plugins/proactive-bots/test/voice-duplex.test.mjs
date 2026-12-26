@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { ProactiveEventBus } from '../core/governor/event-bus.js';
 import { ModelRouter } from '../core/execution/model-router.js';
 import { MemoryProactiveRepository } from '../core/storage/repository.js';
+import { resolveChatReply } from '../core/shared/chat-reply.js';
 import { KillSwitch } from '../core/security/kill-switch.js';
 import { CallSessionManager, CallHttpController, DualBrainOrchestrator, TtsRouter } from '../core/voice-call/index.js';
 
@@ -49,7 +50,8 @@ test('barge-in keeps opening frame, fires again after digital silence, ignores e
     frames(14);
     assert.equal(turns.length, turn);
     assert.equal(cutoffs.at(-1), (turn - 1) * 31 * 32 + 12 * 32 + 64);
-    assert.equal(Buffer.from(turns.at(-1).wavBytes).readInt16LE(44), Math.round(0.16 * 32767));
+    const wave = Buffer.from(turns.at(-1).wavBytes);
+    assert.equal(wave.readInt16LE(wave.length - (5 + 14) * 1024), Math.round(0.16 * 32767));
     assert.equal(turns.at(-1).turnId, 'voice_turn_' + turn);
   }
   assert.deepEqual(changes, [true, false, true, false]);
@@ -75,25 +77,30 @@ test('rolling partial extends a hesitation, stale partial cannot delay another t
   frames(22);
   assert.equal(turns.length, 1);
   frames(10, 0.08);
+  pipe.segmenter.acceptPartial(partial.turnId, partial.seq, 'Манго и');
+  assert.equal(pipe.segmenter.extraPauseFrames, 0);
   frames(37);
-  assert.equal(turns.length, 2);
-  assert.equal(turns[1].turnId, partial.turnId);
+  assert.equal(turns.length, 3);
+  assert.ok(turns[1].isPartial);
+  assert.equal(turns[1].seq, partial.seq + 1);
+  assert.equal(turns[2].isPartial, false);
+  assert.equal(turns[2].turnId, partial.turnId);
   frames(9, 0.08);
   pipe.segmenter.acceptPartial(partial.turnId, partial.seq, 'but');
   frames(14);
-  assert.equal(turns.length, 3);
+  assert.equal(turns.length, 4);
   pipe.segmenter.longPauses = true;
   frames(10, 0.08);
   frames(46);
-  assert.equal(turns.length, 3);
-  frames(1);
   assert.equal(turns.length, 4);
+  frames(1);
+  assert.equal(turns.length, 5);
   pipe.segmenter.manualEndpoint = true;
   frames(10, 0.08);
   frames(60);
-  assert.equal(turns.length, 4);
-  pipe.setHold(true, { flush: true });
   assert.equal(turns.length, 5);
+  pipe.setHold(true, { flush: true });
+  assert.equal(turns.length, 6);
   assert.equal(pipe.hasFloor, false);
 });
 
@@ -187,11 +194,13 @@ test('chat to call to chat carries only recent scoped conversation and never rep
     { text:'debug', dryRun:true }, { text:'heartbeat', metadata:{ beat:'progress' } },
     { text:'remote channel', metadata:{ channelId:'remote' } },
     { text:'dictation', metadata:{ source:'voice_note' } },
+    { text:'private window', metadata:{ source:'deepdive' } },
+    { text:'private summary', role:'assistant', metadata:{ localOnly:true } },
   ]) await repository.appendChatMessage({ botId:'one', role:'user', ...data });
   await post('А во сколько?', 'a');
   const first = inputs[0].messages.at(-1).content;
   assert.match(first, /План на пятницу \[removed\]/);
-  assert.doesNotMatch(first, /other bot|suppressed|debug|heartbeat|remote channel|dictation|SENSITIVE_SAMPLE/);
+  assert.doesNotMatch(first, /other bot|suppressed|debug|heartbeat|remote channel|dictation|private|SENSITIVE_SAMPLE/);
   assert.equal(first.split('</call_context>').length, 2);
   assert.doesNotMatch(inputs[0].systemPrompt, /План на пятницу/);
   const handoff = await control('chat_handoff');
@@ -283,15 +292,19 @@ test('explicit stop cancels parallel tasks even if workers ignore abort and retu
 test('echoes cannot execute spoken commands; explicit high-energy short answers survive near playback', async t => {
   const speech = [
     { text:'Заверши звонок.', durationMs:1000, peakDb:-18 },
+    { text:'Отключись!', durationMs:970, peakDb:-10 },
+    { text:'Стоп!', durationMs:580, peakDb:-10 },
     { text:'Нет!', durationMs:560, peakDb:-10 },
   ];
   const { manager, callId, post, inputs } = await setup(t, {
-    fast:() => '{"track":"fast_only"}\nМожно сказать «Заверши звонок».',
+    fast:() => '{"track":"fast_only"}\nМожно сказать «Заверши звонок», «Отключись» или «Стоп».',
     speech:() => speech.shift(),
   });
   await post('Как отключиться?', 'q');
   const audio = turnId => manager.handleAudioChunk({ callId, turnId, audioBase64:'AA==' });
   assert.equal((await audio('echo')).filteredReason, 'playback_echo');
+  assert.equal((await audio('hangup')).filteredReason, 'playback_echo');
+  assert.equal((await audio('cancel')).filteredReason, 'playback_echo');
   assert.equal((await audio('no')).text, 'Нет!');
   assert.equal(inputs.length, 2);
 });
@@ -311,6 +324,14 @@ test('window context is single-use, destination and bot scoped, redacted, outsid
   const send = async (value, shareId) => http.handleControl(new Request('https://dots.invalid/call/control', {
     method:'POST', body:JSON.stringify({ callId, action:'share_context', text:value, shareId }),
   }));
+  for (const extra of [{ reviewedExcerpt:text }, { shareId:'approved' }]) {
+    const response = await http.handleAudioChunk(new Request('https://dots.invalid/call/audio-chunk', {
+      method:'POST', body:JSON.stringify({ callId, text:'What do you see?', ...extra }),
+    }));
+    assert.equal(response.status, 400);
+    assert.equal(inputs.length, 0);
+    assert.equal(used, false);
+  }
   assert.equal((await send('missing', 'approved')).status, 403);
   assert.equal((await send('x'.repeat(1501), 'approved')).status, 400);
   const accepted = await send(text, 'approved');
@@ -528,4 +549,40 @@ test('voice share rejects local-only or unavailable approval and cannot silently
     await assert.rejects(control('share_context', { text:'draft', shareId:'reference' }), /reviewed window/);
   }
   assert.equal(inputs.length, 0);
+});
+
+test('interruption, chat, return and plan draft retain the original worker result exactly once', async t => {
+  const gate = Promise.withResolvers();
+  let starts = 0;
+  const { manager, callId, post, control, inputs, repository, frames } = await setup(t, {
+    fast:({ turnId }) => turnId === 'first' ? analyze : quick,
+    deep:() => { starts++; return gate.promise; },
+  });
+  const first = await post('Сравни две версии таблицы', 'first');
+  assert.equal((await control('barge_in', { turnId:'first', spokenCharOffset:9 })).deepKeptRunning, true);
+  assert.equal((await control('chat_handoff')).running, 1);
+  await repository.appendChatMessage({ botId:'one', role:'user', text:'Укажи изменения в процентах' });
+  assert.equal((await control('resume_voice')).chatMode, false);
+  await post('По обоим вариантам', 'second');
+  assert.match(inputs[1].messages.at(-1).content, /в процентах/);
+  gate.resolve(finding);
+  await first.deepPromise;
+  assert.equal(starts, 1);
+  assert.equal(frames('call.deep.card').length, 1);
+  const { callRecord } = await manager.endCall(callId);
+  const saved = callRecord.transcript.filter(row => row.role === 'amendment');
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].text, finding.spokenAmendment);
+  const messages = await repository.listChatMessages('one');
+  const message = messages.at(-1);
+  assert.equal(message.role, 'call_summary');
+  let target, draft;
+  const store = { state:{ selectedBotId:'one' }, setReplyTarget(bot, reply) { target = reply; } };
+  const { DotsVoiceFollowup } = client();
+  const view = DotsVoiceFollowup({ store, message, onDraft:value => { draft = value; } });
+  view.children[1].props.onClick();
+  const reply = await resolveChatReply(repository, 'one', target);
+  assert.equal(reply.messageId, message.id);
+  assert.match(draft, /next steps/);
+  assert.equal((await repository.listChatMessages('one')).length, messages.length);
 });

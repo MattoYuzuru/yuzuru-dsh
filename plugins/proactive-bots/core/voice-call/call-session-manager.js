@@ -1214,7 +1214,8 @@ export class CallSessionManager {
     // Filter short Whisper/GigaAM phantom filler artifacts ("Спасибо.", "Mm-hmm.", "Окей.", "Sber.") on noisy/echo clips
     const lastAudioEndMs = Math.max(session.lastBotSpokeAtMs || 0, session.lastBotPlaybackEndedAtMs || 0);
     if (fromAudio && !pushToTalk && lastAudioEndMs && inputAtMs - lastAudioEndMs <= 2200
-      && matchesPlayback(transcript, session.recentPlayback)) {
+      && matchesPlayback(transcript, session.recentPlayback, !isPartial &&
+        Boolean(parseCallCommand(transcript, session.bot?.name) || isExplicitCancelIntent(transcript)))) {
       return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: true, filteredReason: 'playback_echo' };
     }
     if (fromAudio && isLikelyCallPhantomTranscript(transcript, {

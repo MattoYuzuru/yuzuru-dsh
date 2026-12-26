@@ -229,6 +229,7 @@
         shortPhraseEouMs = 450,
         shortPhraseLimitMs = 1500,
         preRollFrames = 4,
+        probePauses = false,
         minVoicedFrames = 7,
         minPeakRms = 0.018,
         maxUtteranceMs = 30000,
@@ -261,15 +262,18 @@
         this.extraPauseFrames = 0;
         this.longPauses = false;
         this.manualEndpoint = false;
+        this.probePauses = probePauses;
         this.lastVoicedFrame = 0;
       }
 
       // Late partials from a previous turn or rolling window must not delay a new endpoint.
       acceptPartial(turnId, seq, text) {
         if (!this.inUtterance || !turnId || this.currentTurnId !== turnId || this.seq !== seq) return;
+        // A pause probe can return after speech has already resumed.
+        if (this.activeFrames.length - this.framesSinceLastPartial < this.lastVoicedFrame) return;
         const tail = String(text || '').trim().slice(-96);
         const incomplete = /(?:[,—…]|\.{2,}|(?:^|\s)(?:и|или|но|чтобы|потому что|если|что|то есть|значит|ну|э+|and|or|but|because|so|if|to|um+|uh+)[.!?]?)$/iu.test(tail);
-        this.extraPauseFrames = incomplete ? Math.ceil(1150 / this.frameMs) : 0;
+        this.extraPauseFrames = incomplete ? Math.ceil(1300 / this.frameMs) : 0;
       }
 
       _concatFrames(frames) {
@@ -292,7 +296,7 @@
         return this.currentTurnId;
       }
 
-      pushFrame(samples16k, voiced) {
+      pushFrame(samples16k, voiced, confirmedPair = false) {
         const events = [];
         const copy = new Float32Array(samples16k);
 
@@ -301,7 +305,9 @@
             this.inUtterance = true;
             this.currentTurnId = null; // Defer turnCounter increment until real speech passes thresholds!
             this.seq = 0;
-            this.voicedFrames = 1;
+            // The live detector waits for two consecutive frames. The first
+            // was already buffered and should count for a short response.
+            this.voicedFrames = confirmedPair && this.preRoll.length ? 2 : 1;
             this.silentFrames = 0;
             this.peakFrameRms = computeRms(copy);
             this.framesSinceLastPartial = 1;
@@ -318,7 +324,10 @@
         this.framesSinceLastPartial += 1;
 
         if (voiced) {
-          if (this.silentFrames >= 6) this.lastVoicedFrame = this.activeFrames.length;
+          if (this.silentFrames >= 6) {
+            this.lastVoicedFrame = this.activeFrames.length;
+            this.extraPauseFrames = 0;
+          }
           this.voicedFrames += 1;
           this.silentFrames = 0;
           const r = computeRms(copy);
@@ -343,12 +352,15 @@
           return events;
         }
 
-        // Emit speculative 1.8s partial chunk while still speaking (capped to last 12s window)
+        // A rolling transcript can be seconds old by the time the speaker
+        // pauses. Request a fresh tail while the endpoint timer is running,
+        // once per pause and only if enough new audio has accumulated.
+        const checkPause = this.probePauses && !this.manualEndpoint && !this.longPauses
+          && this.silentFrames === 5 && this.activeFrames.length >= 32 && this.framesSinceLastPartial >= 12;
         if (
-          this.framesSinceLastPartial >= this.partialHorizonFrames
+          (checkPause || (this.framesSinceLastPartial >= this.partialHorizonFrames && this.silentFrames < 3))
           && this.voicedFrames >= this.minVoicedFrames
           && this.peakFrameRms >= this.minPeakRms
-          && this.silentFrames < 3
         ) {
           this.framesSinceLastPartial = 0;
           const turnId = this._ensureTurnId();
@@ -369,7 +381,8 @@
         // PTT release is the endpoint in manual mode (the hard cap still applies).
         const recentPause = this.lastVoicedFrame && this.activeFrames.length - this.lastVoicedFrame < 65;
         const requiredSilence = Math.max(
-          this.voicedFrames <= this.shortPhraseLimitFrames ? this.shortEouFrames : this.eouFrames,
+          this.activeFrames.length - this.silentFrames <= this.shortPhraseLimitFrames
+            ? this.shortEouFrames : this.eouFrames,
           this.framesSinceLastPartial < Math.ceil(1800 / this.frameMs) ? this.extraPauseFrames : 0,
           recentPause ? Math.ceil(850 / this.frameMs) : 0,
           this.longPauses ? Math.ceil(1500 / this.frameMs) : 0,
@@ -621,6 +634,78 @@
       }
     }
 
+    // Match residual PCM playback after browser echo cancellation. This is a
+    // conservative veto, not an acoustic echo canceller. Keep Web Speech on
+    // the amplitude + transcript path because it exposes no reference PCM.
+    class CallPlaybackReference {
+      constructor() {
+        this.segments = [];
+        this.history = new Float32Array(5120); // 320 ms at 16 kHz
+      }
+
+      schedule(samples, rate, start, now = 0) {
+        const from = now - this.history.length / 16000;
+        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
+        // Muted calls can schedule a lot of audio without a single mic callback.
+        if (this.segments.length >= 256 || start > now + 30) return;
+        this.segments.push({ samples, rate, start, end: start + samples.length / rate });
+      }
+
+      clear() {
+        this.segments.length = 0;
+        this.history.fill(0);
+      }
+
+      matches(frame, now) {
+        if (!this.segments.length || !Number.isFinite(now)) return false;
+        const window = this.history;
+        const from = now - window.length / 16000;
+        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
+        if (!this.segments.length || computeRms(frame) < 0.009) return false;
+        window.fill(0);
+        // Recreate only the small, currently audible part of the output.
+        for (const { samples, rate, start, end } of this.segments) {
+          if (start >= now) break;
+          const begin = Math.max(0, Math.ceil((start - from) * 16000));
+          const finish = Math.min(window.length, Math.ceil((end - from) * 16000));
+          for (let i = begin; i < finish; i++) {
+            const at = Math.max(0, (from - start + i / 16000) * rate);
+            const left = Math.floor(at), x = samples[left] || 0;
+            window[i] = x + ((samples[left + 1] ?? x) - x) * (at - left);
+          }
+        }
+        // Screen candidate delays cheaply, then check the full frame. Even
+        // a strong match must leave little residual energy. Independent
+        // simultaneous speech should still interrupt the bot.
+        let energy = 0, sparse = 0;
+        for (let i = 0; i < frame.length; i++) {
+          const e = frame[i] * frame[i];
+          energy += e;
+          if (i % 16 === 0) sparse += e;
+        }
+        if (!sparse) return false;
+        for (let lag = window.length - frame.length; lag >= 0; lag--) {
+          let dot = 0, ref = 0;
+          for (let i = 0; i < frame.length; i += 16) {
+            const y = window[i + lag];
+            dot += frame[i] * y;
+            ref += y * y;
+          }
+          if (dot * dot <= 0.55 * ref * sparse) continue;
+          dot = 0;
+          ref = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const y = window[i + lag];
+            dot += frame[i] * y;
+            ref += y * y;
+          }
+          if (ref > 0 && dot * dot > 0.65 * ref * energy &&
+            energy - dot * dot / ref < frame.length * 0.016 ** 2) return true;
+        }
+        return false;
+      }
+    }
+
     // Inline AudioWorklet emitting 512-sample (32ms @ 16kHz) mono PCM frames off the main thread.
     const CALL_PCM_WORKLET = "class DotsCallPcm extends AudioWorkletProcessor{constructor(){super();this.port.onmessage=e=>{if(e.data==='stop')this.stopped=true};this.size=512;this.buf=new Float32Array(this.size);this.used=0}process(inputs){if(this.stopped)return false;const inp=inputs[0];if(inp&&inp.length){const ch=inp.length,len=inp[0].length;for(let i=0;i<len;i++){let s=0;for(let c=0;c<ch;c++)s+=inp[c][i];this.buf[this.used++]=s/ch;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0}}}return true}}registerProcessor('dots-call-pcm',DotsCallPcm);";
 
@@ -646,6 +731,7 @@
         this.analyser = null;
         this.levelBuf = null;
         this.activeSources = new Set();
+        this.echo = new CallPlaybackReference();
         this._pendingUtterances = new Set();
         this._playbackGen = 0;
         this._pendingStopFn = null;
@@ -921,6 +1007,7 @@
 
         const startAt = Math.max(now + 0.015, this.nextPlayTime);
         this.nextPlayTime = startAt + audioBuf.duration;
+        this.echo.schedule(samples, rate, startAt, now);
         this._lastPlayedTurnId = turnId ?? this._lastPlayedTurnId;
 
         this.clock.scheduleSegment({
@@ -968,6 +1055,7 @@
           : this.lastDrain && (!waitingId || waitingId === this.lastDrain.turnId) ? this.lastDrain
           : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
+        this.echo.clear();
         // Bump generation immediately to neutralize all stale callbacks
         this._playbackGen += 1;
 
@@ -1129,10 +1217,10 @@
           }
         };
 
-        this.vad = new BargeInVadDetector();
+        this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
         this.segmenter = new DualHorizonSegmenter({
           // Accept a short "stop" or a quiet headset without accepting a 2-frame click.
-          minVoicedFrames: 4, minPeakRms: 0.011, partialHorizonMs: 1200,
+          minVoicedFrames: 4, minPeakRms: 0.011, partialHorizonMs: 1200, preRollFrames: 8, probePauses: true,
         });
         this.muted = false;
         this.onHold = false;
@@ -1388,7 +1476,7 @@
         try { node?.disconnect(); } catch {}
         this.segmenter.reset();
         this._setFloor(false);
-        this.vad = new BargeInVadDetector();
+        this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
         this.bargeInActive = false;
         this.remainder = new Float32Array(0);
         this._resampleWeight = 0;
@@ -1472,8 +1560,11 @@
 
         let offset = 0;
         while (offset + 512 <= combined.length) {
-          const frame = combined.subarray(offset, offset + 512);
+          let frame = combined.subarray(offset, offset + 512);
           offset += 512;
+          if ((this.isBotSpeaking || inEchoTail) && this.playbackEngine?.echo?.matches(
+            frame, this.playbackEngine.audioContext?.currentTime,
+          )) frame = new Float32Array(512);
           // NEVER pass isBotSpeaking=true during echo tail so bargeIn only fires during actual live playback!
           const res = this.vad.processFrame(frame, { isBotSpeaking: this.isBotSpeaking });
           this.onMicLevel(inEchoTail ? res.level * 0.45 : res.level);
@@ -1491,14 +1582,14 @@
                 ? (res.voiced && res.confirmed && res.rms >= 0.025)
                 : (this.segmenter.inUtterance ? res.voiced : res.confirmed));
 
-          // Buffer the first candidate frame even during playback. Do not retain
-          // an arbitrary tail of the bot's own speech as user pre-roll.
+          // Preserve up to 256 ms of weak consonants before onset. Matched
+          // playback is already replaced with silence above.
           if (this.isBotSpeaking && !this.bargeInActive && !this.segmenter.inUtterance) {
-            this.segmenter.preRoll = res.voiced ? [new Float32Array(frame)] : [];
+            this.segmenter.pushFrame(frame, false);
             continue;
           }
 
-          const segments = this.segmenter.pushFrame(frame, allowForSegmenter);
+          const segments = this.segmenter.pushFrame(frame, allowForSegmenter, res.speechOnset);
           this._setFloor(this.segmenter.inUtterance && this.segmenter.voicedFrames >= this.segmenter.minVoicedFrames);
           for (const seg of segments) {
             const wavBytes = encodeWave16k(seg.samples, 16000);
