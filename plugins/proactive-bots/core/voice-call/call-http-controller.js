@@ -124,12 +124,19 @@ export class CallHttpController {
       { path: CALL_API_ROUTES.STATE, methods: ['GET'], requestBody: 'buffered', fetch: req => this.handleState(req) },
     ];
 
-    const disposers = routes.map(route => fetchRegistry.register(route));
-    return () => {
-      for (const dispose of [...disposers].reverse()) {
-        try { dispose?.(); } catch {}
+    const disposers = [];
+    const release = () => {
+      while (disposers.length) {
+        try { disposers.pop()?.(); } catch {}
       }
     };
+    try {
+      for (const route of routes) disposers.push(fetchRegistry.register(route));
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   async handleStart(request) {

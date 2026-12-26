@@ -869,9 +869,12 @@
                 h('div', { className: 'dots-card-head' },
                   h('span', { className: 'dots-card-title' }, t('call.voiceEngine')),
                   h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setVoiceMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                typeof DotsVoiceDisclosure === 'function'
+                  ? h(DotsVoiceDisclosure, { t, engineId: call.ttsActualEngineId || call.ttsEngineId })
+                  : h('div', { className:'dots-hint' }, dotsText(t, 'AI-generated audio.', 'Это синтезированная речь.')),
                 h('div', { className:'dots-hint' }, dotsText(t,
-                  'AI-generated audio. The voice stays fixed after playback starts until you choose another one.',
-                  'Это синтезированная речь. После начала озвучки голос меняется только по вашему выбору.')),
+                  'The voice stays fixed after playback starts until you choose another one.',
+                  'После начала озвучки голос меняется только по вашему выбору.')),
                 h(CallVoicePicker, { t, call, engine: ttsActiveMeta, onSelect: selectVoice }),
                 ...[
                   { label: t('call.groupBrowser'), list: browserEngines },

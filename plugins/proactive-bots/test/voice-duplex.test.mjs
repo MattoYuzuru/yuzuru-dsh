@@ -586,3 +586,29 @@ test('interruption, chat, return and plan draft retain the original worker resul
   assert.match(draft, /next steps/);
   assert.equal((await repository.listChatMessages('one')).length, messages.length);
 });
+
+test('partial voice registration releases surviving routes and permits a clean retry', () => {
+  const active = new Set(), released = [];
+  let refuse = true;
+  const controller = new CallHttpController({});
+  const ctx = { connection:{ fetch:{ register({path}) {
+    if (refuse && path.endsWith('/engines')) throw new Error('registration failed');
+    assert.ok(!active.has(path));
+    active.add(path);
+    return () => {
+      active.delete(path);
+      released.push(path.split('/').at(-1));
+      if (refuse && path.endsWith('/control')) throw new Error('disposer failure');
+    };
+  } } } };
+  assert.throws(() => controller.register(ctx), /registration failed/);
+  assert.deepEqual(released, ['control','audio-chunk','start']);
+  assert.equal(active.size,0);
+  refuse = false;
+  const close = controller.register(ctx);
+  assert.equal(active.size,5);
+  close();
+  close();
+  assert.equal(active.size,0);
+  assert.deepEqual(released.slice(3), ['state','engines','control','audio-chunk','start']);
+});
