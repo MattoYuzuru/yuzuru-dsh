@@ -30,11 +30,11 @@ function control(id, en, ru, aliases = '', requests = '') {
 // Additional request forms are for understanding speech, never for recognizing
 // screen content. Keep labels short enough for a spoken answer.
 control('search', 'Search', 'Поиск', 'Find|Find report|Search mail|Search files|Найти|Найти отчёт|Поиск по документам', 'поиска|найти строку поиска|search bar');
-control('filter', 'Filter', 'Фильтр', 'Filters|Filter by|Filter records|Фильтры|Фильтрация|Фильтр по месяцу|Отфильтровать', 'фильтра|фильтром|фильтровать|фильтрах|фильтров|фильтры');
+control('filter', 'Filter', 'Фильтр', 'Filters|Filter by|Filter records|Filter by date|Фильтр по дате|Фильтры|Фильтрация|Фильтр по месяцу|Отфильтровать', 'фильтра|фильтром|фильтровать|фильтрах|фильтров|фильтры');
 control('sort', 'Sort', 'Сортировка', 'Sort by|Сортировать|Упорядочить', 'отсортировать|сортировки');
 control('apply', 'Apply', 'Применить', 'Apply filters|Apply filter|Применить фильтры|Применить фильтр');
 control('reset', 'Reset', 'Сбросить', 'Reset filters|Clear filters|Очистить фильтры|Сбросить фильтры', 'сбросить фильтр|сброс|clear filter');
-control('export', 'Export', 'Экспорт', 'Export PDF|Export to PDF|Export as PDF|Export CSV|Export to CSV|Экспорт в PDF|Экспорт в CSV|Экспортировать|Выгрузить', 'экспорта|экспорту|выгрузка|выгрузки|экспортировать файл');
+control('export', 'Export', 'Экспорт', 'Export PDF|Export to PDF|Export as PDF|Export CSV|Export as CSV|Export to CSV|Экспорт в PDF|Экспорт в CSV|Экспортировать|Выгрузить', 'экспорта|экспорту|выгрузка|выгрузки|экспортировать файл');
 control('import', 'Import', 'Импорт', 'Import CSV|Import file|Импортировать|Импорт данных', 'импорта');
 control('save', 'Save', 'Сохранить', 'Save changes|Save file|Сохранить изменения|Сохранить файл', 'сохранения|сохранять|сохраняется|сохранилось|сохранено|сохранился|сохранение|saved|saving');
 control('save as', 'Save As', 'Сохранить как', 'Save a copy|Сохранить копию');
@@ -109,13 +109,26 @@ status('filter', 'success', 'Filter applied', 'Фильтр применён', '
 status('copy', 'success', 'Copied', 'Скопировано', 'Copied to clipboard|Скопировано в буфер обмена');
 status('success', 'success', 'Success', 'Успешно', 'Completed|Выполнено');
 
+for (const [id, words] of [
+  ['error', ['ошибку', 'ошибки', 'ошибкой', 'errors']],
+  ['warning', ['предупреждения', 'предупреждением', 'warnings']],
+  ['offline', ['подключение', 'интернет', 'connection']],
+  ['loading', ['загрузка', 'загружается', 'грузится']],
+  ['send', ['отправкой', 'отправился', 'отправилась', 'отправляется']],
+  ['save', ['сохранением', 'сохранилась', 'сохранил', 'сохраняется']],
+]) {
+  for (const word of words) intents.set(word, id);
+}
+
 const flags = new Map([
   ['disabled', ['disabled', 'недоступно']], ['enabled', ['enabled', 'доступно']], ['selected', ['selected', 'выбрано']],
 ]);
 const flagWords = new Map([
   ['disabled', 'disabled'], ['unavailable', 'disabled'], ['недоступно', 'disabled'], ['отключено', 'disabled'],
   ['enabled', 'enabled'], ['доступно', 'enabled'], ['включено', 'enabled'],
-  ['selected', 'selected'], ['выбрано', 'selected'],
+  ['недоступен', 'disabled'], ['недоступна', 'disabled'], ['отключен', 'disabled'], ['отключена', 'disabled'],
+  ['доступен', 'enabled'], ['доступна', 'enabled'], ['включен', 'enabled'], ['включена', 'enabled'],
+  ['selected', 'selected'], ['выбрано', 'selected'], ['выбран', 'selected'], ['выбрана', 'selected'],
 ]);
 
 // Only normalize OCR confusables if the result is still an exact dictionary
@@ -126,14 +139,17 @@ function recognize(raw) {
   if (typeof raw !== 'string' || raw.length > 80 || /\p{C}/u.test(raw)) return;
   const text = fold(raw.replace(/([a-z])I(?=[a-z])/gu, '$1l'))
     .replace(/ *[⌘⇧⌥⌃]+[a-z]$/u, '').replace(/ *\.{3}$/u, '').trim();
-  const qualified = /^(.+?)(?: +\((\p{L}+)\)| *(?:—|–|:|-) *(\p{L}+))$/u.exec(text);
-  const flag = qualified && flagWords.get(qualified[2] ?? qualified[3]);
+  const qualified = /^(.+?)(?: \((\p{L}+)\)| \[(\p{L}+)\]| *(?:—|–|:|-) *(\p{L}+)| (\p{L}+))$/u.exec(text);
+  const flag = qualified && flagWords.get(qualified.slice(2).find(Boolean));
   const name = flag ? qualified[1] : text;
+  if (/^(?:←|<|‹) *(?:back|previous|назад)$/u.test(name)) return { control: 'previous', state: flag || 'visible' };
+  if (/^(?:next|далее|дальше) *(?:→|>|›)$/u.test(name)) return { control: 'next', state: flag || 'visible' };
   const word = name.replace(/[\p{L}0]+/gu, token => {
     const table = (token.match(/[а-яё]/gu)?.length ?? 0) > token.length / 2 ? cyrillic : latin;
     return Array.from(token, c => table[c] ?? c).join('');
   });
-  const match = labels.get(word);
+  const compact = /^(?:\p{L} ){2,}\p{L}$/u.test(word) ? word.replaceAll(' ', '') : word;
+  const match = labels.get(compact);
   if (!match) return;
   if (!flag) return match;
   if (match.state === 'visible') return { control: match.control, state: flag };
@@ -157,7 +173,7 @@ export function visualCues(rows) {
     const cue = { ...label, position: zones[zone(y) * 3 + zone(x)] };
     found.set(identifier(cue), cue);
   }
-  return [...found.values()].sort(rank).slice(0, 32);
+  return consolidate(found.values()).slice(0, 32);
 }
 
 // Revalidate both sides of the comparison. The guide also accepts serialized
@@ -172,7 +188,24 @@ function checked(rows) {
     const cue = { control, state, position };
     clean.set(identifier(cue), cue);
   }
-  return [...clean.values()].sort(rank);
+  return consolidate(clean.values());
+}
+
+// Conflicting state qualifiers in the same coarse cell do not establish
+// availability. Retain the label only. Separate status messages may coexist.
+function consolidate(items) {
+  const ordinary = new Map(), statuses = [];
+  for (const cue of items) {
+    if (outcomes.has(cue.control + '/' + cue.state)) { statuses.push(cue); continue; }
+    const key = cue.control + '/' + cue.position;
+    const group = ordinary.get(key) ?? { cue, states: new Set() };
+    if (cue.state !== 'visible') group.states.add(cue.state);
+    ordinary.set(key, group);
+  }
+  for (const { cue, states } of ordinary.values()) {
+    statuses.push({ ...cue, state: states.size === 1 ? states.values().next().value : 'visible' });
+  }
+  return statuses.sort(rank);
 }
 
 const supportingWords = new Set(['open', 'file', 'search', 'menu', 'help', 'next']);
@@ -215,6 +248,7 @@ export function guideReply({ cues, previous, question, language } = {}) {
     'Сейчас не могу это различить. Можно разово показать заранее проверенный фрагмент.');
   const current = checked(cues), before = checked(previous);
   if (!current.length) return fallback;
+  if (/(?:^| )(?:прочитай|зачитай|что написано|какая сумма|какой код|read aloud|read out|read the text|what does it say|what does this say|what is the code)(?: |$)/u.test(query)) return fallback;
   const caption = cue => quote(local(outcomes.get(cue.control + '/' + cue.state) ?? controls.get(cue.control)));
   const describe = cue => caption(cue) + ' ' + local(positions.get(cue.position))
     + (flags.has(cue.state) ? ' (' + local(flags.get(cue.state)) + ')' : '');
@@ -222,10 +256,10 @@ export function guideReply({ cues, previous, question, language } = {}) {
     return say('I see ', 'Вижу ') + items.slice(0, n).map(describe).join(', ') + '.';
   }
 
-  const followup = /^(?:а |и )?(?:теперь|сейчас|что дальше|дальше|и что теперь|что теперь|а что теперь|так|what now|now|and now|what next|what s next)$/u.test(query);
+  const followup = /^(?:а |и )?(?:теперь|сейчас|что дальше|дальше|и что теперь|что теперь|а что теперь|так|what now|now|and now|what next|what s next|what about now|how about now)$/u.test(query);
   const compare = followup || /что (?:изменил|поменял|появил|исчезло|нового)|что стало|какие изменени|what (?:has )?changed|what s (?:changed|new|different)|any changes|difference/u.test(query);
-  const target = followup ? undefined : requestedControl(query);
-  const relevant = row => !target || row.control === target;
+  const target = followup ? undefined : requestedControl(query.replace(/\bwhat s new\b/gu, ''));
+  const relevant = row => !target || row.control === target || row.state === target;
   const matching = current.filter(relevant);
   const earlier = before.filter(relevant);
   if (compare && before.length) {
@@ -234,6 +268,10 @@ export function guideReply({ cues, previous, question, language } = {}) {
     const missing = earlier.filter(cue => !now.has(identifier(cue)) && !added.some(c => c.control === cue.control));
     if (added.length || missing.length) {
       const first = added.length ? say('Now I see ', 'Теперь вижу ') + added.slice(0, 2).map(describe).join(', ') + '.' : '';
+      if (added.length === 1 && !missing.length) {
+        const prior = earlier.filter(c => c.control === added[0].control && !now.has(identifier(c)));
+        if (prior.length === 1) return first + say(' Previously I saw ', ' Раньше было ') + describe(prior[0]) + '.';
+      }
       const gone = missing.length ? say('I no longer see ', 'Больше не различаю ') + describe(missing[0]) + '.' : '';
       return [first, gone].filter(Boolean).join(' ');
     }
@@ -244,9 +282,9 @@ export function guideReply({ cues, previous, question, language } = {}) {
     const resultQuestion = /сохранил|сохранено|отправил|отправлено|получилось|заверш|почему|не работает|ошиб|did |has |saved|sent|fail|why|working/u.test(query);
     if (matching.length) {
       const items = matching.sort((a, b) => {
-        if (resultQuestion) return rank(a, b);
         const outcome = c => Number(outcomes.has(c.control + '/' + c.state));
-        return outcome(a) - outcome(b) || rank(a, b);
+        const statusFirst = resultQuestion ? -1 : 1;
+        return statusFirst * (outcome(a) - outcome(b)) || rank(a, b);
       });
       const lead = items[0];
       if (resultQuestion && !outcomes.has(lead.control + '/' + lead.state)) {
