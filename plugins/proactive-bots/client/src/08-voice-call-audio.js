@@ -2,6 +2,8 @@
     // Real-Time Web Audio Capture, AEC3 Barge-In VAD & Double-Buffered Playback
     // -------------------------------------------------------------------------
 
+    const callMonotonicMs = () => globalThis.performance?.now?.() ?? Date.now();
+
     function encodeWave16k(samples, sampleRate = 16000) {
       if (!(samples instanceof Float32Array) || sampleRate !== 16000) {
         throw new Error('Expected mono 16 kHz Float32Array samples');
@@ -390,6 +392,10 @@
 
         if (!this.manualEndpoint && this.silentFrames >= requiredSilence) {
           const hadSpeech = this.voicedFrames >= this.minVoicedFrames && this.peakFrameRms >= this.minPeakRms;
+          // Take the clock before WAV/base64 conversion. Count the actual
+          // trailing VAD frames, including hesitation and long-pause settings.
+          const endpointMs = Math.round(this.silentFrames * this.frameMs);
+          const endpointAt = callMonotonicMs();
           const finalSamples = hadSpeech ? this._concatFrames(this.activeFrames) : null;
           const turnId = hadSpeech ? this._ensureTurnId() : null;
           const seq = hadSpeech ? ++this.seq : 0;
@@ -399,7 +405,7 @@
               turnId,
               seq,
               isPartial: false,
-              samples: finalSamples,
+              samples: finalSamples, endpointMs, endpointAt,
             });
           }
         }
@@ -719,12 +725,15 @@
      * 120 ms two-tone amendment chime (440 Hz -> 554 Hz @ -20 dBFS), and deterministic Web Speech fallback.
      */
     class CallPlaybackEngine {
-      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onLevel = () => {} } = {}) {
+      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onVoiceOutput = () => {}, onLevel = () => {} } = {}) {
         this.env = env;
         this.audioContext = audioContext;
         this._ownsContext = false;
         this.onSpeakingChange = onSpeakingChange;
         this.onVoiceResult = onVoiceResult;
+        this.onVoiceOutput = onVoiceOutput;
+        this._outputTimer = null;
+        this._output = null;
         this.onLevel = onLevel;
         this.clock = new PlaybackClock();
         this.masterGain = null;
@@ -756,6 +765,51 @@
             this.env.speechSynthesis.addEventListener('voiceschanged', this._voicesListener);
           } catch {}
         }
+      }
+
+      speechIdentity() {
+        return { voice: this._speechVoice, lang: this._speechLang, epoch: this._voiceEpoch };
+      }
+
+      restoreSpeechIdentity(identity, resumedEpoch) {
+        // Chat increments the server epoch exactly once. A second increment
+        // means an explicit voice switch/retry and must not restore the old one.
+        if (!identity?.voice || !Number.isSafeInteger(resumedEpoch) || identity.epoch + 1 !== resumedEpoch) return;
+        this._speechVoice = identity.voice;
+        this._speechLang = identity.lang;
+        this._voiceEpoch = resumedEpoch;
+      }
+
+      noteEndpoint(turnId, endpointAt, endpointMs) {
+        clearTimeout(this._outputTimer);
+        this._output = Number.isFinite(endpointAt) && Number.isSafeInteger(endpointMs)
+          ? { turnId, endpointMs, lastVoiceAt: endpointAt - endpointMs } : null;
+      }
+
+      _reportOutput(seq, failed = false) {
+        const sample = this._output;
+        if (!sample || !Number.isSafeInteger(seq) || seq !== sample.playbackSeq) return;
+        this._output = null;
+        clearTimeout(this._outputTimer);
+        const { turnId, voiceEpoch, playbackSeq, endpointMs, receivedMs } = sample;
+        try {
+          this.onVoiceOutput({ turnId, voiceEpoch, playbackSeq, endpointMs, receivedMs,
+            ...(failed ? { failed:true } : { startedMs: Math.round(callMonotonicMs() - sample.lastVoiceAt) }) });
+        } catch {}
+      }
+
+      _observePcmStart(ctx, startAt, seq) {
+        if (this._output?.playbackSeq !== seq || !Number.isSafeInteger(seq)) return;
+        // source.start() schedules a future graph time. Never confirm playback
+        // solely because a buffer was queued, especially in a suspended tab.
+        const until = callMonotonicMs() + 5000;
+        const check = () => {
+          if (this._output?.playbackSeq !== seq) return;
+          if (ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(seq);
+          else if (ctx.state === 'closed' || callMonotonicMs() >= until) this._reportOutput(seq, true);
+          else this._outputTimer = setTimeout(check, ctx.state === 'running' ? 16 : 120);
+        };
+        check();
       }
 
       _getSpeechVoices() {
@@ -896,10 +950,22 @@
         const epoch = Number.isSafeInteger(chunk.voiceEpoch) ? chunk.voiceEpoch : 0;
         if (epoch < this._voiceEpoch) return;
         if (epoch > this._voiceEpoch) {
-          if (this._voiceEpoch >= 0) this.stopImmediate();
+          if (this._voiceEpoch >= 0) {
+            const next = this._output;
+            this.stopImmediate();
+            if (next?.turnId === turnId && next.receivedMs == null) this._output = next;
+          }
           this._voiceEpoch = epoch;
           this._speechVoice = null;
           this._speechLang = null;
+        }
+
+        const measure = this._output;
+        if (measure && measure.turnId === turnId && !chunk.visual && !chunk.isAmendment &&
+            chunk.measureOutput === true && measure.receivedMs == null) {
+          measure.voiceEpoch = epoch;
+          measure.playbackSeq = chunk.playbackSeq;
+          measure.receivedMs = Math.round(callMonotonicMs() - measure.lastVoiceAt);
         }
 
         // Browser Web Speech fallback when engine is browser-webspeech, format is webspeech_directive, or fallbackSpeechText provided without PCM
@@ -956,13 +1022,14 @@
               }
             };
             utt.onstart = () => {
-              if (gen !== this._playbackGen) return;
+              if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
+              this._reportOutput(chunk.playbackSeq);
               this._setSpeaking(true, null, {});
             };
             const settle = ok => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
               this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok, voice:selectedVoice?.name || null,
-                mapped: Boolean(selectedVoice && voice && voice !== 'system-default' && voice !== selectedVoice.name)});
+                mapped: Boolean(selectedVoice && chunk.voiceExplicit !== false && voice && !['default','system-default',selectedVoice.name,selectedVoice.voiceURI].includes(voice))});
               finishUtterance();
             };
             // Some browser engines omit both callbacks after a device fault.
@@ -984,7 +1051,7 @@
 
         if (!rawPcmBase64) return;
         const ctx = this.ensureContext();
-        if (!ctx || !this.masterGain) return;
+        if (!ctx || !this.masterGain) return this._reportOutput(chunk.playbackSeq, true);
 
         // Immediately stop any fading sources from a prior barge-in so old audio NEVER overlaps new PCM!
         this._flushPendingFadeStop();
@@ -995,7 +1062,7 @@
         }
 
         const samples = pcm16Base64ToFloat32(rawPcmBase64, this.env);
-        if (!samples.length) return;
+        if (!samples.length) return this._reportOutput(chunk.playbackSeq, true);
 
         const rate = Number(sampleRate) || 24000;
         const audioBuf = ctx.createBuffer(1, samples.length, rate);
@@ -1033,6 +1100,8 @@
         source.onended = () => {
           this.activeSources.delete(source);
           if (gen !== this._playbackGen) return;
+          // A short packet can finish before the first graph poll.
+          if (chunk.measureOutput && ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(chunk.playbackSeq);
           if (this.activeSources.size === 0 && this._pendingUtterances.size === 0) {
             const finished = this.clock.turnId ?? this._lastPlayedTurnId;
             this.lastDrain = this.clock.computeSpokenAt(Infinity);
@@ -1042,6 +1111,7 @@
           }
         };
         source.start(startAt);
+        if (chunk.measureOutput) this._observePcmStart(ctx, startAt, chunk.playbackSeq);
       }
 
       /**
@@ -1056,6 +1126,8 @@
           : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
         this.echo.clear();
+        clearTimeout(this._outputTimer);
+        this._output = null;
         // Bump generation immediately to neutralize all stale callbacks
         this._playbackGen += 1;
 
@@ -1599,6 +1671,7 @@
                 turnId: seg.turnId,
                 seq: seg.seq,
                 isPartial: seg.isPartial,
+                ...(seg.endpointAt != null ? { endpointAt: seg.endpointAt, endpointMs: seg.endpointMs } : {}),
                 audioBase64,
                 wavBytes,
               });

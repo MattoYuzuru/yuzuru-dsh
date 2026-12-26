@@ -1,4 +1,5 @@
 import { ValidationError } from '../shared/errors.js';
+import { VoicePerformance } from '../voice-call/voice-performance.js';
 import { summary } from '../execution/chat-latency.js';
 
 // Local service objectives in ms. Measure user-visible delivery separately
@@ -31,6 +32,7 @@ export function readUsage(usage = {}) {
 
 export function createFeature(services) {
   const events = new Map(), calls = [];
+  const voice = new VoicePerformance();
   let generation = 0;
   const elapsed = (key, ms, ok = true) => {
     if (!Object.hasOwn(TARGETS, key) || !Number.isFinite(ms) || ms < 0) return;
@@ -86,16 +88,17 @@ export function createFeature(services) {
       cpuPercent: Number.isFinite(policy.cpuPercent) ? Math.round(policy.cpuPercent) : null,
       rssMiB: Number.isFinite(policy.rssMiB) ? Math.round(policy.rssMiB) : null,
     } : null;
-    return { window: WINDOW, chat, timings, byRole, browser };
+    return { window: WINDOW, chat, timings, byRole, browser, voice: voice.snapshot() };
   }
   function reset() {
     generation++;
+    voice.reset();
     events.clear();
     calls.length = 0;
     services.botRunner?.responsiveness?.reset?.();
   }
   return {
-    begin, elapsed, snapshot, reset, dispose: reset,
+    begin, elapsed, voice, snapshot, reset, dispose: reset,
     handle({ method, body }) {
       if (method === 'POST' && body?.action === 'clear') reset();
       else if (method !== 'GET') throw new ValidationError('Unsupported performance action');

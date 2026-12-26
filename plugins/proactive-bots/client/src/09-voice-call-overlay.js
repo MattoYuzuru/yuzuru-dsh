@@ -321,6 +321,7 @@
       const [sharing, setSharing] = useState(false);
       const interruptRef = useRef(null);
       const voiceIdentity = useRef(null);
+      const [playbackMs, setPlaybackMs] = useState(null);
       const [awaitingStt, setAwaitingStt] = useState([]);
       const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
@@ -355,6 +356,7 @@
         setSharing(false);
         setAwaitingStt([]);
         voiceIdentity.current = null;
+        setPlaybackMs(null);
         setVoiceMenuOpen(false);
         setBrainMenuOpen(false);
         setStackInfoOpen(false);
@@ -389,6 +391,11 @@
         abortedTurnIdsRef.current.clear();
         let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
+          onVoiceOutput: receipt => {
+            if (!isCurrent()) return;
+            setPlaybackMs(receipt.startedMs ?? null);
+            void store.sendCallControl('voice_output', receipt);
+          },
           onVoiceResult: result => {
             if (!isCurrent()) return;
             if (result.ok && result.voice) {
@@ -415,10 +422,7 @@
         });
         // A round trip through chat recreates Web Audio, but must not pick a
         // new system voice when the OS changes its enumeration order.
-        if (voiceIdentity.current) {
-          playback._speechVoice = voiceIdentity.current.voice;
-          playback._speechLang = voiceIdentity.current.lang;
-        }
+        playback.restoreSpeechIdentity(voiceIdentity.current, call.resumeVoiceEpoch);
         playbackRef.current = playback;
 
         let errorToastId = null;
@@ -494,6 +498,8 @@
               });
               return;
             }
+            setPlaybackMs(null);
+            if (!pushToTalk) playback.noteEndpoint(seg.turnId, seg.endpointAt, seg.endpointMs);
             recognizing = seg.turnId;
             setAwaitingStt(ids => [...ids, seg.turnId]);
             void store.sendCallAudioChunk({
@@ -564,7 +570,7 @@
           playbackRef.current = null;
           pipelineRef.current = null;
           if (store.state.call.callId === call.callId && store.state.call.voiceInChat) {
-            voiceIdentity.current = { voice: playback._speechVoice, lang: playback._speechLang };
+            voiceIdentity.current = playback.speechIdentity();
             store.setState(prev => ({ ...prev, call: { ...prev.call, lastVoiceTurn: pipeline.segmenter.turnCounter,
               lastSpeechSeq: speechSeq } }));
           }
@@ -824,9 +830,15 @@
                       h('span', { style: { fontSize: 11.5 } }, String(call.fastBrain || '').split('/').pop() || '—'),
                       h('span', { className: 'dots-hint' }, t('call.stackDeep')),
                       h('span', { style: { fontSize: 11.5 } }, String(call.deepBrain || '').split('/').pop() || '—'),
+                      playbackMs != null
+                        ? h(Fragment, null,
+                            h('span', { className:'dots-hint' }, dotsText(t, 'Speech to player', 'От речи до плеера')),
+                            h('span', { style: { fontSize:11.5, fontWeight:600 } },
+                              '≈ ' + Math.max(10, Math.round(playbackMs / 10) * 10) + dotsText(t,' ms',' мс')))
+                        : null,
                       typeof call.ttfaMs === 'number'
                         ? h(Fragment, null,
-                            h('span', { className: 'dots-hint' }, t('call.stackTtfa')),
+                            h('span', { className: 'dots-hint' }, dotsText(t,'Server to first packet', 'На сервере до 1-й порции')),
                             h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, `${Math.round(call.ttfaMs)}ms`))
                         : null))
                 : null),
