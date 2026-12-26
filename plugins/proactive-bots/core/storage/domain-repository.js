@@ -1,3 +1,4 @@
+import { prepareSurfaceMessage } from '../surfaces/protocol.js';
 /**
  * Official `@deepseek-ai/dsh-storage-domain` repository implementation for
  * `@local/dsh-proactive-bots` (`local_proactive_bots` + `local_proactive_life_graph`).
@@ -742,6 +743,7 @@ export class DomainProactiveRepository extends ProactiveRepository {
   }
 
   async appendChatMessage(message) {
+    message = prepareSurfaceMessage(message);
     const botId = String(message?.botId || this._resolveFallbackBotId()).trim();
     return this.queue.enqueue(`chat/${botId}`, async () => {
       const nowIso = this.clock().toISOString();

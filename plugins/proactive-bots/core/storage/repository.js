@@ -1,3 +1,4 @@
+import { prepareSurfaceMessage } from '../surfaces/protocol.js';
 /**
  * Repository interface + fast `MemoryProactiveRepository` with FIFO write
  * serialization and strict optimistic-concurrency (CAS `revision`) checks.
@@ -604,6 +605,7 @@ export class MemoryProactiveRepository extends ProactiveRepository {
   }
 
   async appendChatMessage(message) {
+    message = prepareSurfaceMessage(message);
     const botId = String(message?.botId || this._resolveFallbackBotId()).trim();
     return this.queue.enqueue(`chat/${botId}`, async () => {
       const nowIso = this.clock().toISOString();
