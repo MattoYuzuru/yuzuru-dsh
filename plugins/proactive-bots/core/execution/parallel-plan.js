@@ -1,0 +1,49 @@
+// Turn a direct request for a specific number of workers into a dispatch
+// contract. The model still proposes a breakdown for unnumbered research.
+// A statement about concurrency, another person's quote, or a request to
+// write parallel code is not an instruction to start agents.
+const numbers = { два: 2, две: 2, двух: 2, двумя: 2, три: 3, трёх: 3, трех: 3, тремя: 3,
+  четыре: 4, четырёх: 4, четырех: 4, четырьмя: 4, two: 2, three: 3, four: 4 };
+const count = '(2|3|4|' + Object.keys(numbers).join('|') + ')';
+const ru = new RegExp(
+  '^(?:(?:пожалуйста|давай|можешь)[, ]+){0,3}(?:(?:запусти|подключи|выдели|используй)\\s+' + count +
+  '\\s+(?:параллельн\\p{L}*\\s+)?(?:субагент|сабагент|агент|помощник|исполнител|поток|ветк)\\p{L}*' +
+  '|(?:(?:выполни|раздели|разбери|разбей|исследуй|проанализируй|обработай|сделай|проверь|оцени|реши|сравни|посчитай|проведи|организуй|подготовь|спланируй|поработай)(?:[, ]+[^\\n"«»\x60.!?]{0,112}?)?\\s+)?' +
+  '(?:в|на)\\s+' + count + '\\s+(?:независим\\p{L}*\\s+|параллельн\\p{L}*\\s+)?(?:поток|ветк|ветв|субагент|сабагент|групп[ыах]?\\s+аналитик)\\p{L}*)(?=$|[^\\p{L}])', 'iu');
+const en = new RegExp(
+  '^(?:(?:please|can you|could you)[, ]+)?(?:(?:launch|use|start|run|assign|dispatch)\\s+' + count +
+  '\\s+(?:parallel\\s+|independent\\s+)?(?:agents|assistants|sub-?agents|streams|lanes|workers)' +
+  '|(?:analy[sz]e|research|compare|work|plan|evaluate|calculate|review|audit|split|examine|run|break)(?:\\s+[^\\n"\\x60.!?]{0,112}?)?\\s+' +
+  '(?:into|across|in|with)\\s+' + count + '\\s+(?:parallel\\s+|independent\\s+)?(?:streams|lanes|tracks|agents|sub-?agents))\\b', 'iu');
+const declined = /(?:без\s+(?:параллел|агент|субагент|сабагент|поток)|не\s+(?:надо|нужно|запускай|используй|разбивай|распараллел|делегируй)|в\s+од(?:ин|ном)\s+поток|single[- ](?:thread|lane)|(?:no|without|do\s+not\s+use)\s+(?:parallel|agents|sub[- ]?agents)|do not delegate)/iu;
+export function declinesParallel(text) {
+  return declined.test(String(text ?? ''));
+}
+export function explicitParallelPlan(text) {
+  const input = String(text ?? '').trim().toLowerCase();
+  if (!input || declinesParallel(input) ||
+      /(?:поток\p{L}* (?:данных|ввода|событий|звука|видео|воды|исполнения|в процессоре)|скрипт|пример кода|реализуй|потокобезопасн|data streams|thread[- ]safe|source code|\x60\x60\x60)/iu.test(input)) return null;
+  const match = input.match(ru) || input.match(en);
+  const number = match?.[1] || match?.[2];
+  const size = numbers[number] || Number(number);
+  if (!(size >= 2 && size <= 4)) return null;
+  const russian = /[а-яё]/iu.test(input);
+  const tr = (a,b) => russian ? a : b;
+  const numerical = /\d.*(?:%|₽|\$|руб|минут|\b(?:price|cost|hours)\b)|смет[ауы]|расч[её]т|прибыл|budget|calculat/iu.test(input);
+  const review = numerical ? [
+    [tr('Основной расчёт', 'Base calculation'), tr('Проверь исходные данные и выведи основной результат по шагам. Укажи единицы.', 'Calculate the base result step by step and label units.')],
+    [tr('Независимая проверка', 'Independent check'), tr('Независимо пересчитай результат. Проверь знаки, порядок операций, фиксированные и переменные величины.', 'Independently recompute, checking signs, order of operations and fixed versus variable amounts.')],
+    [tr('Альтернативный сценарий', 'Alternative scenario'), tr('Разбери альтернативы и изменения условий. Сравни каждую с базовым вариантом.', 'Work through variations and compare each with the base case.')],
+    [tr('Условия и границы', 'Constraints'), tr('Проверь неоднозначные условия и крайние случаи, которые могут изменить решение.', 'Check ambiguous inputs and boundary cases that change the decision.')],
+  ] : [
+    [tr('Основной вариант', 'Primary approach'), tr('Разбери цель, основные условия и предложи обоснованное решение.', 'Analyze requirements and propose an evidence-based solution.')],
+    [tr('Проверка и альтернативы', 'Review and alternatives'), tr('Ищи независимые подтверждения и опровержения. Проверь ограничения и лучшую альтернативу.', 'Find independent supporting or conflicting evidence, limitations and the best alternative.')],
+    [tr('Практический план', 'Practical plan'), tr('Проверь выполнимость, порядок действий и критерии успеха.', 'Evaluate feasibility, sequence and acceptance criteria.')],
+    [tr('Риски', 'Risks'), tr('Найди неочевидные риски и предложи способы их проверить.', 'Identify subtle risks and ways to verify them.')],
+  ];
+  const listed = String(text).split(/\r?\n/).map(line => /^\s*(?:\d+[.)]|[-*])\s+(.{2,500})\s*$/u.exec(line)?.[1]).filter(Boolean);
+  const lanes = listed.length === size
+    ? listed.map((objective,i) => ({ title: tr('Часть ', 'Part ') + (i+1), objective }))
+    : review.slice(0, size).map(([title, objective]) => ({ title, objective }));
+  return { mode:'multi_lane', text:'', tokensIn:0, tokensOut:0, costUsd:0, lanes };
+}

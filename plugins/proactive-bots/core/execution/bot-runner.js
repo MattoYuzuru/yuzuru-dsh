@@ -1,6 +1,7 @@
 import { withoutGeneratedLinks } from '../remote/local-links.js';
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
 import { ChatLatency } from './chat-latency.js';
+import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
 import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
@@ -55,7 +56,6 @@ const PLUGIN_ROOT_DIR = path.resolve(fileURLToPath(new URL('../..', import.meta.
 const CHAT_NEEDS_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|сесси[ийяю]|посмотри|проверь|найди|поищи|загляни|исследуй|проанализируй|сравни|таблиц|архитектур|бенчмарк|создай\s+(?:\S+\s+){0,2}бот|настрой|переключи|смени\s+модел|почини|исправь|код|файл|репо|гитхаб|github|siyuan|сиян|docker|k8s|kubernetes|unidraw|figma|браузер|сайт|интернет|что\s+ты\s+умеешь|как\s+устроен|память|dendrem|life\s+graph|авторизац|парол|вуз|оценк|дедлайн|lms|погод|новост|бирж|акци|рынок|напомни|напоминалк|вчера|разговор|рисерч|исследован|фич|проект|таймер|check|search|find|inspect|session|create\s+(?:\S+\s+){0,2}bot|compare|table|benchmark|code|file|fix|repair|switch\s+model|what\s+can\s+you\s+do|memory|weather|stock|market|remind|yesterday|grade|university|deadline|timer|research|architecture)/iu;
 
 const CHAT_MULTI_LANE_RE = /(?:в\s+(?:несколько|2|3|4|два|три|четыре)\s+поток|параллельн\p{L}*\s+(?:рисерч|исследован|поток|ветк)|мульти[- ]?(?:лейн|поточ)|multi[- ]?lane|parallel\s+(?:research|streams|tracks)|(?:архитектур|architecture).{20,}|(?:сравни|compare|исследуй|рисерч|исследован|research|аудит|audit).{25,})/iu;
-const NO_PARALLEL_RE = /(?:без\s+(?:параллел|агент|поток)|не\s+(?:надо|нужно|запускай|используй|разбивай|распараллел)|в\s+од(?:ин|ном)\s+поток|single[- ](?:thread|lane)|(?:no|without|do\s+not\s+use)\s+parallel)/iu;
 
 function awaitWithSignal(promise, signal) {
   if (!signal) return promise;
@@ -1041,7 +1041,7 @@ export class BotRunner {
     const brevityDirective = buildBrevityToneDirective({ bot, settings });
     const allowMultiLane = Boolean(!wantsRawJson(prompt) && this.servicesRef?.laneManager && !pinnedRoute
       && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1
-      && CHAT_MULTI_LANE_RE.test(prompt) && !NO_PARALLEL_RE.test(prompt));
+      && CHAT_MULTI_LANE_RE.test(prompt) && !declinesParallel(prompt));
 
     const buildPromptForRoute = async (destRoute) => {
       const memBlockRes = bypassMemory ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
@@ -2210,15 +2210,23 @@ export class BotRunner {
       const intent = chatIntent(prompt, trustedAttachments);
       const webRequired = !noTools && !effectiveDryRun && !attachmentReview && (assignmentStep
         ? assignmentStep.requiresWeb === true : isDirectUser && requiresLiveSearch(prompt));
-      const canPlan = !pin && !trustedAttachments.length && this.servicesRef?.laneManager
-        && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1 && CHAT_MULTI_LANE_RE.test(prompt) && !NO_PARALLEL_RE.test(prompt);
+      const availableForPlanning = !trustedAttachments.length && this.servicesRef?.laneManager
+        && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1 && !declinesParallel(prompt);
+      const canPlan = !pin && availableForPlanning && CHAT_MULTI_LANE_RE.test(prompt);
+      // The owner has already chosen the number of tasks. Do not spend a
+      // second turn asking an LLM to infer the same decision. Reuse the
+      // normal registration, admission, route checks and cost limits below.
+      const ownerPlan = availableForPlanning && twoBeatEnabled && !source && !externalTaint && !sourceTaint
+        && !missionId && triggerKind === 'user_chat' && !assignmentStep && !noTools && !isExternalCliProvider(pin?.provider)
+        && !wantsRawJson(prompt) && directUserRequest && trustedUserText
+        ? explicitParallelPlan(promptOverride) : null;
       // A pinned request never goes to another model just to generate "one moment".
       // For known worker tasks we can publish a local receipt and start immediately.
       const skipReflex = ((intent || webRequired) && !canPlan) || wantsRawJson(prompt)
         || (pin && (isExternalCliProvider(pin.provider) || CHAT_NEEDS_DEEP_RE.test(prompt)));
-      if (twoBeatEnabled && !skipReflex) {
+      if (twoBeatEnabled && (ownerPlan || !skipReflex)) {
         if (progress) progress.stage = 'reply';
-        const recentForFastMessages = !shouldBypassMemory(prompt) && this.repository?.listChatMessages
+        const recentForFastMessages = !ownerPlan && !shouldBypassMemory(prompt) && this.repository?.listChatMessages
           ? (await this.repository.listChatMessages(bot.id, { limit: 12, contextChannel: null }).catch(() => []))
               .filter(m => m && m.runId !== runId && m.text && isConversationTurn(m))
               .filter(m => canReuseChatMessage(m, bot.id, this.servicesRef?.memoryIngestor))
@@ -2234,7 +2242,7 @@ export class BotRunner {
         // A cold voice-engine inventory or an unresponsive reflex provider must not block chat.
         const deadline = AbortSignal.timeout(this.fastBeatTimeoutMs);
         const fastSignal = AbortSignal.any([runController.signal, deadline]);
-        beat1 = await awaitWithSignal(this.runChatFastBeat({
+        beat1 = ownerPlan ?? await awaitWithSignal(this.runChatFastBeat({
           bot, runId, prompt, replyTo, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
           selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
           attachments: trustedAttachments, settings: effectiveSettings, signal: fastSignal,

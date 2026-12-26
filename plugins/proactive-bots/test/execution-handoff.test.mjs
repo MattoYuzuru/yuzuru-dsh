@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as tick } from 'node:timers/promises';
 import { BotRunner, parseDotChatBeatOutput } from '../core/execution/bot-runner.js';
 import { ModelRouter } from '../core/execution/model-router.js';
+import { explicitParallelPlan } from '../core/execution/parallel-plan.js';
 import { LaneManager } from '../core/execution/lane-manager.js';
 import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
 import { CashGuard } from '../core/execution/cash-guard.js';
@@ -129,6 +130,45 @@ test('malformed, duplicate, unsolicited, or explicitly declined lanes cannot cla
   }
   f.runner.fastChatInvoker = () => '{"mode":"multi_lane","lanes":["A"," a "]}\nLaunched';
   assert.equal((await f.runner.runChatFastBeat({ bot: f.bot, prompt: 'parallel research' })).mode, 'ack_then_deep');
+});
+
+test('explicit parallelism recognizes action requests, never quotes, declined work or program examples', () => {
+  for (const [source, count] of [
+    ['Разбери в три потока смету для мероприятия.', 3],
+    ['Проведи сравнение в два потока по этим данным.', 2],
+    ['Запусти 4 субагентов для проверки расчёта.', 4],
+    ['Use 2 parallel workers to plan a trip.', 2],
+    ['Evaluate this in three parallel tracks.', 3],
+  ]) assert.equal(explicitParallelPlan(source)?.lanes?.length, count, source);
+  assert.deepEqual(explicitParallelPlan('Используй 2 агента\n1. Расписание\n2. Бюджет').lanes.map(l => l.objective), ['Расписание', 'Бюджет']);
+  for (const source of ['Напиши программу обработки в два потока', 'Сравни цены в 2 магазинах',
+    'Что значит «запусти 3 субагентов»?', 'Разбери в два потока, но не запускай агентов', 'Use 7 agents',
+    'Split the example into 3 data streams', 'Translate "Use two agents".', 'Explain programming with 3 parallel workers.']) {
+    assert.equal(explicitParallelPlan(source), null, source);
+  }
+});
+
+test('direct trusted requests dispatch the requested task count without an inference for the plan, preserving the worker cap', async () => {
+  let proposals = 0, served = 0;
+  const f = setup({ fastChatInvoker: () => { proposals++; return '{"mode":"direct"}\nreply'; } });
+  f.bot.modelRouting.maxParallelWorkers = 2;
+  const manager = new LaneManager({
+    ...f.services, botRunner: { async invokeIsolatedWorker() { served++; return { summary: 'found' }; } },
+  });
+  f.services.laneManager = manager;
+  const options = { directUserRequest:true, trustedUserText:true };
+  const result = await f.chat('Проведи сравнение в три потока по предоставленным данным.', options);
+  assert.equal(result.beatMode, 'multi_lane');
+  assert.equal(result.laneGroup.lanes.length, 3);
+  assert.equal(proposals, 0);
+  await tick();
+  assert.equal(served, 4);
+  assert.equal((await f.repository.getRun(result.run.id)).status, 'completed');
+  assert.equal(f.cashGuard._reservations.size, 0);
+  const next = await f.chat('Сравни два предложения в одном потоке.', options);
+  assert.notEqual(next.beatMode, 'multi_lane');
+  assert.equal(proposals, 1);
+  manager.dispose();
 });
 
 test('parent run stays executing until lane synthesis and remains cancellable by its original ID', async () => {
