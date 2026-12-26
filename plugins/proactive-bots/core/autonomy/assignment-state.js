@@ -66,6 +66,8 @@ export function validateAssignmentState(raw) {
     && outcomes.has(raw.lastOutcome) && Array.isArray(raw.history));
   return {
     version: 1,
+    ...(/^[a-f0-9]{64}$/.test(raw.requestHash) ? { requestHash: raw.requestHash } : {}),
+    runCount: Number.isSafeInteger(raw.runCount) && raw.runCount >= 0 ? raw.runCount : 0,
     source: raw.source,
     startAt: assignmentDate(raw.startAt),
     cadenceMinutes: cadence(raw.cadenceMinutes),

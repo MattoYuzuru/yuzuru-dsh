@@ -250,3 +250,83 @@ test('three identical partial observations stall further automatic work, with th
   assert.equal(stalled.steps[0].checkpointNote, sample.note);
   assert.equal(stalled.assignment.history.length, 7);
 });
+
+test('retries share one creation across concurrent HTTP requests and cold reopen, new intent conflicts', async t => {
+  const storage = domainStorage();
+  const first = await fixture(t, { storage });
+  const request = { ...spec, requestKey: 'owner-form-session-1' };
+  const results = await Promise.all(Array.from({ length: 64 }, () => first.post(request)));
+  assert.equal(new Set(results.map(m => m.id)).size, 1);
+  assert.equal((await first.repository.listMissions()).length, 1);
+  const completed = await first.run(results[0]);
+  assert.equal(completed.assignment.runCount, 1);
+  await first.feature.dispose();
+  const second = await fixture(t, { storage });
+  assert.deepEqual(await second.post(request), completed);
+  await assert.rejects(second.post({ ...request, objective: 'Different' }), ConflictError);
+  await assert.rejects(second.post({ ...request, requestKey: 'x' }), ValidationError);
+  assert.equal((await second.repository.listMissions()).length, 1);
+});
+
+test('changing the cadence updates the next check and controls cannot rewrite past criteria', async t => {
+  const f = await fixture(t);
+  const m = await f.run(await f.post(spec));
+  f.advance(5);
+  const changed = await f.control(m, 'edit', { cadenceMinutes: 15 });
+  assert.equal(Date.parse(changed.nextCheckAt) - +f.clock(), 10 * 60_000);
+  await assert.rejects(f.control(changed, 'edit', { objective: 'Quietly move the goalposts' }), ConflictError);
+  await assert.rejects(f.control(changed, 'edit', { successCriteria: ['Something unrelated'] }), ConflictError);
+  f.advance(9);
+  await f.run(changed);
+  assert.equal(f.calls.length, 1);
+  f.advance(1);
+  assert.equal((await f.run(changed)).assignment.lastOutcome, 'review');
+  assert.equal(f.calls.length, 2);
+});
+
+test('stage zero suppresses work at a spent daily cap and the normal worker budget gates remain in force', async t => {
+  const f = await fixture(t);
+  f.services.governor.attentionState.getBotSpendUsd = () => 1e4;
+  const deferred = await f.run(await f.post(spec));
+  assert.equal(deferred.assignment.lastOutcome, 'deferred');
+  assert.equal((await f.repository.getRun(deferred.runIds[0])).status, 'preflight_skipped');
+  assert.equal(f.calls.length, 0);
+  assert.ok(Date.parse(deferred.nextCheckAt) > +f.clock());
+  assert.equal(f.services.cashGuard._reservations.size, 0);
+  const g = await fixture(t);
+  await g.repository.saveSettings({ billingPolicy: 'free_only' });
+  const local = await g.run(await g.post(spec));
+  assert.equal(local.assignment.lastOutcome, 'submitted');
+  assert.equal(g.calls[0].route.billingTier ?? g.calls[0].route.billing, 'free_local');
+  const bot = await g.repository.getBot('dot');
+  bot.modelRouting.pinnedRoute = { provider: 'openai', model: 'gpt-6.3-astra' };
+  await g.repository.saveBot(bot, { expectedRevision: bot.revision });
+  const blocked = await g.run(await g.post(spec));
+  assert.equal(blocked.assignment.lastOutcome, 'budget');
+  assert.equal(g.calls.length, 1);
+});
+
+test('deadline during work, and a reset with a late provider, cannot commit a checkpoint', async t => {
+  for (const reset of [false, true]) {
+    const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+    const f = await fixture(t, { worker: async () => { entered.resolve(); await gate.promise; return sample; } });
+    const m = await f.post({ ...spec, deadlineAt: new Date(+f.clock() + 60_000).toISOString() });
+    await f.feature.tick();
+    await entered.promise;
+    if (reset) {
+      await f.feature.reset();
+      await f.repository.wipeAllData();
+    } else f.advance(5);
+    gate.resolve();
+    await f.feature.idle();
+    await new Promise(resolve => setImmediate(resolve));
+    const after = await f.get(m);
+    if (!reset) {
+      assert.equal(after.status, 'paused');
+      assert.equal(after.assignment.lastOutcome, 'deadline');
+    }
+    if (reset) assert.equal(after, null);
+    else assert.equal(after.steps[0].status, 'pending');
+    assert.ok(!f.events.some(e => e.payload?.mission?.steps[0].status === 'done'));
+  }
+});

@@ -1,3 +1,4 @@
+import { computeStateHash } from '../shared/hash.js';
 import { createMissionId, createRunId } from '../shared/ids.js';
 import { ConflictError, DisposedError, NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { requiresLiveSearch } from '../execution/chat-intent.js';
@@ -21,6 +22,7 @@ export function createAssignments(services, overrides = {}) {
   const { repository, killSwitch, botRunner, redactor, eventBus, auditLedger } = services;
   const clock = overrides.clock ?? repository?.clock ?? (() => new Date());
   const tasks = new Map();
+  const creating = new Map();
   let interval = null, sweep = null, generation = 0, disposed = false;
 
   function live(epoch) {
@@ -54,7 +56,31 @@ export function createAssignments(services, overrides = {}) {
     return bot?.status === 'active' ? bot : null;
   }
 
-  async function create(input, proposal, epoch) {
+  // A dropped HTTP response must not start a second schedule. The random form
+  // token is scoped to creation, never a caller-selected mission identifier.
+  async function createOnce(input, epoch) {
+    if (input.requestKey == null) return create(input, false, epoch);
+    if (typeof input.requestKey !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(input.requestKey)) {
+      throw new ValidationError('Invalid assignment request key');
+    }
+    const id = 'msn_a_' + computeStateHash(['assignment', input.requestKey]).slice(0, 32);
+    const hash = computeStateHash([input.requestKey, input.botId, input.title, input.objective,
+      input.successCriteria, input.startAt, input.deadlineAt, input.cadenceMinutes, input.guidance, input.activate]);
+    const replay = m => {
+      if (m.assignment?.requestHash !== hash) throw new ConflictError('Assignment request already used');
+      return m;
+    };
+    if (creating.has(id)) return replay(await creating.get(id));
+    const op = (async () => {
+      const existing = await repository.getMission(id);
+      live(epoch);
+      return existing ? replay(existing) : create(input, false, epoch, id, hash);
+    })();
+    creating.set(id, op);
+    try { return await op; } finally { if (creating.get(id) === op) creating.delete(id); }
+  }
+
+  async function create(input, proposal, epoch, id = createMissionId(), requestHash = null) {
     const botId = assignmentText(input.botId, 128, redactor);
     const bot = await repository.getBot(botId);
     if (!bot || bot.status === 'archived') throw new NotFoundError('Assignment bot unavailable');
@@ -63,11 +89,11 @@ export function createAssignments(services, overrides = {}) {
     const active = !proposal && input.activate === true;
     if (active && bot.status !== 'active') throw new PolicyDeniedError('Assignment requires an active bot');
     return save(markAssignment({
-      ...spec, id: createMissionId(), botId, horizon: 'H3_mission', locality: 'LocalBound',
+      ...spec, id, botId, horizon: 'H3_mission', locality: 'LocalBound',
       status: active ? 'active' : 'draft', nextCheckAt: active ? later(now, startAt) : null,
       steps: stepsFor(spec.successCriteria), currentStepIndex: 0,
       assignment: {
-        version: 1, source: proposal ? 'proposal' : 'owner', startAt, cadenceMinutes,
+        version: 1, requestHash, source: proposal ? 'proposal' : 'owner', startAt, cadenceMinutes,
         activatedAt: active ? now.toISOString() : null, history: [],
         guidance: assignmentText(input.guidance, 1000, redactor, true),
       },
@@ -119,10 +145,17 @@ export function createAssignments(services, overrides = {}) {
         m.steps = stepsFor(spec.successCriteria);
       }
       const rescheduled = startAt !== a.startAt;
+      const cadenceChanged = cadenceMinutes !== a.cadenceMinutes;
       Object.assign(m, spec);
       Object.assign(a, { startAt, cadenceMinutes });
       if (input.guidance !== undefined) a.guidance = assignmentText(input.guidance, 1000, redactor, true);
       if (m.status === 'active' && rescheduled) m.nextCheckAt = later(now, startAt);
+      else if (m.status === 'active' && cadenceChanged) {
+        const previous = a.history.findLast(item => ['progress', 'submitted', 'deferred', 'resumed'].includes(item.outcome));
+        if (previous && previous.outcome !== 'resumed') {
+          m.nextCheckAt = new Date(Math.max(+now, Date.parse(startAt), Date.parse(previous.at) + cadenceMinutes * 60_000)).toISOString();
+        }
+      }
       if (a.pauseUntil && m.deadlineAt && Date.parse(a.pauseUntil) >= Date.parse(m.deadlineAt)) a.pauseUntil = null;
       return save(markAssignment(m, 'revised', now), epoch);
     }
@@ -176,9 +209,10 @@ export function createAssignments(services, overrides = {}) {
         }).catch(() => null);
       }
       live(epoch);
+      const stillAvailable = await available(m.botId);
       const now = clock();
       if (expired(m, now)) stop(m, now, 'deadline');
-      else if (controller.signal.aborted || !await available(m.botId)) stop(m, now, 'interrupted');
+      else if (controller.signal.aborted || !stillAvailable) stop(m, now, 'interrupted');
       else checkpointResult(m, result, now, redactor);
       await save(m, epoch);
     } finally { clearTimeout(timeout); }
@@ -199,6 +233,7 @@ export function createAssignments(services, overrides = {}) {
     try {
       m.assignment.inFlight = { runId, beganAt: now.toISOString() };
       m.runIds = [...m.runIds, runId].slice(-256);
+      m.assignment.runCount++;
       m.nextCheckAt = null;
       const claimed = await save(markAssignment(m, 'started', now, { runId }), epoch);
       live(epoch);
@@ -247,6 +282,7 @@ export function createAssignments(services, overrides = {}) {
     generation++;
     for (const task of tasks.values()) task.controller.abort();
     tasks.clear();
+    creating.clear();
   }
 
   return {
@@ -256,22 +292,23 @@ export function createAssignments(services, overrides = {}) {
       await Promise.all([...tasks.values()].map(task => task.promise));
     },
     async start() {
-      if (interval || disposed) return;
+      if (interval || disposed || !repository?.listMissions) return;
       interval = setInterval(() => { void tick()?.catch(reportError); }, 30_000);
       interval.unref?.();
-      await tick();
+      await tick().catch(reportError);
     },
     async reset() { invalidate(); },
     async dispose() { disposed = true; clearInterval(interval); invalidate(); },
     async handle({ method, query, body = {}, signal }) {
       live(generation);
       signal?.throwIfAborted?.();
+      if (!repository?.listMissions) throw new PolicyDeniedError('Assignment storage unavailable');
       if (method === 'GET') {
         const botId = query?.get('botId') || undefined;
         return { assignments: (await repository.listMissions({ botId })).filter(m => m.assignment) };
       }
-      if (method !== 'POST') throw new ValidationError('Invalid assignment method');
-      return { mission: body.action === 'create' ? await create(body, false, generation) : await control(body, generation) };
+      if (method !== 'POST' || !body || typeof body !== 'object') throw new ValidationError('Invalid assignment method');
+      return { mission: body.action === 'create' ? await createOnce(body, generation) : await control(body, generation) };
     },
     async manageMission(args, caller) {
       const epoch = generation;

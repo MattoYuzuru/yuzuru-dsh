@@ -54,6 +54,7 @@
 
     function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const request = useRef(null);
       const [form, set] = useState(() => ({
         botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
         title: original?.title ?? '', objective: original?.objective ?? '',
@@ -77,14 +78,23 @@
       const criteriaError = criteria.length > 20 || new Set(criteria).size !== criteria.length || criteria.some(s => s.length > 240);
       const valid = !busy && form.botId && form.title.trim() && form.objective.trim() && criteria.length
         && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
-      const submit = activate => save(original, original ? 'edit' : 'create', {
-        botId: form.botId, title: form.title.trim(), objective: form.objective.trim(), successCriteria: criteria,
-        cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
-        startAt: form.start && form.start === dotsLocalDate(original?.assignment.startAt) ? original.assignment.startAt
-          : form.start ? new Date(form.start).toISOString() : null,
-        deadlineAt: form.deadline && form.deadline === dotsLocalDate(original?.deadlineAt) ? original.deadlineAt
-          : form.deadline ? new Date(form.deadline).toISOString() : null,
-      });
+      const submit = activate => {
+        if (!original) {
+          const key = JSON.stringify([form, activate]);
+          if (request.current?.key !== key) request.current = {
+            key, id: globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2).padStart(12, '0'),
+          };
+        }
+        return save(original, original ? 'edit' : 'create', {
+          ...(!original ? { requestKey: request.current.id } : {}),
+          botId: form.botId, title: form.title.trim(), objective: form.objective.trim(), successCriteria: criteria,
+          cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
+          startAt: form.start && form.start === dotsLocalDate(original?.assignment.startAt) ? original.assignment.startAt
+            : form.start ? new Date(form.start).toISOString() : null,
+          deadlineAt: form.deadline && form.deadline === dotsLocalDate(original?.deadlineAt) ? original.deadlineAt
+            : form.deadline ? new Date(form.deadline).toISOString() : null,
+        });
+      };
       const presets = [[60, tr('Hourly', 'Каждый час')], [360, tr('Every 6 h', 'Каждые 6 ч')],
         [1440, tr('Daily', 'Раз в сутки')], [10080, tr('Weekly', 'Раз в неделю')]];
       return h('section', { className: 'dots-card da-stack' },
@@ -171,7 +181,7 @@
           a.guidance ? h('div', { className: 'da-note' }, tr('Guidance · ', 'Уточнение · ') + a.guidance) : null,
           h('div', { className: 'dots-hint' }, [
             tr('Start · ', 'Начало · ') + when(a.startAt), tr('Interval · ', 'Интервал · ') + interval,
-            tr('Runs · ', 'Запуски · ') + m.runIds.length, m.totalUsdSpent ? '$' + Number(m.totalUsdSpent).toFixed(4) : '',
+            tr('Runs · ', 'Запуски · ') + (a.runCount ?? m.runIds.length), m.totalUsdSpent ? '$' + Number(m.totalUsdSpent).toFixed(4) : '',
           ].filter(Boolean).join('   /   ')),
           reviewing ? h('div', { className: 'dots-banner' }, tr(
             'Review each result and its references. The Dot’s report has not been independently verified.',
@@ -300,5 +310,5 @@
     function DotsAutonomySettings({ store, snap, t }) {
       return h(Fragment, null,
         h('section', { className: 'dots-card' }, h(DotsInitiative, { store, snap, t })),
-        h('section', { className: 'dots-card' }, h(DotsDreams, { store, snap, t })));
+        h(DotsDreams, { store, snap, t }));
     }
