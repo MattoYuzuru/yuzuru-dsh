@@ -158,6 +158,7 @@ test('stale executing rows are not live, cancellation suppresses late tool reque
     workerInvoker: args => { start.resolve(args); return end.promise; },
   });
   await r.repository.saveRun({ id: 'stale', botId, triggerKind: 'user_chat', status: 'executing' });
+  await r.repository.appendChatMessage({ botId, role: 'user', runId: 'stale', text: 'Мой старый запрос' });
   const old = await r.primeHandlers.bot_trigger_now({ botId, promptOverride: 'Статус?' });
   assert.match(old.chatMessage.text, /Не могу подтвердить/);
   const request = await send('Проверь отчёт', { async: true });
