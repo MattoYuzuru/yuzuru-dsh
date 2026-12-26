@@ -70,12 +70,17 @@ test('real in-flight requests update the activity line and sparse durable chat, 
   assert.equal(events.filter(e => e.type === 'bot/activity').length, count);
   assert.equal((await r.repository.listRuns()).length, 0);
   assert.equal(calls, 1);
-  for (const name of ['search', 'read_file', 'run_command', 'apply_patch']) {
+  for (const name of ['search', 'read_file', 'some_private_tool', 'find']) {
     advance(31);
     tool(name);
   }
   await flush();
   assert.equal((await chat()).filter(m => m.metadata?.beat === 'progress').length, 3);
+  // Blocked attempts must not appear as observed tool requests.
+  const beforeDenied = events.filter(e => e.type === 'bot/activity').length;
+  assert.equal(tool('run_command').abort, true);
+  assert.equal(tool('apply_patch').abort, true);
+  assert.equal(events.filter(e => e.type === 'bot/activity').length, beforeDenied);
   end.resolve({ summary: 'ok' });
   await until(() => !r.botRunner.chatProgress.size);
   const after = await send('Статус?', { replyTo: reply(status.chatMessage) });

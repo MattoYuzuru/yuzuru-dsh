@@ -24,5 +24,5 @@ export function requiresLiveSearch(prompt) {
 export function isWebRead(name, args) {
   const inner = /^(?:mcp__.*__call(?:_tool)?)$/iu.test(name) ? args?.tool : name;
   return /(?:^|__)(?:search_web|web_search|web_fetch|fetch_web|web_extract|fetch_url|read_url|http_get|browser_(?:navigate|read|open))$/iu.test(inner)
-    || (inner === 'bot_browser' && ['read', 'open'].includes(args?.action ?? args?.op));
+    || (inner === 'bot_browser' && ['read', 'open'].includes(args?.action ?? args?.op ?? 'read'));
 }

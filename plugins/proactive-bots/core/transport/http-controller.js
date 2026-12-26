@@ -1537,36 +1537,21 @@ export class ProactiveBotsHttpController {
         let mediaType = 'application/octet-stream';
         let downloadName = match.slice(id.length + 1) || 'attachment';
         const metaPath = path.join(dir, `${id}.meta.json`);
-        if (!fs.existsSync(metaPath)) {
+        // Require an exact owner and id even when the underlying bytes look valid.
+        let meta;
+        try {
+          const metaStat = fs.lstatSync(metaPath);
+          if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
+            meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+          }
+        } catch { /* Missing or unreadable metadata gives no access. */ }
+        if (meta?.id !== id || !queryBotId || meta.botId !== queryBotId) {
           throw new ProactiveBotsError('Forbidden attachment for this bot', {
-            code: 'proactive_bots/forbidden',
-            status: 403,
+            code: 'proactive_bots/forbidden', status: 403,
           });
         }
-        if (fs.existsSync(metaPath)) {
-          try {
-            const metaStat = fs.lstatSync(metaPath);
-            if (metaStat.isSymbolicLink() || !metaStat.isFile()) throw new ValidationError('Invalid attachment metadata');
-            {
-              const meta = JSON.parse(fs.readFileSync(fs.realpathSync(metaPath), 'utf8'));
-              // C1: Enforce per-bot ownership on GET; never serve an attachment without matching botId metadata.
-              if (meta?.id !== id || !meta?.botId || !queryBotId || meta.botId !== queryBotId) {
-                throw new ProactiveBotsError('Forbidden attachment for this bot', {
-                  code: 'proactive_bots/forbidden',
-                  status: 403,
-                });
-              }
-              if (meta?.mediaType || meta?.mimeType) mediaType = String(meta.mediaType ?? meta.mimeType).toLowerCase();
-              if (meta?.name) downloadName = sanitizeDownloadFilename(meta.name);
-            }
-          } catch (err) {
-            if (err instanceof ProactiveBotsError) throw err;
-            throw new ProactiveBotsError('Forbidden attachment for this bot', {
-              code: 'proactive_bots/forbidden',
-              status: 403,
-            });
-          }
-        }
+        if (meta.mediaType || meta.mimeType) mediaType = String(meta.mediaType ?? meta.mimeType).toLowerCase();
+        if (meta.name) downloadName = sanitizeDownloadFilename(meta.name);
         const bytes = fs.readFileSync(resolved);
         // H5: Verify raster magic bytes match declared image/* MIME — NEVER serve spoofed bytes inline!
         const sniffedMime = sniffRasterImageMime(bytes);
@@ -1662,9 +1647,7 @@ export class ProactiveBotsHttpController {
       }
 
       const previewDataUrl = isVerifiedRaster
-        ? (buffer.length <= INLINE_PREVIEW_MAX_BYTES
-            ? `data:${mediaType};base64,${buffer.toString('base64')}`
-            : `${API_ROUTES.ATTACHMENTS}?id=${encodeURIComponent(id)}&botId=${encodeURIComponent(ownerBotId)}`)
+        ? `${API_ROUTES.ATTACHMENTS}?id=${encodeURIComponent(id)}&botId=${encodeURIComponent(ownerBotId)}`
         : null;
 
       return jsonOk({
