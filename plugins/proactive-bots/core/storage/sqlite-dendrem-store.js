@@ -842,32 +842,37 @@ export class SqliteDendremStore {
     });
   }
 
-  searchEdgesFts(query, { limit = 30, includeRevoked = false } = {}) {
+  searchEdgesFts(query, {
+    limit = 30, includeRevoked = false, allowedCompartments = null, readSlices = null,
+    isLocalRoute = true, promptOnly = false, recentIfEmpty = false,
+  } = {}) {
     const ftsQuery = escapeFtsQuery(query);
-    if (!ftsQuery) return [];
-    const sql = includeRevoked
-      ? `
-        SELECT e.*, bm25(life_edges_fts) AS fts_rank
-        FROM life_edges_fts f
-        JOIN life_edges e ON e.id = f.edge_id
-        WHERE life_edges_fts MATCH ?
-        ORDER BY fts_rank ASC
-        LIMIT ?
-      `
-      : `
-        SELECT e.*, bm25(life_edges_fts) AS fts_rank
-        FROM life_edges_fts f
-        JOIN life_edges e ON e.id = f.edge_id
-        WHERE life_edges_fts MATCH ?
-          AND e.revoked_by IS NULL
-          AND e.valid_to IS NULL
-          AND e.status != 'retracted'
-        ORDER BY fts_rank ASC
-        LIMIT ?
-      `;
-    return this.db.prepare(sql).all(ftsQuery, limit).map(r => ({
+    if (!ftsQuery && !recentIfEmpty) return [];
+    let sql = ftsQuery
+      ? 'SELECT e.*, bm25(life_edges_fts) AS fts_rank FROM life_edges_fts f JOIN life_edges e ON e.id=f.edge_id WHERE life_edges_fts MATCH ?'
+      : 'SELECT e.* FROM life_edges e WHERE 1=1';
+    const params = ftsQuery ? [ftsQuery] : [];
+    if (!includeRevoked) sql += " AND e.revoked_by IS NULL AND e.valid_to IS NULL AND e.status != 'retracted'";
+    if (promptOnly) {
+      sql += " AND e.status NOT IN ('disputed','proposed') AND e.trust_tier != 'T2_PROPOSED' AND e.compartment != 'SECRET_NO_MEMORY' AND e.expired_at IS NULL";
+    }
+    if (!isLocalRoute) sql += " AND e.sync_policy != 'mac_only' AND e.compartment NOT IN ('CONFIDENTIAL_NDA','SECRET_NO_MEMORY')";
+    if (Array.isArray(allowedCompartments)) {
+      if (!allowedCompartments.length) return [];
+      sql += ` AND e.compartment IN (${allowedCompartments.map(() => '?').join(',')})`;
+      params.push(...allowedCompartments);
+    }
+    if (Array.isArray(readSlices) && !readSlices.includes('*')) {
+      sql += ` AND (e.compartment='PUBLIC' OR e.domain_slice IN (${readSlices.map(() => '?').join(',')}))`;
+      params.push(...readSlices);
+    }
+    sql += ' ORDER BY ' + (ftsQuery ? 'fts_rank ASC, ' : '') + 'e.updated_at DESC, e.id LIMIT ?';
+    const rows = this.db.prepare(sql).all(...params, limit);
+    // FTS5 bm25 is negative: more negative is better. Normalize relative to the best hit.
+    const best = Math.abs(Number(rows[0]?.fts_rank || 0));
+    return rows.map(r => ({
       edge: this._hydrateEdge(r),
-      ftsScore: 1 / (1 + Math.abs(Number(r.fts_rank ?? 0))),
+      ftsScore: best ? Math.abs(Number(r.fts_rank)) / best : 0,
     }));
   }
 
@@ -965,7 +970,7 @@ export class SqliteDendremStore {
    * Step 1: Fetch vector candidates from `warm_vectors` JOINed to `life_edges` (2-table SQL join).
    * Step 2: Compute cosine similarity and return hydrated records for ACT-R/trust/ACL rescoring.
    */
-  searchEdgeVectorsTwoTable(queryText, { limit = 25, includeRevoked = false, allowedCompartments = null } = {}) {
+  searchEdgeVectorsTwoTable(queryText, { limit = 25, includeRevoked = false, allowedCompartments = null, candidateIds = null } = {}) {
     const qVec = computeDeterministicEmbedding(queryText);
     let sql = `
       SELECT w.vector_blob, w.salience, e.*
@@ -978,7 +983,13 @@ export class SqliteDendremStore {
       sql += ' AND e.revoked_by IS NULL AND e.valid_to IS NULL AND e.status != ?';
       params.push('retracted');
     }
-    if (Array.isArray(allowedCompartments) && allowedCompartments.length > 0) {
+    if (Array.isArray(candidateIds)) {
+      if (!candidateIds.length) return [];
+      sql += ` AND w.record_id IN (${candidateIds.map(() => '?').join(',')})`;
+      params.push(...candidateIds);
+    }
+    if (Array.isArray(allowedCompartments)) {
+      if (!allowedCompartments.length) return [];
       sql += ` AND w.compartment IN (${allowedCompartments.map(() => '?').join(',')})`;
       params.push(...allowedCompartments);
     }
@@ -1401,6 +1412,7 @@ export class SqliteDendremStore {
       this.db.exec('DELETE FROM life_edges;');
       this.db.exec('DELETE FROM life_edges_fts;');
       this.db.exec('DELETE FROM warm_vectors;');
+      this.db.exec('DELETE FROM cold_archive_index;');
       this.db.exec('DELETE FROM bot_memory_records;');
 
       for (const entity of snap.state.entities ?? []) {

@@ -34,7 +34,8 @@ import {
 } from '../shared/hash.js';
 
 const FUNCTIONAL_EXCLUSIVE_RELATIONS = new Set([
-  'prefers',
+  'name_is',
+  'studies_at',
   'lives_in',
   'works_at',
   'timezone_is',
@@ -88,7 +89,7 @@ export function computeActrRetrieval({
 export function visibleInPrompt(record) {
   if (!record || typeof record !== 'object') return false;
   if (record.trustTier === 'T2_PROPOSED') return false;
-  if (record.status === 'proposed' || record.status === 'retracted') return false;
+  if (record.status === 'proposed' || record.status === 'retracted' || record.status === 'disputed' || record.expiredAt) return false;
   if (record.revokedBy) return false;
   if (record.validTo) return false;
   if (record.compartment === 'SECRET_NO_MEMORY') return false;
@@ -139,10 +140,10 @@ export class DendremService {
     this._botPolicies = new Map(); // botId -> { allowedCompartments, lifeGraphReadSlices, isOwner }
   }
 
-  registerBotAccessProfile(botId, { allowedCompartments = ['PUBLIC', 'INTERNAL'], lifeGraphReadSlices = [], isOwner = false } = {}) {
+  registerBotAccessProfile(botId, { allowedCompartments = ['PUBLIC', 'INTERNAL'], lifeGraphReadSlices = null, isOwner = false } = {}) {
     this._botPolicies.set(botId, {
       allowedCompartments: new Set(allowedCompartments),
-      lifeGraphReadSlices: new Set(lifeGraphReadSlices),
+      lifeGraphReadSlices: lifeGraphReadSlices ? new Set(lifeGraphReadSlices) : null,
       isOwner: Boolean(isOwner),
     });
   }
@@ -197,8 +198,8 @@ export class DendremService {
       }
     }
 
-    // Check domain slice if configured and non-empty
-    if (readSlices && readSlices.size > 0 && record.domainSlice && !readSlices.has('*')) {
+    // An explicit empty list grants no non-public slices.
+    if (readSlices && record.domainSlice && !readSlices.has('*')) {
       if (!readSlices.has(record.domainSlice) && record.compartment !== 'PUBLIC') {
         return false;
       }
@@ -603,9 +604,26 @@ export class DendremService {
     promptOnly = true,
     includeRevokedHistory = false,
     now = this.clock(),
+    isLocalRoute = true,
   } = {}) {
-    const ftsHits = this.store.searchEdgesFts(query, { limit: limit * 3, includeRevoked: includeRevokedHistory });
-    const vecHits = this.store.searchEdgeVectorsTwoTable(query, { limit: limit * 3, includeRevoked: includeRevokedHistory });
+    const cap = Math.max(0, Math.min(100, Math.trunc(Number(limit) || 0)));
+    if (!cap) return [];
+    const policy = this._botPolicies.get(typeof requester === 'string' ? requester : requester?.botId);
+    const owner = requester === 'user' || requester?.isOwner === true;
+    const allowed = requester?.allowedCompartments ?? policy?.allowedCompartments ?? ['PUBLIC', 'INTERNAL'];
+    const slices = requester?.lifeGraphReadSlices ?? policy?.lifeGraphReadSlices;
+    // Filter before LIMIT. A more highly ranked inaccessible note must not crowd out
+    // relevant authorized evidence. A hash collision alone is never evidence.
+    const ftsHits = this.store.searchEdgesFts(query, {
+      limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,
+      allowedCompartments: owner || requester?.maxCompartment ? null : [...allowed],
+      readSlices: !owner && slices ? [...slices] : null,
+      isLocalRoute, promptOnly, recentIfEmpty: !String(query ?? '').trim(),
+    });
+    const vecHits = this.store.searchEdgeVectorsTwoTable(query, {
+      limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,
+      candidateIds: ftsHits.map(h => h.edge.id),
+    });
 
     const byId = new Map();
     for (const h of ftsHits) {
@@ -651,7 +669,7 @@ export class DendremService {
     }
 
     ranked.sort((a, b) => b.score - a.score);
-    return ranked.slice(0, limit);
+    return ranked.slice(0, cap);
   }
 
   /**
@@ -664,7 +682,10 @@ export class DendremService {
     const seen = new Set([startEntityId]);
 
     const startEnt = this.store.getEntityRaw(startEntityId);
-    if (startEnt && this.canRead(requester, startEnt) && (!promptOnly || visibleInPrompt(startEnt))) {
+    if (startEnt && (!this.canRead(requester, startEnt) || (promptOnly && !visibleInPrompt(startEnt)))) {
+      return { entities: [], edges: [] };
+    }
+    if (startEnt) {
       visitedEntities.set(startEnt.id, startEnt);
     }
 
@@ -678,15 +699,13 @@ export class DendremService {
       for (const edge of [...outgoing, ...incoming]) {
         if (!this.canRead(requester, edge)) continue;
         if (promptOnly && !visibleInPrompt(edge)) continue;
-        collectedEdges.set(edge.id, edge);
-
         const nextId = edge.fromEntityId === id ? edge.toEntityId : edge.fromEntityId;
+        const nextEnt = this.store.getEntityRaw(nextId);
+        if (nextEnt && (!this.canRead(requester, nextEnt) || (promptOnly && !visibleInPrompt(nextEnt)))) continue;
+        collectedEdges.set(edge.id, edge);
         if (!seen.has(nextId)) {
           seen.add(nextId);
-          const nextEnt = this.store.getEntityRaw(nextId);
           if (nextEnt) {
-            if (!this.canRead(requester, nextEnt)) continue;
-            if (promptOnly && !visibleInPrompt(nextEnt)) continue;
             visitedEntities.set(nextEnt.id, nextEnt);
           }
           frontier.push({ id: nextId, hop: hop + 1 });
