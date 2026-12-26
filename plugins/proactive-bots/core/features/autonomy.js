@@ -1,10 +1,14 @@
 import { createAssignments } from '../autonomy/assignments.js';
+import { createInitiative } from '../autonomy/initiative.js';
+import { createDreams } from '../autonomy/dreams.js';
 import { ValidationError } from '../shared/errors.js';
 
 export function createFeature(services, overrides = {}) {
   const assignments = createAssignments(services, overrides);
   const areas = new Map([
     ['assignments', assignments],
+    ['dreams', createDreams(services, overrides)],
+    ['initiative', createInitiative(services, overrides)],
   ]);
   const lifecycle = async name => {
     await Promise.all([...areas.values()].map(area => area[name]?.()));
