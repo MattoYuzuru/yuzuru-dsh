@@ -4,6 +4,8 @@
  * HTTPS, without browser headers, response cookies, or any ambient credentials.
  */
 import { setTimeout as delay } from 'node:timers/promises'
+import { lookup } from 'node:dns/promises'
+import { isIPv4 } from 'node:net'
 import { connectWebSocket } from './ws.js'
 import { pinnedRedirectProbe, resolveSafePublicUrl, validateRedirectChain } from './ssrf-guard.js'
 
@@ -20,13 +22,23 @@ const SUPPORTED = {
   XHR: ['application/json', 'text/plain', 'text/html'],
 }
 
-function debuggerEndpoint(baseUrl, websocketUrl) {
-  const base = new URL(baseUrl)
-  const ws = new URL(websocketUrl)
-  // Port 9223 is Steel's dedicated CDP listener in the bundled compose stack.
-  if (ws.protocol !== (base.protocol === 'https:' ? 'wss:' : 'ws:')
-    || ws.hostname !== base.hostname || (ws.port !== base.port && ws.port !== '9223')
-    || ws.username || ws.password || ws.hash) throw new Error('Invalid Steel debugger endpoint')
+// Some self-hosted Steel builds advertise the sidecar's container IPv4
+// instead of its compose name. Resolve only the configured name, never a
+// response-provided hostname. A matching numeric WS endpoint stays pinned.
+export async function debuggerEndpoint(baseUrl, websocketUrl, resolveHost = lookup) {
+  const base = URL.parse(baseUrl)
+  const ws = URL.parse(websocketUrl)
+  const deny = () => { throw new Error('Invalid Steel debugger endpoint') }
+  if (!base || !ws || !['http:', 'https:'].includes(base.protocol)
+    || ws.protocol !== (base.protocol === 'https:' ? 'wss:' : 'ws:')
+    || (ws.port !== base.port && ws.port !== '9223')
+    || ws.username || ws.password || ws.hash) deny()
+  if (ws.hostname === base.hostname) return ws.href
+  if (base.origin !== 'http://steel-browser:3000' || !isIPv4(ws.hostname)
+    || !/^(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(ws.hostname)) deny()
+  let records
+  try { records = await resolveHost(base.hostname, { all: true, verbatim: true }) } catch { deny() }
+  if (!Array.isArray(records) || !records.some(r => r?.family === 4 && r.address === ws.hostname)) deny()
   return ws.href
 }
 
@@ -77,7 +89,7 @@ function openProtocol(ws, signal, onEvent) {
 }
 
 export async function renderPublicText({ url, assertUrl, signal, baseUrl, websocketUrl, dnsLookup, request = pinnedRedirectProbe }) {
-  const endpoint = debuggerEndpoint(baseUrl, websocketUrl)
+  const endpoint = await debuggerEndpoint(baseUrl, websocketUrl)
   const origin = new URL(url).origin
   const check = candidate => {
     signal.throwIfAborted()
