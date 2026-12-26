@@ -721,24 +721,24 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
   assert.match(defaultChatText, /Prime/);
   assert.match(defaultChatText, /Какая модель под тобой/);
   assert.match(defaultChatText, /Обсудили модели STT\/TTS/);
-  assert.doesNotMatch(defaultChatText, /Пока нет специалистов/);
+  assert.doesNotMatch(defaultChatText, /Создайте бота с нуля или выберите шаблон/);
 
   // Right panel Fleet folder shows DSH Start-panel style capsules & Kill Switch
   store.state.rightPanelOpen = true;
   store.state.rightPanelMode = 'chats';
   store.state.chatFolder = 'fleet';
   const fleetPanelText = flattenTreeText(plugin.DotsStudioPage({ store, t })).join(' ');
-  assert.match(fleetPanelText, /Стоп-кран/);
-  assert.match(fleetPanelText, /Граф жизни/);
-  assert.match(fleetPanelText, /Облачный мост и синхронизация/);
+  assert.match(fleetPanelText, /Приостановить всех/);
+  assert.match(fleetPanelText, /Общая память/);
+  assert.match(fleetPanelText, /Синхронизация/);
 
   // Right panel Bot Profile mode -> Activity (grouped by day), Memory, and Customize (L4 invariant + Mascot + Self-Repair)
   store.state.rightPanelMode = 'profile';
   store.state.profileTab = 'customize';
   const profileCustomizeText = flattenTreeText(plugin.DotsStudioPage({ store, t })).join(' ');
-  assert.match(profileCustomizeText, /жёсткий инвариант безопасности/);
+  assert.match(profileCustomizeText, /Для критичных действий всегда нужно ваше согласие/);
   assert.match(profileCustomizeText, /Аватар/);
-  assert.match(profileCustomizeText, /Архитектурное самоисправление/);
+  assert.match(profileCustomizeText, /Исправить ошибку в Dots/);
 
   // Procedural Mascot Avatar SVG renders cleanly for multiple styles
   const mascotSvg = plugin.BotMascotAvatar({ bot: { id: 'bot_prime', avatarSeed: 'akira-1', avatarStyle: 'akira_shades' }, size: 48 });
@@ -765,10 +765,10 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
     const text = flattenTreeText(plugin.DotsStudioPage({ store, t })).join(' ');
     assert.ok(text.length > 20, `Global view "${view}" rendered non-empty content`);
     if (view === 'approvals') {
-      assert.match(text, /Вызвано после чтения внешнего недоверенного контента/);
+      assert.match(text, /Бот прочитал данные из непроверенного источника/);
     }
     if (view === 'cloud') {
-      assert.match(text, /Очередь локального моста/);
+      assert.match(text, /Задачи, которые ждут подключения устройства/);
     }
   }
 
@@ -776,11 +776,11 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
   const settingsText = flattenTreeText(plugin.DotsSettingsPage({ store, t, view: 'full' })).join(' ');
   assert.match(settingsText, /Модели/);
   assert.match(settingsText, /CashGuard/);
-  assert.match(settingsText, /Интеграции и экземпляр/);
-  assert.match(settingsText, /URL облачного моста/);
-  assert.match(settingsText, /Помощник LMS/);
-  assert.match(settingsText, /Область MCP/);
-  assert.match(settingsText, /Собственный каталог моделей/);
+  assert.match(settingsText, /Подключения/);
+  assert.match(settingsText, /Адрес облачного моста/);
+  assert.match(settingsText, /Учебный портал \(LMS\)/);
+  assert.match(settingsText, /Серверы MCP/);
+  assert.match(settingsText, /Свой каталог моделей/);
   assert.match(settingsText, /DSH_DOTS_DATA_DIR/);
   assert.doesNotMatch(settingsText, /\b10\.\d+\.\d+\.\d+:\d{2,5}\b/);
 

@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const src = new URL('../client/src/', import.meta.url);
+const read = file => readFileSync(new URL(file, src), 'utf8');
+const locale = lang => JSON.parse(read('../../locale/' + lang + '.json')).ui;
+const en = locale('en');
+const ru = locale('ru');
+
+test('both Dots languages include all static UI labels and matching template arguments', () => {
+  const keys = Object.keys(en).sort();
+  assert.deepEqual(Object.keys(ru).sort(), keys);
+  for (const key of keys) {
+    const params = text => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+    assert.deepEqual(params(ru[key]), params(en[key]), key);
+    assert.doesNotMatch(en[key], /[а-яё]/iu, key);
+  }
+  for (const file of readdirSync(src).filter(f => f.endsWith('.js'))) {
+    for (const [, key] of read(file).matchAll(/\b(?:t|tr)\(['"]([\w.]+)['"]\)/g)) {
+      assert.ok(Object.hasOwn(en, key), file + ': ' + key);
+    }
+  }
+});
+
+// Render the modular source with just the host boundaries stubbed. State slots
+// survive local rerenders so a language change exercises the same draft.
+function renderFixture() {
+  const state = [];
+  let cursor = 0;
+  const calls = [];
+  const store = {
+    state: {
+      interfaceLanguage: 'ru', settings: { revision: 1, integrations: { mcp: { defaultServers: ['first'] } } },
+      routing: { routes: [{ provider: 'example', model: 'test', billing: 'SUB' }] },
+      call: {}, bots: [{ id: 'bot_prime' }], botDetailsById: {},
+    },
+    setPreviewAppearance() {},
+    async saveSettings(patch) { calls.push(structuredClone(patch)); },
+    async switchRouting(body) { calls.push(structuredClone(body)); },
+    async loadBotRuntime() {},
+  };
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
+      return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+    },
+    useMemo: fn => fn(),
+    useEffect() {},
+  };
+  const fixture = {
+    en, ru, require: () => react, structuredClone, useStore: s => s.state,
+    resolveDotsTranslator: s => key => ({ en, ru })[s.state.interfaceLanguage][key],
+    dotsBillingLabel: (t, value) => t('billing.badge.' + value),
+    CallMicrophonePreference: 'microphone', DotsResponsiveness: 'speed', DotsLanguagePicker: 'language',
+    Switch: 'switch', SettingsMarkdown: 'markdown', Segmented: 'segmented',
+  };
+  const parts = ['01-constants.js', '02-helpers.js', '02b-mascots.js', '05b-onboarding-rhythm-auth.js', '07-global-views.js'];
+  const settings = read('11-header-settings-mount.js').split('function DotsToast')[0];
+  const ui = runInNewContext(parts.map(read).join('\n') + '\n' + settings
+    + '\n({ DotsSettingsPage, MarineSpeciesPicker, dotsValueLabel })', fixture);
+  const render = () => {
+    cursor = 0;
+    const tree = ui.DotsSettingsPage({ store, view: 'page' });
+    const nodes = [];
+    function collect(node) {
+      if (!node?.type) return;
+      nodes.push(node);
+      for (const child of node.children) collect(child);
+    }
+    collect(tree);
+    return {
+      tree, nodes,
+      button: name => nodes.find(n => n.type === 'button' && n.children.includes(name)),
+      control: name => nodes.find(n => n.props['aria-label'] === name),
+    };
+  };
+  return { render, store, calls, ui };
+}
+
+test('invalid model JSON blocks saving, survives a language and revision change, and can be discarded', () => {
+  const { render, store } = renderFixture();
+  const first = render();
+  assert.equal(first.tree.props.lang, 'ru');
+  assert.ok(first.nodes.some(n => n.type === 'markdown' && n.props.text.includes('DSH_DOTS_DATA_DIR')));
+  first.control(ru['settings.modelCatalog']).props.onChange({ target: { value: '[{' } });
+  assert.equal(render().button(ru['actions.save']).props.disabled, true);
+  store.state.settings.revision++;
+  store.state.interfaceLanguage = 'en';
+  const after = render();
+  assert.equal(after.tree.props.lang, 'en');
+  assert.equal(after.control(en['settings.modelCatalog']).props.value, '[{');
+  assert.ok(after.nodes.some(n => n.props.role === 'alert' && n.children.includes(en['settings.catalogInvalid'])));
+  after.button(en['actions.discard']).props.onClick();
+  assert.equal(render().control(en['settings.modelCatalog']).props.value, '[]');
+  assert.equal(render().button(en['actions.save']).props.disabled, true);
+});
+
+test('settings save merges typed lists with live integrations and never replays stale accounting data', async () => {
+  const { render, store, calls } = renderFixture();
+  const servers = ru['settings.mcpDefaultServers'];
+  render().control(servers).props.onChange({ target: { value: 'first, ' } });
+  assert.equal(render().control(servers).props.value, 'first, ');
+  render().control(servers).props.onChange({ target: { value: 'first, second' } });
+  store.state.settings.integrations.mcp.excludedServers = ['third'];
+  store.state.settings.dailySpendLedger = { current: 3 };
+  await render().button(ru['actions.save']).props.onClick();
+  assert.deepEqual(calls, [{ integrations: { mcp: { defaultServers: ['first', 'second'], excludedServers: ['third'] } } }]);
+  assert.equal(render().button(ru['actions.save']).props.disabled, true);
+});
+
+test('chat model selection preserves provider and model without forcing effort', async () => {
+  const { render, calls } = renderFixture();
+  const select = render().control(ru['settings.defaultChatModel']);
+  assert.ok(select.children.some(n => n?.children?.includes('test · Подписка')));
+  await select.props.onChange({ target: { value: 'example/test' } });
+  assert.deepEqual(calls[0], { action: 'pin', botId: 'bot_prime', target: { provider: 'example', model: 'test' } });
+});
+
+test('dynamic palette labels, automatic avatar choice and server status values are localized', () => {
+  const { ui } = renderFixture();
+  for (const dict of [en, ru]) {
+    const t = key => { assert.ok(Object.hasOwn(dict, key), key); return dict[key]; };
+    const picker = ui.MarineSpeciesPicker({ allowAuto: true, styleValue: 'auto', paletteValue: 'sapphire', t });
+    const automatic = picker.children[0].children[0];
+    assert.equal(automatic.props['aria-pressed'], true);
+    assert.equal(automatic.children[0].props.style, 'auto');
+    const swatches = picker.children[1].children[0].children;
+    assert.equal(swatches.filter(n => n.props['aria-pressed']).length, 1);
+    assert.equal(swatches[0].props['aria-label'], dict['palette.sapphire']);
+    assert.equal(ui.dotsValueLabel(t, 'audit', 'approved_by_user'), dict['audit.approved_by_user']);
+    assert.equal(ui.dotsValueLabel(t, 'cloud.capability', 'third_party.tool'), 'third_party.tool');
+  }
+});

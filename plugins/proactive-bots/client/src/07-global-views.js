@@ -2,6 +2,12 @@
     // Global Fleet Views: Inbox, Approvals, Life Graph, Cloud Bridge, Audit/CashGuard
     // -------------------------------------------------------------------------
 
+    // Unknown values can come from other plugins. Keep their identifiers visible.
+    function dotsValueLabel(t, prefix, value) {
+      const key = prefix + '.' + value;
+      return Object.hasOwn(en, key) ? t(key) : String(value ?? '');
+    }
+
     function GlobalViewTopbar({ title, store, snap, t, actions = null }) {
       return h('header', { className: 'dots-chat-topbar' },
         h('div', { className: 'dots-chat-topbar-left' },
@@ -37,10 +43,10 @@
             value: levelFilter,
             options: [
               { value: 'ALL', label: t('inbox.filterAll') },
-              { value: 'I4', label: 'I4' },
-              { value: 'I3', label: 'I3' },
-              { value: 'I2', label: 'I2' },
-              { value: 'I1', label: 'I1' },
+              { value: 'I4', label: t('initiative.I4') },
+              { value: 'I3', label: t('initiative.I3') },
+              { value: 'I2', label: t('initiative.I2') },
+              { value: 'I1', label: t('initiative.I1') },
             ],
             onChange: setLevelFilter,
           })),
@@ -53,10 +59,10 @@
                 return h('article', { key: env.id, className: 'dots-feed-item' },
                   h('div', { className: 'dots-card-head' },
                     h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 } },
-                      h(Badge, { tone }, env.level || 'I2'),
+                      h(Badge, { tone }, dotsValueLabel(t, 'initiative', env.level || 'I2')),
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
                       h('span', null, env.title)),
-                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt))),
+                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt, t))),
                   h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: env.botId }),
                   h(DeliveryReactionBar, { envelope: env, store, t }));
               })),
@@ -77,7 +83,7 @@
           if (decision === 'approved' && needsStepUp) {
             const challenge = await store.requestStepUp(id);
             stepUpToken = challenge?.stepUpToken ?? null;
-            if (!stepUpToken) throw new Error('Step-up challenge unavailable');
+            if (!stepUpToken) throw new Error(t('approvals.stepUpUnavailable'));
           }
           await store.decideApproval(id, decision, notes[id] || '', { stepUpToken });
         } catch (err) {
@@ -113,11 +119,12 @@
                     : null,
                   h('div', { className: 'dots-card-head' },
                     h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
-                      h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, ap.riskTier || 'L3'),
+                      h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, dotsValueLabel(t, 'risk', ap.riskTier || 'L3')),
                       ap.stepUpRequired ? h(Badge, { tone: 'error' }, h(SmallIcon, { kind: 'lock', size: 11 }), t('approvals.stepUp')) : null,
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
-                      h('strong', null, ap.title || ap.actionType)),
-                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt))),
+                      h('strong', null, !ap.title || ap.title === ap.actionType || ap.title === ap.riskTier + ': ' + ap.actionType
+                        ? dotsValueLabel(t, 'audit.action', ap.actionType) : ap.title)),
+                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
                   ap.status === 'pending'
@@ -139,6 +146,7 @@
                               className: 'dots-input',
                               style: { flex: '1 1 200px' },
                               placeholder: t('approvals.notePlaceholder'),
+                              'aria-label': t('approvals.notePlaceholder'),
                               value: notes[ap.id] || '',
                               onChange: e => setNotes(prev => ({ ...prev, [ap.id]: e.target.value })),
                             }),
@@ -155,7 +163,7 @@
                             }, h(SmallIcon, { kind: 'close', size: 13 }), t('actions.reject'))));
                       })()
                     : h('div', { className: 'dots-actions' },
-                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, ap.status),
+                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, dotsValueLabel(t, 'approvalStatus', ap.status)),
                         ap.decisionNote ? h('span', { className: 'dots-hint' }, ap.decisionNote) : null));
               })),
       );
@@ -188,6 +196,8 @@
       );
 
       const graph = useMemo(() => buildLifeGraphLayout(filtered, 600, 250), [filtered]);
+      const relatedLabel = id => graph.nodes.find(n => n.id === id)?.label || id;
+      const relationLabel = relation => relation === 'related_to' ? t('lifeGraph.related') : relation;
       const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? graph.nodes[0] ?? null;
       const connectedEdges = useMemo(
         () => (selectedNode ? graph.edges.filter(e => e.from === selectedNode.id || e.to === selectedNode.id) : []),
@@ -198,15 +208,19 @@
 
       const saveFact = async () => {
         if (!factName.trim()) return;
-        await store.addLifeGraphFact({
-          canonicalName: factName,
-          summary: factSummary,
-          compartment: factComp,
-          trustTier: 'T0_USER_EXPLICIT',
-        }).catch(err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
-        setFactName('');
-        setFactSummary('');
-        setAddingFact(false);
+        try {
+          await store.addLifeGraphFact({
+            canonicalName: factName,
+            summary: factSummary,
+            compartment: factComp,
+            trustTier: 'T0_USER_EXPLICIT',
+          });
+          setFactName('');
+          setFactSummary('');
+          setAddingFact(false);
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+        }
       };
 
       const handleClearAll = async () => {
@@ -241,13 +255,14 @@
               className: 'dots-input',
               style: { width: 'min(280px, 100%)' },
               placeholder: t('lifeGraph.searchPlaceholder'),
+              'aria-label': t('lifeGraph.searchPlaceholder'),
               value: query,
               onChange: e => setQuery(e.target.value),
               onKeyDown: e => { if (e.key === 'Enter') runSearch(); },
             }),
-            h('select', { className: 'dots-select', style: { width: 170 }, value: compartment, onChange: e => setCompartment(e.target.value) },
+            h('select', { className: 'dots-select', style: { width: 170 }, 'aria-label': t('lifeGraph.compartment'), value: compartment, onChange: e => setCompartment(e.target.value) },
               h('option', { value: 'ALL' }, t('lifeGraph.allCompartments')),
-              ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, c)))),
+              ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, dotsValueLabel(t, 'compartment', c))))),
           filtered.length > 0
             ? h('button', {
                 type: 'button',
@@ -263,8 +278,8 @@
                 h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'plus', size: 13 }), t('lifeGraph.addFact')),
                 h('div', { className: 'dots-grid-2' },
                   h('input', { className: 'dots-input', placeholder: t('lifeGraph.factName'), value: factName, onChange: e => setFactName(e.target.value) }),
-                  h('select', { className: 'dots-select', value: factComp, onChange: e => setFactComp(e.target.value) },
-                    ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, c)))),
+                  h('select', { className: 'dots-select', 'aria-label': t('lifeGraph.compartment'), value: factComp, onChange: e => setFactComp(e.target.value) },
+                    ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, dotsValueLabel(t, 'compartment', c))))),
                 h('textarea', { className: 'dots-textarea', style: { minHeight: 60, fontFamily: 'inherit' }, placeholder: t('lifeGraph.factSummary'), value: factSummary, onChange: e => setFactSummary(e.target.value) }),
                 h('div', { className: 'dots-actions', style: { justifyContent: 'flex-end' } },
                   h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm', onClick: () => setAddingFact(false) }, t('actions.cancel')),
@@ -285,7 +300,7 @@
               graph.nodes.length === 0
                 ? h('div', { className: 'dots-hint' }, t('lifeGraph.graphEmpty'))
                 : h('div', { className: 'dots-graph-box' },
-                    h('svg', { viewBox: `0 0 ${graph.width} ${graph.height}`, width: '100%', height: 230, role: 'img', 'aria-label': t('lifeGraph.graphTitle') },
+                    h('svg', { viewBox: `0 0 ${graph.width} ${graph.height}`, width: '100%', height: 230, role: 'group', 'aria-label': t('lifeGraph.graphTitle') },
                       ...graph.edges.map((e) => {
                         const isConnected = selectedNode && (e.from === selectedNode.id || e.to === selectedNode.id);
                         const showLabel = hoveredEdgeId === e.id || isConnected;
@@ -310,7 +325,7 @@
                                 fontWeight: 500,
                                 fill: 'var(--dsw-alias-label-secondary)',
                                 textAnchor: 'middle',
-                              }, e.relation)
+                              }, relationLabel(e.relation))
                             : null);
                       }),
                       ...graph.nodes.map((n) => {
@@ -323,6 +338,10 @@
                         return h('g', {
                           key: n.id,
                           className: 'dots-graph-node',
+                          role: 'button', tabIndex: 0, 'aria-pressed': isSel, 'aria-label': n.label,
+                          onKeyDown: e => {
+                            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedNodeId(n.id); }
+                          },
                           onClick: () => setSelectedNodeId(n.id),
                         },
                           h('circle', {
@@ -346,8 +365,8 @@
                 ? h(Fragment, null,
                     h('div', { style: { fontWeight: 600, fontSize: 15 } }, selectedNode.raw?.canonicalName || selectedNode.label),
                     h('div', { className: 'dots-actions' },
-                      h(Badge, { tone: tierTone(selectedNode.raw || selectedNode) }, selectedNode.trustTier),
-                      h(Badge, { tone: 'neutral' }, selectedNode.compartment),
+                      h(Badge, { tone: tierTone(selectedNode.raw || selectedNode) }, dotsValueLabel(t, 'memory', selectedNode.trustTier)),
+                      h(Badge, { tone: 'neutral' }, dotsValueLabel(t, 'compartment', selectedNode.compartment)),
                       selectedNode.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null),
                     selectedNode.summary || selectedNode.raw?.summary
                       ? h('div', { className: 'dots-hint' }, selectedNode.summary || selectedNode.raw.summary)
@@ -356,7 +375,7 @@
                       ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 } },
                           h('span', { className: 'dots-label' }, t('lifeGraph.relationsTitle')),
                           ...connectedEdges.map(ed => h('div', { key: ed.id, className: 'dots-hint', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
-                            h('span', null, `${ed.from === selectedNode.id ? '→' : '←'} ${ed.relation} (${ed.from === selectedNode.id ? ed.to : ed.from})`),
+                            h('span', null, `${ed.from === selectedNode.id ? '→' : '←'} ${relationLabel(ed.relation)} (${relatedLabel(ed.from === selectedNode.id ? ed.to : ed.from)})`),
                             ed.trustTier === 'T2_PROPOSED'
                               ? h('button', { type: 'button', className: 'dots-btn dots-btn-primary dots-btn-sm', onClick: () => void store.confirmT2(ed.id, 'edge') }, t('actions.confirmMemory'))
                               : null)))
@@ -387,10 +406,10 @@
                   return h('div', { key: item.id, className: 'dots-visual-card' },
                     h('div', { className: 'dots-card-head' },
                       h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                        h(Badge, { tone: tierTone(item) }, item.trustTier || 'T1_VERIFIED_LOCAL'),
+                        h(Badge, { tone: tierTone(item) }, dotsValueLabel(t, 'memory', item.trustTier || 'T1_VERIFIED_LOCAL')),
                         item.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
-                        h(Badge, { tone: 'neutral' }, item.compartment || 'INTERNAL'),
-                        h('strong', { style: { fontSize: 12.5 } }, item.canonicalName || item.relation || item.id)),
+                        h(Badge, { tone: 'neutral' }, dotsValueLabel(t, 'compartment', item.compartment || 'INTERNAL')),
+                        h('strong', { style: { fontSize: 12.5 } }, item.canonicalName || relationLabel(item.relation) || item.id)),
                       h('div', { className: 'dots-actions' },
                         isQuarantined
                           ? h('button', {
@@ -412,7 +431,7 @@
     function CloudSyncView({ store, snap, t }) {
       const cloud = snap.cloud;
       const transportLabel = cloud.transport && cloud.transport !== 'offline'
-        ? String(cloud.transport)
+        ? dotsValueLabel(t, 'cloud.transport', cloud.transport)
         : t('cloud.offline');
 
       return h(Fragment, null,
@@ -448,13 +467,13 @@
                   cloud.bridgeOnline ? t('cloud.online') : t('cloud.offline'))),
               h('div', { className: 'dots-label' }, t('cloud.capabilities')),
               h('div', { className: 'dots-actions' },
-                ...(cloud.bridgeCapabilities ?? []).map(cap => h(Badge, { key: cap, tone: 'neutral' }, cap)))),
+                ...(cloud.bridgeCapabilities ?? []).map(cap => h(Badge, { key: cap, tone: 'neutral' }, dotsValueLabel(t, 'cloud.capability', cap))))),
 
             h('section', { className: 'dots-card' },
               h('div', { className: 'dots-card-head' },
                 h('h3', { className: 'dots-card-title' }, t('cloud.syncSchedule')),
                 h(Badge, { tone: 'accent' }, t('cloud.scheduleBadge'))),
-              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt) : t('cloud.never')}`),
+              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt, t) : t('cloud.never')}`),
               h('div', { className: 'dots-hint' }, `${t('cloud.outboxPending')}: ${cloud.outboxCount ?? 0}`))),
 
           h('section', { className: 'dots-card' },
@@ -466,7 +485,7 @@
               : cloud.waitingLocalBridge.map((item, i) => h('div', { key: item.id || i, className: 'dots-visual-card' },
                   h('div', { className: 'dots-card-head' },
                     h('strong', null, item.title || item.missionId || item.id),
-                    h(Badge, { tone: 'warn' }, item.requiredCapability || 'waiting_local_bridge')),
+                    h(Badge, { tone: 'warn' }, item.requiredCapability ? dotsValueLabel(t, 'cloud.capability', item.requiredCapability) : t('cloud.waiting'))),
                   item.objective ? h('div', { className: 'dots-hint' }, item.objective) : null)))),
       );
     }
@@ -477,13 +496,13 @@
       const [taintedOnly, setTaintedOnly] = useState(false);
 
       const dailyUsd = Number(snap.routing.dailyCashUsd ?? 0) || 0;
-      const softCap = Number(snap.settings?.globalSoftCapDailyUsd ?? 1.0) || 1.0;
-      const hardCap = Math.max(0.01, Number(snap.settings?.globalMaxUsdPerDay ?? 5.0) || 5.0);
-      const pct = Math.min(100, Math.round((dailyUsd / hardCap) * 100));
-      const softPct = Math.min(100, Math.round((softCap / hardCap) * 100));
+      const softCap = Math.max(0, Number(snap.settings?.globalSoftCapDailyUsd ?? 1));
+      const hardCap = Math.max(0, Number(snap.settings?.globalMaxUsdPerDay ?? 5));
+      const pct = hardCap ? Math.min(100, Math.round((dailyUsd / hardCap) * 100)) : 100;
+      const softPct = hardCap ? Math.min(100, Math.round((softCap / hardCap) * 100)) : 0;
       const meterTone = dailyUsd >= hardCap ? 'is-err' : (dailyUsd >= softCap ? 'is-warn' : 'is-ok');
 
-      const chainValid = snap.audit.chainVerification?.valid !== false;
+      const chainValid = snap.audit.chainVerification?.valid;
       const filteredEvents = useMemo(() => {
         return (snap.audit.events ?? []).filter((ev) => {
           if (botFilter && ev.botId !== botFilter) return false;
@@ -500,7 +519,7 @@
           snap,
           t,
           actions: h(Fragment, null,
-            h(Badge, { tone: chainValid ? 'success' : 'error' },
+            chainValid == null ? h(Badge, { tone: 'neutral' }, t('security.chainUnknown')) : h(Badge, { tone: chainValid ? 'success' : 'error' },
               h(SmallIcon, { kind: chainValid ? 'check' : 'alert', size: 12 }),
               chainValid ? t('security.chainVerified') : t('security.chainBroken')),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => { void store.loadAudit({ botId: botFilter }); void store.loadRouting(); } },
@@ -522,8 +541,8 @@
 
           // Routing Matrix
           snap.routing.matrix
-            ? h('section', { className: 'dots-card' },
-                h('h3', { className: 'dots-card-title' }, t('audit.routingMatrix')),
+            ? h('details', { className: 'dots-details' },
+                h('summary', null, t('audit.routingMatrix')),
                 h('pre', { className: 'dots-pre' }, snap.routing.matrix))
             : null,
 
@@ -531,12 +550,12 @@
           h('section', { className: 'dots-card' },
             h('div', { className: 'dots-card-head' },
               h('div', { className: 'dots-actions' },
-                h('select', { className: 'dots-select', style: { width: 170 }, value: botFilter, onChange: e => setBotFilter(e.target.value) },
+                h('select', { className: 'dots-select', style: { width: 170 }, 'aria-label': t('audit.filterAllBots'), value: botFilter, onChange: e => setBotFilter(e.target.value) },
                   h('option', { value: '' }, t('audit.filterAllBots')),
                   ...snap.bots.map(b => h('option', { key: b.id, value: b.id }, b.name))),
-                h('select', { className: 'dots-select', style: { width: 130 }, value: tierFilter, onChange: e => setTierFilter(e.target.value) },
+                h('select', { className: 'dots-select', style: { width: 190 }, 'aria-label': t('audit.filterAllTiers'), value: tierFilter, onChange: e => setTierFilter(e.target.value) },
                   h('option', { value: '' }, t('audit.filterAllTiers')),
-                  ...RISK_TIERS.map(rt => h('option', { key: rt, value: rt }, rt))),
+                  ...RISK_TIERS.map(rt => h('option', { key: rt, value: rt }, dotsValueLabel(t, 'risk', rt)))),
                 h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' } },
                   h('input', { type: 'checkbox', checked: taintedOnly, onChange: e => setTaintedOnly(e.target.checked) }),
                   t('audit.taintedOnly')))),
@@ -548,12 +567,12 @@
                     h('div', { className: 'dots-card-head' },
                       h('div', { className: 'dots-actions' },
                         h('code', { className: 'dots-inline-code' }, `#${ev.seq}`),
-                        h(Badge, { tone: ev.riskTier === 'L4' ? 'error' : (ev.riskTier === 'L3' ? 'warn' : 'neutral') }, ev.riskTier),
-                        h(Badge, { tone: decTone }, ev.policyDecision),
-                        ev.tainted ? h(Badge, { tone: 'error' }, 'T3') : null,
-                        h('strong', { style: { fontSize: 12 } }, ev.actionType)),
+                        h(Badge, { tone: ev.riskTier === 'L4' ? 'error' : (ev.riskTier === 'L3' ? 'warn' : 'neutral') }, dotsValueLabel(t, 'risk', ev.riskTier)),
+                        h(Badge, { tone: decTone }, dotsValueLabel(t, 'audit', ev.policyDecision)),
+                        ev.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
+                        h('strong', { title: ev.actionType, style: { fontSize: 12 } }, dotsValueLabel(t, 'audit.action', ev.actionType))),
                       h('span', { className: 'dots-hint' },
-                        `${formatDateTime(ev.timestamp)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
+                        `${formatDateTime(ev.timestamp, t)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
                     h('div', { className: 'dots-hint' }, ev.redactedSummary));
                 }))),
       );

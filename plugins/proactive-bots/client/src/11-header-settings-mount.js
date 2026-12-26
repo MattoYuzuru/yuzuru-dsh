@@ -1,97 +1,114 @@
-    // -------------------------------------------------------------------------
-    // Native Plugin Settings, Toast & Cordis Mount
-    // -------------------------------------------------------------------------
-
+    // Native plugin preferences. Keep edits separate from live settings. A refresh
+    // (including a background spending update) must not overwrite unfinished input.
     function DotsSettingsPage({ store, t, view }) {
       const snap = useStore(store);
-      const [draft, setDraft] = useState(() => structuredClone(snap.settings));
+      t = resolveDotsTranslator(store, t);
+      const [changes, setChanges] = useState({});
+      const [integrationChanges, setIntegrationChanges] = useState({});
+      const [catalogInput, setCatalogInput] = useState(null);
       const [saving, setSaving] = useState(false);
       const [switchingModel, setSwitchingModel] = useState(false);
-      const [catalogText, setCatalogText] = useState(() => JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
-      const [catalogError, setCatalogError] = useState('');
       const [resetArmed, setResetArmed] = useState(false);
       const [resetting, setResetting] = useState(false);
-      const baselineRef = useRef(snap.settings ?? null);
-
-      useEffect(() => {
-        if (!snap.settings) return;
-        const previousBaseline = baselineRef.current;
-        baselineRef.current = snap.settings;
-        setDraft(prev => {
-          if (!prev) return structuredClone(snap.settings);
-          const dirty = JSON.stringify(prev) !== JSON.stringify(previousBaseline);
-          return dirty ? prev : structuredClone(snap.settings);
-        });
-        setCatalogText(JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
-        setCatalogError('');
-      }, [snap.settings?.revision]);
-
-      useEffect(() => () => {
-        store.setPreviewAppearance(null);
-      }, [store]);
+      const [changingVisibility, setChangingVisibility] = useState(false);
+      const [sitesOpen, setSitesOpen] = useState(false);
+      useEffect(() => () => store.setPreviewAppearance(null), [store]);
 
       if (view === 'summary') return h('span', null, t('settings.sub'));
-      if (!draft) return null;
+      if (!snap.settings) return null;
+      const draft = { ...snap.settings, ...changes };
+      const integrations = snap.settings.integrations ?? {};
+      const catalogText = catalogInput ?? JSON.stringify(integrations.models?.catalog ?? [], null, 2);
+      let catalogError = '';
+      let catalog;
+      if (catalogInput !== null) {
+        try {
+          catalog = JSON.parse(catalogText.trim() || '[]');
+          if (!Array.isArray(catalog)) catalogError = t('settings.catalogArray');
+          else if (catalog.some(entry => !String(entry?.provider ?? '').trim() || !String(entry?.id ?? entry?.model ?? '').trim())) {
+            catalogError = t('settings.catalogEntry');
+          }
+        } catch {
+          catalogError = t('settings.catalogInvalid');
+        }
+      }
 
-      const isDirty = JSON.stringify(draft) !== JSON.stringify(snap.settings);
+      const isDirty = catalogInput !== null || Object.keys(integrationChanges).length > 0
+        || Object.keys(changes).some(key => changes[key] !== snap.settings[key]);
+      const discard = () => {
+        setChanges({});
+        setIntegrationChanges({});
+        setCatalogInput(null);
+        store.setPreviewAppearance(null);
+      };
+      const showError = err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
       const save = async () => {
+        if (catalogError || saving || changingVisibility || !isDirty) return;
+        const patch = { ...changes };
+        if (catalogInput !== null || Object.keys(integrationChanges).length) {
+          // The server replaces integration overrides as one unit. Merge edits
+          // into the latest effective values, including fields hidden in details.
+          patch.integrations = structuredClone(integrations);
+          for (const [section, entries] of Object.entries(integrationChanges)) {
+            const target = patch.integrations[section] ??= {};
+            for (const [key, { value, list }] of Object.entries(entries)) {
+              target[key] = list ? value.split(',').map(s => s.trim()).filter(Boolean) : value;
+            }
+          }
+          if (catalogInput !== null) (patch.integrations.models ??= {}).catalog = catalog;
+        }
         setSaving(true);
         try {
-          await store.saveSettings(draft);
+          await store.saveSettings(patch);
+          discard();
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          showError(err);
         } finally {
           setSaving(false);
         }
       };
 
-      const targetBot = snap.bots.find(b => b.role === 'chief_meta') ?? snap.bots.find(b => b.id === PRIME_BOT_ID) ?? snap.bots[0] ?? null;
+      const targetBot = snap.bots.find(b => b.role === 'chief_meta') ?? snap.bots.find(b => b.id === PRIME_BOT_ID) ?? snap.bots[0];
       const targetBotId = targetBot?.id ?? PRIME_BOT_ID;
-      const botManifest = (targetBotId && snap.botDetailsById[targetBotId]?.manifest) ?? targetBot ?? null;
-      const primeRouting = botManifest?.modelRouting ?? {};
-      const currentChatModel = primeRouting.pinnedRoute
-        ? `${primeRouting.pinnedRoute.provider}/${primeRouting.pinnedRoute.model}`
-        : 'auto';
-
-      const applyChatModel = async (nextRoute) => {
+      const botManifest = snap.botDetailsById[targetBotId]?.manifest ?? targetBot;
+      const pinned = botManifest?.modelRouting?.pinnedRoute;
+      const routeId = r => r.provider + '/' + r.model;
+      const currentChatModel = pinned ? routeId(pinned) : 'auto';
+      const routes = Array.isArray(snap.routing?.routes) ? snap.routing.routes : [];
+      const applyChatModel = async (value) => {
         if (!targetBot) return;
         setSwitchingModel(true);
         try {
-          if (nextRoute === 'auto') {
-            await store.switchRouting({
-              botId: targetBotId,
-              action: 'set_policy',
-              policy: draft.billingPolicy || 'subscription_first',
-            });
-          } else {
-            const parsed = parseRouteString(nextRoute);
-            await store.switchRouting({
-              botId: targetBotId,
-              action: 'pin',
-              target: { provider: parsed.provider, model: parsed.model, reasoningEffort: 'high' },
-            });
-          }
+          const { provider, model } = value === 'auto' ? {} : parseRouteString(value);
+          await store.switchRouting(value === 'auto'
+            ? { botId: targetBotId, action: 'set_policy', policy: snap.settings.billingPolicy || 'subscription_first' }
+            : { botId: targetBotId, action: 'pin', target: { provider, model } });
           await store.loadBotRuntime(targetBotId);
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          showError(err);
         } finally {
           setSwitchingModel(false);
         }
       };
-
-      const applyLivePref = (patch) => {
-        setDraft(d => ({ ...d, ...patch }));
-        store.setPreviewAppearance(patch);
+      const changeVisibility = async dotsEnabled => {
+        setChangingVisibility(true);
+        try {
+          await store.saveSettings({ dotsEnabled });
+        } catch (err) {
+          showError(err);
+        } finally {
+          setChangingVisibility(false);
+        }
       };
-
       const handleReset = async () => {
         if (!resetArmed) { setResetArmed(true); return; }
         setResetArmed(false);
         setResetting(true);
         try {
           await store.resetToOnboarding();
+          discard();
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          showError(err);
         } finally {
           setResetting(false);
         }
@@ -99,356 +116,166 @@
 
       const { theme, fontStyle } = applyDotsAppearanceStyle(draft);
       const engines = snap.call.engines?.length ? snap.call.engines : DEFAULT_TTS_ENGINES;
-      const routes = Array.isArray(snap.routing?.routes) ? snap.routing.routes : [];
-      const routeId = (r) => `${r.provider}/${r.model}`;
-      const currentIntegrations = draft.integrations ?? {};
-      const integrationValue = (section, key, fallback = '') => {
-        const v = currentIntegrations?.[section]?.[key];
-        return v === undefined || v === null ? fallback : v;
+      const change = patch => setChanges(prev => ({ ...prev, ...patch }));
+      const preview = patch => {
+        change(patch);
+        store.setPreviewAppearance(patch);
       };
-      const setIntegration = (section, key, value) => setDraft(d => ({
-        ...d,
-        integrations: {
-          ...(d.integrations ?? {}),
-          [section]: {
-            ...((d.integrations ?? {})[section] ?? {}),
-            [key]: value,
-          },
-        },
+      const editIntegration = (section, key, value, list = false) => setIntegrationChanges(prev => ({
+        ...prev, [section]: { ...prev[section], [key]: { value, list } },
       }));
-      const listIntegrationValue = (section, key) => {
-        const v = currentIntegrations?.[section]?.[key];
-        return Array.isArray(v) ? v.join(', ') : '';
+      const hint = key => h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: t(key), t }));
+      const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
+      const field = (label, ...children) => h('div', { className: 'dots-field' },
+        h('span', { className: 'dots-label' }, t(label)), ...children);
+      const section = (title, ...children) => h('section', { className: 'dots-card' },
+        h('h3', { className: 'dots-card-title' }, t(title)), ...children);
+      const details = (title, ...children) => h('details', { className: 'dots-details' },
+        h('summary', null, t(title)), h('div', { className: 'dots-details-body' }, ...children));
+      const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row' },
+        h('div', null, t(label), description && hint(description)),
+        h(Switch, { checked, label: t(label), onChange, disabled: disabled || saving }));
+      const input = (label, value, onChange, props = {}) => field(label, h('input', {
+        className: 'dots-input', 'aria-label': t(label), value, onChange: e => onChange(e.target.value), ...props,
+      }));
+      const select = (label, value, onChange, options, disabled = false) => field(label, h('select', {
+        className: 'dots-select', 'aria-label': t(label), value, disabled, onChange: e => onChange(e.target.value),
+      }, ...options));
+      const integration = (section, key, label, placeholder = '', list = false) => {
+        const original = integrations[section]?.[key];
+        const value = integrationChanges[section]?.[key]?.value ?? (Array.isArray(original) ? original.join(', ') : original ?? '');
+        return input(label, value, v => editIntegration(section, key, v, list), {
+          placeholder: placeholder || (list ? t('settings.commaListPlaceholder') : ''),
+        });
       };
-      const setIntegrationList = (section, key, raw) => setIntegration(
-        section,
-        key,
-        String(raw ?? '').split(',').map(x => x.trim()).filter(Boolean),
-      );
-      const applySystemTimezone = () => {
-        try {
-          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-          if (tz) setDraft(d => ({ ...d, defaultTimezone: tz }));
-        } catch {}
-      };
+      const limit = (label, key, fallback) => input(label, draft[key] ?? fallback,
+        value => change({ [key]: Math.max(0, Number(value) || 0) }), { type: 'number', min: 0, step: 0.01 });
+      const brain = (label, key) => input(label, draft[key] || '', value => change({ [key]: value }),
+        { list: 'dots-voice-routes', placeholder: t('settings.autoModelsPlaceholder') });
+      const systemTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const quiet = draft.quietHoursEnabled !== false;
+      const busy = saving || resetting || changingVisibility;
+      const tts = draft.defaultTtsEngineId || 'browser-webspeech';
 
-      return h('div', { className: 'dots-settings', 'data-dots-theme': theme, style: fontStyle },
-        // 1. Appearance, Sidebar Toggle, Text Size, Brevity & 5 Ambient Themes
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'palette', size: 15 }), t('settings.appearanceSection')),
-          h('div', { className: 'dots-toggle-row' },
-            h('div', null,
-              h('div', { style: { fontWeight: 500 } }, t('settings.dotsEnabled')),
-              h('div', { className: 'dots-hint' }, t('settings.dotsEnabledHint'))),
-            h(Switch, {
-              checked: draft.dotsEnabled !== false,
-              label: t('settings.dotsEnabled'),
-              onChange: async (dotsEnabled) => {
-                setDraft(d => ({ ...d, dotsEnabled }));
-                store.setSettingsLocal({ dotsEnabled });
-                try {
-                  await store.saveSettings({ dotsEnabled });
-                } catch (err) {
-                  store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-                }
-              },
+      return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
+        h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group',
+          style: { display: 'flex', flexDirection: 'column', minWidth: 0, padding: 0, margin: 0, border: 0, gap: 12 } },
+          section('settings.appearanceSection',
+            toggle('settings.dotsEnabled', draft.dotsEnabled !== false, changeVisibility, 'settings.dotsEnabledHint', changingVisibility),
+            h(DotsLanguagePicker, { store, t }),
+            field('settings.ambientTheme', h(AmbientThemePicker, {
+              value: draft.uiTheme || draft.ambientTheme || 'abyssal_whale', onChange: uiTheme => preview({ uiTheme }), t,
             })),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.fontSize')),
-            h(Segmented, {
+            field('settings.fontSize', h(Segmented, {
               value: String(draft.chatFontSize ?? draft.fontSizePreset ?? 'auto'),
-              options: FONT_SIZE_PRESETS.map(p => ({ value: p, label: p === 'auto' ? t('settings.fontSizeAuto') : `${p}px` })),
-              onChange: (val) => applyLivePref({ chatFontSize: val === 'auto' ? 'auto' : Number(val), fontSizePreset: val }),
+              options: FONT_SIZE_PRESETS.map(p => ({ value: p, label: p === 'auto' ? t('settings.fontSizeAuto') : p })),
+              onChange: val => preview({ chatFontSize: val === 'auto' ? 'auto' : Number(val) }),
             })),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.defaultBrevity')),
-            h(Segmented, {
+            field('settings.defaultBrevity', h(Segmented, {
               value: draft.responseBrevity || draft.defaultBrevity || 'concise',
               options: [
                 { value: 'concise', label: t('onboard.brevityConcise') },
                 { value: 'balanced', label: t('onboard.brevityBalanced') },
                 { value: 'detailed', label: t('onboard.brevityDetailed') },
               ],
-              onChange: val => applyLivePref({ responseBrevity: val, defaultBrevity: val }),
-            })),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.ambientTheme')),
-            h(AmbientThemePicker, {
-              value: draft.uiTheme || draft.ambientTheme || 'abyssal_whale',
-              onChange: val => applyLivePref({ uiTheme: val, ambientTheme: val }),
-              t,
+              onChange: responseBrevity => preview({ responseBrevity }),
             }))),
-
-        // 2. Models (Chat + Voice Fast/Deep + Billing) — Primary & Minimal
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, h(DotsGlyph, { size: 15 }), t('settings.modelsSection')),
-          h('div', { className: 'dots-grid-2' },
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('settings.defaultChatModel')),
-              h('select', {
-                className: 'dots-select',
-                value: currentChatModel,
-                disabled: switchingModel,
-                'aria-label': t('settings.defaultChatModel'),
-                onChange: e => void applyChatModel(e.target.value),
-              },
-                h('option', { value: 'auto' }, t('config.autoRoute')),
-                ...(currentChatModel !== 'auto' && !routes.some(r => routeId(r) === currentChatModel)
-                  ? [h('option', { key: currentChatModel, value: currentChatModel }, currentChatModel)]
-                  : []),
-                ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) }, `${o.label || o.model} · ${o.billing || 'AUTO'}`)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('config.billingPolicy')),
-              h('select', {
-                className: 'dots-select',
-                value: draft.billingPolicy || 'subscription_first',
-                onChange: e => setDraft(d => ({ ...d, billingPolicy: e.target.value })),
-              }, ...BILLING_POLICIES.map(bp => h('option', { key: bp, value: bp }, t(`billing.${bp}`)))))),
-          h('div', { className: 'dots-grid-2' },
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('settings.defaultFastBrain')),
-              h('input', {
-                className: 'dots-input',
-                list: 'dots-route-options-fast',
-                value: draft.defaultFastBrain || '',
-                placeholder: t('settings.autoModelsPlaceholder'),
-                onChange: e => setDraft(d => ({ ...d, defaultFastBrain: e.target.value })),
-              }),
-              h('datalist', { id: 'dots-route-options-fast' },
-                ...routes.map(o => h('option', { key: `fast_${routeId(o)}`, value: routeId(o) }, o.label || o.model)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('settings.defaultDeepBrain')),
-              h('input', {
-                className: 'dots-input',
-                list: 'dots-route-options-deep',
-                value: draft.defaultDeepBrain || '',
-                placeholder: t('settings.autoModelsPlaceholder'),
-                onChange: e => setDraft(d => ({ ...d, defaultDeepBrain: e.target.value })),
-              }),
-              h('datalist', { id: 'dots-route-options-deep' },
-                ...routes.map(o => h('option', { key: `deep_${routeId(o)}`, value: routeId(o) }, o.label || o.model))))),
-          h('div', { className: 'dots-hint' }, t('settings.modelRoutesHint'))),
-
-        // 2. Voice & TTS
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, t('settings.voiceSection')),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.defaultTts')),
-            h('select', {
-              className: 'dots-select',
-              value: draft.defaultTtsEngineId || 'browser-webspeech',
-              onChange: e => setDraft(d => ({ ...d, defaultTtsEngineId: e.target.value })),
-            }, ...engines.map((eng) => {
-              const ready = eng.configured !== false || eng.location === 'browser';
-              const tag = ready ? (eng.location === 'local' ? '✓ Local' : (eng.location === 'browser' ? 'OS' : '✓ Cloud')) : t('panel.ttsNotReady');
-              return h('option', { key: eng.id, value: eng.id }, `${eng.label || eng.name || eng.id} · ${tag}`);
-            }))),
-          h('div', { className: 'dots-toggle-row' },
-            h('span', null, t('settings.autoDeepDefault')),
-            h(Switch, {
-              checked: draft.autoDeepDefault !== false,
-              label: t('settings.autoDeepDefault'),
-              onChange: autoDeepDefault => setDraft(d => ({ ...d, autoDeepDefault })),
-            }))),
-
-        // 3. Quiet Hours & CashGuard (Compact)
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, t('settings.quietAndLimitsSection')),
-          h('div', { className: 'dots-toggle-row' },
-            h('span', null, t('config.quietHours')),
-            h(Switch, {
-              checked: draft.quietHoursEnabled !== false,
-              label: t('config.quietHours'),
-              onChange: quietHoursEnabled => setDraft(d => ({ ...d, quietHoursEnabled })),
-            })),
-          draft.quietHoursEnabled !== false
-            ? h('div', { className: 'dots-grid-3' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('config.quietStart')),
-                  h('input', { type: 'time', className: 'dots-input', value: draft.quietHoursStart || '23:00', onChange: e => setDraft(d => ({ ...d, quietHoursStart: e.target.value })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('config.quietEnd')),
-                  h('input', { type: 'time', className: 'dots-input', value: draft.quietHoursEnd || '08:00', onChange: e => setDraft(d => ({ ...d, quietHoursEnd: e.target.value })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.timezone')),
-                  h('input', { type: 'text', className: 'dots-input', value: draft.defaultTimezone || 'UTC', placeholder: 'UTC', onChange: e => setDraft(d => ({ ...d, defaultTimezone: e.target.value })) }),
-                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 } },
-                    h('span', { className: 'dots-hint' }, t('settings.timezoneHint')),
-                    h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost', onClick: applySystemTimezone }, t('settings.useSystemTimezone')))))
-            : null,
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.billingSection')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.softCapUsd')),
-                  h('input', { type: 'number', min: 0, step: 0.25, className: 'dots-input', value: draft.globalSoftCapDailyUsd ?? 1.0, onChange: e => setDraft(d => ({ ...d, globalSoftCapDailyUsd: Number(e.target.value) || 0 })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.hardCapUsd')),
-                  h('input', { type: 'number', min: 0, step: 0.5, className: 'dots-input', value: draft.globalMaxUsdPerDay ?? 5.0, onChange: e => setDraft(d => ({ ...d, globalMaxUsdPerDay: Number(e.target.value) || 0 })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.monthlyCapUsd')),
-                  h('input', { type: 'number', min: 0, step: 5, className: 'dots-input', value: draft.globalMaxUsdPerMonth ?? 150.0, onChange: e => setDraft(d => ({ ...d, globalMaxUsdPerMonth: Number(e.target.value) || 0 })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.perTurnConfirmUsd')),
-                  h('input', { type: 'number', min: 0, step: 0.1, className: 'dots-input', value: draft.perTurnConfirmUsd ?? 0.5, onChange: e => setDraft(d => ({ ...d, perTurnConfirmUsd: Number(e.target.value) || 0 })) }))),
-              h('div', { className: 'dots-toggle-row' },
-                h('span', null, t('settings.allowUrgent')),
-                h(Switch, {
-                  checked: Boolean(draft.allowUrgentBreakthrough),
-                  label: t('settings.allowUrgent'),
-                  onChange: allowUrgentBreakthrough => setDraft(d => ({ ...d, allowUrgentBreakthrough })),
-                }))))),
-
-        // Integrations & Instance (all user-specific wiring is configured here, never in source)
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'key', size: 15 }), t('settings.integrationsSection')),
-          h('div', { className: 'dots-hint' }, t('settings.integrationsHint')),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationIdentity')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.instanceName')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'instanceName'), onChange: e => setIntegration('identity', 'instanceName', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.nodeId')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'nodeId'), placeholder: t('settings.nodeIdPlaceholder'), onChange: e => setIntegration('identity', 'nodeId', e.target.value) }))),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.cloudBridgeUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'cloudBridgeUrl'), placeholder: 'http://127.0.0.1:3849', onChange: e => setIntegration('identity', 'cloudBridgeUrl', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.cloudEndpoint')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'cloudEndpoint'), placeholder: t('settings.optionalPlaceholder'), onChange: e => setIntegration('identity', 'cloudEndpoint', e.target.value) }))),
+          section('settings.modelsSection',
+            row(
+              select('settings.defaultChatModel', currentChatModel, applyChatModel, [
+                h('option', { key: 'auto', value: 'auto' }, t('config.autoRoute')),
+                currentChatModel !== 'auto' && !routes.some(r => routeId(r) === currentChatModel)
+                  ? h('option', { key: currentChatModel, value: currentChatModel }, currentChatModel) : null,
+                ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) },
+                  (o.label || o.model) + ' · ' + dotsBillingLabel(t, o.billing || 'AUTO'))),
+              ], switchingModel || !targetBot),
+              select('config.billingPolicy', draft.billingPolicy || 'subscription_first', billingPolicy => change({ billingPolicy }),
+                BILLING_POLICIES.map(bp => h('option', { key: bp, value: bp }, t('billing.' + bp))))),
+            hint('settings.modelHint'),
+            h(DotsResponsiveness, { routing: snap.routing, t }),
+            details('settings.billingSection',
+              row(limit('settings.softCapUsd', 'globalSoftCapDailyUsd', 1), limit('settings.hardCapUsd', 'globalMaxUsdPerDay', 5)),
+              row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
+          section('settings.voiceSection',
+            select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
+              engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
+              ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
+            ]),
+            h(CallMicrophonePreference, { t }),
+            toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
+            details('settings.voiceModels',
+              row(brain('settings.defaultFastBrain', 'defaultFastBrain'), brain('settings.defaultDeepBrain', 'defaultDeepBrain')),
+              h('datalist', { id: 'dots-voice-routes' },
+                ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) }, o.label || o.model))),
+              hint('settings.modelRoutesHint'))),
+          section('settings.quietSection',
+            toggle('config.quietHours', quiet, quietHoursEnabled => change({ quietHoursEnabled })),
+            quiet && row(
+              input('config.quietStart', draft.quietHoursStart || '23:00', quietHoursStart => change({ quietHoursStart }), { type: 'time' }),
+              input('config.quietEnd', draft.quietHoursEnd || '08:00', quietHoursEnd => change({ quietHoursEnd }), { type: 'time' })),
+            quiet && toggle('settings.allowUrgent', Boolean(draft.allowUrgentBreakthrough), allowUrgentBreakthrough => change({ allowUrgentBreakthrough })),
+            row(input('settings.timezone', draft.defaultTimezone ?? 'UTC', defaultTimezone => change({ defaultTimezone }), { placeholder: 'UTC' }),
               h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.workspaceRoots')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'workspaceRoots'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('identity', 'workspaceRoots', e.target.value) })),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.shellAllowlist')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'shellAllowlist'), placeholder: 'git, ls, node, npm', onChange: e => setIntegrationList('identity', 'shellAllowlist', e.target.value) })),
-              h('div', { className: 'dots-hint' }, t('settings.dataDirHostOnly')))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationBrowser')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.cdpUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'cdpUrl'), placeholder: t('settings.cdpUrlPlaceholder'), onChange: e => setIntegration('browser', 'cdpUrl', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.agentChromeBin')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'agentChromeBin'), placeholder: t('settings.agentChromePlaceholder'), onChange: e => setIntegration('browser', 'agentChromeBin', e.target.value) }))))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationLms')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-toggle-row' },
-                h('span', null, t('settings.lmsEnabled')),
-                h(Switch, { checked: Boolean(integrationValue('lms', 'enabled', false)), label: t('settings.lmsEnabled'), onChange: v => setIntegration('lms', 'enabled', Boolean(v)) })),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsDomain')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'domain'), placeholder: 'lms.example.edu', onChange: e => setIntegration('lms', 'domain', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsLabel')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'label'), placeholder: 'University LMS', onChange: e => setIntegration('lms', 'label', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.lmsLoginUrl')),
-                h('input', { className: 'dots-input', value: integrationValue('lms', 'loginUrl'), placeholder: 'https://lms.example.edu/login', onChange: e => setIntegration('lms', 'loginUrl', e.target.value) })),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsScriptPath')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'scriptPath'), placeholder: '/path/to/lms-helper.py', onChange: e => setIntegration('lms', 'scriptPath', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsPythonBin')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'pythonBin', 'python3'), placeholder: 'python3', onChange: e => setIntegration('lms', 'pythonBin', e.target.value) }))),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsStorageStatePath')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'storageStatePath'), placeholder: t('settings.optionalPlaceholder'), onChange: e => setIntegration('lms', 'storageStatePath', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsCdpUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'cdpUrl'), placeholder: t('settings.lmsCdpUrlPlaceholder'), onChange: e => setIntegration('lms', 'cdpUrl', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.lmsSsoHosts')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('lms', 'ssoAllowedHosts'), placeholder: 'sso.example.edu', onChange: e => setIntegrationList('lms', 'ssoAllowedHosts', e.target.value) })))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationMcp')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.mcpScopeServiceName')),
-                  h('input', { className: 'dots-input', value: integrationValue('mcp', 'scopeServiceName', 'localMcpScope'), placeholder: 'localMcpScope', onChange: e => setIntegration('mcp', 'scopeServiceName', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.mcpRouterConfigPath')),
-                  h('input', { className: 'dots-input', value: integrationValue('mcp', 'routerConfigPath'), placeholder: t('settings.optionalPlaceholder'), onChange: e => setIntegration('mcp', 'routerConfigPath', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.mcpDefaultServers')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('mcp', 'defaultServers'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('mcp', 'defaultServers', e.target.value) })),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.mcpExcludedServers')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('mcp', 'excludedServers'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('mcp', 'excludedServers', e.target.value) })))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationModels')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.ollamaBaseUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('models', 'ollamaBaseUrl', 'http://127.0.0.1:11434'), placeholder: 'http://127.0.0.1:11434', onChange: e => setIntegration('models', 'ollamaBaseUrl', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.sessionsCliPath')),
-                  h('input', { className: 'dots-input', value: integrationValue('sessions', 'cliPath'), placeholder: 'agent-sessions', onChange: e => setIntegration('sessions', 'cliPath', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.ttsPythonPath')),
-                h('input', { className: 'dots-input', value: integrationValue('tts', 'pythonPath'), placeholder: 'python3', onChange: e => setIntegration('tts', 'pythonPath', e.target.value) })),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.modelCatalog')),
+                hint('settings.timezoneHint'),
+                systemTimezone && h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost',
+                  onClick: () => change({ defaultTimezone: systemTimezone }) }, t('settings.useSystemTimezone'), ' · ', systemTimezone)))),
+          section('settings.integrationsSection',
+            hint('settings.integrationsHint'),
+            h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
+              h('summary', null, t('auth.vaultTitle')),
+              sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t }))),
+            details('settings.integrationBrowser',
+              hint('settings.browserHint'),
+              row(integration('browser', 'cdpUrl', 'settings.cdpUrl', t('settings.cdpUrlPlaceholder')),
+                integration('browser', 'agentChromeBin', 'settings.agentChromeBin', t('settings.agentChromePlaceholder')))),
+            details('settings.integrationIdentity',
+              row(integration('identity', 'instanceName', 'settings.instanceName'),
+                integration('identity', 'nodeId', 'settings.nodeId', t('settings.nodeIdPlaceholder'))),
+              row(integration('identity', 'cloudBridgeUrl', 'settings.cloudBridgeUrl', 'http://127.0.0.1:3849'),
+                integration('identity', 'cloudEndpoint', 'settings.cloudEndpoint', t('settings.optionalPlaceholder'))),
+              integration('identity', 'workspaceRoots', 'settings.workspaceRoots', '', true),
+              integration('identity', 'shellAllowlist', 'settings.shellAllowlist', 'git, ls, node, npm', true),
+              hint('settings.dataDirHostOnly')),
+            details('settings.integrationLms',
+              toggle('settings.lmsEnabled', integrationChanges.lms?.enabled?.value ?? Boolean(integrations.lms?.enabled),
+                value => editIntegration('lms', 'enabled', value)),
+              row(integration('lms', 'domain', 'settings.lmsDomain', 'lms.example.edu'),
+                integration('lms', 'label', 'settings.lmsLabel', t('settings.lmsExample'))),
+              integration('lms', 'loginUrl', 'settings.lmsLoginUrl', 'https://lms.example.edu/login'),
+              row(integration('lms', 'scriptPath', 'settings.lmsScriptPath', '/path/to/lms-helper.py'),
+                integration('lms', 'pythonBin', 'settings.lmsPythonBin', 'python3')),
+              row(integration('lms', 'storageStatePath', 'settings.lmsStorageStatePath', t('settings.optionalPlaceholder')),
+                integration('lms', 'cdpUrl', 'settings.lmsCdpUrl', t('settings.lmsCdpUrlPlaceholder'))),
+              integration('lms', 'ssoAllowedHosts', 'settings.lmsSsoHosts', 'sso.example.edu', true)),
+            details('settings.integrationMcp',
+              row(integration('mcp', 'scopeServiceName', 'settings.mcpScopeServiceName', 'localMcpScope'),
+                integration('mcp', 'routerConfigPath', 'settings.mcpRouterConfigPath', t('settings.optionalPlaceholder'))),
+              integration('mcp', 'defaultServers', 'settings.mcpDefaultServers', '', true),
+              integration('mcp', 'excludedServers', 'settings.mcpExcludedServers', '', true)),
+            details('settings.integrationModels',
+              row(integration('models', 'ollamaBaseUrl', 'settings.ollamaBaseUrl', 'http://127.0.0.1:11434'),
+                integration('sessions', 'cliPath', 'settings.sessionsCliPath', 'agent-sessions')),
+              integration('tts', 'pythonPath', 'settings.ttsPythonPath', 'python3'),
+              field('settings.modelCatalog',
                 h('textarea', {
-                  className: 'dots-input',
-                  rows: 4,
-                  style: { fontFamily: 'var(--dots-code-font)', fontSize: 11 },
-                  value: catalogText,
-                  placeholder: '[]',
-                  onChange: e => {
-                    const text = e.target.value;
-                    setCatalogText(text);
-                    if (!text.trim()) { setCatalogError(''); setIntegration('models', 'catalog', []); return; }
-                    try {
-                      const parsed = JSON.parse(text);
-                      if (!Array.isArray(parsed)) throw new Error('JSON array required');
-                      setCatalogError('');
-                      setIntegration('models', 'catalog', parsed);
-                    } catch (err) {
-                      setCatalogError(String(err?.message || err));
-                    }
-                  },
+                  className: 'dots-input', rows: 5, spellCheck: false, 'aria-label': t('settings.modelCatalog'),
+                  'aria-invalid': Boolean(catalogError), style: { fontFamily: 'var(--dots-code-font)' },
+                  value: catalogText, placeholder: '[]', onChange: e => setCatalogInput(e.target.value),
                 }),
-                catalogError ? h('div', { className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError) : null,
-                h('div', { className: 'dots-hint' }, t('settings.modelCatalogHint')))))),
-
-
-        // Reset Dots & Start Onboarding From Zero (2-click inline confirm)
-        h('section', { className: 'dots-card' },
-          h('div', { className: 'dots-card-head' },
-            h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'refresh', size: 14 }), t('settings.dangerZone')),
+                catalogError && h('div', { role: 'alert', className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError),
+                hint('settings.modelCatalogHint')))),
+          details('settings.dangerZone',
+            hint('settings.resetWarning'),
             h('button', {
               type: 'button',
-              className: `dots-btn dots-btn-sm ${resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'}`,
-              disabled: resetting,
-              onBlur: () => setResetArmed(false),
-              onClick: () => void handleReset(),
-            }, resetArmed ? t('settings.resetOnboardingConfirm') : t('settings.resetOnboarding')))),
-
+              className: 'dots-btn dots-btn-sm ' + (resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'),
+              disabled: busy, onBlur: () => setResetArmed(false), onClick: handleReset,
+            }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding')))),
         h('div', { className: 'dots-settings-foot' },
-          h('span', { className: 'dots-hint' }, isDirty ? t('settings.unsaved') : ''),
+          h('span', { className: 'dots-hint', role: 'status' }, catalogError || (isDirty ? t('settings.unsaved') : '')),
           h('div', { className: 'dots-actions' },
-            isDirty ? h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: saving, onClick: () => { setDraft(structuredClone(snap.settings)); store.setPreviewAppearance(null); } }, t('actions.discard')) : null,
-            h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: saving || !isDirty, onClick: save }, t('actions.save')))),
-      );
+            isDirty && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: busy, onClick: discard }, t('actions.discard')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: busy || !isDirty || Boolean(catalogError), onClick: save }, t('actions.save')))));
     }
 
     function DotsToast({ store, t }) {
