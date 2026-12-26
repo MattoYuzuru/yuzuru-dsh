@@ -1,0 +1,312 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createProactiveBotsRuntime } from '../index.js';
+import { createFeature } from '../core/features/remote.js';
+import { TelegramRemote } from '../core/remote/shared/telegram.js';
+import { answers, commands } from '../core/remote/shared/panels.js';
+
+const ownerId = 777000111;
+const bot = { id: 88001122, is_bot: true, username: 'test_dots_bot' };
+const token = String(bot.id) + ':' + randomBytes(27).toString('base64url');
+
+async function until(predicate, note = 'expected state') {
+  for (let i = 0; i < 250; i++) {
+    const value = await predicate();
+    if (value) return value;
+    await sleep(20);
+  }
+  assert.fail('Timed out waiting for ' + note);
+}
+
+async function fixture(t, options = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'telegram-remote-'));
+  const api = { log: [], out: [], queue: [], commands: [], files: new Map(), webhook: '', code: null };
+  let uid = 0, mid = 5000;
+  let time = Date.now();
+  const server = createServer(async (req, res) => {
+    const method = req.url.slice(1);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const data = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    api.log.push({ method, data });
+    const send = result => res.end(JSON.stringify({ ok: true, result }));
+    if (api.code?.method === method) {
+      const code = api.code.status;
+      api.code = null;
+      res.writeHead(code);
+      return res.end(JSON.stringify({ ok: false, error_code: code, description: 'MUST NOT ESCAPE ' + token, parameters: { retry_after: 1 } }));
+    }
+    switch (method) {
+      case 'getMe': return send(bot);
+      case 'getWebhookInfo': return send({ url: api.webhook });
+      case 'getMyCommands': return send(api.commands);
+      case 'setMyCommands': api.commands = data.commands; return send(true);
+      case 'deleteMyCommands': api.commands = []; return send(true);
+      case 'getUpdates': return send(api.queue.splice(0));
+      case 'getFile': return send({ file_path: api.files.get(data.file_id)?.path });
+      case 'answerCallbackQuery':
+      case 'sendChatAction': return send(true);
+      case 'sendMessage':
+      case 'editMessageText': {
+        const card = { ...data, message_id: data.message_id ?? ++mid };
+        api.out.push(card);
+        return send({ message_id: card.message_id });
+      }
+      default: {
+        const file = [...api.files.values()].find(f => f.path === method);
+        if (file) return res.end(file.bytes);
+        res.writeHead(400); return res.end();
+      }
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, 'https://api.telegram.org');
+    assert.equal(init.redirect, 'error');
+    const prefix = parsed.pathname.startsWith('/file/') ? '/file/bot' : '/bot';
+    if (!parsed.pathname.startsWith(prefix + token + '/')) throw new Error('unexpected path');
+    const path = parsed.pathname.slice(prefix.length + token.length);
+    return fetch('http://127.0.0.1:' + server.address().port + path, init);
+  };
+  const make = (text, extra = {}) => ({
+    update_id: ++uid, message: { date: Math.floor(time / 1000), message_id: uid,
+      chat: { id: ownerId, type: 'private' }, from: { id: ownerId, is_bot: false }, text, ...extra },
+  });
+  const click = (card, label) => {
+    const button = card.reply_markup.inline_keyboard.flat().find(b => b.text.includes(label));
+    assert.ok(button, 'button ' + label);
+    assert.ok(Buffer.byteLength(button.callback_data) <= 64);
+    return { update_id: ++uid, callback_query: {
+      id: String(uid), data: button.callback_data, from: { id: ownerId, is_bot: false },
+      message: { from: bot, chat: { type: 'private', id: ownerId }, message_id: card.message_id },
+    } };
+  };
+  const responses = [];
+  const models = [{ id: 'glm-5.3-flash', inputModalities: ['text', 'image'], reasoning: { efforts: ['medium', 'high'] } }];
+  const services = await createProactiveBotsRuntime({ llm: {
+    listProviders: () => ['zai'], listModels: () => models,
+    prepareCall: (config, signal, tune) => ({
+      config: tune(config, models[0]), inputModalities: models[0].inputModalities,
+      async *stream(input) {
+        responses.push(input);
+        yield { type: 'text-delta', text: 'Привет **мир** <опасно> & ' + token };
+      },
+    }),
+  } }, { dataDir }, { dbPath: ':memory:', env: {}, forensicJsonlPath: null });
+  const create = () => createFeature(services, { dataDir, fetchImpl, nowFn: () => time, claimDelayMs: 1, ...options });
+  let feature = create();
+  const get = async () => (await feature.handle({ method: 'GET' })).status;
+  const post = (action, values = {}) => feature.handle({ method: 'POST', body: { action, ...values } });
+  const connect = async () => {
+    await post('connect', { token, ownerId });
+    await until(async () => (await get()).connected, 'connection');
+  };
+  const next = async (update, expected = /./) => {
+    const before = api.out.length;
+    api.queue.push(update);
+    return until(() => api.out.slice(before).find(card => expected.test(card.text)), 'matching message');
+  };
+  const restart = async () => {
+    await feature.dispose();
+    feature = create();
+    await feature.start();
+  };
+  t.after(async () => {
+    await feature.dispose();
+    await services.dispose();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await feature.start();
+  return { api, dataDir, services, responses, make, next, get, post, click, connect, restart, create, fetchImpl,
+    tick: ms => { time += ms; }, reset: () => feature.reset() };
+}
+
+test('loopback Telegram → paired owner → inline model + effort → real isolated Dots chat → restart and revocation', async t => {
+  const { api, dataDir, get, post, make, next, click, responses, services, restart } = await fixture(t);
+  assert.equal((await get()).enabled, false);
+  assert.equal(api.log.length, 0);
+  const started = await post('connect', { token });
+  assert.equal(started.pairingCode.length, 24);
+  await until(async () => (await get()).connected);
+  assert.deepEqual(api.commands, commands('local'));
+  api.queue.push(make('/start ' + started.pairingCode, { chat: { type: 'group', id: ownerId } }),
+    make('/start invalid'), make('this is not yet a trusted message'), make('/start ' + started.pairingCode));
+  await until(async () => (await get()).pendingOwnerId);
+  assert.equal(api.out.length, 0);
+  assert.equal(responses.length, 0);
+  await assert.rejects(post('confirm', { ownerId: ownerId + 1 }), /telegram_pair/);
+  await post('confirm', { ownerId });
+  await until(async () => (await get()).connected);
+  const home = await next(make('/start'));
+  assert.ok(home.protect_content);
+  assert.equal(home.chat_id, String(ownerId));
+  const models = await next(click(home, 'Модель'), /Модель ответа/);
+  const chosen = await next(click(models, 'glm-5.3-flash'), /glm-5\.3-flash/);
+  const levels = await next(click(chosen, 'Глубина'), /Глубина/);
+  await next(click(levels, 'Высокая'), /Высокая/);
+  assert.equal((await get()).effort, 'high');
+  const ask = make('Дай ответ');
+  const reply = await next(ask, /Привет/);
+  assert.match(reply.text, /<b>мир<\/b> &lt;опасно&gt; &amp;/);
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].reasoningEffort, 'high');
+  assert.equal(responses[0].tools, undefined);
+  assert.equal(JSON.stringify([...responses, ...api.log, await get(), await services.repository.getSettings()]).includes(token), false);
+  const privateDir = join(dataDir, 'telegram-remote');
+  for (const name of await readdir(privateDir)) {
+    const file = join(privateDir, name);
+    if (process.getuid) assert.equal((await stat(file)).mode & 0o077, 0);
+    const raw = await readFile(file);
+    for (const item of [token, String(ownerId), started.pairingCode, 'Дай ответ']) assert.equal(raw.includes(item), false);
+  }
+  await restart();
+  await until(async () => (await get()).connected);
+  assert.equal((await get()).effort, 'high');
+  api.queue.push(ask);
+  await next(make('/history'), /Дай ответ/);
+  assert.equal(responses.length, 1);
+  assert.ok(api.log.some(row => row.method === 'getUpdates' && row.data.offset === ask.update_id + 1));
+  assert.equal((await post('revoke')).released, true);
+  assert.deepEqual(api.commands, []);
+  assert.equal((await readdir(privateDir)).includes('remote.key'), false);
+  await restart();
+  assert.equal((await get()).enabled, false);
+  assert.equal((await get()).ownerId, null);
+});
+
+test('rejects sender/chat mismatches, business and forwarded messages, stale callbacks and crossed mode before execution', async t => {
+  const { api, connect, get, make, click, next, responses } = await fixture(t);
+  await connect();
+  const home = await next(make('/start'));
+  const stale = click(home, 'Модель');
+  const tampered = structuredClone(stale);
+  tampered.callback_query.message.message_id++;
+  api.queue.push(tampered, make('foreign', { from: { id: 12, is_bot: false } }),
+    make('group', { chat: { type: 'group', id: ownerId } }),
+    make('foreign-private', { chat: { type: 'private', id: 13 }, from: { id: 13, is_bot: false } }),
+    make('bot', { from: { id: ownerId, is_bot: true } }),
+    make('forward', { forward_origin: { type: 'hidden_user' } }),
+    make('business', { business_connection_id: 'connected' }),
+    make('pre-connect', { date: 1 }));
+  await next(make('/status'));
+  assert.equal(responses.length, 0);
+  assert.equal(api.out.length, 2);
+  assert.ok(api.log.find(row => row.method === 'answerCallbackQuery').data.text);
+  api.commands = commands('cloud');
+  api.queue.push(make('should not execute'));
+  await until(async () => (await get()).error === 'conflict');
+  assert.equal(responses.length, 0);
+  assert.equal((await get()).connected, false);
+});
+
+test('preflight leaves third-party webhook or command menus untouched and masks Telegram errors', async t => {
+  const { api, post, get } = await fixture(t);
+  api.webhook = 'https://example.invalid/in-use';
+  await assert.rejects(post('connect', { token, ownerId }), /telegram_webhook/);
+  api.webhook = '';
+  api.commands = [{ command: 'my_command', description: 'mine' }];
+  await assert.rejects(post('connect', { token, ownerId }), /telegram_menu/);
+  api.commands = commands('cloud');
+  await assert.rejects(post('connect', { token, ownerId }), /telegram_conflict/);
+  api.code = { method: 'getMe', status: 401 };
+  await assert.rejects(post('connect', { token, ownerId }), err => err.message === 'telegram_token' && !JSON.stringify(err).includes(token));
+  await assert.rejects(post('connect', { token, ownerId: 'everyone' }), /telegram_owner/);
+  await assert.rejects(post('connect', { token: 'bad' }), /telegram_token/);
+  assert.equal(api.log.some(r => !r.method.startsWith('get')), false);
+  assert.equal((await get()).enabled, false);
+});
+
+function adapter(ask) {
+  return {
+    describe: async () => ({ bots: [{ id: 'a', title: 'Dot' }], models: [{ id: 'm', efforts: [] }],
+      botId: 'a', modelId: 'm', paused: false, effort: '' }),
+    ask,
+  };
+}
+
+test('only private media is fetched; select bounded photo size, check paths, transcribe Ogg and video notes', async t => {
+  const received = [];
+  const { api, make, next, connect, get } = await fixture(t, { adapter: adapter(async ({ media, text }) => {
+    received.push({ media, text });
+    return { text: 'готово', transcript: media.kind === 'photo' ? undefined : 'распознано' };
+  }) });
+  await connect();
+  api.files.set('photo', { path: 'photos/one.jpg', bytes: Buffer.from([255, 216, 255, 42]) });
+  api.files.set('audio', { path: 'voice/abc.oga', bytes: Buffer.from('OggS-voice') });
+  api.files.set('video', { path: 'video_notes/one.mp4', bytes: Buffer.from('0000ftypmp4') });
+  api.files.set('escape', { path: '../outside', bytes: Buffer.from('OggS') });
+  api.queue.push(make(undefined, { from: { id: 12, is_bot: false }, voice: { file_id: 'audio', duration: 1 } }));
+  for (const contents of [
+    { photo: [{ file_id: 'large', file_size: 5000000, width: 999, height: 999 }, { file_id: 'photo', width: 400, height: 400 }], caption: 'опиши' },
+    { voice: { file_id: 'audio', duration: 1 } },
+    { video_note: { file_id: 'video', duration: 6 } },
+  ]) {
+    const response = await next(make(undefined, contents), /готово/);
+    if (!contents.photo) assert.match(response.text, /распознано/);
+    await until(async () => !(await get()).running);
+  }
+  for (const voice of [{ file_id: 'escape', duration: 1 }, { file_id: 'audio', duration: 181 }, { file_id: 'audio', file_size: 13000000, duration: 1 }]) {
+    await next(make(undefined, { voice }), /12 МБ/);
+    await until(async () => !(await get()).running);
+  }
+  assert.deepEqual(received.map(r => [r.media.kind, r.media.mime, r.text]), [
+    ['photo', 'image/jpeg', 'опиши'], ['voice', 'audio/ogg', ''], ['video_note', 'video/mp4', ''],
+  ]);
+  assert.deepEqual(api.log.filter(row => row.method === 'getFile').map(row => row.data.file_id), ['photo', 'audio', 'video', 'escape']);
+});
+
+test('concurrent cancellation and revocation fence retries, including commands already queued', async t => {
+  let interrupted = 0;
+  const { api, make, next, connect, get, click, restart } = await fixture(t, { adapter: adapter(async ({ signal }) => {
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    interrupted++;
+    return { text: 'must not escape' };
+  }) });
+  await connect();
+  const progress = await next(make('long task'));
+  await next(click(progress, 'Остановить'), /остановлен/);
+  await until(async () => !(await get()).running);
+  assert.equal(interrupted, 1);
+  const confirm = await next(make('/disconnect'), /Отключить Telegram/);
+  api.queue.push(click(confirm, 'Отключить'), make('forbidden'));
+  await until(async () => !(await get()).enabled);
+  await restart();
+  assert.equal((await get()).enabled, false);
+  assert.ok(!JSON.stringify(api.out).includes('must not escape'));
+});
+
+test('a concurrent local runtime cannot read or replace an active binding; reset purges the persisted key', async t => {
+  const { connect, create, reset, restart, get } = await fixture(t);
+  await connect();
+  const other = create();
+  await other.start();
+  const status = (await other.handle({ method: 'GET' })).status;
+  assert.equal(status.enabled, false);
+  assert.equal(status.error, 'storage');
+  await other.dispose();
+  await reset();
+  await restart();
+  assert.equal((await get()).enabled, false);
+});
+
+test('commands, state and responses never contain raw transport secrets; standalone copies stay in sync', async () => {
+  for (const file of ['telegram.js', 'bot-api.js', 'panels.js']) {
+    const local = new URL('../core/remote/shared/' + file, import.meta.url);
+    const cloud = new URL('../../dots-cloud/src/remote-shared/' + file, import.meta.url);
+    const packaged = await readFile(cloud, 'utf8').catch(err => { if (err.code !== 'ENOENT') throw err; });
+    if (packaged !== undefined) assert.equal(await readFile(local, 'utf8'), packaged);
+  }
+  assert.throws(() => new TelegramRemote({ token, mode: 'cloud', ownerId: '-1' }), /owner/);
+  const pieces = answers({ text: '💬'.repeat(5000), transcript: 'text'.repeat(1000), title: 'a' });
+  assert.ok(pieces.length > 1);
+  assert.ok(pieces.every(s => s.length < 4096 && s.isWellFormed()));
+})
