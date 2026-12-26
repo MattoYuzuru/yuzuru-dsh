@@ -20,7 +20,6 @@ import { LocalMlxTtsProvider } from './providers/local-mlx-tts.js';
 const FALLBACK_CHAIN = Object.freeze([
   'local-qwen3-tts-voicedesign',
   'local-voxcpm2',
-  'openai-gpt-4o-mini-tts',
   'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-tts',
   'fish-s3-pro',
@@ -85,7 +84,7 @@ async function* liveAudio(start, signal, firstAudioMs) {
 const MALE_VOICES = new Set([
   'prime_warm_male', 'calm_analyst', 'studio_male',
   'charon', 'fenrir', 'orus', 'puck',
-  'echo', 'ash', 'verse',
+  'echo', 'ash', 'verse', 'cedar',
   'filipp', 'ermil', 'zahar', 'alexander',
   'ryan', 'aiden', 'aidar', 'eugene',
   'dennis', 'alex', 'yuri', 'daniel', 'pninz6obpgdqgcfmajgb',
@@ -94,7 +93,7 @@ const MALE_VOICES = new Set([
 const FEMALE_VOICES = new Set([
   'akira_crisp_female', 'studio_female',
   'kore', 'aoede', 'leda', 'zephyr',
-  'coral', 'sage', 'shimmer', 'alloy',
+  'coral', 'sage', 'shimmer', 'alloy', 'marin',
   'alena', 'jane', 'omazh', 'marina',
   'vivian', 'serena', 'ono_anna', 'sohee',
   'xenia', 'baya', 'kseniya',
@@ -110,6 +109,7 @@ const ALL_CATALOG_PRESET_VOICES = new Set(
 const ENGINE_GENDER_VOICE = Object.freeze({
   'gemini-3.8-flash-tts': { male: 'Charon', female: 'Kore' },
   'gemini-3.8-flash-lite-tts': { male: 'Charon', female: 'Kore' },
+  'openai-gpt-realtime-2.1-mini': { male: 'cedar', female: 'marin' },
   'openai-gpt-4o-mini-tts': { male: 'echo', female: 'coral' },
   'yandex-speechkit-v3': { male: 'filipp', female: 'alena' },
   'inworld-tts-2-flash': { male: 'Alex', female: 'Elena' },
@@ -183,6 +183,7 @@ export class TtsRouter {
    *   redactor?: object,
    *   env?: object,
    *   fetchImpl?: Function,
+   *   webSocketImpl?: typeof WebSocket,
    *   ramGuard?: RamGuard,
    *   geminiProvider?: GeminiTtsProvider,
    *   cloudProvider?: CloudTtsProvider,
@@ -201,6 +202,7 @@ export class TtsRouter {
     redactor = null,
     env = process.env,
     fetchImpl = null,
+    webSocketImpl,
     ramGuard = null,
     geminiProvider = null,
     cloudProvider = null,
@@ -222,7 +224,7 @@ export class TtsRouter {
 
     const credDeps = { ctx, credentials, vaultBroker, redactor, env, fetchImpl };
     this.geminiProvider = geminiProvider ?? new GeminiTtsProvider(credDeps);
-    this.cloudProvider = cloudProvider ?? new CloudTtsProvider(credDeps);
+    this.cloudProvider = cloudProvider ?? new CloudTtsProvider({ ...credDeps, webSocketImpl });
     this.localProvider = localProvider ?? new LocalMlxTtsProvider({
       ramGuard: this.ramGuard,
       fetchImpl,
@@ -234,7 +236,7 @@ export class TtsRouter {
     const initVoice = resolveVoiceForEngine(defaultVoice, this.activeEngineId);
     this.activeVoice = defaultVoice ? initVoice.voice : (initMeta?.defaultVoice ?? null);
     this.activeStyle = defaultStyle;
-    this.activeSpeed = Number.isFinite(defaultSpeed) ? defaultSpeed : 1.0;
+    this.activeSpeed = Math.min(initMeta.maxSpeed ?? 2, Number.isFinite(defaultSpeed) ? defaultSpeed : 1.0);
 
     // Separate user-preferred engine/voice from transient runtime fallbacks so Call #2 restores preference cleanly!
     this._preferredEngineId = this.activeEngineId;
@@ -438,9 +440,7 @@ export class TtsRouter {
     }
 
     if (style !== undefined) this.activeStyle = style;
-    if (speed !== undefined && Number.isFinite(speed)) {
-      this.activeSpeed = Math.max(0.5, Math.min(2.0, Number(speed)));
-    }
+    this.activeSpeed = Math.max(0.5, Math.min(meta.maxSpeed ?? 2, Number.isFinite(speed) ? speed : this.activeSpeed));
 
     if (!fallbackFrom) {
       // Explicit user/caller selection updates preferred config and clears sticky fallbacks
@@ -565,6 +565,8 @@ export class TtsRouter {
           pricingNote: entry.pricingNote,
           voices: [...entry.voices],
           defaultVoice: entry.defaultVoice,
+          ...(entry.legacy ? { legacy: true, shutdown: entry.shutdown } : {}),
+          ...(entry.maxSpeed ? { maxSpeed: entry.maxSpeed } : {}),
           recommendedFor: entry.recommendedFor,
           configured: Boolean(configured),
           available: Boolean(configured && (ramCheck ? ramCheck.allowed : true)),
@@ -831,7 +833,10 @@ export class TtsRouter {
     const first = selected?.engineId ?? fallback?.fallbackEngineId ?? requestedMeta.id;
     const candidates = new Set([first]);
     if (!selected) {
-      for (const id of this.callFallbacks ?? FALLBACK_CHAIN) {
+      // A direct Realtime narration request never retries through another API.
+      // Live calls retain the device-only policy until their first audio frame.
+      const fallbacks = this.callFallbacks ?? (requestedMeta.id === 'openai-gpt-realtime-2.1-mini' ? [] : FALLBACK_CHAIN);
+      for (const id of fallbacks) {
         if (fallback && id === requestedMeta.id) continue;
         candidates.add(id);
       }

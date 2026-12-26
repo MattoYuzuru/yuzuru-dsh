@@ -7,6 +7,8 @@
  * Kokoro-82M / Chatterbox Turbo.
  */
 
+import { OPENAI_SPEECH_MODEL, OPENAI_SPEECH_VOICES } from './openai-speech.js';
+
 export const TTS_CATALOG = Object.freeze([
   // ---------------------------------------------------------------------------
   // Cloud Streaming TTS Engines (0 MB local GPU/unified RAM)
@@ -140,10 +142,33 @@ export const TTS_CATALOG = Object.freeze([
     recommendedFor: 'Best literary Russian prosody & expressive directives',
   }),
   Object.freeze({
+    id: 'openai-gpt-realtime-2.1-mini',
+    provider: 'openai',
+    model: OPENAI_SPEECH_MODEL,
+    label: 'OpenAI GPT-Realtime-2.1 mini',
+    location: 'cloud',
+    languages: Object.freeze(['ru', 'en', 'auto']),
+    ruSupport: true,
+    enSupport: true,
+    ttfaMs: null,
+    ramMb: 0,
+    sampleRate: 24000,
+    format: 'pcm16',
+    pricingNote: 'OpenAI Realtime · billed by text and audio tokens',
+    voices: OPENAI_SPEECH_VOICES,
+    defaultVoice: 'marin',
+    maxSpeed: 1.5,
+    credentialKeys: Object.freeze(['openai-api-key', 'openai', 'OPENAI_API_KEY']),
+    envVars: Object.freeze(['OPENAI_API_KEY']),
+    recommendedFor: 'Streaming narration. The generated speech may differ from the supplied text.',
+  }),
+  Object.freeze({
     id: 'openai-gpt-4o-mini-tts',
     provider: 'openai',
     model: 'gpt-4o-mini-tts',
-    label: 'OpenAI gpt-4o-mini-tts',
+    label: 'OpenAI TTS (gpt-4o-mini-tts)',
+    legacy: true,
+    shutdown: '2027-01-06',
     location: 'cloud',
     languages: Object.freeze(['ru', 'en', 'auto']),
     ruSupport: true,
@@ -158,7 +183,7 @@ export const TTS_CATALOG = Object.freeze([
     defaultVoice: 'coral',
     credentialKeys: Object.freeze(['openai-api-key', 'openai', 'OPENAI_API_KEY']),
     envVars: Object.freeze(['OPENAI_API_KEY']),
-    recommendedFor: 'Reliable steerable fallback using OpenAI API key',
+    recommendedFor: 'Existing integrations until January 6, 2027',
   }),
   Object.freeze({
     id: 'yandex-speechkit-v3',

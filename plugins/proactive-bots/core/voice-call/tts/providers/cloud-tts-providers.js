@@ -6,7 +6,7 @@
  *  - Cartesia (`cartesia-sonic-3.6` — SSE streaming + optional word timestamps)
  *  - Inworld (`inworld-tts-2-flash` — streaming LINEAR16 JSON/SSE)
  *  - ElevenLabs (`elevenlabs-v4-turbo` — streaming PCM 24 kHz)
- *  - OpenAI (`openai-gpt-4o-mini-tts` — streaming PCM 24 kHz with instructions)
+ *  - OpenAI (Realtime narration and the legacy Speech API)
  *  - Yandex SpeechKit v3 (`yandex-speechkit-v3` — with >=200-char block coalescer)
  *
  * Security Invariant: API keys are resolved strictly on Host via `credential-resolver.js`
@@ -16,6 +16,7 @@
 import { audioEvents } from './audio-events.js';
 import { getTtsEngineMeta } from '../tts-catalog.js';
 import { resolveTtsApiKey } from '../credential-resolver.js';
+import { streamOpenAiSpeech } from '../openai-speech.js';
 
 const SAMPLE_RATE = 24000;
 const BYTES_PER_SAMPLE = 2; // 16-bit signed LE mono
@@ -135,6 +136,7 @@ export class CloudTtsProvider {
     redactor = null,
     env = process.env,
     fetchImpl = null,
+    webSocketImpl,
   } = {}) {
     this.ctx = ctx;
     this.credentials = credentials;
@@ -142,6 +144,7 @@ export class CloudTtsProvider {
     this.redactor = redactor;
     this.env = env;
     this.fetchImpl = fetchImpl;
+    this.webSocketImpl = webSocketImpl;
   }
 
   async _requireKey(engineId) {
@@ -213,6 +216,17 @@ export class CloudTtsProvider {
     const strictVoiceEngines = new Set(['openai-gpt-4o-mini-tts', 'yandex-speechkit-v3', 'inworld-tts-2-flash']);
     const rawVoice = typeof voice === 'string' ? voice.trim() : '';
     const exactMatch = rawVoice ? (meta.voices ?? []).find(v => v.toLowerCase() === rawVoice.toLowerCase()) : null;
+    if (engineId === 'openai-gpt-realtime-2.1-mini') {
+      if (rawVoice && !exactMatch) {
+        throw Object.assign(new Error('Unsupported Realtime voice'), { code: 'TTS_INVALID_VOICE' });
+      }
+      // Keep style prompts, conversation history and all audio input off this connection.
+      yield* streamOpenAiSpeech({
+        apiKey, engineId, text: cleanText, voice: exactMatch ?? meta.defaultVoice,
+        speed, signal, webSocketImpl: this.webSocketImpl,
+      });
+      return;
+    }
     const chosenVoice = exactMatch
       || (!strictVoiceEngines.has(engineId) && rawVoice ? rawVoice : meta.defaultVoice);
 
