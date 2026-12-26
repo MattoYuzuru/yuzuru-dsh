@@ -1,4 +1,5 @@
 import { withoutGeneratedLinks } from '../remote/local-links.js';
+import { localWindowCandidate, localWindowReply, windowUnavailable } from '../dive/local-window-chat.js';
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
 import { ChatLatency } from './chat-latency.js';
 import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
@@ -1182,6 +1183,7 @@ export class BotRunner {
     remoteChannel = null,
     remoteEvidence = '',
     screenShare = false,
+    localOnly = false,
     riskTier = null,
     tainted = false,
     priorAckText = '',
@@ -1219,7 +1221,7 @@ export class BotRunner {
             riskTier: requestedRiskTier,
             tainted: Boolean(tainted),
             title: `Approve execution for "${bot.name}"`,
-            preview: String(prompt ?? '').slice(0, 240),
+            preview: screenShare ? 'DeepDive' : String(prompt ?? '').slice(0, 240),
             reason: policyDecision.reason || 'Policy requires approval',
           }).catch(() => null);
         }
@@ -1274,6 +1276,10 @@ export class BotRunner {
     if (!isRoutePermittedByBillingPolicy(route, applyFleetLimits(bot.modelRouting, effectiveSettings), {
       userPinned: Boolean(pin && pin.provider === route.provider && pin.model === route.model),
     })) throw new PolicyDeniedError('fleet_worker_route_forbidden');
+    if (localOnly) {
+      if (!screenShare || !noTools || effectiveDryRun) throw new PolicyDeniedError('invalid_local_window_turn');
+      return localWindowReply({ services: this.servicesRef, bot, route, prompt, redactor: this.redactor, signal });
+    }
     const soul = blind ? null : await this.repository?.getSoul?.(bot.id).catch(() => null);
     const selfAwareness = blind || purpose === 'lane' || purpose === 'synthesis' || noTools || remoteChannel ? '' : await buildBotSelfAwarenessPrompt({
       bot, route,
@@ -1812,7 +1818,7 @@ export class BotRunner {
     readOnly = false,
     noTools = false,
     source = null,
-    localOnly = false,
+    localOnly = true,
     channelId = null,
     remoteWeb = false,
     remoteEvidence = '',
@@ -1837,7 +1843,7 @@ export class BotRunner {
     // Internal channels cannot grant authority. Policy is rechecked at the worker.
     const origin = ['telegram', 'surface', 'deepdive'].includes(source) ? source : null;
     const screenShare = origin === 'deepdive';
-    localOnly = screenShare && localOnly;
+    localOnly = screenShare && (localOnly !== false || bot.locality === 'LocalBound');
     if (screenShare && (!promptOverride || !directUserRequest || replyTo || attachments?.length || trigger || missionId)) {
       throw new PolicyDeniedError('Invalid DeepDive turn');
     }
@@ -1937,7 +1943,8 @@ export class BotRunner {
         const reason = this.redactor ? this.redactor.scrubString(run.summary) : run.summary;
         const message = await this.repository.appendChatMessage({
           botId: bot.id, role: 'assistant', runId, dryRun: effectiveDryRun,
-          text: (/[А-Яа-яЁё]/u.test(promptOverride) ? '⚠️ Запрос приостановлен. ' : '⚠️ Request paused. ') + reason,
+          text: localOnly && run.status === 'failed' ? reason
+            : (/[А-Яа-яЁё]/u.test(promptOverride) ? '⚠️ Запрос приостановлен. ' : '⚠️ Request paused. ') + reason,
           metadata: { error: true, status: run.status, ...originMeta, ...(origin ? { tainted: true } : {}) }, createdAt: this.clock().toISOString(),
         }).catch(() => null);
         if (message && live()) {
@@ -1956,9 +1963,13 @@ export class BotRunner {
       runController.signal.throwIfAborted();
       const effectiveSettings = await this.repository?.getSettings?.();
       bot = { ...bot, modelRouting: applyFleetLimits(bot.modelRouting, effectiveSettings) };
+      if (screenShare && bot.modelRouting?.billingPolicy === 'free_only') {
+        localOnly = true;
+        originMeta.localOnly = true;
+      }
       if (localOnly) {
         const pinned = bot.modelRouting.pinnedRoute;
-        const pinnedRoute = pinned && isLocalFreeProvider(pinned.provider) ? pinned : null;
+        const pinnedRoute = pinned?.provider === 'ollama' ? pinned : null;
         bot = { ...bot, modelRouting: { ...bot.modelRouting, billingPolicy: 'free_only', pinnedRoute } };
       }
       if (!live()) return { run: null, skipped: true, invalidated: true, envelope: null };
@@ -2146,7 +2157,7 @@ export class BotRunner {
               riskTier: requestedRiskTier,
               tainted: Boolean(triageSignal?.tainted),
               title: `Approve run for "${bot.name}"`,
-              preview: prompt.slice(0, 240),
+              preview: screenShare ? 'DeepDive' : prompt.slice(0, 240),
               reason: policyDecision.reason || 'Policy requires approval',
             }).catch(() => null);
           }
@@ -2412,10 +2423,10 @@ export class BotRunner {
         tier: !configuredTier || configuredTier === 'auto' ? autoTier : configuredTier,
         requiresTools: webRequired, requiresImage: needsVision, preferDirectApi: Boolean(isLookup || needsVision || noTools),
         taskDomain: intent?.kind === 'web' ? 'research' : 'hybrid',
-        prompt, estimatedContextTokens: baseEstimate + (uiTurn ? 260 : 1300) + outputEstimate,
+        prompt: screenShare ? null : prompt, estimatedContextTokens: baseEstimate + (uiTurn ? 260 : 1300) + outputEstimate,
       });
 
-      if ((localOnly && !isLocalFreeProvider(routeRes.selected?.provider)) || routeRes.action === 'pause_and_ask' || routeRes.action === 'free_only_unavailable' || !routeRes.selected || !isRoutePermittedByBillingPolicy(routeRes.selected, bot.modelRouting, { userPinned: Boolean(routeRes.selected?.userPinned) })) {
+      if ((localOnly && !localWindowCandidate(this.modelRouter, routeRes.selected)) || routeRes.action === 'pause_and_ask' || routeRes.action === 'free_only_unavailable' || !routeRes.selected || !isRoutePermittedByBillingPolicy(routeRes.selected, bot.modelRouting, { userPinned: Boolean(routeRes.selected?.userPinned) })) {
         const pausedRun = await this.repository.saveRun(validateRunRecord({
           id: runId,
           botId: bot.id,
@@ -2423,9 +2434,9 @@ export class BotRunner {
           triggerId: trigger?.id ?? null,
           triggerKind,
           dryRun: effectiveDryRun,
-          status: 'awaiting_approval',
+          status: localOnly ? 'failed' : 'awaiting_approval',
           summary: localOnly
-            ? (/[А-Яа-яЁё]/u.test(prompt) ? 'Локальная модель недоступна. Фрагмент остался на устройстве.' : 'No local model available. Your excerpt stayed on this device.')
+            ? windowUnavailable(prompt)
             : needsVision
             ? (/[А-Яа-яЁё]/u.test(prompt) ? 'Выбери доступную модель с поддержкой фото или включи Авто.' : 'Select an available vision model or switch to Auto.')
             : routeRes.reason || 'Paused by CashGuard/QuotaGuard — no permitted route available',
@@ -2541,6 +2552,7 @@ export class BotRunner {
           remoteChannel,
           remoteEvidence,
           screenShare,
+          localOnly,
           webRequired,
           riskTier: requestedRiskTier,
           tainted: Boolean(sourceTaint || triageSignal?.tainted || beat1?.tainted),
@@ -2834,11 +2846,15 @@ export class BotRunner {
         triggerKind,
         dryRun: effectiveDryRun,
         status,
-        summary: `Run ${status}: ${safeErr}`,
+        summary: localOnly && status === 'failed' ? windowUnavailable(promptOverride) : `Run ${status}: ${safeErr}`,
         error: safeErr,
         startedAt: now.toISOString(),
         finishedAt: this.clock().toISOString(),
       }, { now }));
+      if (localOnly && status === 'failed') {
+        measure('failed');
+        return await reportBlocked({ run: failedRun, skipped: false, error: safeErr, envelope: null });
+      }
       if (isDirectUser && status !== 'aborted' && this._isRunLive(bot.id, startEpoch) && typeof this.repository?.appendChatMessage === 'function') {
         const errMsg = await this.repository.appendChatMessage({
           botId: bot.id,
