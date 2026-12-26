@@ -8,7 +8,7 @@ const SENSITIVE_VALUE = /(?:token|secret|password|passwd|passcode|credential|coo
 const deny = () => { throw Object.assign(new Error('Browser scope denied'), { code: 'BROWSER_DENIED' }) }
 const reject = (status, error) => ({ status, body: { ok: false, error } })
 
-function scopedUrl(candidate, domains, redactor) {
+export function scopedUrl(candidate, domains, redactor) {
   if (typeof candidate !== 'string' || candidate.length > 2048 || !/^https:\/\//i.test(candidate)
     || /[\s\\#\p{Cc}]/u.test(candidate)) deny()
   let url, decoded
@@ -34,7 +34,7 @@ function scopedUrl(candidate, domains, redactor) {
   return url
 }
 
-function sanitizeText(raw, redactor) {
+export function sanitizeText(raw, redactor) {
   if (typeof raw !== 'string' || raw.length > 65536) throw new Error('Invalid browser response')
   const clean = raw.toWellFormed().replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim()
   if (!clean || containsPrivateKeyMaterial(clean) || containsBankCardPan(clean)) throw new Error('Unsafe browser response')

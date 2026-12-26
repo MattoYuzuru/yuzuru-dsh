@@ -1,0 +1,121 @@
+/**
+ * Isolated cloud-side sign-in. Nothing in a sync envelope, chat, bot manifest or
+ * signed request can select the debugger, profile, account check or allowed path.
+ */
+import { createHash } from 'node:crypto'
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
+import { scopedUrl, sanitizeText } from './browser-read.js'
+import { isMacOnlyCompartment } from './sync-engine.js'
+import { resolveSafePublicUrl } from './ssrf-guard.js'
+import { readDedicatedPage } from './session-cdp.js'
+
+const reject = (status, error) => ({ status, body: { ok: false, error } })
+const denied = () => { throw Object.assign(new Error('Scope changed'), { code: 'BROWSER_DENIED' }) }
+const requirePrivate = (stat, folder = false) => {
+  if ((folder ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
+      || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== (folder ? 0o700 : 0o600)) denied()
+}
+
+// Read only a bounded owner file. Re-read after navigation, so replacing or
+// deleting the policy immediately prevents a response from reaching the Dot.
+function readPolicy(file, botId, url) {
+  if (!file || !isAbsolute(file)) denied()
+  let fd, rows
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    requirePrivate(stat)
+    if (stat.size > 64 * 1024) denied()
+    rows = JSON.parse(readFileSync(fd, 'utf8')).sessions
+  } catch { denied() } finally { if (fd !== undefined) closeSync(fd) }
+  if (!Array.isArray(rows) || rows.length > 64) denied()
+  const matching = rows.filter(r => r?.botId === botId && r.url === url.href)
+  if (matching.length !== 1) denied()
+  const row = matching[0]
+  const { profile, port, accountMarker } = row
+  if (Object.keys(row).some(key => !['botId','url','profile','port','accountMarker'].includes(key))
+    || typeof profile !== 'string' || !/^[a-z][a-z0-9-]{0,30}$/.test(profile)
+    || !Number.isInteger(port) || port < 1024 || port > 65535
+    || typeof accountMarker !== 'string' || accountMarker.length < 3 || accountMarker.length > 120
+    || accountMarker.trim() !== accountMarker || /[\p{Cc}\p{Cf}]/u.test(accountMarker)) denied()
+  for (const other of rows) {
+    if (other !== row && (other?.profile === profile || other?.port === port)) {
+      if (other.botId !== botId || other.profile !== profile || other.port !== port ||
+          other.accountMarker !== accountMarker || URL.parse(other.url)?.origin !== url.origin) denied()
+    }
+  }
+  const base = realpathSync(dirname(file))
+  requirePrivate(lstatSync(base), true)
+  const directory = join(base, 'dots-browser-' + profile)
+  const stat = lstatSync(directory)
+  requirePrivate(stat, true)
+  const binding = createHash('sha256')
+    .update(JSON.stringify([botId, url.href, directory, stat.dev, stat.ino, port, accountMarker])).digest('hex')
+  return { directory, port, accountMarker, binding }
+}
+
+export function createBrowserSessions({ store, runner, redactor, env, dnsLookup, read = readDedicatedPage }) {
+  const active = new Map()
+  let disposed = false
+  async function handler({ rawBody, signal }) {
+    let input
+    try { input = JSON.parse(rawBody) } catch { return reject(400, 'invalid_browser_request') }
+    const { action, botId, url, binding } = input || {}
+    const probe = action === 'probe'
+    if (typeof botId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(botId)
+      || typeof url !== 'string' || url.length > 1024 || /[?#]/.test(url)
+      || (!probe && (action !== 'read' || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)))
+      || Object.keys(input).length !== (probe ? 3 : 4)) return reject(400, 'invalid_browser_request')
+    if (!env?.DSH_DOTS_BROWSER_SESSIONS_FILE) return reject(503, 'browser_session_disabled')
+    const controller = new AbortController()
+    const bounded = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(25_000)].filter(Boolean))
+    const authorize = () => {
+      bounded.throwIfAborted()
+      const bot = store.getBot(botId)
+      const config = bot?.config
+      const caps = config?.capabilities?.browser
+      if (disposed || runner.atc.isStopped() || !bot?.enabled || store.isTombstoned(botId)
+        || !['CloudAutonomous', 'HybridPreferLocal'].includes(bot.locality)
+        || (config?.status !== undefined && config.status !== 'active')
+        || config?.governance?.defaultMode === 'dry_run' || isMacOnlyCompartment(config?.compartment, config)
+        || !['cloud_browser', 'hybrid'].includes(caps?.mode) || !Array.isArray(caps.allowedDomains)
+        || (caps.maxConcurrentTabs !== undefined && (!Number.isInteger(caps.maxConcurrentTabs) || caps.maxConcurrentTabs < 1))) denied()
+      const target = scopedUrl(url, caps.allowedDomains, redactor)
+      if (url !== target.href || /[a-z0-9_-]{32,}/i.test(target.pathname)) denied()
+      const policy = readPolicy(env.DSH_DOTS_BROWSER_SESSIONS_FILE, botId, target)
+      if (!probe && policy.binding !== binding) denied()
+      return { target, policy }
+    }
+    try {
+      const { target, policy } = authorize()
+      if (active.has(botId) || active.size >= 2) return reject(429, 'browser_busy')
+      active.set(botId, controller)
+      const { addresses } = await resolveSafePublicUrl(url, { dnsLookup })
+      const check = () => { if (authorize().policy.binding !== policy.binding) denied() }
+      check()
+      const result = await read({ target, policy, addresses, probe, signal: bounded, check })
+      check()
+      if (result?.authenticated !== true || result?.origin !== target.origin) return reject(409, 'browser_sign_in_required')
+      const body = { ok: true, origin: target.origin, binding: policy.binding }
+      if (!probe) {
+        if (typeof result.text !== 'string') denied()
+        const text = result.text.split(policy.accountMarker).join('[ACCOUNT]')
+          .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[EMAIL]')
+          .replace(/https?:\/\/\S+|[A-Za-z0-9+/=_-]{28,}/gi, '[REDACTED]')
+        Object.assign(body, sanitizeText(text, redactor), { trustTier: 'T3_EXTERNAL_UNTRUSTED' })
+      }
+      return { status: 200, body }
+    } catch (error) {
+      if (error?.code === 'BROWSER_DENIED' || error?.code?.startsWith?.('SSRF_BLOCKED_')) return reject(403, 'browser_denied')
+      if (error?.code === 'AUTH_REQUIRED') return reject(409, 'browser_sign_in_required')
+      if (bounded.aborted) return reject(504, 'browser_session_interrupted')
+      return reject(502, 'browser_session_failed')
+    } finally { if (active.get(botId) === controller) active.delete(botId) }
+  }
+  handler.dispose = () => {
+    disposed = true
+    for (const controller of active.values()) controller.abort()
+  }
+  return handler
+}
