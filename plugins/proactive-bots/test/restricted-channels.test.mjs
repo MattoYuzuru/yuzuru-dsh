@@ -42,16 +42,20 @@ test('click replies cannot spawn tools, parallel tasks or trusted memory, even w
 });
 
 test('a remote turn is read-only and its context cannot include an earlier pairing or desktop chat', async t => {
-  const { workers, runtime, run, bot } = await fixture(t);
+  const { calls, workers, runtime, run, bot } = await fixture(t);
   await assert.rejects(run({ source: 'telegram' }), /unpaired_telegram_channel/);
   const post = channelId => run({ source: 'telegram', channelId, promptOverride: 'What did I choose? ' + channelId });
   await runtime.repository.appendChatMessage({ botId: bot.id, role: 'user', text: 'desktop_private_7316' });
   assert.equal((await post('old_01')).run.status, 'completed');
   const reply = await post('fresh_02');
   assert.equal(reply.run.status, 'completed', reply.run.summary);
-  assert.equal(workers.length, 2);
-  assert.equal(workers[1].agentPreset, 'proactive-readonly');
-  assert.doesNotMatch(JSON.stringify(workers[1].prompt), /desktop_private_7316|old_01/);
+  assert.equal(workers.length, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].tools, undefined);
+  assert.doesNotMatch(JSON.stringify(calls[1]), /desktop_private_7316|old_01/);
+  const local = await run({ noTools: true, promptOverride: 'hello desktop' });
+  assert.equal(local.run.status, 'completed',local.run.summary);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /fresh_02|old_01/);
   assert.equal(reply.userMessage.metadata.channelId, 'fresh_02');
   assert.equal(reply.chatMessage.metadata.source, 'telegram');
   assert.equal(reply.chatMessage.metadata.channelId, 'fresh_02');

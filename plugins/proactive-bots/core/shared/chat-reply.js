@@ -10,7 +10,7 @@ export async function resolveChatReply(repository, botId, value) {
   }
   const messages = await repository.listChatMessages(botId, { limit: 400 });
   const original = messages.find(m => m.id === messageId && m.botId === botId);
-  if (!original || !['user', 'assistant', 'call_summary'].includes(original.role) ||
+  if (!original || original.metadata?.channelId || original.metadata?.localOnly || !['user', 'assistant', 'call_summary'].includes(original.role) ||
       !original.text?.includes(quote)) {
     throw new ValidationError('Reply target unavailable or selection does not match');
   }

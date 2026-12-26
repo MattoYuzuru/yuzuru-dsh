@@ -8,6 +8,7 @@
 
 import fs from 'node:fs';
 import { listContextualReminders } from '../governor/contextual-reminders.js';
+import { isLocalSurfaceCommand } from '../surfaces/local.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
 import { resolveChatReply, chatExtras, normalizeChatPrompt, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import os from 'node:os';
@@ -417,7 +418,20 @@ export class ProactiveBotsHttpController {
         );
         const safeAttachments = trustedAttachments.map(sanitizeAttachmentMeta).filter(Boolean);
         body.promptOverride = normalizeChatPrompt(body, trustedAttachments);
-        if (!trustedAttachments.length && isTaskStatus(body.promptOverride)) {
+        let share = null;
+        if (body.contextSource != null || body.shareId != null) {
+          if (body.contextSource !== 'deepdive' || !this.services.features?.dive?.authorizeShare
+            || !body.promptOverride || trustedAttachments.length || body.replyTo || body.triggerId || body.dryRun) {
+            throw new PolicyDeniedError('Invalid DeepDive share');
+          }
+          this.services.killSwitch?.assertCanRun?.(bot.id);
+          share = await this.services.features.dive.authorizeShare({
+            botId: bot.id, body: { prompt: body.promptOverride, shareId: body.shareId },
+          });
+          if (typeof share?.localOnly !== 'boolean') throw new PolicyDeniedError('Invalid DeepDive share');
+        }
+        const localCommand = isLocalSurfaceCommand(body.promptOverride);
+        if (!share && !localCommand && !trustedAttachments.length && isTaskStatus(body.promptOverride)) {
           const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
           // Return a synchronous chat pair even for async clients. No typing or idle event
           // from this exchange should replace an unrelated task's running indicator.
@@ -428,10 +442,10 @@ export class ProactiveBotsHttpController {
         if (body.dryRun !== true && bot.status !== 'active') {
           throw new PolicyDeniedError(`Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered.`);
         }
-        const steering = !trustedAttachments.length && body.dryRun !== true && !body.replyTo && body.promptOverride &&
+        const steering = !share && !localCommand && !trustedAttachments.length && body.dryRun !== true && !body.replyTo && body.promptOverride &&
           this.services.laneManager?.hasActiveGroup?.(bot.id) &&
           this.services.laneManager.classifyIncomingWhileActive(bot.id, body.promptOverride) !== 'independent';
-        if (body.async === true || steering) {
+        if (share || body.async === true || steering) {
           const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
           this.services.killSwitch?.assertCanRun?.(bot.id);
           const runId = createRunId();
@@ -443,10 +457,12 @@ export class ProactiveBotsHttpController {
             userChatMsg = await this.services.repository.appendChatMessage({
               botId: bot.id,
               role: 'user',
-              text: promptOverride,
+              text: share?.localOnly ? (/[А-Яа-яЁё]/u.test(promptOverride)
+                ? 'DeepDive · локальный фрагмент' : 'DeepDive · local excerpt') : promptOverride,
               runId,
               dryRun: body.dryRun === true,
               ...chatExtras(safeAttachments, replyTo),
+              ...(share ? { metadata: { source: 'deepdive', tainted: true, localOnly: share.localOnly } } : {}),
               createdAt: now.toISOString(),
             });
             if (userChatMsg) this.services.eventBus?.publish?.('chat/message', userChatMsg);
@@ -485,20 +501,26 @@ export class ProactiveBotsHttpController {
           });
           const triggers = await this.services.repository.getTriggers(bot.id).catch(() => []);
           const trigger = body.triggerId ? triggers.find(t => t.id === body.triggerId) ?? null : (triggers[0] ?? null);
-          void this.services.botRunner.executeTick({
+          const turn = this.services.botRunner.executeTick({
             bot,
-            trigger,
+            trigger: share ? null : trigger,
             promptOverride,
             triggerKind: promptOverride ? 'user_chat' : 'manual',
             directUserRequest: true,
-            trustedUserText: Boolean(promptOverride && !trustedAttachments.length),
+            trustedUserText: Boolean(!share && promptOverride && !trustedAttachments.length),
+            ...(share ? { source: 'deepdive', localOnly: share.localOnly, readOnly: true, noTools: true, tainted: true } : {}),
             dryRun: body.dryRun === true,
             runId,
             skipUserMessagePersist: Boolean(userChatMsg),
             replyTo,
             attachments: trustedAttachments,
             now,
-          }).then(result => {
+          });
+          if (share && body.async !== true) {
+            const result = await turn;
+            return jsonOk({ ...result, runId, botId: bot.id, userMessage: userChatMsg, delivery: null });
+          }
+          void turn.then(result => {
             if (result?.skipped || result?.invalidated) {
               this.services.eventBus?.publish?.('bot/activity', { botId: bot.id, runId, phase: 'idle' });
             }

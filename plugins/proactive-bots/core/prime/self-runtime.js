@@ -308,7 +308,8 @@ export async function queryHarnessSessions({
     ? await repository.listCallRecords({ botId: effectiveBotId || undefined, limit: safeLimit }).catch(() => [])
     : [];
   const dotsChat = repository?.listChatMessages && effectiveBotId
-    ? await repository.listChatMessages(effectiveBotId, { limit: Math.min(40, safeLimit * 2) }).catch(() => [])
+    ? (await repository.listChatMessages(effectiveBotId, { limit: Math.min(40, safeLimit * 2) }).catch(() => []))
+      .filter(m => !m.metadata?.channelId && !['telegram', 'deepdive'].includes(m.metadata?.source) && !m.metadata?.error)
     : [];
 
   if (action === 'calls') {

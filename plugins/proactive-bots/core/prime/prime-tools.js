@@ -233,7 +233,7 @@ export function createPrimeToolHandlers(services) {
       return { count: items.length, bots: items };
     },
 
-    async bot_get(args = {}) {
+    async bot_get(args = {}, ctx = {}) {
       const bot = await resolveBotOrDefault(repository, { botId: args.botId, slug: args.slug });
       if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? args.slug ?? 'primary'}`);
 
@@ -249,6 +249,10 @@ export function createPrimeToolHandlers(services) {
       }
       if (args.includeChat !== false && typeof repository.listChatMessages === 'function') {
         result.chatMessages = await repository.listChatMessages(bot.id, { limit: args.chatLimit ?? 120 });
+        if (ctx._callerContext?.kind === 'agent_tool') {
+          result.chatMessages = result.chatMessages.filter(m => !m.metadata?.channelId &&
+            !['telegram', 'deepdive'].includes(m.metadata?.source) && !m.metadata?.error);
+        }
       }
       if (args.includeCalls !== false && typeof repository.listCallRecords === 'function') {
         result.callRecords = await repository.listCallRecords({ botId: bot.id, limit: args.callsLimit ?? 30 });
