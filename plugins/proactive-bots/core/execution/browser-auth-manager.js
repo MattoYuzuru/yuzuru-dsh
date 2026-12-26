@@ -1,7 +1,7 @@
 /**
  * CDP Browser Authentication Manager (`BrowserAuthManager`).
  *
- * Talks to a browser automation CDP endpoint when explicitly configured (`browser.cdpUrl`);
+ * Talks to an owner-opened Chrome pipe or configured browser endpoint (`browser.cdpUrl`);
  * disabled by default (no endpoint contacted, no binary launched).
  *  - Temporary visits and credential operations close only their own targets.
  *  - Dedicated manual login keeps a visible target until sync, cancellation or expiry.
@@ -16,6 +16,7 @@ import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasSensitiveUrlData, validSiteUrl, visitSite } from './site-driver.js';
+import { ManagedChrome } from './managed-chrome.js';
 import { normalizeDomain } from '../security/sealed-site-vault.js';
 
 const defaultExecFile = promisify(nodeExecFile);
@@ -215,6 +216,7 @@ export class BrowserAuthManager {
     ssoAllowlist = {},
     env = process.env,
     verifySessionFn = null,
+    managedChrome = new ManagedChrome(),
   } = {}) {
     this.sealedVault = sealedVault;
     this.redactor = redactor;
@@ -227,8 +229,44 @@ export class BrowserAuthManager {
     this.ssoAllowlist = normalizeSsoAllowlist(ssoAllowlist);
     this.env = env;
     this.verifySessionFn = verifySessionFn;
+    this.managed = managedChrome;
     this._visits = new Map();
     this._logins = new Map();
+  }
+
+  // Keep the configured endpoint independent of this one process. Its random
+  // identifier is used in the vault's grant binding and never as a URL.
+  get activeEndpoint() { return this.managed.current ? this.managed.endpoint : this.cdpUrl; }
+
+  managedStatus() {
+    return {
+      available: !this.cdpUrl && this.managed.available(),
+      running: Boolean(this.managed.endpoint),
+    };
+  }
+
+  expireTemporarySessions() {
+    if (this.managed.endpoint) return;
+    for (const site of this.sealedVault?.listSites?.() ?? []) {
+      if (['temporary_manual', 'temporary_form', 'temporary_pending'].includes(site.sessionStatus?.method)) {
+        this.sealedVault.recordSessionStatus(site.domain, { authenticated: false, method: 'temporary_closed' });
+      }
+    }
+  }
+
+  async openManagedChrome(onStopped) {
+    if (this.cdpUrl || this.managed.current) return false;
+    this.expireTemporarySessions();
+    return this.managed.open(() => {
+      void this._stopOperations();
+      this.expireTemporarySessions();
+      onStopped?.();
+    });
+  }
+
+  async closeManagedChrome() {
+    if (!this.managed.current) return false;
+    return this.managed.stop();
   }
 
   /** Apply updated browser automation integration settings at runtime. */
@@ -322,6 +360,7 @@ export class BrowserAuthManager {
   }
 
   async _openBrowser(signal) {
+    if (this.managed.current) return this.managed.connect();
     const endpoint = this._localEndpoint();
     const res = await this.fetchImpl(`${endpoint}/json/version`, { redirect: 'error', signal });
     if (!res.ok) throw new Error('Browser endpoint unavailable');
@@ -340,7 +379,7 @@ export class BrowserAuthManager {
   }
 
   async visit(options = {}) {
-    if (!this.cdpUrl) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
+    if (!this.activeEndpoint) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]);
     const { promise: done, resolve } = Promise.withResolvers();
@@ -375,8 +414,12 @@ export class BrowserAuthManager {
     await Promise.all(pending);
   }
 
-  async release() {
+  async _stopOperations() {
     await Promise.all([this._abortVisits(), ...[...this._logins.keys()].map(domain => this.cancelHitlLogin({ domain }))]);
+  }
+
+  async release() {
+    await Promise.all([this.managed.stop(), this._stopOperations()]);
   }
 
   async _consumeIdentity(session, domain, consume) {
@@ -394,7 +437,7 @@ export class BrowserAuthManager {
 
   async withSessionIdentity(domain, consume) {
     try {
-      this._localEndpoint();
+      if (!this.managed.endpoint) this._localEndpoint();
       const host = normalizeDomain(domain);
       if (!host) throw new Error();
       return await this._withOwnedTab(session => this._consumeIdentity(session, host, consume));
@@ -404,6 +447,24 @@ export class BrowserAuthManager {
   }
 
   async _withOwnedTab(fn) {
+    if (this.managed.current) {
+      const browser = this.managed.connect();
+      let targetId;
+      try {
+        ({ targetId } = await browser.send('Target.createTarget', { url: 'about:blank', background: true }));
+        if (!targetId) throw new Error('Missing target');
+        const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+        if (!sessionId) throw new Error('Missing session');
+        const session = { send: (method, params) => browser.send(method, params, sessionId) };
+        browser.onEvent = message => session.onEvent?.(message);
+        await session.send('Page.enable');
+        await session.send('Network.enable');
+        return await fn(session);
+      } finally {
+        if (targetId) await browser.send('Target.closeTarget', { targetId }).catch(() => {});
+        browser.close();
+      }
+    }
     if (this.cdpDriver && typeof this.cdpDriver.withOwnedTab === 'function') {
       return this.cdpDriver.withOwnedTab(fn);
     }
@@ -561,6 +622,7 @@ export class BrowserAuthManager {
     const safePassSel = _trustedSelectors ? sanitizeSelector(passwordSelector, defaultPassSel) : defaultPassSel;
     const safeSubSel = _trustedSelectors ? sanitizeSelector(submitSelector, defaultSubSel) : defaultSubSel;
 
+    const endpoint = this.activeEndpoint;
     try {
       const result = await this._withOwnedTab(async (session) => {
         // An HTTP 307/308 can otherwise resend a form body to a different
@@ -779,15 +841,17 @@ export class BrowserAuthManager {
         };
       });
 
+      if (endpoint !== this.activeEndpoint) return { ok: false, code: 'SESSION_CHANGED', domain: normDomain };
       this.sealedVault.recordSessionStatus(normDomain, {
         authenticated: Boolean(result.ok),
-        method: result.ok ? 'form_fill' : (result.code?.toLowerCase() ?? 'form_fill_failed'),
+        method: result.ok ? (this.managed.endpoint ? 'temporary_form' : 'form_fill') : (result.code?.toLowerCase() ?? 'form_fill_failed'),
         cookieCount: result.cookieCount ?? 0,
         error: result.ok ? null : (result.error ?? result.code),
       });
 
       return result;
     } catch (err) {
+      if (endpoint !== this.activeEndpoint) return { ok: false, code: 'SESSION_CHANGED', domain: normDomain };
       const safeMsg = this._scrubError(err);
       this.sealedVault.recordSessionStatus(normDomain, {
         authenticated: false,
@@ -830,7 +894,7 @@ export class BrowserAuthManager {
       login.timer = setTimeout(() => void this.cancelHitlLogin({ domain }), 10 * 60 * 1000);
       login.timer.unref();
       this.sealedVault?.recordSessionStatus(domain, {
-        authenticated: false, method: 'hitl_pending', cookieCount: 0, error: null,
+        authenticated: false, method: this.managed.endpoint ? 'temporary_pending' : 'hitl_pending', cookieCount: 0, error: null,
       });
       return { launched: true, domain, loginUrl: url };
     } catch {
@@ -856,11 +920,11 @@ export class BrowserAuthManager {
       return { launched: false, code: 'UNTRUSTED_LOGIN_URL', domain: normDomain, error: urlCheck.error };
     }
 
-    if (dedicated === true) {
+    if (dedicated === true || this.managed.current) {
       if (!normDomain || !validSiteUrl(urlCheck.url, `https://${normDomain}`)) {
         return { launched: false, code: 'UNTRUSTED_LOGIN_URL', domain: normDomain };
       }
-      if (!this.cdpUrl) return { launched: false, code: 'CDP_NOT_CONFIGURED', domain: normDomain };
+      if (!this.activeEndpoint) return { launched: false, code: 'CDP_NOT_CONFIGURED', domain: normDomain };
       return this._launchDedicatedLogin(normDomain, urlCheck.url);
     }
     const bin = this.agentChromeBin;
@@ -919,6 +983,7 @@ export class BrowserAuthManager {
     const targetUrls = [...new Set([`https://${normDomain}`, ...urls.filter(u => this._validateLoginUrl(u, normDomain).ok)])];
     const login = this._logins.get(normDomain);
     try {
+      const endpoint = this.activeEndpoint;
       if (login) {
         if (!login.targetId) throw new Error();
         const { targetInfo } = await login.browser.send('Target.getTargetInfo', { targetId: login.targetId });
@@ -947,9 +1012,10 @@ export class BrowserAuthManager {
         login.controller.signal.throwIfAborted();
         if (authenticated) await this.cancelHitlLogin({ domain: normDomain });
       }
+      if (endpoint !== this.activeEndpoint) throw new Error('Browser changed');
       this.sealedVault?.recordSessionStatus(normDomain, {
         authenticated,
-        method: authenticated ? 'hitl_browser' : (verifyError ? 'hitl_verify_failed' : 'hitl_missing_cookies'),
+        method: authenticated ? (this.managed.endpoint ? 'temporary_manual' : 'hitl_browser') : (verifyError ? 'hitl_verify_failed' : 'hitl_missing_cookies'),
         cookieCount: cookies.length,
         error: verifyError,
       });

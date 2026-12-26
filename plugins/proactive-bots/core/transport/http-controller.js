@@ -1783,6 +1783,14 @@ export class ProactiveBotsHttpController {
       const body = await readJsonBody(request);
       const action = String(body.action ?? '').trim();
 
+      if (action === 'open_managed_chrome' || action === 'close_managed_chrome') {
+        if (request.method !== 'POST' || Object.keys(body).length !== 1 || body.action !== action ||
+          !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
+          throw new ValidationError('Invalid browser command');
+        }
+        return jsonOk({ result: await siteAccess(this.services).manageChrome(action === 'open_managed_chrome') });
+      }
+
       if (action === 'site_access') {
         return jsonOk({ access: await siteAccess(this.services).setAccess(body) });
       }
@@ -1790,7 +1798,7 @@ export class ProactiveBotsHttpController {
       if (action === 'cancel_hitl') {
         const domain = exactSite(body.domain);
         const result = await browserAuth?.cancelHitlLogin?.({ domain });
-        if (vault?.getSitePublic?.(domain)?.sessionStatus?.method === 'hitl_pending') {
+        if (['hitl_pending', 'temporary_pending'].includes(vault?.getSitePublic?.(domain)?.sessionStatus?.method)) {
           vault.recordSessionStatus(domain, { authenticated: false, method: 'cancelled' });
         }
         this.services.eventBus?.publish?.('vault/updated', { domain });
@@ -1847,7 +1855,7 @@ export class ProactiveBotsHttpController {
         if (body.loginUrl && browserUrl(body.loginUrl, { login: true }).hostname !== domain) throw new ValidationError('Incorrect login origin');
         siteAccess(this.services);
         const result = await browserAuth.launchHitlLogin({
-          domain, dedicated: Boolean(browserAuth.cdpUrl),
+          domain, dedicated: Boolean(browserAuth.activeEndpoint ?? browserAuth.cdpUrl),
           loginUrl: body.loginUrl,
           label: body.label,
         });

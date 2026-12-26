@@ -9,6 +9,7 @@ import { readCloudPage } from '../execution/cloud-browser-reader.js';
 import { readPublicPage } from '../execution/public-page-reader.js';
 
 const byRuntime = new WeakMap();
+const localEndpoint = auth => auth?.activeEndpoint ?? auth?.cdpUrl;
 export function siteAccess(services) {
   if (!byRuntime.has(services)) {
     const access = new SiteAccess(services);
@@ -80,7 +81,17 @@ export class SiteAccess {
   }
 
   // This method is for the authenticated owner HTTP surface only.
+  async manageChrome(open) {
+    const { browserAuth, eventBus, killSwitch } = this.s;
+    if (open && killSwitch?.isGlobalPaused?.()) throw new PolicyDeniedError('PAUSED');
+    const changed = () => eventBus?.publish?.('vault/updated', { browser: true });
+    const ok = open ? await browserAuth?.openManagedChrome?.(changed) : await browserAuth?.closeManagedChrome?.();
+    changed();
+    return { ok: ok === true };
+  }
+
   async ownerView() {
+    this.s.browserAuth?.expireTemporarySessions?.();
     const sites = this.s.sealedVault?.listSites?.() ?? [];
     const bots = await this.s.repository.listBots();
     return {
@@ -90,14 +101,15 @@ export class SiteAccess {
       })),
       browsers: bots.map(b => ({ botId: b.id, name: b.name, status: b.status, locality: b.locality, ...b.capabilities?.browser })),
       configured: {
-        local: Boolean(this.s.browserAuth?.cdpUrl),
+        local: Boolean(localEndpoint(this.s.browserAuth)),
+        chrome: this.s.browserAuth?.managedStatus?.(),
         cloud: Boolean(this.s.env?.DSH_DOTS_BROWSER_CLOUD_URL && this.s.env?.DSH_DOTS_AUTH_FILE),
       },
     };
   }
 
   _identity(host, serialized) {
-    return this.s.sealedVault.browserIdentity(host, this.s.browserAuth.cdpUrl, serialized);
+    return this.s.sealedVault.browserIdentity(host, localEndpoint(this.s.browserAuth), serialized);
   }
 
   async setAccess({ domain, botId, scope }) {
@@ -252,14 +264,14 @@ export class SiteAccess {
       let raw;
       if (channel === 'cloud') {
         raw = await readCloudPage({ env, fetchImpl, botId, url: u.href, signal: combined });
-      } else if (!grant && !browserAuth?.cdpUrl) {
+      } else if (!grant && !localEndpoint(browserAuth)) {
         try {
           raw = await readPublicPage({
             url: u.href, signal: combined, resolve: this.s.browserLookup, redactor, get: this.s.browserGet,
           });
         } catch { raw = { ok: false }; }
       } else {
-        if (!browserAuth?.cdpUrl) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
+        if (!localEndpoint(browserAuth)) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
         await assertPublicAnswers(host, this.s.browserLookup);
         combined.throwIfAborted();
         const verify = grant ? material => !combined.aborted && this._identity(host, material) === grant.identity : undefined;

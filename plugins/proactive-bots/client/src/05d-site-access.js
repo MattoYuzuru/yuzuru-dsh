@@ -94,17 +94,18 @@
         h('div', { className: 'dots-hint' }, tr(
           'Check the address before signing in. Use a separate Dots browser. Never paste passwords or codes in chat.',
           'Перед входом проверьте адрес. Используйте отдельный браузер Dots. Не отправляйте пароли или коды в чат.')),
-        !ready ? h('div', { className: 'dots-hint' }, tr(
-          'To use a session, save the dedicated local CDP address in Browser settings.',
-          'Чтобы использовать сессию, сохраните адрес локального CDP в настройках браузера.')) : null,
+        !ready ? h('div', { className: 'dots-hint' }, view?.configured?.chrome?.available
+          ? tr('Open a separate Chrome in Site access first.', 'Сначала откройте отдельный Chrome в разделе «Доступ к сайтам».')
+          : tr('To use a session, save the dedicated local CDP address in Browser settings.',
+            'Чтобы использовать сессию, сохраните адрес локального CDP в настройках браузера.')) : null,
         h(Segmented, { value: mode, options: [
           { value: 'manual', label: tr('Browser', 'Браузер') },
           { value: 'vault', label: tr('Local vault', 'Локальный сейф') },
         ], onChange: setMode }),
         mode === 'manual' ? h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
-          button(tr('Open sign-in page', 'Открыть вход'), launch, !valid, 'dots-btn-primary'),
+          button(tr('Open sign-in page', 'Открыть вход'), launch, !valid || (!ready && view?.configured?.chrome?.available), 'dots-btn-primary'),
           button(tr('Check session', 'Проверить сессию'), sync, !valid || !ready),
-          existing?.sessionStatus?.method === 'hitl_pending' && ready
+          ['hitl_pending', 'temporary_pending'].includes(existing?.sessionStatus?.method) && ready
             ? button(tr('Cancel sign-in', 'Отменить вход'), async post => {
                 await post({ action: 'cancel_hitl', domain });
                 return tr('Sign-in cancelled.', 'Вход отменён.');
@@ -170,7 +171,7 @@
 
     function SiteAccessCard({ block, store, t, botId }) {
       const tr = t || store?.t || (k => en[k] || k);
-      const owner = useSiteOwner(store, tr);
+      const owner = useSiteOwner(store, tr, store?.getSnapshot?.()?.vaultSites);
       const raw = String(block.domain || '').trim();
       const host = siteInputUrl(raw)?.hostname;
       if (!host || host !== raw.toLowerCase() || !store) return h('div', { className: 'dots-hint' },
@@ -240,6 +241,29 @@
             }, false, 'dots-btn-danger') : null));
     }
 
+    // Only the owner settings surface offers process controls. Chat blocks can
+    // suggest a site but cannot initiate a launch or supply launch parameters.
+    function DedicatedChrome({ owner }) {
+      const { view, t, button } = owner;
+      const chrome = view?.configured?.chrome;
+      if (!chrome?.available && !chrome?.running) return null;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const running = chrome.running;
+      return h('div', { className: 'dots-auth-card' },
+        h('div', { className: 'dots-hint' }, tr(
+          'Chrome uses a temporary profile. Closing it or restarting Dots ends these sessions and grants. Saved logins stay in the vault.',
+          'Chrome использует временный профиль. После закрытия или перезапуска Dots нужно войти и выдать права заново. Данные в сейфе сохранятся.')),
+        button(running ? tr('Close separate Chrome', 'Закрыть отдельный Chrome') : tr('Open separate Chrome', 'Открыть отдельный Chrome'),
+          async post => {
+            const data = await post({ action: running ? 'close_managed_chrome' : 'open_managed_chrome' });
+            if (!data?.result?.ok) return running
+              ? tr('Could not confirm shutdown and profile removal.', 'Не удалось подтвердить закрытие и удаление профиля.')
+              : tr('Could not start Chrome. Check the installation and the global pause.', 'Не удалось запустить Chrome. Проверьте установку и общую паузу.');
+            return running ? tr('Chrome closed.', 'Chrome закрыт.')
+              : tr('Chrome is ready. Choose or add a site.', 'Chrome открыт. Выберите или добавьте сайт.');
+          }, false, running ? '' : 'dots-btn-primary'));
+    }
+
     function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
       const owner = useSiteOwner(store, t, snap.vaultSites);
       const { view, info, button } = owner;
@@ -252,6 +276,7 @@
           hiddenHeading ? null : h('strong', null, t('auth.vaultTitle')),
           h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setAdding(v => !v) },
             adding ? t('auth.cancelBtn') : t('auth.addSite'))),
+        h(DedicatedChrome, { owner }),
         adding ? h(SiteSignIn, { owner, onSaved: () => setAdding(false) }) : null,
         h(BrowserPermissions, { owner, botId: snap.selectedBotId }),
         info,

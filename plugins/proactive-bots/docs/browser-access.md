@@ -9,7 +9,15 @@ Use the host’s web_fetch for routine lookups when available. Ask a Dot to read
 | Local account | Same permission, dedicated CDP, sign-in and an explicit per-Dot grant | Read page text and controls, optionally propose up to five visible-label actions. |
 | Cloud | cloud_browser or hybrid, active cloud-capable Dot, matching explicit domain grants on desktop and daemon | Public rendered text in a fresh Steel context. No account data, stored passwords or cookies are sent. |
 
-## Sign in once
+## Choose a browser
+
+On macOS, with Google Chrome installed in /Applications and the CDP address empty, choose **Open separate Chrome** in Site access. The Dots host must be allowed to launch this app in a graphical session. The button opens a visible blank window with a new private temporary profile. Only an owner action in settings starts it. Nothing starts on plugin load or at a Dot's request. Dots uses a process pipe without a debugging port. The Chrome CLI setting is independent.
+
+**Close separate Chrome**, global pause and normal Dots shutdown close that process and remove its temporary profile. Quit Chrome fully to end it from the browser. Closing one window on macOS may leave the process running. After shutdown or restart, open it again, sign in again and renew grants. Saved logins remain in the vault. Forced shutdown, host crashes or filesystem failures can leave temporary files under /private/tmp/dots-chrome-*. Dots never reuses these directories.
+
+An existing CDP address takes priority and disables this button. To use your own dedicated browser, follow step 1. For the temporary browser start with step 2.
+
+## Sign in and delegate
 
 1. Configure a separate, trusted Chrome-compatible profile for Dots. Keep its browser-level CDP endpoint on loopback. Save the origin in Dots browser settings or supply DSH_DOTS_CDP_URL to the host. A remote debugging endpoint gives its clients broad access to that browser. Never select a personal profile or expose the endpoint on a network. Dots cannot verify whether the profile is dedicated. Use a protected host and restrict browser egress to public destinations.
 2. Open **Browser → Site vault** or ask the Dot for a sign-in card. Verify the exact hostname and enter the HTTPS login URL without query or fragment. A chat card cannot prefill a different destination, create a grant or initiate login.
@@ -30,4 +38,4 @@ The propose_actions operation queues a tainted L4 confirmation for five minutes.
 
 Set DSH_DOTS_BROWSER_CLOUD_URL to the trusted daemon HTTPS origin or an HTTP loopback origin through a protected tunnel. This is the daemon API, separate from the bridge status API. Set DSH_DOTS_AUTH_FILE to the absolute path of the private, owner-only bridge JSON file (0600) containing dsh_dots_hmac_secret. Keep key material out of URLs, prompts and arguments. Follow [Dots Cloud setup](../../dots-cloud/README.md#delegated-public-browser-reads) to enable Steel with browser-level CDP, protected egress and a matching cloud bot. Select the same domain in **Public pages and cloud browser** in Dots and approve any manifest changes. Cloud uses only POST /v1/browser/read with the bot ID and a public HTTPS URL. Never put private data in URLs. Unsupported modes and private-network targets fail closed.
 
-The focused suites use synthetic accounts, DNS, HTTP and CDP fixtures only. Run node --test test/site-access.test.mjs test/site-driver-isolation.test.mjs in this plugin and npm test in dots-cloud. Live Steel and real site compatibility require separate owner-side verification.
+The focused suites use synthetic accounts, DNS, HTTP, child processes and CDP fixtures only. Run node --test test/site-access.test.mjs test/site-driver-isolation.test.mjs test/managed-chrome.test.mjs in this plugin and npm test in dots-cloud. Installed Chrome, live Steel and real site compatibility require separate owner-side verification.
