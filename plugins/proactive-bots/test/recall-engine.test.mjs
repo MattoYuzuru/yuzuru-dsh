@@ -175,6 +175,26 @@ test('priority cues survive short prompts, deduplicate commitments and report on
   assert.match((await recall('What did I promise about Orion?')).markdown, /hidden promise/);
 });
 
+test('a follow-up question preserves earlier observations, never a guess or the assistant answer', async t => {
+  const { recall, save } = setup(t);
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: Для Ориона лимит 720. Увеличить до 900?\nDot: Попробуйте 1200.');
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: Is the Vega limit 450?\nDot: Yes.');
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: I chose Atlas for 11 credits. Can I use 21 instead?\nDot: I recommend 16 credits for Atlas.');
+  const current = await recall('Какой у меня лимит для Ориона?');
+  assert.match(current.markdown, /720/);
+  assert.doesNotMatch(current.markdown, /900|1200/);
+  const english = await recall('What about Atlas?');
+  assert.match(english.markdown, /11 credits/);
+  assert.doesNotMatch(english.markdown, /use 21|16 credits/);
+  assert.equal((await recall('What about Vega?')).markdown, '');
+  const history = await recall('What was the advice you gave me for Atlas?');
+  assert.match(history.markdown, /Dot: I recommend 16 credits/);
+  save('[2026-03-08T03:01:00Z] (user_chat)\nUser: I chose Helix for 91 credits. Was it worth it?');
+  const specific = await recall('How many credits did I use for Atlas?');
+  assert.match(specific.markdown, /11 credits/);
+  assert.doesNotMatch(specific.markdown, /Helix/);
+});
+
 test('manual core pins remain tainted on greetings while unrelated auto digests stay out', async t => {
   const { save, recall } = setup(t);
   save('Manual pin', { layer: 'working_core', pinned: true, trustTier: 'T3_EXTERNAL_UNTRUSTED' });

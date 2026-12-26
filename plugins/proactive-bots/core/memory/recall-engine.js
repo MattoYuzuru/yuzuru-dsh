@@ -13,7 +13,7 @@ const MAX_RECORDS = 8;
 const DAY_MS = 86_400_000;
 const GREETING = /^(?:hi|hey|hello|привет|здравствуй(?:те)?)[\s!.,?]*$/u;
 const CONTINUATION = /(?:this topic|our current project|текущ[а-я]* проект|этой теме|продолжим|продолжай)/u;
-const HISTORY = /(?:обсужда|разговарива|говорили|решили|в прошлый раз|переписк|вчера|на прошлой неделе|discuss|talked|said|yesterday|last (?:time|week)|conversation)/u;
+const HISTORY = /(?:обсужда|разговарива|говорили|решили|в прошлый раз|переписк|вчера|на прошлой неделе|discuss|talked|said|yesterday|last (?:time|week)|conversation|ты (?:советовал|предлагал|рекомендовал)|\byou (?:recommended|suggested|told me|gave me|advised)\b)/u;
 const MEAL = /(?:^|[^\p{L}])(?:ужин|обед|завтрак|поесть|приготовить|блюд|\b(?:dinner|lunch|breakfast|meal|cook)\b)/u;
 const FOOD_PREFERENCE = /(?:не ем|веган|вегетариан|диет|питан|кухн|мяс|рыб|морепродукт|молочн|глютен|лактоз|арахис|\b(?:eat|food|cuisine|vegetarian|vegan|diet|meat|fish|seafood|dairy|gluten|lactose|peanuts?)\b)/u;
 const PROFILE = /(?:обо мне|про меня|about me|кто я|who am i)/u;
@@ -165,6 +165,16 @@ function excerpt(text, matches) {
   return clip((start ? '…' : '') + clean.slice(start), 360);
 }
 
+// Do not lose the facts preceding a follow-up question in the same user
+// message. A request by itself, or a quote inside a question, proves nothing.
+function observations(text) {
+  if (!text || !text.includes('?')) return text;
+  return text.split(/(?<=[.!?])\s+/u)
+    .filter(part => !part.includes('?') && !/[«»"“”]/u.test(part)
+      && !/^(?:what|when|who|why|where|how|if|suppose|представь|если|что|как|где|когда)\s/iu.test(part))
+    .join(' ');
+}
+
 function evidence(item, intent, summaryDay = null) {
   const layer = item.layer ?? 'life_graph';
   const graph = layer === 'life_graph';
@@ -188,11 +198,14 @@ function evidence(item, intent, summaryDay = null) {
   // Generated episodes contain both sides of a turn. An assistant answer or a
   // question about a fact is not evidence that the user asserted that fact.
   const chat = episode && /^\[[^\]]+\] \(([^)]+)\)\n/u.exec(content);
+  let mixedQuestion = false;
   if (chat && !intent.history) {
     // A previous assertion in the transcript can outlive a retracted graph fact.
     if (intent.attributes.size || chat[1] !== 'user_chat') return;
-    content = content.match(/^User: (.+)$/mu)?.[1];
-    if (!content || content.endsWith('?')) return;
+    const user = content.match(/^User: (.+)$/mu)?.[1];
+    mixedQuestion = Boolean(user?.includes('?'));
+    content = observations(user);
+    if (!content) return;
   }
   const title = chat ? '' : item.title;
   const text = [title, content, ...tags].filter(Boolean).join(' ');
@@ -213,7 +226,7 @@ function evidence(item, intent, summaryDay = null) {
 
   const score = matches.length * 10 + Number(attribute) * 4 + Number(intent.history && episode) * 3
     + Number(item.trustTier === 'T0_USER_EXPLICIT') * 2 + Number(graph) + Number(item.pinned) * 0.5
-    - Number(tainted) * 4;
+    - Number(tainted) * 4 - Number(mixedQuestion);
   const label = graph ? item.relation : layer;
   const source = summaryDay ? 'nrem_summary' : item.provenance?.sourceKind ?? (episode && tags[0]);
   // Denote the UTC instant near day boundaries rather than presenting it as
@@ -223,7 +236,7 @@ function evidence(item, intent, summaryDay = null) {
     .filter(Boolean).map(s => clip(s, 48)).join(' | ');
   const value = excerpt(content, matches);
   return {
-    layer, score, at, tainted, id: item.id, relation: item.relation,
+    layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matched: matches.length,
     key: normalize(value), line: `[${provenance}] ${title ? clip(title, 82) + ': ' : ''}${value}`,
   };
 }
@@ -292,7 +305,11 @@ function candidates(ingestor, requester, local, intent, now) {
   // notes or episodes. Explicit history questions still show dated evidence.
   const current = ranked.filter(r => !r.tainted && intent.attributes.has(r.relation));
   const direct = !intent.history && !intent.topics.size && current.length;
-  return (direct ? current : ranked).sort((a, b) => b.score - a.score
+  // When specific evidence is available, a stray common word in an earlier
+  // question's preamble does not justify exposing its whole observation.
+  const specific = ranked.some(r => r.matched >= 2);
+  const relevant = specific ? ranked.filter(r => !r.mixedQuestion || r.matched >= 2) : ranked;
+  return (direct ? current : relevant).sort((a, b) => b.score - a.score
     || String(b.at).localeCompare(String(a.at)) || a.id.localeCompare(b.id));
 }
 
