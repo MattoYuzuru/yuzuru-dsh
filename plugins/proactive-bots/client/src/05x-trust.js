@@ -148,7 +148,7 @@
         dry_run: tr('Dry run limits actions to reads.', 'В режиме прогона доступны только чтения.'),
         mcp_scope_missing: tr('The MCP access service is unavailable.', 'Служба прав MCP недоступна.'),
         excluded_servers: tr('Some MCP servers are excluded by host settings.', 'Часть серверов MCP отключена на хосте.'),
-        command_list_missing: tr('Set a list of terminal commands.', 'Укажите разрешённые команды терминала.'),
+        command_list_missing: tr('Terminal access is off until you select commands in Terminal.', 'Терминал недоступен, пока в разделе «Терминал» не выбраны команды.'),
         browser_cooling: tr('Automatic browser starts are paused for up to a minute.', 'Автозапуск Chrome приостановлен на минуту.'),
         cloud_missing: tr('The cloud browser is not configured.', 'Облачный браузер не настроен.'),
         cloud_domains_missing: tr('Specify exact cloud domains.', 'Укажите точные домены для облака.'),

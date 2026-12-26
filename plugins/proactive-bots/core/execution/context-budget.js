@@ -69,6 +69,6 @@ export function interactiveRequest(text, attachments = []) {
   const seating = /схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|\b(?:seat(?:s|ing)?|tickets?)\b/iu.test(text);
   if (seating && !/(?:демо|пример|воображаем|вымышлен|макет|образец|sample|demo|mock|fictional)/iu.test(text)) return null;
   if (!seating && !/(?:покажи|выведи|нарисуй|сделай|составь|предложи|спроси|дай выбра|создай|давай выбер|хочу выбра|помоги выбра|\b(?:create|show|give|poll|let me|ask me|make|draw|offer)\b)/iu.test(text)) return null;
-  if (!seating && !/(?:кнопк|опрос|интерактив|варианты ответа|форм[ау] (?:для|с )|a2ui|дай выбра|\b(?:poll|questionnaire|interactive|buttons|multiple choice|picker)\b)/iu.test(text)) return null;
+  if (!seating && !/(?:кнопк|опрос|интерактив|варианты ответа|выбор дат|выбрать дат|календар[ья] (?:с выбором|для выбора)|форм[ау] (?:для|с )|a2ui|дай выбра|\b(?:poll|questionnaire|interactive|buttons|multiple choice|picker)\b)/iu.test(text)) return null;
   return { seating, directive };
 }
