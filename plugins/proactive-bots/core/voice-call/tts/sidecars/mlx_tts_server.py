@@ -217,6 +217,8 @@ def load_model(req: dict):
             importer = torch.package.PackageImporter(local_pt)
             model = importer.load_pickle("tts_models", "model")
             model.to(torch.device("cpu"))
+        elif local_files_only:
+            raise RuntimeError("Silero v5 offline weights unavailable")
         else:
             model, _ = torch.hub.load(
                 repo_or_dir="snakers4/silero-models",
@@ -267,6 +269,10 @@ def iter_synthesize_pcm16(req: dict):
 
         if model is None:
             raise RuntimeError("No TTS model loaded; call /load first")
+        # A second call may have loaded a different model between this
+        # request's prepare and synthesize. Never speak with its voice.
+        if req.get("modelId") and req["modelId"] != cur_id:
+            raise RuntimeError("TTS model changed before synthesis")
 
         if backend == "mlx-audio":
             is_voice_design = "voicedesign" in (cur_repo + cur_id).lower()

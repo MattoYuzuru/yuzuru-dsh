@@ -7,6 +7,7 @@
  * fallback between `gemini-3.8-flash-tts` and `gemini-3.8-flash-lite-tts`.
  */
 
+import { audioEvents } from './audio-events.js';
 import { getTtsEngineMeta } from '../tts-catalog.js';
 import { resolveTtsApiKey } from '../credential-resolver.js';
 
@@ -43,92 +44,22 @@ function throwIfGeminiSseError(evt, redactor = null) {
  * Parse an SSE stream from Gemini Interactions API and yield base64 PCM16 audio payloads.
  */
 async function* parseGeminiSseAudio(response, signal, redactor = null) {
-  const reader = response.body?.getReader?.();
-  if (!reader) {
-    // Support mocked non-streaming text/json responses in tests
-    const text = await response.text();
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const payload = trimmed.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      const evt = JSON.parse(payload);
-      throwIfGeminiSseError(evt, redactor);
-      const audio = extractGeminiAudioData(evt);
-      if (audio) yield audio;
-    }
-    return;
-  }
-
-  const decoder = new TextDecoder('utf-8');
-  let carry = '';
-  const onAbort = () => { reader.cancel().catch(() => {}); };
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    while (true) {
-      signal?.throwIfAborted?.();
-      const { value, done } = await reader.read();
-      if (done) break;
-      carry += decoder.decode(value, { stream: true });
-      const lines = carry.split(/\r?\n/);
-      carry = lines.pop() ?? '';
-
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr || jsonStr === '[DONE]') continue;
-        let evt;
-        try {
-          evt = JSON.parse(jsonStr);
-        } catch {
-          continue;
-        }
-        throwIfGeminiSseError(evt, redactor);
-        const audio = extractGeminiAudioData(evt);
-        if (audio) yield audio;
-      }
-    }
-
-    const tail = (carry + decoder.decode()).trim();
-    if (tail.startsWith('data:')) {
-      const jsonStr = tail.slice(5).trim();
-      if (jsonStr && jsonStr !== '[DONE]') {
-        try {
-          const evt = JSON.parse(jsonStr);
-          throwIfGeminiSseError(evt, redactor);
-          const audio = extractGeminiAudioData(evt);
-          if (audio) yield audio;
-        } catch (err) {
-          if (err?.message?.startsWith('Gemini TTS stream error:')) throw err;
-          // ignore trailing partial frame
-        }
-      }
-    }
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    reader.releaseLock?.();
-  }
-}
-
-function extractGeminiAudioData(evt) {
-  if (!evt || typeof evt !== 'object') return null;
-  // Standard Interactions API streaming schema: event_type = "step.delta" | "content.delta"
-  const delta = evt.delta ?? evt.step?.delta ?? null;
-  if (delta && delta.type === 'audio' && typeof delta.data === 'string' && delta.data.length > 0) {
-    return delta.data;
-  }
-  // Unary/completed fallback payload shape
-  const outputs = evt.outputs ?? evt.interaction?.outputs ?? [];
-  if (Array.isArray(outputs)) {
-    for (const out of outputs) {
-      if (out?.type === 'audio' && typeof out.data === 'string' && out.data.length > 0) {
-        return out.data;
+  let receivedDelta = false;
+  for await (const event of audioEvents(response, signal)) {
+    throwIfGeminiSseError(event, redactor);
+    const delta = event?.delta ?? event?.step?.delta;
+    if (delta?.type === 'audio' && typeof delta.data === 'string' && delta.data) {
+      receivedDelta = true;
+      yield delta.data;
+    } else if (!receivedDelta) {
+      // The completed interaction can repeat all audio already streamed.
+      const outputs = event?.outputs ?? event?.interaction?.outputs;
+      if (!Array.isArray(outputs)) continue;
+      for (const output of outputs) {
+        if (output?.type === 'audio' && typeof output.data === 'string' && output.data) yield output.data;
       }
     }
   }
-  return null;
 }
 
 export class GeminiTtsProvider {
@@ -171,6 +102,7 @@ export class GeminiTtsProvider {
     engineId = 'gemini-3.8-flash-tts',
     voice = null,
     style = 'natural, crisp, conversational',
+    allowModelFallback = true,
     signal = undefined,
   }) {
     signal?.throwIfAborted?.();
@@ -192,7 +124,7 @@ export class GeminiTtsProvider {
     }
 
     const fetcher = this.fetchImpl ?? globalThis.fetch;
-    const modelsToTry = [meta.model, meta.fallbackModel].filter(Boolean);
+    const modelsToTry = [meta.model, allowModelFallback && meta.fallbackModel].filter(Boolean);
     const chosenVoice = voice && meta.voices.includes(voice) ? voice : meta.defaultVoice;
 
     let lastError = null;
@@ -221,6 +153,7 @@ export class GeminiTtsProvider {
       try {
         const res = await fetcher(this.endpoint, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'x-goog-api-key': apiKey,
             'content-type': 'application/json',

@@ -13,6 +13,7 @@
  * and scrubbed through `RedactionEngine`; raw keys NEVER leave Host or reach the client.
  */
 
+import { audioEvents } from './audio-events.js';
 import { getTtsEngineMeta } from '../tts-catalog.js';
 import { resolveTtsApiKey } from '../credential-resolver.js';
 
@@ -27,6 +28,10 @@ function pcmDurationMs(byteLength, sampleRate = SAMPLE_RATE) {
  * Stream raw binary HTTP PCM16 response body ensuring even-byte Int16 framing.
  */
 async function* streamBinaryPcm16(response, { engineId, voice, sampleRate = SAMPLE_RATE, extraMeta = {}, signal } = {}) {
+  if (/^(?:text\/|application\/(?:[\w.+-]+\+)?json)/i.test(response.headers?.get?.('content-type') ?? '')) {
+    void response.body?.cancel?.().catch(() => {});
+    throw new Error('Expected raw PCM audio');
+  }
   const reader = response.body?.getReader?.();
   if (!reader) {
     const ab = await response.arrayBuffer();
@@ -58,6 +63,7 @@ async function* streamBinaryPcm16(response, { engineId, voice, sampleRate = SAMP
     while (true) {
       signal?.throwIfAborted?.();
       const { value, done } = await reader.read();
+      signal?.throwIfAborted?.();
       if (done) break;
       const incoming = Buffer.from(value);
       const combined = carry.length > 0 ? Buffer.concat([carry, incoming]) : incoming;
@@ -78,55 +84,6 @@ async function* streamBinaryPcm16(response, { engineId, voice, sampleRate = SAMP
         };
       } else {
         carry = combined;
-      }
-    }
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    reader.releaseLock?.();
-  }
-}
-
-/**
- * Stream SSE or NDJSON frames carrying base64 audio payloads.
- */
-async function* streamJsonLines(response, signal) {
-  const reader = response.body?.getReader?.();
-  if (!reader) {
-    const raw = await response.text();
-    for (const line of raw.split(/\r?\n/)) {
-      const cleaned = line.trim().replace(/^data:\s*/, '');
-      if (!cleaned || cleaned === '[DONE]') continue;
-      try { yield JSON.parse(cleaned); } catch {}
-    }
-    return;
-  }
-
-  const decoder = new TextDecoder('utf-8');
-  let carry = '';
-  const onAbort = () => { reader.cancel().catch(() => {}); };
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    while (true) {
-      signal?.throwIfAborted?.();
-      const { value, done } = await reader.read();
-      if (done) break;
-      carry += decoder.decode(value, { stream: true });
-      const lines = carry.split(/\r?\n/);
-      carry = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(':') || trimmed.startsWith('event:')) continue;
-        const jsonStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
-        if (!jsonStr || jsonStr === '[DONE]') continue;
-        try { yield JSON.parse(jsonStr); } catch {}
-      }
-    }
-    const tail = (carry + decoder.decode()).trim();
-    if (tail) {
-      const jsonStr = tail.startsWith('data:') ? tail.slice(5).trim() : tail;
-      if (jsonStr && jsonStr !== '[DONE]') {
-        try { yield JSON.parse(jsonStr); } catch {}
       }
     }
   } finally {
@@ -224,7 +181,7 @@ export class CloudTtsProvider {
 
   async _fetchOrThrow(url, init, label) {
     const fetcher = this.fetchImpl ?? globalThis.fetch;
-    const res = await fetcher(url, init);
+    const res = await fetcher(url, { ...init, redirect: 'error' });
     if (!res.ok) {
       const raw = await res.text().catch(() => '');
       let safe = this.redactor ? this.redactor.scrubString(raw) : raw;
@@ -252,6 +209,7 @@ export class CloudTtsProvider {
     if (!cleanText) return;
 
     const { meta, apiKey } = await this._requireKey(engineId);
+    signal?.throwIfAborted?.();
     const strictVoiceEngines = new Set(['openai-gpt-4o-mini-tts', 'yandex-speechkit-v3', 'inworld-tts-2-flash']);
     const rawVoice = typeof voice === 'string' ? voice.trim() : '';
     const exactMatch = rawVoice ? (meta.voices ?? []).find(v => v.toLowerCase() === rawVoice.toLowerCase()) : null;
@@ -312,7 +270,7 @@ export class CloudTtsProvider {
         'Cartesia Sonic 3.6',
       );
       let chunkIndex = 0;
-      for await (const evt of streamJsonLines(res, signal)) {
+      for await (const evt of audioEvents(res, signal)) {
         signal?.throwIfAborted?.();
         if (evt?.error || evt?.type === 'error') {
           const msg = evt?.error?.message ?? evt?.message ?? 'Cartesia SSE error';
@@ -363,7 +321,7 @@ export class CloudTtsProvider {
         'Inworld TTS-2 Flash',
       );
       let chunkIndex = 0;
-      for await (const evt of streamJsonLines(res, signal)) {
+      for await (const evt of audioEvents(res, signal)) {
         signal?.throwIfAborted?.();
         if (evt?.error || evt?.type === 'error') {
           const msg = evt?.error?.message ?? evt?.message ?? 'Inworld stream error';
@@ -462,7 +420,7 @@ export class CloudTtsProvider {
         'Yandex SpeechKit v3',
       );
       let chunkIndex = 0;
-      for await (const evt of streamJsonLines(res, signal)) {
+      for await (const evt of audioEvents(res, signal)) {
         signal?.throwIfAborted?.();
         if (evt?.error || evt?.type === 'error') {
           const msg = evt?.error?.message ?? evt?.message ?? 'Yandex stream error';

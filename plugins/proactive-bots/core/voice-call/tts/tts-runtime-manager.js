@@ -24,6 +24,15 @@ import { getTtsEngineMeta } from './tts-catalog.js';
 const DEFAULT_SCRIPT_PATH = fileURLToPath(new URL('./sidecars/mlx_tts_server.py', import.meta.url));
 const SAMPLE_RATE = 24000;
 
+// An offline voice process needs OS paths and model cache settings. It
+// should not inherit the host's provider credentials or unrelated accounts.
+const OFFLINE_ENV = [
+  'HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TMP', 'TEMP',
+  'SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'TORCH_HOME',
+  'HF_HOME', 'HF_HUB_CACHE', 'HUGGINGFACE_HUB_CACHE', 'TRANSFORMERS_CACHE',
+  'MLX_METAL_PREALLOCATE', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
+];
+
 function allocateLoopbackPort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -73,7 +82,9 @@ function defaultPythonCandidates() {
 async function resolveCachedHfSnapshot(fsApi, hfRepo) {
   if (!hfRepo || typeof hfRepo !== 'string' || !hfRepo.includes('/')) return null;
   if (typeof fsApi?.readdir !== 'function') return null;
-  const hubDir = process.env.HF_HUB_CACHE || join(homedir(), '.cache', 'huggingface', 'hub');
+  const cache = process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
+  const hubDir = process.env.HF_HUB_CACHE || process.env.HUGGINGFACE_HUB_CACHE ||
+    join(process.env.HF_HOME || join(cache, 'huggingface'), 'hub');
   const folder = `models--${hfRepo.replace(/\//g, '--')}`;
   const snapsRoot = join(hubDir, folder, 'snapshots');
   try {
@@ -88,6 +99,21 @@ async function resolveCachedHfSnapshot(fsApi, hfRepo) {
     }
   } catch {
     // not cached locally
+  }
+  return null;
+}
+
+async function resolveLocalWeights(fsApi, meta) {
+  if (meta.backend === 'mlx-audio') return resolveCachedHfSnapshot(fsApi, meta.hfRepo);
+  if (meta.backend !== 'silero-v5') return null;
+  // torch.hub.load may download both a repository and weights even with
+  // HF_HUB_OFFLINE set. Offline use is limited to already cached packages.
+  const cache = process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
+  const hub = join(process.env.TORCH_HOME || join(cache, 'torch'), 'hub');
+  for (const branch of ['master', 'main']) {
+    const path = join(hub, `snakers4_silero-models_${branch}`, 'src/silero/model/v5_ru.pt');
+    const stat = await fsApi.stat(path).catch(() => null);
+    if (stat?.isFile() && stat.size > 0) return path;
   }
   return null;
 }
@@ -158,7 +184,7 @@ export class TtsRuntimeManager {
 
   _fetch(url, init) {
     const fetcher = this.fetchImpl ?? globalThis.fetch;
-    return fetcher(url, init);
+    return fetcher(url, { ...init, redirect: 'error' });
   }
 
   status() {
@@ -215,13 +241,9 @@ export class TtsRuntimeManager {
     const [py, scriptOk, cachedSnapshot] = await Promise.all([
       this.resolvePythonExecutable(),
       this.fs.stat(this.scriptPath).then(s => s.isFile() && s.size > 0).catch(() => false),
-      meta.backend === 'mlx-audio' ? resolveCachedHfSnapshot(this.fs, meta.hfRepo) : Promise.resolve(null),
+      resolveLocalWeights(this.fs, meta),
     ]);
-    // For mlx-audio models under localFilesOnly, require an actual cached HF snapshot unless pythonPath was explicitly injected in tests
-    const weightsReady = meta.backend !== 'mlx-audio'
-      || !this.localFilesOnly
-      || Boolean(cachedSnapshot)
-      || Boolean(this.configuredPythonPath);
+    const weightsReady = !this.localFilesOnly || Boolean(cachedSnapshot);
     return {
       ready: Boolean(py && scriptOk && weightsReady),
       pythonPath: py,
@@ -297,8 +319,8 @@ export class TtsRuntimeManager {
       throw err;
     }
 
-    const resolvedSnap = snapshotDir
-      ?? (meta.backend === 'mlx-audio' ? await resolveCachedHfSnapshot(this.fs, meta.hfRepo) : null);
+    const resolvedSnap = snapshotDir ?? await resolveLocalWeights(this.fs, meta);
+    signal?.throwIfAborted?.();
 
     const loadPayload = {
       modelId: meta.id,
@@ -330,16 +352,20 @@ export class TtsRuntimeManager {
     }
 
     const op = (async () => {
-      const needSpawn = !this.proc || this.pythonPath !== py;
+      const needSpawn = !this.proc || this.pythonPath !== py || this.offlineProcess !== Boolean(localFilesOnly);
       if (needSpawn) {
         await this.unload();
         signal?.throwIfAborted?.();
-        this.state = 'starting';
         this.lastError = null;
         const port = await this.allocatePort();
+        signal?.throwIfAborted?.();
+        if (this.disposed) throw new Error('TTS runtime disposed');
+        this.state = 'starting';
         const token = randomBytes(24).toString('hex');
         const env = {
-          ...process.env,
+          ...(localFilesOnly
+            ? Object.fromEntries(OFFLINE_ENV.filter(key => process.env[key] != null).map(key => [key, process.env[key]]))
+            : process.env),
           DSH_TTS_TOKEN: token,
           DSH_PARENT_PID: String(process.pid),
           PYTHONNOUSERSITE: '1',
@@ -358,6 +384,7 @@ export class TtsRuntimeManager {
           },
         );
         this.proc = child;
+        this.offlineProcess = Boolean(localFilesOnly);
         this.port = port;
         this.token = token;
         this.pythonPath = py;
@@ -367,6 +394,7 @@ export class TtsRuntimeManager {
         let exitCode = null;
         child.stdout?.resume?.();
         child.stderr?.resume?.();
+        child.once('error', () => { exited = true; });
         child.once('close', (code) => {
           exited = true;
           exitCode = code;
@@ -397,7 +425,12 @@ export class TtsRuntimeManager {
           } catch {
             // retry until ready
           }
-          await waitMs(100, signal);
+          try {
+            await waitMs(100, signal);
+          } catch (error) {
+            if (this.proc === child) await this.unload();
+            throw error;
+          }
         }
         if (!ready) {
           await this.unload();
@@ -446,13 +479,14 @@ export class TtsRuntimeManager {
     speed = 1.0,
     sttModelId = 'gigaam-dev',
     activeSttRamMb = null,
+    localFilesOnly = this.localFilesOnly,
     signal = undefined,
   }) {
     signal?.throwIfAborted?.();
     const cleanText = String(text ?? '').trim();
     if (!cleanText) return;
 
-    await this.prepare(engineId, signal, { sttModelId, activeSttRamMb });
+    await this.prepare(engineId, signal, { sttModelId, activeSttRamMb, localFilesOnly });
     signal?.throwIfAborted?.();
 
     const meta = getTtsEngineMeta(engineId);
@@ -468,6 +502,7 @@ export class TtsRuntimeManager {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
+        modelId: engineId,
         text: cleanText,
         voice: chosenVoice,
         language,
@@ -517,6 +552,7 @@ export class TtsRuntimeManager {
       while (true) {
         reqSignal.throwIfAborted?.();
         const { value, done } = await reader.read();
+        reqSignal.throwIfAborted();
         if (done) break;
         const incoming = Buffer.from(value);
         const combined = carry.length > 0 ? Buffer.concat([carry, incoming]) : incoming;
