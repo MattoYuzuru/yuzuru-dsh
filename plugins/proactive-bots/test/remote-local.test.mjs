@@ -16,7 +16,7 @@ const photo = { kind: 'photo', mime: 'image/png', duration: 0,
 const ffmpeg = decoderPath();
 const withDecoder = { skip: ffmpeg ? false : 'Optional FFmpeg decoder not installed' };
 
-async function fixture(t, { ctx, respond, timeoutMs } = {}) {
+async function fixture(t, { ctx, respond, timeoutMs, env = {} } = {}) {
   const calls = [], workers = [];
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-telegram-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
@@ -41,7 +41,7 @@ async function fixture(t, { ctx, respond, timeoutMs } = {}) {
     },
     subagents: { startActivation(spec) { workers.push(spec); throw new Error('tools must stay off'); } },
     ...ctx,
-  }, { dataDir }, { dbPath: ':memory:', forensicJsonlPath: null, env: {} });
+  }, { dataDir }, { dbPath: ':memory:', forensicJsonlPath: null, env });
   t.after(() => runtime.dispose());
   return { runtime, dataDir, calls, workers, adapter: createLocalAdapter(runtime, { timeoutMs }) };
 }
@@ -188,8 +188,8 @@ test('real FFmpeg decodes both Ogg/Opus and MP4 with video to canonical WAV befo
 
 test('long voice chunks stay bounded and duration lies cannot bypass the decoded limit', withDecoder, async t => {
   const received = [];
-  const { adapter, calls } = await fixture(t, { ctx: { speechToText: {
-    listProviders: () => [{ id: 'configured' }],
+  const { adapter, calls } = await fixture(t, { env: { DSH_DOTS_TELEGRAM_STT_PROVIDER: 'configured' }, ctx: { speechToText: {
+    listProviders: () => [{ id: 'other' }, { id: 'configured' }],
     resolve: req => ({ ...req, resolved: true }),
     transcribe: async req => { received.push(req); return { text: 'Фраза ' + received.length }; },
   } } });
@@ -228,7 +228,7 @@ test('pause and billing restrictions cannot be bypassed by selecting a different
   await assert.rejects(adapter.ask({ ...selected, media: photo }), { code: 'paused' });
   runtime.killSwitch.pausedBots.clear();
   await runtime.repository.saveSettings({ billingPolicy: 'free_only' });
-  assert.deepEqual((await adapter.describe()).models.map(m => m.id), ['auto']);
+  assert.deepEqual((await adapter.describe()).models, []);
   await assert.rejects(adapter.ask({ ...selected, text: 'Запрос' }), { code: 'unavailable' });
   await assert.rejects(adapter.ask({ text: 'Запрос' }), { code: 'budget' });
   assert.equal(calls.length, 0);
@@ -269,4 +269,65 @@ test('internal failures never expose provider messages to the transport', async 
   const { adapter } = await fixture(t, { respond: () => { throw new Error('private-provider-error'); } });
   await assert.rejects(adapter.ask({ ...selected, text: 'Привет' }), { code: 'unavailable', message: 'unavailable' });
   await assert.rejects(createLocalAdapter({}).describe(), { code: 'unavailable' });
+});
+
+test('auto preserves a configured pin, effort and vision boundary; stale pins never leak to a fallback provider', async t => {
+  const { adapter, runtime, calls } = await fixture(t);
+  const old = await runtime.repository.getBot(botId);
+  const pin = async model => runtime.repository.saveBot({ ...old, modelRouting: {
+    ...old.modelRouting, pinnedRoute: { provider: 'zai', model, reasoningEffort: 'medium' },
+  } });
+  await pin('glm-5.3');
+  const auto = (await adapter.describe()).models[0];
+  assert.match(auto.title, /glm-5\.3/);
+  await adapter.ask({ botId, channelId, text: 'Привет' });
+  assert.equal(calls[0].model, 'glm-5.3');
+  assert.equal(calls[0].reasoningEffort, 'medium');
+  await assert.rejects(adapter.ask({ botId, channelId, media: photo }), { code: 'vision' });
+  await pin('retired-model');
+  assert.equal((await adapter.describe()).modelId, '');
+  await assert.rejects(adapter.ask({ botId, channelId, text: 'Привет' }), { code: 'unavailable' });
+  assert.equal(calls.length, 1);
+});
+
+test('a chat selection cannot confer approval for metered models, even with an injected model identifier', async t => {
+  const { adapter, runtime, calls } = await fixture(t);
+  const router = runtime.modelRouter;
+  router.models.push({ ...router.models[0], provider: 'openai', id: 'metered-example' });
+  const modelId = 'openai/metered-example';
+  assert.ok(!(await adapter.describe()).models.some(m => m.id === modelId));
+  await assert.rejects(adapter.ask({ botId, channelId, modelId, text: 'Привет' }), { code: 'unavailable' });
+  const bot = await runtime.repository.getBot(botId);
+  await runtime.repository.saveBot({ ...bot, modelRouting: {
+    ...bot.modelRouting, pinnedRoute: { provider: 'openai', model: 'metered-example' },
+  } });
+  const state = await adapter.describe();
+  assert.match(state.models.find(m => m.id === modelId).title, /Платно/);
+  assert.match(state.models[0].title, /Платно/);
+  assert.equal(calls.length, 0);
+});
+
+test('a stored bot change in a slow progress callback forces reselection before a model sees the question', async t => {
+  const { adapter, runtime, calls } = await fixture(t);
+  const original = await runtime.repository.getBot(botId);
+  await assert.rejects(adapter.ask({ ...selected, text: 'Привет', onProgress: async () => {
+    await runtime.repository.saveBot({ ...original, status: 'paused' });
+  } }), { code: 'paused' });
+  assert.equal(calls.length, 0);
+});
+
+test('a registered STT provider is not automatic consent to disclose a Telegram voice note', withDecoder, async t => {
+  let sent = 0;
+  const { adapter, calls } = await fixture(t, { ctx: { speechToText: {
+    listProviders: () => [{ id: 'unknown' }], transcribe: () => { sent++; return { text: 'Нельзя' }; },
+  } } });
+  await assert.rejects(adapter.ask({ ...selected, media: await note(t) }), { code: 'transcription' });
+  assert.equal(sent, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('a missing DSH LLM service does not advertise an offline reference catalog', async t => {
+  const { adapter } = await fixture(t, { ctx: { llm: null } });
+  assert.equal((await adapter.describe()).modelId, '');
+  await assert.rejects(adapter.ask({ ...selected, text: 'Привет' }), { code: 'unavailable' });
 });

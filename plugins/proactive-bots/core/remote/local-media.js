@@ -114,13 +114,15 @@ function wave(pcm) {
 }
 
 async function transcribe(services, pcm, signal) {
-  // Same preference as Dots dictation. Never retry a failed or empty local
-  // recognition with a different provider.
+  // A registered provider is not necessarily the owner's choice for Telegram.
+  // Never send audio to the first service in an enumeration, or retry a
+  // failed/empty local recognition with a different provider.
   const local = services.callManager?._getLocalVoice?.() ?? services.localVoice ?? getOptionalService(services.ctx, 'localVoice');
   const useLocal = typeof local?.transcribeCallChunk === 'function';
-  const stt = useLocal ? null : getOptionalService(services.ctx, 'speechToText');
-  const providerId = (await stt?.listProviders?.())?.[0]?.id;
-  if (!useLocal && !(providerId && typeof stt.transcribe === 'function')) throw new LocalFailure('transcription');
+  const providerId = services.env?.DSH_DOTS_TELEGRAM_STT_PROVIDER?.trim();
+  const stt = !useLocal && providerId ? getOptionalService(services.ctx, 'speechToText') : null;
+  if (!useLocal && (typeof stt?.transcribe !== 'function' ||
+      !(await stt.listProviders?.())?.some(p => p?.id === providerId))) throw new LocalFailure('transcription');
   const chunks = [];
   // Two equal chunks for long notes keep both below localVoice's 120s/4MiB caps.
   const stride = pcm.length > 120 * PCM_RATE ? Math.ceil(pcm.length / 4) * 2 : pcm.length;
@@ -135,6 +137,7 @@ async function transcribe(services, pcm, signal) {
     } else {
       const request = { audio, language: 'auto', providerId };
       const resolved = typeof stt.resolve === 'function' ? await stt.resolve(request) : request;
+      if (resolved?.providerId && resolved.providerId !== providerId) throw new LocalFailure('transcription');
       signal.throwIfAborted();
       result = await stt.transcribe(resolved, signal);
     }
