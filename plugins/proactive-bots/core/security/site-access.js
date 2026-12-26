@@ -55,11 +55,23 @@ export class SiteAccess {
     this.s = services;
     this.active = new Set();
     this.pendingGrants = new Set();
-    this.stopListening = services.sealedVault?.onAccessChange?.((host, botId) => {
+    const stopVault = services.sealedVault?.onAccessChange?.((host, botId) => {
       for (const job of [...this.active, ...this.pendingGrants]) {
         if (job.host === host && (!botId || job.botId === botId)) job.controller.abort();
       }
     });
+    const stopFleet = services.eventBus?.subscribe?.(({ type, payload }) => {
+      if (type !== 'bot/updated' && type !== 'bot/archived') return;
+      const bot = payload.bot;
+      for (const job of [...this.active, ...this.pendingGrants]) {
+        if (job.botId !== (bot?.id || payload.botId)) continue;
+        try {
+          if (type === 'bot/archived' || (job.actions && bot?.governance?.defaultMode === 'dry_run')) job.controller.abort();
+          else assertBrowserScope(bot, job.host, job.channel ?? 'local');
+        } catch { job.controller.abort(); }
+      }
+    });
+    this.stopListening = () => { stopVault?.(); stopFleet?.(); };
   }
 
   async release() {
@@ -142,7 +154,15 @@ export class SiteAccess {
     const bot = await this.s.repository.getBot(caller);
     assertBrowserScope(bot, domain, 'local');
     const grant = this._grant(bot, domain);
-    return { domain, action, scope: grant?.scope ?? 'none', sessionCheckRequired: Boolean(grant) };
+    let active = false;
+    if (grant) {
+      this.s.killSwitch?.assertCanRun(caller);
+      try {
+        active = await this.s.browserAuth.withSessionIdentity(domain, material =>
+          this._identity(domain, material) === grant.identity && this._grant(bot, domain)?.id === grant.id);
+      } catch {}
+    }
+    return { domain, action, scope: active ? grant.scope : 'none', authenticated: active === true, needsRenewal: Boolean(grant && !active) };
   }
 
   async tool(args, ctx) {
@@ -223,7 +243,7 @@ export class SiteAccess {
       throw new PolicyDeniedError('BROWSER_BUSY');
     }
     const controller = new AbortController();
-    const job = { host, botId, controller, authenticated: Boolean(grant) };
+    const job = { host, botId, channel, controller, authenticated: Boolean(grant), actions: Boolean(steps.length) };
     this.active.add(job);
     const stop = killSwitch?.registerRunController(createPrefixedId('browser'), botId, controller);
     const combined = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000), ...(signal ? [signal] : [])]);
@@ -251,6 +271,11 @@ export class SiteAccess {
         } catch { raw = { ok: false }; }
       }
       if (combined.aborted) return { ok: false, code: 'ABORTED' };
+      const current = await this.s.repository.getBot(botId);
+      assertBrowserScope(current, host, channel);
+      if (current.createdAt !== bot.createdAt || (grant && this._grant(current, host)?.id !== grant.id)) {
+        return { ok: false, code: 'ABORTED' };
+      }
       const result = pageResult(raw, u, redactor, steps);
       await auditLedger?.append({
         actor: 'browser', botId, actionType: steps.length ? 'browser.actions' : 'browser.read',

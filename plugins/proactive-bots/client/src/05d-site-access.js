@@ -240,7 +240,7 @@
             }, false, 'dots-btn-danger') : null));
     }
 
-    function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false }) {
+    function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
       const owner = useSiteOwner(store, t, snap.vaultSites);
       const { view, info, button } = owner;
       const [adding, setAdding] = useState(defaultOpenAdd);
@@ -248,8 +248,8 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       const sites = view?.sites ?? [];
       return h('div', { className: 'dots-profile-block' },
-        h('div', { className: 'dots-card-head' },
-          h('strong', null, t('auth.vaultTitle')),
+        h('div', { className: 'dots-card-head', style: hiddenHeading ? { justifyContent: 'flex-end' } : undefined },
+          hiddenHeading ? null : h('strong', null, t('auth.vaultTitle')),
           h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setAdding(v => !v) },
             adding ? t('auth.cancelBtn') : t('auth.addSite'))),
         adding ? h(SiteSignIn, { owner, onSaved: () => setAdding(false) }) : null,

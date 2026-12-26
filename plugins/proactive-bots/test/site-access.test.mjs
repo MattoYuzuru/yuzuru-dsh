@@ -123,13 +123,14 @@ test('owner login, caller-bound read, step-up approval and atomic single-use exe
 });
 
 test('manual sign-in and sync grant only that session. Revocation invalidates approvals and stops running reads', async t => {
-  const { owner, browser, set, calls, holder, proposal, approve, runtime } = await fixture(t);
+  const { owner, browser, auth, set, calls, holder, proposal, approve, runtime } = await fixture(t);
   assert.equal((await owner({ action: 'hitl_login', domain })).result.launched, true);
   assert.equal((await set('actions')).ok, false);
   assert.equal((await owner({ action: 'sync_session', domain })).status.authenticated, true);
   assert.equal((await set('actions')).ok, true);
   const proposed = await proposal();
   holder.material = privateRandom();
+  assert.equal((await auth({ action: 'status' })).needsRenewal, true);
   assert.equal((await browser({ authenticated: true })).code, 'SESSION_CHANGED');
   assert.equal((await set('none')).ok, true);
   assert.equal((await set('actions')).ok, true);
@@ -157,6 +158,7 @@ test('agent cannot send forms, inject scripts or override channel permissions. C
     { steps: [] }, { action: 'act' }, { script: 'document.title' }, { url: 'https://127.0.0.1' },
     { url: url + '?token=sample' }, { url: 'https://login@portal.example.test' }, { url: url + '#frag' },
     { channel: 'cloud', authenticated: true }, { authenticated: 'true' },
+    { action: 'propose_actions', authenticated: true, steps: [{ action: 'fill', label: 'Password', value: 'sample' }] },
     { action: 'propose_actions', authenticated: true, steps: [{ action: 'click', label: 'Save', selector: 'button' }] },
   ];
   for (const args of invalid) await assert.rejects(() => browser(args));
@@ -334,4 +336,63 @@ test('LocalBound bots and URLs containing known secrets never reach the cloud da
   const value = randomBytes(9).toString('hex');
   runtime.redactor.registerSecret('fixture', value);
   await assert.rejects(() => browser({ channel: 'cloud', url: url + '?q=' + value }), /SENSITIVE_URL/);
+});
+
+test('manifest revocation aborts an in-flight browser read before it can return page text', async t => {
+  const { runtime, browser, holder, set, saved } = await fixture(t);
+  await saved();
+  await set('read');
+  const started = Promise.withResolvers();
+  holder.wait = async signal => {
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  };
+  const waiting = browser({ authenticated: true });
+  await started.promise;
+  const bot = await runtime.repository.patchBot(botId, item => ({
+    ...item, capabilities: { ...item.capabilities, browser: { ...item.capabilities.browser, mode: 'none' } },
+  }));
+  runtime.eventBus.publish('bot/updated', { bot });
+  const result = await waiting;
+  assert.equal(result.code, 'ABORTED');
+  assert.equal(result.text, undefined);
+});
+
+test('owner sign-in card fixes origin, ignores untrusted label and URL, clears both inputs before awaiting the request', async () => {
+  const vm = await import('node:vm');
+  const source = readFileSync(new URL('../client/src/05d-site-access.js', import.meta.url), 'utf8');
+  const refs = [];
+  const t = key => key;
+  const ui = {
+    h: (type, props, ...children) => ({ type, props, children }),
+    URL, useState: initial => [initial === 'manual' ? 'vault' : initial, () => {}],
+    useEffect() {}, useRef: () => { const ref = { current: {} }; refs.push(ref); return ref; },
+    dotsText: (_, en) => en, Segmented() {}, Fragment: 'fragment', SmallIcon() {},
+  };
+  vm.runInNewContext(source, ui);
+  const card = ui.SiteAccessCard({
+    block: { domain, loginUrl: 'https://other.example.test/', label: 'untrusted', defaultMode: 'vault' },
+    store: {}, t, botId,
+  });
+  assert.equal(JSON.stringify(card).includes('other.example.test'), false);
+  assert.equal(JSON.stringify(card).includes('untrusted'), false);
+  let onSave;
+  const owner = { t, view: { configured: { local: true } }, button: (label, fn) => { if (label === 'auth.saveAndLogin') onSave = fn; } };
+  ui.SiteSignIn({ owner, initial: url, fixedHost: domain });
+  const [user, pass] = refs.slice(-2);
+  const username = privateRandom();
+  const password = privateRandom();
+  user.current.value = username;
+  pass.current.value = password;
+  let received = false;
+  const waiting = Promise.withResolvers();
+  const save = onSave(data => {
+    received = data.username === username && data.password === password && data.domain === domain && data.loginUrl === url;
+    return waiting.promise;
+  });
+  assert.equal(received, true);
+  assert.equal(user.current.value.length + pass.current.value.length, 0);
+  waiting.resolve({ loginResult: { ok: true } });
+  await save;
+  assert.equal(ui.siteInputUrl('https://user@other.example.test/'), null);
 });

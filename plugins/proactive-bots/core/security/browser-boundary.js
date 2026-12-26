@@ -72,11 +72,12 @@ export function assertBrowserScope(bot, host, channel) {
 
 export function browserSteps(steps) {
   if (!Array.isArray(steps) || steps.length === 0 || steps.length > 5) throw new ValidationError('Expected 1–5 steps');
+  const sensitive = /password|passcode|passwd|secret|token|session|bearer|cookie|authorization|signature|api[-_ ]?key|private[-_ ]?key|\botp\b|\bcvv\b|парол|токен|секрет|код подтверждения|одноразовый код|(?:\d[ -]?){13,19}/i;
   return steps.map(s => {
     if (!s || !['click', 'fill'].includes(s.action) || Object.keys(s).some(k => !['action', 'label', 'value'].includes(k))
-      || typeof s.label !== 'string' || !s.label.trim() || s.label.length > 120 || protectedText.test(s.label)
+      || typeof s.label !== 'string' || !s.label.trim() || s.label.length > 120 || protectedText.test(s.label) || sensitive.test(s.label)
       || (s.action === 'click' ? s.value !== undefined :
-        typeof s.value !== 'string' || s.value.length > 500 || protectedText.test(s.value))) {
+        typeof s.value !== 'string' || s.value.length > 500 || protectedText.test(s.value) || sensitive.test(s.value))) {
       throw new ValidationError('Expected a non-sensitive click or fill with the exact visible label');
     }
     return { action: s.action, label: s.label.trim(), ...(s.action === 'fill' ? { value: s.value } : {}) };
