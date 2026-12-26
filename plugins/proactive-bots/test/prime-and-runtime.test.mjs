@@ -122,7 +122,7 @@ function createMockHostCtx() {
   };
 }
 
-test('Full Runtime Bootstrap + All 21 Prime Tools + Privilege Non-Escalation Invariants', async () => {
+test('Full Runtime Bootstrap + All 22 Prime Tools + Privilege Non-Escalation Invariants', async () => {
   const ctx = createMockHostCtx();
   ctx.llm = {
     async prepareCall(config) {
@@ -137,8 +137,9 @@ test('Full Runtime Bootstrap + All 21 Prime Tools + Privilege Non-Escalation Inv
   const runtime = await createProactiveBotsRuntime(ctx, {});
 
   try {
-    // All 21 Prime tools registered on ctx.tools!
-    assert.equal(PRIME_TOOL_NAMES.length, 21);
+    // All 22 Prime tools registered on ctx.tools!
+    assert.equal(PRIME_TOOL_NAMES.length, 22);
+    assert.ok(PRIME_TOOL_NAMES.includes('bot_browser'));
     assert.equal(ctx.registeredTools.size, PRIME_TOOL_NAMES.length);
     for (const toolName of PRIME_TOOL_NAMES) {
       assert.ok(ctx.registeredTools.has(toolName), `Missing tool: ${toolName}`);

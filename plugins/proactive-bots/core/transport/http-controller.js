@@ -22,6 +22,8 @@ import { getOptionalService } from '../shared/cordis-utils.js';
 import { applyTwoSpeedEmaFeedback } from '../governor/initiative-governor.js';
 import { createPrefixedId, createRunId } from '../shared/ids.js';
 import { parseIntegrationsOverrides } from '../domain/integrations-config.js';
+import { siteAccess } from '../security/site-access.js';
+import { browserUrl, exactSite } from '../security/browser-boundary.js';
 
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15 MB
 const MAX_JSON_BODY_BYTES = 24 * 1024 * 1024; // base64 overhead for one max-size attachment + JSON
@@ -551,6 +553,11 @@ export class ProactiveBotsHttpController {
       const pendingOp = decided?.pendingOperation ?? decided?.spec?.pendingOperation ?? null;
       if (decided?.status === 'approved' && pendingOp?.kind) {
         try {
+          if (pendingOp.kind === 'browser_actions') {
+            const result = await siteAccess(this.services).applyApproved(decided);
+            const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
+            return jsonOk({ approval, applied: true, result });
+          }
           if (pendingOp.kind === 'apply_bot_capabilities' && pendingOp.botId) {
             const applyPatch = (bot) => {
               const nextCaps = pendingOp.capabilitiesPatch
@@ -1761,14 +1768,23 @@ export class ProactiveBotsHttpController {
       const browserAuth = this.services.browserAuth;
       const lms = this.services.lmsConnector;
       if (request.method === 'GET') {
-        const sites = vault?.listSites ? await vault.listSites() : [];
-        return jsonOk({ sites });
+        return jsonOk(await siteAccess(this.services).ownerView());
       }
       const body = await readJsonBody(request);
       const action = String(body.action ?? '').trim();
 
+      if (action === 'site_access') {
+        return jsonOk({ access: await siteAccess(this.services).setAccess(body) });
+      }
+
       if (action === 'save_secret') {
         if (!vault?.saveSiteSecret) throw new ValidationError('SealedSiteVault is not available');
+        const host = exactSite(body.domain);
+        if (body.loginUrl && browserUrl(body.loginUrl, { login: true }).hostname !== host) throw new ValidationError('Incorrect login origin');
+        if (typeof body.password !== 'string' || !body.password || body.password.length > 4096 ||
+          typeof body.username !== 'string' || !body.username.trim() || body.username.length > 320) {
+          throw new ValidationError('Enter your username and password in the sign-in form');
+        }
         // Never log raw secrets/passwords!
         const site = await vault.saveSiteSecret({
           domain: body.domain,
@@ -1807,8 +1823,11 @@ export class ProactiveBotsHttpController {
 
       if (action === 'launch_hitl' || action === 'hitl_login') {
         if (!browserAuth?.launchHitlLogin) throw new ValidationError('BrowserAuthManager is not available');
+        const domain = exactSite(body.domain);
+        if (body.loginUrl && browserUrl(body.loginUrl, { login: true }).hostname !== domain) throw new ValidationError('Incorrect login origin');
+        siteAccess(this.services);
         const result = await browserAuth.launchHitlLogin({
-          domain: body.domain,
+          domain, dedicated: Boolean(browserAuth.cdpUrl),
           loginUrl: body.loginUrl,
           label: body.label,
         });
@@ -1833,6 +1852,8 @@ export class ProactiveBotsHttpController {
 
       if (action === 'clear_site' || action === 'logout_site') {
         const domain = String(body.domain ?? '').trim();
+        if (vault?.getSitePublic?.(domain)) vault.recordSessionStatus(domain, { authenticated: false, method: 'clearing' });
+        await browserAuth?.cancelHitlLogin?.({ domain });
         const result = lms?.matchesDomain?.(domain) && lms?.clearLmsSession
           ? await lms.clearLmsSession({ keepSecret: Boolean(body.keepSecret) })
           : (browserAuth?.clearSiteSessionAndSecret
@@ -1844,6 +1865,7 @@ export class ProactiveBotsHttpController {
 
       if (action === 'wipe_all' || action === 'wipe_vault') {
         const result = vault?.wipeAll ? await vault.wipeAll() : { wiped: false };
+        await siteAccess(this.services).release();
         this.services.eventBus?.publish?.('vault/updated', { wiped: true });
         return jsonOk({ result });
       }

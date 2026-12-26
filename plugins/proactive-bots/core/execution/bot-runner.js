@@ -90,6 +90,7 @@ function isMutatingToolCall(toolName, args = {}) {
   const name = String(toolName ?? '').trim();
   if (!name) return true;
   if (READ_ONLY_TOOL_ALLOWLIST.has(name)) return false;
+  if (name === 'bot_browser') return (args.action ?? 'read') !== 'read' || args.steps !== undefined;
   if (name === 'bot_inspect_memory') {
     const op = String(args?.op ?? args?.operation ?? 'read').trim().toLowerCase();
     return op !== 'read';
@@ -125,10 +126,10 @@ const FS_READ_TOOL_RE = /(?:^|[_.:/-])(?:read|read_file|read_text|read_image|vie
 const FS_MUTATE_TOOL_RE = /(?:^|[_.:/-])(?:write|edit|write_file|edit_file|apply_patch|patch_file|patch|create_file|delete_file|remove_file|move_file|rename_file|copy_file|mkdir|make_dir|fs_write|fs_edit|fs_apply_patch|fs_delete|fs_move)(?:$|[_.:/-])/i;
 const SHELL_TOOL_RE = /^(?:shell|bash|sh|zsh|pwsh|powershell|cmd|run_command|run_shell|shell_exec|execute_command|exec_command|exec|terminal(?:_[a-z0-9_]+)?|command)$/i;
 const CODE_TOOL_RE = /^(?:run_code|execute_code|code_exec|code_interpreter|eval|repl|python3?|node|nodejs|js|deno|bun|ts|typescript|run_script|script_exec|run_js|run_python)$/i;
-const WEB_TOOL_RE = /^(?:web_search|web_fetch|web_extract|search_web|fetch_url|http_get|http_post|http_request|browser_[a-z_]+|chrome_[a-z_]+|playwright_[a-z_]+)$/i;
+const WEB_TOOL_RE = /^(?:web_search|web_fetch|web_extract|search_web|fetch_web|fetch_url|http_get|http_post|http_request|browser_[a-z_]+|chrome_[a-z_]+|playwright_[a-z_]+)$/i;
 const COMPUTER_USE_TOOL_RE = /(?:^|[_.:/-])(?:computer_use|cua(?:_[a-z_]+)?|mouse_[a-z_]+|keyboard_[a-z_]+|hud_[a-z_]+)(?:$|[_.:/-])/i;
-const EXTERNAL_UNTRUSTED_READ_TOOL_RE = /^(?:web_|browser_|chrome_|playwright_|fetch_url|http_|read_url|lms_|university|cua)/i;
-const UNTRUSTED_READ_BOT_TOOLS = new Set(['bot_sessions_query', 'bot_university_lms', 'bot_site_auth']);
+const EXTERNAL_UNTRUSTED_READ_TOOL_RE = /^(?:web_|search_web|fetch_web|browser_|chrome_|playwright_|fetch_url|http_|read_url|lms_|university|cua)/i;
+const UNTRUSTED_READ_BOT_TOOLS = new Set(['bot_sessions_query', 'bot_university_lms', 'bot_site_auth', 'bot_browser']);
 const FLEET_ADMIN_BOT_TOOLS = new Set([
   'bot_create', 'bot_update', 'bot_clone', 'bot_archive', 'bot_grant_scope',
   'bot_trigger_now', 'bot_mission_manage', 'bot_send_to_bot', 'swarm_dispatch', 'routing_switch_model',
@@ -248,6 +249,18 @@ export function evaluateManifestToolCall({ bot, toolName, toolArgs = {}, preferr
     return { allowed: true };
   }
 
+  if (name === 'bot_browser') {
+    const channel = toolArgs.channel ?? (caps.browser?.mode === 'cloud_browser' ? 'cloud' : 'local');
+    let url;
+    try { url = new URL(toolArgs.url); } catch { return { allowed: false, reason: 'capability_browser_bad_url' }; }
+    if (!['local', 'cloud'].includes(channel) || url.protocol !== 'https:' || url.username || url.password || url.port
+      || (channel === 'cloud' && (toolArgs.authenticated || toolArgs.steps || bot.locality === 'LocalBound'))
+      || !['hybrid', channel === 'cloud' ? 'cloud_browser' : 'local_agent_chrome'].includes(caps.browser?.mode)
+      || ((channel === 'cloud' || caps.browser?.allowedDomains?.length) && !caps.browser?.allowedDomains?.includes(url.hostname))) {
+      return { allowed: false, reason: 'capability_browser_not_granted' };
+    }
+    return { allowed: true };
+  }
   if (name.startsWith('bot_')) {
     if (!isMutatingToolCall(name, toolArgs)) return { allowed: true };
     const isChief = bot?.role === 'chief_meta' || bot?.id === PRIME_BOT_ID;
@@ -1282,7 +1295,9 @@ export class BotRunner {
       if (!effectiveReadOnly && !effectiveDryRun && isExternalUntrustedReadTool(String(toolName ?? ''))) {
         runtimeTainted = true;
       }
-      if (runtimeTainted && !effectiveReadOnly && !effectiveDryRun && isMutatingToolCall(toolName, args)) {
+      // This operation can only queue a tainted L4 request. Execution is owner-only.
+      const browserProposal = toolName === 'bot_browser' && args?.action === 'propose_actions';
+      if (runtimeTainted && !effectiveReadOnly && !effectiveDryRun && !browserProposal && isMutatingToolCall(toolName, args)) {
         return { abort: true, reason: `untrusted_input_requires_approval:${toolName}` };
       }
       toolCallCount += 1;

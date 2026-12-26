@@ -1,6 +1,7 @@
+import { browserTool, siteAccess } from '../security/site-access.js';
 import { resolveChatReply, normalizeChatPrompt } from '../shared/chat-reply.js';
 /**
- * Chief Meta-Bot ("Prime") Self-Configuration & Fleet Control Toolset (14 Host Tools).
+ * Chief Meta-Bot ("Prime") Self-Configuration & Fleet Control Toolset (Host Tools).
  *
  * Hard Non-Escalation Invariants enforced in Host code outside the LLM:
  *  - `bot_grant_scope` ALWAYS creates a pending `ApprovalRequestRecord` (`L3`/`L4`) and NEVER mutates
@@ -178,7 +179,7 @@ async function resolveBotOrDefault(repository, { botId = null, slug = null } = {
 }
 
 /**
- * Create the 14 Prime & Fleet Host Tool handlers bound to the Proactive Bots services.
+ * Create the Prime & Fleet Host Tool handlers bound to the Proactive Bots services.
  */
 export function createPrimeToolHandlers(services) {
   const {
@@ -1448,90 +1449,12 @@ export function createPrimeToolHandlers(services) {
       return result;
     },
 
-    async bot_site_auth(args = {}) {
-      const action = String(args.action ?? 'status').trim();
-      const domain = String(args.domain ?? '').trim();
-      if (!domain) throw new ValidationError('bot_site_auth requires domain');
-      const browserAuth = services.browserAuth;
-      const sealedVault = services.sealedVault;
+    async bot_browser(args = {}, ctx = {}) {
+      return siteAccess(services).tool(args, ctx);
+    },
 
-      if (action === 'status') {
-        const status = browserAuth?.checkSiteStatus
-          ? await browserAuth.checkSiteStatus({ domain })
-          : { domain, authenticated: false };
-        const site = sealedVault?.getSitePublic ? await sealedVault.getSitePublic(domain) : null;
-        return { action, domain, status, site };
-      }
-
-      if (action === 'request_auth_card') {
-        const visualSpec = browserAuth?.buildAuthPromptVisualSpec
-          ? browserAuth.buildAuthPromptVisualSpec({
-              domain,
-              label: args.label || domain,
-              loginUrl: args.loginUrl || null,
-            })
-          : {
-              v: 1,
-              title: `Sign in to ${domain}`,
-              blocks: [{ type: 'auth_vault_prompt', domain, label: args.label || domain, loginUrl: args.loginUrl || null }],
-            };
-        return {
-          action,
-          domain,
-          visualSpec,
-          markdownFence: `\`\`\`dsh-visual\n${JSON.stringify(visualSpec, null, 2)}\n\`\`\``,
-        };
-      }
-
-      if (action === 'auto_login') {
-        if (!browserAuth?.autoLoginWithSealedSecret) {
-          throw new ValidationError('BrowserAuthManager is not available');
-        }
-        // H2: Never forward agent-supplied loginUrl or DOM selectors into autoLoginWithSealedSecret!
-        const res = await browserAuth.autoLoginWithSealedSecret({ domain });
-        eventBus?.publish?.('vault/updated', { domain });
-        return { action, domain, result: res };
-      }
-
-      if (action === 'launch_hitl') {
-        if (!browserAuth?.launchHitlLogin) {
-          throw new ValidationError('BrowserAuthManager is not available');
-        }
-        const res = await browserAuth.launchHitlLogin({
-          domain,
-          loginUrl: args.loginUrl,
-          label: args.label,
-        });
-        eventBus?.publish?.('vault/updated', { domain });
-        return { action, domain, result: res };
-      }
-
-      if (action === 'sync_hitl') {
-        const safeArgs = {
-          ...(args.courseId !== undefined ? { courseId: String(args.courseId) } : {}),
-          ...(args.taskId !== undefined ? { taskId: String(args.taskId) } : {}),
-          ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}),
-        };
-        const lmsMatches = services.lmsConnector?.matchesDomain?.(domain) === true;
-        const res = lmsMatches && services.lmsConnector?.query
-          ? await services.lmsConnector.query('session-check', safeArgs)
-          : (browserAuth?.syncHitlSession ? await browserAuth.syncHitlSession({ domain }) : { synced: false });
-        eventBus?.publish?.('vault/updated', { domain });
-        return { action, domain, result: res };
-      }
-
-      if (action === 'clear_site') {
-        const lmsMatches = services.lmsConnector?.matchesDomain?.(domain) === true;
-        const res = lmsMatches && services.lmsConnector?.clearLmsSession
-          ? await services.lmsConnector.clearLmsSession({ keepSecret: Boolean(args.keepSecret) })
-          : (browserAuth?.clearSiteSessionAndSecret
-              ? await browserAuth.clearSiteSessionAndSecret({ domain, keepSecret: Boolean(args.keepSecret) })
-              : { cleared: false });
-        eventBus?.publish?.('vault/updated', { domain });
-        return { action, domain, result: res };
-      }
-
-      throw new ValidationError(`Unsupported bot_site_auth action: ${action}`);
+    async bot_site_auth(args = {}, ctx = {}) {
+      return siteAccess(services).authTool(args, ctx);
     },
 
     async bot_university_lms(args = {}) {
@@ -1640,12 +1563,13 @@ export const PRIME_TOOL_NAMES = Object.freeze([
   'bot_self_configure',
   'bot_self_repair',
   'bot_site_auth',
+  'bot_browser',
   'bot_university_lms',
   'bot_lanes_manage',
 ]);
 
 /**
- * Register all 14 Prime Host tools onto DSH `ctx.tools` (when available).
+ * Register all Prime Host tools onto DSH `ctx.tools` (when available).
  */
 export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
   const tools = getOptionalService(ctx, 'tools');
@@ -1671,7 +1595,8 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
     { name: 'bot_sessions_query', description: 'List or inspect local DSH / Codex / Antigravity / Claude sessions and this Dot\'s own persisted chat & voice call transcripts.' },
     { name: 'bot_self_configure', description: 'Hot-swap this Dot\'s own LLM model, active call brains, TTS engine/voice, mascot avatar, name, or SOUL directives immediately.' },
     { name: 'bot_self_repair', description: 'Spawn a dedicated architectural engineering session on proactive-bots to diagnose a self-bug, apply fixes, rebuild client & run tests, and notify when ready to reconnect.' },
-    { name: 'bot_site_auth', description: 'Check site authentication status, render an interactive Secret Vault / HITL login card, auto-login via sealed credentials (password never exposed), sync HITL cookies, or clear stored site credentials/sessions.' },
+    browserTool,
+    { name: 'bot_site_auth', description: 'Check the calling Dot’s own site access (action=status) or request an owner sign-in card (action=request_auth_card, domain=exact hostname only). Never provide credentials or links with tokens.' },
     { name: 'bot_university_lms', description: 'Query the configured LMS/portal helper (grades/performance, deadlines, tasks, courses, timetable, attendance, session-check) or clear its session. Requires LMS integration settings.' },
     { name: 'bot_lanes_manage', description: 'List, launch, steer mid-flight, add lanes to, or cancel parallel multi-lane research groups.' },
   ];
@@ -1689,6 +1614,7 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
     if (readOnlyTools.has(toolName)) return true;
     if (toolName === 'bot_inspect_memory') return (args?.op ?? args?.operation ?? 'read') === 'read';
     if (toolName === 'bot_lanes_manage') return (args?.action ?? 'list') === 'list';
+    if (toolName === 'bot_browser') return (args?.action ?? 'read') === 'read' && args?.steps === undefined;
     if (toolName === 'bot_site_auth') return ['status', 'request_auth_card'].includes(String(args?.action ?? 'status'));
     if (toolName === 'bot_university_lms') return String(args?.action ?? 'performance').trim() !== 'clear-session';
     if (toolName === 'routing_switch_model') return String(args?.action ?? '').trim() === 'status';
@@ -1705,7 +1631,7 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
       disposers.push(tools.register({
         name: spec.name,
         description: spec.description,
-        parameters: { type: 'object', additionalProperties: true, properties: {} },
+        parameters: spec.parameters ?? { type: 'object', additionalProperties: true, properties: {} },
         output: {
           schema: { type: 'object', additionalProperties: true },
           render: renderJsonOutput,
@@ -1714,7 +1640,7 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
           card: 'generic',
           title: `${spec.name}${args?.botId ? ` (${args.botId})` : (args?.slug ? ` (${args.slug})` : '')}`,
           kind: readOnlyTools.has(spec.name) ? 'read' : 'write',
-          rawInput: args,
+          rawInput: ['bot_browser', 'bot_site_auth'].includes(spec.name) ? { action: args.action } : args,
         }),
         isConcurrencySafe: () => readOnlyTools.has(spec.name),
         async execute(args, exec) {
