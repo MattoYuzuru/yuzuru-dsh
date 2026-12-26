@@ -47,6 +47,19 @@
       return { store, t, view, run, info, button, busy };
     }
 
+    async function dotsBrowserProfile(owner, operation) {
+      const data = await owner.store.api('/api/proactive-bots/trust', {
+        method: 'POST', body: { action: 'browser_profile', operation },
+      });
+      return data?.result?.ok === true;
+    }
+
+    async function dotsEnsureProfile(owner) {
+      const chrome = owner.view?.configured?.chrome;
+      return !chrome?.persistent || !chrome.canPersist || (chrome.running && !chrome.background)
+        || dotsBrowserProfile(owner, 'open');
+    }
+
     function SiteSignIn({ owner, initial = '', fixedHost = '', onSaved }) {
       const { view, t, button, busy } = owner;
       const tr = (en, ru) => dotsText(t, en, ru);
@@ -59,23 +72,32 @@
       const valid = Boolean(url && (!fixedHost || url.hostname === fixedHost));
       const domain = valid ? url.hostname : '';
       const existing = view?.sites?.find(site => site.domain === domain);
-      const ready = view?.configured?.local;
+      const chrome = view?.configured?.chrome;
+      const savedProfile = chrome?.persistent && chrome.canPersist;
+      const ready = view?.configured?.local || savedProfile;
+      const failed = tr('Cannot open Dots Chrome. Check the global pause and running tasks.', 'Не удалось открыть Chrome для Dots. Проверьте общую паузу и запущенные задачи.');
       const status = (result) => {
         if (result?.code === 'CAPTCHA_REQUIRED') return t('auth.captchaUseHitl');
         return result?.ok || result?.authenticated ? tr('Session detected. Choose a Dot and its access below.', 'Сессия найдена. Выберите бота и права ниже.')
           : tr('Sign-in is still required. Try signing in manually.', 'Вход не подтверждён. Попробуйте войти вручную.');
       };
       const launch = async post => {
+        if (savedProfile && !await dotsEnsureProfile(owner)) return failed;
         const data = await post({ action: 'hitl_login', domain, loginUrl: url.href });
         if (!data?.result?.launched) return tr('Cannot open a dedicated browser. Check the CDP endpoint.', 'Не удалось открыть отдельный браузер. Проверьте адрес CDP.');
         return t('auth.browserOpened');
       };
       const sync = async post => {
+        if (savedProfile && !await dotsEnsureProfile(owner)) return failed;
         const data = await post({ action: 'sync_session', domain });
         if (data?.status?.authenticated) onSaved?.(domain);
         return data?.status?.authenticated ? status(data.status) : t('auth.sessionNotDetected');
       };
       const save = async post => {
+        if (savedProfile && !await dotsEnsureProfile(owner)) {
+          if (pass.current) pass.current.value = '';
+          return failed;
+        }
         if (!user.current?.value.trim() || !pass.current?.value) return tr('Enter both fields.', 'Заполните оба поля.');
         const request = post({ action: 'save_secret', domain, loginUrl: url.href, label: label.trim() || domain,
           username: user.current.value.trim(), password: pass.current.value, autoLogin: Boolean(ready) });
@@ -119,7 +141,10 @@
             input({ ref: pass, type: 'password', autoComplete: 'new-password', maxLength: 4096 }, t('auth.passwordLabel')),
             button(ready ? t('auth.saveAndLogin') : tr('Save to vault', 'Сохранить в сейф'), save, !valid, 'dots-btn-primary')),
         existing?.hasSecret && ready ? button(tr('Use saved login', 'Войти с сохранённым паролем'),
-          async post => status((await post({ action: 'auto_login', domain }))?.result), !valid) : null);
+          async post => {
+            if (savedProfile && !await dotsEnsureProfile(owner)) return failed;
+            return status((await post({ action: 'auto_login', domain }))?.result);
+          }, !valid) : null);
     }
 
     function SiteDelegation({ owner, site, botId, inline = false }) {
@@ -127,6 +152,9 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       const [selected, setSelected] = useState(botId || '');
       const [scope, setScope] = useState('read');
+      const [renew, setRenew] = useState(false);
+      const permanent = site.sessionStatus?.method?.startsWith('persistent_') && view?.configured?.chrome?.canPersist;
+      const renewable = permanent && site.hasSecret && site.sessionStatus.method === 'persistent_form';
       const bots = (view?.browsers || []).filter(b => !inline || b.botId === botId);
       const bot = bots.find(b => b.botId === selected) || bots[0];
       const domain = site.domain;
@@ -136,7 +164,9 @@
         && (!bot.allowedDomains?.length || bot.allowedDomains.includes(domain));
       const scopeLabel = v => v === 'actions' ? tr('Read and propose actions', 'Чтение и предложения действий') : tr('Read only', 'Только чтение');
       const set = (id, value) => async post => {
-        await post({ action: 'site_access', domain, botId: id, scope: value });
+        if (value !== 'none' && permanent && !await dotsEnsureProfile(owner)) return tr('Open Dots Chrome first.', 'Сначала откройте Chrome для Dots.');
+        await post({ action: 'site_access', domain, botId: id, scope: value, autoRenew: Boolean(value !== 'none' && renewable && renew) });
+        if (value !== 'none' && permanent) return tr('Access saved until revoked or the account changes.', 'Доступ сохранён до отзыва или смены аккаунта.');
         return value === 'none' ? tr('Access revoked. The login is still saved.', 'Доступ отозван. Вход сохранён.') : tr('Access saved for this session.', 'Доступ сохранён для этой сессии.');
       };
       const request = async () => {
@@ -147,14 +177,15 @@
       };
       return h(Fragment, null,
         ...grants.map(g => h('div', { className: 'dots-vault-row', key: g.botId },
-          h('span', null, (bots.find(b => b.botId === g.botId)?.name || g.botId) + ' · ' + scopeLabel(g.scope)),
+          h('span', null, (bots.find(b => b.botId === g.botId)?.name || g.botId) + ' · ' + scopeLabel(g.scope)
+            + (g.renewable ? tr(' · Auto sign-in', ' · Автовход') : '')),
           button(tr('Revoke', 'Отозвать'), set(g.botId, 'none'), false, 'dots-btn-danger'))),
         site.sessionActive && bot ? h(Fragment, null,
           h('div', { className: 'dots-hint' }, tr(
             'The selected Dot can send page text to its model. You approve each proposed action in Approvals.',
             'Выбранный бот сможет передавать текст страниц своей модели. Каждую операцию нужно одобрить в разделе подтверждений.')),
           inline ? h('strong', null, bot.name) : h('select', { className: 'dots-select', value: bot.botId,
-            'aria-label': tr('Choose a Dot', 'Выберите бота'), onChange: e => { setSelected(e.target.value); setScope('read'); } },
+            'aria-label': tr('Choose a Dot', 'Выберите бота'), onChange: e => { setSelected(e.target.value); setScope('read'); setRenew(false); } },
             ...bots.map(b => h('option', { key: b.botId, value: b.botId }, b.name))),
           bot.status !== 'active' ? h('div', { className: 'dots-hint' }, tr('Activate this Dot first.', 'Сначала активируйте бота.'))
             : !canUse ? button(tr('Request browser permission', 'Запросить права браузера'), request)
@@ -162,6 +193,10 @@
                 h('select', { className: 'dots-select', value: scope, 'aria-label': tr('Access', 'Права'),
                   onChange: e => setScope(e.target.value) },
                   ...['read', 'actions'].map(v => h('option', { key: v, value: v }, scopeLabel(v)))),
+                renewable ? h('label', { className: 'dots-hint' },
+                  h('input', { type: 'checkbox', checked: renew, onChange: e => setRenew(e.target.checked) }),
+                  tr(' Allow one automatic sign-in with the saved password when the session expires. Codes and CAPTCHA require you.',
+                    ' При истечении сессии разрешить одну попытку входа с паролем из сейфа. Код или CAPTCHA потребуют вашего участия.')) : null,
                 button(grant ? tr('Renew access', 'Обновить доступ') : tr('Grant access', 'Разрешить доступ'), set(bot.botId, scope), false, 'dots-btn-primary'),
                 inline && grant ? button(tr('Continue in chat', 'Продолжить в чате'), async () => {
                   await store.triggerBot(botId, { promptOverride: tpl(t('auth.followUpPrompt'), { domain }) });
@@ -243,12 +278,35 @@
 
     // Only the owner settings surface offers process controls. Chat blocks can
     // suggest a site but cannot initiate a launch or supply launch parameters.
-    function DedicatedChrome({ owner }) {
+    function DedicatedChrome({ owner, armed, setArmed }) {
       const { view, t, button } = owner;
       const chrome = view?.configured?.chrome;
-      if (!chrome?.available && !chrome?.running) return null;
+      if (!chrome?.available && !chrome?.running && !chrome?.persistent && !chrome?.profileUnavailable) return null;
       const tr = (en, ru) => dotsText(t, en, ru);
       const running = chrome.running;
+      if (chrome.profileUnavailable) return h('div', { className: 'dots-hint', role: 'alert' },
+        tr('Cannot verify the Dots profile. Check the data folder and its permissions.', 'Не удалось проверить профиль Dots. Проверьте каталог данных и права доступа.'));
+      if (chrome.persistent) return h('div', { className: 'dots-auth-card' },
+        h('strong', null, tr('Saved Dots profile', 'Постоянный профиль Dots'), ' · ',
+          !chrome.canPersist ? tr('External CDP in use', 'Выбран внешний CDP') :
+          !running ? tr('Asleep', 'Спит') : chrome.background ? tr('In the background', 'В фоне') : tr('Open', 'Открыт')),
+        h('div', { className: 'dots-hint' }, tr(
+          'Chrome keeps site data on this Mac. Granted Dots can start it for a task. Automatic launches close after 90 seconds of inactivity. Owner windows close after 10 minutes.',
+          'Chrome хранит данные сайтов на этом Mac. Боты с доступом могут запустить его для задачи. При автозапуске Chrome закроется через 90 секунд простоя, при ручном запуске через 10 минут.')),
+        chrome.canPersist && (!running || chrome.background) ? button(tr('Open window', 'Открыть окно'), async () =>
+          await dotsBrowserProfile(owner, 'open') ? tr('Chrome opened.', 'Chrome открыт.') : tr('Cannot open Chrome. Check running tasks and pause.', 'Не удалось открыть Chrome. Проверьте задачи и паузу.')) : null,
+        running ? button(tr('Close Chrome now', 'Закрыть Chrome сейчас'), async () =>
+          await dotsBrowserProfile(owner, 'close') ? tr('Closed. Access is saved.', 'Закрыто. Доступ сохранён.') : tr('Cannot confirm shutdown.', 'Закрытие не подтверждено.')) : null,
+        button(armed === '@profile' ? tr('Confirm profile removal', 'Подтвердить удаление профиля') : tr('Remove profile', 'Удалить профиль'), async () => {
+          if (armed !== '@profile') {
+            setArmed('@profile');
+            return tr('Removes cookies, history and grants for this profile. Saved passwords remain in the vault.',
+              'Удалятся cookies, история и разрешения этого профиля. Пароли в сейфе останутся.');
+          }
+          setArmed('');
+          return await dotsBrowserProfile(owner, 'forget') ? tr('Profile removed.', 'Профиль удалён.') :
+            tr('Close Dots Chrome and try again.', 'Закройте Chrome для Dots и повторите.');
+        }, false, 'dots-btn-danger'));
       return h('div', { className: 'dots-auth-card' },
         h('div', { className: 'dots-hint' }, tr(
           'Chrome uses a temporary profile. Closing it or restarting Dots ends these sessions and grants. Saved logins stay in the vault.',
@@ -261,7 +319,13 @@
               : tr('Could not start Chrome. Check the installation and the global pause.', 'Не удалось запустить Chrome. Проверьте установку и общую паузу.');
             return running ? tr('Chrome closed.', 'Chrome закрыт.')
               : tr('Chrome is ready. Choose or add a site.', 'Chrome открыт. Выберите или добавьте сайт.');
-          }, false, running ? '' : 'dots-btn-primary'));
+          }, false, running ? '' : 'dots-btn-primary'),
+        chrome.canPersist && !running ? h(Fragment, null,
+          h('div', { className: 'dots-hint' }, tr(
+            'To keep sessions after restarts, create a separate profile on this Mac. Chrome saves cookies, history and site data. Dots with access may start Chrome for a task.',
+            'Чтобы сохранить вход после перезапуска, создайте отдельный профиль на этом Mac. Chrome сохранит cookies, историю и данные сайтов. Боты с доступом смогут запустить Chrome для задачи.')),
+          button(tr('Create saved profile', 'Создать постоянный профиль'), async () => await dotsBrowserProfile(owner, 'enable')
+            ? tr('Ready. Add a site and sign in.', 'Готово. Добавьте сайт и войдите.') : tr('Cannot create the profile.', 'Не удалось создать профиль.'))) : null);
     }
 
     function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
@@ -276,7 +340,7 @@
           hiddenHeading ? null : h('strong', null, t('auth.vaultTitle')),
           h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setAdding(v => !v) },
             adding ? t('auth.cancelBtn') : t('auth.addSite'))),
-        h(DedicatedChrome, { owner }),
+        h(DedicatedChrome, { owner, armed, setArmed }),
         adding ? h(SiteSignIn, { owner, onSaved: () => setAdding(false) }) : null,
         h(BrowserPermissions, { owner, botId: snap.selectedBotId }),
         info,

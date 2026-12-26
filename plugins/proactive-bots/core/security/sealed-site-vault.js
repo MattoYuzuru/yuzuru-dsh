@@ -325,7 +325,7 @@ export class SealedSiteVault {
     return access.grants;
   }
 
-  // Cookie material never leaves the host or gets persisted. Rotation requires fresh consent.
+  // Cookie material never leaves the host or gets persisted. Only a verified renewal of the same saved login can rotate a binding.
   browserIdentity(domain, endpoint, cookieMaterial) {
     return createHmac('sha256', this._key)
       .update(JSON.stringify(['dots-site-access-v1', domain, endpoint, cookieMaterial])).digest('hex');
@@ -356,6 +356,7 @@ export class SealedSiteVault {
         || !grant.identity || !grant.botCreatedAt) throw new ValidationError('Invalid site access');
       grants.push({
         botId, botCreatedAt: grant.botCreatedAt, scope: grant.scope, identity: grant.identity,
+        ...(grant.profile ? { profile: grant.profile, renewal: grant.renewal || null } : {}),
         id: createPrefixedId('access'), issuedAt: this.clock().toISOString(),
       });
     }
@@ -366,6 +367,38 @@ export class SealedSiteVault {
     this._persistEntriesSnapshot(staged.values());
     this._entries.set(domain, next);
     this._accessChanged(domain, botId);
+  }
+
+  // A grant can be renewable only when issued for the session produced
+  // by a successful password submission under this same SSO policy.
+  formPolicy(domain, hosts) {
+    const entry = this._entries.get(domain);
+    if (!entry?.secretEnvelope) return null;
+    return this.browserIdentity(domain, 'form-policy-v1', [entry.secretEnvelope, hosts]);
+  }
+
+  matchesFormLogin(domain, identity, policy) {
+    const entry = this._entries.get(domain);
+    return Boolean(policy && identity && entry?.sessionStatus?.method === 'persistent_form'
+      && entry.formBinding === this.browserIdentity(domain, policy, identity));
+  }
+
+  // Atomically advance only grants issued for this account, profile and
+  // credential policy. Never restore revoked grants or change approval IDs.
+  renewSiteAccess(domain, previous, identity) {
+    this._assertHealthy();
+    this._assertExistingEntriesDecryptable();
+    const entry = this._entries.get(domain);
+    const grants = this._readAccess(entry);
+    const matches = g => g.identity === previous.identity && g.profile === previous.profile && g.renewal === previous.renewal;
+    if (!this.matchesFormLogin(domain, identity, previous.renewal) || !previous.profile || !entry?.secretEnvelope
+        || !entry.sessionStatus?.authenticated || !grants.some(g => g.id === previous.id && matches(g))) return false;
+    const accessEnvelope = this._encryptPayload({ domain, siteId: entry.siteId,
+      grants: grants.map(g => matches(g) ? { ...g, identity, renewedAt: this.clock().toISOString() } : g) });
+    const next = { ...entry, accessEnvelope, updatedAt: this.clock().toISOString() };
+    this._persistEntriesSnapshot(new Map(this._entries).set(domain, next).values());
+    this._entries.set(domain, next);
+    return true;
   }
 
   _toPublicDescriptor(entry) {
@@ -522,6 +555,7 @@ export class SealedSiteVault {
     authenticated = false,
     method = null,
     accountLabel = null,
+    formBinding = null,
     cookieCount = 0,
     error = null,
   } = {}) {
@@ -537,6 +571,7 @@ export class SealedSiteVault {
       const updated = {
         ...existing,
         ...(!authenticated ? { accessEnvelope: null } : {}),
+        formBinding: authenticated && method === 'persistent_form' ? formBinding : null,
         sessionStatus: {
           authenticated: Boolean(authenticated),
           method: method ? String(method).slice(0, 64) : null,

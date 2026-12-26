@@ -183,7 +183,10 @@ function guardRequests(browser, sessionId, origin, readOnly, signal, send) {
         return send('Fetch.continueRequest', { requestId, interceptResponse: document });
       }
       if (!document) return send('Fetch.continueResponse', { requestId });
-      if ([401, 403].includes(responseStatusCode)) return deny('AUTH_REQUIRED');
+      if ([401, 403].includes(responseStatusCode)) {
+        state.expired = responseStatusCode === 401;
+        return deny('AUTH_REQUIRED');
+      }
       const header = name => responseHeaders?.find(h => h.name.toLowerCase() === name)?.value;
       if ([301, 302, 303, 307, 308].includes(responseStatusCode)) {
         const to = header('location') && URL.parse(header('location'), request.url);
@@ -262,7 +265,7 @@ export async function visitSite(manager, {
     await tab('Fetch.enable', { handleAuthRequests: true, patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
     await verify();
     const nav = await tab('Page.navigate', { url });
-    if (nav.errorText || !nav.frameId || nav.isDownload) return { ok: false, code: guard.failure || 'NAVIGATION_FAILED' };
+    if (nav.errorText || !nav.frameId || nav.isDownload) return { ok: false, code: guard.failure || 'NAVIGATION_FAILED', ...(guard.expired ? { expired: true } : {}) };
     for (let i = 0; i <= plan.length; i++) {
       let result;
       for (let attempt = 0; attempt < 50; attempt++) {
@@ -293,7 +296,7 @@ export async function visitSite(manager, {
       if (result.acted !== true) return { ok: false, code: 'ACTION_FAILED' };
     }
   } catch {
-    return { ok: false, code: signal.aborted ? 'ABORTED' : guard?.failure || failure };
+    return { ok: false, code: signal.aborted ? 'ABORTED' : guard?.failure || failure, ...(guard?.expired ? { expired: true } : {}) };
   } finally {
     signal.removeEventListener('abort', close);
     await close();

@@ -54,6 +54,7 @@ export const browserTool = {
 export class SiteAccess {
   constructor(services) {
     this.s = services;
+    if (services.browserAuth?.profile) services.browserAuth.mayStart = () => !services.killSwitch?.isGlobalPaused?.();
     this.active = new Set();
     this.pendingGrants = new Set();
     const stopVault = services.sealedVault?.onAccessChange?.((host, botId) => {
@@ -90,6 +91,30 @@ export class SiteAccess {
     return { ok: ok === true };
   }
 
+  async manageProfile(operation) {
+    const { browserAuth: auth, eventBus, killSwitch, auditLedger } = this.s;
+    if (!['enable', 'open', 'close', 'forget'].includes(operation)) throw new ValidationError('Invalid profile operation');
+    if (['enable', 'open'].includes(operation) && killSwitch?.isGlobalPaused?.()) throw new PolicyDeniedError('PAUSED');
+    let ok = false;
+    try {
+      if (operation === 'forget') ok = await auth.forgetProfile();
+      else if (operation === 'enable') {
+        if (!auth.managed.current && auth.managedStatus().available) ok = Boolean(auth.profile.create());
+      } else if (operation === 'close') ok = await auth.closeManagedChrome();
+      else if (auth.profile.read() && !auth.cdpUrl) {
+        if (auth.managed.current?.background) {
+          if (this.active.size || this.pendingGrants.size) return { ok: false };
+          if (!await auth.closeManagedChrome()) return { ok: false };
+        }
+        ok = Boolean(auth.activeProfile) || (await this.manageChrome(true)).ok;
+      }
+    } catch { ok = false; }
+    eventBus?.publish?.('vault/updated', { browser: true });
+    await auditLedger?.append({ actor: 'user', actionType: 'browser.profile', riskTier: 'L4',
+      policyDecision: ok ? 'approved_by_user' : 'denied', redactedSummary: operation });
+    return { ok };
+  }
+
   async ownerView() {
     this.s.browserAuth?.expireTemporarySessions?.();
     const sites = this.s.sealedVault?.listSites?.() ?? [];
@@ -97,7 +122,7 @@ export class SiteAccess {
     return {
       sites: sites.map(site => ({
         ...site,
-        grants: (this.s.sealedVault.siteAccess?.(site.domain) ?? []).map(({ botId, scope, issuedAt }) => ({ botId, scope, issuedAt })),
+        grants: (this.s.sealedVault.siteAccess?.(site.domain) ?? []).map(({ botId, scope, issuedAt, profile, renewal }) => ({ botId, scope, issuedAt, persistent: Boolean(profile), renewable: Boolean(renewal) })),
       })),
       browsers: bots.map(b => ({ botId: b.id, name: b.name, status: b.status, locality: b.locality, ...b.capabilities?.browser })),
       configured: {
@@ -109,10 +134,11 @@ export class SiteAccess {
   }
 
   _identity(host, serialized) {
-    return this.s.sealedVault.browserIdentity(host, localEndpoint(this.s.browserAuth), serialized);
+    const auth = this.s.browserAuth;
+    return this.s.sealedVault.browserIdentity(host, auth.bindingEndpoint ?? localEndpoint(auth), serialized);
   }
 
-  async setAccess({ domain, botId, scope }) {
+  async setAccess({ domain, botId, scope, autoRenew = false }) {
     const host = exactSite(domain);
     const { sealedVault, repository, browserAuth, auditLedger, eventBus } = this.s;
     if (!botId || !['none', 'read', 'actions'].includes(scope)) throw new ValidationError('Invalid Dot or access scope');
@@ -134,7 +160,12 @@ export class SiteAccess {
         } catch { throw new PolicyDeniedError('SITE_LOGIN_REQUIRED'); }
         if (job.controller.signal.aborted) throw new PolicyDeniedError('SITE_ACCESS_CHANGED');
         this.s.killSwitch?.assertCanRun(botId);
-        sealedVault.setSiteAccess(host, botId, { scope, botCreatedAt: bot.createdAt, identity });
+        const profile = browserAuth.activeProfile;
+        const renewal = autoRenew === true && profile ? browserAuth.formPolicy(host) : null;
+        if (autoRenew === true && !sealedVault.matchesFormLogin(host, identity, renewal)) {
+          throw new PolicyDeniedError('SITE_LOGIN_REQUIRED');
+        }
+        sealedVault.setSiteAccess(host, botId, { scope, botCreatedAt: bot.createdAt, identity, profile, renewal });
       } finally {
         this.pendingGrants.delete(job);
       }
@@ -153,6 +184,31 @@ export class SiteAccess {
     return vault.siteAccess(host).find(g => g.botId === bot.id && g.botCreatedAt === bot.createdAt) ?? null;
   }
 
+  // Cheap prompt context. Do not start Chrome, touch the network or include
+  // a username, a URL path, a grant ID or any other bot's sites.
+  async grantedSites(botId) {
+    const { repository, browserAuth, sealedVault, killSwitch } = this.s;
+    if (!botId || !repository || !sealedVault || !browserAuth) return [];
+    let bot;
+    try { killSwitch?.assertCanRun(botId); bot = await repository.getBot(botId); } catch { return []; }
+    const result = [];
+    for (const site of sealedVault.listSites()) {
+      try {
+        const domain = exactSite(site.domain);
+        assertBrowserScope(bot, domain, 'local');
+        const grant = this._grant(bot, domain);
+        if (!grant) continue;
+        const state = grant.profile ? browserAuth.activeProfile === grant.profile ? 'ready'
+          : !browserAuth.cdpUrl && browserAuth.profile.read()?.id === grant.profile ? 'sleeping' : 'renew'
+          : localEndpoint(browserAuth) ? 'ready' : 'renew';
+        result.push({ domain, scope: grant.scope, state, savedLogin: site.hasSecret,
+          autoRenew: Boolean(grant.renewal && grant.renewal === browserAuth.formPolicy(domain)) });
+        if (result.length >= 32) break;
+      } catch { /* inaccessible or invalid grant */ }
+    }
+    return result;
+  }
+
   /** Status reveals only the caller's own delegation. No raw vault metadata in model context. */
   async authTool(args, ctx) {
     const caller = requireCaller(args, ctx);
@@ -169,6 +225,10 @@ export class SiteAccess {
     let active = false;
     if (grant) {
       this.s.killSwitch?.assertCanRun(caller);
+      if (grant.profile && !localEndpoint(this.s.browserAuth)) {
+        const info = (await this.grantedSites(caller)).find(s => s.domain === domain);
+        if (info?.state === 'sleeping') return { ...info, action, authenticated: false, needsRenewal: false };
+      }
       try {
         active = await this.s.browserAuth.withSessionIdentity(domain, material =>
           this._identity(domain, material) === grant.identity && this._grant(bot, domain)?.id === grant.id);
@@ -245,6 +305,33 @@ export class SiteAccess {
     return { origin: result.origin, actionsTaken: result.actionsTaken };
   }
 
+  async _profileVisit({ host, grant, signal, run, steps }) {
+    const { browserAuth: auth, sealedVault: vault, eventBus } = this.s;
+    const changed = () => eventBus?.publish?.('vault/updated', { browser: true });
+    return auth.useProfile(grant.profile, async () => {
+      const current = () => !signal.aborted && auth.activeProfile === grant.profile
+        && vault.siteAccess(host).some(g => g.id === grant.id && g.identity === grant.identity);
+      const fingerprint = () => auth.withSessionIdentity(host, material => this._identity(host, material), () => null);
+      const initial = await fingerprint();
+      if (!current()) return { ok: false, code: 'ABORTED' };
+      if (initial && initial !== grant.identity) return { ok: false, code: 'SESSION_CHANGED' };
+      const raw = initial ? await run(grant.identity) : { ok: false, code: 'AUTH_REQUIRED', expired: true };
+      // Only a confirmed expiry and a grant explicitly bound to a successful
+      // vault login permit ONE retry. No action sequence is ever replayed.
+      if (raw?.code !== 'AUTH_REQUIRED' || !raw.expired || steps.length || !grant.renewal
+        || grant.renewal !== auth.formPolicy(host) || !vault.matchesFormLogin(host, grant.identity, grant.renewal)
+        || (grant.renewedAt && Date.now() - Date.parse(grant.renewedAt) < 60_000)) return raw;
+      const before = await fingerprint();
+      if (!current() || (before && before !== grant.identity)) return { ok: false, code: 'SESSION_CHANGED' };
+      const login = await auth.autoLoginWithSealedSecret({ domain: host, signal, renewal: grant });
+      changed();
+      if (!login.ok) return { ok: false, code: login.code === 'CAPTCHA_REQUIRED' ? login.code : 'AUTH_REQUIRED' };
+      const next = await fingerprint();
+      if (!current() || !vault.renewSiteAccess(host, grant, next)) return { ok: false, code: 'SESSION_CHANGED' };
+      return run(next);
+    }, signal, changed, { visible: Boolean(grant.renewal) });
+  }
+
   async _visit({ bot, u, channel, grant, signal, steps = [], approvalId = null }) {
     const { browserAuth, killSwitch, auditLedger, redactor, env, fetchImpl } = this.s;
     const host = u.hostname;
@@ -271,15 +358,16 @@ export class SiteAccess {
           });
         } catch { raw = { ok: false }; }
       } else {
-        if (!localEndpoint(browserAuth)) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
+        if (!localEndpoint(browserAuth) && !grant?.profile) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
         await assertPublicAnswers(host, this.s.browserLookup);
         combined.throwIfAborted();
-        const verify = grant ? material => !combined.aborted && this._identity(host, material) === grant.identity : undefined;
+        const run = identity => browserAuth.visit({
+          url: u.href, authenticated: Boolean(grant), steps, signal: combined, maxChars: 12000,
+          verifySessionIdentity: grant ? material => !combined.aborted && this._identity(host, material) === identity : undefined,
+        });
         try {
-          raw = await browserAuth.visit({
-            url: u.href, authenticated: Boolean(grant), steps, signal: combined, maxChars: 12000,
-            verifySessionIdentity: verify,
-          });
+          raw = await (grant?.profile
+            ? this._profileVisit({ host, grant, signal: combined, run, steps }) : run(grant?.identity));
         } catch { raw = { ok: false }; }
       }
       if (combined.aborted) return { ok: false, code: 'ABORTED' };

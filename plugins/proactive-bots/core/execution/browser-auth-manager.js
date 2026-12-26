@@ -16,6 +16,7 @@ import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasSensitiveUrlData, validSiteUrl, visitSite } from './site-driver.js';
+import { BrowserProfile } from '../trust/browser-profile.js';
 import { ManagedChrome } from './managed-chrome.js';
 import { normalizeDomain } from '../security/sealed-site-vault.js';
 
@@ -42,7 +43,7 @@ export function resolveExecutablePath(command, { env = process.env } = {}) {
   return null;
 }
 
-const CAPTCHA_PATTERN_RE = /smartcaptcha|recaptcha|hcaptcha|turnstile|verify you are human|я не робот|проверка безопасности/i;
+const CAPTCHA_PATTERN_RE = /captcha|turnstile|verify you are human|я не робот|проверка безопасности|одноразовый код|verification code|two.factor|2fa|код подтверждения/i;
 const LOGIN_ERROR_RE = /invalid password|wrong password|incorrect password|неверный пароль|неправильный пароль|invalid credentials|authentication failed|ошибка входа|неверный логин/i;
 const ANALYTICS_COOKIE_RE = /^(?:__cf_bm|cf_clearance|_ga|_gid|_gat|_ym_|_dd_|_fbp|_tt_|ym_|metrika|csrf|xsrf|consent|cookie_?consent|theme|locale|lang|tz|timezone|viewport|anon)/i;
 const AUTH_COOKIE_NAME_RE = /(?:sess|auth|token|sid|jwt|user|login|identity|keycloak|sso|refresh|access|id_token)/i;
@@ -217,6 +218,7 @@ export class BrowserAuthManager {
     env = process.env,
     verifySessionFn = null,
     managedChrome = new ManagedChrome(),
+    idleMs = 90_000,
   } = {}) {
     this.sealedVault = sealedVault;
     this.redactor = redactor;
@@ -230,19 +232,80 @@ export class BrowserAuthManager {
     this.env = env;
     this.verifySessionFn = verifySessionFn;
     this.managed = managedChrome;
+    this.profile = new BrowserProfile(sealedVault);
+    this.idleMs = idleMs;
+    this._users = 0;
+    this._forgetting = false;
     this._visits = new Map();
     this._logins = new Map();
   }
 
-  // Keep the configured endpoint independent of this one process. Its random
-  // identifier is used in the vault's grant binding and never as a URL.
+  // Pipe IDs change on each launch. Persistent grants bind to a signed,
+  // vault-owned profile and a session fingerprint, never to a user path.
   get activeEndpoint() { return this.managed.current ? this.managed.endpoint : this.cdpUrl; }
+  get activeProfile() { return this.managed.endpoint ? this.managed.current.profile?.id : null; }
+  get bindingEndpoint() { return this.activeProfile ? 'profile:' + this.activeProfile : this.activeEndpoint; }
 
   managedStatus() {
-    return {
-      available: !this.cdpUrl && this.managed.available(),
-      running: Boolean(this.managed.endpoint),
-    };
+    const status = { available: !this.cdpUrl && this.managed.available(), running: Boolean(this.managed.endpoint) };
+    if (this.profile.supported) {
+      status.canPersist = !this.cdpUrl;
+      status.background = Boolean(this.managed.current?.background);
+      status.idleSeconds = Math.ceil(this.idleMs / 1000);
+      try { status.persistent = Boolean(this.profile.read()); }
+      catch { status.profileUnavailable = true; }
+    }
+    return status;
+  }
+
+  _idle() {
+    clearTimeout(this._idleTimer);
+    if (!this.activeProfile || this._users || this._logins.size || this._visits.size) return;
+    const proc = this.managed.current;
+    const ms = proc.background || proc.automatic ? this.idleMs : 600_000;
+    this._idleTimer = setTimeout(() => {
+      if (this.managed.current === proc && !this._users && !this._logins.size && !this._visits.size) {
+        void this.managed.stop(proc);
+      }
+    }, ms);
+    this._idleTimer.unref();
+  }
+
+  async useProfile(id, fn, signal, onStopped, { visible = false } = {}) {
+    if (!id || this.cdpUrl || this._forgetting || this.profile.read()?.id !== id) throw new Error('Profile changed');
+    this._users++;
+    clearTimeout(this._idleTimer);
+    try {
+      signal?.throwIfAborted();
+      if (!this.managed.endpoint) {
+        this._opening ??= this.openManagedChrome(onStopped, { automatic: true, background: !visible, id })
+          .finally(() => { this._opening = null; });
+        if (!await this._opening) throw new Error('Profile unavailable');
+      }
+      signal?.throwIfAborted();
+      if (id !== this.activeProfile || this._forgetting) throw new Error('Profile changed');
+      return await fn();
+    } finally {
+      this._users--;
+      this._idle();
+    }
+  }
+
+  async forgetProfile() {
+    const profile = this.profile.read();
+    if (!profile || this._forgetting) return false;
+    this._forgetting = true;
+    try {
+      if (this.managed.current && !await this.closeManagedChrome()) return false;
+      for (const site of this.sealedVault.listSites()) {
+        if (site.sessionStatus?.method?.startsWith('persistent_') ||
+            this.sealedVault.siteAccess(site.domain).some(g => g.profile === profile.id)) {
+          this.sealedVault.recordSessionStatus(site.domain, { authenticated: false, method: 'profile_removed' });
+        }
+      }
+      await this.profile.remove(profile.id);
+      return true;
+    } finally { this._forgetting = false; }
   }
 
   expireTemporarySessions() {
@@ -254,14 +317,23 @@ export class BrowserAuthManager {
     }
   }
 
-  async openManagedChrome(onStopped) {
-    if (this.cdpUrl || this.managed.current) return false;
+  async openManagedChrome(onStopped, { automatic = false, background = false, id } = {}) {
+    if (this.cdpUrl || this.managed.current || this._forgetting || this.mayStart?.() === false) return false;
+    let profile;
+    try { profile = this.profile.read(); } catch { return false; }
+    if (automatic && (!id || profile?.id !== id)) return false;
     this.expireTemporarySessions();
-    return this.managed.open(() => {
+    const opened = await this.managed.open(() => {
+      clearTimeout(this._idleTimer);
       void this._stopOperations();
       this.expireTemporarySessions();
       onStopped?.();
-    });
+    }, { profile, background });
+    if (opened && this.managed.current) {
+      this.managed.current.automatic = automatic;
+      this._idle();
+    }
+    return opened;
   }
 
   async closeManagedChrome() {
@@ -279,6 +351,10 @@ export class BrowserAuthManager {
     if (agentChromeBin !== undefined) this.agentChromeBin = String(agentChromeBin ?? '').trim();
     if (ssoAllowlist !== undefined) this.ssoAllowlist = normalizeSsoAllowlist(ssoAllowlist);
     if (env !== undefined) this.env = env;
+  }
+
+  formPolicy(domain) {
+    return this.sealedVault.formPolicy(domain, [...new Set(this._getAllowedHostsForDomain(domain).map(h => 'https://' + h))]);
   }
 
   _getAllowedHostsForDomain(targetDomain) {
@@ -389,6 +465,7 @@ export class BrowserAuthManager {
       return signal.aborted ? { ok: false, code: 'ABORTED' } : result;
     } finally {
       this._visits.delete(controller);
+      this._idle();
       resolve();
     }
   }
@@ -400,7 +477,9 @@ export class BrowserAuthManager {
     this._logins.delete(normDomain);
     clearTimeout(login.timer);
     login.controller.abort();
-    return { closed: await login.done };
+    const closed = await login.done;
+    this._idle();
+    return { closed };
   }
 
   async _abortVisits(domain) {
@@ -422,10 +501,13 @@ export class BrowserAuthManager {
     await Promise.all([this.managed.stop(), this._stopOperations()]);
   }
 
-  async _consumeIdentity(session, domain, consume) {
+  async _consumeIdentity(session, domain, consume, ifMissing) {
     const { cookies } = await session.send('Network.getCookies', { urls: [`https://${domain}`] });
     const rows = activeCookies(cookies ?? [], domain).map(c => [c.name, c.domain, c.path || '/', c.value]);
-    if (!rows.length) throw new Error('Session unavailable');
+    if (!rows.length) {
+      if (ifMissing) return ifMissing();
+      throw new Error('Session unavailable');
+    }
     rows.sort((a, b) => {
       for (const k of [1, 0, 2]) {
         if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
@@ -435,18 +517,25 @@ export class BrowserAuthManager {
     return consume(JSON.stringify(rows));
   }
 
-  async withSessionIdentity(domain, consume) {
+  async withSessionIdentity(domain, consume, ifMissing) {
     try {
       if (!this.managed.endpoint) this._localEndpoint();
       const host = normalizeDomain(domain);
       if (!host) throw new Error();
-      return await this._withOwnedTab(session => this._consumeIdentity(session, host, consume));
+      return await this._withOwnedTab(session => this._consumeIdentity(session, host, consume, ifMissing));
     } catch {
       throw new Error('Session unavailable');
     }
   }
 
   async _withOwnedTab(fn) {
+    this._users++;
+    clearTimeout(this._idleTimer);
+    try { return await this._runOwnedTab(fn); }
+    finally { this._users--; this._idle(); }
+  }
+
+  async _runOwnedTab(fn) {
     if (this.managed.current) {
       const browser = this.managed.connect();
       let targetId;
@@ -565,6 +654,8 @@ export class BrowserAuthManager {
     submitSelector = '',
     settleMs = 2000,
     _trustedSelectors = false,
+    signal,
+    renewal = null,
   } = {}) {
     const normDomain = normalizeDomain(domain);
     if (!normDomain) {
@@ -623,6 +714,14 @@ export class BrowserAuthManager {
     const safeSubSel = _trustedSelectors ? sanitizeSelector(submitSelector, defaultSubSel) : defaultSubSel;
 
     const endpoint = this.activeEndpoint;
+    const profile = this.activeProfile;
+    const policy = profile && this.sealedVault.formPolicy(normDomain, allowedOrigins);
+    const unchanged = () => !signal?.aborted && endpoint === this.activeEndpoint
+      && (!profile || policy === this.formPolicy(normDomain))
+      && (!renewal || (policy === renewal.renewal && profile === renewal.profile &&
+          this.sealedVault.siteAccess(normDomain).some(g => g.id === renewal.id && g.identity === renewal.identity)));
+    if (this.managed.current?.background || !unchanged()) return { ok: false, code: 'VISIBLE_BROWSER_REQUIRED' };
+    let formBinding = null;
     try {
       const result = await this._withOwnedTab(async (session) => {
         // An HTTP 307/308 can otherwise resend a form body to a different
@@ -631,7 +730,7 @@ export class BrowserAuthManager {
         session.onEvent = ({ method, params }) => {
           if (method !== 'Fetch.requestPaused') return;
           const { requestId, request, resourceType } = params;
-          const safe = this._assertFrameOriginAllowed(request?.url, allowedOrigins, normDomain).ok;
+          const safe = unchanged() && this._assertFrameOriginAllowed(request?.url, allowedOrigins, normDomain).ok;
           if (!safe && (resourceType === 'Document' || request?.method !== 'GET')) blocked = true;
           const operation = safe ? session.send('Fetch.continueRequest', { requestId })
             : session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
@@ -680,6 +779,7 @@ export class BrowserAuthManager {
         }
         // A missing isolated context permits a challenge probe only. No secret
         // is ever embedded in the fallback expression, and filling is disabled.
+        if (!unchanged()) throw new Error('Login cancelled');
         const isolated = isolatedContextId > 0 && !blocked;
         const atomicExpr = `(() => {
           const expectedOrigin = ${JSON.stringify(expectedOrigin)};
@@ -691,7 +791,7 @@ export class BrowserAuthManager {
           }
 
           const snippet = (document.body?.innerText || '').slice(0, 4000) + ' ' + (document.documentElement?.innerHTML || '').slice(0, 2000);
-          if (/captcha|turnstile|verify you are human|я не робот|проверка безопасности|одноразовый код|verification code/i.test(snippet)
+          if (/captcha|turnstile|verify you are human|я не робот|проверка безопасности|одноразовый код|verification code|two.factor|2fa|код подтверждения/i.test(snippet)
             || document.querySelector('input[autocomplete=one-time-code],iframe[src*="captcha" i],.cf-turnstile')) {
             return { ok: false, filled: false, code: 'CAPTCHA_REQUIRED', reason: 'captcha_detected' };
           }
@@ -699,13 +799,15 @@ export class BrowserAuthManager {
           if (!${isolated}) return { ok: false, filled: false, code: 'ISOLATION_REQUIRED' };
           const isVisible = (el) => {
             if (!el) return false;
-            if (el.hidden) return false;
+            if (el.hidden || el.disabled || el.readOnly || el.autocomplete === 'new-password') return false;
+            if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
             const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
             if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
             return true;
           };
 
-          const userCandidates = [...document.querySelectorAll(${JSON.stringify(safeUserSel)})];
+          const userCandidates = [...document.querySelectorAll(${JSON.stringify(safeUserSel)})]
+            .filter(el => ['email', 'text', 'tel'].includes(el.type));
           const passCandidates = [...document.querySelectorAll(${JSON.stringify(safePassSel)})];
           const userEl = userCandidates.find(isVisible) || null;
           const passEl = passCandidates.find(isVisible) || null;
@@ -724,6 +826,8 @@ export class BrowserAuthManager {
           };
           const denied = { ok: false, filled: false, code: 'UNTRUSTED_FORM_ACTION', reason: 'unsafe_form_submission' };
           if (!safeForm()) return denied;
+          if (${Boolean(profile)} && (!userEl || passCandidates.filter(isVisible).length !== 1
+            || userCandidates.filter(el => isVisible(el) && el.form === form).length !== 1)) return denied;
 
           const setVal = (el, val) => {
             if (!el) return false;
@@ -737,7 +841,7 @@ export class BrowserAuthManager {
           };
 
           if (userEl && ${JSON.stringify(Boolean(creds.username))}) setVal(userEl, ${JSON.stringify(isolated ? creds.username : '')});
-          if (!safeForm()) return denied;
+          if (!safeForm() || (${Boolean(profile)} && userEl.value !== ${JSON.stringify(isolated ? creds.username : '')})) return denied;
           setVal(passEl, ${JSON.stringify(isolated ? creds.password : '')});
           if (!safeForm()) return denied;
           if (subEl) subEl.click();
@@ -774,6 +878,7 @@ export class BrowserAuthManager {
         // Wait for post-login navigation/network settle
         const steps = Math.max(1, Math.min(12, Math.ceil(settleMs / 250)));
         for (let i = 0; i < steps; i++) {
+          if (!unchanged()) throw new Error('Login cancelled');
           await new Promise(r => setTimeout(r, 250));
         }
 
@@ -785,13 +890,14 @@ export class BrowserAuthManager {
           href: String(location.href || ''),
           text: (document.body?.innerText || '').slice(0, 3000),
           hasPasswordInput: Boolean(document.querySelector('input[type="password"]')),
+          challenge: Boolean(document.querySelector('input[autocomplete=one-time-code],iframe[src*="captcha" i],.cf-turnstile')),
         })`) ?? {};
         const postText = String(postInfo.text ?? '');
         const postHref = String(postInfo.href ?? '');
         let postPath = '';
         try { postPath = new URL(postHref).pathname; } catch {}
 
-        if (CAPTCHA_PATTERN_RE.test(postText)) {
+        if (postInfo.challenge || CAPTCHA_PATTERN_RE.test(postText)) {
           return {
             ok: false,
             code: 'CAPTCHA_REQUIRED',
@@ -822,7 +928,8 @@ export class BrowserAuthManager {
           };
         }
 
-        const stillOnLogin = LOGIN_PATH_RE.test(postPath) || Boolean(postInfo.hasPasswordInput);
+        const stillOnLogin = LOGIN_PATH_RE.test(postPath) || Boolean(postInfo.hasPasswordInput)
+          || (profile && (URL.parse(postFrame.url)?.origin !== expectedOrigin || URL.parse(postHref)?.origin !== expectedOrigin));
         if (stillOnLogin) {
           return {
             ok: false,
@@ -833,25 +940,30 @@ export class BrowserAuthManager {
           };
         }
 
+        if (profile && authCookies.length && !blocked && unchanged()) {
+          formBinding = await this._consumeIdentity(session, normDomain, material =>
+            this.sealedVault.browserIdentity(normDomain, policy,
+              this.sealedVault.browserIdentity(normDomain, this.bindingEndpoint, material)));
+        }
         return {
-          ok: authCookies.length > 0,
-          code: authCookies.length > 0 ? 'AUTHENTICATED' : 'SESSION_COOKIE_MISSING',
+          ok: authCookies.length > 0 && !blocked,
+          code: blocked ? 'UNTRUSTED_REDIRECT' : authCookies.length > 0 ? 'AUTHENTICATED' : 'SESSION_COOKIE_MISSING',
           domain: normDomain,
           cookieCount: authCookies.length,
         };
       });
 
-      if (endpoint !== this.activeEndpoint) return { ok: false, code: 'SESSION_CHANGED', domain: normDomain };
+      if (!unchanged()) return { ok: false, code: 'SESSION_CHANGED', domain: normDomain };
       this.sealedVault.recordSessionStatus(normDomain, {
-        authenticated: Boolean(result.ok),
-        method: result.ok ? (this.managed.endpoint ? 'temporary_form' : 'form_fill') : (result.code?.toLowerCase() ?? 'form_fill_failed'),
+        authenticated: Boolean(result.ok), formBinding,
+        method: result.ok ? (this.activeProfile ? 'persistent_form' : this.managed.endpoint ? 'temporary_form' : 'form_fill') : (result.code?.toLowerCase() ?? 'form_fill_failed'),
         cookieCount: result.cookieCount ?? 0,
         error: result.ok ? null : (result.error ?? result.code),
       });
 
       return result;
     } catch (err) {
-      if (endpoint !== this.activeEndpoint) return { ok: false, code: 'SESSION_CHANGED', domain: normDomain };
+      if (!unchanged()) return { ok: false, code: 'SESSION_CHANGED', domain: normDomain };
       const safeMsg = this._scrubError(err);
       this.sealedVault.recordSessionStatus(normDomain, {
         authenticated: false,
@@ -920,6 +1032,7 @@ export class BrowserAuthManager {
       return { launched: false, code: 'UNTRUSTED_LOGIN_URL', domain: normDomain, error: urlCheck.error };
     }
 
+    if (this.managed.current?.background) return { launched: false, code: 'VISIBLE_BROWSER_REQUIRED', domain: normDomain };
     if (dedicated === true || this.managed.current) {
       if (!normDomain || !validSiteUrl(urlCheck.url, `https://${normDomain}`)) {
         return { launched: false, code: 'UNTRUSTED_LOGIN_URL', domain: normDomain };
@@ -1015,7 +1128,7 @@ export class BrowserAuthManager {
       if (endpoint !== this.activeEndpoint) throw new Error('Browser changed');
       this.sealedVault?.recordSessionStatus(normDomain, {
         authenticated,
-        method: authenticated ? (this.managed.endpoint ? 'temporary_manual' : 'hitl_browser') : (verifyError ? 'hitl_verify_failed' : 'hitl_missing_cookies'),
+        method: authenticated ? (this.activeProfile ? 'persistent_manual' : this.managed.endpoint ? 'temporary_manual' : 'hitl_browser') : (verifyError ? 'hitl_verify_failed' : 'hitl_missing_cookies'),
         cookieCount: cookies.length,
         error: verifyError,
       });
@@ -1052,7 +1165,7 @@ export class BrowserAuthManager {
 
     if (!vaultOnly) {
       try {
-        clearedCookies = await this._withOwnedTab(async (session) => {
+        const clear = () => this._withOwnedTab(async (session) => {
           const urls = [`https://${normDomain}`];
           const res = await session.send('Network.getCookies', { urls });
           let deleted = 0;
@@ -1070,6 +1183,8 @@ export class BrowserAuthManager {
           await session.send('Storage.clearDataForOrigin', { origin: urls[0], storageTypes: 'all' });
           return deleted;
         });
+        const id = !this.cdpUrl && this.profile.read()?.id;
+        clearedCookies = id ? await this.useProfile(id, clear) : await clear();
         cookiesCleared = true;
       } catch (err) {
         const msg = this._scrubError(err);

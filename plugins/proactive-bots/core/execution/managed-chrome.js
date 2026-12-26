@@ -135,17 +135,19 @@ export class ManagedChrome {
     return this.current.pipe.connect();
   }
 
-  async open(onStopped) {
+  async open(onStopped, { profile = null, background = false } = {}) {
     if (this.current || !this.available()) return false;
-    const proc = { done: Promise.withResolvers(), endpoint: 'pipe:' + randomUUID(), onStopped };
+    const proc = { profile, background, done: Promise.withResolvers(), endpoint: 'pipe:' + randomUUID(), onStopped };
     this.current = proc;
     try {
-      const dir = proc.dir = mkdtempSync(process.platform === 'darwin' ? '/private/tmp/dots-chrome-' : '/tmp/dots-chrome-');
+      const dir = proc.dir = profile?.dir ?? mkdtempSync(process.platform === 'darwin' ? '/private/tmp/dots-chrome-' : '/tmp/dots-chrome-');
       const child = proc.child = this.spawn(CHROME, [
         '--user-data-dir=' + dir, '--remote-debugging-pipe', '--no-first-run',
         '--no-default-browser-check', '--disable-sync', '--disable-extensions',
         '--disable-background-networking', '--disable-background-mode',
-        '--disable-breakpad', '--use-mock-keychain', 'about:blank',
+        '--disable-breakpad', '--disable-notifications',
+        ...(profile ? ['--disk-cache-size=33554432', '--media-cache-size=8388608'] : ['--use-mock-keychain']),
+        ...(background ? ['--headless'] : []), 'about:blank',
       ], {
         shell: false, detached: false, cwd: dir,
         env: { HOME: dir, TMPDIR: dir, PATH: '/usr/bin:/bin' },
@@ -201,7 +203,7 @@ export class ManagedChrome {
 
   async cleanup(proc) {
     try {
-      if (proc.dir) await rm(proc.dir, { recursive: true, force: true, maxRetries: 3 });
+      if (proc.dir && !proc.profile) await rm(proc.dir, { recursive: true, force: true, maxRetries: 3 });
       return true;
     } catch { return false; }
     finally { if (this.current === proc) this.current = null; }
