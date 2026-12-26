@@ -51,6 +51,19 @@ test('desktop status uses the last visible run even if private channel turns arr
   assert.doesNotMatch(stale.chatMessage.text, /secret/);
 });
 
+test('cancelling the final lane reports that no active lanes remain', { timeout: 3000 }, async t => {
+  const { runtime, bot, send } = await setup(t, { workerInvoker: () => new Promise(() => {}) });
+  const { donePromise } = await runtime.laneManager.launchGroup({
+    bot, maxParallel: 1, originalPrompt: 'Сравни варианты', lanes: ['План', 'Сроки'],
+  });
+  const first = await send('Останови поток 1');
+  assert.match(first.replyMessage.text, /продолжают работу/);
+  const last = await send('Останови поток 2');
+  assert.match(last.replyMessage.text, /Активных потоков больше нет/);
+  assert.equal((await donePromise).status, 'cancelled');
+  assert.equal(runtime.jobsAnchor.active.size, 0);
+});
+
 for (const stage of ['create', 'start', 'worker', 'wait', 'dispose']) {
   test('a stalled ' + stage + ' cannot starve the next research lane or deliver a late result', { timeout: 3000 }, async t => {
     const gate = Promise.withResolvers();

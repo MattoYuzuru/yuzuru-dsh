@@ -914,9 +914,10 @@ export class LaneManager {
         const res = await this.cancelLane({ botId: bot.id, groupId: active.groupId, laneId: lane.laneId });
         if (!res.ok) return { handled: true, kind: 'cancel_lane', result: res };
         const isRu = /[А-Яа-яЁё]/u.test(text);
+        const remaining = res.group.lanes.some(item => item.status === 'running' || item.status === 'queued');
         const replyText = isRu
-          ? `Остановил поток ${lane.index} (**${lane.title}**). Остальные продолжают работу.`
-          : `Stopped lane ${lane.index} (**${lane.title}**). The remaining lanes continue.`;
+          ? `Остановил поток ${lane.index} (**${lane.title}**). ${remaining ? 'Остальные продолжают работу.' : 'Активных потоков больше нет.'}`
+          : `Stopped lane ${lane.index} (**${lane.title}**). ${remaining ? 'The remaining lanes continue.' : 'No active lanes remain.'}`;
         let replyMsg = null;
         if (typeof this.repository?.appendChatMessage === 'function') {
           replyMsg = await this.repository.appendChatMessage({
