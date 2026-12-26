@@ -167,6 +167,7 @@ export class CallHttpController {
         turnId: body.turnId,
         seq: body.seq,
         isPartial: Boolean(body.isPartial),
+        pushToTalk: body.pushToTalk === true,
         audioBase64: body.audioBase64 ?? body.audio,
         text: body.text,
         language: body.language,

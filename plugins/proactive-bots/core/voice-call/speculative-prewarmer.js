@@ -304,6 +304,8 @@ export class SpeculativePrewarmer {
       signal,
       bot,
     }).then((fetched) => {
+      // Discard late completions after hangup, eviction or a newer partial.
+      if (signal?.aborted || this._meta.get(key) !== nextMeta) return null;
       const existing = this._cache.get(key);
       const mergedKeywords = [...new Set([...(existing?.keywords ?? []), ...fetched.keywords])].slice(0, 16);
       const bundle = {
@@ -359,6 +361,7 @@ export class SpeculativePrewarmer {
     const meta = this._meta.get(key);
     if (meta?.inFlight) {
       await meta.inFlight.catch(() => {});
+      if (signal?.aborted || !this._meta.has(key)) return { cacheHit: false, deltaFetched: false, bundle: null };
     }
 
     const existing = this._cache.get(key);

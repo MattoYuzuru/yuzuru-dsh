@@ -37,10 +37,22 @@ import { RamGuard } from './ram-guard.js';
 import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
 import { TtsRouter } from './tts/tts-router.js';
-import { getTtsEngineMeta } from './tts/tts-catalog.js';
+import { noteFromTranscript, parseCallCommand } from './call-commands.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
 const MAX_CONCURRENT_DEEP_LANES = 3;
+
+// Probes are optional. A stalled status endpoint or memory lookup must never
+// keep the microphone connecting indefinitely or hold up the next utterance.
+async function optionalWithin(task, timeoutMs, fallback) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(task).catch(() => fallback),
+      new Promise(resolve => { timer = setTimeout(() => resolve(fallback), timeoutMs); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
 const FORCE_TOOL_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|посмотри\s+(?:мои|свои)\s+сесси|сесси[ийяю]|почини\s+(?:себя|это|баг|ошибку)|исправь\s+(?:себя|баг|ошибку)|создай\s+бота|self.?repair|напомн|таймер|погод|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз)/iu;
 
 export const CALL_STATES = Object.freeze({
@@ -503,8 +515,10 @@ export class CallSessionManager {
     };
 
     const localVoice = this._getLocalVoice();
-    const liveStt = await readActiveSttInfo(this.ctx, localVoice).catch(() => null);
+    const liveStt = await optionalWithin(() => readActiveSttInfo(this.ctx, localVoice), 250, null);
     const resolvedSttModelId = sttModelId || bot?.voiceConfig?.sttModelId || liveStt?.modelId || 'gigaam-dev';
+    const routingPolicy = applyFleetLimits(structuredClone(bot?.modelRouting ?? DEFAULT_MODEL_ROUTING_POLICY), settings ?? {});
+    ttsRouter.localOnly = routingPolicy.billingPolicy === 'free_only';
 
     // Preserve preferred TTS engine across calls: explicit caller -> bot.voiceConfig -> settings.defaultTtsEngineId -> router preferred -> active
     const routerPref = ttsRouter.getPreferredConfig?.() ?? ttsRouter.getActiveConfig?.();
@@ -542,7 +556,6 @@ export class CallSessionManager {
     }
     const activeTts = ttsRouter.getActiveConfig();
 
-    const routingPolicy = applyFleetLimits(structuredClone(bot?.modelRouting ?? DEFAULT_MODEL_ROUTING_POLICY), settings ?? {});
     // Validate caller fastBrain / deepBrain strictly via ModelRouter.resolveRoute (default userPinned: false to prevent hidden cash!)
     const normFast = this._normalizeRouteInput(fastBrain);
     const normDeep = this._normalizeRouteInput(deepBrain);
@@ -565,9 +578,12 @@ export class CallSessionManager {
     const resolvedFast = this.orchestrator.resolveFastBrain({ policy: routingPolicy, fastOverride: safeFastOverride });
     const resolvedDeep = this.orchestrator.resolveDeepBrain({ policy: routingPolicy, deepOverride: safeDeepOverride });
 
-    ttsRouter.localOnly = routingPolicy.billingPolicy === 'free_only';
+    if (this._disposed) throw new ValidationError('CallSessionManager has been disposed');
     const session = {
       voiceEpoch: 0,
+      inputEpoch: 0,
+      nextFinalSeq: 0,
+      acceptedFinalSeq: 0,
       callId,
       botId: bot.id,
       bot,
@@ -629,13 +645,14 @@ export class CallSessionManager {
 
     // Check RAM Guard and pre-warm STT + TTS in parallel without blocking call setup on failures
     const [ramCheck, ttsWarm] = await Promise.all([
-      this.ramGuard.check({ ttsEngineId: activeTts.engineId, sttModelId: session.sttModelId }),
-      ttsRouter.prewarm(activeTts.engineId, { sttModelId: session.sttModelId }).catch(e => ({ ready: false, error: String(e?.message ?? e) })),
+      optionalWithin(() => this.ramGuard.check({ ttsEngineId: activeTts.engineId, sttModelId: session.sttModelId }), 850, { allowed: false }),
+      optionalWithin(() => ttsRouter.prewarm(activeTts.engineId, { sttModelId: session.sttModelId }), 700, { pending: true }),
       typeof localVoice?.prepareModel === 'function'
-        ? localVoice.prepareModel(session.sttModelId).catch(() => null)
+        ? optionalWithin(() => localVoice.prepareModel(session.sttModelId), 450, null)
         : Promise.resolve(null),
     ]);
 
+    if (!this._isCallActive(session)) throw new ValidationError('Call ended during setup');
     session.lastRamCheck = ramCheck;
     // Keep the selected voice. A failed warmup can recover on the next turn.
     session.ttsUnavailable = !ramCheck.allowed || ttsWarm?.ready === false;
@@ -671,17 +688,17 @@ export class CallSessionManager {
    * Passes per-session TTS engine/voice and notifies UI immediately if a runtime fallback activates!
    */
   async _speakClause(session, { turnId, clauseIndex, text, charStart, charEnd, isFinal, chime = false, isAmendment = false, amendmentId = null, signal }) {
+    if (session.held || !this._isCallActive(session)) return;
     if (session.ttsBlocked) throw new ValidationError('Selected voice exceeds the available memory budget');
     text = this.redactor?.scrubString?.(String(text ?? '')) ?? text;
     const clauseLanguage = detectClauseLanguage(text, session.language);
     const epoch = session.voiceEpoch;
     const reqEngineId = session.ttsConfig.preferredEngineId;
     const reqVoice = session.ttsConfig.preferredVoice;
-    let confirmed = null;
     const reqStyle = session.ttsConfig?.preferredStyle ?? undefined;
     const reqSpeed = session.ttsConfig?.preferredSpeed ?? undefined;
 
-    for await (const chunk of session.ttsRouter.synthesizeClause({
+    const chunks = session.ttsRouter.synthesizeClause({
       text,
       engineId: reqEngineId,
       voice: reqVoice,
@@ -696,9 +713,15 @@ export class CallSessionManager {
       isFinal,
       sttModelId: session.sttModelId,
       signal,
-    })) {
+    });
+    await this._streamAudio(session, chunks, { turnId, clauseIndex, charStart, charEnd, chime, isAmendment, amendmentId, signal, epoch });
+  }
+
+  async _streamAudio(session, chunks, { turnId, clauseIndex, charStart, charEnd, chime, isAmendment = false, amendmentId, signal, epoch }) {
+    let confirmed = null;
+    for await (const chunk of chunks) {
       signal?.throwIfAborted?.();
-      if (!this._isCallActive(session) || epoch !== session.voiceEpoch) return;
+      if (!this._isCallActive(session) || session.held || epoch !== session.voiceEpoch) return;
       if (chunk.engineId === 'browser-webspeech') {
         session.browserReceipt = { turnId, epoch, fallback: Boolean(chunk.fallbackFrom), voice:chunk.voice };
       } else if (chunk.fallbackFrom && (chunk.audioBase64 || chunk.pcm16Base64)) confirmed = chunk;
@@ -733,7 +756,10 @@ export class CallSessionManager {
         isAmendment,
         ...(amendmentId ? { amendmentId } : {}),
         ...chunk, voiceEpoch: epoch,
+        ...(session.turnStartMs != null && session.activeTurnId === turnId && !session.audioStarted
+          ? { ttfaMs: Math.max(0, this.clock().getTime() - session.turnStartMs) } : {}),
       });
+      if (session.activeTurnId === turnId) session.audioStarted = true;
     }
     if (confirmed && !signal?.aborted) await this._rememberFallback(session, confirmed.engineId, confirmed.voice, epoch);
   }
@@ -961,6 +987,7 @@ export class CallSessionManager {
     turnId = null,
     seq = 0,
     isPartial = false,
+    pushToTalk = false,
     audioBase64 = null,
     text = null,
     language = null,
@@ -972,13 +999,16 @@ export class CallSessionManager {
     if (!this._isCallActive(session)) {
       throw new ValidationError(`Call ${callId} has already ended`);
     }
-    if (session.held) {
+    if (session.held && !pushToTalk) {
       return { callId, ignored: true, reason: 'on_hold' };
     }
     if (session.muted && !text) {
       return { callId, ignored: true, reason: 'muted' };
     }
 
+    const inputEpoch = session.inputEpoch;
+    const inputAtMs = this.clock().getTime();
+    const finalSeq = isPartial ? null : ++session.nextFinalSeq;
     const effectiveTurnId = turnId || `turn_${session.turnIndex + 1}`;
     // M5: Reject stale/out-of-order partial seqs, duplicate concurrent finals, and chunks belonging to already-finalized turns!
     if (session.finalizedTurns.has(effectiveTurnId)) {
@@ -1034,6 +1064,12 @@ export class CallSessionManager {
         if (!this._isCallActive(session) || (isPartial && session.finalizedTurns.has(effectiveTurnId))) {
           return { callId, turnId: effectiveTurnId, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
         }
+        if (inputEpoch !== session.inputEpoch || session.muted || (session.held && !pushToTalk)) {
+          return { callId, turnId: effectiveTurnId, ignored: true, reason: 'capture_changed' };
+        }
+        if (isPartial && (session.inFlightFinalTurns.has(effectiveTurnId) || session.maxSeqByTurn.get(effectiveTurnId) > seq)) {
+          return { callId, turnId: effectiveTurnId, ignored: true, reason: 'stale_seq' };
+        }
         transcript = String(sttRes?.text ?? '').trim();
         sttMeta = {
           modelId: sttRes?.modelId ?? session.sttModelId,
@@ -1050,7 +1086,8 @@ export class CallSessionManager {
       throw new ValidationError('Either audioBase64 or text is required');
     }
 
-    if (!transcript) {
+    transcript = this.redactor?.scrubString?.(transcript) ?? transcript;
+    if (!transcript || sttMeta.filtered) {
       return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: sttMeta.filtered };
     }
 
@@ -1097,6 +1134,7 @@ export class CallSessionManager {
         botId: session.botId,
         bot: session.bot ?? null,
         text: transcript,
+        signal: session.abortController.signal,
       });
       if (!this._isCallActive(session) || session.finalizedTurns.has(effectiveTurnId)) {
         return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
@@ -1114,6 +1152,15 @@ export class CallSessionManager {
     }
 
     // 3. Final EOU utterance path
+    if (finalSeq < session.acceptedFinalSeq) {
+      return { callId, turnId: effectiveTurnId, ignored: true, reason: 'superseded_final' };
+    }
+    session.acceptedFinalSeq = finalSeq;
+    if (session.activeTurnId) session.ttsRouter.discardTurn?.(callId, session.activeTurnId);
+    session.activeFastController?.abort();
+    this._clearPlaybackSafetyTimer(session);
+    session.turnStartMs = inputAtMs;
+    session.audioStarted = false;
     session.turnIndex += 1;
     const currentTurnIndex = session.turnIndex;
     const finalTurnId = turnId || `turn_${currentTurnIndex}`;
@@ -1133,6 +1180,17 @@ export class CallSessionManager {
       latencyMs: sttMeta.latencyMs,
     });
 
+    // Interpret only the final utterance, before tools, model routing and prewarm.
+    const command = parseCallCommand(transcript, session.bot?.name);
+    if (command) {
+      session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, callCommand: true, ts: this.clock().toISOString() });
+      if (command.kind === 'hangup') {
+        this._emit('call.ending', { callId, reason: 'voice_hangup' });
+        await this.endCall(callId, { reason: 'voice_hangup' });
+        return { callId, turnId: finalTurnId, ended: true, reason: 'voice_hangup' };
+      }
+      return await this._saveVoiceNote(session, finalTurnId, transcript, command);
+    }
     // 3a. Explicit cancel command ("стоп / отмена / не надо") cancels running Deep Brain!
     if (isExplicitCancelIntent(transcript) && session.activeDeepControllers.size > 0) {
       for (const [, dc] of session.activeDeepControllers) dc.abort();
@@ -1162,16 +1220,20 @@ export class CallSessionManager {
     }
 
     // 3c. Finalize Speculative Pre-Warm (0-20 ms cache hit!)
-    const prewarmFinal = await this.prewarmer.finalizeForTurn({
+    const prewarmFinal = await optionalWithin(() => this.prewarmer.finalizeForTurn({
       callId,
       turnId: finalTurnId,
       botId: session.botId,
       bot: session.bot ?? null,
       finalText: transcript,
-    });
+      signal: session.abortController.signal,
+    }), 110, { bundle: this.prewarmer.getHotContext?.(callId, finalTurnId) ?? null, cacheHit: false, deltaFetched: false });
     // H17: Revalidate active call after async prewarm completion so late resolution NEVER emits state/deltas/audio!
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
+    }
+    if (session.turnIndex !== currentTurnIndex || inputEpoch !== session.inputEpoch) {
+      return { callId, turnId: finalTurnId, aborted: true };
     }
 
     // 3d. Check TurnArbiter for pending Deep amendments on this same topic
@@ -1190,7 +1252,7 @@ export class CallSessionManager {
     session.activeFastController = fastAc;
     session.activeTurnSpokenText = '';
     this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
-    this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
+    if (!session.held) this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
 
     const bargeInRecord = session.lastBargeIn;
     session.lastBargeIn = null;
@@ -1247,7 +1309,7 @@ export class CallSessionManager {
         // Keep bargeInLedger aligned to exact chunked spoken text!
         const prev = ttsChain;
         ttsChain = prev.then(async () => {
-          if (fastAc.signal.aborted || !this._isCallActive(session)) return;
+          if (fastAc.signal.aborted || ttsError || !this._isCallActive(session)) return;
           await this._speakClause(session, {
             turnId: finalTurnId,
             clauseIndex: clause.clauseIndex,
@@ -1263,10 +1325,18 @@ export class CallSessionManager {
           }
         });
       },
+    }).catch(() => {
+      // An interrupted stream must never send a fabricated tool receipt.
+      const partial = session.activeTurnId === finalTurnId ? session.activeTurnSpokenText.trim() : '';
+      return { aborted: fastAc.signal.aborted, clauses: [], failed: true, spokenText: partial ||
+        (session.language === 'ru' ? 'Не удалось получить ответ. Повтори, пожалуйста.' : 'I could not get a reply. Please try again.') };
     });
 
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
+    }
+    if (fastAc.signal.aborted || session.turnIndex !== currentTurnIndex) {
+      return { callId, turnId: finalTurnId, aborted: true, text: transcript, spokenText: '' };
     }
     if (fastResult.spokenText) {
       session.activeTurnSpokenText = fastResult.spokenText;
@@ -1274,7 +1344,7 @@ export class CallSessionManager {
     }
 
     // If user explicitly asked for Telegram / sessions / tools / self-repair and System 1 didn't emit spawn_deep, auto-escalate!
-    if (!deepControl && !actionControl && session.autoDeep && !fastResult.aborted && FORCE_TOOL_DEEP_RE.test(transcript)) {
+    if (!deepControl && !actionControl && session.autoDeep && !fastResult.failed && !fastResult.aborted && FORCE_TOOL_DEEP_RE.test(transcript)) {
       deepControl = {
         track: 'spawn_deep',
         deep_brief: transcript,
@@ -1283,31 +1353,12 @@ export class CallSessionManager {
       };
     }
 
-    // Execute inline System-1 action control (model hot-swap, voice hot-swap, architectural self-repair)
-    if (actionControl && !fastResult.aborted && session.state !== CALL_STATES.ENDED) {
-      const act = actionControl.action;
-      const p = actionControl.params ?? {};
-      try {
-        // Model-emitted control headers are NOT privileged actions. They must never change
-        // routing/billing, launch self-repair, or select paid cloud TTS autonomously.
-        // Only free/local/browser voice swaps are allowed; owner-initiated slash/HTTP
-        // controls and user-command parsing remain the authority for privileged changes.
-        if (act === 'switch_voice' && p.engineId) {
-          const meta = getTtsEngineMeta(String(p.engineId));
-          if (meta && meta.location !== 'cloud') {
-            await this.handleControl({ callId, action: 'switch_voice', engineId: p.engineId, voice: p.voice, style: p.style, persist: false });
-          }
-        }
-        // switch_model / self_repair emitted by the model are intentionally ignored here;
-        // they require explicit owner confirmation/approval (settings, slash command, or approvals UI).
-      } catch {
-        // Non-fatal; System 1 already spoke cleanly
-      }
-    }
+    // Model-generated action headers never change voices, billing or settings.
+    // Only the explicit owner controls can rotate the per-call voice epoch.
 
     // Spawn System 2 asynchronously under the hood if System 1 requested it (and not aborted before launch)
     let deepPromise = null;
-    if (deepControl && !fastResult.aborted && session.state !== CALL_STATES.ENDED) {
+    if (deepControl && !fastResult.failed && !fastResult.aborted && session.state !== CALL_STATES.ENDED) {
       deepSpawned = true;
       deepPromise = this._launchDeepTrack(session, {
         turnId: finalTurnId,
@@ -1323,25 +1374,29 @@ export class CallSessionManager {
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
     }
+    if (fastAc.signal.aborted || session.turnIndex !== currentTurnIndex) {
+      return { callId, turnId: finalTurnId, aborted: true, text: transcript, spokenText: '' };
+    }
     // M3: Flush any trailing Yandex SpeechKit v3 coalesced clause when no explicit final clause arrived!
-    if (!sawFinalClause && !fastResult.aborted && typeof session.ttsRouter?.finalizeTurn === 'function') {
+    if (!ttsError && !session.held && !sawFinalClause && !fastResult.aborted && typeof session.ttsRouter?.finalizeTurn === 'function') {
       try {
-        for await (const chunk of session.ttsRouter.finalizeTurn({
+        const chunks = session.ttsRouter.finalizeTurn({
           callId,
           turnId: finalTurnId,
           language: session.language,
           sttModelId: session.sttModelId,
           signal: fastAc.signal,
-        })) {
-          if (fastAc.signal.aborted || !this._isCallActive(session)) break;
-          session.lastBotSpokeAtMs = this.clock().getTime();
-          this._emit('call.tts.chunk', { callId, turnId: finalTurnId, ...chunk });
-        }
+        });
+        await this._streamAudio(session, chunks, { turnId: finalTurnId, signal: fastAc.signal, epoch: session.voiceEpoch });
       } catch (error) {
         if (!fastAc.signal.aborted) ttsError = error;
       }
     }
-    if (ttsError && !fastAc.signal.aborted) {
+    if (fastAc.signal.aborted || !this._isCallActive(session) || session.turnIndex !== currentTurnIndex) {
+      return { callId, turnId: finalTurnId, aborted: true };
+    }
+    if (ttsError) {
+      session.ttsRouter.discardTurn?.(callId, finalTurnId);
       session.ttsUnavailable = true;
       this._emit('call.tts.unavailable', { callId, turnId: finalTurnId });
     }
@@ -1352,6 +1407,7 @@ export class CallSessionManager {
     }
     const cleanSpoken = String(fastResult?.spokenText ?? '').trim();
     if (!fastResult.aborted && cleanSpoken && !session.bargeInCommittedTurns?.has(finalTurnId)) {
+      this._emit('call.fast.delta', { callId, turnId: finalTurnId, fullText: cleanSpoken, done: true });
       session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: cleanSpoken });
       session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: cleanSpoken, ts: this.clock().toISOString() });
     }
@@ -1363,7 +1419,7 @@ export class CallSessionManager {
     // (or 15s safety timer expires) so mid-playback barge_in accurately records `spokenCharOffset`!
     if (session.activeFastController === fastAc) {
       session.activeFastController = null;
-      if (ttsError || fastResult.aborted || !cleanSpoken) {
+      if (ttsError || session.held || !session.audioStarted || fastResult.aborted || !cleanSpoken) {
         this._clearPlaybackSafetyTimer(session);
         if (session.activeTurnId === finalTurnId) {
           session.activeTurnId = null;
@@ -1400,7 +1456,66 @@ export class CallSessionManager {
     }
   }
 
+  async _saveVoiceNote(session, turnId, transcript, command) {
+    const { callId, botId } = session;
+    const ac = new AbortController();
+    session.activeFastController = ac;
+    const active = () => this._isCallActive(session) && session.activeTurnId === turnId && !ac.signal.aborted;
+    const ru = /[А-Яа-яЁё]/u.test(transcript);
+    let response = ru ? 'Не удалось сохранить сообщение в чате.' : 'I could not save the message in chat.';
+    let saved = null;
+    try {
+      let note = '';
+      if (command.source === 'compose') {
+        const draft = await this.orchestrator.runFastTurn({
+          callId, turnId, bot: session.bot, transcript: command.text, autoDeep: false,
+          chatDraft: true, conversationHistory: session.conversationHistory,
+          policy: session.routingPolicy, fastOverride: session.fastOverride, signal: ac.signal,
+        });
+        if (draft.aborted || draft.policyUnavailable || draft.freeOnlyUnavailable ||
+            draft.route?.provider === 'deterministic-fallback' || draft.control?.track === 'action') {
+          throw new Error('No draft available');
+        }
+        note = draft.rawText?.trim() || draft.spokenText;
+      } else if (command.source === 'summary') {
+        const turns = session.fullTranscript.filter(t => !t.callCommand);
+        if (turns.length) note = await this._summarizeCall({ ...session, fullTranscript: turns }, ac.signal);
+      } else {
+        note = noteFromTranscript(command, session.fullTranscript);
+      }
+      if (!active()) return { callId, turnId, aborted: true };
+      note = String(note ?? '').trim();
+      if (!note) {
+        response = ru ? 'Что именно записать в чат?' : 'What would you like me to save in chat?';
+      } else if (note.length > 12_000) {
+        response = ru ? 'Сообщение слишком длинное. Продиктуй его по частям.' : 'That message is too long. Please split it into parts.';
+      } else {
+        const message = {
+          id: createPrefixedId('voice_note'), role: 'assistant', callId, botId,
+          text: this.redactor?.scrubString?.(note) ?? note,
+          metadata: { source: 'voice_note', from: command.source, tainted: true, trustTier: 'T3_EXTERNAL_UNTRUSTED' },
+          createdAt: this.clock().toISOString(),
+        };
+        saved = await this.repository?.appendChatMessage?.(message);
+        if (saved?.id && saved.botId === botId) {
+          this.eventBus?.publish?.('chat/message', saved);
+          response = ru ? 'Сохранил в чате.' : 'Saved in chat.';
+        }
+      }
+    } catch {
+      // Text fallback is also published for a failed write or generation.
+    } finally {
+      if (session.activeFastController === ac) session.activeFastController = null;
+    }
+    if (!active()) return { callId, turnId, aborted: true };
+    this._emit('call.fast.delta', { callId, turnId, fullText: response, done: true });
+    session.fullTranscript.push({ role: 'assistant', turnId, text: response, callCommand: true, ts: this.clock().toISOString() });
+    await this._speakQuickSystemConfirmation(session, turnId, response, { recordInTranscript: false });
+    return { callId, turnId, spokenText: response, noteSaved: Boolean(saved?.id && saved.botId === botId), messageId: saved?.id ?? null };
+  }
+
   async _speakQuickSystemConfirmation(session, turnId, text, { recordInTranscript = true } = {}) {
+    if (session.held || !this._isCallActive(session)) return;
     const ac = new AbortController();
     session.activeFastController?.abort();
     session.activeFastController = ac;
@@ -1473,7 +1588,7 @@ export class CallSessionManager {
     return { ok: true, callId, ended: Boolean(endCallAfter) };
   }
 
-  async _summarizeCall(session) {
+  async _summarizeCall(session, signal = undefined) {
     const turns = session.fullTranscript ?? [];
     if (turns.length === 0) {
       return session.language === 'en'
@@ -1541,6 +1656,7 @@ export class CallSessionManager {
             system: 'Summarize this voice call in 2-3 concise sentences in the exact language used by the speaker (Russian or English). Focus on concrete topics discussed, decisions, and outcomes. Output plain text only.',
             messages: [{ role: 'user', content: transcriptText }],
             maxTokens: 256,
+            signal,
           })) {
             summary += delta;
           }
@@ -1556,7 +1672,7 @@ export class CallSessionManager {
             releaseOnly: !cleaned,
           });
           settled = true;
-          if (cleaned) return cleaned.slice(0, 520);
+          if (cleaned) return this.redactor?.scrubString?.(cleaned.slice(0, 520)) ?? cleaned.slice(0, 520);
         } catch {
           // Fall through to deterministic summary
         } finally {
@@ -1724,6 +1840,7 @@ export class CallSessionManager {
       }
 
       const targetTurnId = params.turnId || session.activeTurnId;
+      session.ttsRouter.discardTurn?.(callId, targetTurnId);
       const record = this.bargeInLedger.recordBargeIn({
         callId,
         turnId: targetTurnId,
@@ -1793,6 +1910,7 @@ export class CallSessionManager {
 
     if (action === 'mute') {
       session.muted = params.muted !== undefined ? Boolean(params.muted) : !session.muted;
+      if (session.muted) session.inputEpoch++;
       this._emit('call.config.updated', { callId, muted: session.muted });
       return { ok: true, action, muted: session.muted };
     }
@@ -1800,6 +1918,10 @@ export class CallSessionManager {
     if (action === 'hold') {
       session.held = params.held !== undefined ? Boolean(params.held) : !session.held;
       if (session.held) {
+        session.inputEpoch++;
+        if (session.activeTurnId) session.ttsRouter.discardTurn?.(callId, session.activeTurnId);
+        this._clearPlaybackSafetyTimer(session);
+        session.activeTurnId = null;
         session.activeFastController?.abort();
         session.activeFastController = null;
         this._setState(session, CALL_STATES.HOLD);
@@ -1816,6 +1938,7 @@ export class CallSessionManager {
         ttsEngineId: requestedEngineId,
         sttModelId: session.sttModelId,
       });
+      if (!this._isCallActive(session)) return { ok: false, stale: true };
       session.lastRamCheck = ramCheck;
       if (!ramCheck.allowed) throw new ValidationError('Selected voice exceeds the available memory budget');
 

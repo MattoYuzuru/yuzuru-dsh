@@ -390,6 +390,7 @@
 
       reset() {
         this.inUtterance = false;
+        this.preRoll = [];
         this.activeFrames = [];
         this.voicedFrames = 0;
         this.silentFrames = 0;
@@ -597,7 +598,7 @@
     }
 
     // Inline AudioWorklet emitting 512-sample (32ms @ 16kHz) mono PCM frames off the main thread.
-    const CALL_PCM_WORKLET = "class DotsCallPcm extends AudioWorkletProcessor{constructor(){super();this.size=512;this.buf=new Float32Array(this.size);this.used=0}process(inputs){const inp=inputs[0];if(inp&&inp.length){const ch=inp.length,len=inp[0].length;for(let i=0;i<len;i++){let s=0;for(let c=0;c<ch;c++)s+=inp[c][i];this.buf[this.used++]=s/ch;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0}}}return true}}registerProcessor('dots-call-pcm',DotsCallPcm);";
+    const CALL_PCM_WORKLET = "class DotsCallPcm extends AudioWorkletProcessor{constructor(){super();this.port.onmessage=e=>{if(e.data==='stop')this.stopped=true};this.size=512;this.buf=new Float32Array(this.size);this.used=0}process(inputs){if(this.stopped)return false;const inp=inputs[0];if(inp&&inp.length){const ch=inp.length,len=inp[0].length;for(let i=0;i<len;i++){let s=0;for(let c=0;c<ch;c++)s+=inp[c][i];this.buf[this.used++]=s/ch;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0}}}return true}}registerProcessor('dots-call-pcm',DotsCallPcm);";
 
     const PREFERRED_WEBSPEECH_VOICES = {
       ru: ['milena', 'yuri', 'katya', 'google русский', 'irina', 'pavel', 'elena'],
@@ -624,8 +625,12 @@
         this._pendingUtterances = new Set();
         this._playbackGen = 0;
         this._pendingStopFn = null;
-        this._lockedSpeechVoices = new Map(); // langBase -> SpeechSynthesisVoice
-        this._requestedSpeechVoiceKey = new Map(); // langBase -> requestedVoice string
+        this._speechVoice = null;
+        this._speechLang = null;
+        this._voiceEpoch = -1;
+        this._waitingForVoices = [];
+        this._voiceWaitTimer = null;
+        this._utteranceTimers = new Map();
         this._voicesListener = null;
         this.nextPlayTime = 0;
         this.isSpeaking = false;
@@ -635,8 +640,7 @@
 
         if (this.env.speechSynthesis && typeof this.env.speechSynthesis.addEventListener === 'function') {
           this._voicesListener = () => {
-            // Voices finished async load; next utterance can resolve cleanly without flipping an already-locked voice
-            this._cachedVoices = this.env.speechSynthesis.getVoices?.() ?? [];
+            if (this._waitingForVoices.length && this._getSpeechVoices().length) this._releaseSpeechQueue();
           };
           try {
             this.env.speechSynthesis.addEventListener('voiceschanged', this._voicesListener);
@@ -644,53 +648,46 @@
         }
       }
 
-      _selectWebSpeechVoice(targetLang, requestedVoice = null) {
-        const synth = this.env.speechSynthesis;
-        if (!synth || typeof synth.getVoices !== 'function') return null;
-        const voices = synth.getVoices() || this._cachedVoices || [];
-        if (!Array.isArray(voices) || voices.length === 0) return null;
+      _getSpeechVoices() {
+        try { return Array.from(this.env.speechSynthesis?.getVoices?.() ?? []); }
+        catch { return []; }
+      }
 
-        const langBase = String(targetLang || 'ru-RU').toLowerCase().startsWith('en') ? 'en' : 'ru';
-        const matchingLang = voices.filter(v => String(v?.lang ?? '').toLowerCase().startsWith(langBase));
-        if (matchingLang.length === 0) return null;
+      _releaseSpeechQueue() {
+        clearTimeout(this._voiceWaitTimer);
+        this._voiceWaitTimer = null;
+        for (const chunk of this._waitingForVoices.splice(0)) this.enqueueChunk(chunk, true);
+      }
 
-        const reqClean = typeof requestedVoice === 'string' ? requestedVoice.trim() : '';
-        const explicitReq = reqClean && reqClean !== 'system-default' && reqClean !== 'default' ? reqClean : '';
-
-        // 1. Honor explicit compatible requested voice (e.g. 'Milena', 'Yuri', 'Samantha')
-        if (explicitReq) {
-          const reqLower = explicitReq.toLowerCase();
-          const directHit = matchingLang.find(v =>
-            String(v?.name ?? '').toLowerCase() === reqLower
-            || String(v?.voiceURI ?? '').toLowerCase() === reqLower
-            || String(v?.name ?? '').toLowerCase().includes(reqLower),
-          );
-          if (directHit) {
-            this._lockedSpeechVoices.set(langBase, directHit);
-            this._requestedSpeechVoiceKey.set(langBase, reqLower);
-            return directHit;
-          }
+      _selectWebSpeechVoice(voices, targetLang, requestedVoice, localOnly, voiceExplicit) {
+        const eligible = voices.filter(v => !localOnly || v.localService === true);
+        // Keep one identity, including on English terms in a Russian call. The OS
+        // may rebuild voice objects or reorder them after a voiceschanged event.
+        const pinned = this._speechVoice;
+        if (pinned) {
+          return eligible.find(v => (pinned.voiceURI ? v.voiceURI === pinned.voiceURI :
+            v.name === pinned.name && v.lang === pinned.lang)) ?? null;
         }
-
-        // 2. Keep already-locked voice stable for the entire call (zero mid-call voice drift!)
-        const locked = this._lockedSpeechVoices.get(langBase);
-        if (locked && matchingLang.some(v => v === locked || (v?.voiceURI && v.voiceURI === locked.voiceURI))) {
-          return locked;
-        }
-
-        // 3. Deterministic preference order (localService quality voices first)
-        const prefs = PREFERRED_WEBSPEECH_VOICES[langBase] ?? [];
-        for (const pref of prefs) {
-          const hit = matchingLang.find(v => String(v?.name ?? '').toLowerCase().includes(pref));
-          if (hit) {
-            this._lockedSpeechVoices.set(langBase, hit);
-            return hit;
-          }
-        }
-
-        const localFirst = matchingLang.find(v => v?.localService) ?? matchingLang[0];
-        if (localFirst) this._lockedSpeechVoices.set(langBase, localFirst);
-        return localFirst ?? null;
+        const language = /^en/i.test(targetLang) ? 'en' : 'ru';
+        const prefs = PREFERRED_WEBSPEECH_VOICES[language];
+        const requested = String(requestedVoice ?? '').trim().toLowerCase();
+        const explicit = voiceExplicit !== false && requested && !['default', 'system-default'].includes(requested);
+        const candidates = eligible.filter(v => String(v.lang).toLowerCase().split(/[-_]/)[0] === language);
+        const rank = v => {
+          const name = String(v.name ?? '').toLowerCase();
+          const uri = String(v.voiceURI ?? '').toLowerCase();
+          const quality = /premium|премиум/.test(name + uri) ? 300 :
+            /enhanced|neural|natural|улучшенн/.test(name + uri) ? 200 : 0;
+          const preferred = prefs.findIndex(key => name.includes(key));
+          const requestedRank = explicit && (name === requested || uri === requested) ? 5000 :
+            explicit && name.includes(requested) ? 3000 : 0;
+          return requestedRank + (v.localService ? 1000 : 0) + quality +
+            (preferred < 0 ? 0 : 50 - preferred) + (v.default ? 0.1 : 0);
+        };
+        candidates.sort((a, b) => rank(b) - rank(a) ||
+          String(a.voiceURI || a.name).localeCompare(String(b.voiceURI || b.name)));
+        this._speechVoice = candidates[0] ?? null;
+        return this._speechVoice;
       }
 
       _flushPendingFadeStop() {
@@ -767,7 +764,7 @@
         try { this.onSpeakingChange(flag, endedTurnId, meta); } catch {}
       }
 
-      enqueueChunk(chunk) {
+      enqueueChunk(chunk, voicesWaited = false) {
         if (!chunk || typeof chunk !== 'object') return;
         const {
           turnId = null,
@@ -786,6 +783,14 @@
           engineId = null,
         } = chunk;
         const rawPcmBase64 = pcm16Base64 ?? audioBase64 ?? null;
+        const epoch = Number.isSafeInteger(chunk.voiceEpoch) ? chunk.voiceEpoch : 0;
+        if (epoch < this._voiceEpoch) return;
+        if (epoch > this._voiceEpoch) {
+          if (this._voiceEpoch >= 0) this.stopImmediate();
+          this._voiceEpoch = epoch;
+          this._speechVoice = null;
+          this._speechLang = null;
+        }
 
         // Browser Web Speech fallback when engine is browser-webspeech, format is webspeech_directive, or fallbackSpeechText provided without PCM
         if (
@@ -794,6 +799,23 @@
         ) {
           const spokenStr = String(fallbackSpeechText || text || '').trim();
           if (spokenStr && this.env.speechSynthesis && typeof this.env.SpeechSynthesisUtterance === 'function') {
+            const canList = typeof this.env.speechSynthesis.getVoices === 'function';
+            const voices = this._getSpeechVoices();
+            // Safari/Chromium may populate the list asynchronously. Never speak
+            // the first clause in an arbitrary default while waiting for it.
+            if (canList && !voicesWaited && (!voices.length || this._waitingForVoices.length)) {
+              this._waitingForVoices.push(chunk);
+              if (voices.length) this._releaseSpeechQueue();
+              else if (!this._voiceWaitTimer) this._voiceWaitTimer = setTimeout(() => this._releaseSpeechQueue(), 400);
+              return;
+            }
+            const target = this._speechLang || lang || (/[А-Яа-яЁё]/u.test(spokenStr) ? 'ru-RU' : 'en-US');
+            const selectedVoice = this._selectWebSpeechVoice(voices, target, voice, chunk.localOnly, chunk.voiceExplicit);
+            if (!selectedVoice && (canList || chunk.localOnly || this._speechVoice)) {
+              this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok:false});
+              return;
+            }
+            this._speechLang = selectedVoice?.lang || target;
             this._flushPendingFadeStop();
             const now = this._nowSec();
             const estDuration = Math.max(0.4, spokenStr.length * 0.065);
@@ -802,8 +824,7 @@
             this._lastPlayedTurnId = turnId ?? this._lastPlayedTurnId;
             this.clock.scheduleSegment({ turnId, clauseIndex, text: spokenStr, charStart, charEnd, startTimeSec: startAt, durationSec: estDuration });
             const utt = new this.env.SpeechSynthesisUtterance(spokenStr);
-            utt.lang = lang || (/[А-Яа-яЁё]/u.test(spokenStr) ? 'ru-RU' : 'en-US');
-            const selectedVoice = this._selectWebSpeechVoice(utt.lang, voice);
+            utt.lang = this._speechLang;
             if (selectedVoice) utt.voice = selectedVoice;
             if (Number.isFinite(Number(speechRate)) && Number(speechRate) > 0) {
               utt.rate = Math.max(0.5, Math.min(2.0, Number(speechRate)));
@@ -814,6 +835,8 @@
             const finishUtterance = () => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
               this._pendingUtterances.delete(utt);
+              clearTimeout(this._utteranceTimers.get(utt));
+              this._utteranceTimers.delete(utt);
               if (this._pendingUtterances.size === 0 && this.activeSources.size === 0) {
                 const finished = turnId ?? this.clock.turnId ?? this._lastPlayedTurnId;
                 this.clock.reset();
@@ -831,6 +854,13 @@
                 mapped: Boolean(selectedVoice && voice && voice !== 'system-default' && voice !== selectedVoice.name)});
               finishUtterance();
             };
+            // Some browser engines omit both callbacks after a device fault.
+            // Stop the whole pending queue if a clause times out, never swap.
+            this._utteranceTimers.set(utt, setTimeout(() => {
+              if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
+              settle(false);
+              this.stopImmediate();
+            }, 5000 + 1000 * (startAt - now + 2.5 * estDuration / (utt.rate || 1))));
             utt.onend = () => settle(true);
             utt.onerror = () => settle(false);
             this._setSpeaking(true, null, {});
@@ -919,6 +949,11 @@
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
         this._pendingUtterances.clear();
+        for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
+        this._utteranceTimers.clear();
+        clearTimeout(this._voiceWaitTimer);
+        this._voiceWaitTimer = null;
+        this._waitingForVoices.length = 0;
 
         if (this.audioContext && this.masterGain) {
           try {
@@ -1002,8 +1037,8 @@
           try { this.env.speechSynthesis.removeEventListener('voiceschanged', this._voicesListener); } catch {}
         }
         this._voicesListener = null;
-        this._lockedSpeechVoices.clear();
-        this._requestedSpeechVoiceKey.clear();
+        this._speechVoice = null;
+        this._speechLang = null;
         try { this.masterGain?.disconnect(); } catch {}
         try { this.analyser?.disconnect(); } catch {}
         if (this._ownsContext && this.audioContext && this.audioContext.state !== 'closed') {
