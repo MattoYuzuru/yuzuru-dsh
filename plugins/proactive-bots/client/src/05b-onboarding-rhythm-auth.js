@@ -54,7 +54,7 @@
               h('span', null, t(`mascot.${sp}`)));
           })),
         h('div', { className: 'dots-card-head' },
-          h('div', { className: 'dots-palette-row' },
+          h('div', { className: 'dots-palette-row', role: 'group', 'aria-label': dotsText(t, 'Avatar color', 'Цвет аватара') },
             ...MASCOT_PALETTES.map(pal => h('button', {
               key: pal.id,
               type: 'button',
@@ -62,9 +62,13 @@
               title: t(`palette.${pal.id}`),
               'aria-label': t(`palette.${pal.id}`),
               'aria-pressed': paletteValue === pal.id,
-              style: { background: `linear-gradient(135deg, ${pal.top}, ${pal.deep})` },
+              style: { display: 'inline-grid', placeItems: 'center', color: pal.ink,
+                background: `linear-gradient(135deg, ${pal.top}, ${pal.mid})` },
+              // Some hosts leave keyboard focus on the last tabbed swatch
+              // after a pointer selection. The tick denotes selection only.
+              onPointerDown: ev => { if (ev.button === 0) ev.currentTarget.focus({ preventScroll: true }); },
               onClick: () => onPaletteChange?.(pal.id),
-            }))),
+            }, paletteValue === pal.id ? h(SmallIcon, { kind: 'check', size: 14 }) : null))),
           onShuffle
             ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: onShuffle },
                 h(SmallIcon, { kind: 'refresh', size: 12 }), t('onboard.shuffle'))

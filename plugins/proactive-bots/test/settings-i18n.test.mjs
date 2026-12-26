@@ -128,6 +128,14 @@ test('dynamic palette labels, automatic avatar choice and server status values a
     assert.equal(automatic.children[0].props.style, 'auto');
     const swatches = picker.children[1].children[0].children;
     assert.equal(swatches.filter(n => n.props['aria-pressed']).length, 1);
+    assert.equal(swatches.filter(n => n.children[0]?.props?.kind === 'check').length, 1);
+    let focused = false;
+    swatches[1].props.onPointerDown({ button: 0, currentTarget: { focus() { focused = true; } } });
+    assert.ok(focused);
+    const updated = ui.MarineSpeciesPicker({ styleValue: 'manta', paletteValue: 'biolum', t }).children[1].children[0].children;
+    assert.deepEqual(updated.map(n => n.props['aria-pressed']), [false, true, false, false, false, false, false, false]);
+    assert.equal(updated[0].children[0], null);
+    assert.equal(updated[1].children[0].props.kind, 'check');
     assert.equal(swatches[0].props['aria-label'], dict['palette.sapphire']);
     assert.equal(ui.dotsValueLabel(t, 'audit', 'approved_by_user'), dict['audit.approved_by_user']);
     assert.equal(ui.dotsValueLabel(t, 'cloud.capability', 'third_party.tool'), 'third_party.tool');
