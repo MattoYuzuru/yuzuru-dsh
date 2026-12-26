@@ -1,5 +1,11 @@
     // The host passes only normalized surfaces from completed assistant messages.
     // No model-supplied component names, DOM attributes, URLs or action handlers.
+    function dotsSurfaceText(value, limit, multiline = false) {
+      return typeof value === 'string' && value.length <= limit && Boolean(value.trim())
+        && (value.isWellFormed?.() ?? true) && (multiline || !value.includes('\n'))
+        && !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
+    }
+
     function dotsSurfaceValues(block) {
       return block.kind === 'seats'
         ? block.rows.flatMap(row => row.seats.filter(seat => seat && !seat.taken))
@@ -8,8 +14,7 @@
 
     function dotsSurfaceAnswerValid(block, answer, allowEmpty = false) {
       if (block.kind === 'question') {
-        return typeof answer === 'string' && answer.length <= 280
-          && (allowEmpty || Boolean(answer.trim())) && (block.multiline || !/[\r\n]/.test(answer));
+        return (allowEmpty && answer === '') || dotsSurfaceText(answer, 280, block.multiline);
       }
       const limit = block.kind === 'seats' ? block.max : block.multiple ? 8 : 1;
       return Array.isArray(answer) && (allowEmpty || answer.length > 0) && answer.length <= limit
@@ -18,25 +23,26 @@
     }
 
     function dotsSurfaceShapeValid(surface) {
-      const text = (value, limit) => typeof value === 'string' && value.length <= limit && value.trim()
-        && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u202a-\u202e\u2066-\u2069]/u.test(value);
-      const id = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,48}$/.test(value)
+      const text = dotsSurfaceText;
+      const id = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)
         && !['__proto__', 'prototype', 'constructor'].includes(value);
       const list = (items, max) => Array.isArray(items) && items.length > 0 && items.length <= max;
-      if (!id(surface?.surfaceId) || !text(surface.version, 48) || !list(surface.blocks, 20)) return false;
+      if (!id(surface?.surfaceId) || !['1.0', 'v0.9.1', 'v0.9'].includes(surface.version)
+        || !list(surface.blocks, 20)) return false;
       const fields = new Set();
       let map = false;
       for (const block of surface.blocks) {
         if (block?.kind === 'divider') continue;
-        if (block?.kind === 'text' && text(block.text, 512)
+        if (block?.kind === 'text' && text(block.text, 512, true)
           && ['h1', 'h2', 'h3', 'body', 'caption'].includes(block.variant)) continue;
         if (!id(block?.id) || fields.has(block.id) || !text(block.label, 96)) return false;
         fields.add(block.id);
         const values = new Set();
-        const unique = value => text(value, 48) && !values.has(value) && values.add(value);
+        const unique = value => id(value) && !values.has(value) && values.add(value);
         if (block.kind === 'choice') {
           if (typeof block.multiple !== 'boolean' || !list(block.options, 24)
-            || !block.options.every(option => text(option?.label, 96) && unique(option.value))) return false;
+            || !block.options.every(option => text(option?.label, 96) && unique(option.value))
+            || new Set(block.options.map(option => option.label)).size !== block.options.length) return false;
         } else if (block.kind === 'question') {
           if (typeof block.multiline !== 'boolean') return false;
         } else if (block.kind === 'seats') {
@@ -45,15 +51,21 @@
             || (block.currency != null && !['RUB', 'USD', 'EUR', 'GBP'].includes(block.currency))
             || !list(block.rows, 16)) return false;
           map = true;
+          const names = new Set();
           for (const row of block.rows) {
-            if (!text(row?.label, 8) || !list(row.seats, 24)) return false;
+            if (!text(row?.label, 8) || names.has(row.label) || !list(row.seats, 24)) return false;
+            names.add(row.label);
+            const labels = new Set();
             for (const seat of row.seats) {
               if (seat === null) continue;
               if (!text(seat?.label, 8) || !unique(seat.value) || typeof seat.taken !== 'boolean'
-                || (seat.price != null && (!Number.isFinite(seat.price) || seat.price < 0))) return false;
+                || labels.has(seat.label) || (seat.type != null && !['standard', 'comfort', 'vip', 'accessible'].includes(seat.type))
+                || (block.currency ? !Number.isSafeInteger(seat.price) || seat.price < 0 || seat.price > 1e7
+                  : seat.price != null)) return false;
+              labels.add(seat.label);
             }
           }
-          if (!values.size || values.size > 180) return false;
+          if (!dotsSurfaceValues(block).length || values.size > 180) return false;
         } else return false;
         if (!dotsSurfaceAnswerValid(block, block.initial, true)) return false;
         if (surface.submitted != null && (!Object.hasOwn(surface.submitted, block.id)
@@ -62,8 +74,27 @@
       return fields.size > 0 && fields.size <= 6;
     }
 
+    function dotsSurfaceType(type, t) {
+      return {
+        standard: dotsText(t, 'Standard', 'Стандарт'), comfort: dotsText(t, 'Comfort', 'Комфорт'),
+        vip: 'VIP', accessible: dotsText(t, 'Accessible', 'Доступное место'),
+      }[type];
+    }
+
+    function DotsSeatMark({ type }) {
+      const shape = {
+        standard: 'M3 3h10v10H3z', comfort: 'M8 1.5 14.5 8 8 14.5 1.5 8z',
+        vip: 'M8 1l2.1 4.5L15 6l-3.6 3.5.9 5L8 12l-4.3 2.5.9-5L1 6l4.9-.5Z',
+        accessible: 'M6 4v5h5l2 4h1M6 6h4M4 7a4 4 0 1 0 5 4M6 1.4a1 1 0 1 0 .1 0Z',
+      }[type];
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', 'aria-hidden': true, 'data-type': type },
+        h('path', { d: shape, fill: type === 'accessible' ? 'none' : 'currentColor', stroke: 'currentColor',
+          strokeWidth: type === 'accessible' ? 1.9 : 1, strokeLinejoin: 'round', strokeLinecap: 'round' }));
+    }
+
     function dotsSurfaceSeatName(row, seat, t) {
-      return dotsText(t, 'Row ', 'Ряд ') + row.label + dotsText(t, ' · Seat ', ' · Место ') + seat.label;
+      return dotsText(t, 'Row ', 'Ряд ') + row.label + dotsText(t, ' · Seat ', ' · Место ') + seat.label
+        + (seat.type ? ' · ' + dotsSurfaceType(seat.type, t) : '');
     }
 
     function dotsSurfaceMoney(amount, currency, t) {
@@ -84,7 +115,7 @@
       return h('div', { className: 'dots-surface-selected' },
         h('div', { className: 'dots-surface-pills' },
           ...selected.map(({ row, seat }) => h('span', { key: seat.value }, dotsSurfaceSeatName(row, seat, t),
-            !priced && seat.price != null ? ' · ' + dotsSurfaceMoney(seat.price, block.currency, t) : null))),
+            selected.length > 1 && seat.price != null ? ' · ' + dotsSurfaceMoney(seat.price, block.currency, t) : null))),
         priced ? h('strong', null, dotsText(t, 'Total ', 'Итого '),
           dotsSurfaceMoney(selected.reduce((sum, { seat }) => sum + seat.price, 0), block.currency, t)) : null);
     }
@@ -111,6 +142,14 @@
     function DotsSurfaceSeats({ block, answer, change, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const first = dotsSurfaceValues(block)[0];
+      const groups = new Map();
+      for (const row of block.rows) {
+        for (const seat of row.seats) {
+          if (!seat?.type) continue;
+          if (!groups.has(seat.type)) groups.set(seat.type, []);
+          if (!seat.taken && seat.price != null) groups.get(seat.type).push(seat.price);
+        }
+      }
       const [cursor, setCursor] = useState(answer[0] || first?.value);
       const buttons = useRef(new Map());
       const atLimit = answer.length >= block.max;
@@ -126,7 +165,7 @@
         left: tr('Screen on the left', 'Экран слева'), right: tr('Screen on the right', 'Экран справа') };
       return h('div', { className: 'dots-surface-seats' },
         h('div', { className: 'dots-surface-theatre', 'data-screen': block.screen },
-          h('div', { className: 'dots-surface-screen', 'aria-label': screen[block.screen] }, tr('Screen', 'Экран')),
+          h('div', { className: 'dots-surface-screen', 'aria-hidden': true }, tr('Screen', 'Экран')),
           h('div', { className: 'dots-surface-viewport', role: 'group', 'aria-label': screen[block.screen] },
             h('div', { className: 'dots-surface-plan', dir: 'ltr',
               style: { '--seat-cols': Math.max(...block.rows.map(row => row.seats.length)) } },
@@ -140,7 +179,7 @@
                     + (seat.taken ? ' · ' + tr('Taken', 'Занято')
                       : seat.price == null ? '' : ' · ' + dotsSurfaceMoney(seat.price, block.currency, t));
                   return h('button', {
-                    type: 'button', key: j, className: 'dots-surface-seat',
+                    type: 'button', key: j, className: 'dots-surface-seat', 'data-type': seat.type,
                     ref: el => { if (el) buttons.current.set(seat.value, el); else buttons.current.delete(seat.value); },
                     tabIndex: cursor === seat.value ? 0 : -1, disabled: seat.taken,
                     title: name, 'aria-label': name, 'aria-pressed': selected, 'aria-disabled': seat.taken || locked,
@@ -150,12 +189,21 @@
                       change(selected ? answer.filter(v => v !== seat.value)
                         : block.max === 1 ? [seat.value] : [...answer, seat.value]);
                     },
-                  }, seat.taken ? h(SmallIcon, { kind: 'close', size: 12 }) : seat.label);
+                  }, seat.type ? h(DotsSeatMark, { type: seat.type }) : null,
+                  seat.taken ? h(SmallIcon, { kind: 'close', size: 12 }) : seat.label,
+                  selected ? h('span', { className: 'dots-surface-tick' }, h(SmallIcon, { kind: 'check', size: 10 })) : null);
                 })))))),
         h('div', { className: 'dots-surface-legend' },
           h('span', null, tr('Available', 'Свободно')),
           h('span', null, tr('Selected', 'Выбрано')),
           h('span', null, h(SmallIcon, { kind: 'close', size: 12 }), tr('Taken', 'Занято'))),
+        groups.size > 0 ? h('div', { className: 'dots-surface-types' },
+          ...Array.from(groups, ([type, prices]) => {
+            const price = prices.length ? Array.from(new Set([Math.min(...prices), Math.max(...prices)]))
+              .map(n => dotsSurfaceMoney(n, block.currency, t)).join('–') : '';
+            return h('span', { key: type }, h(DotsSeatMark, { type }), dotsSurfaceType(type, t),
+              price ? ' · ' + price : null);
+          })) : null,
         h('div', { role: 'status' },
           answer.length ? h(DotsSurfaceSelection, { block, answer, t }) : null,
           !first ? tr('No seats available', 'Свободных мест нет')
@@ -190,7 +238,9 @@
               },
             }, h('span', { className: block.multiple ? 'is-multi' : undefined, 'aria-hidden': true },
               selected ? h(SmallIcon, { kind: 'check', size: 13 }) : null), option.label);
-          })) : h(DotsSurfaceSeats, { block, answer, change, t }));
+          })) : h(DotsSurfaceSeats, { block, answer, change, t }),
+        isQuestion && answer.trim() && !dotsSurfaceAnswerValid(block, answer)
+          ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
     }
 
     function DotsSurfaceForm({ surface, store, t, botId, messageId }) {
