@@ -1,6 +1,6 @@
 // Fixed, non-executable reference notes. Neither the conversation nor a
 // reviewer's output can supply prompt text, tools, grants or routing policy.
-import { sha256Hex } from '../shared/hash.js';
+import { keyedFingerprint } from '../shared/hash.js';
 import { shouldSkipMemory } from './fact-extractor.js';
 import { isLocalFreeRoute, memoryRequester } from './route-policy.js';
 
@@ -65,39 +65,51 @@ export function detectDreamSignals(input) {
   return { signals: signals.filter(code => !counters.includes(code)), counters: [...new Set(counters)] };
 }
 
-export function canLearn(bot) {
-  return bot?.status === 'active' && memoryRequester(bot).allowedCompartments.includes('PERSONAL_PRIVATE');
+export function canLearn(bot, mode = 'full') {
+  if (bot?.status !== 'active') return false;
+  const allowed = memoryRequester(bot).allowedCompartments;
+  if (mode === 'format') return allowed.includes('INTERNAL') || allowed.includes('PERSONAL_PRIVATE');
+  return mode === 'full' && allowed.includes('PERSONAL_PRIVATE');
 }
+
+const FORMAT_RULES = new Set(['table', 'concise', 'steps', 'sources']);
 
 // Called only at the trusted chat ingress. Forging conversation tags with
 // bot_inspect_memory cannot enroll a record. No retrospective enrollment.
 export function observeDreamTurn(store, bot, record, userText) {
   const db = store?.db;
-  if (typeof db?.prepare !== 'function' || !canLearn(bot) || !record.sourceRunId || record.botId !== bot.id || record.tainted
+  if (typeof db?.prepare !== 'function' || !bot?.id || !record.sourceRunId || record.botId !== bot.id || record.tainted
+      || record.layer !== 'episodic_run' || record.compartment !== 'PERSONAL_PRIVATE' || !record.expiresAt
       || record.trustTier !== 'T1_VERIFIED_LOCAL' || userText.length > 600) return;
-  const plan = db.prepare('SELECT local_only FROM dream_schedules WHERE bot_id=? AND enabled=1').get(bot.id);
-  if (!plan) return;
-  const { signals, counters } = detectDreamSignals(userText);
+  const plan = db.prepare(`SELECT s.local_only, d.mode, d.salt FROM dream_schedules s
+    JOIN dream_modes d USING(bot_id) WHERE s.bot_id=? AND s.enabled=1`).get(bot.id);
+  if (!plan || !canLearn(bot, plan.mode)) return;
+  const matches = detectDreamSignals(userText);
+  const permitted = code => plan.mode === 'full' || FORMAT_RULES.has(code);
+  const signals = matches.signals.filter(permitted), counters = matches.counters.filter(permitted);
   if (!signals.length && !counters.length) return;
   const key = normalize(userText).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  db.prepare(`INSERT INTO dream_inputs(bot_id,record_id,fingerprint,signals,counters,local_only)
-    VALUES(?,?,?,?,?,?)`).run(bot.id, record.id, sha256Hex([bot.id, key]), JSON.stringify(signals),
-      JSON.stringify(counters), Number(plan.local_only || bot.locality === 'LocalBound'));
-  for (const code of counters) {
-    db.prepare(`UPDATE dream_reviews SET status='corrected'
-      WHERE bot_id=? AND rule=? AND status='applied'`).run(bot.id, code);
-  }
+  const local = plan.local_only || bot.locality === 'LocalBound' || record.syncPolicy === 'mac_only';
+  store._runInTransaction(() => {
+    db.prepare(`INSERT INTO dream_inputs(bot_id,record_id,fingerprint,signals,counters,local_only)
+      VALUES(?,?,?,?,?,?)`).run(bot.id, record.id, keyedFingerprint(plan.salt, key, 'dots-dream-v1'),
+        JSON.stringify(signals), JSON.stringify(counters), Number(local));
+    db.prepare('INSERT INTO dream_observations(record_id,mode,created_at,expires_at) VALUES(?,?,?,?)')
+      .run(record.id, plan.mode, record.createdAt, record.expiresAt);
+    for (const code of counters) {
+      db.prepare(`UPDATE dream_reviews SET status='corrected'
+        WHERE bot_id=? AND rule=? AND status='applied'`).run(bot.id, code);
+    }
+  });
 }
 
 // Bounded cohort. One request replayed on another day is still one example.
 // Fresh contradictory observations reset support rather than averaging it away.
 export function dreamCohort(store, botId, now) {
-  const rows = store.db.prepare(`SELECT i.*, m.created_at, m.expires_at, m.source_run_id, m.sync_policy
-    FROM dream_inputs i JOIN bot_memory_records m ON m.id=i.record_id AND m.bot_id=i.bot_id
-    WHERE i.bot_id=? AND m.created_at>? AND m.created_at<=? AND m.expires_at>?
-    AND m.layer='episodic_run' AND m.trust_tier='T1_VERIFIED_LOCAL' AND m.tainted=0
-    AND m.compartment='PERSONAL_PRIVATE'
-    AND NOT EXISTS (SELECT 1 FROM memory_suppressions s WHERE s.kind='record' AND s.target_id=m.id)
+  const rows = store.db.prepare(`SELECT i.*, o.created_at, o.expires_at, o.mode
+    FROM dream_inputs i JOIN dream_observations o USING(record_id)
+    JOIN dream_modes d ON d.bot_id=i.bot_id AND d.mode=o.mode
+    WHERE i.bot_id=? AND o.created_at>? AND o.created_at<=? AND o.expires_at>?
     ORDER BY i.ordinal DESC LIMIT 500`).all(botId, new Date(+now - 30 * DAY).toISOString(),
       now.toISOString(), now.toISOString());
   const blocked = new Set(), groups = new Map(), seen = new Set();
@@ -107,7 +119,8 @@ export function dreamCohort(store, botId, now) {
     if (seen.has(row.fingerprint)) duplicates++;
     seen.add(row.fingerprint);
     for (const code of JSON.parse(row.signals)) {
-      if (blocked.has(code) || !Object.hasOwn(DREAM_RULES, code)) continue;
+      if (blocked.has(code) || !Object.hasOwn(DREAM_RULES, code)
+        || (row.mode === 'format' && !FORMAT_RULES.has(code))) continue;
       if (!groups.has(code)) groups.set(code, new Map());
       const group = groups.get(code);
       if (group.size < 32 && !group.has(row.fingerprint)) group.set(row.fingerprint, row);
@@ -120,12 +133,14 @@ export function dreamCohort(store, botId, now) {
     if (group.size < 3 || days < 2) continue;
     const last = support[0].ordinal;
     const prior = store.db.prepare(`SELECT 1 FROM dream_reviews WHERE bot_id=? AND rule=?
-      AND (status='undone' OR (status='applied' AND expires_at>?) OR (status='rejected' AND last_input>=?))`)
-      .get(botId, code, now.toISOString(), last);
+      AND (status='undone' OR (((status='applied' AND expires_at>?) OR (status='rejected' AND last_input>=?))
+        AND EXISTS (SELECT 1 FROM dream_links l JOIN dream_observations o USING(record_id)
+          WHERE l.review_id=dream_reviews.id AND o.mode=?)))`)
+      .get(botId, code, now.toISOString(), last, support[0].mode);
     if (prior) continue;
     const spec = DREAM_RULES[code];
     candidates.push({
-      code, last, local: support.some(r => r.local_only || r.sync_policy === 'mac_only'),
+      code, last, local: support.some(r => r.local_only),
       ids: support.map(r => r.record_id),
       expiresAt: new Date(Math.min(...support.flatMap(r =>
         [Date.parse(r.expires_at), Date.parse(r.created_at) + 30 * DAY]))).toISOString(),
@@ -140,15 +155,19 @@ export function dreamCohort(store, botId, now) {
 // table, graph, grant, clone and snapshot flows. Only matching turns see them.
 export function dreamHints(store, bot, route, query, now) {
   const db = store?.db;
-  if (typeof db?.prepare !== 'function' || !canLearn(bot) || !query || NEGATIVE.test(query) || EXAMPLE.test(query) || shouldSkipMemory(query)) return [];
+  if (typeof db?.prepare !== 'function' || !canLearn(bot, 'format') || !query || NEGATIVE.test(query) || EXAMPLE.test(query) || shouldSkipMemory(query)) return [];
   const local = isLocalFreeRoute(route);
   if (!local && bot.locality === 'LocalBound') return [];
   const { counters } = detectDreamSignals(query);
-  const rows = db.prepare(`SELECT r.id,r.rule FROM dream_reviews r JOIN dream_schedules s ON s.bot_id=r.bot_id
+  const rows = db.prepare(`SELECT r.id,r.rule,d.mode FROM dream_reviews r JOIN dream_schedules s ON s.bot_id=r.bot_id
+    JOIN dream_modes d ON d.bot_id=s.bot_id
     WHERE s.enabled=1 AND r.bot_id=? AND r.status='applied' AND r.expires_at>?
+    AND EXISTS (SELECT 1 FROM dream_links l JOIN dream_observations o USING(record_id)
+      WHERE l.review_id=r.id AND o.mode=d.mode)
     AND ((s.local_only=0 AND r.local_only=0) OR ?=1) ORDER BY r.reviewed_at DESC, r.id`).all(bot.id, now.toISOString(), Number(local));
   const hints = [];
   for (const row of rows) {
+    if (!canLearn(bot, row.mode) || (row.mode === 'format' && !FORMAT_RULES.has(row.rule))) continue;
     const spec = DREAM_RULES[row.rule];
     if (counters.includes(row.rule) || !spec?.applies?.test(query)) continue;
     hints.push({ id: row.id, layer: spec.kind === 'skill' ? 'procedural_skill' : 'semantic_note',

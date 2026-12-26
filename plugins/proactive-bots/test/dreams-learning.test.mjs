@@ -310,3 +310,128 @@ test('Atomic review cannot partially apply a batch. Suppression and factory wipe
   }
   assert.deepEqual(f.store.db.prepare('PRAGMA foreign_key_check').all(), []);
 });
+
+test('Generic presets can learn explicit formats without reading the private memory table or widening a grant', async t => {
+  const f = harness(t);
+  f.bot.memoryScope.allowedCompartments = ['PUBLIC', 'INTERNAL'];
+  const originalScope = structuredClone(f.bot.memoryScope);
+  assert.equal((await f.get()).formatOnly, true);
+  await assert.rejects(f.enable(), { status: 403 });
+  await assert.rejects(f.enable({ formatOnly: false }), { status: 403 });
+  await f.enable({ formatOnly: true });
+  const first = await f.learn();
+  await f.learn('Weather forecast for');
+  await f.learn('Как сделать по шагам');
+  await f.learn('Summarize briefly');
+  await f.learn('Find sources for');
+  const db = f.store.db, prepare = db.prepare;
+  const inputs = db.prepare('SELECT * FROM dream_inputs').all();
+  assert.equal(inputs.length, 12);
+  assert.doesNotMatch(JSON.stringify(inputs), /Orchid|Cedar|Maple|comparison|weather|agenda/);
+  const sql = [];
+  db.prepare = function(statement) {
+    sql.push(statement);
+    return prepare.call(this, statement);
+  };
+  const reviewed = await f.post('run');
+  db.prepare = prepare;
+  assert.ok(sql.length > 10);
+  assert.doesNotMatch(sql.join('\n'), /bot_memory_records|life_edges|life_entities|bot_memory_fts/);
+  assert.deepEqual(reviewed.history.map(r => r.code).sort(), ['concise', 'sources', 'steps', 'table']);
+  assert.doesNotMatch(JSON.stringify(f.calls.map(c => c.evidence)), /Orchid|Cedar|Maple|weather|agenda/);
+  assert.deepEqual(f.bot.memoryScope, originalScope);
+  const answer = await f.recall('Compare desks');
+  assert.equal(answer.semanticCount, 1);
+  assert.equal(answer.proceduralCount, 0);
+  assert.equal(answer.episodicCount, 0);
+  assert.equal((await f.recall('Weather tomorrow')).markdown, '');
+  f.dendrem.hardForget(first, { botId: f.bot.id });
+  assert.equal((await f.recall('Compare desks')).semanticCount, 0);
+  assert.equal((await f.recall('Explain how to paint')).semanticCount, 1);
+  f.open();
+  f.bot.memoryScope.allowedCompartments.push('PERSONAL_PRIVATE');
+  assert.equal((await f.get()).formatOnly, true);
+  await assert.rejects(f.enable(), { status: 403 });
+  f.dreams.reset();
+  for (const table of ['dream_modes', 'dream_observations']) {
+    assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+  }
+});
+
+test('Restricting a bot does not silently convert full-scope evidence to format consent', async t => {
+  const f = harness(t);
+  await f.enable();
+  await f.learn();
+  await f.post('run');
+  f.bot.memoryScope.allowedCompartments = ['PUBLIC', 'INTERNAL'];
+  assert.equal((await f.recall('Compare desks')).markdown, '');
+  await assert.rejects(f.post('run'), { status: 403 });
+  await f.enable({ enabled: false });
+  await f.enable({ formatOnly: true });
+  assert.equal((await f.post('run')).digest.scanned, 0);
+  assert.equal((await f.recall('Compare desks')).markdown, '');
+  assert.ok((await f.get()).history.every(r => r.scopePaused));
+  await f.learn('Compare in a table');
+  assert.equal((await f.post('run')).digest.applied, 1);
+  const approved = (await f.get()).history.find(r => !r.scopePaused);
+  await f.post('undo', { reviewId: approved.id });
+  f.bot.memoryScope.allowedCompartments = ['PERSONAL_PRIVATE'];
+  await f.enable({ formatOnly: false });
+  assert.equal((await f.recall('Compare desks')).semanticCount, 0);
+});
+
+test('Bilingual owner panel routes format consent, live review and undo to the selected Dot', async t => {
+  const { readFileSync } = await import('node:fs');
+  const vm = await import('node:vm');
+  const f = harness(t);
+  f.bot.memoryScope.allowedCompartments = ['PUBLIC', 'INTERNAL'];
+  const source = readFileSync(new URL('../client/src/05x-autonomy-dreams.js', import.meta.url), 'utf8');
+  const hooks = [];
+  let index, first = true;
+  const panel = vm.runInNewContext(source + '\nDotsDreamPanel', {
+    dotsText: (language, en, ru) => language === 'ru' ? ru : en,
+    h: (type, props, ...children) => ({ type, props, children }),
+    useState(initial) {
+      const i = index++;
+      if (first) hooks[i] = initial;
+      return [hooks[i], value => { hooks[i] = value; }];
+    },
+    useRef(initial) {
+      const i = index++;
+      return hooks[i] ??= { current: initial };
+    },
+    useEffect(effect) { if (first) effect(); },
+  });
+  const api = async (path, opts = {}) => {
+    const url = new URL(path, 'http://localhost');
+    assert.equal(url.pathname, '/api/proactive-bots/autonomy');
+    assert.equal(opts.body?.area ?? url.searchParams.get('area'), 'dreams');
+    return f.dreams.handle({ method: opts.method ?? 'GET', body: opts.body, query: url.searchParams });
+  };
+  function render(lang) {
+    index = 0;
+    const tree = panel({ store: { api }, botId: f.bot.id, t: lang });
+    first = false;
+    function walk(node) { return [node, ...(node?.children || []).flatMap(walk)]; }
+    return walk(tree);
+  }
+  async function press(label, lang = 'ru') {
+    const button = render(lang).find(n => n?.type === 'button' && n.children.includes(label));
+    assert.ok(button, label);
+    assert.equal(Boolean(button.props.disabled), false);
+    button.props.onClick();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  render('ru');
+  await new Promise(resolve => setImmediate(resolve));
+  await press('Запоминать только формат');
+  assert.equal((await f.get()).enabled, true);
+  await f.learn();
+  await press('Review now', 'en');
+  assert.equal((await f.get()).digest.applied, 1);
+  assert.ok(render('ru').some(n => typeof n === 'string' && n.includes('Показывать сравнения в таблице')));
+  await press('Отменить и больше не предлагать');
+  assert.equal((await f.get()).history[0].state, 'undone');
+  await press('Turn off', 'en');
+  assert.equal((await f.get()).enabled, false);
+});

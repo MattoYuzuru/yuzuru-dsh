@@ -57,9 +57,13 @@ export function createDreams(services, overrides = {}) {
   const running = new Map();
   let disposed = false, epoch = 0, timer = null, ticking = false;
   const settings = () => services.getEffectiveSettings?.() ?? services.repository.getSettings();
-  const schedule = id => db.prepare('SELECT * FROM dream_schedules WHERE bot_id=?').get(id);
+  const schedule = id => db.prepare(`SELECT s.*, d.mode FROM dream_schedules s
+    LEFT JOIN dream_modes d USING(bot_id) WHERE s.bot_id=?`).get(id);
+  const scope = (bot, plan) => plan?.enabled && plan.mode ? plan.mode
+    : (canLearn(bot) && plan?.mode !== 'format' ? 'full' : 'format');
   const reviewer = () => overrides.reviewEvidence ?? services.reviewEvidence;
-  const paused = (bot, config) => !canLearn(bot) || config?.dotsEnabled === false || config?.globalPaused === true
+  const paused = (bot, config) => !bot || !canLearn(bot, scope(bot, schedule(bot.id)))
+    || config?.dotsEnabled === false || config?.globalPaused === true
     || services.killSwitch?.isGlobalPaused?.() || services.killSwitch?.isBotPaused?.(bot.id);
   const check = (generation, signal) => {
     if (disposed || generation !== epoch) throw new DisposedError();
@@ -69,17 +73,22 @@ export function createDreams(services, overrides = {}) {
   function view(bot, config) {
     const plan = schedule(bot.id);
     const now = clock().toISOString();
-    const history = db.prepare(`SELECT * FROM dream_reviews WHERE bot_id=?
+    const mode = scope(bot, plan);
+    const history = db.prepare(`SELECT r.*,
+        (SELECT o.mode FROM dream_links l JOIN dream_observations o USING(record_id)
+         WHERE l.review_id=r.id LIMIT 1) AS review_mode FROM dream_reviews r WHERE bot_id=?
       ORDER BY (status='applied' AND expires_at>?) DESC, rowid DESC LIMIT 40`).all(bot.id, now).map(row => ({
       id: row.id, code: row.rule, kind: DREAM_RULES[row.rule]?.kind, reviewedAt: row.reviewed_at,
       state: row.status === 'applied' && row.expires_at <= now ? 'expired' : row.status,
       expiresAt: row.expires_at, undoneAt: row.undone_at, localOnly: Boolean(row.local_only),
+      scopePaused: mode !== row.review_mode || !canLearn(bot, mode),
       proof: JSON.parse(row.proof), votes: JSON.parse(row.votes),
     }));
     return {
       botId: bot.id, enabled: Boolean(plan?.enabled), dailyTime: plan?.daily_time ?? '03:15',
       localOnly: bot.locality === 'LocalBound' || Boolean(plan?.local_only), localBound: bot.locality === 'LocalBound',
-      timezone: config.defaultTimezone || 'UTC', eligible: canLearn(bot), paused: Boolean(paused(bot, config)),
+      timezone: config.defaultTimezone || 'UTC', eligible: canLearn(bot, mode), formatOnly: mode === 'format',
+      paused: Boolean(paused(bot, config)),
       available: typeof reviewer() === 'function', busy: running.has(bot.id),
       digest: plan?.digest ? JSON.parse(plan.digest) : null, history,
     };
@@ -105,7 +114,7 @@ export function createDreams(services, overrides = {}) {
   async function run(bot, config, { signal, day = null } = {}) {
     const id = bot.id, generation = epoch;
     const plan = schedule(id);
-    if (!plan?.enabled || paused(bot, config)) throw new PolicyDeniedError('Dreams disabled or paused');
+    if (!plan?.enabled || !plan.mode || paused(bot, config)) throw new PolicyDeniedError('Dreams disabled or paused');
     if (running.has(id)) throw new ConflictError('Dream review already running');
     check(generation, signal);
     const control = new AbortController();
@@ -219,13 +228,19 @@ export function createDreams(services, overrides = {}) {
         const { enabled, dailyTime, localOnly } = body;
         if (typeof enabled !== 'boolean' || typeof dailyTime !== 'string' || !TIME.test(dailyTime)
           || typeof localOnly !== 'boolean') throw new ValidationError('Invalid dream schedule');
-        if (enabled && !canLearn(bot)) throw new PolicyDeniedError('Active Dot with private memory required');
+        const previous = schedule(id);
+        const mode = enabled ? (body.formatOnly === true ? 'format' : 'full') : (previous?.mode ?? 'format');
+        if (enabled && !canLearn(bot, mode)) throw new PolicyDeniedError('Unavailable learning mode');
+        if (enabled && previous?.mode === 'format' && mode === 'full' && body.formatOnly !== false)
+          throw new PolicyDeniedError('Explicit learning scope required');
         running.get(id)?.abort();
         store._runInTransaction(() => {
           db.prepare(`INSERT INTO dream_schedules (bot_id,enabled,daily_time,local_only) VALUES (?,?,?,?)
             ON CONFLICT(bot_id) DO UPDATE SET enabled=excluded.enabled,daily_time=excluded.daily_time,
             local_only=excluded.local_only`).run(id, Number(enabled), dailyTime, Number(localOnly || bot.locality === 'LocalBound'));
-          log(id, 'dreams.configure', { enabled, dailyTime, localOnly }, 'user');
+          db.prepare(`INSERT INTO dream_modes(bot_id,mode,salt) VALUES(?,?,?)
+            ON CONFLICT(bot_id) DO UPDATE SET mode=excluded.mode`).run(id, mode, createPrefixedId('salt'));
+          log(id, 'dreams.configure', { enabled, dailyTime, localOnly, mode }, 'user');
         });
         break;
       }
@@ -236,6 +251,8 @@ export function createDreams(services, overrides = {}) {
           const result = db.prepare(`UPDATE dream_reviews SET status='undone', undone_at=?
             WHERE id=? AND bot_id=? AND status='applied' AND expires_at>?`).run(clock().toISOString(), body.reviewId, id, clock().toISOString());
           if (!result.changes) throw new ConflictError('No matching active review');
+          db.prepare(`UPDATE dream_reviews SET status='undone', undone_at=? WHERE bot_id=? AND status='applied'
+            AND rule=(SELECT rule FROM dream_reviews WHERE id=?)`).run(clock().toISOString(), id, body.reviewId);
           log(id, 'dreams.undo', { id: body.reviewId }, 'user');
         });
         services.eventBus?.publish?.('memory/updated', { botId: id });

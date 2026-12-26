@@ -400,12 +400,22 @@ export class SqliteDendremStore {
           bot_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, daily_time TEXT NOT NULL,
           local_only INTEGER NOT NULL, last_day TEXT, digest TEXT
         );
+        CREATE TABLE IF NOT EXISTS dream_modes (
+          bot_id TEXT PRIMARY KEY REFERENCES dream_schedules(bot_id) ON DELETE CASCADE,
+          mode TEXT NOT NULL CHECK(mode IN ('full','format')), salt TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS dream_inputs (
           ordinal INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL,
           record_id TEXT NOT NULL UNIQUE REFERENCES bot_memory_records(id) ON DELETE CASCADE,
           fingerprint TEXT NOT NULL, signals TEXT NOT NULL, counters TEXT NOT NULL, local_only INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_dream_inputs ON dream_inputs(bot_id, ordinal);
+        -- Minimal lifetime and scope bound at trusted ingress. The worker
+        -- never queries the underlying private episode, even for metadata.
+        CREATE TABLE IF NOT EXISTS dream_observations (
+          record_id TEXT PRIMARY KEY REFERENCES dream_inputs(record_id) ON DELETE CASCADE,
+          mode TEXT NOT NULL CHECK(mode IN ('full','format')), created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS dream_reviews (
           id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, rule TEXT, status TEXT NOT NULL,
           reviewed_at TEXT NOT NULL, expires_at TEXT, proof TEXT, votes TEXT,
@@ -417,6 +427,7 @@ export class SqliteDendremStore {
           record_id TEXT NOT NULL REFERENCES dream_inputs(record_id) ON DELETE CASCADE,
           PRIMARY KEY (record_id, review_id)
         );
+        CREATE INDEX IF NOT EXISTS idx_dream_links_review ON dream_links(review_id);
         -- A rewritten, corrected or forgotten episode is no longer evidence. Keep
         -- only the occurrence of a review and an explicit owner's opt-out.
         CREATE TRIGGER IF NOT EXISTS dream_input_retire BEFORE DELETE ON dream_inputs BEGIN
@@ -425,7 +436,7 @@ export class SqliteDendremStore {
             WHERE id IN (SELECT review_id FROM dream_links WHERE record_id=old.record_id);
         END;
         CREATE TRIGGER IF NOT EXISTS dream_record_change AFTER UPDATE OF
-          content, bot_id, tags_json, source_run_id, compartment, trust_tier, tainted, sync_policy, expires_at
+          content, bot_id, layer, tags_json, source_run_id, compartment, trust_tier, tainted, sync_policy, expires_at
           ON bot_memory_records BEGIN
           DELETE FROM dream_inputs WHERE record_id=old.id;
         END;

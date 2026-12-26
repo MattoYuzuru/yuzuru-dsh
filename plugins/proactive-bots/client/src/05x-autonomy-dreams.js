@@ -72,7 +72,7 @@
           : loading ? tr('Reviewers are checking the evidence…', 'Рецензенты проверяют наблюдения…')
             : busy ? tr('Updating…', 'Обновляю…') : null);
       if (!view) return h('div', { className: 'dream-line' }, status, failed && refresh);
-      const configure = enabled => ({ action: 'configure', enabled,
+      const configure = enabled => ({ action: 'configure', enabled, formatOnly: view.formatOnly,
         dailyTime: enabled ? time : view.dailyTime, localOnly: enabled ? local : view.localOnly });
       const dirty = time !== view.dailyTime || local !== view.localOnly;
       const digest = view.digest;
@@ -116,7 +116,7 @@
       const opinion = (label, vote) => h('div', { className: 'dots-hint' },
         [label, why[vote.reason], why[vote.limitation]].join(' · '));
       const entry = item => h('details', { key: item.id },
-        h('summary', null, h('span', { className: 'dream-state' }, state[item.state]),
+        h('summary', null, h('span', { className: 'dream-state' }, item.scopePaused && item.state === 'applied' ? tr('Paused', 'Приостановлено') : state[item.state]),
           ' · ', [kind[item.kind], labels[item.code], date(item.reviewedAt)].filter(Boolean).join(' · ')),
         item.proof && h('div', null, tr('Distinct requests', 'Разных запросов'), ' ', item.proof.distinctRequests,
           ' · ', tr('days', 'дней'), ' ', item.proof.days),
@@ -134,6 +134,9 @@
         h('div', { className: 'dots-hint' }, tr(
           'After you enable Dreams, three different requests across two days can form a pattern. Two reviewers must agree before a temporary hint is applied. Your current request takes priority.',
           'После включения нужны три разных запроса за два дня или дольше. Временная подсказка появится, если оба рецензента согласны. Текущий запрос важнее.')),
+        view.formatOnly && h('div', { className: 'dots-hint' }, tr(
+          'Format only. New requests can signal a table, steps, a short summary or sources. Reviews use counters without reading your private memory.',
+          'Только формат. В новых запросах учитываются просьбы о таблице, шагах, кратком выводе или ссылках. Проверка использует счётчики без чтения личной памяти.')),
         h('div', { className: 'dream-line' },
           h('label', null, tr('Daily at', 'Ежедневно в'),
             h('input', { type: 'time', className: 'dots-input', value: time, disabled: !!busy, onChange: e => setTime(e.target.value) }),
@@ -141,12 +144,13 @@
           h('label', null, h('input', { type: 'checkbox', checked: local, disabled: !!busy || view.localBound,
             onChange: e => setLocal(e.target.checked) }), tr('Local models only', 'Только локальные модели'))),
         h('div', { className: 'dots-hint' }, !view.eligible
-          ? tr('An active Dot with access to private memory is required.', 'Нужен активный бот с доступом к личной памяти.')
+          ? tr('Learning paused. Check the Dot’s status and memory settings.', 'Обучение недоступно. Проверьте состояние бота и настройки памяти.')
           : local ? tr('Both reviews and hints stay on this device.', 'Проверки и подсказки останутся на этом устройстве.')
             : tr('Allowed providers may receive pattern categories, counts and generic hints. No chat excerpts are sent for review.',
               'Разрешённые провайдеры могут получить категории, счётчики и типовые подсказки. Цитаты из чата на проверку не передаются.')),
         h('div', { className: 'dream-line' },
-          button(view.enabled ? tr('Turn off', 'Выключить') : tr('Enable Dreams', 'Включить сны'), configure(!view.enabled),
+          button(view.enabled ? tr('Turn off', 'Выключить') : view.formatOnly
+            ? tr('Learn formats only', 'Запоминать только формат') : tr('Enable Dreams', 'Включить сны'), configure(!view.enabled),
             !view.enabled && (!view.eligible || !time)),
           view.enabled && dirty && button(tr('Save', 'Сохранить'), configure(true), !time || !view.eligible),
           view.enabled && button(tr('Review now', 'Проверить сейчас'), { action: 'run' },
