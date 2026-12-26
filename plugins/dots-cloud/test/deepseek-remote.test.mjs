@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { parseConfigYaml } from '../src/config.js'
 import { createDotsCloudServer } from '../src/server.js'
@@ -12,6 +14,26 @@ import { VaultBroker } from '../src/vault.js'
 const channelId = randomUUID()
 const turn = { channelId, botId: 'cloud', modelId: 'flash', effort: 'low', text: 'Привет' }
 const executable = ['/opt/homebrew/bin', '/usr/bin', '/usr/local/bin'].map(dir => join(dir, 'ffmpeg')).find(p => existsSync(p))
+
+test('dedicated Telegram vault dry-run never collects other credentials or creates bridge authentication files', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dedicated-vault-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true }))
+  const input = join(dir, 'input.json')
+  const script = fileURLToPath(new URL('../scripts/sync-vault-to-cloud.mjs', import.meta.url))
+  const env = { HOME: dir, DSH_DOTS_AUTH_FILE: join(dir, 'bridge.json'), OPENAI_API_KEY: randomUUID() }
+  const run = (...args) => spawnSync(process.execPath, [script, '--dry-run', '--telegram-only', ...args], { env, encoding: 'utf8' })
+  const secrets = { telegram_bot_token: '123456789:' + randomUUID(), deepseek_api_key: randomUUID() }
+  writeFileSync(input, JSON.stringify(secrets), { mode: 0o600 })
+  const result = run('--input', input)
+  assert.equal(result.status, 0)
+  assert.deepEqual(JSON.parse(result.stdout).allowedKeys, ['deepseek_api_key', 'telegram_bot_token'])
+  assert.equal(existsSync(env.DSH_DOTS_AUTH_FILE), false)
+  for (const val of Object.values(secrets)) assert.equal((result.stdout + result.stderr).includes(val), false)
+  assert.notEqual(run().status, 0)
+  assert.notEqual(run('--input', input, '--generate-auth').status, 0)
+  writeFileSync(input, JSON.stringify({ ...secrets, extra: randomUUID() }))
+  assert.notEqual(run('--input', input).status, 0)
+})
 
 function fixture(t) {
   const config = parseConfigYaml(readFileSync(new URL('../config/telegram-deepseek.example.yaml', import.meta.url), 'utf8'))

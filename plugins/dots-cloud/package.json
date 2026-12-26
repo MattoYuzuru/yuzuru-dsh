@@ -41,6 +41,8 @@
     "config",
     "test",
     "Dockerfile",
+    "Dockerfile.cpu",
+    "Dockerfile.cpu.dockerignore",
     "docker-compose.yml",
     "docker-compose.override.example.yml",
     ".env.example",

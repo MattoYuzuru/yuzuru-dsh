@@ -669,11 +669,28 @@ async function main() {
   const encryptPassphraseEnv = getArg('--envelope-key-env', null)
   const dryRun = hasFlag('--dry-run')
   const generateAuth = hasFlag('--generate-auth')
+  const dedicated = hasFlag('--telegram-only')
+  if (dedicated && (!getArg('--input') || generateAuth || explicitAuthFile)) {
+    throw new Error('Telegram-only sync requires --input pointing to a dedicated private JSON file and no bridge options')
+  }
 
   const redactor = new RedactionEngine()
 
   let parsed = {}
-  if (fs.existsSync(inputPath)) {
+  if (dedicated) {
+    const meta = fs.lstatSync(inputPath)
+    if (!meta.isFile() || meta.nlink !== 1 || meta.size > 16384 ||
+      (process.getuid && (meta.uid !== process.getuid() || (meta.mode & 0o077)))) {
+      throw new Error('Telegram-only input must be a private regular file (0600)')
+    }
+    try { parsed = JSON.parse(fs.readFileSync(inputPath, 'utf8')) }
+    catch { throw new Error('Invalid Telegram-only JSON') }
+    if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 2 ||
+        typeof parsed.telegram_bot_token !== 'string' || !/^[1-9]\d{3,15}:[A-Za-z0-9_-]{30,128}$/.test(parsed.telegram_bot_token) ||
+        typeof parsed.deepseek_api_key !== 'string' || !parsed.deepseek_api_key.trim()) {
+      throw new Error('Provide exactly telegram_bot_token and deepseek_api_key')
+    }
+  } else if (fs.existsSync(inputPath)) {
     const stat = fs.statSync(inputPath)
     if (!stat.isFile() || stat.size > 8 * 1024 * 1024) {
       throw new Error('Credentials input must be a regular file smaller than 8 MiB')
@@ -684,14 +701,14 @@ async function main() {
   }
 
   // Extract credentials & allowlisted env vars first (without generating auth yet)
-  const initial = extractAllowlistedSecrets(parsed, {
+  const initial = dedicated ? null : extractAllowlistedSecrets(parsed, {
     env: process.env,
     generateAuthIfMissing: false,
   })
 
   // Resolve/generate/persist local bridge auth file (`0o600` atomic write, NEVER logged!)
   const shouldGenerateOrPersist = generateAuth || !dryRun
-  const authResolution = ensureBridgeAuth({
+  const authResolution = dedicated ? {} : ensureBridgeAuth({
     authFile,
     existing: {
       dsh_dots_auth_token: initial.allowed.dsh_dots_auth_token,
@@ -704,11 +721,15 @@ async function main() {
   })
 
   const { allowed, blocked } = extractAllowlistedSecrets(parsed, {
-    env: process.env,
+    env: dedicated ? {} : process.env,
     bridgeAuth: authResolution,
-    includeTelegramBot: hasFlag('--include-telegram-bot'),
+    includeTelegramBot: dedicated || hasFlag('--include-telegram-bot'),
     generateAuthIfMissing: false,
   })
+
+  if (dedicated && (Object.keys(allowed).sort().join(',') !== 'deepseek_api_key,telegram_bot_token' || blocked.length)) {
+    throw new Error('Refusing incomplete Telegram-only vault')
+  }
 
   for (const val of Object.values(allowed)) {
     redactor.registerSecret(val)
@@ -724,7 +745,7 @@ async function main() {
   console.log(JSON.stringify({
     event: 'dsh_vault_sync.audit',
     inputPath,
-    authFile,
+    authFile: dedicated ? undefined : authFile,
     authLoadedFromFile: authResolution.loadedFromFile,
     authGenerated: authResolution.generated,
     authPersisted: authResolution.persisted,
