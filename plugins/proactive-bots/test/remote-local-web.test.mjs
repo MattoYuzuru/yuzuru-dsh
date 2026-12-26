@@ -233,3 +233,19 @@ test('a provider deadline interrupts the search even when the provider ignores i
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(calls.length, 0);
 });
+
+test('integrated BotRunner passes one-shot web evidence to the host without old context or generated links in storage', async t => {
+  const { runtime, adapter, calls } = await fixture(t, { answer: 'Итог [1]. https://generated.example.org/fake' });
+  await adapter.ask({ ...base, text: 'synthetic-context-before' });
+  const result = await adapter.ask(request());
+  assert.equal(result.text, 'Итог [1].');
+  const prompt = calls[1].messages[0].content[0].text;
+  assert.match(prompt, /Первая строка набора/);
+  assert.match(prompt, /Открытые данные/);
+  assert.doesNotMatch(prompt, /synthetic-context-before/);
+  assert.equal(calls[1].tools, undefined);
+  const recent = (await runtime.repository.listChatMessages(botId)).slice(-2);
+  assert.deepEqual(recent.map(m => m.text), ['/search Открытые данные', 'Итог [1].']);
+  await adapter.ask({ ...base, text: 'synthetic-context-after' });
+  assert.doesNotMatch(calls[2].messages[0].content[0].text, /Первая строка набора/);
+});
