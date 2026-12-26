@@ -333,7 +333,12 @@ export class DendremService {
       ...rawInput,
       provenance: caller === 'user' && rawInput?.provenance
         ? { ...rawInput.provenance, botId: botId === 'system' ? rawInput.provenance.botId ?? botId : botId }
-        : { botId, sourceKind: actor, observedAt: nowIso },
+        : {
+          botId, observedAt: nowIso,
+          sourceKind: ['voice_call_user', 'model_proposal'].includes(rawInput.provenance?.sourceKind)
+            ? rawInput.provenance.sourceKind : actor,
+          runId: rawInput.provenance?.runId ?? null, episodicId: rawInput.provenance?.episodicId ?? null,
+        },
       trustTier: rawInput?.trustTier ?? (caller === 'user' ? 'T0_USER_EXPLICIT' : 'T2_PROPOSED'),
       status: rawInput?.status ?? (caller === 'user' ? 'confirmed' : 'proposed'),
     }, { now });

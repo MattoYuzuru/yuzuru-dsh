@@ -11,8 +11,12 @@ function ownerOf(rec) {
   return rec.botId || rec.provenance?.botId || rec.provenance?.at?.(-1)?.botId;
 }
 
-function autoTarget(entity) {
-  return entity?.attributes?.autoFact === true || entity?.id?.startsWith('ent_auto_');
+function autoTarget(entity, edge) {
+  // v2 generated an unlabelled target with a fixed prefix and duplicated the
+  // exact edge summary. Never infer ownership from a name alone.
+  return entity?.attributes?.autoFact === true || (entity?.summary === edge.summaryText
+    && edge.fromEntityId === 'ent_user_self' && edge.provenance?.sourceKind === 'user_chat'
+    && /^(?:Note|UserName|University|Person|Preference|Dislike|Project|Academic|Commitment): /u.test(entity.canonicalName));
 }
 
 // Pre-v3 graph entries have run IDs but no episode FK. Recover only exact run
@@ -137,11 +141,11 @@ export function forgetGraphRecords(store, { edges = [], entities = [], memories 
   for (const edge of related.values()) {
     if (entityIds.has(edge.toEntityId)) continue;
     const entity = store.getEntityRaw(edge.toEntityId);
-    if (!autoTarget(entity)) continue;
+    if (!autoTarget(entity, edge)) continue;
     const retained = ['fromEntityId', 'toEntityId'].some(key =>
       store.listEdgesRaw({ [key]: entity.id, includeRevoked: true }).some(e => !related.has(e.id)));
     if (!retained) {
-      entities.push(entity);
+      entities.push(ownerOf(entity) ? entity : { ...entity, provenance: [edge.provenance] });
       entityIds.add(entity.id);
     }
   }
@@ -161,8 +165,33 @@ export function hardForget(store, targetId, { reason = 'user_forget', actor = 'u
     if (records.length > 1) throw new ValidationError('Ambiguous memory target');
     if (!records.length) return { forgotten: store.isTombstoned(targetId), targetId, contentHash: null };
     const contentHash = hashRecord(records[0]);
+    const edges = edge ? [edge] : [];
+    if (mem) {
+      // Forgetting a source must remove facts supported only by that episode.
+      // Independently observed facts keep their other, still valid source.
+      const evidence = store.db.prepare('SELECT * FROM memory_evidence WHERE episode_id=? AND bot_id=?');
+      const alternate = store.db.prepare('SELECT * FROM memory_evidence WHERE edge_id=? AND episode_id!=? LIMIT 1');
+      for (const proof of evidence.all(mem.id, mem.botId)) {
+        const inferred = store.getEdgeRaw(proof.edge_id);
+        if (!inferred || ownerOf(inferred) !== mem.botId) continue;
+        const remaining = alternate.get(inferred.id, mem.id);
+        if (!remaining) {
+          edges.push(inferred);
+        } else {
+          const retained = store.getBotMemoryRaw(remaining.episode_id);
+          store.upsertEdge({
+            ...inferred, proofCount: Math.max(1, inferred.proofCount - 1), revision: inferred.revision + 1,
+            provenance: {
+              ...inferred.provenance, runId: remaining.run_id, episodicId: remaining.episode_id,
+              observedAt: retained?.createdAt ?? inferred.provenance.observedAt,
+            },
+          });
+        }
+      }
+      store.db.prepare('DELETE FROM memory_evidence WHERE episode_id=? AND bot_id=?').run(mem.id, mem.botId);
+    }
     forgetGraphRecords(store, {
-      edges: edge ? [edge] : [], entities: entity ? [entity] : [], memories: mem ? [mem] : [], reason, botId,
+      edges, entities: entity ? [entity] : [], memories: mem ? [mem] : [], reason, botId,
     });
     store.appendForensicEvent({
       actor, botId: ownerOf(records[0]) ?? 'system', eventType: 'memory.hard_forget',

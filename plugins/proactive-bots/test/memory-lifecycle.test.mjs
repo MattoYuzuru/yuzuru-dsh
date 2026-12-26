@@ -298,3 +298,41 @@ test('selection applies compartment and route before the candidate limit', async
   assert.equal(results.length, 1);
   assert.match(results[0].edge.summaryText, /allowed signal/);
 });
+
+test('forgetting an episode retracts facts with no surviving evidence, while another observation keeps its own fact', async t => {
+  const f = setup(t);
+  const a = await f.say('initial', 'Я люблю чай. Я люблю шоколад.');
+  const b = await f.say('later', 'Я люблю чай.');
+  const tea = f.edges().find(e => e.summaryText.includes('чай'));
+  f.dendrem.hardForget(a.episodicId, { botId: f.bot.id });
+  assert.equal(f.edges().length, 1);
+  assert.equal(f.edges()[0].id, tea.id);
+  assert.equal(f.edges()[0].proofCount, 1);
+  assert.equal(f.edges()[0].provenance.episodicId, b.episodicId);
+  assert.match((await f.recall('tea', 'Что я люблю?')).markdown, /чай/);
+  f.dendrem.hardForget(b.episodicId, { botId: f.bot.id });
+  assert.equal(f.edges().length, 0);
+});
+
+test('scoped forget also removes an unshared target synthesized by the previous ingestor', t => {
+  const f = setup(t);
+  const target = f.dendrem.upsertEntity({ id: 'legacy-target', canonicalName: 'Preference: cocoa', summary: 'I like cocoa' }, { caller: 'user' });
+  f.store.upsertEntity({ ...target, provenance: [], attributes: {} });
+  const { edge } = f.dendrem.upsertEdge({
+    fromEntityId: 'ent_user_self', toEntityId: target.id, summaryText: target.summary, relation: 'prefers',
+    provenance: { botId: f.bot.id, sourceKind: 'user_chat', runId: 'legacy' },
+  }, { caller: 'user' });
+  f.dendrem.hardForget(edge.id, { botId: f.bot.id });
+  assert.equal(f.store.getEntityRaw(target.id), null);
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'legacy'), true);
+});
+
+test('asking about active reminders cannot revive a cancelled reminder from its original transcript', async t => {
+  const f = setup(t);
+  await f.say('intent', 'Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
+  const question = 'Какие у меня есть активные напоминания?';
+  assert.match((await f.recall('before', question)).markdown, /паспорт/);
+  await f.say('cancel', 'Больше не напоминай мне про паспорт');
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 0);
+  assert.doesNotMatch((await f.recall('after', question)).markdown, /паспорт/);
+});

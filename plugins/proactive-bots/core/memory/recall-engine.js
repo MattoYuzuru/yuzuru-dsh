@@ -97,7 +97,8 @@ function analyze(query, now, zone) {
     return { topics: new Set(), attributes: new Set(), terms: [], pins: true };
   }
   const window = timeWindow(query, now, zone);
-  const history = Boolean(window || HISTORY.test(query));
+  const history = Boolean(window || HISTORY.test(query) || /what did i promise|что я обещал/u.test(query));
+  const pendingReminders = !history && /напоминани|reminders?|pending|активн/u.test(query);
   const attributes = new Set();
   const topics = new Set();
   for (const word of words(query.replace(/\d{4}-\d{2}-\d{2}/gu, ' '))) {
@@ -114,6 +115,9 @@ function analyze(query, now, zone) {
   if (topics.size > 1 && (attributes.has('prefers') || attributes.has('dislikes'))) {
     for (const descriptor of ['сорт', 'марка', 'тип', 'вид', 'brand', 'type', 'kind']) topics.delete(descriptor);
   }
+  if (attributes.has('commitment')) {
+    for (const word of topics) if (/^(?:активн|незакрыт|открыт|остал|pending|active|outstanding)/u.test(word)) topics.delete(word);
+  }
   if (attributes.has('relationship')) attributes.delete('name_is');
   const profile = PROFILE.test(query);
   const meal = !history && MEAL.test(query);
@@ -126,7 +130,7 @@ function analyze(query, now, zone) {
   const pins = CONTINUATION.test(query) || (profile && !topics.size);
   const terms = topics.size ? [...topics] : [...attributes].flatMap(a => ATTRIBUTES[a]);
   if (topics.has('watchlist')) terms.push('вотчлист');
-  return { topics, attributes, terms, profile, pins, history, window };
+  return { topics, attributes, terms, profile, pins, history, window, pendingReminders };
 }
 
 function permitted(item, requester, local, now) {
@@ -163,8 +167,8 @@ function evidence(item, intent, summaryDay = null) {
     const { createdFrom, createdBefore, firstDay, endDay } = intent.window;
     if (summaryDay ? at < firstDay || at >= endDay : at < createdFrom || at >= createdBefore) return;
   }
-  if ((item.relation === 'commitment' || tags.includes('contextual_commitment'))
-      && !intent.attributes.has('commitment')) return;
+  if (tags.includes('contextual_commitment') && !intent.history) return;
+  if (item.relation === 'commitment' && !intent.attributes.has('commitment')) return;
 
   const tainted = propagateTaint([item]);
   if (intent.meal && (!graph || tainted || item.trustTier !== 'T0_USER_EXPLICIT'
@@ -259,7 +263,14 @@ function candidates(ingestor, requester, local, intent, now) {
       // Keep separately authorized bot records if the graph index is unavailable.
       if (error.code !== 'ERR_SQLITE_ERROR') throw error;
     }
+    // A user asking for pending reminders should not be shown a cancelled,
+    // completed or expired intention merely because its original fact still exists.
+    const activeCommitments = intent.pendingReminders && intent.attributes.has('commitment') && ingestor.sqliteStore
+      ? new Set(ingestor.sqliteStore.listArmedProspectiveTriggers({ botId })
+        .filter(t => t.payload?.kind === 'contextual_reminder' && (!t.expiresAt || Date.parse(t.expiresAt) > now.getTime()))
+        .flatMap(t => t.linkedEdgeIds)) : null;
     for (const { edge } of hits) {
+      if (edge.relation === 'commitment' && activeCommitments && !activeCommitments.has(edge.id)) continue;
       if (!permitted(edge, requester, local, now) || !ingestor.dendrem.canRead(requester, edge)) continue;
       if (requester.lifeGraphReadSlices?.length === 0 && edge.compartment !== 'PUBLIC') continue;
       const row = evidence(edge, intent);

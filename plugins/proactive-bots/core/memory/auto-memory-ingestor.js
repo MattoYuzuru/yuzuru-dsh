@@ -168,8 +168,10 @@ export class AutoMemoryIngestor {
 
   _updateWorkingCoreDigest({ botId, botWorkingCoreBudget = 4000, nowIso, latestLine, tainted, episodicId }) {
     if (!this.botMemory || !this.sqliteStore) return false;
-    const existing = this.sqliteStore.listBotMemoriesRaw(botId, { layer: 'working_core' })
+    const existing = this.sqliteStore.listBotMemoriesRaw(botId, { layer: 'working_core', promptOnly: true })
       .find(row => row.id.startsWith(`mem_digest_${botId}`) && row.tags.includes('auto_digest'));
+    const episode = episodicId && this.sqliteStore.getBotMemoryRaw(episodicId, { botId });
+    const expiresAt = [existing?.expiresAt, episode?.expiresAt].filter(Boolean).sort()[0];
     const digestId = existing?.id ?? `mem_digest_${botId}_${episodicId ?? nowIso}`;
     const prevLines = existing?.content
       ? existing.content.split('\n').map(l => l.trim()).filter(Boolean)
@@ -183,7 +185,7 @@ export class AutoMemoryIngestor {
         layer: 'working_core',
         title: 'Active Context Digest',
         content: nextLines.join('\n'),
-        tags: ['auto_digest', 'rolling_context'],
+        tags: ['auto_digest', 'rolling_context'], expiresAt,
         lineageEventIds: [...(existing?.lineageEventIds ?? []), episodicId].filter(Boolean).slice(-8),
         pinned: true,
         compartment: 'PERSONAL_PRIVATE',
@@ -469,12 +471,12 @@ export class AutoMemoryIngestor {
     const clearAll = opts?.clearAll === true;
     const reason = opts?.reason ?? 'user_requested';
 
-    if (opts?.targetId != null) {
+    if (opts?.botId != null && !botId) throw new ValidationError('Invalid bot ID');
+    if (Object.hasOwn(opts, 'targetId')) {
       if (!this.dendrem) throw new ValidationError('Memory deletion is unavailable');
       const result = this.dendrem.hardForget(opts.targetId, { botId, reason });
       return { ...result, clearedLifeGraph: false };
     }
-    if (opts?.botId != null && !botId) throw new ValidationError('Invalid bot ID');
     if (opts?.scope && ![...validLayers, 'all', 'bot_memory', 'life_graph'].includes(opts.scope)) {
       throw new ValidationError('Invalid memory scope');
     }
@@ -491,6 +493,7 @@ export class AutoMemoryIngestor {
     }
 
     const query = String(opts?.query ?? '').trim().toLowerCase();
+    if (opts?.query != null && !query) throw new ValidationError('An empty query is not a deletion selector');
     if (query && includeLifeGraph) throw new ValidationError('Use a graph record ID to forget a specific fact');
     let deletedBotMemories = 0;
     this.sqliteStore._runInTransaction(() => {
