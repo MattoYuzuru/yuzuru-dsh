@@ -325,10 +325,11 @@ export class CloudLlmClient {
 
   // One standalone tool call. Use the same serialized budget as chat and ASR.
   // Reserve before sending the request, including if delivery becomes ambiguous.
-  lookupRemote({ routeId, web, signal, authorize, summarize = true }) {
+  lookupRemote({ routeId, web, signal, authorize, summarize = true, beforeSend }) {
     return this._serialize(async () => {
       signal.throwIfAborted()
       authorize()
+      beforeSend?.()
       const route = this.selectRoutes({ remote: true }).find(r => r.id === routeId)
       if (!route) throw remoteFailure('budget')
       if (!isOfficial(route) || route.vaultKey !== 'deepseek_api_key' || route.tier !== 'cash') {
@@ -357,10 +358,11 @@ export class CloudLlmClient {
 
   // A selected remote route is pinned. An error must never silently forward the same
   // private message to a different provider or downgrade to another paid model.
-  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize, project }) {
+  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize, project, beforeSend }) {
     return this._serialize(async () => {
       signal.throwIfAborted()
       authorize()
+      beforeSend?.()
       const eligible = this.selectRoutes({ remote: true, transcription: Boolean(audio) })
       const route = eligible.find(r => r.id === routeId)
       if (!route) {
@@ -390,7 +392,8 @@ export class CloudLlmClient {
       }
 
       const timeout = AbortSignal.timeout(this.timeoutMs)
-      const options = { temperature: 0.2, maxTokens, effort, photo, frames, signal: AbortSignal.any([signal, timeout]) }
+      const options = { temperature: 0.2, maxTokens, effort, photo, frames,
+        strictCompletion: Boolean(project), signal: AbortSignal.any([signal, timeout]) }
       const target = { ...route, baseUrl: this._validateRouteEndpoint(route) }
       let result
       try {
@@ -517,7 +520,7 @@ export class CloudLlmClient {
     throw agg
   }
 
-  async _callOpenAiCompatible(route, apiKey, messages, { temperature, maxTokens, effort, photo, frames = [], signal }) {
+  async _callOpenAiCompatible(route, apiKey, messages, { temperature, maxTokens, effort, photo, frames = [], signal, strictCompletion }) {
     const endpoint = `${route.baseUrl.replace(/\/+$/, '')}/chat/completions`
     if (photo || frames.length) {
       const last = messages.at(-1)
@@ -557,7 +560,7 @@ export class CloudLlmClient {
     const result = normalizedUsage(text, data?.usage?.prompt_tokens, data?.usage?.completion_tokens)
     // Some compatible endpoints omit the field. An explicit non-stop value
     // (including null) is never a completed answer.
-    if (choice?.message?.refusal || (choice?.finish_reason !== undefined && choice.finish_reason !== 'stop')) {
+    if (choice?.message?.refusal || ((strictCompletion || choice?.finish_reason !== undefined) && choice?.finish_reason !== 'stop')) {
       result.incomplete = true
     }
     return result

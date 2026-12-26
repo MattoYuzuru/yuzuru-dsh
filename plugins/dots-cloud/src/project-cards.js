@@ -94,7 +94,12 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
   const ready = p.status === 'result' || p.status === 'question'
   const result = p.parts.revise ? 'revise' : 'final'
   const focus = part || (ready ? (p.status === 'result' ? result : 'review') : null)
-  const open = (text, action, attrs = {}, style) => button(text, { action: 'project_' + action, id: p.id, rev: p.rev, ...attrs }, style)
+  // Keep the accepted text in the owner's chat, including earlier pages.
+  // Navigation and revision from a result should never replace that message.
+  const keep = p.status === 'result' && focus === result
+  const open = (text, action, attrs = {}, style) => button(text, {
+    action: 'project_' + action, id: p.id, rev: p.rev, ...(keep && { preserve: true, once: true }), ...attrs,
+  }, style)
   const rows = []
   const lines = [
     ...(note ? [html(note), ''] : []),
@@ -119,8 +124,8 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
   if (p.status === 'question') {
     lines.push('', '<b>Какой итог подготовить?</b>')
     rows.push([open('Краткий', 'format', { format: 'short' }), open('Подробный', 'format', { format: 'long' }, 'primary')])
-  } else if (p.status === 'result') {
-    rows.push([open('Принять и завершить', 'accept', { preserve: true }, 'success')])
+  } else if (keep && page === pages(p.parts[result]).length - 1) {
+    rows.push([open('Принять и завершить', 'accept', {}, 'success')])
     if (p.calls < maxCalls) {
       rows.push([open(p.format === 'short' ? 'Добавить подробностей' : 'Сделать короче', 'revise')])
       lines.push('', 'Можно доработать один раз в пределах согласованной суммы.')
@@ -138,7 +143,7 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
     open(({ draft: 'Черновик', review: 'Рецензия' })[k] || 'Итог', 'part', { part: k })))
   rows.push([
     ...(p.parts.source && focus !== 'source' && p.status !== 'uncertain' ? [open('Источник', 'part', { part: 'source' })] : []),
-    ...(part ? [open('К проекту', 'refresh')] : [button('‹ Задачи', { action: 'tasks' })]),
+    ...(part ? [open('К проекту', 'refresh')] : [button('‹ Задачи', { action: 'tasks', preserve: keep, once: true })]),
     open(p.status === 'failed' ? 'Удалить' : 'Остановить', 'stop', {}, 'danger'),
   ])
   lines.push('', model(p), 'Запросы · ' + p.calls + ' из ' + maxCalls + '  ·  резерв ' + usd(p.used) + ' из ' + usd(p.quote.total),

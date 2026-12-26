@@ -141,6 +141,11 @@ test('Projects are opt-in. Only priced owner-only official routes, public URLs a
     goal: 'а'.repeat(2800), step: 'final', parts: { source: 'а'.repeat(8000), draft: 'а'.repeat(11000), review: 'b'.repeat(12000) },
   })
   assert.ok(Buffer.byteLength(JSON.stringify(messages)) + 64 <= estimate.maxInput)
+  const dense = '"'.repeat(12_000)
+  const escaped = messagesFor({
+    goal: dense.slice(0, 2800), step: 'final', parts: { source: dense, draft: dense, review: dense },
+  })
+  assert.ok(Buffer.byteLength(JSON.stringify(escaped)) + 64 <= estimate.maxInput)
   f.config.telegramRemote.tasks.projects.enabled = false
   await f.reopen()
   assert.equal(f.tasks.projects, false)
@@ -357,12 +362,78 @@ test('No hidden fetch retries, no cost for expired drafts or jobs during offline
   await f.advance()
   assert.equal(f.requests.length, 1)
   f.act('project', 'стоп')
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0].text, /Прочитать страницу не удалось/)
   f.stub.reply = null
   f.create()
   for (let i = 0; i < 3; i++) await f.advance()
   f.revoke()
   await f.advance()
-  assert.equal(f.sent.length, 0)
+  assert.equal(f.sent.length, 1)
+})
+
+test('Long replies keep each Telegram page intact. A review card cannot accept a result on behalf of the owner', async t => {
+  const f = await fixture(t)
+  f.create()
+  await f.advance()
+  await f.advance()
+  const text = 'А'.repeat(2549) + '😀' + 'Б'.repeat(2560)
+  f.stub.reply = () => Response.json(response(text))
+  await f.advance()
+  await f.advance()
+  let page = f.sent[0]
+  assert.match(page.text, /1\/3/)
+  const review = control(page, 'Рецензия')
+  assert.ok(review.preserve)
+  assert.ok(!f.act(review).rows.flat().some(b => b.command.action === 'project_accept'))
+  for (let index = 0; index < 2; index++) {
+    assert.ok(!page.rows.flat().some(b => b.command.action === 'project_accept'))
+    const next = control(page, 'Дальше ›')
+    assert.ok(next.preserve && next.once)
+    page = f.act(next)
+    assert.ok(page.text.isWellFormed() && page.text.length <= 4096)
+  }
+  assert.match(page.text, /3\/3/)
+  assert.equal(control(page, 'Принять и завершить').preserve, true)
+})
+
+test('One error notice per failed request. No silent repeat after a failed notice or restart', async t => {
+  const f = await fixture(t)
+  f.create()
+  f.stub.reply = () => Response.json({}, { status: 503 })
+  f.stub.send = () => { throw new Error('dropped notice') }
+  for (let i = 0; i < 3; i++) await f.advance()
+  await f.reopen()
+  await f.advance()
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0].text, /ручной повтор/)
+  assert.match(f.act('project').text, /ручной повтор/)
+})
+
+test('A queued project checks owner connectivity again before touching the API. A partial reply cannot advance a stage', timeout, async t => {
+  const f = await fixture(t)
+  const gate = Promise.withResolvers()
+  f.app.llmClient._serialize(() => gate.promise)
+  f.create()
+  const pending = f.advance()
+  await until(() => f.act('project').text.includes('1 из 4'), 'queued stage')
+  f.stub.offline = true
+  gate.resolve()
+  await pending
+  assert.equal(f.app.llmClient.spentCashTodayUsd, 0)
+  assert.equal(f.requests.length, 0)
+  f.stub.offline = false
+  f.publish(control(f.act('project'), 'Повторить этап'))
+  f.stub.reply = () => {
+    const json = response('Incomplete response')
+    delete json.choices[0].finish_reason
+    return Response.json(json)
+  }
+  await f.advance()
+  assert.match(f.act('project').text, /Не осталось запросов/)
+  assert.equal(f.requests.length, 1)
+  assert.ok(!f.act('project').rows.flat().some(b => b.text === 'Черновик'))
 })
 
 async function until(predicate, description) {

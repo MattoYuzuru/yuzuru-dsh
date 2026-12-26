@@ -87,6 +87,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     p.status = 'arming'
     p.rev++
     p.reason = null
+    p.alert = false
     if (!save()) return show()
     const rev = p.rev
     return {
@@ -201,6 +202,18 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       await beforeAbort(signal, () => probe(signal))
       authorize()
       if (!online()) return
+      if (p.alert) {
+        // A provider error also needs to reach the owner. Commit the one
+        // notification before transmission. The /project card stays usable
+        // even when Telegram is unavailable or never returns a receipt.
+        p.alert = false
+        if (!save()) return
+        await beforeAbort(signal, () => {
+          authorize()
+          return sendCard(progress(p, button), signal)
+        }).catch(() => {})
+        return
+      }
       if (p.status === 'notice') {
         p.status = 'sending'
         if (!save()) return
@@ -229,7 +242,11 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       if (!save()) return
       const value = await beforeAbort(signal, async () => {
         authorize()
-        const request = { routeId: p.modelId, signal, authorize }
+        // A foreground request may hold the shared LLM queue for a while.
+        // Require fresh Telegram polling again when this request reaches it.
+        const request = { routeId: p.modelId, signal, authorize, beforeSend() {
+          if (!online()) throw new Error('offline')
+        } }
         if (reading) {
           const [source] = await llmClient.lookupRemote({
             ...request, web: { kind: 'read', value: p.url }, summarize: false,
@@ -259,7 +276,10 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       else if (p.status === 'working') {
         if (error?.code === 'project_usage') Object.assign(p, { status: 'failed', reason: 'usage' })
         else interrupted(p, 'failure')
-      } else Object.assign(p, { status: 'paused', reason: 'access' })
+        p.alert = !signal.aborted && online() && allowed(p)
+        p.next = nowFn() + 2000
+      } else if (p.alert) p.alert = false
+      else Object.assign(p, { status: 'paused', reason: 'access' })
       save()
     }
   }
@@ -268,9 +288,10 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     clean()
     if (closed || fault || job || !online()) return
     const p = data.active
-    if (!p || !['queue', 'notice'].includes(p.status) || p.next > nowFn()) return
+    if (!p || (!p.alert && !['queue', 'notice'].includes(p.status)) || p.next > nowFn()) return
     if (p.window <= nowFn() || !allowed(p)) {
-      Object.assign(p, { status: 'paused', reason: p.window <= nowFn() ? 'timeout' : 'access' })
+      if (p.alert) p.alert = false
+      else Object.assign(p, { status: 'paused', reason: p.window <= nowFn() ? 'timeout' : 'access' })
       save()
       return
     }
@@ -282,13 +303,14 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     handle, tick, suspend,
     summary() {
       clean()
-      if (fault) return failed
+      if (closed || fault) return failed
       return data.active && !allowed(data.active) ? 'На паузе' : summary(data.active)
     },
     close(revoke) {
       closed = true
       suspend()
       draft = null
+      data = null
       try { if (revoke) storage.clear() } finally { storage.close() }
     },
   }

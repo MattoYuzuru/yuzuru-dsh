@@ -273,7 +273,7 @@ export class TelegramRemote {
         ...(!fresh && { text: 'Откройте свежее меню через /start' }),
       }).catch(() => {});
       if (!fresh) return;
-      if (!entry.command.preserve) this.#buttons.delete(cb.data);
+      if (!entry.command.preserve || entry.command.once) this.#buttons.delete(cb.data);
       return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id);
     }
     const text = this.scrub(msg.text ?? msg.caption).trim();
