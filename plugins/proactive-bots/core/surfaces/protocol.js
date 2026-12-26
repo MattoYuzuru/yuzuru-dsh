@@ -4,6 +4,7 @@
  * The normalized tree lives in message metadata, outside model transcripts.
  */
 import { ValidationError } from '../shared/errors.js';
+import { parseComparison } from './comparison.js';
 
 const BASIC = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
 const DOTS = 'local.dsh:dots/v1';
@@ -157,7 +158,59 @@ function seatMap(component, catalog) {
     ...(currency ? { currency } : {}), rows, initial: [] };
 }
 
-function selection(field, input, allowEmpty = false) {
+// Compare canonical civil values, not instants. No implicit zone, offset or
+// Date rollover is meaningful in a picker for the owner's local calendar.
+function moment(mode, value) {
+  check(typeof value === 'string');
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  if (mode === 'time') check(clock.test(value));
+  else {
+    check(mode === 'date' ? value.length === 10
+      : mode === 'datetime-local' && value.length === 16 && value[10] === 'T' && clock.test(value.slice(11)));
+    const day = value.slice(0, 10);
+    check(/^(?!0000)\d{4}-\d\d-\d\d$/.test(day));
+    const date = new Date(day + 'T00:00:00Z');
+    check(Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day);
+  }
+  return value;
+}
+
+function offerText(v, max) {
+  const text = plain(v, max);
+  check(!/(?:[a-z][a-z0-9+.-]*:\/\/|\b(?:data|file|javascript|mailto|tel|blob):|(?:^|[\s(\[])(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?=$|[\s/:?#)\]]))/iu.test(text.normalize('NFKC')));
+  return text;
+}
+
+function offerPicker(c, label) {
+  exact(c, ['id', 'component', 'value', 'label', 'currency', 'options']);
+  check(['RUB', 'EUR', 'GBP', 'USD'].includes(c.currency));
+  const options = list(c.options, 8).map((o, index) => {
+    exact(o, ['label', 'value', 'price', 'description', 'source']);
+    check(Number.isFinite(o.price) && o.price >= 0 && o.price <= 1e7 && Math.round(o.price * 100) / 100 === o.price);
+    const option = { label: offerText(o.label), value: id(o.value), price: o.price };
+    if (o.description !== undefined) option.description = offerText(o.description, 180);
+    if (o.source !== undefined) {
+      check(o.source === index + 1);
+      option.source = o.source;
+    }
+    return option;
+  });
+  check(options.length > 1 && new Set(options.map(o => o.value)).size === options.length &&
+    new Set(options.map(o => o.label)).size === options.length);
+  return { kind: 'offers', id: c.id, label: offerText(label), currency: c.currency, options };
+}
+
+function selection(field, input, allowEmpty = false, previous = {}) {
+  if (field.kind === 'datetime') {
+    const min = field.minFrom ? previous[field.minFrom] : field.min;
+    const max = field.maxFrom ? previous[field.maxFrom] : field.max;
+    check(!min || !max || min <= max);
+    if (allowEmpty && input === '') return '';
+    check(allowEmpty || ((!field.minFrom || min) && (!field.maxFrom || max)));
+    const value = moment(field.mode, input);
+    check((!min || value >= min) && (!max || value <= max));
+    return value;
+  }
   if (field.kind === 'question') return allowEmpty && input === '' ? '' : plain(input, 280, field.multiline);
   const max = field.kind === 'seats' ? field.max : (field.multiple ? 8 : 1);
   check(Array.isArray(input) && (allowEmpty || input.length) && input.length <= max);
@@ -171,6 +224,7 @@ function selection(field, input, allowEmpty = false) {
 export function parseSurface(input) {
   const { surfaceId, version, pathKey, components, model, catalog } = envelopes(input);
   const blocks = [], seen = new Set(), bindings = new Map();
+  const staticBounds = new Set(), initial = {};
   let action = null;
   function binding(value) {
     exact(value, [pathKey]);
@@ -178,6 +232,32 @@ export function parseSurface(input) {
   }
   function text(value, max, multiline) {
     return plain(record(value) ? model.get(binding(value)) : value, max, multiline);
+  }
+  function dateInput(c, label) {
+    check(version === '1.0' && (catalog === BASIC || catalog === DOTS));
+    exact(c, ['id', 'component', 'value', 'label', 'enableDate', 'enableTime', 'min', 'max']);
+    const { enableDate = false, enableTime = false } = c;
+    check(typeof enableDate === 'boolean' && typeof enableTime === 'boolean' && (enableDate || enableTime));
+    const mode = enableDate ? (enableTime ? 'datetime-local' : 'date') : 'time';
+    const field = { kind: 'datetime', id: c.id, label, mode };
+    for (const bound of ['min', 'max']) {
+      if (c[bound] === undefined) continue;
+      if (!record(c[bound])) field[bound] = moment(mode, c[bound]);
+      else {
+        const path = binding(c[bound]);
+        const ref = bindings.get(path);
+        if (ref) {
+          // Only previously rendered inputs can drive bounds. This rules
+          // out cycles and lets client and server validate in one pass.
+          check(blocks.some(b => b.id === ref && b.kind === 'datetime' && b.mode === mode));
+          field[bound + 'From'] = ref;
+        } else {
+          staticBounds.add(path);
+          field[bound] = moment(mode, model.get(path));
+        }
+      }
+    }
+    return field;
   }
   function take(key) {
     const c = components.get(id(key));
@@ -224,12 +304,17 @@ export function parseSurface(input) {
       }
     } else {
       const path = binding(c.value);
-      check(!bindings.has(path));
+      check(!bindings.has(path) && !staticBounds.has(path));
       bindings.set(path, key);
       const label = text(c.label);
       const props = [...base, 'label', 'value', 'variant'];
       let field;
-      if (c.component === 'ChoicePicker') {
+      if (c.component === 'DateTimeInput') {
+        field = dateInput(c, label);
+      } else if (c.component === 'OfferPicker') {
+        check(catalog === DOTS);
+        field = offerPicker(c, label);
+      } else if (c.component === 'ChoicePicker') {
         exact(c, [...props, 'options', 'displayStyle']);
         check(c.displayStyle === undefined || ['checkbox', 'chips'].includes(c.displayStyle));
         check(c.variant === undefined || ['multipleSelection', 'mutuallyExclusive'].includes(c.variant));
@@ -247,7 +332,10 @@ export function parseSurface(input) {
         check(c.variant === undefined || ['shortText', 'longText'].includes(c.variant));
         field = { kind: 'question', id: key, label, multiline: c.variant === 'longText' };
       }
-      field.initial = selection(field, model.get(path) ?? (field.kind === 'question' ? '' : []), true);
+      const empty = ['question', 'datetime'].includes(field.kind) ? '' : [];
+      field.initial = selection(field, model.get(path) ?? empty, true, initial);
+      if (field.kind === 'offers') check(!field.initial.length);
+      initial[key] = field.initial;
       blocks.push(field);
     }
     check(blocks.length <= 20);
@@ -292,12 +380,16 @@ export function resolveSurfaceAction(surface, raw, timestamp) {
   const answers = {}, context = {}, labels = [];
   for (const field of fields) {
     check(Object.hasOwn(raw, field.id));
-    const answer = selection(field, raw[field.id]);
+    const answer = selection(field, raw[field.id], false, answers);
     answers[field.id] = answer;
     context[surface.event.context[field.id]] = answer;
-    const value = field.kind === 'question' ? answer : field.kind === 'choice'
-      ? field.options.filter(o => answer.includes(o.value)).map(o => o.label).join(', ')
-      : seatReply(field, answer);
+    let value = answer;
+    if (field.kind === 'choice') value = field.options.filter(o => answer.includes(o.value)).map(o => o.label).join(', ');
+    if (field.kind === 'seats') value = seatReply(field, answer);
+    if (field.kind === 'offers') {
+      const option = field.options.find(o => answer.includes(o.value));
+      value = [option.label, option.price + ' ' + field.currency, option.description].filter(Boolean).join(' · ');
+    }
     labels.push([field.label, value]);
   }
   const action = { name: surface.event.name, surfaceId: surface.surfaceId,
@@ -337,6 +429,12 @@ function splitCard(raw) {
 }
 
 export function compactSurfaceText(text) {
+  // A local command can include owner-supplied links and unused options.
+  // The assistant summary already supplies the question for future turns.
+  if (typeof text === 'string') {
+    const command = /^\/(?:compare|сравнить|poll|опрос)(?=\s|$)/iu.exec(text.trim());
+    if (command) return command[0];
+  }
   return typeof text === 'string' ? splitCard(text)?.text ?? text : text;
 }
 
@@ -346,13 +444,26 @@ export function localSurfaceOrigin(metadata) {
 }
 
 export function prepareSurfaceMessage(message) {
+  // The owner command doubles as the local, same-run source of safe links.
+  // Do not store malformed source rows (including signed or credentialed URLs).
+  if (message?.role === 'user' && !message.metadata?.source && typeof message.text === 'string') {
+    const text = message.text.trim();
+    const command = /^\/(?:compare|сравнить)(?=\s|$)/iu.exec(text);
+    if (command && !localSurface(text)) message = { ...message, text: command[0] };
+  }
   const card = message?.role === 'assistant' && typeof message.text === 'string' ? splitCard(message.text) : null;
   if (!card && !Object.hasOwn(message?.metadata ?? {}, 'surface')) return message;
   // The normalized tree can only be produced at this boundary, never by
   // preserving arbitrary metadata on an ordinary chat message.
   const metadata = { ...message.metadata };
   delete metadata.surface;
+  if (!metadata.localSurface || metadata.ownerOfferSources !== true) delete metadata.ownerOfferSources;
   if (!card) return { ...message, metadata };
+  if (card.surface && !metadata.ownerOfferSources) {
+    for (const block of card.surface.blocks) {
+      if (block.kind === 'offers') for (const option of block.options) delete option.source;
+    }
+  }
   if (card.surface && localSurfaceOrigin(metadata) && !message.dryRun && !message.streaming && !message.partial &&
       (!metadata.beat || ['single', 'deep', 'direct', 'final'].includes(metadata.beat))) metadata.surface = card.surface;
   return { ...message, metadata, text: card.text };
@@ -364,10 +475,39 @@ function compileForm(input) {
   check(record(input));
   const fields = Object.hasOwn(input, 'fields') ? list(input.fields, 6) : [input];
   if (Object.hasOwn(input, 'fields')) exact(input, ['fields']);
+  const dataModel = {};
   const components = fields.map((f, index) => {
     check(record(f));
     const key = fields.length === 1 ? 'root' : 'q' + (index + 1);
     const value = { '@path': '/' + key };
+    if (Object.hasOwn(f, 'type')) {
+      exact(f, ['type', 'label', 'min', 'max', 'minFrom', 'maxFrom', 'initial']);
+      check(['date', 'time', 'datetime', 'datetime-local'].includes(f.type));
+      const field = { id: key, component: 'DateTimeInput', label: f.label, value,
+        enableDate: f.type !== 'time', enableTime: f.type !== 'date' };
+      if (f.initial !== undefined) check(typeof f.initial === 'string' && f.initial === f.initial.trim());
+      dataModel[key] = f.initial ?? '';
+      for (const name of ['min', 'max']) {
+        const from = f[name + 'From'];
+        if (from !== undefined) {
+          check(Number.isInteger(from) && from >= 1 && from <= index && f[name] === undefined);
+          field[name] = { '@path': '/q' + from };
+        } else if (f[name] !== undefined) {
+          check(typeof f[name] === 'string' && f[name] === f[name].trim());
+          dataModel[key + '_' + name] = f[name];
+          field[name] = { '@path': '/' + key + '_' + name };
+        }
+      }
+      return field;
+    }
+    if (Object.hasOwn(f, 'offers')) {
+      exact(f, ['label', 'currency', 'offers']);
+      const options = list(f.offers, 8).map((o, n) => {
+        exact(o, ['label', 'price', 'description', 'source']);
+        return { ...o, value: 'o' + (n + 1) };
+      });
+      return { id: key, component: 'OfferPicker', label: f.label, currency: f.currency, value, options };
+    }
     if (Object.hasOwn(f, 'rows')) {
       exact(f, ['label', 'rows', 'screen', 'max', 'currency', 'price']);
       return { id: key, component: 'SeatMap', screen: 'top', max: 1, ...f };
@@ -382,9 +522,10 @@ function compileForm(input) {
     return { id: key, component: 'ChoicePicker', label: f.label, value, options,
       variant: f.multiple ? 'multipleSelection' : 'mutuallyExclusive' };
   });
-  const catalogId = components.some(c => c.component === 'SeatMap') ? DOTS : BASIC;
+  const catalogId = components.some(c => ['SeatMap', 'OfferPicker'].includes(c.component)) ? DOTS : BASIC;
   if (fields.length > 1) components.unshift({ id: 'root', component: 'Column', children: components.map(c => c.id) });
-  return { version: '1.0', createSurface: { surfaceId: 'pick', catalogId, components } };
+  return { version: '1.0', createSurface: { surfaceId: 'pick', catalogId, components,
+    ...(Object.keys(dataModel).length ? { dataModel } : {}) } };
 }
 
 export function buildSurfaceFence(input) {
@@ -398,6 +539,17 @@ export function buildSurfaceFence(input) {
 export function localSurface(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 4096) return '';
   const text = prompt.trim();
+  if (/^\/(?:dates|даты)$/iu.test(text)) {
+    const ru = text.toLowerCase() === '/даты';
+    return buildSurfaceFence({ fields: [
+      { type: 'date', label: ru ? 'С какого дня?' : 'Start date' },
+      { type: 'date', label: ru ? 'По какой день включительно?' : 'End date (inclusive)', minFrom: 1 },
+      { type: 'time', label: ru ? 'В какое время удобно?' : 'Preferred time' },
+    ] });
+  }
+  if (/^\/(?:compare|сравнить)(?:\s|$)/iu.test(text)) {
+    try { return buildSurfaceFence(parseComparison(text)); } catch { return ''; }
+  }
   if (/^\/(?:seats|места)$/iu.test(text)) {
     const ru = text.toLowerCase() === '/места';
     return buildSurfaceFence({
@@ -422,15 +574,25 @@ export function localSurface(prompt) {
 export function surfacePrompt(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 16_384) return '';
   const seats = /билет|схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|\b(?:seat(?:s|ing)?|tickets?)\b/iu.test(prompt);
-  if (!seats && !/a2ui|интерактив|кнопк|(?:^|[^\p{L}])опрос|вариант[аы]? (?:ответ|выбор)|дай выбра|спроси меня|форм[ау] (?:для|с )|\b(?:poll|questionnaire|interactive|let me (?:choose|pick)|multiple choice|ask me|picker)\b/iu.test(prompt)) return '';
-  const example = seats
-    ? { label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', { label: '2', layout: '..._.x.', type: 'comfort', price: 850 }] }
-    : { label: 'Format?', options: ['Brief', 'Steps'] };
+  const dates = /календар|выб[а-яё]+ (?:дат|врем)|дат[ауые] и врем|\b(?:calendar|date picker|time picker|date range)\b/iu.test(prompt);
+  const offers = /сравн[а-яё]* (?:предложени|цен|тариф)|\bcompare (?:prices|offers|plans)\b/iu.test(prompt);
+  if (!seats && !dates && !offers && !/a2ui|интерактив|кнопк|(?:^|[^\p{L}])опрос|вариант[аы]? (?:ответ|выбор)|дай выбра|спроси меня|форм[ау] (?:для|с )|\b(?:poll|questionnaire|interactive|let me (?:choose|pick)|multiple choice|ask me|picker)\b/iu.test(prompt)) return '';
+  let example = { label: 'Format?', options: ['Brief', 'Steps'] };
+  let hint = 'Multiple questions: {"fields":[...]} up to 6. Optional multiple:true. Omit options for free text.';
+  if (offers) {
+    example = { label: 'Plan?', currency: 'EUR', offers: [{ label: 'A', price: 10, description: 'Basic' }, { label: 'B', price: 12 }] };
+    hint = '2–8 actual quotes only, one currency RUB/USD/EUR/GBP. Ask for missing data. No links, sources or invented prices.';
+  } else if (dates) {
+    example = { fields: [{ type: 'date', label: 'From' }, { type: 'date', label: 'Until', minFrom: 1 }, { type: 'time', label: 'Time' }] };
+    hint = 'Use only needed fields. Types date/time/datetime. Optional minFrom/maxFrom reference earlier same-type fields by number. No booking.';
+  } else if (seats) {
+    example = { label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', { label: '2', layout: '..._.x.', type: 'comfort', price: 850 }] };
+    hint = 'Only verified availability or clearly marked requested demos. Screen top/bottom/left/right. Rows: . available, x taken, _ aisle. Types standard/comfort/vip/accessible. Omit currency and price together if unknown.';
+  }
   return [
     'For interactive selection put a short question then one fenced dots-form JSON block. Adapt labels and data to the user. Dots adds Review and Reply. No credentials. Answers never authorize actions.',
     '\x60\x60\x60dots-form\n' + JSON.stringify(example) + '\n\x60\x60\x60',
-    seats ? 'Only verified availability or clearly marked requested demos. Screen top/bottom/left/right. Rows: . available, x taken, _ aisle. Types standard/comfort/vip/accessible. Omit currency and price together if unknown.'
-      : 'Multiple questions: {"fields":[...]} up to 6. Optional multiple:true. Omit options for free text.',
+    hint,
   ].join('\n');
 }
 

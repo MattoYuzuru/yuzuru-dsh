@@ -3433,6 +3433,7 @@
       style.textContent = [
         CSS,
         typeof DOTS_SURFACE_CARD_CSS === 'string' ? DOTS_SURFACE_CARD_CSS : '',
+        typeof DOTS_OFFER_CSS === 'string' ? DOTS_OFFER_CSS : '',
         typeof DOTS_TODAY_CSS === 'string' ? DOTS_TODAY_CSS : '',
         typeof DOTS_SETTINGS_CSS === 'string' ? DOTS_SETTINGS_CSS : '',
         typeof DOTS_PRESET_CSS === 'string' ? DOTS_PRESET_CSS : '',

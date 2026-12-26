@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { seedGallery } from './scenario.mjs';
+import { exerciseForms } from './forms.mjs';
 
 function enter(page, el, value) {
   const { w } = page;
@@ -163,6 +164,7 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
   } finally { quiz.close(); }
 
   await exerciseCommands({ stats, mount, until, countProviderCalls, commands, requests });
+  if (commands) await exerciseForms({ stats, mount, until, countProviderCalls, requests, runtime, enter });
 
   const presets = mount('?lang=ru&view=presets');
   try {

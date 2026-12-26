@@ -126,6 +126,8 @@
       return [
         { title: tr('Choose an answer', 'Выбор ответа'), code: tr('/poll How much detail? | Brief | Step by step', '/опрос Как ответить? | Кратко | По шагам') },
         { title: tr('Demo seating plan', 'Пример схемы зала'), code: tr('/seats', '/места') },
+        { title: tr('Dates and time', 'Даты и время'), code: tr('/dates', '/даты') },
+        { title: tr('Compare prices', 'Сравнить цены'), code: tr('/compare Demo · Plans\nStarter | 10 USD | 5 GB\nPlus | 15 USD | 20 GB', '/сравнить Пример · Тарифы\nСтарт | 300 RUB | 5 ГБ\nПлюс | 500 RUB | 20 ГБ') },
       ];
     }
 
@@ -136,6 +138,8 @@
         h('div', null, tr('Ask for clickable options or type / in a Dots chat to insert a local example. You can edit the question and answers before sending.',
           'Попросите бота показать варианты с кнопками или введите / в чате Dots, чтобы вставить пример. Перед отправкой можно изменить вопрос и ответы.')),
         ...dotsSurfaceExamples(t).map(({ title, code }) => h(MarkdownCodeBlock, { key: code, lang: title, code, t })),
+        h('div', null, tr('Compare 2–8 offers in one currency. To check a source later, add | and a short public HTTPS link after the description. Leave out passwords, tokens and URL parameters.',
+          'Для сравнения укажите 2–8 предложений в одной валюте. Чтобы вернуться к источнику, добавьте после описания знак | и короткую публичную HTTPS-ссылку без паролей, ключей и параметров.')),
         h('div', { className: 'dots-hint' }, tr('Review and edit your selection before sending it. The bot receives your answer as a message. This does not reserve seats or authorize a payment.',
           'Проверьте выбор перед отправкой. Бот получит ответ в чате. Билеты не бронируются, деньги не списываются.')));
     }
