@@ -138,8 +138,37 @@ export function createFeature(services = {}, overrides = {}) {
     }
     if (s.events.length >= 120) s.bridge?.send({ cmd: 'stop' });
   }
+  function suggest(s, selected, signal) {
+    if (!s.onDevice || !s.bridge || s.mode !== 'local') throw denied();
+    const evidence = JSON.stringify(selected.map(i => s.events[i]));
+    const request = randomUUID();
+    const payload = { cmd:'suggest', request, evidence };
+    if (Buffer.byteLength(evidence) > 5600 || Buffer.byteLength(JSON.stringify(payload)) > 8192) {
+      throw new ValidationError('dive_shorter');
+    }
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const fail = () => reject(new ValidationError('dive_analysis'));
+      signal.addEventListener('abort', fail, { once:true });
+      s.pending = { request, fail, finish(raw) {
+        const notes = Array.isArray(raw) ? raw.slice(0, 10)
+          .map(note => safeText(note, 240, services.redactor)).filter(note => note && !sensitive.test(note)) : [];
+        if (notes.length) resolve({ notes }); else fail();
+      } };
+      s.bridge.send(payload);
+    }).finally(() => {
+      if (s.pending?.request === request) {
+        signal.removeEventListener('abort', s.pending.fail);
+        s.pending = null;
+      }
+    });
+  }
   function receive(s, msg) {
-    if (!isCurrent(s) || s.phase === 'review') return;
+    if (!isCurrent(s)) return;
+    if (s.phase === 'review') {
+      if (msg?.kind === 'suggestions' && s.pending && msg.request === s.pending.request) s.pending.finish(msg.notes);
+      return;
+    }
     if (msg?.kind === 'frame') { frame(s, msg); return; }
     if (msg?.kind !== 'state' || ![...ACTIVE.slice(1), ...END].includes(msg.phase)) return;
     if (msg.phase === 'idle' && s.phase === 'starting' && s.source) return; // configuration ack
@@ -154,6 +183,7 @@ export function createFeature(services = {}, overrides = {}) {
     s.phase = msg.phase;
     s.reason = REASONS.includes(msg.reason) ? msg.reason : '';
     if (s.phase === 'review') {
+      s.onDevice = msg.onDevice === true && s.mode === 'local' && s.source !== 'snapshot';
       expire(s, s.source === 'snapshot' ? 120000 : 600000);
       if (s.source === 'snapshot') { s.bridge?.close(); s.bridge = null; }
     } else if (END.includes(s.phase)) {
@@ -191,6 +221,7 @@ export function createFeature(services = {}, overrides = {}) {
         onClose: failed => {
           if (!isCurrent(s)) return;
           s.bridge = null;
+          s.pending?.fail();
           if (['review', 'blocked'].includes(s.phase)) return;
           if (!failed) return stop(s);
           erase(s);
@@ -263,6 +294,7 @@ export function createFeature(services = {}, overrides = {}) {
         const note = safeText(body.note, 300, services.redactor);
         if (!note || sensitive.test(note) || s.events.length >= 120) throw invalid();
         s.events.push({ kind: 'note', atMs: now() - s.startedAt, note, labels: [], app: '' });
+        s.bridge?.send({ cmd: 'note' });
         if (s.events.length >= 120) s.bridge?.send({ cmd: 'stop' });
         return metadata();
       }
@@ -271,7 +303,7 @@ export function createFeature(services = {}, overrides = {}) {
         const details = await analysisRoute(services, bot, s.mode);
         check(s);
         return {
-          ...metadata(), route: details?.label ?? null,
+          ...metadata(), route: details?.label ?? null, onDevice: !!s.onDevice && !!s.bridge,
           events: s.events.map((e, i) => ({ ...e, labels: [...e.labels], ...(s.pictures.has(i) ? { jpeg: s.pictures.get(i) } : {}) })),
         };
       }
@@ -280,10 +312,12 @@ export function createFeature(services = {}, overrides = {}) {
       const selected = selection(body, s);
       const bound = signal ? AbortSignal.any([signal, s.abort.signal]) : s.abort.signal;
       if (action === 'analyze') {
-        if (!selected.length || body.consent !== true || s.mode === 'local') throw denied();
+        if (!selected.length || body.consent !== true) throw denied();
         s.analyzing = true;
         try {
-          const result = await analyze(services, bot, s, selected, body.route, AbortSignal.any([bound, AbortSignal.timeout(90000)]));
+          const deadline = AbortSignal.any([bound, AbortSignal.timeout(90000)]);
+          const result = s.mode === 'local' ? await suggest(s, selected, deadline)
+            : await analyze(services, bot, s, selected, body.route, deadline);
           check(s);
           return result;
         } finally { s.analyzing = false; }

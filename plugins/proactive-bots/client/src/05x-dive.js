@@ -34,6 +34,7 @@
         case 'dive_route': return tr('The model changed or is unavailable. Reopen review to verify the route.', 'Модель изменилась или недоступна. Откройте проверку заново.');
         case 'dive_budget': return tr('The current spending limits do not allow this analysis.', 'Анализ превышает лимит расходов.');
         case 'dive_selection': return tr('Select up to 24 short steps. Cloud vision needs a frame.', 'Выберите до 24 коротких шагов. Для облачного анализа нужен кадр.');
+        case 'dive_shorter': return tr('Select fewer steps for the on-device model.', 'Выберите меньше шагов для модели на Mac.');
         case 'dive_analysis': return tr('The model returned no usable steps. Continue with local analysis.', 'Модель не вернула подходящие шаги. Доступен локальный разбор.');
         case 'dive_input': return tr('Check the length and remove personal data, links and secrets.', 'Проверьте длину. Уберите личные данные, ссылки и секреты.');
         default: return err?.status === 409
@@ -204,7 +205,7 @@
         return () => { open = false; };
       }, [store, session.id, attempt]);
       const analyze = async () => {
-        if (analyzing || !consent) return;
+        if (analyzing || (!consent && !data.onDevice)) return;
         setAnalyzing(true);
         setError('');
         try {
@@ -238,6 +239,9 @@
                 h('div', null, event.note || event.labels.join(' · ') || tr('No readable text', 'Без текста')),
                 event.jpeg && h('img', { alt: tr('Selected window frame', 'Кадр выбранного окна'), src: 'data:image/jpeg;base64,' + event.jpeg,
                   style: { display: 'block', marginTop: 6, maxWidth: '100%', borderRadius: 6 } }))))),
+          data.onDevice && diveButton(analyzing ? tr('Analyzing…', 'Разбираю…') :
+            tr('Suggest steps on this Mac with Apple Intelligence', 'Предложить шаги на Mac с Apple Intelligence'), analyze,
+            { icon:'cpu', disabled: busy || analyzing || !selected.length }),
           session.mode !== 'local' && (data.route ? h('div', { style: diveStack },
             h('label', { style: { ...diveRow, flexWrap: 'nowrap', fontSize: 12, overflowWrap: 'anywhere' } },
               h('input', { type: 'checkbox', checked: consent, disabled: analyzing, onChange: e => setConsent(e.target.checked) }),

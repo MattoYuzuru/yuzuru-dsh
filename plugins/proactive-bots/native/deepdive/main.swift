@@ -27,6 +27,7 @@ func send(_ message: [String: Any]) {
     private var multiple = false
     private var graceUntil = Date()
     private var idleTicks = 0
+    private var workingSince: Date?
     private var pendingMark = false
     private let standalone: Bool
 
@@ -66,8 +67,9 @@ func send(_ message: [String: Any]) {
 
     private func push(_ reason: String = "") {
         if !standalone {
+            let suggestions = state.phase == "review" && mode == "local" && state.source != "snapshot" && LocalSuggestion.supported(state.language)
             send(["kind":"state", "phase":state.phase, "source":state.source, "count":state.count,
-                  "manual":state.manual, "reason":reason, "seconds":state.seconds])
+                  "manual":state.manual, "reason":reason, "seconds":state.seconds, "onDevice":suggestions])
         }
         reflow()
     }
@@ -77,6 +79,7 @@ func send(_ message: [String: Any]) {
         pendingMark = false
         job?.cancel()
         job = nil
+        workingSince = nil
         selection?.close()
         selection = nil
         openPanel?.cancel(nil)
@@ -111,6 +114,9 @@ func send(_ message: [String: Any]) {
         if state.phase != "picking" && !island.panel.isVisible { finish("idle", "hidden"); return }
         if elapsed != lastTimer {
             state.seconds = elapsed
+            if let workingSince, Date().timeIntervalSince(workingSince) >= 1.5 {
+                state.message = state.t("Recognizing text on this Mac…", "Распознаю текст на Mac…")
+            }
             lastTimer = elapsed
             reflow()
         }
@@ -146,6 +152,21 @@ func send(_ message: [String: Any]) {
         case "mark":
             guard state.live, state.source == "window" else { return }
             if job == nil { sample(mark: true) } else { pendingMark = true }
+        case "note":
+            guard state.source == "window" && (state.live || state.phase == "paused") else { return }
+            state.count += 1
+            if state.count >= 120 { finish("review", "limit") } else { reflow() }
+        case "suggest":
+            guard state.phase == "review", mode == "local", state.source != "snapshot",
+                  let request = data["request"] as? String, let text = data["evidence"] as? String,
+                  text.utf8.count <= 5600 else { return }
+            job?.cancel()
+            job = Task {
+                let notes = (try? await LocalSuggestion.generate(text, language: state.language)) ?? []
+                guard !Task.isCancelled else { return }
+                let safe = notes.filter { $0.count <= 240 && !Guardrail.sensitive($0, exclusions: exclusions) }
+                send(["kind":"suggestions", "request":request, "notes":safe])
+            }
         case "pause": pause()
         case "resume":
             guard state.phase == "paused", filter != nil else { return }
@@ -170,6 +191,8 @@ func send(_ message: [String: Any]) {
         job?.cancel()
         job = nil
         pendingMark = false
+        workingSince = nil
+        state.message = ""
         state.phase = "paused"
         island.expanded = true
         push()
@@ -227,6 +250,7 @@ func send(_ message: [String: Any]) {
         let app = (owner ?? filter.includedWindows.first)?.owningApplication?.applicationName ?? "App"
         let time = Int(Date().timeIntervalSince(started) * 1000)
         nextSample = Date().addingTimeInterval(2)
+        workingSince = Date()
         job = Task {
             do {
                 let frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: mode == "cloud" && state.source != "snapshot", multiple: multiple)
@@ -247,6 +271,7 @@ func send(_ message: [String: Any]) {
         started = Date()
         state.phase = "recording"
         push()
+        workingSince = Date()
         job = Task { [self] in
             do {
                 try await VisionAnalysis.video(url, exclusions: exclusions, picture: mode == "cloud") { [weak self] frame, atMs in
@@ -267,6 +292,8 @@ func send(_ message: [String: Any]) {
 
     private func accept(_ frame: Sample, app: String, atMs: Int, mark: Bool) {
         guard state.live else { return }
+        state.message = ""
+        workingSince = nil
         let fresh = frame.labels.filter { !previous.contains($0) }
         previous = frame.labels
         if !mark && fresh.isEmpty { return }

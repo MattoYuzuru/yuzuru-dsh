@@ -1,0 +1,86 @@
+// Synthetic, local-only AVFoundation -> Vision fixture. No window, display,
+// input device, permission request, network or owner-supplied media.
+import AppKit
+import AVFoundation
+
+enum FixtureFailure: Error { case writer, buffer, privacy, missing }
+
+@main struct DeepDiveNativeExercise {
+    static let captions = ["Find report", "Filter records", "Review result", "Export PDF",
+                           "Найти отчёт", "Фильтр по месяцу", "Проверить итог", "Экспорт в PDF"]
+    static let width = 1260, height = 720
+
+    @MainActor static func movie(at url: URL, words: [String]) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+        ])
+        let source = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { throw FixtureFailure.writer }
+        writer.startSession(atSourceTime: .zero)
+        for (index, word) in words.enumerated() {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw FixtureFailure.writer }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            var buffer: CVPixelBuffer?
+            guard let pool = source.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { throw FixtureFailure.buffer }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            guard let cg = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
+                                     bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+                throw FixtureFailure.buffer
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
+            NSColor.white.setFill()
+            NSRect(x:0, y:0, width:width, height:height).fill()
+            NSColor(srgbRed:0.91, green:0.94, blue:0.99, alpha:1).setFill()
+            NSBezierPath(roundedRect:NSRect(x:68,y:286,width:1120,height:146),xRadius:18,yRadius:18).fill()
+            ("Reports" as NSString).draw(at: NSPoint(x:80,y:585), withAttributes: [.font:NSFont.systemFont(ofSize:42), .foregroundColor:NSColor.black])
+            (word as NSString).draw(at: NSPoint(x:118,y:327), withAttributes: [.font:NSFont.systemFont(ofSize:56,weight:.medium), .foregroundColor:NSColor.black])
+            NSGraphicsContext.restoreGraphicsState()
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard source.append(buffer, withPresentationTime: CMTime(seconds: Double(index), preferredTimescale: 600)) else { throw FixtureFailure.writer }
+        }
+        writer.endSession(atSourceTime: CMTime(seconds: Double(words.count), preferredTimescale: 600))
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw FixtureFailure.writer }
+    }
+
+    @MainActor static func main() async throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let dir = URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let good = dir.appendingPathComponent("fixture.mov")
+        let privateScreen = dir.appendingPathComponent("protected.mov")
+        try await movie(at:good, words:captions)
+        try await movie(at:privateScreen, words:["Password"])
+        var samples = [[String:Any]]()
+        let start = Date()
+        var last = start
+        try await VisionAnalysis.video(good, exclusions: [], picture: false) { sample, atMs in
+            let now = Date()
+            samples.append(["labels":sample.labels, "hasPhoto":sample.jpeg != nil, "atMs":atMs,
+                            "durationMs":Int(now.timeIntervalSince(last) * 1000)])
+            last = now
+        }
+        var leaked = false, blocked = false
+        do {
+            try await VisionAnalysis.video(privateScreen, exclusions: [], picture: true) { _,_ in leaked = true }
+        } catch AnalysisError.sensitive { blocked = true }
+        guard !leaked && blocked else { throw FixtureFailure.privacy }
+        guard samples.count == captions.count else { throw FixtureFailure.missing }
+        let output:[String:Any] = ["frames":samples, "privateScreenBlocked":blocked, "samplingMs":Int(last.timeIntervalSince(start) * 1000)]
+        let result = try JSONSerialization.data(withJSONObject:output)
+        FileHandle.standardOutput.write(result)
+    }
+}
