@@ -87,7 +87,11 @@ async function fixture(t) {
       const reply = result => ws.sendJson({ id, result })
       state.methods.push(method)
       if (method === 'Browser.getBrowserCommandLine') return reply({ arguments: state.args || profileArgs })
-      if (method === 'Target.createTarget') { state.open++; return reply({ targetId: 'owned' }) }
+      if (method === 'Target.createTarget') {
+        state.open++
+        if (state.holdCreate) return state.holdCreate.resolve(() => reply({ targetId: 'owned' }))
+        return reply({ targetId: 'owned' })
+      }
       if (method === 'Target.closeTarget') {
         assert.equal(params.targetId, 'owned')
         state.closed++
@@ -280,4 +284,20 @@ test('authenticated control requires a fresh operator-bound page, one-use approv
   }
   assert.equal(state.clicks, 1)
   assert.equal(state.open, state.closed)
+})
+
+test('cancel after Chrome created a tab but before its acknowledgement closes the tab without navigation', async t => {
+  const { call, state } = await fixture(t)
+  const controller = new AbortController()
+  state.holdCreate = Promise.withResolvers()
+  const run = call(probe, controller.signal)
+  const acknowledge = await state.holdCreate.promise
+  controller.abort()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  acknowledge()
+  assert.equal((await run).status, 504)
+  assert.equal(state.open, 1)
+  assert.equal(state.closed, 1)
+  assert.ok(!state.methods.includes('Target.attachToTarget'))
+  assert.ok(!state.methods.includes('Page.navigate'))
 })

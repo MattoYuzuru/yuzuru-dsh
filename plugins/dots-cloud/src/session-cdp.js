@@ -112,7 +112,15 @@ export async function readDedicatedPage({ target, policy: profile, addresses, pr
     for (const waiter of pending.values()) waiter.reject(stopped)
     pending.clear()
   }
-  const abort = () => halt(failure())
+  // The target may already exist in Chrome even if its ID has not arrived.
+  // Wait briefly for that one reply on cancel, so finally can close its tab.
+  let creating = false, creationGrace
+  const abort = () => {
+    if (creating && ws.isOpen) {
+      stopped ||= failure()
+      creationGrace ??= setTimeout(() => halt(stopped), 500)
+    } else halt(failure())
+  }
   signal.addEventListener('abort', abort, { once: true })
   ws.once('close', abort)
   function send(method, params = {}, sessionId) {
@@ -173,8 +181,15 @@ export async function readDedicatedPage({ target, policy: profile, addresses, pr
     const command = await send('Browser.getBrowserCommandLine')
     verifyProcess(command.arguments, profile, addresses, target.hostname)
     check()
-    const created = await send('Target.createTarget', { url: 'about:blank', background: true })
-    targetId = created.targetId
+    creating = true
+    try {
+      const created = await send('Target.createTarget', { url: 'about:blank', background: true })
+      targetId = created.targetId
+    } finally {
+      creating = false
+      clearTimeout(creationGrace)
+    }
+    signal.throwIfAborted()
     if (!targetId) deny()
     sessionId = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId
     if (!sessionId) deny()
