@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { requiresLiveSearch } from './chat-intent.js';
+import { boundedFindings, estimatedText } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../domain/defaults.js';
 import { createPrefixedId } from '../shared/ids.js';
@@ -165,6 +166,7 @@ export class LaneManager {
       botId: group.botId,
       originalPrompt: group.originalPrompt,
       status: group.status,
+      synthesizing: group.synthesizing === true,
       dryRun: group.dryRun,
       error: group.error ?? null,
       tainted: group.tainted,
@@ -182,6 +184,8 @@ export class LaneManager {
         status: l.status,
         route: l.route ? { provider: l.route.provider, model: l.route.model, reasoningEffort: l.route.reasoningEffort } : null,
         startedAtMs: l.startedAtMs ?? null,
+        queueMs: l.queueMs ?? null,
+        elapsedMs: l.elapsedMs ?? null,
         finishedAtMs: l.finishedAtMs ?? null,
         summary: l.summary ?? '',
         error: l.error ?? null,
@@ -488,10 +492,25 @@ export class LaneManager {
     } else {
       pool.active++;
     }
+    const telemetry = !group.dryRun && this.servicesRef?.features?.performance;
+    const start = Date.now();
+    const lane = options.lane;
+    let ok = false;
     try {
       signal.throwIfAborted();
-      return await this._runAdmitted(group, bot, options);
+      if (lane) {
+        lane.queueMs = Math.max(0, start - (lane.queuedAt ?? start));
+        telemetry?.elapsed?.('queue', lane.queueMs);
+      }
+      const result = await this._runAdmitted(group, bot, options);
+      ok = true;
+      return result;
     } finally {
+      const elapsed = Math.max(0, Date.now() - start);
+      if (lane) lane.elapsedMs = elapsed;
+      if ((this.servicesRef?.resetEpoch ?? 0) === group.startEpoch) {
+        telemetry?.elapsed?.(lane ? 'lane' : 'synthesis', elapsed, ok);
+      }
       const next = pool.queue.shift();
       if (next) next.resolve();
       else if (--pool.active === 0) this._workerPools.delete(bot.id);
@@ -507,7 +526,7 @@ export class LaneManager {
       route = this.modelRouter.resolveRoute({
         policy: { ...bot.modelRouting, pinnedRoute: route },
         userPinned, requiresTools: webRequired, tier: 'T2_DEEP_REASONER', taskDomain: 'research', prompt,
-        estimatedContextTokens: Math.max(4000, estimateTokensFromText(prompt)),
+        estimatedContextTokens: estimatedText(prompt) + 3600,
       })?.selected;
       if (lane) lane.route = route;
     }
@@ -521,17 +540,19 @@ export class LaneManager {
     signal.throwIfAborted();
     const runId = lane ? `${group.groupId}_L${lane.index}_${randomUUID().slice(0, 6)}`
       : `${group.groupId}_synth_s${group.steeringSeq}`;
-    if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + estimateTokensFromText(prompt)
+    const estimatedInput = estimatedText(prompt) + 1552 + 1536 * attachments.filter(a => a.kind === 'image').length;
+    const admittedTokens = estimatedInput + 2048;
+    if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.reservedTokens + admittedTokens
       > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)) throw new Error('Research token budget exhausted');
     const resv = reserveCashGuard(this.cashGuard, {
       route, policy: bot.modelRouting, userPinned, botId: bot.id, now: this.clock(),
       maxUsdPerRun: Math.max(0, (bot.governance?.budgets?.maxUsdPerRun ?? Infinity)
         - group.spentBeforeLaunch - group.metrics.totalUsd - group.reservedUsd),
       botHardCapDailyUsd: bot.governance?.budgets?.maxUsdPerDay,
-      inputTokens: Math.max(lane ? 4000 : 6000, estimateTokensFromText(prompt)),
-      outputTokens: lane ? 1500 : 2000,
+      inputTokens: estimatedInput, outputTokens: 2048,
     });
     if (!resv.allowed) throw new Error(`CashGuard blocked: ${resv.reason}`);
+    group.reservedTokens += admittedTokens;
     group.reservedUsd += resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
     let usd = 0;
     let releaseOnly = true;
@@ -541,6 +562,7 @@ export class LaneManager {
         if (!this._isGroupLive(group)) throw new Error('Group invalidated');
         const options = {
           bot, runId, parent, prompt, route, signal: childSignal, attachments,
+          purpose: lane ? 'lane' : 'synthesis',
           dryRun: group.dryRun, readOnly: true, webRequired, tainted: group.tainted,
         };
         if (isolated) return this.botRunner.invokeIsolatedWorker(options);
@@ -582,6 +604,7 @@ export class LaneManager {
       group.tainted ||= Boolean(webRequired || out?.tainted || out?.taintedByExternalInput);
       return text;
     } finally {
+      group.reservedTokens -= admittedTokens;
       group.reservedUsd -= resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
       settleCashGuard(this.cashGuard, {
         reservationId: resv.reservationId, provider: route.provider, usd, botId: bot.id, releaseOnly, now: this.clock(),
@@ -643,7 +666,7 @@ export class LaneManager {
     const header = isRu
       ? `**Итоги исследования (${completed.length}/${group.lanes.length} потоков)**`
       : `**Research Synthesis (${completed.length}/${group.lanes.length} lanes)**`;
-    const findings = completed.map(l => ({ index: l.index, title: l.title, findings: l.bodyMarkdown }));
+    const findings = boundedFindings(completed);
     const notes = group.steeringNotes.map(n => ({ target: n.laneId ?? 'group', instruction: n.instruction }));
     const prompt = [
       "Synthesize the parallel research findings below into one crisp, clear, executive Markdown answer in the user's language.",
@@ -687,6 +710,7 @@ export class LaneManager {
     attachments = [],
     maxParallel = 4,
     spentUsd = 0,
+    spentTokens = 0,
     dryRun = false,
     tainted = false,
     signal = null,
@@ -744,7 +768,7 @@ export class LaneManager {
       steeringSeq: 0,
       bot,
       ready: false,
-      reservedUsd: 0, spentBeforeLaunch: positive(spentUsd),
+      reservedUsd: 0, reservedTokens: positive(spentTokens), spentBeforeLaunch: positive(spentUsd),
       dryRun: Boolean(dryRun || bot.governance?.defaultMode === 'dry_run'),
       tainted: Boolean(tainted || attachments.length),
       steeringAttachments: [],
@@ -764,6 +788,7 @@ export class LaneManager {
     else signal?.addEventListener('abort', onAbort, { once: true });
     const unregisterKill = this.killSwitch?.registerRunController?.(groupId, bot.id, groupController);
 
+    for (const lane of group.lanes) lane.queuedAt = Date.now();
     group.progress = new ChatProgress(this, {
       botId: bot.id, runId: group.parentRunId, prompt: group.originalPrompt, group,
       dryRun: group.dryRun, live: () => group.status === 'running' && this._isGroupLive(group),
@@ -827,6 +852,7 @@ export class LaneManager {
           if (group.lanes.every(l => l.status === 'cancelled')) return cancelled();
           const revision = group.steeringSeq;
           group.synthesizing = true;
+          this._emitUpdated(group);
           if (group.lanes.some(l => l.status === 'completed')) group.progress.update('synthesis');
           try {
             synthesis = await Promise.race([
@@ -881,6 +907,10 @@ export class LaneManager {
         this._groupPromises.delete(groupId);
         group.steeringAttachments.length = 0;
         delete group.bot;
+        if (!group.dryRun && group.progress && (this.servicesRef?.resetEpoch ?? 0) === group.startEpoch) {
+          this.servicesRef?.features?.performance?.elapsed?.('silence',
+            group.progress.longestPause(this.clock().getTime() - group.progress.started));
+        }
         group.progress?.stop();
         delete group.progress;
         this._pruneGroups();
@@ -1075,6 +1105,7 @@ export class LaneManager {
     group.lanes.push(lane);
     if (!Array.isArray(group.pendingQueue)) group.pendingQueue = [];
     if (!group.queueIdleResolvers) group.queueIdleResolvers = new Set();
+    lane.queuedAt = Date.now();
     group.pendingQueue.push({ lane, bot, attachments });
     this._emitUpdated(group);
     this._pumpGroupQueue(group);

@@ -1279,7 +1279,7 @@ export class BotRunner {
       userPinned: Boolean(pin && pin.provider === route.provider && pin.model === route.model),
     })) throw new PolicyDeniedError('fleet_worker_route_forbidden');
     const soul = blind ? null : await this.repository?.getSoul?.(bot.id).catch(() => null);
-    const selfAwareness = blind || noTools || remoteChannel ? '' : await buildBotSelfAwarenessPrompt({
+    const selfAwareness = blind || purpose === 'lane' || purpose === 'synthesis' || noTools || remoteChannel ? '' : await buildBotSelfAwarenessPrompt({
       bot, route,
       services: this.servicesRef ?? { ctx: this.ctx, repository: this.repository, modelRouter: this.modelRouter },
       mode: 'chat',
@@ -1328,7 +1328,7 @@ export class BotRunner {
       });
     const rawJson = !blind && !screenShare && wantsRawJson(prompt.split('\nCurrent user message:\n').at(-1));
     const sourceId = !noTools && recentChat.find(m => runId && m?.runId === runId && m.role === 'user')?.id;
-    const accessHint = !blind && !noTools && !rawJson && !effectiveDryRun
+    const accessHint = !isolatedEvidence && !noTools && !rawJson && !effectiveDryRun
       ? await this.servicesRef?.features?.trust?.prompt?.(bot) : '';
     const soulHeader = surfaceDirective
       ? 'Create one interactive reply in the language of the current request. Never take actions or imply real availability. The example shows shape only. Do not copy its labels.\n' + surfaceDirective
@@ -2180,7 +2180,7 @@ export class BotRunner {
       // 4. Dot-Style Two-Beat Chat Flow (Fast Reflex ~1-2s -> direct OR multi_lane OR quick ack -> Deep Worker)
       const pin = bot.modelRouting?.pinnedRoute;
       if (isDirectUser && promptOverride && !restricted && !origin && !externalTaint && !effectiveDryRun
-          && !missionId && !pin?.provider?.startsWith('cli-') && !isExternalCliProvider(pin?.provider)
+          && !missionId && !isExternalCliProvider(pin?.provider)
           && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function') {
         uiTurn = interactiveRequest(promptOverride, trustedAttachments);
         if (uiTurn) noTools = true;
@@ -2262,6 +2262,7 @@ export class BotRunner {
           }, { now }));
           if (!live()) return { run: null, skipped: true, invalidated: true, envelope: null };
           const { group, ackMessage, donePromise } = await this.servicesRef.laneManager.launchGroup({
+            spentTokens: (beat1.tokensIn || 0) + (beat1.tokensOut || 0),
             spentUsd: beat1.costUsd, signal: runController.signal, dryRun: effectiveDryRun, tainted: launchTainted,
             bot,
             originalPrompt: withChatReply(prompt, replyTo),
