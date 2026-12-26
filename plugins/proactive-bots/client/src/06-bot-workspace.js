@@ -2315,7 +2315,7 @@
       const [activateNow, setActivateNow] = useState(true);
       const [busy, setBusy] = useState(false);
 
-      const isRu = detectLocaleLang(t) === 'ru';
+      const creating = useRef(false);
 
       useEffect(() => {
         if (typeof document === 'undefined') return;
@@ -2326,13 +2326,16 @@
         return () => document.removeEventListener('keydown', onKey, true);
       }, [store]);
 
-      const launchTemplate = async (tplId) => {
+      const launchTemplate = async (tplId, overrides) => {
+        if (creating.current) return;
+        creating.current = true;
         setBusy(true);
         try {
-          await store.createFromTemplate(tplId, { status: 'active' });
+          await store.createFromTemplate(tplId, { ...overrides, status: 'active' });
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
+          creating.current = false;
           setBusy(false);
         }
       };
@@ -2346,6 +2349,7 @@
             : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
             name: name.trim(),
+            ...(!/[a-z0-9]/i.test(name) ? { slug: avatarSeed } : {}),
             avatarSeed,
             avatarStyle,
             accentColor,
@@ -2384,22 +2388,7 @@
 
           h('div', { className: 'dots-modal-body' },
             tab === 'templates'
-              ? h('div', { className: 'dots-grid-2' },
-                  ...snap.templates.map(item => h('div', { key: item.id, className: 'dots-card' },
-                    h('div', { className: 'dots-card-head' },
-                      h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 } },
-                        h(BotMascotAvatar, { seed: item.id, size: 32 }),
-                        h('span', null, isRu ? (item.nameRu || item.name) : item.name)),
-                      h(Badge, { tone: 'accent' }, t(`horizon.short.${item.horizon || 'H1_watcher'}`))),
-                    h('div', { className: 'dots-hint', style: { flex: 1 } }, h(SettingsMarkdown, { text: isRu ? (item.descriptionRu || item.description) : item.description, t })),
-                    h('div', { className: 'dots-card-head' },
-                      h(Badge, { tone: 'success' }, tpl(t('creator.estDaily'), { usd: formatUsd(item.estimatedDailyUsd ?? 0) })),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-btn dots-btn-primary dots-btn-sm',
-                        disabled: busy,
-                        onClick: () => void launchTemplate(item.id),
-                      }, t('actions.launch'))))))
+              ? h(DotsPresetPicker, { store, snap, t, busy, onCreate: launchTemplate })
               : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
                     h(BotMascotAvatar, { seed: avatarSeed, style: avatarStyle, palette: accentColor, size: 58 }),

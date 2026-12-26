@@ -103,7 +103,9 @@
       { id: 'local-cosyvoice3-0.5b', label: 'CosyVoice 3 (0.5B MLX)', location: 'local', ttfaMs: 300, billing: 'LOCAL', languages: ['ru', 'en'] },
       { id: 'local-silero-v5', label: 'Silero v5 (RU CPU)', location: 'local', ttfaMs: 35, billing: 'LOCAL', languages: ['ru'] },
       // Cloud TTS Engines (matching core/voice-call/tts/tts-catalog.js)
-      { id: 'openai-gpt-4o-mini-tts', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
+      { id: 'openai-gpt-realtime-2.1-mini', label: 'OpenAI GPT-Realtime-2.1 mini', location: 'cloud', billing: 'CASH',
+        languages: ['ru', 'en'], voices: ['marin', 'cedar', 'coral', 'alloy', 'ash', 'ballad', 'echo', 'sage', 'shimmer', 'verse'], defaultVoice: 'marin' },
+      { id: 'openai-gpt-4o-mini-tts', legacy: true, shutdown: '2027-01-06', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
       { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', location: 'cloud', ttfaMs: 300, billing: 'SUB', languages: ['ru', 'en'] },
       { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS', location: 'cloud', ttfaMs: 250, billing: 'SUB', languages: ['ru', 'en'] },
       { id: 'fish-s3-pro', label: 'Fish S3 Pro', location: 'cloud', ttfaMs: 65, billing: 'CASH', languages: ['ru', 'en'] },

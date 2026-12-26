@@ -216,7 +216,9 @@
 
     function dotsEngineLabel(t, engine) {
       const browser = engine.location === 'browser' || engine.id === 'browser-webspeech';
-      const name = browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
+      const name = engine.id === 'openai-gpt-4o-mini-tts'
+        ? dotsText(t, 'OpenAI gpt-4o-mini-tts · legacy, retires Jan 6, 2027', 'OpenAI gpt-4o-mini-tts · устарел, отключение 6 января 2027')
+        : browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
         .replace('(Local ', '(').replace('Russian CPU', 'RU CPU');
       if (engine.configured === false && !browser) return `${name} · ${t('panel.ttsNotReady')}`;
       if (browser) return name;
