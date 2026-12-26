@@ -8,7 +8,7 @@
  *     explicitly permitted by `allowCashFallback` / daily cash budget gate!
  */
 
-import { readResponseJsonBounded, readResponseTextBounded } from './http-utils.js'
+import { beforeAbort, readResponseJsonBounded, readResponseTextBounded } from './http-utils.js'
 import { deepSeekOptions, isDeepSeekSpeech, isOfficial, speech } from './deepseek-remote.js'
 import { lookup, validateWeb } from './deepseek-web.js'
 
@@ -124,25 +124,6 @@ export function buildKvCacheSafeInjectPlan({
 }
 
 const remoteFailure = code => Object.assign(new Error(code), { code })
-
-// A custom fetch or a response stream can ignore cancellation. End the turn
-// and release the budget queue even then. Late results must have no side effects.
-async function beforeAbort(signal, work) {
-  signal.throwIfAborted()
-  const stop = Promise.withResolvers()
-  const abort = () => stop.reject(signal.reason)
-  signal.addEventListener('abort', abort, { once: true })
-  try {
-    const result = await Promise.race([stop.promise, Promise.resolve().then(() => {
-      signal.throwIfAborted()
-      return work()
-    })])
-    signal.throwIfAborted()
-    return result
-  } finally {
-    signal.removeEventListener('abort', abort)
-  }
-}
 
 function normalizedUsage(text, tokensIn, tokensOut) {
   const valid = value => Number.isSafeInteger(value) && value >= 0

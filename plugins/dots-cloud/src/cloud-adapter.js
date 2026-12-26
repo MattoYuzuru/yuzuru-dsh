@@ -6,7 +6,7 @@ import { sourceLink } from './remote-shared/public-web.js'
 import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
 import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
-import { createPlan } from './siwc/plan.js'
+import { createPlan, isPlanId } from './siwc/plan.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -66,7 +66,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
   }
   const routes = () => [
     ...(llmClient?.selectRoutes({ remote: true }) || []).filter(r => typeof r.id === 'string' &&
-      ID.test(r.id) && !r.id.startsWith('siwc-') && clean(r.id) === r.id && routeIds.includes(r.id)),
+      ID.test(r.id) && !isPlanId(r.id) && clean(r.id) === r.id && routeIds.includes(r.id)),
     ...(plan?.routes() ?? []),
   ]
   const channelFor = (channelId, route) => route?.protocol === 'siwc' ? channelId + '.' + route.account : channelId
@@ -107,7 +107,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
         efforts: efforts(r),
       }))
       // Only a deliberate /model choice can use ChatGPT plan quota.
-      const model = modelId == null ? models.find(m => !m.id.startsWith('siwc-')) : models.find(m => m.id === modelId)
+      const model = modelId == null ? models.find(m => !isPlanId(m.id)) : models.find(m => m.id === modelId)
       const selected = available.find(route => route.id === model?.id)
       const web = canBrowse(selected)
       return {
@@ -126,8 +126,8 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
 
     async history({ botId, channelId, modelId }) {
       assertActive(botId)
-      const route = modelId?.startsWith('siwc-') ? routes().find(r => r.id === modelId) : null
-      if (modelId?.startsWith('siwc-') && !route) return []
+      const route = isPlanId(modelId) ? routes().find(r => r.id === modelId) : null
+      if (isPlanId(modelId) && !route) return []
       return turns(botId, channelFor(channelId, route))
     },
 
@@ -141,7 +141,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       if (active.has(botId)) fail('unavailable')
       const route = routes().find(r => r.id === modelId)
       if (!route) {
-        if (modelId?.startsWith('siwc-')) fail('plan_login')
+        if (isPlanId(modelId)) fail('plan_login')
         if (routeIds.includes(modelId) && llmClient?.routes.some(r => r.id === modelId && r.tier === 'cash')) fail('budget')
         fail('unavailable')
       }

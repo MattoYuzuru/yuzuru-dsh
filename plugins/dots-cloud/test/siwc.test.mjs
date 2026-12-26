@@ -67,6 +67,8 @@ function fixture(t) {
     }
     if (target === resource + '/models') return Response.json({ models: [
       { visibility: 'list', slug: model, display_name: 'Test Model' },
+      { visibility: 'list', slug: secret },
+      { visibility: 'list', slug: 'bad-label', display_name: secret },
       { visibility: 'hidden', slug: 'hidden-model' }, { visibility: 'list', slug: 'other-model' },
     ] })
     if (target === resource + '/responses') {
@@ -128,7 +130,12 @@ test('Plan login is explicit, host-local and owner-bound. Denial, stale state, a
     assert.deepEqual(f.plan.routes(), [])
     f.stub[flag] = false
   }
-  await f.login()
+  const denied = beginSignIn(f.api)
+  await assert.rejects(denied.finish(f.callback(denied.authorizeUrl), async () => false))
+  assert.deepEqual(f.plan.routes(), [])
+  const result = await f.login()
+  assert.ok(!result.models.includes(f.secret))
+  assert.ok(!JSON.stringify(f.records.read(account).models).includes(f.secret))
   const selected = f.plan.routes()
   assert.equal(selected.length, 1)
   assert.ok(f.stub.auth.every(Boolean))
@@ -145,6 +152,54 @@ test('Plan login is explicit, host-local and owner-bound. Denial, stale state, a
     assert.equal(statSync(file).mode & 0o077, 0)
     assert.ok(!readFileSync(file).includes(f.secret))
   }
+})
+
+test('A custom route keeps its name and remains selectable with no plan sign-in', async t => {
+  const f = fixture(t)
+  const id = 'siwc-compatible'
+  f.config.telegramRemote.chatgptPlan.enabled = false
+  f.config.telegramRemote.routeIds = [id]
+  const llmClient = { selectRoutes: () => [{ id, protocol: 'openai', model: 'own-model' }] }
+  const adapter = createCloudAdapter({ ...f.app, config: f.config, llmClient })
+  assert.equal((await adapter.describe()).modelId, id)
+  assert.equal(f.flags.length, 0)
+})
+
+test('Owner cancellation releases the bot even if a provider ignores its signal', timeout, async t => {
+  const f = fixture(t)
+  await f.login()
+  f.stub.wait = Promise.withResolvers()
+  const active = { ...turn, modelId: f.plan.routes()[0].id, requestId: randomUUID() }
+  const pending = assert.rejects(f.adapter.ask(active), { name: 'AbortError' })
+  while (!f.stub.replies.length) await new Promise(resolve => setImmediate(resolve))
+  await f.adapter.cancel(active)
+  await pending
+  assert.deepEqual(await f.adapter.history(active), [])
+  f.stub.wait.resolve()
+  await f.adapter.ask({ ...active, requestId: randomUUID() })
+  assert.equal((await f.adapter.history(active)).length, 2)
+})
+
+test('Logout waits for credential rotation and revokes the current registration', timeout, async t => {
+  const f = fixture(t)
+  await f.login()
+  const next = randomUUID()
+  const another = openRecords(f.directory)
+  t.after(() => another.close())
+  const wait = Promise.withResolvers()
+  const rotation = f.records.update(account, async old => {
+    await wait.promise
+    return { ...old, credentials: { ...old.credentials, refresh: next } }
+  })
+  let latest = false
+  const logout = signOut(another, account, (url, init) => {
+    if (url === issuer + '/revoke') latest = new URLSearchParams(init.body).get('token') === next
+    return f.api.fetchFn(url, init)
+  })
+  wait.resolve()
+  const [, ok] = await Promise.all([rotation, logout])
+  assert.ok(ok && latest)
+  assert.deepEqual(f.plan.routes(), [])
 })
 
 test('Only explicit plan selection can invoke stream inference. Separate context, usage cap, renewal and revocation endure restart', async t => {

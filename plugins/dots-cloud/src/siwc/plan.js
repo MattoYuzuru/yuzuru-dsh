@@ -1,12 +1,14 @@
 // Text-only public Responses API route. No background usage, automatic model
 // selection, model tools, desktop credentials or metered fallback requests.
 import { createHash } from 'node:crypto'
+import { beforeAbort } from '../http-utils.js'
 import { checkedProfile, failure, openRecords } from './records.js'
 import { catalog, renew, resource } from './client.js'
 
 const day = 86400_000
 const validCredentials = (row, owner) => row?.credentials && row.owner === String(owner)
 const suffix = str => createHash('sha256').update(str).digest('hex').slice(0, 20)
+export const isPlanId = id => typeof id === 'string' && /^siwc-[0-9a-f]{20}-[0-9a-f]{20}$/.test(id)
 
 function modelsFor(row, settings) {
   if (!row?.credentials) return []
@@ -79,13 +81,13 @@ export function createPlan({ config, fetchFn = fetch, now = Date.now }) {
     const records = openRecords(settings.directory)
     try { return records.read(alias) } finally { records.close() }
   }
-  const locked = async fn => {
+  const locked = async (fn, signal) => {
     const records = openRecords(settings.directory)
     try {
       return await records.update(alias, row => {
         if (!eligible(row)) throw failure()
         return fn(row)
-      })
+      }, signal)
     } finally { records.close() }
   }
   const routes = () => {
@@ -96,13 +98,13 @@ export function createPlan({ config, fetchFn = fetch, now = Date.now }) {
   }
   async function refreshCatalog(signal) {
     if (!routes().length) return
-    const row = await locked(old => renew(old, { fetchFn, signal, now }))
+    const row = await locked(old => renew(old, { fetchFn, signal, now }), signal)
     const models = await catalog(fetchFn, row.credentials, signal)
     await locked(saved => {
       signal.throwIfAborted()
       if (saved.session !== row.session) throw failure()
       return { ...saved, models, catalogAt: now() }
-    })
+    }, signal)
   }
   async function ask({ id, messages, signal, authorize }) {
     const timeout = AbortSignal.timeout(90_000)
@@ -117,7 +119,7 @@ export function createPlan({ config, fetchFn = fetch, now = Date.now }) {
         if (uses.length >= settings.dailyRequests) throw failure('plan_limit')
         const fresh = await renew(current, { fetchFn, now, signal: guard })
         return { ...fresh, uses: [...uses, now()] }
-      })
+      }, guard)
       const route = modelsFor(row, settings).find(entry => entry.id === id)
       const active = () => {
         guard.throwIfAborted()
@@ -127,7 +129,7 @@ export function createPlan({ config, fetchFn = fetch, now = Date.now }) {
       }
       active()
       const safe = value => withoutCredentials(String(value), row.credentials)
-      const response = await fetchFn(resource + '/responses', {
+      const response = await beforeAbort(guard, () => fetchFn(resource + '/responses', {
         method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: guard,
         headers: { authorization: 'Bearer ' + row.credentials.access, 'content-type': 'application/json', accept: 'text/event-stream' },
         body: JSON.stringify({
@@ -135,8 +137,8 @@ export function createPlan({ config, fetchFn = fetch, now = Date.now }) {
           instructions: messages.filter(m => m.role === 'system').map(m => safe(m.content)).join('\n'),
           input: messages.filter(m => ['user', 'assistant'].includes(m.role)).map(m => ({ role: m.role, content: safe(m.content) })),
         }),
-      })
-      const text = await readEvents(response, guard)
+      }))
+      const text = await beforeAbort(guard, () => readEvents(response, guard))
       active()
       return safe(text)
     } catch (error) {

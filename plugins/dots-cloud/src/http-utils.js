@@ -63,3 +63,22 @@ export async function readResponseJsonBounded(res, maxBytes = 4 * 1024 * 1024) {
   if (!text.trim()) return null
   return JSON.parse(text)
 }
+
+// A custom fetch or a response stream can ignore cancellation. End the turn
+// and release the budget queue even then. Late results must have no side effects.
+export async function beforeAbort(signal, work) {
+  signal.throwIfAborted()
+  const stop = Promise.withResolvers()
+  const abort = () => stop.reject(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    const result = await Promise.race([stop.promise, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return work()
+    })])
+    signal.throwIfAborted()
+    return result
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}

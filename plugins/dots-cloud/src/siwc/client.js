@@ -2,7 +2,7 @@
 // All discovery and token traffic is pinned. No application or partner key.
 import { randomBytes, randomUUID, createHash } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { readResponseJsonBounded } from '../http-utils.js'
+import { beforeAbort, readResponseJsonBounded } from '../http-utils.js'
 import { checkedProfile, failure } from './records.js'
 
 const issuer = 'https://auth.openai.com'
@@ -17,15 +17,14 @@ const opts = { redirect: 'error', credentials: 'omit', cache: 'no-store' }
 async function json(fetchFn, url, init = {}) {
   const timeout = AbortSignal.timeout(15_000)
   const signal = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout
-  signal.throwIfAborted()
-  const res = await fetchFn(url, { ...opts, ...init, signal })
-  if (!res.ok || res.redirected || (res.url && res.url !== url)) {
-    await res.body?.cancel()
-    throw failure()
-  }
-  const value = await readResponseJsonBounded(res, 512 * 1024)
-  signal.throwIfAborted()
-  return value
+  return beforeAbort(signal, async () => {
+    const res = await fetchFn(url, { ...opts, ...init, signal })
+    if (!res.ok || res.redirected || (res.url && res.url !== url)) {
+      await res.body?.cancel()
+      throw failure()
+    }
+    return readResponseJsonBounded(res, 512 * 1024)
+  })
 }
 
 function form(fields) {
@@ -60,11 +59,14 @@ export async function catalog(fetchFn, credentials, signal) {
   if (!Array.isArray(data.models)) throw failure()
   const seen = new Set()
   const models = []
+  const exposed = value => [credentials.access, credentials.refresh, credentials.idToken]
+    .some(secret => secret && value.includes(secret))
   for (const item of data.models) {
     if (item?.visibility !== 'list' || typeof item.slug !== 'string' || !/^[a-zA-Z0-9._-]{1,100}$/.test(item.slug)
-      || seen.has(item.slug)) continue
+      || exposed(item.slug) || seen.has(item.slug)) continue
     seen.add(item.slug)
     const display = typeof item.display_name === 'string' && /^[\p{L}\d +()._-]{1,64}$/u.test(item.display_name)
+      && !exposed(item.display_name)
     models.push({ slug: item.slug, title: display ? item.display_name : item.slug })
   }
   return models.slice(0, 100)
@@ -121,7 +123,7 @@ export function beginSignIn({ records, alias, port, ownerId, fetchFn = fetch, no
       if (typeof confirm !== 'function' || !await confirm() || now() >= pending.deadline) throw failure()
       const models = await catalog(fetchFn, credentials)
       await records.update(alias, prior => {
-        if (prior?.version !== saved?.version || prior?.client !== saved?.client ||
+        if (now() >= pending.deadline || prior?.version !== saved?.version || prior?.client !== saved?.client ||
           records.list().some(label => label !== alias && records.read(label).client === client)) throw failure()
         return {
           version: randomUUID(), session: randomUUID(), client, subject, owner: String(ownerId),
@@ -162,13 +164,17 @@ export async function signOut(records, alias, fetchFn = fetch) {
       const info = await discovery(fetchFn)
       const url = new URL(info.revocation_endpoint)
       if (url.origin !== issuer || url.username || url.password || url.search || url.hash) return false
-      const res = await fetchFn(url.href, {
-        ...opts, signal: AbortSignal.timeout(10_000),
-        ...form({ token: active.credentials.refresh, token_type_hint: 'refresh_token', client_id: active.client }),
+      const signal = AbortSignal.timeout(10_000)
+      const status = await beforeAbort(signal, async () => {
+        const res = await fetchFn(url.href, {
+          ...opts, signal,
+          ...form({ token: active.credentials.refresh, token_type_hint: 'refresh_token', client_id: active.client }),
+        })
+        await res.body?.cancel()
+        return res.status
       })
-      await res.body?.cancel()
-      if (res.status === 200) return true
-      if (res.status < 500) return false
+      if (status === 200) return true
+      if (status < 500) return false
     } catch {}
   }
   return false

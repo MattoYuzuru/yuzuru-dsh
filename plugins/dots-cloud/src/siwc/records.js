@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 
 export function failure(code = 'plan_login') {
@@ -56,8 +57,20 @@ export function openRecords(directory, create = false) {
     decrypt.setAuthTag(bytes.subarray(12, 28))
     return JSON.parse(Buffer.concat([decrypt.update(bytes.subarray(28)), decrypt.final()]).toString('utf8'))
   }
-  async function update(alias, fn) {
-    db.exec('BEGIN IMMEDIATE')
+  async function update(alias, fn, signal) {
+    // A logout and a refresh can race on two connections. Wait asynchronously
+    // for the active rotation to finish, then re-read the current registration.
+    const until = performance.now() + 16_000
+    while (true) {
+      signal?.throwIfAborted()
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        break
+      } catch (error) {
+        if (error.errcode !== 5 || performance.now() >= until) throw error
+        await sleep(40, undefined, { signal })
+      }
+    }
     try {
       const row = await fn(read(alias))
       const iv = randomBytes(12)
