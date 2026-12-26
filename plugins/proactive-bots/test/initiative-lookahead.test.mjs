@@ -17,7 +17,7 @@ const after = hours => new Date(+now + hours * 3_600_000).toISOString();
 const botId = 'local_alpha';
 function mission(patch = {}) {
   return {
-    id: 'm1', revision: 1, botId, title: 'Private project', objective: 'Private objective',
+    id: 'm1', revision: 1, createdAt: after(-1), updatedAt: after(-1), botId, title: 'Private project', objective: 'Private objective',
     status: 'active', nextCheckAt: after(1), deadlineAt: after(24),
     assignment: { version: 1, activatedAt: after(-1), cadenceMinutes: 60, ...patch.assignment },
     steps: [{ status: 'pending', title: 'Private step' }],
@@ -236,4 +236,29 @@ test('rejects malformed or cross-bot mutations and degrades safely without host 
   await assert.rejects(hostless.handle({ method: 'POST', body: { botId, action: 'restore' } }), { status: 403 });
   hostless.reset();
   hostless.dispose();
+});
+
+test('global cap prioritizes blockers across Dots, pause and desktop preferences suppress events', async t => {
+  const f = await fixture(t);
+  await f.change('assertive');
+  const second = (await f.get('botId=second')).profiles[0];
+  await f.post({ action: 'set_style', style: 'reserved', version: second.version, botId: 'second' });
+  f.store(mission({ id: 'later', deadlineAt: after(80) }));
+  f.store(mission({ id: 'sooner', deadlineAt: after(40) }));
+  f.store(mission({ id: 'approval', status: 'waiting_approval', botId: 'second' }));
+  assert.deepEqual((await f.get()).items.map(card => card.missionId), ['approval', 'm1', 'sooner']);
+  await f.services.repository.patchBot('second', bot => ({ ...bot, channels: { ...bot.channels, desktopUi: false } }));
+  assert.deepEqual((await f.get()).items.map(card => card.missionId), ['m1', 'sooner', 'later']);
+  f.services.killSwitch.globalPaused = true;
+  assert.equal((await f.get()).items.length, 0);
+});
+
+test('one writer wins concurrent updates, stale preferences cannot re-enable after reset', async t => {
+  const f = await fixture(t);
+  const old = await f.version();
+  const results = await Promise.allSettled(['prepare', 'off'].map(style => f.post({ action: 'set_style', style, version: old })));
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find(r => r.status === 'rejected').reason.status, 409);
+  f.api.reset();
+  await assert.rejects(f.post({ action: 'set_style', style: 'prepare', version: old }), { status: 409 });
 });

@@ -11,7 +11,9 @@ const PRIORITY = ['cadence', 'approval', 'bridge', 'blocked', 'review', 'tight',
 const HOUR = 3_600_000;
 
 function instant(value) {
-  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(value) ? Date.parse(value) : NaN;
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(value.slice(0, 10)).toISOString().slice(0, 10) === value.slice(0, 10) ? ms : NaN;
 }
 
 function validAssignment(mission) {
@@ -46,7 +48,7 @@ export function prepareAssignment(mission) {
 
 function assess(mission, style, nowMs) {
   const { assignment, status, steps, id, botId } = mission;
-  if (!id || !botId || !validAssignment(mission)) return null;
+  if (!id || !botId || !validAssignment(mission) || instant(assignment.activatedAt) > nowMs) return null;
   const deadline = instant(mission.deadlineAt);
   // Expiry belongs to the assignment lifecycle. Avoid predicting from malformed dates.
   if (mission.deadlineAt != null && !(deadline > nowMs)) return null;
@@ -113,6 +115,10 @@ export function assignmentLookahead(missions, { botId, style, now = new Date() }
     card.key = computeStateHash([botId, card.missionId, card.reason, card.deadlineAt,
       card.remaining, card.cadenceMinutes, card.concurrent]);
   }
-  return cards.sort((a, b) => PRIORITY.indexOf(a.reason) - PRIORITY.indexOf(b.reason)
-    || (a.deadlineAt ?? '~').localeCompare(b.deadlineAt ?? '~') || a.key.localeCompare(b.key));
+  return cards.sort(compareSuggestions);
+}
+
+export function compareSuggestions(a, b) {
+  return PRIORITY.indexOf(a.reason) - PRIORITY.indexOf(b.reason)
+    || (a.deadlineAt ?? '~').localeCompare(b.deadlineAt ?? '~') || a.key.localeCompare(b.key);
 }

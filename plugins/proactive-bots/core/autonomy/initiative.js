@@ -1,5 +1,5 @@
 import { PROACTIVITY_STYLES } from '../domain/defaults.js';
-import { assignmentLookahead, LOOKAHEAD_HOURS, prepareAssignment } from '../governor/assignment-lookahead.js';
+import { assignmentLookahead, compareSuggestions, LOOKAHEAD_HOURS, prepareAssignment } from '../governor/assignment-lookahead.js';
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { computeStateHash } from '../shared/hash.js';
 
@@ -24,13 +24,13 @@ function preferences(db) {
     WHERE bot_key = ? AND revision = ?`);
   return {
     preparing() { return Boolean(preparing.get()); },
-    read(bot) {
+    read(bot, epoch) {
       const key = computeStateHash([bot.id, bot.createdAt]);
       const row = select.get(key);
       const revision = row?.revision ?? 0;
       const hidden = JSON.parse(row?.hidden ?? '[]');
       return {
-        key, revision, version: computeStateHash([key, revision]),
+        key, revision, version: computeStateHash([key, revision, epoch]),
         style: validStyle(row?.style) ? row.style : 'off',
         hidden: Array.isArray(hidden) ? hidden.slice(-MAX_HIDDEN) : [],
       };
@@ -66,9 +66,9 @@ export function createInitiative(services = {}, overrides = {}) {
     if (!prefs.preparing()) return;
     const generation = epoch;
     const [bot, settings] = await Promise.all([repository.getBot(botId), repository.getSettings()]);
-    if (disposed || generation !== epoch || !bot || paused(bot, settings) || prefs.read(bot).style !== 'prepare') return;
+    if (disposed || generation !== epoch || !bot || paused(bot, settings) || prefs.read(bot, epoch).style !== 'prepare') return;
     const m = await repository.getMission(id);
-    if (disposed || generation !== epoch || m?.botId !== botId || paused(bot, settings) || prefs.read(bot).style !== 'prepare') return;
+    if (disposed || generation !== epoch || m?.botId !== botId || paused(bot, settings) || prefs.read(bot, epoch).style !== 'prepare') return;
     if (!assignmentLookahead([m], { botId, style: 'prepare', now: clock() }).length) return;
     if (drafts.size >= 128) drafts.delete(drafts.keys().next().value);
     drafts.set(id, { botId, revision: m.revision, draft: prepareAssignment(m) });
@@ -108,9 +108,15 @@ export function createInitiative(services = {}, overrides = {}) {
     live();
     const selected = bots.filter(b => b.status !== 'archived' && (!botId || b.id === botId));
     if (botId && selected.length !== 1) throw new ValidationError('Unknown Dot');
-    const needsCards = (today || action === 'hide') && selected.some(b => !paused(b, settings) && prefs.read(b).style !== 'off');
+    const needsCards = (today || action === 'hide') && selected.some(b => !paused(b, settings) && prefs.read(b, epoch).style !== 'off');
     const missions = needsCards ? await repository.listMissions({ botId: botId ?? undefined }) : [];
     live();
+    const byBot = new Map();
+    for (const mission of missions) {
+      if (!mission?.assignment) continue;
+      if (!byBot.has(mission.botId)) byBot.set(mission.botId, []);
+      byBot.get(mission.botId).push(mission);
+    }
     const soulStyles = new Map();
     if (!writing && !today && repository.getSoul) {
       for (const bot of selected) {
@@ -125,10 +131,10 @@ export function createInitiative(services = {}, overrides = {}) {
     const now = clock();
     // Read after all async work to observe a concurrent opt-out, pause or reset.
     for (const bot of selected) {
-      const pref = prefs.read(bot);
+      const pref = prefs.read(bot, epoch);
       const suspended = paused(bot, settings);
-      const cards = missions.length && !suspended
-        ? assignmentLookahead(missions, { botId: bot.id, style: pref.style, now })
+      const cards = byBot.has(bot.id) && !suspended
+        ? assignmentLookahead(byBot.get(bot.id), { botId: bot.id, style: pref.style, now })
           .filter(card => !pref.hidden.includes(card.key))
         : [];
       if (writing) {
@@ -152,12 +158,12 @@ export function createInitiative(services = {}, overrides = {}) {
           const cached = drafts.get(card.missionId);
           card.draft = cached?.botId === bot.id && cached.revision === card.revision
             ? structuredClone(cached.draft)
-            : prepareAssignment(missions.find(m => m.id === card.missionId && m.botId === bot.id));
+            : prepareAssignment(byBot.get(bot.id).find(m => m.id === card.missionId));
         }
         items.push(card);
       }
     }
-    return { available: true, profiles, items };
+    return { available: true, profiles, items: items.sort(compareSuggestions).slice(0, MAX_VISIBLE) };
   }
 
   return {

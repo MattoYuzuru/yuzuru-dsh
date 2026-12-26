@@ -16,8 +16,11 @@
       const generation = useRef(0);
       const tr = (en, ru) => dotsText(t, en, ru);
       const url = '/api/proactive-bots/autonomy';
-      const assignments = today ? (snap.missions || []).filter(m => m.assignment && (!botId || m.botId === botId)) : [];
-      const stamp = JSON.stringify([botId, snap.globalPaused, snap.pausedBots, snap.initiativeRevision,
+      const suspended = snap.globalPaused || snap.settings?.dotsEnabled === false;
+      const assignments = today && !suspended ? (snap.missions || []).filter(m => m.assignment?.activatedAt
+        && ['active', 'waiting_external', 'waiting_approval', 'waiting_local_bridge', 'stalled'].includes(m.status)
+        && (!botId || m.botId === botId)) : [];
+      const stamp = JSON.stringify([botId, suspended, snap.pausedBots, snap.initiativeRevision,
         (snap.bots || []).map(b => [b.id, b.status, b.revision]), assignments.map(m => [m.id, m.status, m.revision])]);
       const enabled = today && data?.profiles?.some(p => p.style !== 'off' && !p.suspended);
       useEffect(() => {
@@ -29,7 +32,7 @@
       }, [enabled]);
       useEffect(() => {
         const id = ++generation.current;
-        if (!store?.api || (today && (!assignments.length || snap.globalPaused))) {
+        if (!store?.api || (today && !assignments.length)) {
           setData(null);
           return;
         }
@@ -148,19 +151,22 @@
     function DotsAnticipation(props) {
       const { t, snap } = props;
       const { data, assignments, save, busy, tr, status } = useDotsInitiative(props, true);
-      if (snap.globalPaused || !assignments.length || (!data && !status)) return null;
+      if (!assignments.length || (!data && !status)) return null;
       const cards = (data?.items || []).flatMap(card => {
         const mission = assignments.find(m => m.botId === card.botId && m.id === card.missionId && m.revision === card.revision);
         const profile = data.profiles.find(p => p.botId === card.botId);
+        const bot = snap.bots?.find(b => b.id === card.botId);
         if (!mission || !profile || profile.suspended || snap.pausedBots?.includes(card.botId)
-            || snap.bots?.find(b => b.id === card.botId)?.status !== 'active') return [];
+            || bot?.status !== 'active' || bot.initiative?.enabled === false || bot.channels?.desktopUi === false) return [];
         return [h('article', { key: card.key, className: 'di-item' },
           h('div', { className: 'di-row' }, h('strong', null, mission.title),
+            h('span', { className: 'dots-hint' }, bot.name),
             card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t)) : null),
           h('div', null, dotsForecastText(card, tr, t)),
           dotsInitiativeDraft(card.draft, mission, tr, t),
           h('div', { className: 'di-row' },
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
+              props.onOpenAssignment?.(card.missionId);
               const row = document.getElementById('dots-assignment-' + card.missionId);
               row?.scrollIntoView?.({ block: 'center' });
               row?.focus?.({ preventScroll: true });
