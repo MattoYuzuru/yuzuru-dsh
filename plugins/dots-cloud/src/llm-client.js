@@ -344,7 +344,7 @@ export class CloudLlmClient {
 
   // One standalone tool call. Use the same serialized budget as chat and ASR.
   // Reserve before sending the request, including if delivery becomes ambiguous.
-  lookupRemote({ routeId, web, signal, authorize }) {
+  lookupRemote({ routeId, web, signal, authorize, summarize = true }) {
     return this._serialize(async () => {
       signal.throwIfAborted()
       authorize()
@@ -360,7 +360,7 @@ export class CloudLlmClient {
       const maxTokens = Number.isInteger(route.maxTokens) && route.maxTokens > 0 && route.maxTokens <= 16384
         ? route.maxTokens : 2048
       const reserve = this.spentCashTodayUsd + fee
-      if (reserve + maxTokens * route.costPer1kOut / 1000 > this.dailyCashBudgetUsd) throw remoteFailure('budget')
+      if (reserve + (summarize ? maxTokens * route.costPer1kOut / 1000 : 0) > this.dailyCashBudgetUsd) throw remoteFailure('budget')
       this.spentCashTodayUsd = reserve
       this.persistSpent?.(this.spentCashDay, reserve)
       const deadline = AbortSignal.timeout(Math.min(this.timeoutMs, 20_000))

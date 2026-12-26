@@ -10,6 +10,12 @@ telegramRemote:
   routeIds: ["flash", "pro"]
   # Standalone Search/Fetch costs USD 0.00075 per successful command plus model usage.
   web: false
+  # Optional. To enable, set your own IANA timeZone and then enabled: true.
+  # Enabling paid public watches also requires web: true.
+  tasks:
+    enabled: false
+    timeZone: ""
+    watches: false
   videoFrames: false
   localSpeech:
     enabled: false

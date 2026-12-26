@@ -1,0 +1,348 @@
+// Optional owner-only Dots Cloud scheduler. No general agent execution, desktop
+// RPC, model invocation or outgoing messages to a chat selected by task data.
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
+import { clip, html } from './remote-shared/panels.js'
+import { sourceLink } from './remote-shared/public-web.js'
+import { shouldSkipMemory } from './memory-choices.js'
+import { validateWeb } from './deepseek-web.js'
+import { containsBankCardPan, containsPrivateKeyMaterial } from './vault.js'
+import { nextDaily, parseReminder, wallLabel } from './reminder-time.js'
+
+const hour = 3600_000
+const day = 24 * hour
+const labels = {
+  pending: 'Ждёт срока', checking: 'Проверяю страницу', baseline: 'Есть образец', stable: 'Без изменений',
+  sent: 'Доставлено', changed: 'Страница изменилась', cancelled: 'Отменено', missed: 'Срок прошёл',
+  uncertain: 'Доставка не подтверждена', interrupted: 'Проверка прервана', failed: 'Проверка не удалась',
+  limited: 'Достигнут лимит', halted: 'Остановлено после ошибок', expired: 'Срок наблюдения истёк',
+}
+const draftMs = 3 * 60_000
+const denied = 'Не сохраняю ключи, пароли и сообщения с просьбой ничего не запоминать.'
+const validNote = value => value && value.length <= 280 && !shouldSkipMemory(value)
+  && !containsBankCardPan(value) && !containsPrivateKeyMaterial(value)
+  && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]|\b(?:sk-[\w-]{12,}|gh[pors]_[\w-]{12,}|bearer\s+\S+)|(?:token|secret|password|api[_-]?key)\s*[:=]/iu.test(value)
+
+function summary(task) {
+  return task.kind === 'watch' ? 'Страница · ' + new URL(task.url).hostname
+    : (task.kind === 'daily' ? 'Ежедневно · ' : '') + clip(task.text, 84)
+}
+
+function initialState() {
+  return { sequence: 0, items: [], sends: [], checks: [], cooldown: 0 }
+}
+
+// The channel changes on bot token rotation or reassignment. Consent and
+// encrypted content from a prior pairing never cross that boundary.
+function privateState(store, token, channelId) {
+  const name = 'telegram_tasks:' + token.split(':', 1)[0]
+  const key = Buffer.from(hkdfSync('sha256', token, channelId, 'Dots Cloud personal tasks v1', 32))
+  const aad = Buffer.from(name + ':' + channelId)
+  return {
+    read() {
+      const row = store.getKv(name)
+      if (!row || row.channelId !== channelId) return initialState()
+      const bytes = Buffer.from(row.data, 'base64')
+      const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
+      cipher.setAAD(aad)
+      cipher.setAuthTag(bytes.subarray(12, 28))
+      return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8'))
+    },
+    write(data, now) {
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', key, iv)
+      cipher.setAAD(aad)
+      const payload = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()])
+      const bytes = Buffer.concat([iv, cipher.getAuthTag(), payload])
+      store.setKv(name, { channelId, data: bytes.toString('base64') }, now)
+    },
+    clear() {
+      if (store.getKv(name)?.channelId === channelId) store.db.prepare('DELETE FROM kv_state WHERE key = ?').run(name)
+    },
+    close() { key.fill(0) },
+  }
+}
+
+export function createTelegramTasks({ config, store, runner, llmClient, adapter, token, channelId, nowFn, send, online, probe }) {
+  const remote = config.telegramRemote
+  const settings = remote?.tasks
+  if (settings?.enabled !== true) return null
+  const zone = settings.timeZone
+  const watches = settings.watches === true && remote.web === true
+  const drafts = new Map()
+  const storage = privateState(store, token, channelId)
+  let state, fault, job, timer, closed = false
+  try { wallLabel(zone, nowFn()) } catch { fault = 'Проверьте часовой пояс в настройках задач Dots Cloud.' }
+  try {
+    state = storage.read()
+    for (const task of state.items) {
+      if (task.status === 'checking') task.status = 'interrupted'
+    }
+  } catch { fault = 'Не удалось прочитать задачи. Проверьте хранилище Dots Cloud.' }
+
+  function persist() {
+    if (closed || fault) return false
+    try { storage.write(state, nowFn()); return true }
+    catch {
+      fault = 'Не удалось сохранить задачи. Планировщик остановлен.'
+      job?.controller.abort()
+      return false
+    }
+  }
+
+  const allowed = task => !closed && !fault && remote.enabled === true && settings.enabled === true &&
+    !runner.atc.isStopped() && (task.kind !== 'watch' || (watches && remote.web === true && settings.watches === true)) &&
+    adapter.taskAccess(task.botId, task.kind === 'watch' ? task.modelId : null)
+
+  function list(button, note = '') {
+    const rows = []
+    const lines = ['<b>Личные задачи</b>  ·  Dots Cloud']
+    if (note) lines.unshift(html(note), '')
+    if (fault) lines.push('', html(fault))
+    else {
+      const active = state.items.filter(t => t.due).sort((a, b) => a.due - b.due)
+      lines.push(html(zone) + '  ·  ' + active.length + ' из 8')
+      if (!active.length) lines.push('', 'Активных задач нет.')
+      for (const task of active) {
+        const status = !allowed(task) ? 'На паузе' : labels[task.status]
+        const when = wallLabel(task.zone, task.due) + (task.zone === zone ? '' : ' ' + task.zone)
+        const extras = task.kind === 'watch' ? ' · проверок ' + task.count : ''
+        lines.push('', '<b>№' + task.id + '</b>  ' + html(summary(task)), html(status + extras + ' · ' + when))
+        rows.push([button('Отменить №' + task.id, { action: 'task_cancel', id: task.id }, 'danger')])
+      }
+      const history = state.items.filter(t => !t.due).sort((a, b) => b.attempt - a.attempt).slice(0, 4)
+      if (history.length) {
+        lines.push('', '<b>Последние события</b>')
+        for (const task of history) lines.push('№' + task.id + ' · ' + labels[task.status] + ' · ' + wallLabel(zone, task.attempt))
+      }
+      lines.push('', '<code>/remind 10м Позвонить</code>', '<code>/remind ежедневно 09:00 Проверить почту</code>',
+        'Можно указать «завтра 09:00» или дату в формате ГГГГ-ММ-ДД и время.')
+      if (watches) lines.push('<code>/watch https://example.org/</code> · изменения раз в 6 часов')
+      lines.push('Для отмены нажмите кнопку или отправьте <code>/tasks отменить 1</code>.')
+    }
+    rows.push([button('Обновить', { action: 'tasks' }), button('‹ В меню', { action: 'status' })])
+    return { text: lines.join('\n'), rows }
+  }
+
+  function handle({ cmd, button, view }) {
+    if (fault || closed) return list(button)
+    const now = nowFn()
+    const { action, choice } = cmd
+    for (const [id, draft] of drafts) if (draft.expires <= now) drafts.delete(id)
+    const cancel = action === 'tasks' && /^(?:отменить|cancel)\s+№?([1-9]\d{0,8})$/iu.exec(choice || '')
+    if (action === 'task_cancel' || cancel) {
+      const id = cancel ? Number(cancel[1]) : cmd.id
+      const task = state.items.find(t => t.id === id)
+      if (!task || !task.due) return list(button, 'Задача уже завершена или удалена.')
+      const sending = job?.task === task && job.sending
+      if (job?.task === task) job.controller.abort()
+      finish(task, 'cancelled')
+      const note = sending ? 'Дальнейшие запуски отменены. Отправленное сообщение уже могло дойти.' : 'Задача №' + id + ' отменена.'
+      return list(button, persist() ? note : '')
+    }
+    if (action === 'task_discard') {
+      drafts.delete(cmd.id)
+      return list(button, 'Черновик удалён.')
+    }
+    if (action === 'task_confirm') {
+      const draft = drafts.get(cmd.id)
+      drafts.delete(cmd.id)
+      if (!draft) return list(button, 'Черновик устарел. Повторите команду.')
+      const task = draft.task
+      if (view.paused || task.botId !== view.botId || (task.kind === 'watch' && task.modelId !== view.modelId) || !allowed(task)) {
+        return list(button, 'Права или выбор изменились. Проверьте /status.')
+      }
+      if (task.kind === 'watch') {
+        task.due = now + 5000
+        task.until = now + 30 * day
+      } else if (task.delay) task.due = now + task.delay
+      if (task.due <= now) return list(button, 'Время уже прошло. Укажите новый срок.')
+      const active = state.items.filter(t => t.due)
+      if (active.length >= 8) return list(button, 'Можно создать не более восьми активных задач.')
+      if (task.kind === 'watch' && active.filter(t => t.kind === 'watch').length >= 2) {
+        return list(button, 'Можно следить за двумя страницами одновременно.')
+      }
+      if (active.some(t => t.kind === task.kind && (task.kind === 'watch' ? t.url === task.url :
+        t.text === task.text && Math.abs(t.due - task.due) < 60_000))) return list(button, 'Такая задача уже есть.')
+      if (state.sequence >= 999999999) return list(button, 'Достигнут предел задач.')
+      Object.assign(task, { id: ++state.sequence, status: 'pending', count: 0, failures: 0 })
+      state.items.push(task)
+      return list(button, persist() ? 'Создана задача №' + task.id + '.' : '')
+    }
+    if (!['remind', 'watch'].includes(action) || !choice) return list(button)
+    if (!view.botId || view.paused) return list(button, 'Выберите активного собеседника через /bots.')
+    let task
+    if (action === 'watch') {
+      if (!watches || !view.web?.read || !view.modelId) return list(button, 'Для наблюдения включите чтение через DeepSeek.')
+      try {
+        const { value } = validateWeb({ kind: 'read', value: choice })
+        if (!sourceLink(value) || shouldSkipMemory(choice)) throw new Error()
+        task = { kind: 'watch', zone, url: value, modelId: view.modelId }
+      } catch { return list(button, 'Нужна прямая открытая ссылка HTTPS без параметров доступа и фрагментов.') }
+    } else {
+      task = parseReminder(choice, zone, now)
+      if (!task) return list(button, 'Не удалось определить будущий срок. Проверьте дату и время.')
+      if (!validNote(task.text)) return list(button, denied)
+    }
+    task.botId = view.botId
+    if (!allowed(task)) return list(button, 'Доступ к задаче закрыт.')
+    const id = randomUUID()
+    if (drafts.size >= 8) drafts.delete(drafts.keys().next().value)
+    drafts.set(id, { task, expires: now + draftMs })
+    const lines = action === 'watch'
+      ? ['<b>Следить за изменениями?</b>', '', html(task.url), '',
+        'Первая проверка через 5 секунд, затем каждые 6 часов в течение 30 дней. Сообщу только об изменениях.',
+        'Адрес получит DeepSeek. До 120 проверок · до 0,09 $ из бюджета API. Модель не вызывается.']
+      : ['<b>Создать напоминание?</b>', '', html(task.text), '',
+        (task.kind === 'daily' ? 'Ежедневно с ' : '') + wallLabel(zone, task.due) + ' · ' + html(zone),
+        task.delay ? 'Отсчёт начнётся после подтверждения.' : 'Напомню только вам в этом чате.']
+    return { text: lines.join('\n'), rows: [[
+      button('Создать', { action: 'task_confirm', id }, 'success'),
+      button('Отмена', { action: 'task_discard', id }),
+    ]] }
+  }
+
+  function finish(task, status) {
+    // Drop payloads as soon as the task ends. Keep only a short receipt.
+    const id = task.id
+    for (const field of Object.keys(task)) delete task[field]
+    Object.assign(task, { id, status, attempt: nowFn() })
+    const done = state.items.filter(t => !t.due).sort((a, b) => b.attempt - a.attempt)
+    state.items = state.items.filter(t => t.due || done.slice(0, 4).includes(t))
+  }
+
+  function advance(task, now) {
+    task.attempt = now
+    task.due = task.kind === 'daily' ? nextDaily(task.zone, task.at, now)
+      : task.kind === 'watch' ? now + 6 * hour : null
+  }
+
+  async function run(current) {
+    const { task, controller } = current
+    const signal = AbortSignal.any([controller.signal, runner.atc.stopSignal].filter(Boolean))
+    const authorize = () => {
+      signal.throwIfAborted()
+      if (!online() || !allowed(task) || task.status === 'cancelled') throw new Error('stopped')
+    }
+    const now = nowFn()
+    const due = task.due
+    state.sends = state.sends.filter(time => time > now - day)
+    state.checks = state.checks.filter(time => time > now - day)
+    if (task.kind === 'watch' && (task.until <= now || task.count >= 120)) {
+      finish(task, 'expired')
+      persist()
+      return
+    }
+    if (task.kind !== 'watch' && now - due > (task.kind === 'daily' ? 15 * 60_000 : hour)) {
+      advance(task, now)
+      task.status = 'missed'
+      if (!task.due) finish(task, 'missed')
+      persist()
+      return
+    }
+    // Leave room between notifications even when several were due during downtime.
+    if (now < state.cooldown || state.sends.length >= 24) return
+    await probe(signal)
+    authorize()
+    let content
+    if (task.kind === 'watch') {
+      if (state.checks.length >= 8) {
+        task.status = 'limited'
+        task.due = state.checks[0] + day
+        persist()
+        return
+      }
+      authorize()
+      advance(task, now)
+      task.status = 'checking'
+      task.count++
+      state.checks.push(now)
+      if (!persist()) return
+      try {
+        const [result] = await llmClient.lookupRemote({
+          routeId: task.modelId, web: { kind: 'read', value: task.url }, signal, authorize, summarize: false,
+        })
+        authorize()
+        if (!result?.excerpt || result.url !== task.url) throw new Error('web')
+        const digest = createHash('sha256').update(result.excerpt).digest('hex')
+        const previous = task.digest
+        task.digest = digest
+        task.failures = 0
+        if (!previous || previous === digest) {
+          task.status = previous ? 'stable' : 'baseline'
+          persist()
+          return
+        }
+        const target = sourceLink(task.url)
+        if (!target) throw new Error('web')
+        content = '<b>На странице есть изменения</b>\n\n<a href="' + html(target.href) + '">' + html(target.hostname)
+          + '</a>\nИзменился открытый текст страницы. Проверьте первоисточник.'
+      } catch (error) {
+        if (closed || task.status === 'cancelled') return
+        if (signal.aborted || !online() || !allowed(task)) task.status = 'interrupted'
+        else if (error?.code === 'budget') task.status = 'limited'
+        else if (++task.failures >= 3) finish(task, 'halted')
+        else task.status = 'failed'
+        persist()
+        return
+      }
+    } else {
+      content = '<b>Напоминание</b>\n\n' + html(task.text) + '\n\n<i>' + wallLabel(task.zone, due) + ' · ' + html(task.zone) + '</i>'
+    }
+    // Telegram has no idempotency key on sendMessage. Commit the occurrence
+    // first. Never retry a delivery that may already have reached the owner.
+    authorize()
+    if (task.kind !== 'watch') advance(task, now)
+    const watch = task.kind === 'watch'
+    task.status = 'uncertain'
+    state.sends.push(nowFn())
+    state.cooldown = nowFn() + 10_000
+    if (!persist()) return
+    current.sending = true
+    try {
+      authorize()
+      await send(content + '\n\n№' + task.id + ' · /tasks', signal)
+      authorize()
+      task.status = watch ? 'changed' : 'sent'
+    } catch (error) {
+      if (closed || task.status === 'cancelled') return
+      if (error?.code === 'rate') state.cooldown = nowFn() + Math.max(10, error.retrySeconds || 0) * 1000
+    }
+    if (!task.due) finish(task, task.status)
+    persist()
+  }
+
+  async function tick() {
+    for (const [id, draft] of drafts) if (draft.expires <= nowFn()) drafts.delete(id)
+    if (closed || fault || job || !online() || runner.atc.isStopped()) return
+    const now = nowFn()
+    const task = state.items.filter(t => t.due && t.due <= now && allowed(t)).sort((a, b) => a.due - b.due)[0]
+    if (!task) return
+    job = { task, controller: new AbortController(), sending: false }
+    try { await run(job) }
+    catch { /* A revoked permission must not result in a new transmission. */ }
+    finally { job = null }
+  }
+
+  function suspend() {
+    clearInterval(timer)
+    timer = null
+    job?.controller.abort()
+  }
+
+  return {
+    handle, tick, watches, suspend,
+    start() {
+      if (!closed && !fault && !timer) {
+        timer = setInterval(() => { void tick().catch(() => {}) }, 2000)
+        timer.unref?.()
+      }
+    },
+    close(revoke = false) {
+      if (closed) return
+      closed = true
+      suspend()
+      drafts.clear()
+      try { if (revoke) storage.clear() } finally { storage.close() }
+    },
+  }
+}

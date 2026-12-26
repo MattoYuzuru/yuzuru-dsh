@@ -44,6 +44,7 @@ export class TelegramRemote {
   #buttons = new Map();
   #verified = false;
   #connected = false;
+  #taskReady = false;
   #error = null;
   #lastPoll = 0;
   #lastContact = 0;
@@ -75,6 +76,20 @@ export class TelegramRemote {
     };
     if (this.#record.revoked) this.#error = 'revoked';
     this.username = this.#record.username || null;
+    if (mode === 'cloud' && !this.#record.revoked) {
+      this.tasks = options.createTasks?.({
+        channelId: this.#record.channelId,
+        online: () => this.#taskReady && this.#connected && !this.#life.signal.aborted && !this.#record.revoked
+          && this.now() - this.#lastPoll < 35_000,
+        probe: signal => this.#menu({ signal }),
+        // A scheduled notification always goes directly to this verified owner.
+        // No retry on an ambiguous send, including after process restart.
+        send: (text, signal) => this.#call('sendMessage', {
+          chat_id: this.ownerId, text: this.scrub(text), parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true }, protect_content: true,
+        }, AbortSignal.any([signal, this.#life.signal])),
+      });
+    }
   }
 
   status() {
@@ -98,14 +113,20 @@ export class TelegramRemote {
     return this.#api.call(method, params, signal);
   }
 
+  #commands() {
+    return commands(this.mode, { tasks: Boolean(this.tasks), watches: this.tasks?.watches });
+  }
+
   async #menu({ allowEmpty = false, signal, upgrade = false } = {}) {
     const list = await this.#call('getMyCommands', { scope: privateScope }, signal);
     if (allowEmpty && Array.isArray(list) && !list.length) return false;
-    if (sameCommands(list, commands(this.mode))) return true;
+    if (sameCommands(list, this.#commands())) return true;
     // Upgrade only the exact old menu of this mode, never a custom menu.
-    if (sameCommands(list, commands(this.mode, { legacy: true }))) return !upgrade;
+    const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true }]
+      .some(options => sameCommands(list, commands(mode, options)));
+    if (recognized(this.mode)) return !upgrade;
     const other = this.mode === 'local' ? 'cloud' : 'local';
-    if (sameCommands(list, commands(other)) || sameCommands(list, commands(other, { legacy: true }))) throw failure('conflict');
+    if (recognized(other)) throw failure('conflict');
     throw failure('menu');
   }
 
@@ -123,7 +144,7 @@ export class TelegramRemote {
   async #open() {
     if (!this.#verified) await this.verify(this.#life.signal);
     if (!await this.#menu({ allowEmpty: true, upgrade: true })) {
-      await this.#call('setMyCommands', { scope: privateScope, commands: commands(this.mode) });
+      await this.#call('setMyCommands', { scope: privateScope, commands: this.#commands() });
       // If two installations boot at once, re-read before accepting work.
       await sleep(this.claimDelayMs, undefined, { signal: this.#life.signal });
       await this.#menu();
@@ -148,13 +169,16 @@ export class TelegramRemote {
         const stale = this.now() - (this.#record.lastUpdate || 0) > 6 * 86400_000;
         const offset = stale ? 0 : this.#record.offset;
         const updates = await this.#call('getUpdates', {
-          offset, timeout: 24, limit: 25, allowed_updates: ['message', 'callback_query'],
+          offset, timeout: this.tasks && !this.#taskReady ? 0 : 24, limit: 25, allowed_updates: ['message', 'callback_query'],
         });
         if (!Array.isArray(updates)) throw failure('network');
         this.#lastPoll = this.now();
         this.#error = null;
         backoff = 1000;
-        if (updates.length) await this.#menu();
+        if (updates.length) {
+          this.#taskReady = false;
+          await this.#menu();
+        }
         let cursor = offset;
         for (const update of updates) {
           if (signal.aborted) return;
@@ -165,10 +189,17 @@ export class TelegramRemote {
           this.#save({ offset: cursor, lastUpdate: this.now() });
           await this.#dispatch(update);
         }
+        if (this.tasks && updates.length < 25 && !signal.aborted) {
+          // Drain queued cancellations before resuming the durable scheduler.
+          this.#taskReady = true;
+          this.tasks.start();
+        }
         if (!updates.length) await sleep(120, undefined, { signal });
       } catch (error) {
         if (signal.aborted) return;
         this.#connected = false;
+        this.#taskReady = false;
+        this.tasks?.suspend();
         this.#error = safeCode(error);
         if (fatal.has(this.#error)) {
           this.#abortJob();
@@ -193,6 +224,7 @@ export class TelegramRemote {
 
   async dispose() {
     this.#life.abort();
+    this.tasks?.close();
     this.#abortJob();
     this.#connected = false;
     this.#buttons.clear();
@@ -248,8 +280,8 @@ export class TelegramRemote {
     if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
     if (!web && direct && text.startsWith('/')) {
       let action = command?.[1]?.toLowerCase();
-      if (!commands(this.mode).some(row => row.command === action)) action = 'help';
-      const choice = ['model', 'bots', 'effort'].includes(action) ? command?.[3]?.trim() : undefined;
+      if (!this.#commands().some(row => row.command === action)) action = 'help';
+      const choice = ['model', 'bots', 'effort', 'tasks', 'remind', 'watch'].includes(action) ? command?.[3]?.trim() : undefined;
       return this.#command({ action, choice });
     }
     if (!msg.text && !msg.photo && !msg.voice && !msg.video_note) {
@@ -319,6 +351,12 @@ export class TelegramRemote {
 
   async #command(cmd, messageId) {
     const { action, choice } = cmd;
+    if (this.tasks && (['tasks', 'remind', 'watch'].includes(action) || action.startsWith('task_'))) {
+      const view = await this.#view();
+      this.#life.signal.throwIfAborted();
+      const card = this.tasks.handle({ cmd, view, button: this.#button.bind(this) });
+      return this.#deliver(card.text, card.rows, messageId);
+    }
     if (action === 'drop' && messageId) {
       const index = this.#waiting.findIndex(entry => entry.id === cmd.id);
       if (index === -1) return;
@@ -338,6 +376,7 @@ export class TelegramRemote {
     if (action === 'unlink' && messageId) {
       this.#abortJob();
       this.#save({ revoked: true, inFlight: false });
+      this.tasks?.close(true);
       this.#connected = false;
       this.#error = 'revoked';
       const released = await this.release();
@@ -397,6 +436,7 @@ export class TelegramRemote {
     }
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
+      tasks: Boolean(this.tasks), watches: this.tasks?.watches,
       notice: cmd.notice || (this.status().interrupted ? 'После перезапуска не повторяю прерванные запросы (' + (1 + (this.#record.waiting || 0)) + '). Отправьте их заново.' : ''),
     });
     return this.#deliver(card.text, card.rows, messageId);

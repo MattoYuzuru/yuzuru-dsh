@@ -179,13 +179,19 @@ export function createDotsCloudServer(opts = {}) {
           return
         }
       }
+      const adapter = createCloudAdapter({ store, runner, llmClient, vault, config })
+      const tasks = config.telegramRemote.tasks?.enabled === true
+        ? (await import('./telegram-tasks.js')).createTelegramTasks : null
+      if (closed) return
       telegramRemote = new TelegramRemote({
+        nowFn,
+        createTasks: tasks && (controls => tasks({ config, store, runner, llmClient, adapter, token, nowFn, ...controls })),
         speechTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 125_000 : 50_000,
         taskTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 220_000 : 180_000,
         ...opts.telegramRemoteOverrides,
         token, ownerId, mode: 'cloud',
         scrub: text => vault.redactor.redactString(text),
-        adapter: createCloudAdapter({ store, runner, llmClient, vault, config }),
+        adapter,
         state: {
           read: () => store.getKv(key),
           write: value => store.setKv(key, value, nowFn()),

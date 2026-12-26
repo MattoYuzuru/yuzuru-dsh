@@ -81,6 +81,15 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
   }
 
   return {
+    taskAccess(botId, modelId) {
+      try {
+        assertActive(botId)
+        if (modelId == null) return true
+        const route = llmClient.routes.find(r => r.id === modelId)
+        return routeIds.includes(modelId) && canBrowse(route)
+      } catch { return false }
+    },
+
     async describe({ botId, modelId, effort } = {}) {
       const bots = botList()
       // Auto-select only for a new pairing. A stale selection must never silently
