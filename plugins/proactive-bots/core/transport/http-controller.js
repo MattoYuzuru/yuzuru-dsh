@@ -1549,6 +1549,7 @@ export class ProactiveBotsHttpController {
         this.services.resetEpoch = (Number(this.services.resetEpoch) || 0) + 1;
         this.services.killSwitch?.abortAllRuns?.({ reason: 'onboarding_reset' });
         await this.services.featureRegistry?.reset();
+        await this.services.botRunner?.drain?.();
         await this.services.laneManager?.cancelAll?.().catch?.(() => {});
         await this.services.callManager?.endAllCalls?.('onboarding_reset').catch?.(() => {});
         try {

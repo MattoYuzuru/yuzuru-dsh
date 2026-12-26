@@ -801,12 +801,14 @@ export class BotRunner {
     this.fastBeatTimeoutMs = fastBeatTimeoutMs;
     this.workerInvoker = workerInvoker;
     this.pendingTicks = new Map();
+    this.inFlight = new Set();
     this.chatProgress = new Map();
     this.responsiveness = new ChatLatency();
     this.clock = clock;
   }
 
   _isRunLive(botId, startEpoch = null) {
+    if (this.servicesRef?.fence?.disposed) return false;
     if (startEpoch !== null && (this.servicesRef?.resetEpoch ?? 0) !== startEpoch) return false;
     if (this.killSwitch?.isGlobalPaused?.() || this.killSwitch?.isGlobalKilled?.()) return false;
     if (botId && (this.killSwitch?.isBotPaused?.(botId) || this.killSwitch?.isPaused?.(botId))) return false;
@@ -1699,12 +1701,31 @@ export class BotRunner {
    * Run one full proactive tick for `bot`.
    */
   async executeTick(options) {
+    this.servicesRef?.fence?.assertAlive?.('Dots chat');
+    const epoch = this.servicesRef?.resetEpoch ?? 0;
+    const pending = this._admitTick(options, epoch);
+    this.inFlight.add(pending);
+    try { return await pending; } finally { this.inFlight.delete(pending); }
+  }
+
+  async drain(timeoutMs = 1800) {
+    if (!this.inFlight.size) return;
+    let timer;
+    try {
+      await Promise.race([
+        Promise.allSettled([...this.inFlight]),
+        new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+      ]);
+    } finally { clearTimeout(timer); }
+  }
+
+  async _admitTick(options, epoch) {
     const { runId, bot } = options;
     if (bot?.status && bot.status !== 'active' && options.dryRun !== true) {
       throw new PolicyDeniedError(`Bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run (use dryRun for simulation).`);
     }
     if (!options.noTools && !options.source && (options.directUserRequest || options.triggerKind === 'user_chat') &&
-        !options.attachments?.length && isTaskStatus(options.promptOverride)) {
+        !options.attachments?.length && !isLocalSurfaceCommand(options.promptOverride) && isTaskStatus(options.promptOverride)) {
       return answerTaskStatus(this, options);
     }
     if (!runId) return this._executeTick(options);
@@ -1715,6 +1736,9 @@ export class BotRunner {
     }
     const promise = (async () => {
       const existing = await this.repository?.getRun?.(runId);
+      if (this.servicesRef?.fence?.disposed || epoch !== (this.servicesRef?.resetEpoch ?? 0)) {
+        return { run: null, skipped: true, invalidated: true, envelope: null };
+      }
       if (existing) {
         if (existing.botId !== bot.id) throw new PolicyDeniedError('Run ID belongs to another bot');
         return { run: existing, skipped: true, duplicate: true, envelope: null };
@@ -1804,6 +1828,9 @@ export class BotRunner {
       }
     }
 
+    if (this.servicesRef?.fence?.disposed || startEpoch !== (this.servicesRef?.resetEpoch ?? 0)) {
+      return { run: null, skipped: true, invalidated: true, envelope: null };
+    }
     // 2. Register with KillSwitch
     const runController = new AbortController();
     const unregisterKill = this.killSwitch?.registerRunController(runId, bot.id, runController);

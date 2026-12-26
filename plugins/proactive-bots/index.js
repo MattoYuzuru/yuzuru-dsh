@@ -547,6 +547,8 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     if (disposed) return;
     disposed = true;
     fence.dispose();
+    services.resetEpoch++;
+    killSwitch?.abortAllRuns?.({ reason: 'plugin_unloaded' });
     if (schedulerTimer) {
       clearInterval(schedulerTimer);
       schedulerTimer = null;
@@ -568,6 +570,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     await voiceCall.dispose().catch(e => errors.push(e));
     await jobsAnchor.dispose().catch(e => errors.push(e));
     await actuationGateway.dispose().catch(e => errors.push(e));
+    await botRunner.drain?.().catch(e => errors.push(e));
     try { sqliteStore.close(); } catch (e) { errors.push(e); }
     await repository.close().catch(e => errors.push(e));
     eventBus.clear();
