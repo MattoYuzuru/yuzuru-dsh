@@ -422,7 +422,7 @@
         });
         // A round trip through chat recreates Web Audio, but must not pick a
         // new system voice when the OS changes its enumeration order.
-        playback.restoreSpeechIdentity(voiceIdentity.current, call.resumeVoiceEpoch);
+        playback.restoreSpeechIdentity?.(voiceIdentity.current, call.resumeVoiceEpoch);
         playbackRef.current = playback;
 
         let errorToastId = null;
@@ -499,7 +499,7 @@
               return;
             }
             setPlaybackMs(null);
-            if (!pushToTalk) playback.noteEndpoint(seg.turnId, seg.endpointAt, seg.endpointMs);
+            if (!pushToTalk) playback.noteEndpoint?.(seg.turnId, seg.endpointAt, seg.endpointMs);
             recognizing = seg.turnId;
             setAwaitingStt(ids => [...ids, seg.turnId]);
             void store.sendCallAudioChunk({
@@ -570,7 +570,7 @@
           playbackRef.current = null;
           pipelineRef.current = null;
           if (store.state.call.callId === call.callId && store.state.call.voiceInChat) {
-            voiceIdentity.current = playback.speechIdentity();
+            voiceIdentity.current = playback.speechIdentity?.() ?? null;
             store.setState(prev => ({ ...prev, call: { ...prev.call, lastVoiceTurn: pipeline.segmenter.turnCounter,
               lastSpeechSeq: speechSeq } }));
           }
