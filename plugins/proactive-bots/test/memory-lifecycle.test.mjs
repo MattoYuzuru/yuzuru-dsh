@@ -8,6 +8,8 @@ import { BotMemoryService } from '../core/memory/bot-memory-service.js';
 import { AutoMemoryIngestor } from '../core/memory/auto-memory-ingestor.js';
 import { DendremService } from '../core/memory/dendrem-service.js';
 import { NightlyDreamer } from '../core/memory/dreamer.js';
+import { shouldBypassMemory, shouldSkipMemory } from '../core/memory/fact-extractor.js';
+import { buildInjectPlan } from '../core/memory/inject-plan.js';
 import { CrossBotMemoryProtocol } from '../core/memory/cross-bot-protocol.js';
 
 function setup(t, disk = false) {
@@ -114,6 +116,48 @@ test('only explicit personal assertions become user facts and sensitive turns ne
   await f.say('verified', 'I live in London.');
   assert.match((await f.recall('q', 'Where do I live?')).markdown, /London/);
   assert.doesNotMatch((await f.recall('q2', 'Where do I live?')).markdown, /Munich/);
+});
+
+test('one-turn memory bypass precedes cue, hint, history and fact selection and is suppressed on replay', async t => {
+  const f = setup(t, true);
+  await f.say('known', 'My name is Era. When we discuss Atlas, remind me to check the figures.');
+  const query = 'Atlas. What is my name?';
+  assert.equal((await f.recall('normal', query)).prospectiveCount, 1);
+  for (const phrase of ['Без памяти', 'не используй мою память', 'не учитывайте историю чата',
+    'не обращайся к памяти', 'off-the-record', 'off the record', 'Do not use memory',
+    'without using my stored memories', 'Don’t\nuse chat history']) {
+    const text = query + ' '.repeat(4100) + phrase;
+    assert.ok(shouldBypassMemory(text), phrase);
+    assert.ok(shouldSkipMemory(text));
+    const block = await f.recall('private', text);
+    assert.equal(block.markdown, '');
+    assert.deepEqual(block.evidenceIds, []);
+    const plan = buildInjectPlan({ userQuery: text, forcePersonalRecall: true, activePlan: 'marker',
+      rankedRecallLines: ['marker'], appendOnlyLog: ['marker'], branchSummaries: ['marker'] });
+    assert.equal(plan.injectedMemoryTokens, 0);
+    assert.doesNotMatch(JSON.stringify(plan), /marker/);
+  }
+  assert.equal(shouldBypassMemory("Don't store this. What's my name?"), false);
+  assert.equal(shouldSkipMemory("Don't store this. What's my name?"), true);
+  assert.equal(shouldBypassMemory('Do not use memoryless algorithms'), false);
+  assert.equal((await f.say('private', query + ' Off the record.')).skipped, 'private_turn');
+  f.reopen();
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'private'), true);
+  assert.equal((await f.say('private', 'My name is Echo.')).skipped, 'already_ingested');
+  assert.match((await f.recall('later', 'What is my name?')).markdown, /Era/);
+  assert.equal((await f.recall('later', 'Atlas')).prospectiveCount, 1);
+});
+
+test('private voice utterance beyond clipping and shortened retry leave no transcript or fact', async t => {
+  const f = setup(t, true);
+  const voice = text => f.ingestor.ingestVoiceCall({ bot: f.bot, callRecord: {
+    callId: 'private-call', turns: [{ role: 'user', text: 'My name is Echo.' }, { role: 'user', text }],
+  } });
+  assert.equal((await voice('Example '.repeat(90) + 'Не сохраняй.')).skipped, 'private_turn');
+  f.reopen();
+  assert.equal((await voice('Shorter retry')).skipped, 'private_turn');
+  assert.equal(f.store.listBotMemoriesRaw().length, 0);
+  assert.equal(f.edges().length, 0);
 });
 
 test('reminders survive restart, are retained on budget miss and retries, and retire only after a response', async t => {

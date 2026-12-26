@@ -15,6 +15,7 @@
 
 import { estimateTokens, sha256Hex } from '../shared/hash.js';
 import { visibleInPrompt } from './dendrem-service.js';
+import { shouldBypassMemory } from './fact-extractor.js';
 
 const VOLATILE_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g;
 const VOLATILE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -93,7 +94,8 @@ export function buildInjectPlan({
   const tier0Text = tier0Parts.filter(Boolean).join('\n\n');
   const bp1Hash = sha256Hex(tier0Text);
 
-  const scopeNeedsMemory = forcePersonalRecall || needsPersonalMemory(userQuery);
+  const bypass = shouldBypassMemory(userQuery);
+  const scopeNeedsMemory = !bypass && (forcePersonalRecall || needsPersonalMemory(userQuery));
 
   // Tier 1: Stable Branch Prefix — canonically sorted, physically strips T2_PROPOSED!
   const visibleCore = (scopeNeedsMemory ? workingCoreRecords ?? [] : [])
@@ -114,7 +116,7 @@ export function buildInjectPlan({
   const tier1Text = tier1Parts.join('\n\n');
 
   // Tier 2: BP2 Append-Only Session Log (5m TTL) — verbatim append-only
-  const tier2Lines = (appendOnlyLog ?? []).map((entry) => {
+  const tier2Lines = (bypass ? [] : appendOnlyLog ?? []).map((entry) => {
     if (typeof entry === 'string') return entry;
     return `[${entry.role ?? 'event'}] ${entry.content ?? ''}`;
   });
@@ -168,7 +170,7 @@ export function buildInjectPlan({
     }
   }
 
-  if (activePlan && String(activePlan).trim()) {
+  if (!bypass && activePlan && String(activePlan).trim()) {
     tier3Blocks.push(`<active_plan>\n${referenceText(activePlan)}\n</active_plan>`);
   }
 

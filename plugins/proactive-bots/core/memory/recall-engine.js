@@ -3,6 +3,7 @@
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
 import { dreamHints } from './dream-patterns.js';
+import { shouldBypassMemory } from './fact-extractor.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
@@ -303,7 +304,7 @@ export async function buildRecallBlock(ingestor, {
   const query = normalize(String(queryText).slice(0, 4096)).trim();
   const budget = Math.max(0, Math.floor(Number(maxTokens) || 0));
   const used = [];
-  if (budget && requester.allowedCompartments.length) {
+  if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = prospectiveRows(prospectiveCues);
     if (needsPersonalMemory(query) || GREETING.test(query)) {

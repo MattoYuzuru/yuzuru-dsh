@@ -12,7 +12,7 @@ import { ValidationError } from '../shared/errors.js';
 import { propagateTaint } from './dendrem-service.js';
 import { observeDreamTurn } from './dream-patterns.js';
 import { buildRecallBlock } from './recall-engine.js';
-import { autoEntityId, extractUserFacts, shouldSkipMemory } from './fact-extractor.js';
+import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { recordEvidence, retireMemory } from './memory-lineage.js';
 import { recallCommitments, trackCommitments } from '../governor/contextual-reminders.js';
 
@@ -86,7 +86,7 @@ export class AutoMemoryIngestor {
 
   async buildPromptMemoryBlock(options = {}) {
     const { bot, route, runId, queryText = '' } = options;
-    const prospectiveCues = recallCommitments({
+    const prospectiveCues = shouldBypassMemory(queryText) ? [] : recallCommitments({
       store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(),
     });
     const result = await buildRecallBlock(this, { ...options, prospectiveCues });
@@ -355,6 +355,10 @@ export class AutoMemoryIngestor {
       return { skipped: true, episodicId: null, extractedCount: 0, digestUpdated: false };
     }
     const botId = bot?.id || callRecord.botId || 'system';
+    const callId = callRecord.callId ?? callRecord.id;
+    if (this.isHistorySuppressed(botId, callId)) {
+      return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
+    }
     const nowDate = now instanceof Date ? now : new Date(now);
     const nowIso = nowDate.toISOString();
     const dayKey = nowIso.slice(0, 10);
@@ -374,12 +378,18 @@ export class AutoMemoryIngestor {
       const role = String(t?.role || '').toLowerCase();
       const text = this._scrub(t?.text ?? t?.content ?? '').trim();
       if (!text) continue;
+      // Check the full utterance before clipping the displayed transcript.
+      if (shouldSkipMemory(text)) {
+        this.sqliteStore?.suppressHistory?.(botId, callId);
+        return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
+      }
       transcriptLines.push(`${role === 'user' ? 'User' : 'Dot'}: ${clip(text, 280)}`);
       if (role === 'user') userUtterances.push(text);
     }
 
     const summary = this._scrub(callRecord.summary ?? '').trim();
-    if (shouldSkipMemory(summary) || transcriptLines.some(shouldSkipMemory)) {
+    if (shouldSkipMemory(summary)) {
+      this.sqliteStore?.suppressHistory?.(botId, callId);
       return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
     }
     const contentParts = [
