@@ -192,25 +192,47 @@
       const [consent, setConsent] = useState(false);
       const [analyzing, setAnalyzing] = useState(false);
       const [attempt, setAttempt] = useState(0);
+      const [photo, setPhoto] = useState(null);
+      const viewer = useRef(null);
+      const expiresAt = session.expiresAt;
+      const expired = () => expiresAt && Date.now() >= expiresAt;
+      useEffect(() => {
+        if (photo !== null && !viewer.current?.open) viewer.current?.showModal?.();
+      }, [photo]);
+      useEffect(() => {
+        if (!expiresAt) return;
+        // An offline app can stop receiving owner-status updates. Drop cached
+        // text and frames on the same deadline even if polling fails.
+        const timer = setTimeout(() => {
+          setPhoto(null);
+          setData(null);
+          setNotes('');
+          setSelected([]);
+          setConsent(false);
+          setError(tr('Review expired. Start a new recording.', 'Время проверки истекло. Начните новую запись.'));
+        }, Math.max(0, expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [expiresAt]);
       const post = (action, extra) => divePost(store, { action, botId: session.botId, id: session.id, ...extra });
       useEffect(() => {
         let open = true;
         post('review').then(response => {
-          if (!open) return;
+          if (!open || expired()) return;
+          setPhoto(null);
           setData(response);
-          setSelected(response.events.map((_, i) => i));
+          setSelected(session.mode === 'local' ? response.events.map((_, i) => i) : []);
           setConsent(false);
           setError('');
         }, e => { if (open) setError(diveError(t, e)); });
         return () => { open = false; };
       }, [store, session.id, attempt]);
       const analyze = async () => {
-        if (analyzing || (!consent && !data.onDevice)) return;
+        if (analyzing || expired() || (!consent && !data.onDevice)) return;
         setAnalyzing(true);
         setError('');
         try {
           const result = await post('analyze', { route: data.route, consent: true, selected });
-          setNotes(prev => [prev.trim(), ...result.notes].filter(Boolean).join('\n'));
+          if (!expired()) setNotes(prev => [prev.trim(), ...result.notes].filter(Boolean).join('\n'));
         } catch (e) { setError(diveError(t, e)); }
         finally { setConsent(false); setAnalyzing(false); }
       };
@@ -218,6 +240,17 @@
       const choose = next => { setSelected(next.sort((a, b) => a - b)); setConsent(false); };
       const photos = selected.filter(i => data?.events[i].jpeg).length;
       const isCloud = session.mode === 'cloud';
+      const clock = event => {
+        const sec = Math.max(0, Math.floor((event.atMs || 0) / 1000));
+        return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+      };
+      const selectionHint = selected.length > 24 ? tr('Select up to 24 short steps for the model.', 'Для модели выберите до 24 коротких шагов.')
+        : isCloud && !photos ? tr('Select at least one step with a frame, or create a local draft.',
+          'Отметьте хотя бы один шаг с кадром или создайте локальный черновик.')
+        : !selected.length ? tr('Select the steps you want to share.', 'Отметьте шаги, которые хотите отправить.') : '';
+      const image = photo !== null && data?.events[photo]?.jpeg;
+      const closeViewer = () => { viewer.current?.close?.(); setPhoto(null); };
+      const alt = tr('Selected window frame', 'Кадр выбранного окна');
       return h('div', { style: diveStack },
         error && h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error,
           diveButton(tr('Reload', 'Обновить'), () => setAttempt(n => n + 1))),
@@ -230,25 +263,40 @@
           h('div', { className: 'dots-hint' }, tr(
             'Remove private or irrelevant steps. The original evidence expires in 10 minutes and is discarded on save.',
             'Исключите личное и лишнее. Исходные данные удалятся при сохранении или через 10 минут.')),
-          h('div', { style: { ...diveStack, maxHeight: 320, overflowY: 'auto', padding: 2 } },
-            ...data.events.map((event, i) => h('label', { key: i, className: 'dots-banner', style: { flex: 'none', alignItems: 'start', cursor: 'pointer' } },
-              h('input', { type: 'checkbox', disabled: analyzing, checked: selected.includes(i),
-                onChange: e => choose(e.target.checked ? [...selected, i] : selected.filter(j => j !== i)) }),
-              h('div', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' } },
-                h('strong', null, (i + 1) + '. ', event.app, ' ', event.kind === 'mark' ? tr('· marked', '· отметка') : ''),
-                h('div', null, event.note || event.labels.join(' · ') || tr('No readable text', 'Без текста')),
-                event.jpeg && h('img', { alt: tr('Selected window frame', 'Кадр выбранного окна'), src: 'data:image/jpeg;base64,' + event.jpeg,
-                  style: { display: 'block', marginTop: 6, maxWidth: '100%', borderRadius: 6 } }))))),
+          h('div', { style: { ...diveStack, maxHeight: 360, overflowY: 'auto', padding: 2 } },
+            ...data.events.map((event, i) => h('div', { key: i, className: 'dots-banner', style: { flex: 'none', alignItems: 'start' } },
+              h('div', { style: { ...diveStack, flex: 1, overflowWrap: 'anywhere' } },
+                h('label', { style: { ...diveRow, flexWrap: 'nowrap', alignItems: 'start', cursor: 'pointer' } },
+                  h('input', { type: 'checkbox', disabled: analyzing, checked: selected.includes(i),
+                    onChange: e => choose(e.target.checked ? [...selected, i] : selected.filter(j => j !== i)) }),
+                  h('span', { style: { flex:1, minWidth:0 } },
+                    h('strong', null, (i + 1) + '. ', event.app, ' ', event.kind === 'mark' ? tr('· marked', '· отметка') : ''),
+                    h('span', { className:'dots-hint', style:{ fontVariantNumeric:'tabular-nums' } }, ' · ', clock(event)),
+                    h('span', { style:{ display:'block' } }, event.note || event.labels.join(' · ') || tr('No readable text', 'Без текста')))),
+                event.jpeg && h('button', { type:'button', 'aria-haspopup':'dialog', onClick:() => setPhoto(i),
+                  style: { ...diveStack, cursor:'zoom-in', color:'inherit', border:0, background:'transparent', padding:0, alignItems:'center' } },
+                  h('img', { alt, src:'data:image/jpeg;base64,' + event.jpeg, draggable:false,
+                    style:{ display:'block', maxWidth:'100%', maxHeight:175, borderRadius:6 } }),
+                  tr('Inspect full frame', 'Посмотреть кадр целиком')))))),
+          image && h('dialog', { ref:viewer, className:'dots-card', 'aria-label':alt, onCancel:e => { e.preventDefault(); closeViewer(); },
+            style:{ margin:'auto', color:'var(--dsw-alias-label-primary)', background:'var(--dsw-alias-bg-base)',
+              maxWidth:'92vw', maxHeight:'90vh', boxShadow:'0 10px 60px #0004' } },
+            h('div', { className:'dots-card-head' },
+              h('strong', null, alt + ' · ' + clock(data.events[photo])),
+              diveButton(tr('Close preview', 'Закрыть просмотр'), closeViewer)),
+            h('div', { tabIndex:0, style:{ overflow:'auto', maxWidth:'85vw', maxHeight:'72vh' } },
+              h('img', { alt, src:'data:image/jpeg;base64,' + image, draggable:false, style:{ display:'block', maxWidth:'none', width:'auto' } }))),
           data.onDevice && diveButton(analyzing ? tr('Analyzing…', 'Разбираю…') :
             tr('Suggest steps on this Mac with Apple Intelligence', 'Предложить шаги на Mac с Apple Intelligence'), analyze,
             { icon:'cpu', disabled: busy || analyzing || !selected.length }),
           session.mode !== 'local' && (data.route ? h('div', { style: diveStack },
+            selectionHint && h('div', { className:'dots-hint', role:'status' }, selectionHint),
             h('label', { style: { ...diveRow, flexWrap: 'nowrap', fontSize: 12, overflowWrap: 'anywhere' } },
-              h('input', { type: 'checkbox', checked: consent, disabled: analyzing, onChange: e => setConsent(e.target.checked) }),
+              h('input', { type: 'checkbox', checked: consent, disabled: analyzing || !!selectionHint, onChange: e => setConsent(e.target.checked) }),
               tr('Send selected text', 'Отправить выбранный текст') + (isCloud ? tr(' and frames', ' и кадры') + ' (' + photos + ')' : '') +
                 tr(' once to ', ' один раз в ') + data.route + tr('. Model usage may be billed.', '. Возможны расходы.')),
             diveButton(analyzing ? tr('Analyzing…', 'Разбираю…') : tr('Suggest steps with model', 'Предложить шаги с помощью модели'), analyze,
-              { icon: 'cloud', disabled: busy || analyzing || !consent || !selected.length || selected.length > 24 || isCloud && !photos }))
+              { icon: 'cloud', disabled: busy || analyzing || !consent || !!selectionHint }))
             : h('div', { className: 'dots-hint' }, tr('No compatible direct model. Local review is still available.',
               'Нет подходящей модели с прямым доступом. Шаги можно разобрать на Mac.'))),
           h('label', { className: 'dots-field dots-label' },

@@ -43,7 +43,7 @@ function controls(t, component, extra = {}) {
     BotMascotAvatar:'BotMascotAvatar', DotsDiveLearning:'DotsDiveLearning',
     dotsText:(t,en,ru) => t === 'ru' ? ru : en,
     resolveMascotConfig:() => ({style:'whale', palette:{id:'sapphire'}}),
-    setTimeout, clearTimeout,
+    setTimeout:extra.setTimeout || setTimeout, clearTimeout,
     useState(value) {
       const n = index++, ref = active;
       if (!(n in ref)) ref[n] = value;
@@ -124,3 +124,61 @@ for (const destination of ['chat','voice']) {
     assert.deepEqual(shares,[{ prompt:'Only the total', localOnly:destination === 'chat' }]);
   });
 }
+
+test('cloud frame inspection does not opt in, approval is invalidated on selection changes', async t => {
+  const requests = [];
+  const first = { kind:'mark', app:'Reports', labels:['Export'], atMs:73000, jpeg:'/9j/AAAA' };
+  const events = [first, ...Array.from({ length:24 }, () => ({ app:'Reports', kind:'frame', labels:['Review'] }))];
+  const { render, find, click, settle } = controls(t, 'DotsDiveReview', {
+    session:{ id:'review', mode:'cloud', botId:'bot_fixture' },
+    store:{ api:async (_path, { body }) => {
+      requests.push(structuredClone(body));
+      return body.action === 'review' ? { route:'fixture/vision', events } : { notes:['Review sample'] };
+    } },
+  });
+  await settle();
+  const inputs = () => render().filter(item => item.type === 'input').map(item => item.props);
+  const suggest = 'Предложить шаги с помощью модели';
+  assert.equal(inputs().some(item => item.checked), false);
+  assert.equal(inputs().at(-1).disabled, true);
+  await click('Посмотреть кадр целиком');
+  assert.equal(find('dialog')['aria-label'], 'Кадр выбранного окна');
+  assert.ok(render().includes('01:13'));
+  await click('Закрыть просмотр');
+  assert.equal(inputs()[0].checked, false);
+  await click('Выбрать всё');
+  assert.equal(inputs().at(-1).disabled, true);
+  assert.ok(render().includes('Для модели выберите до 24 коротких шагов.'));
+  await click('Снять выбор');
+  const check = (idx, checked = true) => inputs().at(idx).onChange({ target:{ checked } });
+  check(1);
+  assert.equal(inputs().at(-1).disabled, true);
+  check(0);
+  check(-1);
+  assert.equal(find('button',suggest).disabled, false);
+  check(1, false);
+  assert.equal(find('button',suggest).disabled, true);
+  assert.equal(requests.length, 1);
+  check(-1);
+  await click(suggest);
+  assert.deepEqual(requests[1], { action:'analyze', botId:'bot_fixture', id:'review', selected:[0], route:'fixture/vision', consent:true });
+  assert.equal(inputs().at(-1).checked, false);
+  assert.equal(find('textarea').value, 'Review sample');
+});
+
+test('expired review clears a visible picture and typed notes even when polling stops', async t => {
+  let expire;
+  const { render, settle, click, find } = controls(t, 'DotsDiveReview', {
+    setTimeout:callback => { expire = callback; },
+    session:{ id:'review', mode:'cloud', botId:'bot_fixture', expiresAt:Date.now() + 600000 },
+    store:{ api:async () => ({ route:'fixture/vision', events:[{ kind:'mark', app:'Reports', labels:['Export'], jpeg:'/9j/AAAA' }] }) },
+  });
+  await settle();
+  find('textarea').onChange({ target:{ value:'Test only' } });
+  await click('Посмотреть кадр целиком');
+  assert.equal(render().filter(el => el.type === 'img').length, 2);
+  expire();
+  const expired = render();
+  assert.ok(expired.every(el => !['img','textarea','dialog'].includes(el.type)));
+  assert.ok(expired.includes('Время проверки истекло. Начните новую запись.'));
+});
