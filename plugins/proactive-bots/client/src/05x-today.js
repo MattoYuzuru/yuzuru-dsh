@@ -212,7 +212,9 @@
                   change.note && h('span', null, change.note)),
                 h(SmallIcon, { kind: 'chevron-right' }))),
               changes.length > shown && shortcut('chevron', say('Show more', 'Показать ещё'), () => setShown(n => n + 8))),
-            typeof DotsAnticipation === 'function' && h(DotsAnticipation, { store, snap, t, botId: null }),
+            typeof DotsAnticipation === 'function' && h(DotsAnticipation, {
+              store, snap, t, botId: null, onOpenAssignment: id => go('assignment', id),
+            }),
             hasAssignments && h('div', { ref: assignments, tabIndex: -1, className: 'dots-today-assignments' },
               h(DotsAssignments, { store, snap, t, botId: null, createRequest, focusMissionId })),
             h('nav', { className: 'dots-today-links', 'aria-label': t('panel.folderFleet') },

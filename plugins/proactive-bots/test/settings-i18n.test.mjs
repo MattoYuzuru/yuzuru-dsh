@@ -53,12 +53,10 @@ function renderFixture() {
   };
   const fixture = {
     en, ru, require: () => react, structuredClone, useStore: s => s.state,
-    resolveDotsTranslator: s => key => ({ en, ru })[s.state.interfaceLanguage][key],
-    dotsBillingLabel: (t, value) => t('billing.badge.' + value),
-    CallMicrophonePreference: 'microphone', DotsResponsiveness: 'speed', DotsLanguagePicker: 'language',
+    CallMicrophonePreference: 'microphone', DotsResponsiveness: 'speed',
     Badge: 'badge', SmallIcon: 'icon', Switch: 'switch', SettingsMarkdown: 'markdown', Segmented: 'segmented',
   };
-  const parts = ['01-constants.js', '02-helpers.js', '02b-mascots.js', '05b-onboarding-rhythm-auth.js', '07-global-views.js'];
+  const parts = ['01-constants.js', '01b-localization.js', '02-helpers.js', '02b-mascots.js', '05b-onboarding-rhythm-auth.js', '07-global-views.js'];
   const settings = read('11-header-settings-mount.js').split('function DotsToast')[0];
   const ui = runInNewContext(parts.map(read).join('\n') + '\n' + settings
     + '\n({ DotsSettingsPage, MarineSpeciesPicker, FirstMeetOnboarding, LifeGraphView, dotsValueLabel })', fixture);
