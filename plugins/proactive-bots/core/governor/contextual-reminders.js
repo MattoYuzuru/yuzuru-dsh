@@ -11,7 +11,7 @@ import { ProspectiveMatcher } from './prospective-matcher.js';
 const DAY_MS = 86_400_000;
 const LIMIT = 2;
 const KIND = 'contextual_reminder';
-const TOPIC_RU = /^(?:в следующий раз[, ]+)?(?:когда|если|как только)\s+(?:(?:мы|я|ты|снова|опять|будем|буду|будешь|в следующий раз)\s+)*(?:обсудим|обсужда(?:ть|ем)|говори(?:ть|м)|поговорим|заговорим|заговорю|вспомним|вспомню|спрошу|упомяну|упомянем|вернемся|речь зайдет|зайдет речь)\s+(?:(?:о|об|про|к|ко|на тему)\s+)?(.+)$/iu;
+const TOPIC_RU = /^(?:в следующий раз[, ]+)?(?:когда|если|как только)\s+(?:(?:мы|я|ты|снова|опять|будем|буду|будешь|в следующий раз)\s+)*(?:обсудим|обсужда(?:ть|ем)|говори(?:ть|м)|разговаривать|поговорим|заговорим|заговорю|вспомним|вспомню|спрошу|упомяну|упомянем|вернемся|речь зайдет|зайдет речь)\s+(?:(?:о|об|про|к|ко|на тему)\s+)?(.+)$/iu;
 const TOPIC_EN = /^(?:when(?:ever)?|if|(?:the )?next time)\s+(?:we|i|you)\s+(?:(?:are|start|next|again)\s+)*(?:discuss(?:ing)?|talk(?:ing)? about|chat about|ask about|speak about|mention|bring up|return to|revisit|go back to)\s+(.+)$/iu;
 const REMIND = /(?:^|[\s,;:—–-]+)(?:пожалуйста[, ]+|please )?(?:напомни(?: мне)?|remind me(?: to)?)[, :—–-]+/iu;
 const COMMITMENT = /^(?:(?:мне )?(?:нужно|надо) не забыть|не забыть|(?:я )?обещаю|(?:мне )?надо сделать|мне (?:нужно|надо|предстоит)|(?:i (?:need|have|promised)|don['’]t forget) to|my commitment is(?: to)?)\s+(.+)$/iu;
@@ -53,7 +53,7 @@ function anchors(source, inferObject = false) {
 }
 
 function parseReminder(text) {
-  const summary = clean(text).replace(/[.!]+$/u, '').replace(/^(?:запомни|remember(?: that)?)[,: ]+/iu, '');
+  const summary = clean(text).replace(/[.!]+$/u, '').replace(/^(?:запомни(?:,? что)?|remember(?: that)?|исправление|поправка|correction)[,: ]+/iu, '');
   if (!summary || summary.length > 260 || /[?<>]/u.test(summary)) return null;
   const marker = REMIND.exec(summary);
   let topic;
@@ -81,9 +81,21 @@ function parseReminder(text) {
   return { summary, task, action, keywords, explicit: Boolean(topic) };
 }
 
+// Do not treat quoted examples, code snippets or translation tasks as live
+// instructions from the owner.
+function userStatements(text) {
+  const input = String(text ?? '').slice(0, 8000).trim();
+  if (/^(?:translate|define|what is|переведи|что такое|дай определение)(?:[\s:,.]|$)/iu.test(input)) return '';
+  return input
+    .replace(/`{3}[\s\S]*?(?:`{3}|$)/gu, ' ')
+    .replace(/^[ \t]*>.*$|`[^`\n]*`/gmu, ' ')
+    .replace(/«[^»]*»|“[^”]*”|"[^"\n]*"/gu, quoted => words(quoted).length > 1 ? ' ' : quoted)
+    .trim();
+}
+
 export function extractReminderFacts(userText) {
   const facts = [];
-  for (const sentence of String(userText ?? '').split(/(?<=[.!?])\s+|\n+/u)) {
+  for (const sentence of userStatements(userText).split(/(?<=[.!?])\s+|[\n;]+/u)) {
     const reminder = parseReminder(sentence);
     if (!reminder) continue;
     facts.push({
@@ -133,18 +145,28 @@ function completed(tokens, reminder) {
 }
 
 function classify(text) {
-  const clauses = String(text).split(/(?<=[.!?;])\s+|\n+/u).map(clause => {
+  const input = userStatements(text);
+  const clauses = input.split(/(?<=[.!?])\s+|[\n;]+/u).map(clause => {
     const tokens = words(clause);
     const normalized = tokens.join(' ');
     const cancel = CANCEL.test(normalized);
     const uncertain = clause.includes('?') || UNCERTAIN.test(normalized.replace(CANCEL, ' '));
-    return { keys: new Set(tokens.map(stem)), tokens, cancel, done: DONE.test(normalized), uncertain };
+    const plural = /(?:^| )(?:reminders|напоминания|напоминаний)(?: |$)/u.test(normalized);
+    return { keys: new Set(tokens.map(stem)), tokens, cancel, done: DONE.test(normalized), uncertain, plural };
   });
   const suppress = clauses.some(c => c.cancel || c.done)
-    || extractReminderFacts(text).length > 0
-    || /^(?:i (?:have |already )?[a-z]+ed |я (?:уже )?[а-яё]+л[аи]? )/iu.test(clean(text))
-    || /^(?:translate|define|what is|переведи|что такое|дай определение)(?: |$)/iu.test(clean(text));
+    || extractReminderFacts(input).length > 0
+    || /^(?:i (?:have |already )?[a-z]+ed |я (?:уже )?[а-яё]+л[аи]? )/iu.test(input);
   return { clauses, suppress };
+}
+
+function evaluate(clause, reminder) {
+  const topic = matches(clause.keys, reminder.keywords);
+  const task = matches(clause.keys, reminder.action);
+  const completion = task && (clause.done || completed(clause.tokens, reminder));
+  const resolve = !clause.uncertain && ((clause.cancel && (task || topic)) || completion);
+  const specificity = resolve ? new Set([...(topic ? reminder.keywords : []), ...(task ? reminder.action : [])]).size : 0;
+  return { topic, completion, resolve, specificity };
 }
 
 function candidates({ store, dendrem, bot, route, now }, text, commit = false) {
@@ -157,6 +179,7 @@ function candidates({ store, dendrem, bot, route, now }, text, commit = false) {
   const local = isLocalFreeRoute(route);
   const matcher = new ProspectiveMatcher(store);
   const results = [];
+  const resolutions = new Map();
   for (const trigger of armed) {
     if (matcher.checkCancellation(trigger, {}, now).cancelled) continue;
     const edge = store.getEdgeRaw(trigger.linkedEdgeIds[0]);
@@ -164,23 +187,29 @@ function candidates({ store, dendrem, bot, route, now }, text, commit = false) {
     const reminder = parseReminder(edge.summaryText);
     if (!reminder) continue;
     let relevant = false;
-    let resolved = false;
-    let mentionsCompletion = false;
+    let suppress = query.suppress;
     for (const clause of query.clauses) {
-      const topic = matches(clause.keys, reminder.keywords);
-      const task = matches(clause.keys, reminder.action);
-      if (topic) relevant = true;
-      const completion = task && (clause.done || completed(clause.tokens, reminder));
-      if (completion) mentionsCompletion = true;
-      if (!clause.uncertain && ((clause.cancel && (task || topic)) || completion)) resolved = true;
+      const match = evaluate(clause, reminder);
+      if (match.topic) relevant = true;
+      if (match.completion) suppress = true;
+      if (commit && match.resolve) {
+        const options = resolutions.get(clause) ?? [];
+        options.push({ id: trigger.id, specificity: match.specificity });
+        resolutions.set(clause, options);
+      }
     }
-    if (resolved) {
-      if (commit) matcher.cancel(trigger.id);
-      continue;
-    }
-    if (query.suppress || mentionsCompletion || !relevant) continue;
+    if (suppress || !relevant) continue;
     if (!local && (edge.syncPolicy === 'mac_only' || edge.compartment === 'CONFIDENTIAL_NDA')) continue;
     results.push({ trigger, edge, reminder });
+  }
+  // Prefer an explicitly named action over another reminder sharing only the
+  // project. A tie is ambiguous unless the owner explicitly used the plural.
+  for (const [clause, options] of resolutions) {
+    const best = Math.max(...options.map(o => o.specificity));
+    const hits = options.filter(o => o.specificity === best);
+    if (hits.length === 1 || clause.plural) {
+      for (const hit of hits) matcher.cancel(hit.id);
+    }
   }
   return results.sort((a, b) => Number(b.reminder.explicit) - Number(a.reminder.explicit)
     || b.trigger.createdAt.localeCompare(a.trigger.createdAt)).slice(0, LIMIT);
@@ -207,6 +236,8 @@ export function trackCommitments({ store, dendrem, bot, edges = [], userText, ro
   const requester = memoryRequester(bot);
   const matcher = new ProspectiveMatcher(store, { clock: () => now });
   const targets = new Set(extractReminderFacts(userText).map(f => f.summaryText.toLowerCase()));
+  if (!targets.size) return;
+  const { clauses } = classify(userText);
   // The same sentence can also match an academic or generic fact pattern.
   // Prefer the dedicated commitment when present and register only once.
   const ordered = [...edges].sort((a, b) => Number(b.relation === 'commitment') - Number(a.relation === 'commitment'));
@@ -214,6 +245,7 @@ export function trackCommitments({ store, dendrem, bot, edges = [], userText, ro
     if (!eligible(edge, requester, dendrem, now)) continue;
     const reminder = parseReminder(edge.summaryText);
     if (!reminder || !targets.delete(reminder.summary.toLowerCase())) continue;
+    if (clauses.some(clause => evaluate(clause, reminder).resolve)) continue;
     matcher.register({
       id: 'ctx_' + sha256Hex([bot.id, edge.id]),
       botId: bot.id, linkedEdgeIds: [edge.id], compartment: edge.compartment,

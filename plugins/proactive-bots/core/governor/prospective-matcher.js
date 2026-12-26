@@ -85,7 +85,11 @@ export class ProspectiveMatcher {
     const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
     // A matched snapshot may have been cancelled manually before delivery.
     // Mission handoffs use this check without a persisted prospective trigger.
-    const current = trigger.botId && this.store.getProspectiveTrigger?.(trigger.id);
+    const persisted = Boolean(trigger.botId && trigger.cueSignature && trigger.id);
+    const current = persisted && this.store.getProspectiveTrigger?.(trigger.id);
+    if (persisted && !current && typeof this.store.getProspectiveTrigger === 'function') {
+      return { cancelled: true, status: 'cancelled', reason: 'trigger_missing' };
+    }
     if (current && current.botId !== trigger.botId) {
       return { cancelled: true, status: 'cancelled', reason: 'trigger_owner_mismatch' };
     }
@@ -95,7 +99,7 @@ export class ProspectiveMatcher {
     }
 
     const suppress = (reason, status = 'cancelled') => {
-      if (trigger.botId) this.store.updateProspectiveTriggerStatus(trigger.id, status);
+      if (persisted) this.store.updateProspectiveTriggerStatus(trigger.id, status);
       return { cancelled: true, status, reason };
     };
 
@@ -106,6 +110,10 @@ export class ProspectiveMatcher {
     for (const edgeId of trigger.linkedEdgeIds ?? []) {
       const edge = this.store.getEdgeRaw(edgeId);
       if (!edge) return suppress('linked_edge_missing:' + edgeId);
+      const owner = edge.provenance?.botId;
+      if (owner && owner !== 'system' && owner !== trigger.botId && edge.compartment !== 'PUBLIC') {
+        return suppress('linked_edge_out_of_scope');
+      }
       if (edge.revokedBy || edge.expiredAt || Date.parse(edge.validTo) <= nowMs
         || edge.status === 'retracted' || edge.compartment === 'SECRET_NO_MEMORY') {
         return suppress('linked_edge_revoked:' + edgeId + '->' + (edge.revokedBy ?? edge.status));

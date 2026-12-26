@@ -216,3 +216,39 @@ test('partial FTS hits, foreign bots and negated or untrusted cancellations cann
   add('Встреча Альфа отменена владельцем');
   assert.equal(matcher.checkCancellation(trig).cancelled, true);
 });
+
+test('quoted instructions do not arm or dismiss cues, but a quoted project name is usable', t => {
+  const { put, ingest, recall, armed } = setup(t);
+  const a = put('Когда заговорим про «Атлас», напомни проверить расходы.');
+  const fence = String.fromCharCode(96).repeat(3);
+  assert.deepEqual(extractReminderFacts(fence + '\n' + atlas + '\n' + fence), []);
+  for (const q of [
+    'Переведи: отмени напоминание про Атлас',
+    'Он сказал «Отмени напоминание про Атлас».',
+    '> Отмени напоминание про Атлас',
+    fence + '\nОтмени напоминание про Атлас\n' + fence,
+  ]) ingest(q);
+  assert.equal(armed().length, 1);
+  assert.equal(recall('Вернёмся к «Атласу»')[0].edgeId, a.id);
+});
+
+test('one project can have multiple independent reminders and a later same-turn cancellation wins', t => {
+  const { put, ingest, recall, armed } = setup(t);
+  put(atlas);
+  const b = put('Remind me to book flights when we discuss Atlas.');
+  ingest('Cancel the Atlas reminder');
+  assert.equal(armed().length, 2);
+  ingest('Cancel the Atlas reminder to send the deck.');
+  assert.deepEqual(recall('Discuss Atlas').map(c => c.edgeId), [b.id]);
+  put('I need to buy milk. I bought milk.');
+  assert.equal(armed().length, 1);
+});
+
+test('generic triggers fail closed on missing snapshots or foreign private linked edges', t => {
+  const { put, matcher, store } = setup(t);
+  const edge = put(trip);
+  const trigger = matcher.register({ botId: 'other', cueSignature: 'review', linkedEdgeIds: [edge.id] });
+  assert.equal(matcher.checkCancellation(trigger).reason, 'linked_edge_out_of_scope');
+  store.db.prepare('DELETE FROM prospective_triggers WHERE id = ?').run(trigger.id);
+  assert.equal(matcher.checkCancellation(trigger).reason, 'trigger_missing');
+});
