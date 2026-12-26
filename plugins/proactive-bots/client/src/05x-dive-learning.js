@@ -51,7 +51,9 @@
           : h('label', { className: 'dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
             h('select', { className: 'dots-select', value: current?.id ?? '', onChange: e => setSelected(e.target.value) },
               h('option', { value: '' }, tr('Select a skill…', 'Выберите навык…')),
-              ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · ' + s.version.title)))),
+              ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · '
+                + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title)
+                + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
         current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post }) : null);
     }
 
@@ -87,6 +89,13 @@
       const close = btn(tr('Cancel', 'Отмена'), () => { setError(''); setTrial(null); setParams({}); setCloud(false); setEdit(v); setMode(''); });
       const hint = text => h('div', { className: 'dots-hint' }, text);
       const row = (...items) => h('div', { className: 'dots-actions' }, ...items);
+      if (skill.withheld) return h(Fragment, null,
+        hint(tr('Privacy checks blocked this skill. Its contents cannot be shown or recalled.',
+          'Проверка приватности заблокировала этот навык. Просмотр и использование недоступны.')),
+        mode === 'delete' ? row(btn(tr('Delete all versions permanently', 'Удалить все версии навсегда'), () => run('delete'), 'dots-btn-danger'), close)
+          : row(skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
+            btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')),
+        error ? h('div', { role: 'alert' }, error) : null);
       const input = (label, value, maxLength, change, key) => h('label', { className: 'dots-label', key },
         label, h('input', { className: 'dots-input', value, maxLength, autoComplete: 'off', disabled: busy,
           'aria-label': label, onChange: e => change(e.target.value) }));

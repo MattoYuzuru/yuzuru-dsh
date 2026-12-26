@@ -193,3 +193,46 @@ test('DeepDive blocks new learning and recall when paused or inactive, still per
   await post(engine, enabled, 'delete');
   assert.deepEqual(await get(engine), []);
 });
+
+test('DeepDive splits long notes on step boundaries, counts separate repetitions and preserves intentional marks', async () => {
+  const engine = createLearning();
+  const events = Array.from({ length: 28 }, (_, i) => note('Review branch «sample' + i + '» ' + String.fromCharCode(65 + i)));
+  events.push(note('Confirm the final milestone'));
+  const r = await engine.ingest(demo(events));
+  assert.equal(r.ignored, 0);
+  const items = await get(engine);
+  assert.ok(items.length >= 3);
+  assert.ok(items.every(s => s.version.steps.length <= 24 && s.version.params.length <= 12));
+  assert.equal(items.flatMap(s => s.version.steps).length, events.length);
+  assert.ok(items.some(s => s.version.steps.at(-1).text === 'Confirm the final milestone'));
+  const { ids } = await engine.ingest(demo([frame('Search'), frame('Export'),
+    { ...frame('Search'), kind: 'mark' }, frame('Export')]));
+  const repeated = (await get(engine)).find(s => s.id === ids[0]);
+  assert.equal(repeated.observations, 2);
+  assert.equal(repeated.version.steps[0].origin, 'mark');
+  const sameLoop = await engine.ingest(demo([note('Отчёт за 2026-03-16'), note('Итог за 2026-03-16'),
+    note('Отчёт за 2026-03-17'), note('Итог за 2026-03-17')]));
+  const match = (await get(engine)).find(s => s.id === sameLoop.ids[0]);
+  assert.equal(match.observations, 2);
+  assert.deepEqual(match.version.params, ['value1']);
+  await post(engine, match, 'approve', { cloud: true });
+  assert.match(await engine.recall({ botId, query: 'помоги с отчетами' }), /Отчёт/);
+});
+
+test('DeepDive hides a newly registered private value without blocking revocation or deletion', async t => {
+  const { engine, services } = await fixture(t);
+  await engine.ingest(batch);
+  const [draft] = await get(engine);
+  await post(engine, draft, 'approve', { cloud: true });
+  services.redactor.registerSecret('private', 'invoices');
+  const [hidden] = await get(engine);
+  assert.equal(hidden.withheld, true);
+  assert.equal(hidden.version, undefined);
+  assert.doesNotMatch(JSON.stringify(hidden), /invoices/);
+  assert.deepEqual((await post(engine, hidden, 'history')).versions, []);
+  assert.equal(await engine.recall({ botId, query: 'invoices' }), '');
+  const { skill } = await post(engine, hidden, 'revoke');
+  assert.equal(skill.approved, false);
+  await post(engine, skill, 'delete');
+  assert.deepEqual(await get(engine), []);
+});

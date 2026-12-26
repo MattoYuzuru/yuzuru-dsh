@@ -69,8 +69,9 @@ function addVersion(skill, template, now, reason) {
 const stop = new Set(('как что тут для мне это где если когда нужно можно или хочу проверь проверить найти открыть результат сценарий '
   + 'the how can you for and what with should please this that check review workflow result find open').split(' '));
 function terms(text) {
-  return new Set((text.toLowerCase().replace(/\{\{[^{}]*\}\}/gu, ' ').match(/[\p{L}\d]{3,}/gu) ?? [])
-    .filter(w => !stop.has(w)));
+  return new Set((text.toLowerCase().replace(/ё/gu, 'е').replace(/\{\{[^{}]*\}\}/gu, ' ').match(/[\p{L}\d]{3,}/gu) ?? [])
+    .filter(w => !stop.has(w))
+    .map(w => w.replace(/^([а-я]{4,}?)(?:ами|ями|ах|ях|ов|ам|ям|ом|ем|ы|и|а|у|е|я|ю)$/u, '$1')));
 }
 
 function relevance(version, requested) {
@@ -105,8 +106,13 @@ export function createLearning(services = {}, overrides = {}) {
   }
   function summary(skill) {
     const { id, revision, approved, cloud, source, observations, updatedAt } = skill;
-    return { id, revision, approved, cloud, source, observations, updatedAt,
-      version: publicVersion(latest(skill)), versionCount: skill.versions.length };
+    const meta = { id, revision, approved, cloud, source, observations, updatedAt, versionCount: skill.versions.length };
+    try { return { ...meta, version: publicVersion(latest(skill)) }; }
+    catch {
+      // Vault entries can change after a lesson. Keep deletion/revocation
+      // available while withholding every text field of the affected skill.
+      return { ...meta, withheld: true };
+    }
   }
 
   return {
@@ -170,7 +176,9 @@ export function createLearning(services = {}, overrides = {}) {
         const now = new Date(clock()).toISOString();
         switch (body.action) {
           case 'skill.history':
-            return { versions: skill.versions.map(publicVersion).reverse() };
+            return { versions: skill.versions.flatMap(v => {
+              try { return [publicVersion(v)]; } catch { return []; }
+            }).reverse() };
           case 'skill.trial':
             return { trial: rehearse(publicVersion(latest(skill)), body.params, redactor) };
           case 'skill.edit': {

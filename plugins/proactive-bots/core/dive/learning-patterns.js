@@ -24,12 +24,13 @@ const unsafeTemplate = /[{}]/u;
 const SLOT = /\{\{([\p{L}][\p{L}\d_]{0,23})\}\}/gu;
 const reserved = new Set(['constructor', 'prototype', 'toString', 'valueOf']);
 const blockedApp = /incognito|private browsing|приватн|инкогнито|banking|банк|authenticator|аутентификатор/iu;
+const date = /\b(?:\d{4}[-./](?:0[1-9]|1[0-2])[-./](?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])[-./](?:0[1-9]|1[0-2])[-./]\d{4})\b/gu;
 
 export function safeText(raw, max, redactor) {
   if (typeof raw !== 'string' || raw.length > max) return '';
-  const text = raw.normalize('NFKC').trim();
-  if (text.length > max || sensitive.test(text) || (redactor && redactor.scrubString(text) !== text)) return '';
-  return text.replace(/\s+/gu, ' ');
+  const text = raw.normalize('NFKC').trim().replace(/ +/gu, ' ');
+  if (text.length > max || sensitive.test(text.replace(date, 'DATE')) || (redactor && redactor.scrubString(text) !== text)) return '';
+  return text;
 }
 
 function classify(text) {
@@ -111,14 +112,14 @@ function repeatedRun(steps) {
       const part = tokens.slice(i, i + size);
       if (new Set(part).size < 2) continue;
       const key = part.join('\n');
-      const run = runs.get(key) ?? { start: i, end: i, count: 0 };
+      const run = runs.get(key) ?? { starts: [], end: i };
       if (i < run.end) continue;
-      run.count++;
+      run.starts.push(i);
       run.end = i + size;
       runs.set(key, run);
-      const score = size * run.count;
-      if (run.count >= 2 && (!best || score > best.score || (score === best.score && run.count > best.count))) {
-        best = { score, start: run.start, size, count: run.count };
+      const count = run.starts.length, score = size * count;
+      if (count >= 2 && (!best || score > best.score || (score === best.score && count > best.count))) {
+        best = { score, starts: run.starts, size, count };
       }
     }
   }
@@ -160,32 +161,56 @@ export function inferRecording(events, source, redactor, locale) {
   if (!timeline.length) return { candidates: [], ignored };
   const full = timeline.map(s => ({ app: s.app, origin: s.origin, action: s.action, text: s.note || (ru ? s.russian : s.en) }));
   const groups = [];
-  const repeat = repeatedRun(abstractNotes(full));
+  // Abstract each observation independently for matching: different example
+  // values in a second iteration must not invalidate an identical action.
+  const repeat = repeatedRun(full.map(s => abstractNotes([s])[0]));
   if (repeat && (source === 'window' || repeat.score === full.length)) {
-    groups.push({ steps: full.slice(repeat.start, repeat.start + repeat.size), count: repeat.count });
+    const steps = full.slice(repeat.starts[0], repeat.starts[0] + repeat.size);
+    for (const start of repeat.starts) {
+      for (let i = 0; i < steps.length; i++) {
+        if (full[start + i].origin === 'mark') steps[i] = full[start + i];
+      }
+    }
+    groups.push({ steps, count: repeat.count });
   }
   // Keep the owner's whole demonstration (including isolated annotations)
   // even when a shorter recurring motif was found in the background.
   if (!groups.length || (repeat.score < full.length && full.some(s => s.origin !== 'frame'))) {
-    const selected = full.length <= 24 ? full : full.filter(s => s.origin !== 'frame');
-    const kept = selected.length ? selected : full;
-    ignored += full.length - Math.min(24, kept.length);
-    groups.push({ steps: kept.slice(0, 24), count: 1 });
+    groups.push({ steps: full, count: 1 });
   }
-  const candidates = groups.map(({ steps, count }) => {
+  const candidates = [];
+  function propose(steps, count) {
     const anchor = steps.find(s => s.origin === 'note') ?? steps.find(s => s.action !== 'window') ?? steps[0];
     const apps = [...new Set(steps.map(s => s.app).filter(Boolean))].slice(0, 3).join(' → ');
     const title = (apps && apps.length <= 60 ? apps + ' · ' : '') + (ru ? 'Сценарий' : 'Workflow');
     const normalized = abstractNotes(steps);
     const trigger = normalized[steps.indexOf(anchor)].text;
-    const first = trigger.length <= 100 ? trigger : title;
+    const first = anchor.origin === 'note' || !apps ? trigger : apps + ' · ' + trigger;
     const template = inspectTemplate({
-      title: anchor.origin === 'note' ? first : (apps.length <= 40 && apps ? apps + ' · ' + first : first).slice(0, 100),
+      title: first.length <= 100 ? first : title,
       trigger: trigger.length <= 180 ? trigger : title, steps: normalized,
       outcome: ru ? 'Сверить результат с запросом и отметить расхождения' : 'Compare the result with the request and flag discrepancies',
     }, redactor);
-    return { template, count };
-  });
+    candidates.push({ template, count });
+  }
+  // Split long recordings at a step boundary rather than silently losing
+  // trailing annotations or rejecting an otherwise useful recording.
+  for (const { steps, count } of groups) {
+    let start = 0;
+    while (start < steps.length) {
+      if (candidates.length >= 12) { ignored += steps.length - start; break; }
+      let end = Math.min(start + 24, steps.length);
+      while (true) {
+        try { propose(steps.slice(start, end), count); break; }
+        catch (error) {
+          if (!(error instanceof ValidationError)) throw error;
+          if (end === start + 1) { ignored++; break; }
+          end--;
+        }
+      }
+      start = end;
+    }
+  }
   return { candidates, ignored };
 }
 
