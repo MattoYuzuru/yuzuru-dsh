@@ -739,6 +739,7 @@ export function validateTriggerSpec(raw) {
     out.cron = {
       expression: validatedCron.expression,
       timezone: validatedCron.timezone,
+      ...(raw.cron.exactTime === true ? { exactTime: true } : {}),
     };
   } else if (kind === 'interval') {
     const everyMs = clampInt(raw.interval?.everyMs, 5_000, 86_400_000 * 30, 0);

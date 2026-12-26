@@ -337,7 +337,7 @@ test('KV-Cache-Safe Prompt Section (0 tokens when Prime tools absent) + Slash Co
     const tplRes = await templatesRoute.fetch(new Request('http://dsh.internal/api/proactive-bots/templates', { method: 'GET' }));
     const tplJson = await tplRes.json();
     assert.equal(tplJson.ok, true);
-    assert.equal(tplJson.templates.length, 6);
+    assert.equal(tplJson.templates.length, 10);
 
     const botsRoute = ctx.registeredRoutes.get('/api/proactive-bots/bots');
     const botsRes = await botsRoute.fetch(new Request('http://dsh.internal/api/proactive-bots/bots', { method: 'GET' }));
