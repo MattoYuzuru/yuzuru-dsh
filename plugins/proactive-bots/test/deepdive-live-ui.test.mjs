@@ -138,10 +138,10 @@ test('one shot stays the default, live guide only polls after consent and sends 
   assert.match(ui.text(), /Text replies only/);
   assert.equal(ui.field('select').value, 'guide');
   assert.equal(ui.timers.size, 0);
-  const filters = ui.field('input');
+  const filters = ui.render().find(n => n.type === 'input' && n.props.maxLength === 1000).props;
   filters.onChange({ target:{ value:'x'.repeat(61) } });
   assert.equal(ui.field('button', start).disabled, true);
-  ui.field('input').onChange({ target:{ value:' Mail, , Payroll  ' } });
+  filters.onChange({ target:{ value:' Mail, , Payroll  ' } });
   const startButton = ui.field('button', start);
   startButton.onClick();
   startButton.onClick();
@@ -197,7 +197,7 @@ test('Russian call shows local OCR access, local speech and a private-content st
   await ui.click('Окно');
   await ui.click('До паузы');
   ui.choose('local');
-  assert.match(ui.text(), /ваш текст.*Mac \/ Small.*локальная озвучка/);
+  assert.match(ui.text(), /36 распознанных строк.*3000 символов.*ваш текст.*Mac \/ Small.*локальная озвучка/);
   await ui.click('Разрешить и выбрать окно');
   assert.equal(ui.calls.at(-1).route, options.localRoute);
   assert.equal(ui.calls.at(-1).cloudConsent, false);
@@ -347,4 +347,48 @@ test('a stalled transport cannot keep Stop disabled indefinitely', async t => {
   await ui.settle();
   assert.equal(ui.timers.size, 0);
   assert.match(ui.text(), /Window sharing ended/);
+});
+
+test('guide can opt in to cloud speech independently of cloud analysis', async t => {
+  const ui = mount(t, { lang:'ru' });
+  await ui.click('Окно');
+  await ui.click('До паузы');
+  assert.match(ui.text(), /Озвучивать подсказки.*только стандартные названия кнопок и их расположение.*Voice Provider/);
+  const allow = ui.field('input', 'checkbox');
+  assert.equal(allow.checked, false);
+  allow.onChange({ target:{ checked:true } });
+  assert.doesNotMatch(ui.text(), /Ответы только текстом/);
+  await ui.click('Разрешить и выбрать окно');
+  const sent = ui.calls.at(-1);
+  assert.equal(sent.mode, 'guide');
+  assert.equal(sent.cloudConsent, false);
+  assert.equal(sent.speechConsent, true);
+});
+
+test('cloud guide voice never follows a mode change into local OCR', async t => {
+  const ui = mount(t);
+  await ui.open();
+  ui.field('input', 'checkbox').onChange({ target:{ checked:true } });
+  ui.choose('cloud');
+  assert.equal(ui.field('input', 'checkbox').checked, false);
+  assert.equal(ui.field('button', start).disabled, true);
+  ui.choose('guide');
+  assert.equal(ui.field('input', 'checkbox').checked, false);
+  ui.field('input', 'checkbox').onChange({ target:{ checked:true } });
+  ui.choose('local');
+  assert.match(ui.text(), /36 recognized lines.*3,000 characters.*Text replies only/);
+  assert.ok(!ui.render().some(n => n.props?.type === 'checkbox'));
+  await ui.click(start);
+  const sent = ui.calls.at(-1);
+  assert.equal(sent.mode, 'local');
+  assert.equal(sent.cloudConsent, false);
+  assert.ok(!('speechConsent' in sent));
+});
+
+test('a local voice never prompts for or sends cloud speech consent', async t => {
+  const ui = mount(t, { replies:{ window_options:() => ({ ...options, localSpeech:true }) } });
+  await ui.open();
+  assert.ok(!ui.render().some(n => n.props?.type === 'checkbox'));
+  await ui.click(start);
+  assert.ok(!('speechConsent' in ui.calls.at(-1)));
 });

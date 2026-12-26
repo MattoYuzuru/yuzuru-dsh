@@ -180,6 +180,7 @@
       const [mode, setMode] = useState('guide');
       const [filters, setFilters] = useState('');
       const [cloud, setCloud] = useState(false);
+      const [speech, setSpeech] = useState(false);
       const [attempt, setAttempt] = useState(0);
       const mounted = useRef(false);
       useEffect(() => {
@@ -187,6 +188,7 @@
         mounted.current = true;
         setOptions(null);
         setCloud(false);
+        setSpeech(false);
         setMode('guide');
         void (async () => {
           let result;
@@ -206,13 +208,15 @@
       const exclusions = filters.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
       const invalid = exclusions.length > 16 || exclusions.some(s => s.length > 60 || /[\p{Cc}\p{Cf}]/u.test(s));
       const remote = mode === 'cloud';
+      const allowCloudVoice = mode === 'guide' && options.localSpeech === false;
       const route = mode === 'guide' ? '' : remote ? options.cloudRoute : options.localRoute;
       const blocked = busy || invalid || !['guide', 'local', 'cloud'].includes(mode) ||
         (mode !== 'guide' && !route) || (remote && !cloud);
       const start = () => {
         if (blocked || !mounted.current || store.state.call.callId !== call.callId) return;
         const { style, palette } = diveOptions(bot, t);
-        onStart({ mode, route, consent:true, cloudConsent:remote && cloud, style, palette, exclusions });
+        onStart({ mode, route, consent:true, cloudConsent:remote && cloud, style, palette, exclusions,
+          ...(allowCloudVoice && speech ? { speechConsent:true } : {}) });
       };
       return h('section', { style:{ display:'grid', gap:8, fontSize:12, overflowWrap:'anywhere' } },
         h('strong', null, tr('Share this window until you pause or end the call',
@@ -222,7 +226,7 @@
           'Один просмотр после каждой фразы, не чаще раза в секунду. До 60 просмотров или 15 минут. Оставьте выбранное приложение на переднем плане.')),
         h('label', { className:'dots-field dots-label' }, tr('Window access', 'Доступ к окну'),
           h('select', { className:'dots-select', style:{ width:'100%', minWidth:0 }, value:mode, onChange:e => {
-            setMode(e.target.value); setCloud(false);
+            setMode(e.target.value); setCloud(false); setSpeech(false);
           } },
             h('option', { value:'guide' }, tr('Guide on this Mac', 'Подсказки на Mac')),
             h('option', { value:'local', disabled:!options.localRoute }, options.localRoute
@@ -235,18 +239,22 @@
           'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this Mac.',
           'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на Mac.')
           : mode === 'local' ? tr(
-            'After privacy checks the local model can read all visible text, including your own.',
-            'После проверки локальная модель сможет читать и ваш текст, если он виден в окне.') + ' · ' + route
+            'After privacy checks the local model can read up to 36 recognized lines (3,000 characters), including your own text.',
+            'После проверки локальная модель прочитает до 36 распознанных строк (3000 символов), включая ваш текст.') + ' · ' + route
           : tr('Find known controls and their positions on this Mac without a model.',
             'Поиск знакомых элементов и их расположения на Mac без модели.')),
-        !remote && h('div', { className:'dots-hint' }, options.localSpeech
+        !remote && !(allowCloudVoice && speech) && h('div', { className:'dots-hint' }, options.localSpeech
           ? tr('Local speech is available.', 'Доступна локальная озвучка.')
           : tr('Text replies only. Local speech is unavailable.', 'Ответы только текстом. Локальная озвучка недоступна.')),
+        allowCloudVoice && h('label', { style:{ display:'flex', alignItems:'start', gap:6 } },
+          h('input', { type:'checkbox', checked:speech, onChange:e => setSpeech(e.target.checked) }),
+          tr('Speak hints using the selected cloud voice. The service receives only standard button names and positions.',
+            'Озвучивать подсказки выбранным облачным голосом. Сервис получит только стандартные названия кнопок и их расположение.') + ' · ' + voiceLabel),
         h('label', { className:'dots-field dots-label' }, tr('Block apps or words, separated by commas',
           'Блокировать приложения и слова через запятую'),
           h('input', { className:'dots-input', value:filters, autoComplete:'off', spellCheck:false, maxLength:1000,
             placeholder:tr('Optional, e.g. Mail, Payroll', 'Необязательно, например Почта, Зарплата'),
-            'aria-invalid':invalid, onChange:e => { setFilters(e.target.value); setCloud(false); } })),
+            'aria-invalid':invalid, onChange:e => { setFilters(e.target.value); setCloud(false); setSpeech(false); } })),
         invalid && h('div', { role:'alert' }, tr('Up to 16 entries, 60 printable characters each.',
           'До 16 исключений по 60 печатных символов.')),
         h('div', { className:'dots-hint' }, tr(
