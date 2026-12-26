@@ -1,3 +1,46 @@
+    // Keep host preferences and in-Studio preferences on the same form. Optional
+    // features own their actions; opening Preferences never starts a setup flow.
+    function dotsSettingsCategories(t) {
+      const say = (a, b) => dotsText(t, a, b);
+      return [
+        ['general', 'sliders', t('settings.appearanceSection')],
+        typeof DotsAutonomySettings === 'function' && ['autonomy', 'compass',
+          say('Assignments & learning', 'Поручения и обучение'), DotsAutonomySettings],
+        typeof DotsDiveSettings === 'function' && ['dive', 'brain', 'DeepDive', DotsDiveSettings],
+        typeof DotsTrustSettings === 'function' && ['trust', 'shield',
+          say('Access & privacy', 'Доступ и защита'), DotsTrustSettings],
+        typeof DotsRemoteSettings === 'function' && ['remote', 'cloud',
+          say('Telegram & cloud', 'Telegram и облако'), DotsRemoteSettings],
+        ['models', 'cpu', t('settings.modelsSection')],
+        typeof DotsPerformanceSettings === 'function' && ['performance', 'activity',
+          say('Performance', 'Быстродействие'), DotsPerformanceSettings],
+        ['voice', 'phone', t('settings.voiceSection')],
+        ['alerts', 'clock', t('settings.quietSection')],
+        typeof DotsSurfacesSettings === 'function' && ['surfaces', 'sparkles',
+          say('Interactive cards', 'Интерактивные карточки'), DotsSurfacesSettings],
+        ['integrations', 'wrench', t('settings.integrationsSection')],
+        ['reset', 'rollback', t('settings.dangerZone')],
+      ].filter(Boolean);
+    }
+
+    function DotsPreferencesStart({ t, categories, choose }) {
+      const say = (a, b) => dotsText(t, a, b);
+      const guides = {
+        trust: say('Choose what bots can access', 'Выберите, к чему у ботов будет доступ'),
+        autonomy: say('Set how often bots can act', 'Укажите, когда боты могут действовать сами'),
+        dive: say('See how DeepDive learns', 'Узнайте, как учится DeepDive'),
+        remote: say('Connect Telegram or another device', 'Подключите Telegram или другое устройство'),
+      };
+      const links = categories.filter(([id]) => Object.hasOwn(guides, id));
+      if (!links.length) return null;
+      return h('nav', { className: 'dots-settings-start', 'aria-label': t('settings.title') },
+        ...links.map(([id, icon, name]) => h('button', {
+          type: 'button', key: id, onClick: event => choose(id, event),
+        }, h(SmallIcon, { kind: icon, size: 16 }),
+          h('span', null, h('strong', null, name), h('span', null, guides[id])),
+          h(SmallIcon, { kind: 'chevron-right' }))));
+    }
+
     // Native plugin preferences. Keep edits separate from live settings. A refresh
     // (including a background spending update) must not overwrite unfinished input.
     function DotsSettingsPage({ store, t, view }) {
@@ -12,6 +55,25 @@
       const [resetting, setResetting] = useState(false);
       const [changingVisibility, setChangingVisibility] = useState(false);
       const [sitesOpen, setSitesOpen] = useState(false);
+      const categories = dotsSettingsCategories(t);
+      const target = view === 'studio' ? snap.dotsSettingsSection : null;
+      const [selection, setSelection] = useState('general');
+      const [visited, setVisited] = useState({});
+      const selected = target || selection;
+      const current = categories.find(([id]) => id === selected) || categories[0];
+      const active = current[0];
+      useEffect(() => {
+        if (current[3]) setVisited(previous => previous[active] ? previous : { ...previous, [active]: true });
+      }, [active]);
+      const choose = (id, event) => {
+        if (view === 'studio') store.openDotsSettings(id);
+        else setSelection(id);
+        setResetArmed(false);
+        const panel = event.currentTarget.closest?.('.dots-settings');
+        if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView?.({ block: 'start' });
+        const scroll = panel?.closest?.('.dots-preferences-scroll');
+        if (scroll) scroll.scrollTop = 0;
+      };
       useEffect(() => () => store.setPreviewAppearance(null), [store]);
       useEffect(() => {
         if (view !== 'summary') void store.loadRouting().catch(() => {});
@@ -131,8 +193,9 @@
       const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
       const field = (label, ...children) => h('div', { className: 'dots-field' },
         h('span', { className: 'dots-label' }, t(label)), ...children);
-      const section = (title, ...children) => h('section', { className: 'dots-card' },
-        h('h3', { className: 'dots-card-title' }, t(title)), ...children);
+      const section = (id, title, ...children) => h('section', {
+        key: id, className: 'dots-card', hidden: id !== active, 'data-dots-pane': id,
+      }, h('h3', { className: 'dots-card-title' }, t(title)), ...children);
       const details = (title, ...children) => h('details', { className: 'dots-details' },
         h('summary', null, t(title)), h('div', { className: 'dots-details-body' }, ...children));
       const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row' },
@@ -161,9 +224,25 @@
       const tts = draft.defaultTtsEngineId || 'browser-webspeech';
 
       return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
-        h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group',
-          style: { display: 'flex', flexDirection: 'column', minWidth: 0, padding: 0, margin: 0, border: 0, gap: 12 } },
-          section('settings.appearanceSection',
+        h('div', { className: 'dots-settings-layout' },
+          h('nav', { className: 'dots-settings-nav', 'aria-label': t('settings.title') },
+            ...categories.map(([id, icon, name]) => h('button', {
+              type: 'button', key: id, 'data-dots-section': id,
+              'aria-current': active === id ? 'page' : undefined,
+              onClick: event => choose(id, event),
+            }, h(SmallIcon, { kind: icon, size: 15 }), name)),
+            h('select', {
+              className: 'dots-select dots-settings-select', value: active, 'aria-label': t('settings.title'),
+              onChange: event => choose(event.target.value, event),
+            }, ...categories.map(([id, , name]) => h('option', { key: id, value: id }, name)))),
+          h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group' },
+          active === 'general' && h(DotsPreferencesStart, { t, categories, choose }),
+          ...categories.filter(([id, , , Component]) => Component && (id === active || visited[id]))
+            .map(([id, , name, Component]) => h('section', {
+              key: id, hidden: id !== active, 'aria-label': name,
+              className: 'dots-settings-extension', 'data-dots-pane': id,
+            }, h(Component, { store, snap, t, active: id === active }))),
+          section('general', 'settings.appearanceSection',
             toggle('settings.dotsEnabled', draft.dotsEnabled !== false, changeVisibility, 'settings.dotsEnabledHint', changingVisibility),
             h(DotsLanguagePicker, { store, t }),
             field('settings.ambientTheme', h(AmbientThemePicker, {
@@ -191,7 +270,7 @@
               options: TONE_MODES.map(mode => ({ value: mode, label: t(`onboard.tone${mode.charAt(0).toUpperCase()}${mode.slice(1)}`) })),
               onChange: responseTone => change({ responseTone }),
             }))),
-          section('settings.modelsSection',
+          section('models', 'settings.modelsSection',
             row(
               select('settings.defaultChatModel', currentChatModel, applyChatModel, [
                 h('option', { key: 'auto', value: 'auto' }, t('config.autoRoute')),
@@ -207,7 +286,7 @@
             details('settings.billingSection',
               row(limit('settings.softCapUsd', 'globalSoftCapDailyUsd', 1), limit('settings.hardCapUsd', 'globalMaxUsdPerDay', 5)),
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
-          section('settings.voiceSection',
+          section('voice', 'settings.voiceSection',
             select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
               engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
               ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
@@ -219,7 +298,7 @@
               h('datalist', { id: 'dots-voice-routes' },
                 ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) }, o.label || o.model))),
               hint('settings.modelRoutesHint'))),
-          section('settings.quietSection',
+          section('alerts', 'settings.quietSection',
             toggle('config.quietHours', quiet, quietHoursEnabled => change({ quietHoursEnabled })),
             quiet && row(
               input('config.quietStart', draft.quietHoursStart || '23:00', quietHoursStart => change({ quietHoursStart }), { type: 'time' }),
@@ -230,7 +309,7 @@
                 hint('settings.timezoneHint'),
                 systemTimezone && h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost',
                   onClick: () => change({ defaultTimezone: systemTimezone }) }, t('settings.useSystemTimezone'), ' · ', systemTimezone)))),
-          section('settings.integrationsSection',
+          section('integrations', 'settings.integrationsSection',
             hint('settings.integrationsHint'),
             h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
               h('summary', null, t('auth.vaultTitle')),
@@ -275,15 +354,19 @@
                 }),
                 catalogError && h('div', { role: 'alert', className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError),
                 hint('settings.modelCatalogHint')))),
-          details('settings.dangerZone',
+          section('reset', 'settings.dangerZone',
             hint('settings.resetWarning'),
             h('button', {
               type: 'button',
               className: 'dots-btn dots-btn-sm ' + (resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'),
               disabled: busy, onBlur: () => setResetArmed(false), onClick: handleReset,
-            }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding')))),
-        h('div', { className: 'dots-settings-foot' },
-          h('span', { className: 'dots-hint', role: 'status' }, catalogError || (isDirty ? t('settings.unsaved') : '')),
+            }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding'))))),
+        h('div', { className: 'dots-settings-foot', hidden: !isDirty && (Boolean(current[3]) || active === 'reset') },
+          h('span', { className: 'dots-hint', role: 'status' },
+            catalogError && active !== 'integrations'
+              ? h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+                  onClick: event => choose('integrations', event) }, catalogError)
+              : catalogError || (isDirty ? t('settings.unsaved') : '')),
           h('div', { className: 'dots-actions' },
             isDirty && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: busy, onClick: discard }, t('actions.discard')),
             h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: busy || !isDirty || Boolean(catalogError), onClick: save }, t('actions.save')))));
@@ -516,6 +599,10 @@
       RightProfileCustomizeTab,
       RightCallDetailPane,
       DotsStudioPage,
+      DotsTodayView,
+      dotsTodayData,
+      ApprovalsView,
+      InboxFeedView,
       VoiceCallOverlay,
       DotsSettingsPage,
       LOCALES: { en, ru },

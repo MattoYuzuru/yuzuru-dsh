@@ -22,7 +22,7 @@
       }, [allBots, query, snap.chatFolder, snap.globalPaused, snap.pausedBots]);
 
       const pendingApprovalsCount = useMemo(
-        () => snap.approvals.filter(a => a.status === 'pending').length,
+        () => snap.approvals.filter(a => dotsNeedsDecision(a)).length,
         [snap.approvals],
       );
 
@@ -74,6 +74,17 @@
               'aria-label': t('actions.close'),
               onClick: () => store.setRightPanelOpen(false),
             }, h(SmallIcon, { kind: 'close', size: 15 })))),
+
+        h('nav', { className: 'dots-quick-nav', 'aria-label': t('panel.chatsTitle') },
+          h('button', {
+            type: 'button', 'aria-current': snap.activeView === 'today' ? 'page' : undefined,
+            onClick: () => store.setActiveView('today'),
+          }, h(SmallIcon, { kind: 'compass', size: 15 }), t('panel.activityToday'),
+            pendingApprovalsCount > 0 && h('span', { className: 'dots-folder-badge' }, String(pendingApprovalsCount))),
+          h('button', {
+            type: 'button', 'aria-current': snap.activeView === 'settings' ? 'page' : undefined,
+            onClick: () => store.openDotsSettings(),
+          }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize'))),
 
         // Telegram-style compact folder pills in native DSH tokens
         h('div', { className: 'dots-folder-bar', role: 'tablist' },
@@ -241,19 +252,23 @@
       }
 
       // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
-      if (liveBots.length === 0 && (snap.loaded || !snap.loading)) {
+      if (liveBots.length === 0 && snap.activeView !== 'settings' && (snap.loaded || !snap.loading)) {
         return h('div', {
           ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
           h('main', { className: 'dots-main' },
+            h('div', { className: 'dots-first-settings' },
+              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+                onClick: () => store.openDotsSettings() },
+                h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
             h(FirstMeetOnboarding, { store, snap, t })),
           snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null);
       }
 
       return h('div', {
-        ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
+        ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen && activeBot ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
         'data-dots-theme': theme, lang: detectLocaleLang(t),
         style: rootStyle,
       },
@@ -272,6 +287,17 @@
             : null,
 
           snap.activeView === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          snap.activeView === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
+          snap.activeView === 'settings' ? h(Fragment, null,
+            h(GlobalViewTopbar, {
+              store, snap, t, title: t('settings.title'),
+              actions: activeBot && h('button', {
+                type: 'button', className: 'dots-bare-icon', title: t('panel.activityToday'),
+                'aria-label': t('panel.activityToday'), onClick: () => store.setActiveView('today'),
+              }, h(SmallIcon, { kind: 'compass', size: 17 })),
+            }),
+            h('div', { className: 'dots-main-scroll dots-preferences-scroll' },
+              h(DotsSettingsPage, { store, t, view: 'studio' }))) : null,
           snap.activeView === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
           snap.activeView === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
           snap.activeView === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
@@ -279,10 +305,10 @@
           snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
-        snap.rightPanelOpen && snap.compactStudio
+        activeBot && snap.rightPanelOpen && snap.compactStudio
           ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'),
               onClick: () => store.setRightPanelOpen(false) }) : null,
-        snap.rightPanelOpen
+        activeBot && snap.rightPanelOpen
           ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
               h('div', {
                 className: 'dots-rpanel-resizer',

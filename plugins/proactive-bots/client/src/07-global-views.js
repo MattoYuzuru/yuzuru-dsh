@@ -8,18 +8,31 @@
       return Object.hasOwn(en, key) ? t(key) : String(value ?? '');
     }
 
+    function dotsNeedsDecision(request, now = Date.now()) {
+      return request.status === 'pending' && !(Date.parse(request.expiresAt) <= now);
+    }
+
+    function dotsDecisionTitle(ap, t) {
+      return !ap.title || ap.title === ap.actionType || ap.title === ap.riskTier + ': ' + ap.actionType
+        ? dotsValueLabel(t, 'audit.action', ap.actionType) : ap.title;
+    }
+
     function GlobalViewTopbar({ title, store, snap, t, actions = null }) {
-      return h('header', { className: 'dots-chat-topbar' },
+      const fromToday = snap.dotsTodayFocus?.view === snap.activeView && Boolean(snap.activeView);
+      const hasChat = snap.bots.some(bot => bot.status !== 'archived');
+      const back = fromToday ? t('panel.activityToday') : hasChat ? t('panel.backToChat') : dotsText(t, 'Set up', 'К началу');
+      return h('header', { className: 'dots-chat-topbar dots-global-bar' },
         h('div', { className: 'dots-chat-topbar-left' },
           h('button', {
             type: 'button',
             className: 'dots-rpanel-back',
-            onClick: () => store.setActiveView('bot'),
-          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, t('panel.backToChat')))),
+            'aria-label': back, title: back,
+            onClick: () => store.setActiveView(fromToday ? 'today' : 'bot'),
+          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, back))),
         h('div', { className: 'dots-gview-title-wrap' }, title),
         h('div', { className: 'dots-chat-topbar-right' },
           actions,
-          h('button', {
+          hasChat && h('button', {
             type: 'button',
             className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
             title: t('panel.toggleRight'),
@@ -30,16 +43,20 @@
 
     function InboxFeedView({ store, snap, t }) {
       const [levelFilter, setLevelFilter] = useState('ALL');
+      const focus = snap.dotsTodayFocus?.view === 'inbox' ? snap.dotsTodayFocus.id : null;
       const items = useMemo(() => {
+        if (focus) return snap.deliveries.filter(item => item.id === focus);
         if (levelFilter === 'ALL') return snap.deliveries;
         return snap.deliveries.filter(d => d.level === levelFilter);
-      }, [snap.deliveries, levelFilter]);
+      }, [snap.deliveries, levelFilter, focus]);
 
       return h(Fragment, null,
         h(GlobalViewTopbar, { title: t('workspace.inbox'), store, snap, t }),
         h('div', { className: 'dots-gview-toolbar' },
           h('span', { className: 'dots-hint' }, t('inbox.sub')),
-          h(Segmented, {
+          focus ? h('button', {
+            type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => store.setActiveView('inbox'),
+          }, t('inbox.filterAll')) : h(Segmented, {
             value: levelFilter,
             options: [
               { value: 'ALL', label: t('inbox.filterAll') },
@@ -70,14 +87,20 @@
     }
 
     function ApprovalsView({ store, snap, t }) {
+      const focus = snap.dotsTodayFocus?.view === 'approvals' ? snap.dotsTodayFocus.id : null;
       const [tab, setTab] = useState('pending');
+      const [busy, setBusy] = useState(null);
+      const now = useDotsTodayClock();
       const [notes, setNotes] = useState({});
       const [stepUpChecks, setStepUpChecks] = useState({});
-      const pending = useMemo(() => snap.approvals.filter(a => a.status === 'pending'), [snap.approvals]);
-      const history = useMemo(() => snap.approvals.filter(a => a.status !== 'pending'), [snap.approvals]);
-      const list = tab === 'pending' ? pending : history;
+      const pending = snap.approvals.filter(a => dotsNeedsDecision(a, now));
+      const history = snap.approvals.filter(a => !dotsNeedsDecision(a, now));
+      // Never replace a resolved request under the pointer with the next decision.
+      const list = focus ? snap.approvals.filter(a => a.id === focus) : tab === 'pending' ? pending : history;
 
       const decide = async (id, decision, { needsStepUp = false } = {}) => {
+        if (busy || !snap.approvals.some(ap => ap.id === id && dotsNeedsDecision(ap))) return;
+        setBusy(id);
         try {
           let stepUpToken = null;
           if (decision === 'approved' && needsStepUp) {
@@ -88,6 +111,8 @@
           await store.decideApproval(id, decision, notes[id] || '', { stepUpToken });
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+        } finally {
+          setBusy(null);
         }
       };
 
@@ -95,7 +120,9 @@
         h(GlobalViewTopbar, { title: t('workspace.approvals'), store, snap, t }),
         h('div', { className: 'dots-gview-toolbar' },
           h('span', { className: 'dots-hint' }, t('approvals.sub')),
-          h(Segmented, {
+          focus ? h('button', {
+            type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => store.setActiveView('approvals'),
+          }, dotsText(t, 'All requests', 'Все запросы')) : h(Segmented, {
             value: tab,
             options: [
               { value: 'pending', label: tpl(t('approvals.pendingTab'), { n: pending.length }) },
@@ -122,12 +149,11 @@
                       h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, dotsValueLabel(t, 'risk', ap.riskTier || 'L3')),
                       ap.stepUpRequired ? h(Badge, { tone: 'error' }, h(SmallIcon, { kind: 'lock', size: 11 }), t('approvals.stepUp')) : null,
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
-                      h('strong', null, !ap.title || ap.title === ap.actionType || ap.title === ap.riskTier + ': ' + ap.actionType
-                        ? dotsValueLabel(t, 'audit.action', ap.actionType) : ap.title)),
+                      h('strong', null, dotsDecisionTitle(ap, t))),
                     h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
-                  ap.status === 'pending'
+                  dotsNeedsDecision(ap, now)
                     ? (() => {
                         const needsStepUp = Boolean(ap.riskTier === 'L4' || ap.stepUpRequired);
                         const stepUpAcked = Boolean(stepUpChecks[ap.id]);
@@ -153,17 +179,17 @@
                             h('button', {
                               type: 'button',
                               className: 'dots-btn dots-btn-primary',
-                              disabled: needsStepUp && !stepUpAcked,
+                              disabled: Boolean(busy) || (needsStepUp && !stepUpAcked),
                               onClick: () => void decide(ap.id, 'approved', { needsStepUp }),
                             }, h(SmallIcon, { kind: 'check', size: 13 }), t('actions.approveOnce')),
                             h('button', {
                               type: 'button',
                               className: 'dots-btn dots-btn-danger',
-                              onClick: () => void decide(ap.id, 'rejected'),
+                              disabled: Boolean(busy), onClick: () => void decide(ap.id, 'rejected'),
                             }, h(SmallIcon, { kind: 'close', size: 13 }), t('actions.reject'))));
                       })()
                     : h('div', { className: 'dots-actions' },
-                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, dotsValueLabel(t, 'approvalStatus', ap.status)),
+                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, dotsValueLabel(t, 'approvalStatus', ap.status === 'pending' ? 'expired' : ap.status)),
                         ap.decisionNote ? h('span', { className: 'dots-hint' }, ap.decisionNote) : null));
               })),
       );
