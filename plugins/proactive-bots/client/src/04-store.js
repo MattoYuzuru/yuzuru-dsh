@@ -2404,8 +2404,11 @@
         const pendingKey = `pending_${nowMs}_${++this._seq}`;
         const startCancelEpoch = this._getBotCancelEpoch(botId);
         const typingLabel = dotsText(this.t, 'Typing…', 'Печатает…');
-        const hasOptimisticUserMsg = Boolean(userText || cleanAtts.length > 0);
-        const useAsyncTwoBeat = Boolean(this.state.streamConnected && hasOptimisticUserMsg && !dryRun);
+        // A reviewed excerpt is a one-use request. Only the server knows
+        // whether it may be shown in chat. Do not copy it into pending state.
+        const hasContent = Boolean(userText || cleanAtts.length > 0);
+        const hasOptimisticUserMsg = hasContent && contextSource !== 'deepdive';
+        const useAsyncTwoBeat = Boolean(this.state.streamConnected && hasContent && !dryRun);
 
         if (hasOptimisticUserMsg) {
           this._ensurePendingOptMap(botId).set(optId, {

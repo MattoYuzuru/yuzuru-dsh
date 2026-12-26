@@ -1108,6 +1108,33 @@ test('3c. MessageReplyQuote renders on optimistic & persisted messages, jumps sa
 // 4. Optimistic & Typing Deduplication (No Duplicates, No Over-Deletion)
 // ---------------------------------------------------------------------------
 
+test('DeepDive excerpt stays out of optimistic state in both HTTP and stream orderings', async () => {
+  for (const streamFirst of [true, false]) {
+    const { plugin } = loadClientPluginWithHooks();
+    const deferred = createDeferred();
+    let seen;
+    const { store } = createBootstrappedStore(plugin, { fetchImpl: (_url, init) => {
+      seen = JSON.parse(init.body);
+      return deferred.promise;
+    } });
+    const text = 'Synthetic one-use window detail';
+    const send = store.triggerBot(BOT_A.id, { contextSource: 'deepdive', shareId: 'once', promptOverride: text });
+    assert.equal(seen.async, true);
+    assert.equal(seen.promptOverride, text);
+    assert.equal(seen.shareId, 'once');
+    assert.equal(JSON.stringify(store.getSnapshot()).includes(text), false);
+    assert.equal(store._pendingOptimisticByBot.get(BOT_A.id)?.size ?? 0, 0);
+    const userMessage = { id: 'm-window', role:'user', botId:BOT_A.id, text:'DeepDive · local excerpt',
+      metadata:{source:'deepdive',localOnly:true}, createdAt:new Date().toISOString() };
+    if (streamFirst) store.applyFrame({ type:'chat.message', payload:userMessage });
+    deferred.resolve(createJsonResponse({ok:true,accepted:true,runId:'r-window',userMessage},{status:202}));
+    await send;
+    if (!streamFirst) store.applyFrame({ type:'chat.message', payload:userMessage });
+    assert.deepEqual(Array.from(store.getSnapshot().chatMessagesByBot[BOT_A.id],m => m.text), [userMessage.text]);
+    store.dispose();
+  }
+});
+
 test('4a. Stream chat.message arriving BEFORE HTTP 202 reconciles single optimistic bubble with zero duplicate', async () => {
   const { plugin } = loadClientPluginWithHooks();
   const deferred = createDeferred();
