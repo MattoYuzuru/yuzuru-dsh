@@ -211,3 +211,155 @@ test('unsupported shapes and missing message or delivery bindings produce no act
   assert.match(render().text, /<img/);
   assert.equal(render().nodes.some(n => n.type === 'img' || n.props.href || n.props.dangerouslySetInnerHTML), false);
 });
+
+function schedule(...fields) {
+  return { version: '1.0', surfaceId: 'schedule', actionLabel: '', blocks: fields.map((field, i) => ({
+    id: 'q' + (i + 1), kind: 'datetime', mode: 'date', label: 'Date ' + (i + 1), initial: '', ...field,
+  })) };
+}
+
+const inputFor = (card, label) => card.nodes.find(n => n.type === 'input' && n.props['aria-label'] === label)?.props;
+const fill = (render, label, value) => inputFor(render(), label).onChange({ target: { value } });
+
+test('linked dates preserve an out-of-range answer after edits and enforce updated limits through review', async () => {
+  const calls = [];
+  const surface = schedule(
+    { label: 'Leave', min: '2028-02-27', max: '2028-03-05' },
+    { label: 'Return', minFrom: 'q1', max: '2028-03-03' },
+  );
+  const { render, props } = harness(surface, async body => calls.push(structuredClone(body)));
+  assert.equal(inputFor(render(), 'Leave').type, 'date');
+  assert.equal(inputFor(render(), 'Return').disabled, true);
+  assert.match(render().text, /First choose.*Leave/);
+  assert.equal(render().get('review').disabled, true);
+  fill(render, 'Leave', '2028-02-28');
+  assert.equal(inputFor(render(), 'Return').min, '2028-02-28');
+  fill(render, 'Return', '2028-02-29');
+  assert.equal(render().get('review').disabled, false);
+  fill(render, 'Leave', '2028-03-04');
+  assert.equal(inputFor(render(), 'Return').disabled, true);
+  assert.match(render().text, /range is empty/);
+  assert.equal(render().get('review').disabled, true);
+  fill(render, 'Leave', '2028-03-01');
+  assert.equal(inputFor(render(), 'Return').value, '2028-02-29');
+  assert.equal(inputFor(render(), 'Return')['aria-invalid'], true);
+  props.t = 'ru';
+  assert.match(render().text, /Измените выбор/);
+  assert.equal(render().get('review').disabled, true);
+  fill(render, 'Return', '2028-03-03');
+  render().get('review').onClick();
+  assert.match(render().text, /3 марта 2028/);
+  assert.equal(render().nodes.filter(n => n.type === 'time').length, 2);
+  assert.equal(calls.length, 0);
+  render().get('edit').onClick();
+  assert.equal(inputFor(render(), 'Return').value, '2028-03-03');
+  render().get('review').onClick();
+  await render().get('submit').onClick();
+  assert.deepEqual(calls[0].answers, { q1: '2028-03-01', q2: '2028-03-03' });
+  assert.equal(render().get('input'), undefined);
+});
+
+test('wall times stay local at clock changes and maxFrom is inclusive for minute precision', async () => {
+  const surface = schedule(
+    { mode: 'datetime-local', label: 'Moment', min: '2026-03-08T02:25', max: '2026-03-08T02:40' },
+    { mode: 'time', label: 'Latest', initial: '17:00' },
+    { mode: 'time', label: 'First', maxFrom: 'q2' },
+  );
+  let saved;
+  const { render, props } = harness(surface, body => { saved = structuredClone(body); });
+  assert.equal(inputFor(render(), 'Moment').type, 'datetime-local');
+  assert.equal(inputFor(render(), 'First').max, '17:00');
+  fill(render, 'Moment', '2026-03-08T02:30');
+  fill(render, 'First', '17:01');
+  assert.equal(render().get('review').disabled, true);
+  fill(render, 'First', '17:00');
+  assert.equal(render().get('review').disabled, false);
+  render().get('review').onClick();
+  assert.match(render().text, /March 8, 2026 · 02:30\s+· local time/);
+  props.t = 'ru';
+  assert.match(render().text, /8 марта 2026.*02:30\s+· местное время/);
+  await render().get('submit').onClick();
+  assert.deepEqual(saved.answers, { q1: '2026-03-08T02:30', q2: '17:00', q3: '17:00' });
+  surface.submitted = saved.answers;
+  assert.match(render().text, /Ответ отправлен/);
+  surface.submitted.q3 = '18:00';
+  assert.match(render().text, /недоступна/);
+});
+
+test('only strict Gregorian dates, minute times and backward same-mode bindings render', () => {
+  for (const [mode, values] of [
+    ['date', ['0000-01-01', '10000-01-01', '1900-02-29', '2025-02-29', '2025-04-31', '2026-3-4', '2026-01-01Z']],
+    ['time', ['9:05', '24:00', '23:60', '10:00:00', '10:00Z']],
+    ['datetime-local', ['2026-02-29T12:23', '2026-01-02 12:34', '2026-01-02T12:34Z', '2026-01-02T12:34+03:00']],
+  ]) {
+    for (const initial of values) {
+      const bad = harness(schedule({ mode, initial }), () => assert.fail());
+      assert.match(bad.render().text, /unavailable/, initial);
+      const manual = harness(schedule({ mode }), () => assert.fail());
+      fill(manual.render, 'Date 1', initial);
+      assert.equal(manual.render().get('review').disabled, true, initial);
+    }
+  }
+  for (const blocks of [
+    [{ minFrom: 'q1' }], [{ maxFrom: 'q2' }, {}], [{ min: '2026-03-04', max: '2026-02-04' }],
+    [{}, { minFrom: 'q1', mode: 'time' }], [{}, { minFrom: 'q1', min: '2026-01-02' }],
+    [{}, { minFrom: '__proto__' }], [{ mode: 'week' }], [{ max: '2100-02-29' }],
+  ]) assert.match(harness(schedule(...blocks), () => assert.fail()).render().text, /unavailable/);
+  for (const initial of ['0001-01-01', '2000-02-29', '9999-12-31']) {
+    assert.equal(harness(schedule({ initial }), () => {}).render().get('review').disabled, false);
+  }
+});
+
+test('date shortcuts follow local midnight, linked minimum and strict bounds without submitting', () => {
+  const quick = runInNewContext(component + '\ndotsSurfaceDates', {
+    detectLocaleLang: t => t, dotsText: (t, en, ru) => t === 'ru' ? ru : en,
+  });
+  const now = new Date(2027, 11, 31, 23, 59);
+  const items = (mode, bounds, value = '') => Array.from(
+    quick({ mode }, value, bounds, 'en', now), o => o.value);
+  assert.deepEqual(items('date', {}), ['2027-12-31', '2028-01-01', '2028-01-02']);
+  assert.deepEqual(items('date', { max: '0001-01-01' }), ['0001-01-01']);
+  assert.deepEqual(items('date', { min: '9999-12-31' }), ['9999-12-31']);
+  assert.deepEqual(items('datetime-local', { min: '2028-02-29T12:45', max: '2028-03-01T10:00' },
+    '2028-02-27T11:30'), ['2028-02-29T12:45', '2028-03-01T10:00']);
+  assert.deepEqual(items('time', { min: '23:45', max: '23:59' }), ['23:45', '23:59']);
+  const { render } = harness(schedule({ mode: 'time', min: '23:45', max: '23:59' }), () => assert.fail());
+  render().find('23:59').onClick();
+  assert.equal(render().get('input').value, '23:59');
+  assert.equal(render().get('review').disabled, false);
+});
+
+test('choice keyboard navigation moves one tab stop without changing the selected value', () => {
+  const sample = example();
+  sample.blocks = [sample.blocks[1]];
+  const { render } = harness(sample, () => assert.fail());
+  const card = render();
+  assert.equal(card.find('North').tabIndex, 0);
+  assert.equal(card.find('South').tabIndex, -1);
+  const press = (value, key) => {
+    const current = render();
+    current.find(value).onKeyDown({ key, preventDefault() {}, stopPropagation() {} });
+    return current.focused();
+  };
+  assert.equal(press('North', 'ArrowDown')['aria-pressed'], false);
+  assert.equal(render().find('South').tabIndex, 0);
+  assert.equal(render().get('review').disabled, true);
+  render().find('South').onClick();
+  press('South', 'Home');
+  assert.equal(render().find('North').tabIndex, 0);
+  assert.equal(render().find('South')['aria-pressed'], true);
+  assert.equal(press('North', 'End')['aria-pressed'], true);
+});
+
+test('unsafe initial date ranges, legacy catalogs and missing offer renderers degrade safely', () => {
+  const legacy = schedule({});
+  legacy.version = 'v0.9';
+  const conflicting = schedule({ initial: '2028-01-03' }, { minFrom: 'q1', max: '2028-01-02' });
+  const offers = schedule({ kind: 'offers', currency: 'EUR', initial: [],
+    options: [{ label: 'A', value: 'a', price: 90 }, { label: 'B', value: 'b', price: 100 }] });
+  for (const surface of [legacy, conflicting, offers]) {
+    const { render } = harness(surface, () => assert.fail());
+    assert.match(render().text, /unavailable/);
+    assert.equal(render().get('review'), undefined);
+  }
+});

@@ -36,8 +36,9 @@
 
     function dotsSurfaceAnswerValid(block, answer, allowEmpty = false, answers = {}) {
       if (block.kind === 'datetime') {
+        const { min, max, missing, conflict } = dotsSurfaceRange(block, answers);
+        if (conflict) return false;
         if (allowEmpty && answer === '') return true;
-        const { min, max, missing } = dotsSurfaceRange(block, answers);
         return dotsSurfaceMoment(block.mode, answer) && (!missing || allowEmpty)
           && (!min || answer >= min) && (!max || answer <= max);
       }
@@ -73,13 +74,12 @@
           if (typeof dotsOfferShapeValid !== 'function' || typeof DotsSurfaceOffers !== 'function'
             || typeof DotsOfferSelection !== 'function' || !dotsOfferShapeValid(block)) return false;
         } else if (block.kind === 'datetime') {
-          if (!['date', 'time', 'datetime-local'].includes(block.mode)) return false;
+          if (surface.version !== '1.0' || !['date', 'time', 'datetime-local'].includes(block.mode)) return false;
           for (const bound of ['min', 'max']) {
             const value = block[bound], from = block[bound + 'From'];
             if (value !== undefined && !dotsSurfaceMoment(block.mode, value)) return false;
             if (from !== undefined && (value !== undefined || dates.get(from) !== block.mode)) return false;
           }
-          if (block.min && block.max && block.min > block.max) return false;
           dates.set(block.id, block.mode);
           initial[block.id] = block.initial;
         } else if (block.kind === 'choice') {
