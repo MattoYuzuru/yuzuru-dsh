@@ -25,7 +25,9 @@ async function waitFor(read, description) {
   assert.fail('Timed out waiting for ' + description);
 }
 
-async function setup(t, { reflex = () => ack, catalog = [fast, deep], noController = false, mcp } = {}) {
+async function setup(t, {
+  reflex = () => ack, catalog = [fast, deep], noController = false, mcp, tickMs = 0, workerReply,
+} = {}) {
   const routes = new Map(), guards = new Set();
   const events = [], streams = [], workers = [], jobs = [];
   let offset = 0;
@@ -45,7 +47,7 @@ async function setup(t, { reflex = () => ack, catalog = [fast, deep], noControll
         return {
           config,
           async *stream(input) {
-            streams.push({ ...config, signal, prompt: input.messages[0].content[0].text });
+            streams.push({ ...config, signal, prompt: input.messages[0].content[0].text, system: input.system });
             const text = await reflex(streams.at(-1));
             yield { type: 'text-delta', text };
           },
@@ -62,6 +64,7 @@ async function setup(t, { reflex = () => ack, catalog = [fast, deep], noControll
     subagents: { startActivation(spec) {
       const result = Promise.withResolvers();
       workers.push({ ...spec, at: performance.now(), finish: result.resolve });
+      if (workerReply) result.resolve({ status: 'completed', text: workerReply(spec.prompt[0].text) });
       return { result: result.promise };
     } },
   };
@@ -69,7 +72,10 @@ async function setup(t, { reflex = () => ack, catalog = [fast, deep], noControll
   const runtime = await createProactiveBotsRuntime(ctx, config, {
     dbPath: ':memory:', forensicJsonlPath: null, env: {},
     fetchImpl: async () => { throw new Error('Offline test'); },
-    clock: () => new Date(Date.now() + offset),
+    clock: () => {
+      offset += tickMs;
+      return new Date(Date.now() + offset);
+    },
   });
   t.after(() => runtime.dispose());
   t.mock.method(runtime.ttsRouter, 'listEngines', async () => ({ engines: [] }));
@@ -135,6 +141,7 @@ async function setup(t, { reflex = () => ack, catalog = [fast, deep], noControll
   }
   const route = (action, opts = {}) => api(API_ROUTES.ROUTING, { botId, action, ...opts });
   return { api, send, firstReply, run, worker, guard, history, status, route, streams, workers, jobs,
+    armed: () => runtime.sqliteStore.listArmedProspectiveTriggers({ botId }),
     guards, advance(ms) { offset += ms; } };
 }
 
@@ -256,6 +263,45 @@ test('user preference reaches memory and a later model prompt beyond the recent 
   const afterClear = await f.send('Какой сорт чая я предпочитаю?');
   assert.equal((await f.run(afterClear)).status, 'completed');
   assert.doesNotMatch(f.streams.at(-1).prompt, /Малахит/);
+});
+
+test('contextual reminders survive an advancing clock, reach the right turn once and honour cancellation', async t => {
+  // A frozen clock masks an edge whose default validFrom is a few ms later
+  // than the turn timestamp used to check whether the cue is eligible.
+  const reply = prompt => /\[Reminder \| I1 \|/.test(prompt)
+    ? 'Возьми одежду по погоде. И проверь паспорт.' : 'Хорошо.';
+  const f = await setup(t, { tickMs: 1, reflex: request => direct(reply(request.prompt)), workerReply: reply });
+  const ask = async text => {
+    const workers = f.workers.length;
+    const streams = f.streams.length;
+    const turn = await f.send(text);
+    assert.equal((await f.run(turn)).status, 'completed');
+    if (f.workers.length > workers) {
+      // DSH receives its worker instructions in the same prompt as the request.
+      const prompt = f.workers.at(-1).prompt[0].text;
+      return { prompt, system: prompt };
+    }
+    assert.ok(f.streams.length > streams);
+    return f.streams.at(-1);
+  };
+  await ask('Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
+  assert.equal(f.armed().length, 1, 'a successful user turn must arm its reminder');
+  const unrelated = await ask('Что взять в поездку в Париж?');
+  assert.doesNotMatch(unrelated.prompt, /\[Reminder \|/);
+  assert.equal(f.armed().length, 1);
+  const match = await ask('Что положить в чемодан для поездки в Японию?');
+  assert.match(match.prompt, /\[Reminder \| I1 \| [^\]]+\] проверить паспорт/);
+  assert.match(match.system, /pending reminder for this topic/i);
+  assert.equal(f.armed().length, 0);
+  const later = await ask('А обувь для поездки в Японию?');
+  assert.doesNotMatch(later.prompt, /\[Reminder \|/);
+  await ask('Когда будем обсуждать поездку в Японию, напомни мне взять фиолетовый фонарик.');
+  assert.equal(f.armed().length, 1);
+  await ask('Больше не напоминай мне про фиолетовый фонарик.');
+  assert.equal(f.armed().length, 0);
+  const after = await ask('Что из одежды положить в чемодан для поездки в Японию?');
+  assert.doesNotMatch(after.prompt, /\[Reminder \|/);
+  assert.doesNotMatch(after.system, /pending reminder for this topic/i);
 });
 
 test('timeout after a tool call stays failed until an explicit retry and never publishes partial output', async t => {
