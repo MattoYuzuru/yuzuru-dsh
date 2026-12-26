@@ -22,6 +22,21 @@ function failure(message, code = 'TTS_OPENAI_SPEECH') {
   return Object.assign(new Error(`OpenAI speech: ${message}`), { code });
 }
 
+// The router uses status for its cooldown. Never propagate free-form
+// messages, response bodies, close reasons, or errors from the socket.
+function rejection(error) {
+  switch (error?.code ?? error?.type) {
+    case 'rate_limit_exceeded':
+    case 'insufficient_quota':
+      return Object.assign(failure('rate limit or quota exceeded'), { status: 429 });
+    case 'invalid_api_key': return failure('invalid credential');
+    case 'model_not_found': return failure('model unavailable');
+    case 'invalid_request_error': return failure('invalid request');
+    case 'server_error': return failure('server error');
+    default: return failure('request rejected');
+  }
+}
+
 function cancelled() {
   return new DOMException('Speech cancelled', 'AbortError');
 }
@@ -125,12 +140,13 @@ export async function* streamOpenAiSpeech({
             return stop(failure('unexpected completion'));
           }
           responseId = undefined;
+          if (data.response.status === 'failed') return stop(rejection(data.response.status_details?.error));
           if (data.response.status !== 'completed') return stop(failure('generation incomplete'));
           if (!received || carry !== null) return stop(failure('empty or truncated audio'));
           stop();
           break;
         case 'error':
-          stop(failure('request rejected'));
+          stop(rejection(data.error));
           break;
         // Ignore transcripts, usage, rate limits and other non-audio metadata.
       }

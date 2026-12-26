@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { streamOpenAiSpeech } from '../core/voice-call/tts/openai-speech.js';
 
@@ -72,4 +74,152 @@ test('one isolated audio-only Realtime request receives only the approved text a
   assert.equal(next.value.chunkIndex, 1);
   assert.equal((await stream.next()).done, true);
   assert.equal(socket.sent.length, 2);
+});
+
+test('abort before connection, empty input and invalid voice never contact the service', async () => {
+  const aborted = fixture({ signal: AbortSignal.abort(new Error('private data')) });
+  await assert.rejects(aborted.first, { name: 'AbortError', message: 'Speech cancelled' });
+  assert.equal(aborted.socket, undefined);
+  const empty = fixture({ text: ' ' });
+  assert.equal((await empty.first).done, true);
+  assert.equal(empty.socket, undefined);
+  const invalid = fixture({ voice: { id: 'private' } });
+  await assert.rejects(invalid.first, /unsupported voice/);
+  assert.equal(invalid.socket, undefined);
+});
+
+test('abort while connecting shuts down immediately and prevents late sends', async () => {
+  const abort = new AbortController();
+  const { socket, first } = fixture({ signal: abort.signal });
+  abort.abort('private');
+  await assert.rejects(first, { name: 'AbortError' });
+  socket.start();
+  assert.equal(socket.closed, 1);
+  assert.deepEqual(socket.sent, []);
+});
+
+test('abort after first chunk drops queued audio and cancels this response only', async () => {
+  const abort = new AbortController();
+  const { socket, first, stream } = fixture({ signal: abort.signal });
+  socket.start();
+  socket.audio(1, 2);
+  socket.audio(3, 4);
+  await first;
+  abort.abort();
+  assert.equal(socket.closed, 1);
+  assert.deepEqual(socket.sent.at(-1), { type: 'response.cancel', response_id: 'r' });
+  await assert.rejects(stream.next(), { name: 'AbortError' });
+});
+
+test('consumer break cancels generation and releases socket, including listeners', async () => {
+  const { socket, first, stream } = fixture();
+  socket.start();
+  socket.audio(1, 2);
+  await first;
+  await stream.return();
+  assert.equal(socket.closed, 1);
+  assert.deepEqual(socket.sent.at(-1), { type: 'response.cancel', response_id: 'r' });
+  socket.start();
+  assert.equal(socket.sent.length, 3);
+});
+
+test('deadline covers stalled connection and stalled generation', async () => {
+  for (const opened of [false, true]) {
+    const { socket, first } = fixture({ timeoutMs: 10 });
+    if (opened) socket.start();
+    await assert.rejects(first, { code: 'TTS_TIMEOUT' });
+    assert.equal(socket.closed, 1);
+    assert.equal(socket.sent.length, opened ? 3 : 0);
+  }
+});
+
+test('invalid, foreign or incomplete audio never masquerades as success', async () => {
+  for (const [fail, expected] of [
+    [s => s.finish(), /empty or truncated/],
+    [s => { s.audio(1); s.finish(); }, /empty or truncated/],
+    [s => s.finish('incomplete'), /generation incomplete/],
+    [s => s.finish('cancelled'), /generation incomplete/],
+    [s => s.event({ type: 'response.output_audio.delta', response_id: 'r', delta: '!!!!' }), /invalid audio/],
+    [s => s.event({ type: 'response.output_audio.delta', response_id: 'other', delta: 'AQI=' }), /unexpected audio/],
+    [s => s.event({ type: 'response.done', response: { id: 'other' } }), /unexpected completion/],
+    [s => s.event({ type: 'session.updated' }), /unexpected session/],
+    [s => s.dispatchEvent(new MessageEvent('message', { data: 'private' })), /invalid WebSocket/],
+    [s => s.dispatchEvent(new Event('close')), /ended early/],
+    [s => s.dispatchEvent(new Event('error')), /connection failed/],
+  ]) {
+    const { socket, first } = fixture();
+    socket.start();
+    fail(socket);
+    await assert.rejects(first, expected);
+    assert.equal(socket.closed, 1);
+  }
+});
+
+test('transport and API failures discard untrusted error data but retain rate limits', async () => {
+  const secret = 'fixture-only';
+  const leaksNothing = error => {
+    assert.equal(error.code, 'TTS_OPENAI_SPEECH');
+    assert.equal(error.cause, undefined);
+    assert.doesNotMatch(error.stack + JSON.stringify(error), /fixture-only/);
+    return true;
+  };
+  const broken = fixture({ webSocketImpl: class { constructor() { throw new Error(secret); } } });
+  await assert.rejects(broken.first, leaksNothing);
+  const write = fixture();
+  write.socket.send = () => { throw new Error(secret); };
+  write.socket.dispatchEvent(new Event('open'));
+  await assert.rejects(write.first, leaksNothing);
+  assert.equal(write.socket.closed, 1);
+  const unknown = fixture();
+  unknown.socket.event({ type: 'error', error: { code: secret, message: secret } });
+  await assert.rejects(unknown.first, leaksNothing);
+  for (const failed of [false, true]) {
+    const { socket, first } = fixture();
+    const error = { code: 'rate_limit_exceeded', message: secret };
+    socket.start();
+    socket.event(failed
+      ? { type: 'response.done', response: { id: 'r', status: 'failed', status_details: { error } } }
+      : { type: 'error', error });
+    await assert.rejects(first, err => leaksNothing(err) && err.status === 429);
+    assert.equal(socket.closed, 1);
+  }
+});
+
+test('the host WebSocket sends auth only in its header and rejects redirects on loopback', async t => {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  let requests = 0;
+  let authorization;
+  let protocol;
+  server.on('upgrade', (request, connection) => {
+    requests++;
+    authorization = request.headers.authorization;
+    protocol = request.headers['sec-websocket-protocol'];
+    connection.end('HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n');
+  });
+  class LocalSocket extends WebSocket {
+    constructor(_url, init) {
+      super(`ws://127.0.0.1:${server.address().port}/`, init);
+    }
+  }
+  const { first } = fixture({ webSocketImpl: LocalSocket, timeoutMs: 3000 });
+  await assert.rejects(first, /connection failed|connection ended early/);
+  assert.equal(authorization, 'Bearer fixture-only');
+  assert.equal(protocol, undefined);
+  assert.equal(requests, 1);
+});
+
+test('queued audio is bounded when a consumer stalls', async () => {
+  const { socket, stream, first } = fixture();
+  socket.start();
+  socket.audio(1, 2);
+  await first;
+  const delta = Buffer.alloc(48000).toString('base64');
+  for (let i = 0; i < 31; i++) {
+    socket.event({ type: 'response.output_audio.delta', response_id: 'r', delta });
+  }
+  assert.equal(socket.closed, 1);
+  await assert.rejects(stream.next(), /audio buffer exceeded/);
 });
