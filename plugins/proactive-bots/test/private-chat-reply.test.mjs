@@ -158,6 +158,53 @@ test('Telegram provider and paired history keep ordinary channel turns but exclu
   }
 });
 
+test('a private asynchronous request is suppressed before its first publication, even while startup waits', { timeout: 3000 }, async t => {
+  const { runtime, invoke, send } = await setup(t, async () => ({ text: 'Принято.' }));
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  const getTriggers = runtime.repository.getTriggers.bind(runtime.repository);
+  runtime.repository.getTriggers = async id => { arrived.resolve(); await release.promise; return getTriggers(id); };
+  const publication = [];
+  runtime.eventBus.subscribe(e => {
+    if (e.type === 'chat/message' && e.payload.role === 'user') {
+      publication.push(runtime.sqliteStore.isHistorySuppressed(botId, e.payload.runId));
+    }
+  });
+  const accepted = send('Не запоминай, проверь приватный расчёт', undefined, true);
+  try {
+    await arrived.promise;
+    const active = await invoke('bot_get', { includeTriggers: false });
+    assert.deepEqual(publication, [true]);
+    assert.doesNotMatch(JSON.stringify(active), /приватный расчёт/);
+  } finally {
+    release.resolve();
+    assert.ok((await accepted).accepted);
+  }
+});
+
+test('multi-task status keeps ordinary titles and cannot copy a private prompt into a public reply', { timeout: 3000 }, async t => {
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  let count = 0;
+  const { runtime, invoke, send } = await setup(t, async () => {
+    if (++count === 2) arrived.resolve();
+    await release.promise;
+    return { text: 'Принято.' };
+  });
+  const turns = [send('Не запоминай, проверь приватный расчёт'), send('Проверь открытое расписание')];
+  try {
+    await arrived.promise;
+    const status = await send('Статус?');
+    assert.match(status.chatMessage.text, /Активных задач 2/);
+    assert.match(status.chatMessage.text, /открытое расписание/);
+    assert.doesNotMatch(status.chatMessage.text, /приватный расчёт/);
+    assert.doesNotMatch(JSON.stringify(await invoke('bot_get', {})), /приватный расчёт/);
+    const owner = await runtime.repository.listChatMessages(botId);
+    assert.ok(owner.some(row => row.text.includes('приватный расчёт')));
+  } finally {
+    release.resolve();
+    await Promise.all(turns);
+  }
+});
+
 test('ordinary provider messages and voice history exclude suppressed calls and groups without run IDs', async t => {
   const fast = [], deep = [];
   const { runtime } = await setup(t, undefined, {

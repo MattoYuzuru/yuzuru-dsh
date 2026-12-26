@@ -1,4 +1,4 @@
-import { chatExtras } from '../shared/chat-reply.js';
+import { canReuseChatMessage, chatExtras } from '../shared/chat-reply.js';
 
 // Match a whole conversational turn. A request to check a parcel, server, PR, etc.
 // still needs the ordinary agent, as does a turn containing a second instruction.
@@ -177,8 +177,9 @@ function shortText(runner, value, limit) {
     .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 
-function taskTitle(runner, messages, runId) {
-  const row = messages.find(m => m.role === 'user' && m.runId === runId);
+function taskTitle(runner, botId, messages, runId) {
+  const row = messages.find(m => m.role === 'user' && m.runId === runId &&
+    canReuseChatMessage(m, botId, runner.servicesRef?.memoryIngestor));
   const title = shortText(runner, row?.text, 49);
   return title ? '«' + title.slice(0, 48) + (title.length > 48 ? '…' : '') + '»' : '#' + runId.slice(-6);
 }
@@ -197,7 +198,7 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
     active.set(progress.runId, progress);
   }
   if (!replyTo && active.size > 1) {
-    const lines = [...active.values()].slice(0, 6).map(p => '- ' + taskTitle(runner, messages, p.runId) + ' — ' + p.describe(ru));
+    const lines = [...active.values()].slice(0, 6).map(p => '- ' + taskTitle(runner, botId, messages, p.runId) + ' — ' + p.describe(ru));
     const intro = ru ? 'Активных задач ' + active.size + '. Ответь на сообщение нужной задачи, чтобы уточнить статус.'
       : active.size + ' active tasks. Reply to a task message for its status.';
     return { text: [intro, ...lines].join('\n') };
@@ -221,7 +222,7 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
     return { empty: !replyTo, text: replyTo ? unknown : (ru ? 'Активных задач в этом чате не вижу.' : 'No active tasks in this chat.') };
   }
   const result = TERMINAL[run.status]?.[ru ? 0 : 1] ?? unknown;
-  const prefix = replyTo ? '' : (ru ? 'Последний запрос ' : 'Last request ') + taskTitle(runner, messages, run.id) + '. ';
+  const prefix = replyTo ? '' : (ru ? 'Последний запрос ' : 'Last request ') + taskTitle(runner, botId, messages, run.id) + '. ';
   return { text: prefix + result, targetRunId: run.id };
 }
 

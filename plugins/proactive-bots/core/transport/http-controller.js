@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import { listContextualReminders } from '../governor/contextual-reminders.js';
 import { isLocalSurfaceCommand } from '../surfaces/local.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { resolveChatReply, chatExtras, normalizeChatPrompt, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -463,6 +464,9 @@ export class ProactiveBotsHttpController {
 
           let userChatMsg = null;
           if (promptOverride && typeof this.services.repository?.appendChatMessage === 'function') {
+            // This branch persists the request before executeTick. Concurrent
+            // readers must see the same privacy decision even if startup fails.
+            if (shouldSkipMemory(promptOverride)) this.services.sqliteStore?.suppressHistory?.(bot.id, runId);
             const extras = chatExtras(safeAttachments, replyTo);
             if (steering) extras.metadata = { ...extras.metadata, beat: 'lane_steer', groupId: steering.groupId };
             userChatMsg = await this.services.repository.appendChatMessage({
