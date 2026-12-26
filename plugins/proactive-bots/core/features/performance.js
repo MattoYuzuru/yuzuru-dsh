@@ -1,0 +1,98 @@
+import { ValidationError } from '../shared/errors.js';
+import { summary } from '../execution/chat-latency.js';
+
+// Local service objectives in ms. Measure user-visible delivery separately
+// from internal model streaming and job admission. Nothing is persisted.
+export const TARGETS = Object.freeze({
+  local: 150, form: 5000, firstText: 3500, silence: 15000,
+  handoff: 5500, queue: 2500, lane: 45000, synthesis: 20000, research: 90000,
+});
+const WINDOW = 128;
+const ROLES = new Set(['reflex', 'worker', 'form', 'triage', 'review', 'lane', 'synthesis', 'verification']);
+const isCount = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e9;
+const count = v => isCount(v) ? v : 0;
+
+// Some SDKs report cached input included, DSH adapters may report it
+// separately. Use the vendor total as a guard against double accounting.
+export function readUsage(usage = {}) {
+  const ordinary = count(usage?.inputTokens ?? usage?.input);
+  const out = count(usage?.outputTokens ?? usage?.output);
+  const cached = usage?.cacheReadTokens ?? usage?.cacheReadInputTokens ?? usage?.inputTokensDetails?.cachedTokens;
+  const write = count(usage?.cacheWriteTokens ?? usage?.cacheCreationInputTokens);
+  const cacheReported = isCount(cached);
+  const sum = ordinary + count(cached) + write;
+  const excluded = isCount(usage?.totalTokens) ? usage.totalTokens >= sum + out
+    : isCount(usage?.cacheReadTokens) || isCount(usage?.cacheWriteTokens);
+  return {
+    input: excluded ? sum : Math.max(ordinary, count(cached)), output: out,
+    cached: cacheReported ? cached : null, write,
+  };
+}
+
+export function createFeature(services) {
+  const events = new Map(), calls = [];
+  let generation = 0;
+  const elapsed = (key, ms, ok = true) => {
+    if (!Object.hasOwn(TARGETS, key) || !Number.isFinite(ms) || ms < 0) return;
+    if (!events.has(key)) events.set(key, []);
+    const rows = events.get(key);
+    rows.push({ ms: Math.round(ms), ok: ok === true });
+    if (rows.length > WINDOW) rows.shift();
+  };
+  // Capture the reset generation, never a request object or message.
+  const begin = role => {
+    const started = performance.now(), epoch = generation;
+    let first = null, closed = false;
+    return {
+      delta() { first ??= performance.now() - started; },
+      end({ ok, usage, clipped = false, effort } = {}) {
+        if (closed || epoch !== generation) return;
+        closed = true;
+        const u = readUsage(usage);
+        if (first != null) elapsed('firstText', first);
+        calls.push({ kind: ROLES.has(role) ? role : 'worker', ok: ok === true,
+          measured: isCount(usage?.inputTokens ?? usage?.input), clipped: clipped === true,
+          effort: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra'].includes(effort) ? effort : 'other',
+          ...u });
+        if (calls.length > WINDOW) calls.shift();
+      },
+    };
+  };
+  function snapshot() {
+    const chat = services.botRunner?.responsiveness?.snapshot?.() ?? {};
+    const timings = Object.fromEntries(Object.entries(TARGETS).map(([key, target]) => {
+      const rows = events.get(key) ?? [];
+      const success = rows.filter(r => r.ok);
+      return [key, { ...summary(success.map(row => row.ms), target), failed: rows.length - success.length }];
+    }));
+    const byRole = [];
+    for (const role of ROLES) {
+      const rows = calls.filter(r => r.kind === role);
+      if (!rows.length) continue;
+      const measured = rows.filter(row => row.measured);
+      const cache = measured.filter(row => row.cached != null);
+      const sum = (values, field) => values.reduce((total, row) => total + row[field], 0);
+      const efforts = {};
+      for (const { effort } of rows) efforts[effort] = (efforts[effort] ?? 0) + 1;
+      byRole.push({ role, count: rows.length, failed: rows.filter(r => !r.ok).length, measured: measured.length,
+        clipped: rows.filter(r => r.clipped).length, input: sum(measured, 'input'), output: sum(measured, 'output'),
+        reported: cache.length, cached: cache.length ? sum(cache, 'cached') : null, cacheInput: sum(cache, 'input'),
+        cacheWrite: sum(measured, 'write'), efforts });
+    }
+    return { window: WINDOW, chat, timings, byRole };
+  }
+  function reset() {
+    generation++;
+    events.clear();
+    calls.length = 0;
+    services.botRunner?.responsiveness?.reset?.();
+  }
+  return {
+    begin, elapsed, snapshot, reset, dispose: reset,
+    handle({ method, body }) {
+      if (method === 'POST' && body?.action === 'clear') reset();
+      else if (method !== 'GET') throw new ValidationError('Unsupported performance action');
+      return snapshot();
+    },
+  };
+}

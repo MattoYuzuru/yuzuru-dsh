@@ -602,7 +602,7 @@ export async function launchSelfRepairSession({
     let result;
     try {
       result = await jobsAnchor.admit(repairRunId, {
-        botId: bot.id, label: 'Self-Repair', cwd: PLUGIN_ROOT_DIR, signal, runFn,
+        botId: bot.id, maxWallClockMs: bot.governance?.budgets?.maxWallClockMs, label: 'Self-Repair', cwd: PLUGIN_ROOT_DIR, signal, runFn,
       });
       if (stopped() || typeof result?.verified !== 'boolean') throw new Error('repair_incomplete');
       await transition(result.verified ? 'completed' : 'waiting_approval', result.verified ? 'checks_passed' : 'verification_required');

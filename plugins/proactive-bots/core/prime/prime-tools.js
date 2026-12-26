@@ -246,16 +246,21 @@ export function createPrimeToolHandlers(services) {
       }
       if (args.includeRecentRuns > 0) {
         result.recentRuns = await repository.listRuns({ botId: bot.id, limit: args.includeRecentRuns });
+        if (ctx._callerContext?.kind === 'agent_tool') result.recentRuns = result.recentRuns.filter(run =>
+          !services.memoryIngestor?.isHistorySuppressed?.(bot.id, run.id));
       }
       if (args.includeChat !== false && typeof repository.listChatMessages === 'function') {
         result.chatMessages = await repository.listChatMessages(bot.id, { limit: args.chatLimit ?? 120 });
         if (ctx._callerContext?.kind === 'agent_tool') {
           result.chatMessages = result.chatMessages.filter(m => !m.metadata?.channelId &&
+            !services.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId) &&
             !['telegram', 'deepdive'].includes(m.metadata?.source) && !m.metadata?.error);
         }
       }
       if (args.includeCalls !== false && typeof repository.listCallRecords === 'function') {
         result.callRecords = await repository.listCallRecords({ botId: bot.id, limit: args.callsLimit ?? 30 });
+        if (ctx._callerContext?.kind === 'agent_tool') result.callRecords = result.callRecords.filter(call =>
+          !services.memoryIngestor?.isHistorySuppressed?.(bot.id, call.callId ?? call.id));
       }
       return result;
     },
@@ -1519,7 +1524,7 @@ export function createPrimeToolHandlers(services) {
       }
 
       if (action === 'list') {
-        return { action, groups: laneManager.listGroups(args.botId ?? null) };
+        return { action, groups: laneManager.listGroups(args.botId ?? null).filter(group => !group.privateHistory) };
       }
       if (action === 'launch') {
         const bot = await resolveBotOrDefault(repository, { botId: args.botId });

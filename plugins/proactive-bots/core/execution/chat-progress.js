@@ -101,7 +101,14 @@ export class ChatProgress {
   }
 
   feedback() {
-    this.firstFeedbackMs ??= Math.max(0, this.owner.clock().getTime() - this.started);
+    const elapsed = Math.max(0, this.owner.clock().getTime() - this.started);
+    this.firstFeedbackMs ??= elapsed;
+    this.worstGapMs = this.longestPause(elapsed);
+    this.lastFeedbackMs = elapsed;
+  }
+
+  longestPause(elapsed) {
+    return Math.max(this.worstGapMs ?? 0, elapsed - (this.lastFeedbackMs ?? 0));
   }
 
   publish(label) {

@@ -3,7 +3,7 @@
 export const CHAT_TARGETS = Object.freeze({ feedback: 1500, direct: 4000, worker: 45000 });
 const WINDOW = 128;
 
-function summary(samples, targetMs) {
+export function summary(samples, targetMs) {
   const values = samples.filter(Number.isFinite).sort((a, b) => a - b);
   const quantile = q => values.length ? values[Math.ceil(q * values.length) - 1] : null;
   return {
@@ -23,6 +23,8 @@ export class ChatLatency {
     this.#samples.push({ kind, elapsed, firstFeedback: firstFeedback ?? elapsed, timedOut });
     if (this.#samples.length > WINDOW) this.#samples.shift();
   }
+
+  reset() { this.#samples.length = 0; }
 
   snapshot() {
     const samples = this.#samples;

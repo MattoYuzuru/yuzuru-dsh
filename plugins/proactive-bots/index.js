@@ -267,7 +267,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     ].filter(Boolean).join('\n');
     const runId = createRunId();
     return await jobsAnchor.admit(runId, {
-      botId: targetBot.id,
+      botId: targetBot.id, maxWallClockMs: targetBot.governance?.budgets?.maxWallClockMs,
       label: `Swarm ${role} (${targetBot.slug})`,
       signal,
       runFn: ({ parent, signal: runSignal }) => botRunner.invokeIsolatedWorker({

@@ -2,12 +2,13 @@ import { createFeature as remote } from './remote.js';
 import { createFeature as dive } from './dive.js';
 import { createFeature as autonomy } from './autonomy.js';
 import { createFeature as surfaces } from './surfaces.js';
+import { createFeature as performance } from './performance.js';
 import { createFeature as trust } from './trust.js';
 import { DisposedError, ConflictError, ValidationError } from '../shared/errors.js';
 
 // All feature entry points live behind the native Connection owner boundary.
 // Factories are code imports or test overrides. Never evaluate config/module names.
-const builtins = Object.freeze({ remote, dive, autonomy, surfaces, trust,});
+const builtins = Object.freeze({ remote, dive, autonomy, surfaces, trust, performance });
 const keys = Object.freeze(['trust', 'surfaces', 'autonomy', 'dive', 'remote', 'performance']);
 
 export function featureRegistry(services, overrides = {}) {
