@@ -1,3 +1,4 @@
+import { transcribeLocally } from './cloud-speech.js'
 import { buildKvCacheSafeInjectPlan } from './llm-client.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
 import { extractFrames } from './remote-shared/video-frames.js'
@@ -131,10 +132,15 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         let transcript
         if (media && !photo) {
           const routeId = options.transcriptionRouteId
-          if (!routeId) fail('transcription')
+          const local = options.localSpeech
+          if (local && local.enabled !== false && local.enabled !== true) fail('transcription')
+          if (local?.enabled !== true && !routeId) fail('transcription')
           await onProgress?.(media.kind === 'voice' ? 'Расшифровываю голосовое…' : 'Расшифровываю звук из кружка…')
           authorize()
-          transcript = clean(await llmClient.completeRemote({ ...request, routeId, audio: media })).slice(0, 12000)
+          const speech = local?.enabled === true
+            ? await transcribeLocally(local, media, combined)
+            : await llmClient.completeRemote({ ...request, routeId, audio: media })
+          transcript = clean(speech).slice(0, 12000)
         }
         authorize()
         let frames = [], mediaNote
