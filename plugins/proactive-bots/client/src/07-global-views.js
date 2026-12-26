@@ -108,9 +108,13 @@
             stepUpToken = challenge?.stepUpToken ?? null;
             if (!stepUpToken) throw new Error(t('approvals.stepUpUnavailable'));
           }
+          // A request can expire or be resolved elsewhere during step-up.
+          if (!store.state.approvals.some(ap => ap.id === id && dotsNeedsDecision(ap))) return;
           await store.decideApproval(id, decision, notes[id] || '', { stepUpToken });
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          // A decision can succeed even if applying the operation failed.
+          await store.loadApprovals().catch(() => {});
         } finally {
           setBusy(null);
         }
@@ -153,6 +157,8 @@
                     h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
+                  ap.applicationStatus === 'apply_failed' && h('div', { className: 'dots-banner dots-banner-error' },
+                    dotsText(t, 'The decision was saved but the action failed.', 'Решение сохранено, но действие выполнить не удалось.')),
                   dotsNeedsDecision(ap, now)
                     ? (() => {
                         const needsStepUp = Boolean(ap.riskTier === 'L4' || ap.stepUpRequired);

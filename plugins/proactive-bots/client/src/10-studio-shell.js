@@ -21,10 +21,8 @@
         });
       }, [allBots, query, snap.chatFolder, snap.globalPaused, snap.pausedBots]);
 
-      const pendingApprovalsCount = useMemo(
-        () => snap.approvals.filter(a => dotsNeedsDecision(a)).length,
-        [snap.approvals],
-      );
+      const now = useDotsTodayClock(snap.approvals.some(a => a.expiresAt && dotsNeedsDecision(a)));
+      const pendingApprovalsCount = snap.approvals.filter(a => dotsNeedsDecision(a, now)).length;
 
       const fleetCapsules = [
         { id: 'inbox', label: t('workspace.inbox'), icon: 'inbox', badge: snap.deliveries.filter(d => !d.userReaction).length },

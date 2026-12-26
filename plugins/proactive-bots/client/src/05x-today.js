@@ -1,12 +1,13 @@
     // Day boundaries follow the same timezone as the schedule. The view derives
     // everything from the current snapshot and keeps no separate activity log.
-    function useDotsTodayClock() {
-      const [now, setNow] = useState(Date.now);
+    function useDotsTodayClock(enabled = true) {
+      const [, setNow] = useState(Date.now);
       useEffect(() => {
+        if (!enabled) return;
         const timer = setInterval(() => setNow(Date.now()), 15000);
         return () => clearInterval(timer);
-      }, []);
-      return now;
+      }, [enabled]);
+      return Date.now();
     }
 
     function dotsTodayData(snap, t, now) {
@@ -53,7 +54,7 @@
       const changes = [];
       const record = (view, item, stamp, label, headline, note = '') => {
         const ms = Date.parse(stamp);
-        if (!Number.isFinite(ms) || day.format(ms) !== date || ms > now + 60000) return;
+        if (!Number.isFinite(ms) || day.format(ms) !== date || ms > now) return;
         changes.push({ view, id: item.id, ms, time: clock.format(ms), label, headline,
           note: typeof note === 'string' ? note.trim() : '', bot: bots.get(item.botId) });
       };
@@ -223,6 +224,13 @@
     }
 
     const DOTS_TODAY_CSS = `
+.dots-root .dots-global-bar + .dots-gview-toolbar + .dots-main-scroll :is(.dots-card, .dots-feed-item) {
+  overflow-wrap: anywhere;
+}
+.dots-root .dots-global-bar + .dots-gview-toolbar + .dots-main-scroll .dots-card-head > div {
+  min-width: 0;
+  flex-wrap: wrap;
+}
 .dots-root .dots-quick-nav {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -342,6 +350,16 @@
   .dots-today .dots-today-row { gap: 7px; padding-inline: 3px; }
   .dots-today .dots-today-row .dots-badge { max-width: 35%; white-space: normal; }
   .dots-root .dots-global-bar .dots-rpanel-back > span { display: none; }
+  .dots-root .dots-global-bar:has(.dots-chat-topbar-right .dots-btn) {
+    grid-template-columns: auto minmax(0, 1fr);
+    height: auto; padding-block: 4px;
+  }
+  .dots-root .dots-global-bar:has(.dots-chat-topbar-right .dots-btn) .dots-chat-topbar-right {
+    grid-column: 1 / -1; flex-wrap: wrap; gap: 4px; justify-content: start;
+  }
+  .dots-root .dots-global-bar:has(.dots-chat-topbar-right .dots-btn) .dots-chat-topbar-right .dots-bare-icon {
+    margin-inline-start: auto;
+  }
   .dots-root .dots-global-bar .dots-gview-title-wrap { white-space: normal; text-align: center; font-size: 13px; }
 }
 @container dots-panel (max-width: 280px) {
