@@ -190,3 +190,20 @@ test('DeepDive does not invent availability or completion, and preserves uncerta
   assert.doesNotMatch(reply('where is filter?', moved, old), /top left/);
   assert.match(reply('что изменилось?', old, screen(row('Фильтр', .18, .16))), /изменений не вижу/);
 });
+
+test('DeepDive answers a request to read document contents with a review path, even beside a recognizable toolbar', () => {
+  const toolbar = screen(row('Export', .9, .06), row('Filter', .1, .95), 'Save file', 'Search');
+  for (const q of ['Что в отчёте?', 'Что у нас в этом документе?', 'О чём эта таблица?',
+    'Что здесь написано?', 'Сколько в счёте?', 'Прочти письмо', 'Перескажи файл с отчётом по экспорту']) {
+    assert.match(reply(q,toolbar), /кнопки.*разово.*проверенный фрагмент/);
+    assert.doesNotMatch(reply(q,toolbar), /Экспорт|Фильтр|Сохранить|Поиск/);
+  }
+  for (const q of ['What is in this report?', "What's inside the file?", 'Please summarize the document',
+    'What does the email say?', 'What is this chart about?', 'Could you read the invoice?']) {
+    assert.match(reply(q,toolbar), /controls.*one-time excerpt/);
+    assert.doesNotMatch(reply(q,toolbar), /Export|Filter|Save|Search/);
+  }
+  for (const q of ['Где в отчёте фильтр?', 'Где кнопка фильтра в таблице?']) assert.match(reply(q,toolbar), /Фильтр/);
+  assert.match(reply('Where is Export on this page?',toolbar), /Export/);
+  assert.match(reply('Как сохранить документ?',toolbar), /Сохранить/);
+});

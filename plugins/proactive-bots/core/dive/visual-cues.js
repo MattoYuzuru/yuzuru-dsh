@@ -237,6 +237,16 @@ function useful(a, b) {
   return priority.get(a.state) - priority.get(b.state) || order(a) - order(b) || rank(a, b);
 }
 
+// A document can have a recognizable toolbar even when none of its prose
+// is in the cue vocabulary. Do not answer a reading request with that toolbar.
+function asksForContent(query) {
+  if (/(?:^| )(?:прочитай|прочтите|прочти|зачитай|перескажи|перескажите|что написано|что здесь написано|что тут написано|какая сумма|какой код|read aloud|read out|read the text|what does it say|what does this say|what is the code)(?: |$)/u.test(query)) return true;
+  const ruDocument = /(?:^| )(?:отчет|документ|файл|таблиц|график|письм|текст|сообщени|ячейк|страниц|счет|диаграмм)[а-я]*(?: |$)/u;
+  if (ruDocument.test(query) && /(?:^| )(?:что (?:там |здесь |тут |у нас )?(?:в|на|сказано|говорится|написано)|о чем|какая сумма|сколько|содержание|содержимое)(?: |$)/u.test(query)) return true;
+  const enDocument = /(?:^| )(?:report|document|file|table|chart|email|message|invoice|cell|text|page|spreadsheet|pdf)(?: |$)/u;
+  return enDocument.test(query) && /(?:^| )(?:what (?:s|is) (?:in|on|inside)|what (?:s|is) .{1,60} about|what does .{1,60} (?:say|contain|mean)|read(?! only)|summari[sz]e|contents of|how much)(?: |$)/u.test(query);
+}
+
 export function guideReply({ cues, previous, question, language } = {}) {
   const query = typeof question === 'string' ? fold(question.slice(0, 640)).replace(/[^\p{L}]+/gu, ' ').trim() : '';
   const ru = typeof language === 'string' && /^(?:ru|en)(?:-|$)/iu.test(language)
@@ -247,8 +257,10 @@ export function guideReply({ cues, previous, question, language } = {}) {
   const fallback = say('I can’t identify that here. You can show a one-time excerpt after reviewing it.',
     'Сейчас не могу это различить. Можно разово показать заранее проверенный фрагмент.');
   const current = checked(cues), before = checked(previous);
+  if (asksForContent(query)) return say(
+    'I can locate common controls and report their state. For the text, share a one-time excerpt after reviewing it.',
+    'Вижу типовые кнопки, их расположение и состояние. Для разбора текста разово покажите заранее проверенный фрагмент.');
   if (!current.length) return fallback;
-  if (/(?:^| )(?:прочитай|зачитай|что написано|какая сумма|какой код|read aloud|read out|read the text|what does it say|what does this say|what is the code)(?: |$)/u.test(query)) return fallback;
   const caption = cue => quote(local(outcomes.get(cue.control + '/' + cue.state) ?? controls.get(cue.control)));
   const describe = cue => caption(cue) + ' ' + local(positions.get(cue.position))
     + (flags.has(cue.state) ? ' (' + local(flags.get(cue.state)) + ')' : '');
