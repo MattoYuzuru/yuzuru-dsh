@@ -17,6 +17,23 @@ export async function resolveChatReply(repository, botId, value) {
   return { messageId, role: original.role, quote };
 }
 
+// Persist only a scoped preview reference. Large base64 payloads otherwise multiply in the event bus, snapshots and chat history.
+export function sanitizeAttachmentMeta(att) {
+  if (!att || typeof att !== 'object') return null;
+  const mediaType = String(att.mediaType ?? att.mimeType ?? 'application/octet-stream').slice(0, 120);
+  return {
+    id: att.id ? String(att.id) : null,
+    kind: att.kind === 'image' || mediaType.toLowerCase().startsWith('image/') ? 'image' : 'file',
+    name: String(att.name || 'attachment').slice(0, 200),
+    mediaType,
+    mimeType: mediaType,
+    sizeBytes: Number(att.sizeBytes) || 0,
+    ...(att.kind === 'image' && att.id && att.botId ? {
+      previewDataUrl: `/api/proactive-bots/attachments?id=${encodeURIComponent(att.id)}&botId=${encodeURIComponent(att.botId)}`,
+    } : {}),
+  };
+}
+
 export function chatExtras(attachments, replyTo) {
   const files = attachments.length ? { attachments } : {};
   if (!replyTo && !attachments.length) return {};
@@ -33,6 +50,10 @@ export function withChatReply(prompt, replyTo) {
 export function normalizeChatPrompt(args, trusted) {
   const count = Array.isArray(args.attachments) ? args.attachments.length : 0;
   if (count !== trusted.length) throw new ValidationError('Attachment unavailable. Attach the file again.');
+  const images = trusted.filter(a => a.kind === 'image');
+  if (images.length > 4 || images.reduce((sum, a) => sum + a.sizeBytes, 0) > 5 * 1024 * 1024) {
+    throw new ValidationError('Attach at most four photos, up to 5 MiB in total.');
+  }
   const prompt = String(args.promptOverride ?? '').trim();
   if (prompt) return prompt;
   if (trusted.length) return '📎';

@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
-import { resolveChatReply, chatExtras, normalizeChatPrompt } from '../shared/chat-reply.js';
+import { resolveChatReply, chatExtras, normalizeChatPrompt, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import os from 'node:os';
 import path from 'node:path';
 import { listBotTemplates, instantiateTemplate } from '../domain/templates.js';
@@ -375,15 +375,7 @@ export class ProactiveBotsHttpController {
             strictOwnership: true,
           },
         );
-        const safeAttachments = trustedAttachments.map(a => ({
-          id: a.id ?? null,
-          kind: a.kind,
-          name: a.name,
-          mediaType: a.mediaType,
-          mimeType: a.mimeType ?? a.mediaType,
-          sizeBytes: a.sizeBytes,
-          ...(a.previewDataUrl ? { previewDataUrl: a.previewDataUrl } : {}),
-        }));
+        const safeAttachments = trustedAttachments.map(sanitizeAttachmentMeta).filter(Boolean);
         body.promptOverride = normalizeChatPrompt(body, trustedAttachments);
         if (!trustedAttachments.length && isTaskStatus(body.promptOverride)) {
           const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
@@ -396,7 +388,7 @@ export class ProactiveBotsHttpController {
         if (body.dryRun !== true && bot.status !== 'active') {
           throw new PolicyDeniedError(`Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered.`);
         }
-        const steering = body.dryRun !== true && !body.replyTo && body.promptOverride &&
+        const steering = !trustedAttachments.length && body.dryRun !== true && !body.replyTo && body.promptOverride &&
           this.services.laneManager?.hasActiveGroup?.(bot.id) &&
           this.services.laneManager.classifyIncomingWhileActive(bot.id, body.promptOverride) !== 'independent';
         if (body.async === true || steering) {
@@ -459,6 +451,7 @@ export class ProactiveBotsHttpController {
             promptOverride,
             triggerKind: promptOverride ? 'user_chat' : 'manual',
             directUserRequest: true,
+            trustedUserText: Boolean(promptOverride && !trustedAttachments.length),
             dryRun: body.dryRun === true,
             runId,
             skipUserMessagePersist: Boolean(userChatMsg),
@@ -771,8 +764,12 @@ export class ProactiveBotsHttpController {
             promptOnly,
           }, { _callerContext: { kind: 'http_owner' } });
           if (scope === 'life_graph' && Array.isArray(res.hits)) {
+            const owner = botId ? await this.services.repository.getBot(botId) : null;
+            const requester = owner ? { botId: owner.id, ...owner.memoryScope } : 'user';
             const entityNames = new Map(
               (this.services.sqliteStore?.listEntitiesRaw?.({ includeRevoked: false }) ?? [])
+                .filter(e => (!botId || owner) && this.services.dendrem.canRead(requester, e))
+                .filter(e => !promptOnly || (e.trustTier !== 'T2_PROPOSED' && e.status !== 'proposed'))
                 .map(e => [e.id, e.canonicalName]),
             );
             res = {
@@ -823,7 +820,10 @@ export class ProactiveBotsHttpController {
         return jsonOk({ record });
       }
       if (body.action === 'forget') {
-        const res = this.services.dendrem.hardForget(body.targetId, { reason: body.reason ?? 'ui_forget' });
+        if (typeof body.targetId !== 'string' || !body.targetId.trim()) throw new ValidationError('forget requires targetId');
+        const res = this.services.dendrem.hardForget(body.targetId.trim(), {
+          botId: body.botId || undefined, reason: body.reason ?? 'ui_forget',
+        });
         this.services.eventBus?.publish?.('memory/updated', { targetId: body.targetId });
         return jsonOk(res);
       }
@@ -881,11 +881,9 @@ export class ProactiveBotsHttpController {
         });
       }
       if (body.action === 'clear_memory') {
-        const res = this.services.memoryIngestor?.clearMemory
-          ? await this.services.memoryIngestor.clearMemory(body)
-          : { cleared: false, reason: 'memory_ingestor_unavailable' };
-        this.services.eventBus?.publish?.('memory/updated', { botId: body.botId ?? null });
-        return jsonOk({ cleared: res });
+        return jsonOk(await this.services.primeHandlers.bot_inspect_memory(
+          { ...body, op: 'clear_memory' }, { _callerContext: { kind: 'http_owner' } },
+        ));
       }
       if (body.action === 'add_bot_memory' || body.action === 'add_note') {
         const primary = !body.botId ? await resolvePrimaryCompanionBot(this.services.repository).catch(() => null) : null;
@@ -984,6 +982,7 @@ export class ProactiveBotsHttpController {
       if (request.method === 'GET') {
         return jsonOk({
           matrix: this.services.modelRouter.buildRoutingMatrixPrompt(),
+          responsiveness: this.services.botRunner?.responsiveness?.snapshot?.(),
           dailyCashUsd: this.services.cashGuard.getDailyCashUsd(),
           routes: typeof this.services.modelRouter?.listRouteOptions === 'function'
             ? this.services.modelRouter.listRouteOptions()
@@ -1540,10 +1539,11 @@ export class ProactiveBotsHttpController {
         if (fs.existsSync(metaPath)) {
           try {
             const metaStat = fs.lstatSync(metaPath);
-            if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
+            if (metaStat.isSymbolicLink() || !metaStat.isFile()) throw new ValidationError('Invalid attachment metadata');
+            {
               const meta = JSON.parse(fs.readFileSync(fs.realpathSync(metaPath), 'utf8'));
               // C1: Enforce per-bot ownership on GET; never serve an attachment without matching botId metadata.
-              if (!meta?.botId || !queryBotId || meta.botId !== queryBotId) {
+              if (meta?.id !== id || !meta?.botId || !queryBotId || meta.botId !== queryBotId) {
                 throw new ProactiveBotsError('Forbidden attachment for this bot', {
                   code: 'proactive_bots/forbidden',
                   status: 403,
@@ -1621,38 +1621,38 @@ export class ProactiveBotsHttpController {
       const isImage = isVerifiedRaster;
       const kind = isImage ? 'image' : 'file';
       const dir = this._getAttachmentsDir();
-      const targetPath = path.join(dir, `${id}_${safeName}`);
-      const tmpPath = `${targetPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
-      fs.renameSync(tmpPath, targetPath);
-
+      // DSH accepts a single {data,mediaType,name} object, never positional bytes.
+      // Let the host fully decode and normalize photos before publishing a chat reference.
       let dshRef = null;
-      const attachSvc = getOptionalService(this.services.ctx ?? null, 'attachments');
-      if (attachSvc) {
+      const attachSvc = getOptionalService(this.services.ctx, 'attachments');
+      if (isImage && attachSvc) {
         try {
-          if (isImage && typeof attachSvc.saveImage === 'function') {
-            dshRef = await attachSvc.saveImage(buffer, { mediaType, name: rawName });
-          } else if (!isImage && typeof attachSvc.saveFile === 'function') {
-            dshRef = await attachSvc.saveFile(buffer, { mediaType, name: rawName });
-          }
+          const input = { data: buffer, mediaType, name: safeName };
+          dshRef = typeof attachSvc.saveImages === 'function'
+            ? (await attachSvc.saveImages([input]))[0]
+            : await attachSvc.saveImage(input);
+          if (!dshRef?.attachmentId) throw new Error('Missing image reference');
         } catch {
-          dshRef = null;
+          throw new ValidationError('Harness could not decode or store this image. Try a smaller JPEG, PNG or WebP.');
         }
+      } else if (!isImage && typeof attachSvc?.saveFile === 'function') {
+        try { dshRef = await attachSvc.saveFile({ data: buffer, name: safeName }); }
+        catch { /* Local text excerpts remain available on hosts without file support. */ }
       }
-
+      const targetPath = path.join(dir, `${id}_data`);
       const metaPath = path.join(dir, `${id}.meta.json`);
       const metaTmp = `${metaPath}.${process.pid}.tmp`;
-      fs.writeFileSync(metaTmp, JSON.stringify({
-        id,
-        botId: ownerBotId,
-        kind,
-        name: rawName,
-        mediaType,
-        mimeType: mediaType,
-        sizeBytes: buffer.length,
-        dshRef,
-      }), { mode: 0o600 });
-      fs.renameSync(metaTmp, metaPath);
+      fs.writeFileSync(targetPath, buffer, { mode: 0o600, flag: 'wx' });
+      try {
+        fs.writeFileSync(metaTmp, JSON.stringify({
+          id, botId: ownerBotId, kind, name: rawName.slice(0, 200), mediaType,
+          mimeType: mediaType, sizeBytes: buffer.length, dshRef,
+        }), { mode: 0o600, flag: 'wx' });
+        fs.renameSync(metaTmp, metaPath);
+      } catch (error) {
+        for (const file of [targetPath, metaTmp]) { try { fs.unlinkSync(file); } catch {} }
+        throw error;
+      }
 
       const previewDataUrl = isVerifiedRaster
         ? (buffer.length <= INLINE_PREVIEW_MAX_BYTES

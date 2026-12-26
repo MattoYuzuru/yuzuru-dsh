@@ -732,6 +732,7 @@ export class LaneManager {
       botId: bot.id, runId: group.parentRunId, prompt: group.originalPrompt, group,
       dryRun: group.dryRun, live: () => group.status === 'running' && this._isGroupLive(group),
     });
+    group.progress.start();
     this._groups.set(groupId, group);
     this._pruneGroups();
 
@@ -844,6 +845,7 @@ export class LaneManager {
         this._groupPromises.delete(groupId);
         group.steeringAttachments.length = 0;
         delete group.bot;
+        group.progress?.stop();
         delete group.progress;
         this._pruneGroups();
       }

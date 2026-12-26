@@ -20,6 +20,8 @@ export function isTaskStatus(text) {
 
 const STAGES = {
   preparing: ['Готовлю запуск', 'Preparing the task'],
+  reply: ['Жду ответ модели', 'Waiting for the model'],
+  browser: ['Запрошено открытие страницы', 'Page requested'],
   working: ['Задача выполняется', 'Task in progress'],
   search: ['Запрошен поиск', 'Search requested'],
   read: ['Запрошено чтение данных', 'Data read requested'],
@@ -55,6 +57,7 @@ function laneLabel(group, ru) {
 // provider output nor tool names are allowed in progress messages.
 function toolStage(name) {
   if (/(?:^|_)(?:search|find|grep)(?:_|$)/i.test(name)) return 'search';
+  if (/(?:browser|web_fetch|fetch_web|web_open)/i.test(name)) return 'browser';
   if (/^(?:view_file|read_file|list_dir|read)$/i.test(name)) return 'read';
   if (/^(?:write_file|edit_file|apply_patch)$/i.test(name)) return 'change';
   if (/^(?:bash|shell|exec_command|run_command)$/i.test(name)) return 'command';
@@ -78,6 +81,39 @@ export class ChatProgress {
     this.posted = new Set();
   }
 
+  // Only transient events while waiting. The clock is evidence of elapsed time,
+  // never of successful tool execution or the proportion of work completed.
+  start() {
+    if (this.timer || this.dryRun) return;
+    const pulse = () => {
+      if (!this.live() || this.dryRun) return;
+      this.publish(this.describe(this.ru));
+      this.timer = setTimeout(pulse, 12000);
+      this.timer.unref?.();
+    };
+    this.timer = setTimeout(pulse, 1200);
+    this.timer.unref?.();
+  }
+
+  stop() {
+    clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  feedback() {
+    this.firstFeedbackMs ??= Math.max(0, this.owner.clock().getTime() - this.started);
+  }
+
+  publish(label) {
+    this.feedback();
+    this.owner.eventBus?.publish?.('bot/activity', {
+      botId: this.botId, runId: this.runId, label, phase: this.group ? 'lanes' : 'typing',
+      startedAtMs: this.started,
+      ...(this.route ? { route: this.route, effort: this.effort } : {}),
+      ...(this.group ? { groupId: this.group.groupId } : {}),
+    });
+  }
+
   label(ru) {
     return this.group ? laneLabel(this.group, ru) : STAGES[this.stage][ru ? 0 : 1];
   }
@@ -98,15 +134,12 @@ export class ChatProgress {
   update(stage) {
     if (!this.live() || this.dryRun) return;
     this.stage = stage;
-    const { owner, botId, runId, group } = this;
+    const { owner } = this;
     const now = owner.clock();
     const label = this.label(this.ru);
     if (this.lastLabel === label) return;
     this.lastLabel = label;
-    owner.eventBus?.publish?.('bot/activity', {
-      botId, runId, label, phase: group ? 'lanes' : 'typing',
-      ...(group ? { groupId: group.groupId } : {}),
-    });
+    this.publish(label);
     // Coalesce bursts. A slow silent worker never generates fictional heartbeats.
     if (now.getTime() - this.started < 15_000 || now.getTime() - this.lastPost < 30_000 ||
         this.posts >= 3 || this.posted.has(label) || !owner.repository?.appendChatMessage) return;

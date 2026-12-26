@@ -692,6 +692,7 @@ test('ProactiveJobsAnchor uses Cordis setup(agentCtx.inject([jobs])) and gracefu
 test('Self-Awareness, Live Self-Configure, Self-Repair, Legacy Prime Upgrade & Durable Chat/Calls APIs', async () => {
   const ctx = createMockHostCtx();
   const spawnedPrompts = [];
+  ctx.localVoice = { status: async () => ({ settings: { sttModelId: 'fixture-stt' } }) };
   ctx.subagents = {
     async startActivation(spec) {
       spawnedPrompts.push(spec);
@@ -720,7 +721,7 @@ test('Self-Awareness, Live Self-Configure, Self-Repair, Legacy Prime Upgrade & D
     const statusRes = await runtime.primeHandlers.bot_runtime_status({ botId: PRIME_BOT_ID });
     assert.equal(statusRes.botId, PRIME_BOT_ID);
     assert.ok(statusRes.chatModel);
-    assert.ok(statusRes.stt?.modelId);
+    assert.equal(statusRes.stt?.modelId, 'fixture-stt');
     assert.ok(statusRes.tts?.configuredEngineId);
     assert.ok(Array.isArray(statusRes.mcp?.connectedServers));
 

@@ -119,7 +119,7 @@ export function buildPrimeManifest({ now = new Date(), integrations = DEFAULT_IN
       },
     },
     memoryScope: {
-      lifeGraphReadSlices: ['goal', 'preference', 'project', 'habit', 'commitment', 'person'],
+      lifeGraphReadSlices: ['goal', 'preference', 'project', 'habit', 'commitment', 'person', 'study', 'personal'],
       allowedCompartments: ['PUBLIC', 'INTERNAL', 'PERSONAL_PRIVATE'],
       lifeGraphWritePolicy: 'propose_only',
       crossBotReadGrants: [],

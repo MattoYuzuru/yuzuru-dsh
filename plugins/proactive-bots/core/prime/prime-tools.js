@@ -867,31 +867,28 @@ export function createPrimeToolHandlers(services) {
       const operation = args.op ?? args.operation ?? 'read';
 
       if (operation === 'clear_memory') {
-        const targetBotId = args.botId ?? args.targetBotId ?? effectiveRequesterId;
-        if (!isHttpOwner && targetBotId !== effectiveRequesterId) {
-          throw new PolicyDeniedError(`Agent tool cannot clear memory of another bot (${targetBotId})`);
+        if (!isHttpOwner) throw new PolicyDeniedError('Memory deletion requires the owner in Dots');
+        const targetBotId = String(args.botId ?? args.targetBotId ?? effectiveRequesterId).trim();
+        if (!targetBotId) throw new ValidationError('A memory owner is required');
+        // A missing, malformed or unsupported selector must never broaden a targeted delete.
+        if (Object.hasOwn(args, 'targetId')) {
+          if (typeof args.targetId !== 'string' || !args.targetId.trim()) throw new ValidationError('Invalid targetId');
+          const result = dendrem.hardForget(args.targetId.trim(), { reason: 'clear_memory', botId: targetBotId });
+          eventBus?.publish?.('memory/updated', { botId: targetBotId, targetId: result.targetId });
+          return { scope, operation, result };
         }
-        const resolvedLayer = args.layer
-          ?? (['working_core', 'episodic_run', 'procedural_skill', 'semantic_note'].includes(args.scope) ? args.scope : null);
-        if (services.memoryIngestor && typeof services.memoryIngestor.clearMemory === 'function') {
-          const cleared = await services.memoryIngestor.clearMemory({
-            botId: targetBotId,
-            scope: args.clearScope ?? args.targetScope ?? (resolvedLayer ? 'bot_memory' : 'all'),
-            ...(resolvedLayer ? { layer: resolvedLayer } : {}),
-            query: args.query ?? null,
-          });
-          eventBus?.publish?.('memory/updated', { botId: targetBotId });
-          return { scope, operation, layer: resolvedLayer, cleared };
+        const layers = ['working_core', 'episodic_run', 'procedural_skill', 'semantic_note'];
+        const layer = args.layer ?? (layers.includes(args.scope) ? args.scope : null);
+        if (args.query != null || (layer != null && !layers.includes(layer)) || (!layer && args.clearAll !== true)) {
+          throw new ValidationError('Specify targetId, a valid layer, or clearAll: true for this bot');
         }
-        if (args.targetId) {
-          if (!isHttpOwner) {
-            throw new PolicyDeniedError('Agent tool cannot hardForget arbitrary Life Graph IDs without owner confirmation');
-          }
-          const res = dendrem.hardForget(args.targetId, { reason: args.reason ?? 'clear_memory', botId: targetBotId });
-          eventBus?.publish?.('memory/updated', { botId: targetBotId });
-          return { scope, operation, result: res };
-        }
-        return { scope, operation, cleared: false, reason: 'memory_ingestor_unavailable' };
+        if (!services.memoryIngestor?.clearMemory) throw new ValidationError('Memory service unavailable');
+        const cleared = await services.memoryIngestor.clearMemory({
+          botId: targetBotId, layer, includeLifeGraph: !layer && args.includeLifeGraph === true,
+          reason: 'owner_clear_memory',
+        });
+        eventBus?.publish?.('memory/updated', { botId: targetBotId });
+        return { scope, operation, layer, cleared };
       }
 
       if (operation === 'propose_entity') {
@@ -955,12 +952,14 @@ export function createPrimeToolHandlers(services) {
           return { scope, operation, result: res };
         }
         const bot = await repository.getBot(effectiveRequesterId);
+        if (!bot && !isHttpOwner) throw new PolicyDeniedError('Unknown memory requester');
         const requester = bot
           ? { botId: bot.id, allowedCompartments: bot.memoryScope.allowedCompartments, lifeGraphReadSlices: bot.memoryScope.lifeGraphReadSlices }
           : effectiveRequesterId;
         const hits = dendrem.search(requester, args.query ?? '', {
           limit: args.limit ?? 10,
-          promptOnly: args.promptOnly !== false,
+          promptOnly: !isHttpOwner || args.promptOnly !== false,
+          isLocalRoute: isHttpOwner,
         });
         return { scope, count: hits.length, hits };
       }
@@ -996,11 +995,16 @@ export function createPrimeToolHandlers(services) {
         eventBus?.publish?.('memory/updated', { botId: targetBotId });
         return { scope, operation, record: saved };
       }
-      const records = botMemory.list(targetBotId, { layer: args.layers?.[0] ?? null });
+      const requester = isHttpOwner ? null : await repository.getBot(effectiveRequesterId);
+      if (!requester && !isHttpOwner) throw new PolicyDeniedError('Unknown memory requester');
+      const records = botMemory.list(targetBotId, {
+        layer: args.layers?.[0] ?? null,
+        ...(!isHttpOwner ? { promptOnly: true, isLocalRoute: false, allowedCompartments: requester.memoryScope.allowedCompartments } : {}),
+      });
       return { scope, count: records.length, records: records.slice(0, args.limit ?? 20) };
     },
 
-    async bot_trigger_now(args = {}, { signal } = {}) {
+    async bot_trigger_now(args = {}, { signal, _callerContext } = {}) {
       const bot = await resolveBotOrDefault(repository, { botId: args.botId, slug: args.slug });
       if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? args.slug ?? 'primary'}`);
       if (args.dryRun !== true && bot.status !== 'active') {
@@ -1020,6 +1024,7 @@ export function createPrimeToolHandlers(services) {
         replyTo: await resolveChatReply(repository, bot.id, args.replyTo),
         triggerKind: promptOverride ? 'user_chat' : 'manual',
         directUserRequest: true,
+        trustedUserText: _callerContext?.kind === 'http_owner' && Boolean(promptOverride && !trustedAtts.length),
         dryRun: args.dryRun === true,
         attachments: trustedAtts,
       });

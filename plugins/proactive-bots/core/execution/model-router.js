@@ -16,6 +16,7 @@
  *  - Live switching helper + RU/EN voice/chat intent parser
  */
 
+import { chatIntent } from './chat-intent.js';
 import { DEFAULT_MODEL_ROUTING_POLICY, OPENAI_272K_PRICE_CLIFF_TOKENS } from '../domain/defaults.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import {
@@ -237,7 +238,9 @@ export function selectDynamicEffort(prompt, route = null, { isDirectQuick = fals
   const COMPLEX_EFFORT_RE = /(?:архитектур|спроектир|рефактор|дебаг|отлад|почини|исправь\s+(?:баг|ошибк|код|себя)|оптимизир|проанализируй\s+глубоко|глубок\p{L}*\s+(?:анализ|разбор|исследован|рисерч)|сравни.{0,160}таблиц|мульти[- ]?(?:агент|поток|лейн)|рисерч|исследован|бенчмарк|стратеги|аудит|инженерн|компилятор|алгоритм|миграци|architecture|architect|refactor|debug|root\s*cause|deep\s*(?:dive|analysis|research)|multi[- ]?(?:lane|source|agent|step)|benchmark|trade-?offs?|audit|migration|algorithm|synthesize|synthesis|implement\s+(?:a|the|full)|full[- ]stack)/iu;
   const TOOL_LOOKUP_RE = /(?:погод|напомн|таймер|телеграм|telegram|тг|вуз|оценк|дедлайн|lms|новост|бирж|акци|рынок|поищи|найди|проверь|посмотри|сесси|память|вчера|разговор|авториз|weather|remind|timer|grade|deadline|university|news|stock|market|search|find|check|inspect|session|memory|yesterday|auth|login)/iu;
 
-  if (COMPLEX_EFFORT_RE.test(lower)) return resolveClamp('high');
+  const intent = chatIntent(text);
+  if (intent?.kind === 'analysis' || COMPLEX_EFFORT_RE.test(lower)) return resolveClamp('high');
+  if (intent?.kind === 'web' || /(?:сравни|compare|latest|актуальн|обзор)/iu.test(text)) return resolveClamp('medium');
   if (TOOL_LOOKUP_RE.test(lower) || text.length > 140) return resolveClamp('medium');
   return resolveClamp('low');
 }
@@ -539,6 +542,7 @@ function buildHostModelEntry(provider, raw = {}) {
     provider: String(raw.provider ?? provider),
     id,
     name,
+    ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
     capabilityTiers: [...tiers],
     contextWindow: Math.max(8_000, Number(raw.contextWindow ?? raw.context?.contextWindow ?? raw.context_window) || 128_000),
     maxTokens: Math.max(1_024, Number(raw.maxTokens ?? raw.defaultMaxTokens ?? raw.max_output_tokens) || 16_384),
@@ -634,7 +638,17 @@ export class ModelRouter {
           if (seen.has(key)) continue;
           seen.add(key);
           const builtin = builtinByKey.get(key);
-          if (builtin) models.push({ ...structuredClone(builtin), provider, id, ...(raw?.name ? { name: String(raw.name) } : {}) });
+          if (builtin) {
+            const efforts = effortIds(raw.reasoning?.efforts ?? raw.efforts);
+            models.push({
+              ...structuredClone(builtin), provider, id,
+              ...(raw.name ? { name: String(raw.name) } : {}),
+              ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
+              ...(efforts.length ? { efforts } : {}),
+              ...(raw.contextWindow > 0 ? { contextWindow: raw.contextWindow } : {}),
+              ...(raw.maxTokens > 0 ? { maxTokens: raw.maxTokens } : {}),
+            });
+          }
           else {
             const entry = buildHostModelEntry(provider, raw);
             if (entry) models.push(entry);
@@ -669,6 +683,7 @@ export class ModelRouter {
         model: entry.id,
         id: `${entry.provider}/${entry.id}`,
         label: `${entry.id} (${entry.provider})`,
+        ...(entry.inputModalities ? { inputModalities: [...entry.inputModalities] } : {}),
         billing,
         tier: Array.isArray(entry.capabilityTiers) && entry.capabilityTiers.length ? entry.capabilityTiers[0] : 'auto',
       };
@@ -800,6 +815,7 @@ export class ModelRouter {
     voiceFastTrack = false,
     preferDirectApi = false, // Soft preference inside a ladder step. CLI remains eligible.
     requireExactTier = false,
+    requiresImage = false,
     prompt = null,
     userPinned = true, // Pass false when checking a configured candidate via pinnedRoute.
     excludeFamilies = [],
@@ -847,6 +863,7 @@ export class ModelRouter {
     const scoreCandidate = (entry, { allowAdjacentTier = false, pinned = false } = {}) => {
       const provider = providerId(entry.provider);
       if (!provider || !entry.id) return null;
+      if (requiresImage && Array.isArray(entry.inputModalities) && !entry.inputModalities.includes('image')) return null;
       const billingTier = entry.billingTier || classifyBillingTier(entry.provider);
       const cashSubTier = classifyCashSubTier(provider, entry.id);
       const family = detectModelFamily(entry.provider, entry.id);
@@ -954,7 +971,8 @@ export class ModelRouter {
       // Exact tier preferred over adjacent failover tier
       const tierPenalty = inExactTier ? 0 : -8;
 
-      const totalScore = Number((qualityScore + billingBonus + headroomBonus + tierPenalty).toFixed(4));
+      const visionBonus = requiresImage && entry.inputModalities?.includes('image') ? 30 : 0;
+      const totalScore = Number((qualityScore + billingBonus + headroomBonus + tierPenalty + visionBonus).toFixed(4));
       return {
         entry,
         billingTier,

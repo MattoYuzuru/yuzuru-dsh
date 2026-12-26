@@ -202,7 +202,7 @@ const VALID_EFFORTS = Object.freeze(['off', 'none', 'minimal', 'low', 'medium', 
 function validateCustomCatalogEntry(raw, idx) {
   const field = `integrations.models.catalog[${idx}]`;
   if (!isPlainObject(raw)) throw new ValidationError(`${field} must be an object`);
-  const allowedKeys = new Set(['provider', 'id', 'model', 'name', 'billingTier', 'capabilityTiers', 'contextWindow', 'maxTokens', 'efforts', 'aliases', 'benchmarks']);
+  const allowedKeys = new Set(['provider', 'id', 'model', 'name', 'billingTier', 'capabilityTiers', 'contextWindow', 'maxTokens', 'efforts', 'aliases', 'benchmarks', 'inputModalities']);
   const unknownKeys = Object.keys(raw).filter(k => !allowedKeys.has(k));
   if (unknownKeys.length > 0) {
     throw new ValidationError(`Configuration field "${field}" has unknown field(s): ${unknownKeys.join(', ')}`);
@@ -221,6 +221,9 @@ function validateCustomCatalogEntry(raw, idx) {
       ? stringListField(raw.efforts, `${field}.efforts`, { maxItems: 12, maxLen: 16 }).filter(e => VALID_EFFORTS.includes(e))
       : ['off', 'low', 'medium', 'high'],
   };
+  if (raw.inputModalities !== undefined) {
+    out.inputModalities = stringListField(raw.inputModalities, `${field}.inputModalities`, { maxItems: 8, maxLen: 32 });
+  }
   if (raw.billingTier !== undefined) {
     const tier = String(raw.billingTier).trim();
     if (!['free_local', 'flat_subscription', 'cash_api'].includes(tier)) {

@@ -945,9 +945,10 @@ test('3. Memory Isolation (C3, H12-H15): unbound agent blocked, SQL overwrite bl
       triggerKind: 'user_chat',
       directUserRequest: true,
     });
-    assert.ok(capturedPrompts.length >= 2, 'Expected both fast-beat and deep worker LLM calls');
-    assert.ok((capturedPrompts[0].system + capturedPrompts[0].user).includes(wcMarker), 'Fast-beat prompt MUST contain allowed working_core marker (as untrusted user-data block)');
-    assert.ok((capturedPrompts[1].system + capturedPrompts[1].user).includes(wcMarker), 'Isolated worker prompt MUST contain allowed working_core marker (as untrusted user-data block)');
+    assert.equal(capturedPrompts.length, 1, 'Pinned task must not send memory to a second provider just for an ack');
+    assert.equal(capturedPrompts[0].provider, 'antigravity');
+    assert.ok(capturedPrompts[0].user.includes(wcMarker), 'Pinned worker must receive allowed working_core in user data');
+    assert.ok(!capturedPrompts[0].system.includes(wcMarker));
     for (const p of capturedPrompts) {
       assert.equal(p.system.includes(ndaSentinel), false, `CONFIDENTIAL_NDA must NEVER reach external provider ${p.provider}`);
       assert.equal(p.user.includes(ndaSentinel), false, `CONFIDENTIAL_NDA must NEVER reach external provider ${p.provider}`);
