@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isConversationTurn } from '../execution/chat-progress.js';
 import { applyFleetLimits } from '../execution/model-router.js';
-import { normalizeChatPrompt } from '../shared/chat-reply.js';
+import { canReuseChatMessage, normalizeChatPrompt } from '../shared/chat-reply.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { createRunId } from '../shared/ids.js';
 import { withoutGeneratedLinks } from './local-links.js';
@@ -158,7 +158,7 @@ export function createLocalAdapter(services, overrides = {}) {
       const rows = await repository.listChatMessages(bot.id, { limit: 400, contextChannel: channelId });
       killSwitch.assertCanRun(bot.id);
       const visible = rows.filter(m => scoped(m, bot.id, channelId) &&
-        !services.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId));
+        canReuseChatMessage(m, bot.id, services.memoryIngestor, channelId));
       const webRuns = new Set(visible.filter(m => m.role === 'user' && /^\/(?:search|read) /.test(m.text)).map(m => m.runId));
       return visible.slice(-10).map(m => ({
         role: m.role, text: m.role === 'assistant' && webRuns.has(m.runId)

@@ -4,7 +4,7 @@ import { ChatLatency } from './chat-latency.js';
 import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
-import { chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
+import { canReuseChatMessage, chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import { assembleContext, estimatedText, interactiveRequest } from './context-budget.js';
 import { readUsage } from '../features/performance.js';
 import { compactSurfaceText } from '../surfaces/protocol.js';
@@ -1310,11 +1310,8 @@ export class BotRunner {
       : [];
     // Real conversation history only: exclude the current run's own ack/progress/status rows.
     const conversationHistory = recentChat
-      .filter(m => remoteChannel
-        ? m?.metadata?.source === 'telegram' && m.metadata.channelId === remoteChannel
-        : !m?.metadata?.channelId && !['telegram', 'deepdive'].includes(m?.metadata?.source))
       .filter(m => !runId || m?.runId !== runId)
-      .filter(m => !this.servicesRef?.memoryIngestor?.isHistorySuppressed?.(bot.id, m?.runId))
+      .filter(m => canReuseChatMessage(m, bot.id, this.servicesRef?.memoryIngestor, remoteChannel))
       .filter(m => m && (m.text || m.callMeta?.summary) && isConversationTurn(m));
     const historyHasUntrustedSummary = conversationHistory.some(
       m => m?.role === 'call_summary' || m?.metadata?.tainted === true || m?.tainted === true,
@@ -2228,9 +2225,8 @@ export class BotRunner {
         if (progress) progress.stage = 'reply';
         const recentForFastMessages = !shouldBypassMemory(prompt) && this.repository?.listChatMessages
           ? (await this.repository.listChatMessages(bot.id, { limit: 12, contextChannel: null }).catch(() => []))
-              .filter(m => !m?.metadata?.channelId && !['telegram', 'deepdive'].includes(m?.metadata?.source))
               .filter(m => m && m.runId !== runId && m.text && isConversationTurn(m))
-              .filter(m => !this.servicesRef?.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId))
+              .filter(m => canReuseChatMessage(m, bot.id, this.servicesRef?.memoryIngestor))
           : [];
         const historyTaintedForFast = recentForFastMessages.some(
           m => m.role === 'call_summary' || m.metadata?.tainted === true || m.tainted === true,

@@ -1,12 +1,17 @@
 import { ValidationError } from './errors.js';
 
+function matchesContext(meta, channel) {
+  if (meta?.localOnly) return false;
+  return channel ? meta?.source === 'telegram' && meta.channelId === channel
+    : !meta?.channelId && !['telegram', 'deepdive'].includes(meta?.source);
+}
+
 // Owner history can contain private material that should never be copied into
 // a new model turn, even through an older message's preview or a status reply.
-export function canReuseChatMessage(message, botId, memoryIngestor) {
+export function canReuseChatMessage(message, botId, memoryIngestor, contextChannel = null) {
   const meta = message?.metadata;
-  if (!message || message.botId !== botId || meta?.channelId || meta?.localOnly ||
-      ['telegram', 'deepdive'].includes(meta?.source) || meta?.beat === 'lane_steer') return false;
-  return ![message.runId, message.callId ?? message.callMeta?.callId, meta?.targetRunId, meta?.groupId]
+  if (!message || message.botId !== botId || meta?.beat === 'lane_steer' || !matchesContext(meta, contextChannel)) return false;
+  return ![message.runId, message.callId, message.callMeta?.callId, meta?.targetRunId, meta?.groupId]
     .some(id => id && memoryIngestor?.isHistorySuppressed?.(botId, id));
 }
 
@@ -85,9 +90,7 @@ export function recentTurns(list, limit, channel) {
   const result = [];
   for (let i = list.length - 1; i >= 0 && result.length < size; i--) {
     const row = list[i];
-    const meta = row?.metadata;
-    if (channel ? meta?.source !== 'telegram' || meta.channelId !== channel
-      : meta?.channelId || meta?.localOnly || ['telegram', 'deepdive'].includes(meta?.source)) continue;
+    if (!matchesContext(row?.metadata, channel)) continue;
     result.push(row);
   }
   return structuredClone(result.reverse());

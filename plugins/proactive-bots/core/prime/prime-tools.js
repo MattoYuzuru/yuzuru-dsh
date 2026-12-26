@@ -198,6 +198,23 @@ export function createPrimeToolHandlers(services) {
     eventBus,
   } = services;
 
+  const suppressed = (botId, id) => Boolean(id && services.memoryIngestor?.isHistorySuppressed?.(botId, id));
+  const agentHistory = {
+    async listChatMessages(botId, options) {
+      const rows = await repository.listChatMessages(botId, options);
+      return rows.filter(m => !m.metadata?.error && canReuseChatMessage(m, botId, services.memoryIngestor))
+        .map(message => {
+          if (!message.metadata?.replyTo) return message;
+          const { replyTo, ...metadata } = message.metadata;
+          return { ...message, metadata };
+        });
+    },
+    async listCallRecords(options) {
+      const rows = await repository.listCallRecords(options);
+      return rows.filter(call => call.botId === options.botId && !suppressed(call.botId, call.callId ?? call.id));
+    },
+  };
+
   return {
     async bot_list(args = {}) {
       const bots = await repository.listBots({
@@ -238,6 +255,7 @@ export function createPrimeToolHandlers(services) {
       if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? args.slug ?? 'primary'}`);
 
       const result = { manifest: bot };
+      const history = ctx._callerContext?.kind === 'agent_tool' ? agentHistory : repository;
       if (args.includeSoul !== false) {
         result.soul = await repository.getSoul(bot.id);
       }
@@ -250,21 +268,10 @@ export function createPrimeToolHandlers(services) {
           !services.memoryIngestor?.isHistorySuppressed?.(bot.id, run.id));
       }
       if (args.includeChat !== false && typeof repository.listChatMessages === 'function') {
-        result.chatMessages = await repository.listChatMessages(bot.id, { limit: args.chatLimit ?? 120 });
-        if (ctx._callerContext?.kind === 'agent_tool') {
-          result.chatMessages = result.chatMessages.filter(m =>
-            !m.metadata?.error && canReuseChatMessage(m, bot.id, services.memoryIngestor))
-            .map(message => {
-              if (!message.metadata?.replyTo) return message;
-              const { replyTo, ...metadata } = message.metadata;
-              return { ...message, metadata };
-            });
-        }
+        result.chatMessages = await history.listChatMessages(bot.id, { limit: args.chatLimit ?? 120 });
       }
       if (args.includeCalls !== false && typeof repository.listCallRecords === 'function') {
-        result.callRecords = await repository.listCallRecords({ botId: bot.id, limit: args.callsLimit ?? 30 });
-        if (ctx._callerContext?.kind === 'agent_tool') result.callRecords = result.callRecords.filter(call =>
-          !services.memoryIngestor?.isHistorySuppressed?.(bot.id, call.callId ?? call.id));
+        result.callRecords = await history.listCallRecords({ botId: bot.id, limit: args.callsLimit ?? 30 });
       }
       return result;
     },
@@ -1183,8 +1190,9 @@ export function createPrimeToolHandlers(services) {
       throw new ValidationError(`Unsupported swarm pattern: ${pattern}`);
     },
 
-    async bot_audit_query(args = {}) {
-      const events = await auditLedger.query({
+    async bot_audit_query(args = {}, ctx = {}) {
+      const isAgent = ctx._callerContext?.kind === 'agent_tool';
+      const rows = await auditLedger.query({
         botId: args.botId,
         since: args.since,
         riskTiers: args.riskTiers,
@@ -1192,11 +1200,12 @@ export function createPrimeToolHandlers(services) {
         runId: args.explainRunId ?? args.runId,
         limit: args.limit ?? 100,
       });
+      const events = isAgent ? rows.filter(event => !suppressed(event.botId, event.runId)) : rows;
       const chainVerification = args.verifyChain !== false ? await auditLedger.verifyChain() : null;
       let runExplanation = null;
       if (args.explainRunId) {
         const run = await repository.getRun(args.explainRunId);
-        if (run) {
+        if (run && (!isAgent || ((!args.botId || run.botId === args.botId) && !suppressed(run.botId, run.id)))) {
           runExplanation = {
             runId: run.id,
             botId: run.botId,
@@ -1273,18 +1282,31 @@ export function createPrimeToolHandlers(services) {
       return await collectBotRuntimeSnapshot({ bot, services });
     },
 
-    async bot_sessions_query(args = {}) {
+    async bot_sessions_query(args = {}, ctx = {}) {
       const primaryBot = !args.botId ? await resolveDefaultBot(repository) : null;
-      const sessionRes = await queryHarnessSessions({
-        action: args.action ?? 'list',
-        harness: args.harness ?? 'all',
-        query: args.query ?? '',
-        sessionId: args.sessionId ?? '',
-        botId: args.botId ?? primaryBot?.id ?? PRIME_BOT_ID,
-        limit: args.limit ?? 15,
-        repository,
-        cliPath: services.integrations?.sessions?.cliPath ?? '',
-      });
+      const botId = args.botId ?? primaryBot?.id ?? PRIME_BOT_ID;
+      const isAgent = ctx._callerContext?.kind === 'agent_tool';
+      let sessionRes;
+      if (isAgent && args.action === 'inspect' && String(args.sessionId).startsWith('call_')) {
+        // A Dots call belongs to this repository. A missing or private record
+        // must not fall through to a different transcript source.
+        const call = await repository.getCallRecord(args.sessionId);
+        if (!call || call.botId !== botId || suppressed(botId, call.callId ?? call.id)) {
+          throw new PolicyDeniedError('Call unavailable');
+        }
+        sessionRes = { source: 'dots_call_detail', call };
+      } else {
+        sessionRes = await queryHarnessSessions({
+          action: args.action ?? 'list',
+          harness: args.harness ?? 'all',
+          query: args.query ?? '',
+          sessionId: args.sessionId ?? '',
+          botId,
+          limit: args.limit ?? 15,
+          repository: isAgent ? agentHistory : repository,
+          cliPath: services.integrations?.sessions?.cliPath ?? '',
+        });
+      }
       if (services.redactor && typeof services.redactor.scrub === 'function') {
         return services.redactor.scrub(sessionRes);
       }
