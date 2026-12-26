@@ -1,6 +1,6 @@
 {
   "name": "dsh-dots-cloud",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "MIT",
   "description": "Self-hosted 24/7 DSH Dots companion service: cloud runner, bi-temporal sync engine, sealed vault, Telegram MCP client and optional Mac reverse-RPC bridge.",
