@@ -31,7 +31,26 @@
     }
 
     function dotsProgressLabel(activity, botName, t) {
-      const raw = String(activity?.label || '').trim();
+      const stages = {
+        preparing: ['Preparing the task', 'Готовлю запуск'],
+        reply: ['Waiting for the model', 'Жду ответ модели'],
+        browser: ['Page requested', 'Запрошено открытие страницы'],
+        working: ['Task in progress', 'Задача выполняется'],
+        search: ['Search requested', 'Запрошен поиск'],
+        read: ['Data read requested', 'Запрошено чтение данных'],
+        change: ['File change requested', 'Запрошено изменение файлов'],
+        command: ['Command requested', 'Запрошен запуск команды'],
+        tool: ['Tool requested', 'Запрошен инструмент'],
+      };
+      if (Object.hasOwn(stages, activity?.stage)) {
+        const label = dotsText(t, ...stages[activity.stage]);
+        const count = Number(activity.toolCount);
+        return count > 0 ? label + dotsText(t, ' · tool requests ', ' · запросов к инструментам ') + count : label;
+      }
+      // A legacy heartbeat may include elapsed time. The visible timer ticks
+      // locally, without re-announcing seconds to assistive technology.
+      const label = String(activity?.label || '').trim();
+      const raw = activity?.startedAtMs ? label.replace(/ · \d+\s*(?:s|с|мин|min)$/, '') : label;
       return !raw || /^(?:Typing|Печатает|Думает и проверяет|Thinking & using tools)[.…]*$/i.test(raw)
         ? tpl(t('panel.thinking'), { name: botName }) : raw;
     }

@@ -517,6 +517,7 @@
           ...(chosenAct.label ? { label: chosenAct.label } : {}),
           ...(chosenAct.route ? { route: chosenAct.route } : {}),
           ...(chosenAct.effort ? { effort: chosenAct.effort } : {}),
+          ...(chosenAct.stage ? { stage: chosenAct.stage, toolCount: chosenAct.toolCount || 0 } : {}),
           startedAtMs: chosenAct.startedAtMs ?? Date.now(),
         };
         const plainObj = {};
@@ -1310,6 +1311,8 @@
             label: payload.label ?? existing?.label ?? null,
             route: payload.route ?? existing?.route ?? null,
             effort: payload.effort ?? existing?.effort ?? null,
+            stage: payload.stage ?? (payload.label ? null : existing?.stage),
+            toolCount: payload.toolCount ?? existing?.toolCount ?? 0,
             startedAtMs: payload.startedAtMs ?? existing?.startedAtMs ?? Date.now(),
             isPending: false,
             seq: ++this._seq,

@@ -176,7 +176,7 @@
             h('i', null), h('i', null), h('i', null)),
           h('span', { className: 'dots-typing-label', role: 'status', title: statusText }, statusText),
           routeInfo ? h('span', { className: 'dots-typing-meta dots-typing-model', title: routeInfo }, routeInfo) : null,
-          elapsed >= 2 && !/\d+\s*(?:s|с|мин|min)[.…]*$/.test(statusText)
+          elapsed >= 2
             ? h('span', { className: 'dots-typing-meta' }, duration) : null));
     }
 
@@ -510,7 +510,6 @@
       const moreRef = useRef(null);
       const selectionPopRef = useRef(null);
       const highlightTimerRef = useRef(null);
-      const skipAutoScrollRef = useRef(false);
       const followsLatest = useRef(true);
       const [showLatest, setShowLatest] = useState(false);
       const dictCaptureRef = useRef(null);
@@ -541,7 +540,6 @@
         setHighlightedMsgId(null);
         clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = null;
-        skipAutoScrollRef.current = false;
         followsLatest.current = true;
         setShowLatest(false);
         if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
@@ -956,10 +954,6 @@
       };
 
       useEffect(() => {
-        if (skipAutoScrollRef.current) {
-          skipAutoScrollRef.current = false;
-          return;
-        }
         if (scrollRef.current && followsLatest.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         }
@@ -993,7 +987,6 @@
           store.clearReplyTarget?.(sendBotId);
           store.clearBotDraft?.(sendBotId);
         }
-        skipAutoScrollRef.current = false;
         followsLatest.current = true;
         setShowLatest(false);
         setSelectionReply(null);
@@ -1759,7 +1752,8 @@
                 h('div', { className: 'dots-card-head' },
                   h('div', { style: { fontWeight: 600, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 } },
                     rec.pinned ? h(SmallIcon, { kind: 'pin', size: 12 }) : null,
-                    h('span', null, rec.title || rec.id)),
+                    h('span', null, rec.tags?.includes('onboarding') && ['User Onboarding Note', 'First note', 'Заметка при знакомстве'].includes(rec.title)
+                      ? dotsText(t, 'First note', 'Заметка при знакомстве') : (rec.title || rec.id))),
                   h('div', { className: 'dots-actions' },
                     h('button', {
                       type: 'button',
@@ -1797,16 +1791,27 @@
       };
 
       const [nameDraft, setNameDraft] = useState(manifest.name || bot.name);
-      const [avatarStyle, setAvatarStyle] = useState(normalizeMascotStyle(manifest.avatarStyle || 'whale'));
-      const [accentColor, setAccentColor] = useState(manifest.accentColor || null);
+      const avatarStyle = normalizeMascotStyle(manifest.avatarStyle || 'whale');
+      const accentColor = manifest.accentColor || null;
       const [ttsEngineId, setTtsEngineId] = useState(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
       const [pinnedRoute, setPinnedRoute] = useState(
         routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto',
       );
-      const [brevity, setBrevity] = useState(manifest.brevity || snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(manifest.tone || snap.settings?.defaultTone || 'warm');
-      const [twoBeatChat, setTwoBeatChat] = useState(manifest.chatConfig?.twoBeat !== false);
+      const brevity = manifest.chatConfig?.brevity || manifest.brevity || 'inherit';
+      const tone = manifest.chatConfig?.tone || manifest.tone || 'inherit';
+      const twoBeatChat = manifest.chatConfig?.twoBeat !== false;
+      const saveQueue = useRef(Promise.resolve());
+      const showError = err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+      // Serialize quick consecutive edits against the last confirmed revision.
+      // Failed requests leave the displayed value in sync with the stored profile.
+      const saveProfile = patch => {
+        saveQueue.current = saveQueue.current.then(async () => {
+          const revision = store.state.botDetailsById[bot.id]?.manifest?.revision ?? manifest.revision;
+          await store.updateBot(bot.id, patch, revision);
+        }).catch(showError);
+        return saveQueue.current;
+      };
       const [selectedTriggerId, setSelectedTriggerId] = useState(initialTrigger?.id || null);
       const [scheduleExpr, setScheduleExpr] = useState(() => formatTriggerExpr(initialTrigger));
       const [repairText, setRepairText] = useState('');
@@ -1831,14 +1836,12 @@
 
       useEffect(() => {
         setNameDraft(manifest.name || bot.name);
-        setAvatarStyle(normalizeMascotStyle(manifest.avatarStyle || 'whale'));
-        setAccentColor(manifest.accentColor || null);
+      }, [bot.id, manifest.name]);
+
+      useEffect(() => {
         setTtsEngineId(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
         setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
         setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
-        setBrevity(manifest.brevity || snap.settings?.defaultBrevity || 'concise');
-        setTone(manifest.tone || snap.settings?.defaultTone || 'warm');
-        setTwoBeatChat(manifest.chatConfig?.twoBeat !== false);
         setScheduleExpr(selectedTriggerExpr);
       }, [bot.id, manifest.revision, selectedTrigger?.id, selectedTriggerExpr]);
 
@@ -1873,22 +1876,20 @@
       };
 
       const toggleTwoBeat = async (nextFlag) => {
-        setTwoBeatChat(nextFlag);
-        await store.selfConfigureBot(bot.id, { twoBeatChat: nextFlag }).catch(() => {});
+        await saveProfile({ chatConfig: { twoBeat: nextFlag } });
       };
 
       const rerollMascot = async () => {
         const nextSpecies = MASCOT_SPECIES_LIST[Math.floor(Math.random() * MASCOT_SPECIES_LIST.length)];
         const nextPal = MASCOT_PALETTES[Math.floor(Math.random() * MASCOT_PALETTES.length)].id;
         const nextSeed = `${bot.slug || bot.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-        setAvatarStyle(nextSpecies);
-        setAccentColor(nextPal);
-        await store.selfConfigureBot(bot.id, { avatarSeed: nextSeed, avatarStyle: nextSpecies, accentColor: nextPal }).catch(() => {});
+        await saveProfile({ avatarSeed: nextSeed, avatarStyle: nextSpecies, accentColor: nextPal });
       };
 
       const saveIdentity = async () => {
-        if (!nameDraft.trim()) return;
-        await store.selfConfigureBot(bot.id, { name: nameDraft.trim(), avatarStyle, ...(accentColor ? { accentColor } : {}) }).catch(() => {});
+        const name = nameDraft.trim();
+        if (name && name !== manifest.name) await saveProfile({ name });
+        setNameDraft(store.state.botDetailsById[bot.id]?.manifest?.name || manifest.name || bot.name);
       };
 
       const launchRepair = async () => {
@@ -1945,23 +1946,18 @@
               h(SmallIcon, { kind: 'refresh', size: 12 }), t('panel.mascotReroll'))),
           h('input', {
             className: 'dots-input',
-            value: nameDraft,
+            value: nameDraft, maxLength: 120, 'aria-label': t('creator.name'),
             onChange: e => setNameDraft(e.target.value),
-            onBlur: () => { if (nameDraft.trim() && nameDraft.trim() !== manifest.name) void saveIdentity(); },
+            onBlur: () => void saveIdentity(),
+            onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing) e.currentTarget.blur(); },
           }),
           h(MarineSpeciesPicker, {
             styleValue: avatarStyle,
             paletteValue: resolveMascotConfig(manifest, null, avatarStyle, accentColor).palette.id,
             seedValue: manifest.avatarSeed || bot.id,
             iconSize: 30,
-            onStyleChange: (st) => {
-              setAvatarStyle(st);
-              void store.selfConfigureBot(bot.id, { avatarStyle: st }).catch(() => {});
-            },
-            onPaletteChange: (pal) => {
-              setAccentColor(pal);
-              void store.selfConfigureBot(bot.id, { accentColor: pal }).catch(() => {});
-            },
+            onStyleChange: avatarStyle => void saveProfile({ avatarStyle }),
+            onPaletteChange: accentColor => void saveProfile({ accentColor }),
             t,
           })),
 
@@ -1969,33 +1965,28 @@
         h('div', { className: 'dots-profile-block' },
           h('span', { className: 'dots-label' }, t('panel.brevityTitle')),
           h(Segmented, {
-            value: brevity,
+            value: brevity, label: t('panel.brevityTitle'),
             options: [
+              { value: 'inherit', label: dotsText(t, 'Default', 'По умолчанию') },
               { value: 'concise', label: t('onboard.brevityConcise') },
               { value: 'balanced', label: t('onboard.brevityBalanced') },
               { value: 'detailed', label: t('onboard.brevityDetailed') },
             ],
-            onChange: (val) => {
-              setBrevity(val);
-              void store.selfConfigureBot(bot.id, { brevity: val }).catch(() => {});
-            },
+            onChange: brevity => void saveProfile({ chatConfig: { brevity } }),
           }),
           h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.toneTitle')),
           h(Segmented, {
-            value: tone,
-            options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
-            onChange: (val) => {
-              setTone(val);
-              void store.selfConfigureBot(bot.id, { tone: val }).catch(() => {});
-            },
+            value: tone, label: t('panel.toneTitle'),
+            options: [
+              { value: 'inherit', label: dotsText(t, 'Default', 'По умолчанию') },
+              ...TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
+            ],
+            onChange: tone => void saveProfile({ chatConfig: { tone } }),
           }),
           h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.themeTitle')),
           h(AmbientThemePicker, {
-            value: snap.settings?.ambientTheme || 'dsh_native',
-            onChange: (nextTheme) => {
-              store.setSettingsLocal({ ambientTheme: nextTheme });
-              void store.saveSettings({ ...snap.settings, ambientTheme: nextTheme, uiTheme: nextTheme }).catch(() => {});
-            },
+            value: snap.settings?.uiTheme || snap.settings?.ambientTheme || 'dsh_native',
+            onChange: uiTheme => void store.saveSettings({ uiTheme }).catch(showError),
             t,
           })),
 

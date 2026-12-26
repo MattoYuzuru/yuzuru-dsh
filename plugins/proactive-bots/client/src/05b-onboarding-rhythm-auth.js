@@ -209,9 +209,9 @@
       return h(SiteAccessCard, { block, store, t, botId });
     }
 
-    function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false }) {
+    function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
       if (typeof SiteAccessPanel !== 'function') return null;
-      return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd });
+      return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd, hiddenHeading });
     }
 
     function dotsEngineLabel(t, engine) {
