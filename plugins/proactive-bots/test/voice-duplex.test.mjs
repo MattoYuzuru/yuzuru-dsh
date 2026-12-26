@@ -149,7 +149,9 @@ async function setup(t, { fast, deep, speech, services = {}, prewarmer } = {}) {
   const { callId } = await manager.startCall({ botId:'one', language:'ru' });
   const post = (text, turnId) => manager.handleAudioChunk({ callId, text, turnId });
   const control = (action, data) => manager.handleControl({ callId, action, ...data });
-  const frames = type => eventBus.eventsSince().filter(f => f.type === type).map(f => f.payload);
+  const live = [];
+  eventBus.subscribe(frame => live.push(frame));
+  const frames = type => live.filter(f => f.type === type).map(f => f.payload);
   return { manager, callId, repository, inputs, post, control, frames };
 }
 

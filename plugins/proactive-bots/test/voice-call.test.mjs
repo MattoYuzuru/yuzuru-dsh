@@ -651,6 +651,8 @@ test('TtsRouter supports mid-call hot-swap, cloud->browser-webspeech fallback, a
 
 test('End-to-end Dual-Brain Voice Call via CallHttpController: partials, prewarm, System 1+2, barge-in keeping Deep alive, voice switch, cancel & dispose', async () => {
   const eventBus = new ProactiveEventBus();
+  const liveFrames = [];
+  eventBus.subscribe(frame => liveFrames.push(frame));
   const modelRouter = new ModelRouter();
   const store = new SqliteDendremStore({ dbPath: ':memory:' });
   const dendrem = new DendremService(store);
@@ -865,7 +867,8 @@ test('End-to-end Dual-Brain Voice Call via CallHttpController: partials, prewarm
   deepRelease();
   await new Promise(r => setTimeout(r, 30));
 
-  const eventsAfterDeep = eventBus.eventsSince(0);
+  const eventsAfterDeep = liveFrames;
+  assert.equal(eventBus.eventsSince(0).some(e => e.type === 'call.tts.chunk'), false);
   const eventTypes = new Set(eventsAfterDeep.map(e => e.type));
   assert.ok(eventTypes.has('call.started'));
   assert.ok(eventTypes.has('call.state'));

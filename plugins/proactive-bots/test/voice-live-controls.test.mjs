@@ -47,7 +47,9 @@ async function fixture(t, { fastInvoker, transcribe, local = {}, prewarmer, reda
     assert.equal(res.status, 200);
     return res.json();
   };
-  const frames = type => eventBus.eventsSince().filter(f => f.type === type).map(f => f.payload);
+  const live = [];
+  eventBus.subscribe(frame => live.push(frame));
+  const frames = type => live.filter(f => f.type === type).map(f => f.payload);
   return { manager, callId, post, frames, prompts, repository };
 }
 

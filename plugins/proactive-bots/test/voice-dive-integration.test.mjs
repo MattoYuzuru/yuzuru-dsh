@@ -83,7 +83,9 @@ async function setup(t, { blockFirstAudio = false } = {}) {
   const { call: { callId } } = await start();
   const audio = (turnId, data = { audioBase64: 'AA==' }) => send('call/audio-chunk', { callId, turnId, ...data });
   const control = (action, data) => send('call/control', { callId, action, ...data });
-  const frames = type => runtime.eventBus.eventsSince().filter(f => f.type === type).map(f => f.payload);
+  const live = [];
+  runtime.eventBus.subscribe(frame => live.push(frame));
+  const frames = type => live.filter(f => f.type === type).map(f => f.payload);
   async function capture(source) {
     const { session: { id } } = await dive(source);
     const handle = handles.at(-1);
