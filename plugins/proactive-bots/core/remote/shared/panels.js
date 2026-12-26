@@ -34,6 +34,7 @@ const errors = {
   media: 'Пришлите фото до 4 МБ, голосовое или кружок до 12 МБ и до 3 минут.',
   budget: 'Лимит расходов исчерпан. Проверьте бюджет Dots или выберите другую модель.',
   timeout: 'Ответ занял слишком много времени. Попробуйте сократить вопрос.',
+  incomplete: 'Модель не завершила ответ. Попробуйте уточнить вопрос или попросить короткий ответ.',
   unavailable: 'Сейчас нет доступной модели или собеседника. Проверьте настройки Dots.',
   busy: 'Сначала дождитесь ответа или остановите его.',
   choice: 'Этот вариант уже недоступен. Выберите заново.',
@@ -131,7 +132,12 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
 // Break on paragraph or word boundaries, never between a surrogate pair.
 // The 4096 limit applies after Telegram has parsed HTML.
 export function answers({ title, text, transcript, mediaNote }) {
-  const body = String(text ?? '').trim();
+  const body = String(text ?? '').trim().toWellFormed();
+  // Telegram HTML should never interpret Markdown punctuation in JSON values.
+  let literal = false;
+  if (/^[\[{"\d-]/.test(body)) {
+    try { JSON.parse(body); literal = true; } catch {}
+  }
   const output = [];
   let remaining = body;
   while (remaining && output.length < 12) {
@@ -143,14 +149,14 @@ export function answers({ title, text, transcript, mediaNote }) {
       if (/[\uD800-\uDBFF]/.test(remaining[end - 1])) end--;
     }
     const part = remaining.slice(0, end);
-    remaining = remaining.slice(end).trimStart();
+    remaining = literal ? remaining.slice(end) : remaining.slice(end).trimStart();
     let prefix = '';
     if (!output.length) {
       prefix = `<b>${html(clip(title))}</b>\n\n`;
       if (mediaNote) prefix += `<i>${html(clip(mediaNote, 145))}</i>\n`;
       if (transcript) prefix += `<blockquote expandable>${html(clip(transcript, 800))}</blockquote>\n\n`;
     }
-    const formatted = html(part).replace(/```(?:\w+)?\n([\s\S]*?)```|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g,
+    const formatted = literal ? html(part) : html(part).replace(/```(?:\w+)?\n([\s\S]*?)```|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g,
       (_, pre, code, bold) => pre !== undefined ? `<pre>${pre}</pre>` : code ? `<code>${code}</code>` : `<b>${bold}</b>`);
     output.push(prefix + formatted);
   }

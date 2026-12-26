@@ -397,7 +397,7 @@ test('cold STT has a hard deadline; queued photo and next question run once; ret
   api.queue.push(first, photo, photo, make('reply'));
   const repeated = make('duplicate', { message_id: photo.message.message_id });
   api.queue.push(repeated);
-  await until(async () => (await get()).queued === 2);
+  await until(async () => (await get()).queued === 2 && calls[0] === 'voice');
   assert.equal(api.log.filter(row => row.method === 'getFile').length, 1);
   const retry = await until(() => api.out.find(m => m.text.includes('Распознавание заняло')));
   assert.ok(interrupted);
@@ -511,3 +511,28 @@ test('three messages use the same Dots channel sequentially and keep each earlie
   assert.match(JSON.stringify(responses[2]), /second-8/);
   assert.equal(api.out.filter(m => m.text.includes('Привет')).length, 3);
 });
+
+test('Telegram leaves punctuation inside machine-readable JSON untouched', () => {
+  const expected = JSON.stringify({ pattern: '**literal**', code: '`42`', tags: '<ok> & <b>' });
+  const [presented] = answers({ text: expected, title: 'Test' });
+  assert.equal(presented, '<b>Test</b>\n\n' + expected.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'));
+  const long = JSON.stringify(['x'.repeat(3000), '**literal**', '`42`']);
+  assert.equal(answers({ text: long, title: 'Test' }).join(''), '<b>Test</b>\n\n' + long);
+});
+
+for (const stage of ['describe', 'history']) {
+  test('Restart cancels pending ' + stage + ' even when the adapter ignores the signal', { timeout: 4000 }, async t => {
+    const entered = Promise.withResolvers();
+    const stalled = Promise.withResolvers();
+    const apiAdapter = adapter(async () => ({ text: 'Не должен появляться' }));
+    apiAdapter[stage] = () => { entered.resolve(); return stalled.promise; };
+    const { api, connect, make, restart } = await fixture(t, { adapter: apiAdapter });
+    await connect();
+    api.queue.push(make('/history'));
+    await entered.promise;
+    await restart();
+    stalled.resolve(stage === 'history' ? [] : {});
+    await sleep(20);
+    assert.equal(api.out.length, 0);
+  });
+}

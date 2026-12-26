@@ -6,6 +6,7 @@ import { extractFrames } from './remote-shared/video-frames.js'
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const fail = code => { throw Object.assign(new Error(code), { code }) }
+const limit = (text, max) => text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '').toWellFormed()
 
 function validateMedia(media) {
   if (!media) return
@@ -51,7 +52,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         (!['CloudAutonomous', 'HybridPreferLocal'].includes(row.locality) ||
           isMacOnlyCompartment(row.config?.compartment, row.config)))) continue
       bots.push({
-        id, title: clean(bot.title || row?.name || id).slice(0, 80),
+        id, title: limit(clean(bot.title || row?.name || id), 80),
         paused: bot.paused === true || row?.enabled === false ||
           (row?.config?.status !== undefined && row.config.status !== 'active'),
       })
@@ -71,7 +72,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
     const data = store.getKv(historyKey(botId, channelId), [])
     return Array.isArray(data) ? data.slice(-16)
       .filter(m => ['user', 'assistant'].includes(m?.role) && typeof m.text === 'string')
-      .map(m => ({ role: m.role, text: clean(m.text).slice(0, 2048) })) : []
+      .map(m => ({ role: m.role, text: limit(clean(m.text), 2048) })) : []
   }
 
   return {
@@ -81,7 +82,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
       // switch identity or forward the next message to a different provider.
       const bot = botId == null ? bots.find(b => !b.paused) || bots[0] : bots.find(b => b.id === botId)
       const models = routes().map(r => ({
-        id: r.id, title: `${clean(r.title || r.model).slice(0, 72)} · ${r.tier === 'cash' ? 'API $' : 'план'}`,
+        id: r.id, title: `${limit(clean(r.title || r.model), 72)} · ${r.tier === 'cash' ? 'API $' : 'план'}`,
         efforts: efforts(r),
       }))
       const model = modelId == null ? models[0] : models.find(m => m.id === modelId)
@@ -140,7 +141,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           const speech = local?.enabled === true
             ? await transcribeLocally(local, media, combined)
             : await llmClient.completeRemote({ ...request, routeId, audio: media })
-          transcript = clean(speech).slice(0, 12000)
+          transcript = limit(clean(speech), 12000)
           onStage?.('prepared')
         }
         authorize()
@@ -166,22 +167,22 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         const recent = turns(botId, channelId)
         const bot = definitions.find(b => b.id === botId)
         const messages = buildKvCacheSafeInjectPlan({
-          frozenSystemPrompt: clean(bot.prompt || 'Ты облачный помощник Dots. Отвечай на языке пользователя. У тебя нет доступа к компьютеру или внешним инструментам.').slice(0, 8192),
+          frozenSystemPrompt: limit(clean(bot.prompt || 'Ты облачный помощник Dots. Отвечай на языке пользователя. У тебя нет доступа к компьютеру или внешним инструментам.'), 8192),
           recentTurns: recent.map(m => ({ role: m.role, content: m.text })),
-          userPrompt: prompt.slice(0, 16384),
+          userPrompt: limit(prompt, 16384),
         })
         await onProgress?.('Готовлю ответ…')
-        const answer = clean(await llmClient.completeRemote({
+        const answer = limit(clean(await llmClient.completeRemote({
           ...request, routeId: route.id, messages, effort, photo, frames,
-        })).slice(0, 16000)
+        })), 16000)
         authorize()
-        recent.push({ role: 'user', text: prompt.slice(0, 2048) }, { role: 'assistant', text: answer.slice(0, 2048) })
+        recent.push({ role: 'user', text: limit(prompt, 2048) }, { role: 'assistant', text: limit(answer, 2048) })
         store.setKv(key, recent.slice(-16))
         return { text: answer, ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}) }
       } catch (error) {
         if (stopped() || runner.atc.stopSignal?.aborted) fail('paused')
         if (combined.aborted) throw new DOMException('Cancelled', 'AbortError')
-        fail(['paused', 'transcription', 'vision', 'media', 'budget', 'timeout'].includes(error?.code)
+        fail(['paused', 'transcription', 'vision', 'media', 'budget', 'timeout', 'incomplete'].includes(error?.code)
           ? error.code : 'unavailable')
       } finally {
         active.delete(botId)

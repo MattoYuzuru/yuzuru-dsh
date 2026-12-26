@@ -303,9 +303,10 @@ export class TelegramRemote {
     });
   }
 
-  async #view(selection = this.#record.selection) {
-    try { return await this.adapter.describe(selection); }
-    catch { return emptyView; }
+  async #view(selection = this.#record.selection, outer = this.#life.signal) {
+    const signal = AbortSignal.any([outer, AbortSignal.timeout(10_000)]);
+    try { return await cancellable(signal, () => this.adapter.describe(selection)); }
+    catch { outer.throwIfAborted(); return emptyView; }
   }
 
   async #command(cmd, messageId) {
@@ -381,7 +382,10 @@ export class TelegramRemote {
     const view = await this.#view();
     let history;
     if (cmd.action === 'history' && !view.paused && view.botId) {
-      try { history = await this.adapter.history?.({ botId: view.botId, channelId: this.#record.channelId }); } catch {}
+      const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+      try {
+        history = await cancellable(signal, () => this.adapter.history?.({ botId: view.botId, channelId: this.#record.channelId }));
+      } catch { this.#life.signal.throwIfAborted(); }
     }
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
@@ -465,7 +469,7 @@ export class TelegramRemote {
       }
     };
     try {
-      const current = await this.#view();
+      const current = await this.#view(undefined, signal);
       if (current.paused) throw failure('paused');
       if (!sameChoice(current, view) || this.videoFrames !== item.videoFrames) throw failure('choice');
       await progress(msg.voice || msg.video_note ? 'Распознаю речь…' : msg.photo ? 'Смотрю фото…' : 'Готовлю ответ…');
@@ -486,7 +490,7 @@ export class TelegramRemote {
       const output = answers({ ...result, title });
       for (let i = 0; i < output.length; i++) {
         if (i > 0) await sleep(1050, undefined, { signal });
-        const current = await this.#view();
+        const current = await this.#view(undefined, signal);
         if (current.paused || current.botId !== view.botId) throw failure('paused');
         const footer = i === output.length - 1 ? [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]] : [];
         await this.#deliver(output[i], footer, i ? undefined : messageId, signal, msg.messageId);

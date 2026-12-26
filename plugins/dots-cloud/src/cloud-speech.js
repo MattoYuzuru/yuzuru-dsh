@@ -103,7 +103,7 @@ export async function transcribeLocally(config, media, signal) {
     ], child)
     combined.throwIfAborted()
     if (!transcript || transcript.includes('\u0000')) throw error()
-    return transcript.slice(0, 12000)
+    return transcript.slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '')
   } catch (cause) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
     if (deadline.aborted) throw error('timeout')

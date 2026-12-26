@@ -124,6 +124,25 @@ export function buildKvCacheSafeInjectPlan({
 
 const remoteFailure = code => Object.assign(new Error(code), { code })
 
+// A custom fetch or a response stream can ignore cancellation. End the turn
+// and release the budget queue even then. Late results must have no side effects.
+async function beforeAbort(signal, work) {
+  signal.throwIfAborted()
+  const stop = Promise.withResolvers()
+  const abort = () => stop.reject(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    const result = await Promise.race([stop.promise, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return work()
+    })])
+    signal.throwIfAborted()
+    return result
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 function normalizedUsage(text, tokensIn, tokensOut) {
   const valid = value => Number.isSafeInteger(value) && value >= 0
   return valid(tokensIn) && valid(tokensOut) && tokensIn + tokensOut > 0
@@ -359,12 +378,14 @@ export class CloudLlmClient {
       const target = { ...route, baseUrl: this._validateRouteEndpoint(route) }
       let result
       try {
-        if (isDeepSeekSpeech(route)) result = await speech({
-          fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize,
+        result = await beforeAbort(options.signal, () => {
+          if (isDeepSeekSpeech(route)) return speech({
+            fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize,
+          })
+          if (audio) return this._transcribe(target, apiKey, audio, options.signal)
+          if (route.protocol === 'gemini') return this._callGemini(target, apiKey, safe, options)
+          return this._callOpenAiCompatible(target, apiKey, safe, options)
         })
-        else if (audio) result = await this._transcribe(target, apiKey, audio, options.signal)
-        else if (route.protocol === 'gemini') result = await this._callGemini(target, apiKey, safe, options)
-        else result = await this._callOpenAiCompatible(target, apiKey, safe, options)
       } catch {
         signal.throwIfAborted()
         if (timeout.aborted) throw remoteFailure('timeout')
@@ -381,6 +402,8 @@ export class CloudLlmClient {
       }
       signal.throwIfAborted()
       authorize()
+      if (timeout.aborted) throw remoteFailure('timeout')
+      if (result.incomplete) throw remoteFailure('incomplete')
       if (typeof result.text !== 'string' || !result.text.trim()) {
         throw remoteFailure(audio ? 'transcription' : 'unavailable')
       }
@@ -509,8 +532,15 @@ export class CloudLlmClient {
     }
 
     const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
-    const text = data?.choices?.[0]?.message?.content ?? ''
-    return normalizedUsage(text, data?.usage?.prompt_tokens, data?.usage?.completion_tokens)
+    const choice = data?.choices?.[0]
+    const text = choice?.message?.content ?? ''
+    const result = normalizedUsage(text, data?.usage?.prompt_tokens, data?.usage?.completion_tokens)
+    // Some compatible endpoints omit the field. An explicit non-stop value
+    // (including null) is never a completed answer.
+    if (choice?.message?.refusal || (choice?.finish_reason !== undefined && choice.finish_reason !== 'stop')) {
+      result.incomplete = true
+    }
+    return result
   }
 
   async _callGemini(route, apiKey, messages, { temperature, maxTokens, photo, frames = [], signal }) {
@@ -548,8 +578,11 @@ export class CloudLlmClient {
     }
 
     const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
-    const text = (data?.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('')
+    const candidate = data?.candidates?.[0]
+    const text = (candidate?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('')
     const usage = data?.usageMetadata
-    return normalizedUsage(text, usage?.promptTokenCount, usage?.candidatesTokenCount + (usage?.thoughtsTokenCount ?? 0))
+    const result = normalizedUsage(text, usage?.promptTokenCount, usage?.candidatesTokenCount + (usage?.thoughtsTokenCount ?? 0))
+    if (candidate?.finishReason !== undefined && candidate.finishReason !== 'STOP') result.incomplete = true
+    return result
   }
 }

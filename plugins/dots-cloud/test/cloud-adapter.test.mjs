@@ -399,3 +399,60 @@ test('Documented Telegram YAML is valid after substituting owner, model and nume
   assert.equal(config.llm.routes[1].reserveUsd, 0.2)
   assert.equal(config.llm.routes[0].vision, true)
 })
+
+test('Late provider success is discarded after deadline without blocking the next turn or refunding ambiguous usage', { timeout: 3000 }, async t => {
+  const { app, adapter } = await fixture(t)
+  const late = Promise.withResolvers()
+  let signal
+  app.llmClient.timeoutMs = 20
+  app.llmClient.fetchFn = async (url, opts) => { signal = opts.signal; return late.promise }
+  const paid = { ...turn, modelId: 'paid', effort: '' }
+  await assert.rejects(adapter.ask(paid), { code: 'timeout' })
+  assert.ok(signal.aborted)
+  const spent = app.llmClient.spentCashTodayUsd
+  assert.ok(spent > 0)
+  assert.deepEqual(await adapter.history(turn), [])
+  app.llmClient.timeoutMs = 5000
+  const reply = text => Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: text } }],
+    usage: { prompt_tokens: 10, completion_tokens: 5 },
+  })
+  app.llmClient.fetchFn = async () => reply('Новый ответ')
+  assert.equal((await adapter.ask(turn)).text, 'Новый ответ')
+  late.resolve(reply('Поздний ответ'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(app.llmClient.spentCashTodayUsd, spent)
+  assert.deepEqual((await adapter.history(turn)).map(m => m.text), [turn.text, 'Новый ответ'])
+})
+
+test('Filtered, interrupted and truncated provider responses are billed but excluded from chat and history', async t => {
+  const { app, adapter } = await fixture(t)
+  for (const [modelId, reasons] of [['paid', ['content_filter', 'length', null, 'aborted', 'tool_calls']], ['gemini', ['MAX_TOKENS', 'SAFETY']]]) {
+    for (const reason of reasons) {
+      app.llmClient.fetchFn = async () => Response.json(modelId === 'gemini'
+        ? { candidates: [{ finishReason: reason, content: { parts: [{ text: 'Часть ответа' }] } }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 4 } }
+        : { choices: [{ finish_reason: reason, message: { content: 'Часть ответа' } }],
+          usage: { prompt_tokens: 20, completion_tokens: 4 } })
+      const before = app.llmClient.spentCashTodayUsd
+      await assert.rejects(adapter.ask({ ...turn, modelId, effort: '' }), { code: 'incomplete' })
+      assert.ok(app.llmClient.spentCashTodayUsd > before)
+      assert.deepEqual(await adapter.history(turn), [])
+    }
+  }
+})
+
+test('Telegram storage and provider follow-ups preserve valid Unicode at the UTF-16 boundary', async t => {
+  const { app, adapter } = await fixture(t)
+  const prefix = 'я'.repeat(2047)
+  const text = prefix + '💬'
+  const sent = []
+  app.llmClient.fetchFn = async (url, opts) => {
+    sent.push(JSON.parse(opts.body).messages)
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: text } }] })
+  }
+  assert.equal((await adapter.ask({ ...turn, text })).text, text)
+  assert.deepEqual((await adapter.history(turn)).map(m => m.text), [prefix, prefix])
+  await adapter.ask(turn)
+  assert.deepEqual(sent[1].slice(1, 3).map(m => m.content), [prefix, prefix])
+})
