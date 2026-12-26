@@ -13,3 +13,16 @@ export function chatIntent(prompt, attachments = []) {
   if (WEB.test(text) && !NEGATIVE.test(text)) return describe('web', 'Checking sources…', 'Проверяю источники…');
   return null;
 }
+
+// A reference to a website in a writing task is not an explicit live lookup.
+// Only require observed web access for an instruction to actually go online.
+export function requiresLiveSearch(prompt) {
+  const text = String(prompt ?? '');
+  return !NEGATIVE.test(text) && /(?:загугли|(?:найди|поищи|сверь|проверь|сравни|посмотри|открой|прочитай|узнай).{0,110}(?:в интернете|в сети|онлайн|на (?:официальн\p{L}* )?сайт|по (?:официальн\p{L}* )?сайт|https?:\/\/)|\b(?:search (?:the )?(?:internet|web)|(?:look up|check|find|verify|compare).{0,100}online|browse (?:the )?web|(?:open|read|fetch) https?:\/\/))/iu.test(text);
+}
+
+export function isWebRead(name, args) {
+  const inner = /^(?:mcp__.*__call(?:_tool)?)$/iu.test(name) ? args?.tool : name;
+  return /(?:^|__)(?:search_web|web_search|web_fetch|fetch_web|web_extract|fetch_url|read_url|http_get|browser_(?:navigate|read|open))$/iu.test(inner)
+    || (inner === 'bot_browser' && ['read', 'open'].includes(args?.action ?? args?.op));
+}

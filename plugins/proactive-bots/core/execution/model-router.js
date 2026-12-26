@@ -255,7 +255,8 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
 
   // flat_subscription: Qwen Token Plan Individual
   { provider: 'qwen-token-plan-individual', id: 'qwen3.8-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off', 'low', 'medium', 'high'], benchmarks: { coding: 74, research: 76, reasoning: 73, review: 72, writing: 76, speed: 96 } },
-  { provider: 'qwen-token-plan-individual', id: 'qwen3.6-flash', capabilityTiers: ['T0_REFLEX'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off'], benchmarks: { coding: 74, research: 76, reasoning: 73, review: 72, writing: 76, speed: 96 } },
+  // Off-mode smoke: missed all six required tool calls. Keep eligible for plain replies and explicit pins.
+  { provider: 'qwen-token-plan-individual', id: 'qwen3.6-flash', autoTools: false, capabilityTiers: ['T0_REFLEX'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off'], benchmarks: { coding: 74, research: 76, reasoning: 73, review: 72, writing: 76, speed: 96 } },
   { provider: 'qwen-token-plan-individual', id: 'deepseek-v4.1-flash', capabilityTiers: ['T1_WORKER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['low', 'medium', 'high', 'max'], benchmarks: { coding: 86, research: 86, reasoning: 87, review: 85, writing: 85, speed: 93 } },
   { provider: 'qwen-token-plan-individual', id: 'qwen3.8-max', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off', 'low', 'medium', 'high'], benchmarks: { coding: 85, research: 86, reasoning: 85, review: 84, writing: 84, speed: 86 } },
   { provider: 'qwen-token-plan-individual', id: 'glm-5.4', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 92, research: 89, reasoning: 92, review: 90, writing: 87, speed: 82 } },
@@ -569,6 +570,7 @@ export class ModelRouter {
     this._modelsExplicit = models !== null && models !== undefined;
     this.models = this._modelsExplicit ? structuredClone(models) : structuredClone(DEFAULT_CONNECTED_MODELS);
     this._hostDiscoveryApplied = false;
+    this._hostListsModels = false;
     this._quotaService = quotaService;
     this.cashGuard = cashGuard ?? new CashGuard({ clock });
     this.ollamaBaseUrl = ollamaBaseUrl;
@@ -607,6 +609,7 @@ export class ModelRouter {
     }
     if (this._modelsExplicit) return this.listRouteOptions();
     this._hostDiscoveryApplied = true;
+    this._hostListsModels = typeof llm.listModels === 'function';
     let providers;
     try {
       providers = await Promise.resolve(llm.listProviders());
@@ -816,6 +819,7 @@ export class ModelRouter {
     preferDirectApi = false, // Soft preference inside a ladder step. CLI remains eligible.
     requireExactTier = false,
     requiresImage = false,
+    requiresTools = false,
     prompt = null,
     userPinned = true, // Pass false when checking a configured candidate via pinnedRoute.
     excludeFamilies = [],
@@ -863,6 +867,7 @@ export class ModelRouter {
     const scoreCandidate = (entry, { allowAdjacentTier = false, pinned = false } = {}) => {
       const provider = providerId(entry.provider);
       if (!provider || !entry.id) return null;
+      if (!pinned && requiresTools && entry.autoTools === false) return null;
       if (requiresImage && Array.isArray(entry.inputModalities) && !entry.inputModalities.includes('image')) return null;
       const billingTier = entry.billingTier || classifyBillingTier(entry.provider);
       const cashSubTier = classifyCashSubTier(provider, entry.id);
@@ -1003,9 +1008,11 @@ export class ModelRouter {
     let failoverStage = 'primary';
     if (pin) {
       // A pin selects the model, never a waiver of quota, availability or price gates.
-      // Unknown models may be configured by the host and have no local catalog entry.
-      const entry = this.findModel(providerId(pin.provider), pin.model);
-      winner = scoreCandidate({
+      // A host without enumeration may support private model ids. Once the
+      // host lists its catalog, a stale pin must not be sent to a different route.
+      const strictCatalog = this._hostDiscoveryApplied && this._hostListsModels && !this._modelsExplicit;
+      const entry = this.findModel(pin.provider, pin.model) ?? (!strictCatalog && this.findModel(providerId(pin.provider), pin.model));
+      winner = !entry && strictCatalog ? null : scoreCandidate({
         ...entry,
         provider: entry && entry.provider.toLowerCase() === String(pin.provider).toLowerCase() ? entry.provider : pin.provider,
         id: entry?.id ?? pin.model,
