@@ -36,6 +36,12 @@ function plain(v, max = 96, multiline = false) {
     (multiline || !v.includes('\n')));
   return v.trim();
 }
+// Generic chat fields have no credential storage. Keep obvious requests
+// out of them, in addition to the secret scan at the submission boundary.
+function privateLabel(label) {
+  const normal = label.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/gu, '');
+  return /\b(?:password|passphrase|passcode|otp|cvv|cvc|pin code|card number|api[-_ ]?key|private key|access token|verification code|login code)\b|парол[ьяюеи]|токен (?:доступа|бота)|(?:api[-_ ]?ключ|ключ[-_ ]?api)|номер карты|код (?:из смс|входа|подтверждения)/iu.test(normal);
+}
 function pointer(path) {
   check(typeof path === 'string' && path.startsWith('/'));
   return id(path.slice(1)); // A single, safe, top-level JSON Pointer segment.
@@ -103,9 +109,14 @@ function seatMap(component, catalog) {
   let c = component;
   if (catalog === 'local.dsh:chat-ui/v1') {
     exact(c, ['id', 'component', 'value']);
-    exact(c.value, ['title', 'session', 'priceRub', 'limit', 'rows']);
+    exact(c.value, ['title', 'session', 'priceRub', 'limit', 'rows', 'source']);
+    const rows = list(c.value.rows, 8).map(row => {
+      check(typeof row === 'string' && /^[.x]{2,10}$/.test(row) && row.length === c.value.rows[0].length);
+      const aisle = Math.floor(row.length / 2);
+      return row.slice(0, aisle) + '_' + row.slice(aisle);
+    });
     c = { label: [plain(c.value.title), plain(c.value.session)].join(' · '), currency: 'RUB',
-      price: c.value.priceRub, max: c.value.limit, screen: 'top', rows: c.value.rows };
+      price: c.value.priceRub, max: c.value.limit, screen: 'top', rows };
   } else {
     check(catalog === DOTS);
     exact(c, ['id', 'component', 'label', 'screen', 'max', 'currency', 'price', 'rows']);
@@ -208,6 +219,9 @@ export function parseSurface(input) {
     } else if (c.component === 'SeatMap') {
       check(!blocks.some(b => b.kind === 'seats'));
       blocks.push(seatMap(c, catalog));
+      if (catalog === 'local.dsh:chat-ui/v1' && c.value.source !== undefined) {
+        blocks.push({ kind: 'text', variant: 'caption', text: plain(c.value.source, 256) });
+      }
     } else {
       const path = binding(c.value);
       check(!bindings.has(path));
@@ -229,6 +243,7 @@ export function parseSurface(input) {
       } else {
         check(c.component === 'TextField');
         exact(c, props);
+        check(!privateLabel(label));
         check(c.variant === undefined || ['shortText', 'longText'].includes(c.variant));
         field = { kind: 'question', id: key, label, multiline: c.variant === 'longText' };
       }
@@ -314,13 +329,20 @@ export function compactSurfaceText(text) {
   return typeof text === 'string' ? splitCard(text)?.text ?? text : text;
 }
 
+export function localSurfaceOrigin(metadata) {
+  return !metadata?.channelId && !['telegram', 'deepdive'].includes(metadata?.source)
+    && !metadata?.partial && !metadata?.streaming;
+}
+
 export function prepareSurfaceMessage(message) {
-  if (message?.role !== 'assistant' || typeof message.text !== 'string') return message;
-  const card = splitCard(message.text);
-  if (!card) return message;
+  const card = message?.role === 'assistant' && typeof message.text === 'string' ? splitCard(message.text) : null;
+  if (!card && !Object.hasOwn(message?.metadata ?? {}, 'surface')) return message;
+  // The normalized tree can only be produced at this boundary, never by
+  // preserving arbitrary metadata on an ordinary chat message.
   const metadata = { ...message.metadata };
   delete metadata.surface;
-  if (card.surface && !message.dryRun && !message.streaming && !message.partial &&
+  if (!card) return { ...message, metadata };
+  if (card.surface && localSurfaceOrigin(metadata) && !message.dryRun && !message.streaming && !message.partial &&
       (!metadata.beat || ['single', 'deep', 'direct', 'final'].includes(metadata.beat))) metadata.surface = card.surface;
   return { ...message, metadata, text: card.text };
 }
@@ -366,7 +388,7 @@ export function localSurface(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 4096) return '';
   const text = prompt.trim();
   if (/^\/(?:seats|места)$/iu.test(text)) {
-    const ru = text === '/места';
+    const ru = text.toLowerCase() === '/места';
     return buildSurfaceFence({
       label: ru ? 'Демо · Северный ветер · 19:30 · Зал 2' : 'Demo · Northern Wind · 19:30 · Hall 2',
       screen: 'top', max: 2, price: 500, currency: 'RUB',
@@ -388,8 +410,8 @@ export function localSurface(prompt) {
 
 export function surfacePrompt(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 16_384) return '';
-  const seats = /билет|схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|seat(?:s|ing)?\b|tickets?\b/iu.test(prompt);
-  if (!seats && !/a2ui|интерактив|кнопк|опрос|вариант[аы]? (?:ответ|выбор)|дай выбра|спроси меня|форм[ау] (?:для|с )|questionnaire|interactive|let me (?:choose|pick)|multiple choice|ask me|picker/iu.test(prompt)) return '';
+  const seats = /билет|схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|\b(?:seat(?:s|ing)?|tickets?)\b/iu.test(prompt);
+  if (!seats && !/a2ui|интерактив|кнопк|(?:^|[^\p{L}])опрос|вариант[аы]? (?:ответ|выбор)|дай выбра|спроси меня|форм[ау] (?:для|с )|\b(?:poll|questionnaire|interactive|let me (?:choose|pick)|multiple choice|ask me|picker)\b/iu.test(prompt)) return '';
   const example = seats
     ? { label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', { label: '2', layout: '..._.x.', type: 'comfort', price: 850 }] }
     : { label: 'Format?', options: ['Brief', 'Steps'] };

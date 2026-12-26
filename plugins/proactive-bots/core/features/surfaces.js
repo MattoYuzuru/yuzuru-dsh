@@ -1,6 +1,6 @@
 import { createRunId } from '../shared/ids.js';
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
-import { resolveSurfaceAction } from '../surfaces/protocol.js';
+import { localSurfaceOrigin, resolveSurfaceAction } from '../surfaces/protocol.js';
 
 // Owner HTTP only. The client can choose values, never supply the original
 // prompt, catalog, action name, labels, binding paths, tool or destination.
@@ -19,7 +19,7 @@ export function createFeature(services) {
     const target = history.find(m => m.id === messageId && m.botId === botId);
     const surface = target?.metadata?.surface;
     if (!surface || surface.surfaceId !== surfaceId || target.role !== 'assistant' || target.dryRun ||
-        target.metadata.channelId || target.metadata.source === 'telegram' || target.streaming || target.partial ||
+        !localSurfaceOrigin(target.metadata) || target.streaming || target.partial ||
         typeof target.text !== 'string' || typeof botRunner?.executeTick !== 'function') {
       throw new ValidationError('The original card is unavailable');
     }

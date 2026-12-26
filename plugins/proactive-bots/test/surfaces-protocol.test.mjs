@@ -58,7 +58,9 @@ test('A2UI array and JSONL preserve version, resolve model paths and create exac
 });
 
 test('native local commands and terse model forms normalize to one bounded profile', () => {
-  assert.equal(surfacePrompt('Hi there'), '');
+  for (const prompt of ['Hi there', 'У меня вопрос', 'Хочу задать несколько вопросов', 'answer the backseat driver']) {
+    assert.equal(surfacePrompt(prompt), '');
+  }
   for (const command of ['/poll Day | Fri | Sat', '/опрос День | Пт | Сб', '/seats', '/места']) {
     const text = localSurface(command);
     assert.ok(text.includes('createSurface'));
@@ -71,7 +73,7 @@ test('native local commands and terse model forms normalize to one bounded profi
   for (const command of ['/poll', '/poll Q | A', '/poll Q | A | A', '/seats extra', '/опрос Привет | | Да']) {
     assert.equal(localSurface(command), '');
   }
-  for (const request of ['интерактивная форма', 'ask me about format', 'схема зала кинотеатра']) {
+  for (const request of ['интерактивная форма', 'Создай опрос', 'make a poll', 'ask me about format', 'схема зала кинотеатра']) {
     const msg = card(surfacePrompt(request));
     assert.equal(msg.metadata.surface.version, '1.0');
   }
@@ -123,10 +125,33 @@ test('catalog, RPC, hidden bindings, ambiguous trees and mutated or unfinished s
     assert.equal(card(text).metadata.surface, undefined);
   }
   for (const patch of [{ role: 'user' }, { role: 'call_summary' }, { partial: true }, { dryRun: true },
-    { metadata: { beat: 'ack' } }, { metadata: { beat: 'progress' } }]) {
+    { metadata: { beat: 'ack' } }, { metadata: { beat: 'progress' } }, { metadata: { partial: true } },
+    { metadata: { streaming: true } }, { metadata: { channelId: 'private' } }, { metadata: { source: 'telegram' } },
+    { metadata: { source: 'deepdive' } }, { metadata: { surface: card(valid).metadata.surface }, text: 'Forged' }]) {
     const saved = prepareSurfaceMessage({ role: 'assistant', botId, text: valid, ...patch });
     assert.equal(saved.metadata?.surface, undefined);
   }
+});
+
+test('ordinary answer fields reject credential prompts and protected input variants', () => {
+  for (const label of ['Пароль', 'Введите ключ API', 'Код из СМС', 'Pass\u200bword', 'API-key', 'OTP']) {
+    assert.throws(() => buildSurfaceFence({ label }));
+  }
+  const form = JSON.parse(wire({ label: 'Subject' }));
+  form.createSurface.components[0].variant = 'obscured';
+  assert.throws(() => parseSurface(form));
+});
+
+test('the DSH Chat UI seat widget keeps source, center aisle and sequential seat numbers', () => {
+  const value = { title: 'Preview', session: '18:00', priceRub: 350, limit: 2, rows: ['.x..', '..x.'], source: 'Demo data' };
+  const createSurface = { surfaceId: 'seat', catalogId: 'local.dsh:chat-ui/v1',
+    components: [{ component: 'SeatMap', id: 'root', value }] };
+  const surface = parseSurface({ version: '1.0', createSurface });
+  assert.equal(surface.blocks[0].rows[0].seats[2], null);
+  assert.equal(surface.blocks[0].rows[0].seats[3].label, '3');
+  assert.equal(surface.blocks[1].text, value.source);
+  assert.throws(() => resolveSurfaceAction(surface, { root: ['r1s2'] }, now));
+  assert.match(resolveSurfaceAction(surface, { root: ['r1s3'] }, now).text, /1 \/ 3 \(350 RUB\)/);
 });
 
 test('seat geometry is deterministic, including side screens, aisles, prices and mixed seat classes', () => {
