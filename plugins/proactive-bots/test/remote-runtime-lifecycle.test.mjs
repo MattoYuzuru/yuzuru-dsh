@@ -22,7 +22,7 @@ async function until(predicate, label) {
 
 // Real registry, HTTP handlers, Telegram polling, private store and BotRunner.
 // All HTTP requests terminate in this function, including after a hot restart.
-async function fixture(t, { taskTimeoutMs, verify } = {}) {
+async function fixture(t, { taskTimeoutMs, verify, nowFn = Date.now } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-runtime-telegram-'));
   const token = '7654321:' + randomUUID();
   const calls = [], sent = [], offsets = [], queue = [], workers = [];
@@ -73,7 +73,7 @@ async function fixture(t, { taskTimeoutMs, verify } = {}) {
         } }),
       },
       subagents: { startActivation(spec) { workers.push(spec); throw new Error('no worker'); } },
-    }, { dataDir }, { dbPath: ':memory:', dataDir, env: {}, forensicJsonlPath: null, fetchImpl, taskTimeoutMs });
+    }, { dataDir }, { dbPath: ':memory:', dataDir, env: {}, forensicJsonlPath: null, fetchImpl, taskTimeoutMs, nowFn });
     active = runtime;
     async function request(body, target = path) {
       const response = await routes.get(target).fetch(new Request('http://dsh.internal' + target,
@@ -83,13 +83,13 @@ async function fixture(t, { taskTimeoutMs, verify } = {}) {
       assert.equal(JSON.stringify(result).includes(token), false);
       return result;
     }
-    const connect = () => request({ action: 'connect', ownerId, token, botId });
+    const connect = (owner = ownerId) => request({ action: 'connect', ownerId: owner, token, botId });
     return { runtime, routes, connect, request, status: async () => (await request()).status };
   }
 
   function message(id, text, from = ownerId) {
     return { update_id: id, message: {
-      date: Math.floor(Date.now() / 1000), message_id: id, from: { id: from, is_bot: false },
+      date: Math.floor(nowFn() / 1000), message_id: id, from: { id: from, is_bot: false },
       chat: { id: from, type: 'private' }, text,
     } };
   }
@@ -176,4 +176,48 @@ test('reset cancels an unverified pairing before it can persist or start a poll'
   const next = await f.open();
   assert.equal((await next.status()).ownerId, null);
   assert.deepEqual(f.offsets, []);
+});
+
+test('renewal replaces the code and an expired pending owner is not restored after a restart', async t => {
+  let now = Date.now();
+  const f = await fixture(t, { nowFn: () => now });
+  const first = await f.connect('');
+  assert.ok(first.pairingCode);
+  now += 60_000;
+  const renewed = await f.request({ action: 'renew' });
+  assert.ok(renewed.pairingCode && renewed.pairingCode !== first.pairingCode);
+  assert.ok(renewed.status.expiresAt > first.status.expiresAt);
+  await f.runtime.dispose();
+
+  // Only the renewed code may nominate an owner, and nomination alone does
+  // not grant chat access. A second sender cannot replace a pending owner.
+  now = first.status.expiresAt - 1000;
+  f.queue.push(
+    f.message(1, '/start ' + first.pairingCode, ownerId + 1),
+    f.message(2, '/start ' + renewed.pairingCode),
+    f.message(3, '/start ' + renewed.pairingCode, ownerId + 2),
+    f.message(4, 'Привет'),
+    f.message(5, '/history'),
+  );
+  const pending = await f.open();
+  await until(() => f.offsets.includes(6), 'unconfirmed updates consumed');
+  const status = await pending.status();
+  assert.equal(status.pendingOwnerId, String(ownerId));
+  assert.equal(status.ownerId, null);
+  assert.ok(!JSON.stringify(status).includes(renewed.pairingCode));
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.sent, []);
+  now = renewed.status.expiresAt;
+  assert.equal((await pending.request({ action: 'confirm', ownerId })).ok, false);
+  await pending.runtime.dispose();
+
+  const polls = f.offsets.length;
+  const next = await f.open();
+  const expired = await next.status();
+  assert.equal(expired.enabled, false);
+  assert.equal(expired.pendingOwnerId, null);
+  assert.equal(expired.ownerId, null);
+  assert.equal(expired.error, 'expired');
+  assert.equal(f.offsets.length, polls);
+  assert.ok(!(await readdir(join(f.dataDir, 'telegram-remote'))).includes('remote.key'));
 });
