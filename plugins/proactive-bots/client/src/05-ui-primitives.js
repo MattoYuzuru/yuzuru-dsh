@@ -36,25 +36,13 @@
       return h('svg', {
         width: size,
         height: size,
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.6,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
+        viewBox: '0 0 64 64',
         className,
         'aria-hidden': 'true',
+        focusable: 'false',
       },
-        h('path', { d: 'M6.5 7.5L12 5l6 4-2.5 7.5-7.5 1.5-2.5-6.5z', opacity: 0.55 }),
-        h('path', { d: 'M12 5l-1 7 4.5 4.5M6.5 7.5L11 12l7-3', opacity: 0.45 }),
-        h('circle', { cx: 12, cy: 5, r: 2.1, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 6.5, cy: 7.5, r: 1.6, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 18, cy: 9, r: 1.75, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 11, cy: 12, r: 2.2, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 5.5, cy: 14, r: 1.4, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 15.5, cy: 16.5, r: 1.8, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 8, cy: 18, r: 1.5, fill: 'currentColor', stroke: 'none' }),
-      );
+        // Optical-size cut of the whale for monochrome DSH surfaces. Keep in sync with icon.svg.
+        h('path', { fill: 'currentColor', fillRule: 'evenodd', d: 'M3 20 Q9 20 14 24 Q16 17 22 12 Q26 16 26 22 C30 16 35 12 42 12 C54 12 62 21 62 34 C62 47 52 54 37 54 C17 54 3 41 3 20 Z M31 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z M45 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z' }));
     }
 
     function SmallIcon({ kind, size = 14 }) {
