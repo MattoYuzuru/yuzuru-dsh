@@ -3,6 +3,7 @@ import { buildKvCacheSafeInjectPlan } from './llm-client.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
 import { extractFrames } from './remote-shared/video-frames.js'
 import { sourceLink } from './remote-shared/public-web.js'
+import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
@@ -200,11 +201,13 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           userPrompt: limit(prompt, 16384),
         })
         await onProgress?.('Готовлю ответ…')
-        const answer = limit(clean(await llmClient.completeRemote({
+        const reply = limit(clean(await llmClient.completeRemote({
           ...request, routeId: route.id, messages, effort, photo, frames,
         })), 16000)
         authorize()
-        recent.push({ role: 'user', text: limit(prompt, 2048) }, { role: 'assistant', text: limit(answer, 2048) })
+        const answer = web ? withoutGeneratedLinks(reply) || 'Нашёл источники, но не удалось составить пересказ.' : reply
+        const question = web ? '/' + web.kind + ' ' + prompt : prompt
+        recent.push({ role: 'user', text: limit(question, 2048) }, { role: 'assistant', text: limit(answer, 2048) })
         store.setKv(key, recent.slice(-16))
         return {
           text: answer, ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}),

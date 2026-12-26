@@ -1,6 +1,7 @@
 // Telegram HTML comes exclusively from these templates. Provider/user values
 // are escaped before formatting. Buttons carry opaque capabilities, never IDs.
 import { sourceLink } from './public-web.js';
+import { withoutGeneratedLinks } from './answer-links.js';
 
 export function html(value) {
   return String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
@@ -154,7 +155,7 @@ export function answers({ title, text, transcript, mediaNote, sources }) {
     links.push(`[${index + 1}] <a href="${html(url.href)}">${html(label)}</a>${suffix}`);
   }
   const raw = String(text ?? '').trim().toWellFormed();
-  const body = sources ? raw.replace(/(?:https?:\/\/|www\.)[^\s<>]+/giu, '[ссылка]') : raw;
+  const body = sources ? withoutGeneratedLinks(raw) || 'Ссылки на найденные материалы приведены ниже.' : raw;
   // Telegram HTML should never interpret Markdown punctuation in JSON values.
   let literal = false;
   if (/^[\[{"\d-]/.test(body)) {

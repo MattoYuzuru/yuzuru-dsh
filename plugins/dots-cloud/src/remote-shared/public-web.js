@@ -2,7 +2,7 @@
 // message can produce a web request. Captions, transcripts and model output cannot.
 import { isIP } from 'node:net';
 
-const privateHost = /(?:^|\.)(?:localhost|local|internal|lan|home|localdomain|onion|test|invalid|example|arpa|corp|intranet)$/i;
+const privateHost = /(?:^|\.)(?:localhost|local|internal|lan|home|localdomain|onion|test|invalid|example|arpa|corp|intranet|nip\.io|sslip\.io|localtest\.me|lvh\.me|local\.gd)$/i;
 const hidden = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
 const sensitive = /(?:\[REDACTED\]|(?:\b(?:token|secret|password|signature|api[_-]?key|session|bearer|auth|code)\b\s*[=:]\s*[\w-]+)|\b(?:sk-[\w-]{12,}|gh[pours]_[\w-]{12,}|\d{5,16}:[\w-]{20,}))/i;
 
@@ -12,11 +12,16 @@ export function sourceLink(value) {
   if (typeof value !== 'string' || value.length > 1024 || hidden.test(value)
     || /[\s<>"'\\#]/.test(value) || !/^https:\/\//i.test(value)) return null;
   try {
+    const authority = /^https:\/\/([^/?]+)/i.exec(value)?.[1];
+    if (!authority || /[%@:]/.test(authority)) return null;
     const url = new URL(value);
     const host = url.hostname;
+    const labels = host.split('.');
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash
-      || !/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(host) || privateHost.test(host)
-      || host.includes('..') || isIP(host) || url.href.length > 1024) return null;
+      || host.length > 253 || labels.length < 2 || privateHost.test(host)
+      || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+      || !/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i.test(labels.at(-1))
+      || isIP(host) || url.href.length > 1024) return null;
     const decoded = decodeURIComponent(url.href);
     if (hidden.test(decoded) || sensitive.test(decoded)) return null;
     return url;
@@ -31,7 +36,7 @@ export function webIntent(text, command) {
     value = command[3] || '';
   } else {
     const search = /^(?:найди|поищи)\s+в\s+(?:интернете|сети)(?:\s*[:,—-]?\s+|:\s*|$)([\s\S]*)$/iu.exec(text);
-    const read = /^прочитай\s+(?:страницу|ссылку)(?:\s*[:,—-]?\s+|:\s*|$)(https:\/\/\S+)$/iu.exec(text);
+    const read = /^прочитай\s+(?:страницу|ссылку)(?:\s*[:,—-]?\s+|:\s*|$)([a-z][a-z0-9+.-]*:\/\/[\s\S]*)$/iu.exec(text);
     if (!search && !read) return null;
     kind = search ? 'search' : 'read';
     value = (search || read)[1];

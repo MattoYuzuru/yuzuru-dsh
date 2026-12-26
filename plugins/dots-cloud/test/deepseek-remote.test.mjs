@@ -221,3 +221,27 @@ test('A pending search rechecks authorization when it is dequeued, before spendi
   assert.equal(app.llmClient.spentCashTodayUsd, 0)
   assert.deepEqual(await adapter.history(turn), [])
 })
+
+test('Only provider results can appear as source links, including Cyrillic domains, even via history', async t => {
+  const { adapter, app, config } = fixture(t)
+  config.telegramRemote.web = true
+  const url = 'https://пример.рф/новости'
+  let requests = 0
+  app.llmClient.fetchFn = async endpoint => {
+    requests++
+    if (endpoint.endsWith('/tools/fetch')) {
+      return Response.json({ content: 'Новости Node.js', title: 'Выпуск' })
+    }
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: {
+        content: 'Node.js обновился [1]. [Статья](https://other.invalid) model.example https://127.0.0.1/ tg://resolve?domain=bogus',
+      } }],
+      usage: { prompt_tokens: 100, completion_tokens: 100 },
+    })
+  }
+  const answer = await adapter.ask(webTurn('read', url))
+  assert.equal(requests, 2)
+  assert.deepEqual(answer.sources, [{ url: new URL(url).href, title: 'Выпуск' }])
+  assert.equal(answer.text, 'Node.js обновился [1]. Статья')
+  assert.deepEqual((await adapter.history(turn)).map(row => row.text), ['/read ' + url, answer.text])
+})

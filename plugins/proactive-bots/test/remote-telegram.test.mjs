@@ -300,7 +300,7 @@ test('a concurrent local runtime cannot read or replace an active binding; reset
 });
 
 test('commands, state and responses never contain raw transport secrets; standalone copies stay in sync', async () => {
-  for (const file of ['telegram.js', 'bot-api.js', 'panels.js', 'video-frames.js', 'public-web.js']) {
+  for (const file of ['telegram.js', 'bot-api.js', 'panels.js', 'video-frames.js', 'public-web.js', 'answer-links.js']) {
     const local = new URL('../core/remote/shared/' + file, import.meta.url);
     const cloud = new URL('../../dots-cloud/src/remote-shared/' + file, import.meta.url);
     const packaged = await readFile(cloud, 'utf8').catch(err => { if (err.code !== 'ENOENT') throw err; });
