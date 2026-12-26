@@ -450,7 +450,7 @@ export class TelegramRemote {
     let messageId = item.ack ? await item.ack : item.messageId;
     const cancel = this.#button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger');
     const started = Date.now();
-    let last = 0, label = '', pending, pulse, typing, stageTimer, completed = false;
+    let last = 0, label = '', pending, pulse, typing, stageTimer, completed;
     const progress = async (next = label, force = false) => {
       label = next;
       const elapsed = Math.floor((Date.now() - started) / 1000);
@@ -495,7 +495,7 @@ export class TelegramRemote {
       await stopIndicators();
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw failure('failed');
-      completed = true;
+      completed = result;
       const output = answers({ ...result, title });
       for (let i = 0; i < output.length; i++) {
         if (i > 0) await sleep(1050, undefined, { signal });
@@ -513,7 +513,9 @@ export class TelegramRemote {
       let description = problem(code);
       if (job.cleared) description += ' Убрано из очереди · ' + job.cleared + '.';
       if (completed && !['cancelled', 'paused'].includes(code)) {
-        description = 'Не удалось доставить весь ответ. Проверьте /history.';
+        description = completed.saved === false
+          ? 'Не удалось доставить весь ответ. Он не сохранён в Dots.'
+          : 'Не удалось доставить весь ответ. Проверьте /history.';
       } else if (['speech_timeout', 'timeout', 'transcription', 'network', 'unavailable', 'failed'].includes(code)) {
         buttons.unshift(this.#retryButton(item));
         description += '\nПовтор может снова израсходовать квоту.';

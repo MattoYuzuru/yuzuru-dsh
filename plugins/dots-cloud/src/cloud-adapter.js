@@ -5,6 +5,7 @@ import { extractFrames } from './remote-shared/video-frames.js'
 import { sourceLink } from './remote-shared/public-web.js'
 import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
+import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -141,6 +142,8 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
       try {
         authorize()
         let transcript
+        let bypass = shouldBypassMemory(text)
+        let skip = shouldSkipMemory(text)
         if (media && !photo) {
           const routeId = options.transcriptionRouteId
           const local = options.localSpeech
@@ -151,6 +154,10 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           const speech = local?.enabled === true
             ? await transcribeLocally(local, media, combined)
             : await llmClient.completeRemote({ ...request, routeId, audio: media })
+          // Check before truncating a long transcript. An opt-out at the end
+          // of a recording still applies to the whole turn.
+          bypass ||= shouldBypassMemory(speech)
+          skip ||= shouldSkipMemory(speech)
           transcript = limit(clean(speech), 12000)
           onStage?.('prepared')
         }
@@ -174,7 +181,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         const prompt = [clean(text).trim(), transcript].filter(Boolean).join('\n\n')
           || (photo ? 'Опиши фотографию.' : '')
         if (!prompt) fail('unavailable')
-        const recent = turns(botId, channelId)
+        const recent = bypass || (skip && web) ? [] : turns(botId, channelId)
         const bot = definitions.find(b => b.id === botId)
         let sources
         if (web) {
@@ -207,10 +214,18 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         authorize()
         const answer = web ? withoutGeneratedLinks(reply) || 'Нашёл источники, но не удалось составить пересказ.' : reply
         const question = web ? '/' + web.kind + ' ' + prompt : prompt
-        recent.push({ role: 'user', text: limit(question, 2048) }, { role: 'assistant', text: limit(answer, 2048) })
-        store.setKv(key, recent.slice(-16))
+        if (skip) {
+          const note = bypass || web
+            ? 'Без памяти · Dots не использовал историю и не сохранил этот вопрос и ответ.'
+            : 'Dots не сохранил этот вопрос и ответ в истории.'
+          mediaNote = [note, mediaNote].filter(Boolean).join(' ')
+        } else {
+          recent.push({ role: 'user', text: limit(question, 2048) }, { role: 'assistant', text: limit(answer, 2048) })
+          store.setKv(key, recent.slice(-16))
+        }
         return {
           text: answer, ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}),
+          ...(skip && { saved: false }),
           ...(sources && { sources: sources.map(({ title, url }) => ({ title, url })) }),
         }
       } catch (error) {

@@ -16,7 +16,7 @@ const turn = { channelId, botId: 'desk', modelId: 'chat', effort: 'low', text: '
 const audio = { kind: 'voice', mime: 'audio/ogg', bytes: Buffer.from('OggS-fake-audio'), duration: 7 }
 const photo = { kind: 'photo', mime: 'image/jpeg', bytes: Buffer.from('fake-jpeg') }
 
-async function fixture(t) {
+async function fixture(t, { speechText } = {}) {
   const calls = []
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dots-remote-test-'))
   const dbPath = path.join(dir, 'cloud.sqlite')
@@ -39,7 +39,7 @@ async function fixture(t) {
       }))
     }
     res.end(JSON.stringify(isSpeech
-      ? { text: 'Расшифровка ' + apiKey, usage: { input_tokens: 80, output_tokens: 20 } }
+      ? { text: speechText ?? 'Расшифровка ' + apiKey, usage: { input_tokens: 80, output_tokens: 20 } }
       : { choices: [{ message: { content: 'Ответ ' + token } }], usage: { prompt_tokens: 40, completion_tokens: 10 } }))
   })
   await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
@@ -203,7 +203,7 @@ test('The sealed Telegram bot key requires explicit vault sync opt-in and a nume
 })
 
 test('Laptop off: cloud server, Telegram polling, menu, speech and chat, restart and durable revocation', { timeout: 10000 }, async t => {
-  const { app, open, calls, token, config } = await fixture(t)
+  const { app, open, calls, token, config } = await fixture(t, { speechText: 'Расшифровка проверки' })
   await app.close()
   const owner = { id: 110, is_bot: false }
   const me = { id: 123456789, is_bot: true, username: 'test_cloud_bot' }
@@ -303,7 +303,7 @@ test('Laptop off: cloud server, Telegram polling, menu, speech and chat, restart
   message({ text: 'А дальше?' })
   await until(() => calls.length >= 3 && !next.telegramRemote.status().running)
   assert.equal(calls.length, 3)
-  assert.equal(calls[2].body.messages[1].content, 'Расшифровка [REDACTED]')
+  assert.equal(calls[2].body.messages[1].content, 'Расшифровка проверки')
   await next.close()
   config.telegramRemote.routeIds = ['paid']
   const recovered = open(overrides).app
@@ -455,4 +455,54 @@ test('Telegram storage and provider follow-ups preserve valid Unicode at the UTF
   assert.deepEqual((await adapter.history(turn)).map(m => m.text), [prefix, prefix])
   await adapter.ask(turn)
   assert.deepEqual(sent[1].slice(1, 3).map(m => m.content), [prefix, prefix])
+})
+
+test('One-turn privacy skips history reads or just storage as requested, including after a cold restart', async t => {
+  const { app, adapter, calls, open } = await fixture(t)
+  const prior = 'previous-turn'
+  await adapter.ask({ ...turn, text: prior })
+  const before = await adapter.history(turn)
+  const get = app.store.getKv.bind(app.store)
+  let reads = 0
+  app.store.getKv = (id, ...args) => {
+    if (id.startsWith('telegram_history:')) reads++
+    return get(id, ...args)
+  }
+  for (const phrase of ['не используй память', 'БЕЗ  ПАМЯТИ', 'Off the record', 'do not use memory',
+    'without using my saved memories', 'не читайте историю переписки', 'do not consult chat history',
+    'a'.repeat(17000) + ' без памяти']) {
+    const reply = await adapter.ask({ ...turn, text: 'excluded-value · ' + phrase })
+    assert.equal(reply.saved, false)
+    assert.match(reply.mediaNote, /Без памяти/)
+    assert.equal(calls.at(-1).body.messages.length, 2)
+    assert.doesNotMatch(JSON.stringify(calls.at(-1).body), /previous-turn/)
+  }
+  assert.equal(reads, 0)
+  for (const phrase of ['Не запоминай', 'Don’t save', 'do not remember']) {
+    const reply = await adapter.ask({ ...turn, text: 'excluded-value · ' + phrase })
+    assert.equal(reply.saved, false)
+    assert.match(reply.mediaNote, /не сохранил/)
+    assert.match(JSON.stringify(calls.at(-1).body), /previous-turn/)
+  }
+  assert.deepEqual(await adapter.history(turn), before)
+  assert.doesNotMatch(JSON.stringify(app.store.db.prepare('SELECT * FROM kv_state').all()), /excluded-value/)
+  await app.close()
+  const restarted = open()
+  assert.deepEqual(await restarted.adapter.history(turn), before)
+  await restarted.adapter.ask(turn)
+  assert.match(JSON.stringify(calls.at(-1).body), /previous-turn/)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).body), /excluded-value/)
+})
+
+test('A spoken opt-out beyond the transcript excerpt still protects the whole turn', async t => {
+  const speechText = 'Скрытый вопрос ' + 'x'.repeat(12000) + ' Не используй память'
+  const { adapter, calls } = await fixture(t, { speechText })
+  await adapter.ask({ ...turn, text: 'prior-marker' })
+  const before = await adapter.history(turn)
+  const reply = await adapter.ask({ ...turn, text: '', media: audio })
+  assert.equal(reply.saved, false)
+  assert.match(reply.mediaNote, /Без памяти/)
+  assert.match(reply.transcript, /Скрытый вопрос/)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).body), /prior-marker/)
+  assert.deepEqual(await adapter.history(turn), before)
 })
