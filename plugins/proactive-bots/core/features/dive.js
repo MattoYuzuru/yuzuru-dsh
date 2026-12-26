@@ -29,7 +29,7 @@ function selection(body, session) {
 }
 
 function config(body) {
-  const word = s => /^[A-Za-z]{1,24}$/.test(s) ? s : undefined;
+  const word = s => typeof s === 'string' && /^[A-Za-z]{1,24}$/.test(s) ? s : undefined;
   const exclusions = (body.exclusions ?? []);
   if (!Array.isArray(exclusions) || exclusions.length > 16 || exclusions.some(s =>
     typeof s !== 'string' || s.length > 60 || !s.trim() || /[\p{Cc}\p{Cf}]/u.test(s))) throw invalid();

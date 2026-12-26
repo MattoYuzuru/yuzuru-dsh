@@ -46,8 +46,11 @@ func send(_ message: [String: Any]) {
         RunLoop.main.add(timer, forMode: .common)
         if standalone {
             configured = true
-            state.phase = "review"
-            state.message = state.t("Start from Dots → DeepDive", "Запустите из Dots → DeepDive")
+            state.language = Locale.preferredLanguages.first?.hasPrefix("ru") == true ? "ru" : "en"
+            state.phase = "recording"
+            state.source = "window"
+            state.demo = true
+            state.message = state.t("No capture · press Mark step", "Без захвата · нажмите «Шаг»")
             reflow()
             return
         }
@@ -62,7 +65,10 @@ func send(_ message: [String: Any]) {
     }
 
     @objc func reflow() { if configured { island.present(state) } }
-    @objc func sleep() { if state.busy { finish("idle", "sleep") } }
+    @objc func sleep() {
+        if standalone { NSApp.terminate(nil) }
+        else if state.busy { finish("idle", "sleep") }
+    }
     func applicationWillTerminate(_ notification: Notification) { release() }
 
     private func push(_ reason: String = "") {
@@ -107,6 +113,7 @@ func send(_ message: [String: Any]) {
         }
         guard state.busy else { return }
         let elapsed = max(0, Int(Date().timeIntervalSince(started)))
+        if standalone && elapsed >= 300 { NSApp.terminate(nil); return }
         if elapsed >= 900 || (state.phase == "picking" && elapsed >= 90) {
             finish(state.count > 0 ? "review" : "idle", "timeout")
             return
@@ -134,6 +141,24 @@ func send(_ message: [String: Any]) {
     private func command(_ data: [String:Any]) {
         guard let cmd = data["cmd"] as? String else { return }
         if cmd == "quit" || cmd == "close" { release(); NSApp.terminate(nil); return }
+        if standalone {
+            // Double-clicking the app is an interactive tutorial with no host,
+            // no IPC and no capture. Only Dots can request a system picker.
+            let demo = [
+                state.t("Find report", "Найти отчёт"), state.t("Apply filter", "Применить фильтр"),
+                state.t("Review result", "Проверить итог"), state.t("Export PDF", "Экспортировать PDF"),
+            ]
+            if cmd == "toggle" { island.expanded.toggle() }
+            if cmd == "pause" { state.phase = "paused" }
+            if cmd == "resume" { state.phase = "recording" }
+            if cmd == "mark" && state.live {
+                state.count += 1
+                state.message = state.t("No capture", "Без захвата") + " · " + demo[(state.count-1) % demo.count]
+            }
+            if cmd == "stop" { NSApp.terminate(nil); return }
+            reflow()
+            return
+        }
         if cmd == "configure", !state.busy, state.phase != "review" {
             state.language = data["language"] as? String == "en" ? "en" : "ru"
             state.palette = data["palette"] as? String ?? "sapphire"
@@ -311,8 +336,10 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments
 if arguments.count >= 3 && arguments[1] == "--preview" {
+    let phase = ["idle", "paused", "picking", "review", "blocked", "failed"].first { arguments.contains("--" + $0) } ?? "recording"
     try preview(URL(fileURLWithPath: arguments[2]), compact: arguments.contains("--compact"),
-                language: arguments.contains("--en") ? "en" : "ru", style: "whale", palette: "sapphire")
+                language: arguments.contains("--en") ? "en" : "ru", style: "whale", palette: "sapphire",
+                phase: phase, flat: arguments.contains("--flat"))
     exit(0)
 }
 if arguments.contains("--self-test") {

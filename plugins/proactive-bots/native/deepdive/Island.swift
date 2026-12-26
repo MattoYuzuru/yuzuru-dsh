@@ -8,7 +8,7 @@ struct IslandGeometry {
     var cutout = true
     var expanded = true
 
-    var width: CGFloat { max(expanded ? 390 : 0, gap + 138) }
+    var width: CGFloat { expanded ? max(390, gap + 228) : gap + 138 }
     var height: CGFloat { lip + (expanded ? 98 : 0) }
     var size: NSSize { NSSize(width: width, height: height) }
 
@@ -37,18 +37,20 @@ struct IslandState {
     var count = 0
     var seconds = 0
     var message = ""
+    var demo = false
     var busy: Bool { ["recording", "paused", "picking"].contains(phase) }
     var live: Bool { phase == "recording" }
     func t(_ en: String, _ ru: String) -> String { language == "ru" ? ru : en }
     var accent: NSColor {
         switch phase {
-        case "recording": return pink
+        case "recording": return demo ? sky : pink
         case "paused", "blocked", "failed": return amber
         case "review": return mint
         default: return sky
         }
     }
     var title: String {
+        if demo && live { return t("Demo", "Пример") }
         switch phase {
         case "picking": return t("Choose a source", "Выберите источник")
         case "recording": return source == "video" ? t("Video analysis", "Разбор видео") :
@@ -64,13 +66,13 @@ struct IslandState {
     var detail: String {
         if !message.isEmpty { return message }
         switch phase {
-        case "picking": return t("Only the selected source is used", "Только выбранное окно или видео")
+        case "picking": return t("Only the selected source is used", "Только выбранные окна или видео")
         case "recording", "paused":
             let caption = source == "video" ? t("Video", "Видео") :
                 source == "snapshot" ? t("Window", "Окно") : manual ? t("Mark each step", "Отмечайте шаги") : t("Window changes", "Изменения окна")
             return caption + "  ·  " + t("Steps", "Шагов") + "  \(count)"
-        case "review": return t("Open DeepDive in Dots settings", "Откройте DeepDive в настройках Dots")
-        case "blocked": return t("Excluded by privacy rules", "Источник исключён правилами защиты")
+        case "review": return t("Open DeepDive in Dots settings", "Настройки → DeepDive")
+        case "blocked": return t("Excluded by privacy rules", "Сработал фильтр приватности")
         case "failed": return t("Check sharing access and try again", "Проверьте доступ и повторите")
         default: return t("Show me a task, one step at a time", "Покажите задачу по шагам")
         }
@@ -309,11 +311,12 @@ final class Island {
 
 // Render the exact views used by the panel onto a synthetic backdrop. This
 // path neither orders a window on screen nor touches any capture API.
-func preview(_ url: URL, compact: Bool, language: String, style: String, palette: String) throws {
+func preview(_ url: URL, compact: Bool, language: String, style: String, palette: String, phase: String, flat: Bool) throws {
     let view = IslandView()
     var geometry = IslandGeometry()
     geometry.expanded = !compact
-    view.update(IslandState(language: language, style: style, palette: palette, phase: "recording",
+    if flat { geometry.gap = 0; geometry.cutout = false }
+    view.update(IslandState(language: language, style: style, palette: palette, phase: phase,
                             source: "window", manual: false, count: 7, seconds: 42), geometry)
     let scale = 3
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(geometry.width)*scale, pixelsHigh: Int(geometry.height)*scale,

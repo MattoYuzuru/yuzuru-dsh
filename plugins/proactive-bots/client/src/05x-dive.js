@@ -283,12 +283,23 @@
         if (!voice) setOpen(false);
       };
       useEffect(() => {
-        if (open && !voice) dialog.current?.showModal?.();
+        if (open && !voice && !dialog.current?.open) dialog.current?.showModal?.();
         return discard;
       }, [open, botId, destination]);
       useEffect(() => {
         setExcerpt(''); setCloud(false); setStep('idle'); setError('');
       }, [botId]);
+      useEffect(() => {
+        if (step !== 'review' || !active.current?.expiresAt) return;
+        const timer = setTimeout(() => {
+          discard();
+          setExcerpt('');
+          setCloud(false);
+          setStep('idle');
+          setError(diveError(t, 'timeout'));
+        }, Math.max(0, active.current.expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [step, botId]);
       const start = async () => {
         const generation = ++epoch.current;
         setError('');
@@ -312,6 +323,7 @@
           if (!view || view.id !== session.id || view.phase !== 'review') throw new Error(view?.reason || 'capture');
           const result = await divePost(store, { action:'review', id:session.id, botId });
           if (generation !== epoch.current) return;
+          active.current = result.session;
           const text = result.events.flatMap(e => e.labels).join('\n').slice(0, 1500);
           if (!text.trim()) throw new Error('empty');
           setExcerpt(text);
