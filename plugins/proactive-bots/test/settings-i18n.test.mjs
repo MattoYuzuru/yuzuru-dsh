@@ -56,12 +56,12 @@ function renderFixture() {
     resolveDotsTranslator: s => key => ({ en, ru })[s.state.interfaceLanguage][key],
     dotsBillingLabel: (t, value) => t('billing.badge.' + value),
     CallMicrophonePreference: 'microphone', DotsResponsiveness: 'speed', DotsLanguagePicker: 'language',
-    Switch: 'switch', SettingsMarkdown: 'markdown', Segmented: 'segmented',
+    Badge: 'badge', SmallIcon: 'icon', Switch: 'switch', SettingsMarkdown: 'markdown', Segmented: 'segmented',
   };
   const parts = ['01-constants.js', '02-helpers.js', '02b-mascots.js', '05b-onboarding-rhythm-auth.js', '07-global-views.js'];
   const settings = read('11-header-settings-mount.js').split('function DotsToast')[0];
   const ui = runInNewContext(parts.map(read).join('\n') + '\n' + settings
-    + '\n({ DotsSettingsPage, MarineSpeciesPicker, dotsValueLabel })', fixture);
+    + '\n({ DotsSettingsPage, MarineSpeciesPicker, FirstMeetOnboarding, LifeGraphView, dotsValueLabel })', fixture);
   const render = () => {
     cursor = 0;
     const tree = ui.DotsSettingsPage({ store, view: 'page' });
@@ -134,4 +134,36 @@ test('dynamic palette labels, automatic avatar choice and server status values a
     assert.equal(ui.dotsValueLabel(t, 'audit', 'approved_by_user'), dict['audit.approved_by_user']);
     assert.equal(ui.dotsValueLabel(t, 'cloud.capability', 'third_party.tool'), 'third_party.tool');
   }
+});
+
+test('onboarding respects current preferences and names in the chosen language', () => {
+  for (const dict of [en, ru]) {
+    const { ui, store } = renderFixture();
+    const settings = { responseTone: 'calm', uiTheme: 'nordic_kelp', responseBrevity: 'detailed' };
+    const t = key => { assert.ok(Object.hasOwn(dict, key), key); return dict[key]; };
+    const tree = ui.FirstMeetOnboarding({ store, snap: { settings }, t });
+    const text = JSON.stringify(tree);
+    assert.equal(tree.props['data-dots-theme'], settings.uiTheme);
+    assert.ok(text.includes(dict['onboard.names'].split(', ')[0]));
+    assert.ok(text.includes(dict['onboard.createAssistant']));
+    assert.ok(text.includes('"value":"calm"'));
+  }
+});
+
+test('memory labels translate generated fields while preserving user content', () => {
+  const { ui, store } = renderFixture();
+  const t = key => { assert.ok(Object.hasOwn(ru, key), key); return ru[key]; };
+  const entry = {
+    id: 'link_1', fromEntityId: 'ent_user_self', fromLabel: 'User', toEntityId: 'ent_other',
+    toLabel: 'My notes', relation: 'stated_fact', summaryText: 'My original text',
+    trustTier: 'T0_USER_EXPLICIT', compartment: 'PERSONAL_PRIVATE',
+  };
+  const snap = { memory: { lifeGraphHits: [entry] } };
+  const graph = ui.LifeGraphView({ store, snap, t });
+  const text = JSON.stringify(graph, (key, value) => key === 'snap' || key === 'store' ? undefined : value);
+  assert.ok(text.includes(ru['relation.stated_fact']));
+  assert.ok(text.includes(ru['chat.userLabel']));
+  assert.ok(text.includes('My notes'));
+  assert.ok(text.includes('My original text'));
+  assert.ok(!text.includes('stated_fact'));
 });

@@ -196,8 +196,13 @@
       );
 
       const graph = useMemo(() => buildLifeGraphLayout(filtered, 600, 250), [filtered]);
-      const relatedLabel = id => graph.nodes.find(n => n.id === id)?.label || id;
-      const relationLabel = relation => relation === 'related_to' ? t('lifeGraph.related') : relation;
+      const entityName = (id, label) => id === 'ent_user_self' && label === 'User' ? t('chat.userLabel') : label;
+      const relatedLabel = id => entityName(id, graph.nodes.find(n => n.id === id)?.label || id);
+      const relationLabel = relation => dotsValueLabel(t, 'relation', relation);
+      const summaryText = item => {
+        const text = item.summary || item.summaryText || item.raw?.summary || '';
+        return item.id === 'ent_user_self' && text === 'Primary DeepSeek Harness user.' ? '' : text;
+      };
       const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? graph.nodes[0] ?? null;
       const connectedEdges = useMemo(
         () => (selectedNode ? graph.edges.filter(e => e.from === selectedNode.id || e.to === selectedNode.id) : []),
@@ -338,7 +343,7 @@
                         return h('g', {
                           key: n.id,
                           className: 'dots-graph-node',
-                          role: 'button', tabIndex: 0, 'aria-pressed': isSel, 'aria-label': n.label,
+                          role: 'button', tabIndex: 0, 'aria-pressed': isSel, 'aria-label': entityName(n.id, n.label),
                           onKeyDown: e => {
                             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedNodeId(n.id); }
                           },
@@ -356,20 +361,20 @@
                             fontWeight: isSel ? 600 : 400,
                             fill: 'var(--dsw-alias-label-primary)',
                             textAnchor: 'middle',
-                          }, n.label));
+                          }, entityName(n.id, n.label)));
                       })))),
 
             h('section', { className: 'dots-card' },
               h('h3', { className: 'dots-card-title' }, t('lifeGraph.selectedNode')),
               selectedNode
                 ? h(Fragment, null,
-                    h('div', { style: { fontWeight: 600, fontSize: 15 } }, selectedNode.raw?.canonicalName || selectedNode.label),
+                    h('div', { style: { fontWeight: 600, fontSize: 15 } }, entityName(selectedNode.id, selectedNode.raw?.canonicalName || selectedNode.label)),
                     h('div', { className: 'dots-actions' },
                       h(Badge, { tone: tierTone(selectedNode.raw || selectedNode) }, dotsValueLabel(t, 'memory', selectedNode.trustTier)),
                       h(Badge, { tone: 'neutral' }, dotsValueLabel(t, 'compartment', selectedNode.compartment)),
                       selectedNode.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null),
-                    selectedNode.summary || selectedNode.raw?.summary
-                      ? h('div', { className: 'dots-hint' }, selectedNode.summary || selectedNode.raw.summary)
+                    summaryText(selectedNode)
+                      ? h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: summaryText(selectedNode), t }))
                       : null,
                     connectedEdges.length > 0
                       ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 } },
@@ -409,7 +414,7 @@
                         h(Badge, { tone: tierTone(item) }, dotsValueLabel(t, 'memory', item.trustTier || 'T1_VERIFIED_LOCAL')),
                         item.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
                         h(Badge, { tone: 'neutral' }, dotsValueLabel(t, 'compartment', item.compartment || 'INTERNAL')),
-                        h('strong', { style: { fontSize: 12.5 } }, item.canonicalName || relationLabel(item.relation) || item.id)),
+                        h('strong', { style: { fontSize: 12.5 } }, entityName(item.id, item.canonicalName) || relationLabel(item.relation) || item.id)),
                       h('div', { className: 'dots-actions' },
                         isQuarantined
                           ? h('button', {
@@ -423,7 +428,7 @@
                           className: 'dots-btn dots-btn-danger dots-btn-sm',
                           onClick: () => void store.forgetMemory(item.id),
                         }, t('actions.forgetMemory')))),
-                    h('div', { style: { fontSize: 12 } }, item.summary || item.summaryText || ''));
+                    h(SettingsMarkdown, { text: summaryText(item), t }));
                 }))),
       );
     }

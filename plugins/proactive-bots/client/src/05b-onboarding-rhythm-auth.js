@@ -229,9 +229,9 @@
       const [paletteId, setPaletteId] = useState('sapphire');
       const [seed, setSeed] = useState(() => `dot-${Date.now().toString(36)}`);
       const [name, setName] = useState('');
-      const [brevity, setBrevity] = useState(snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(snap.settings?.defaultTone || 'warm');
-      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.ambientTheme || 'abyssal_whale');
+      const [brevity, setBrevity] = useState(snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise');
+      const [tone, setTone] = useState(snap.settings?.responseTone || snap.settings?.defaultTone || 'warm');
+      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale');
       const [selectedRhythms, setSelectedRhythms] = useState(['morning']);
       const [firstMemory, setFirstMemory] = useState('');
       const [busy, setBusy] = useState(false);
@@ -250,7 +250,7 @@
 
       const handleThemePick = (nextTheme) => {
         setAmbientTheme(nextTheme);
-        store.setPreviewAppearance({ ambientTheme: nextTheme });
+        store.setPreviewAppearance({ uiTheme: nextTheme });
       };
 
       const handleAwaken = async () => {
@@ -284,7 +284,7 @@
 
       const ctaLabel = busy
         ? t('onboard.creating')
-        : tpl(t('onboard.awakenBtn'), { name: name.trim() || t('onboard.awakenDefaultName') });
+        : name.trim() ? tpl(t('onboard.awakenBtn'), { name: name.trim() }) : t('onboard.createAssistant');
 
       return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
         h('div', { className: 'dots-onboard-inner' },
@@ -354,7 +354,7 @@
             h('div', { className: 'dots-field' },
               h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
               h(Segmented, {
-                value: tone,
+                value: tone, label: t('onboard.toneLabel'),
                 options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
                 onChange: setTone,
               })),
