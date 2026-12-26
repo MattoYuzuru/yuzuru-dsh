@@ -3,6 +3,7 @@ import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
 import { chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
+import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
 /**
  * Proactive Bot Runner (`BotRunner`).
  *
@@ -1865,6 +1866,14 @@ export class BotRunner {
           createdAt: now.toISOString(),
         }).catch(() => null);
         if (userChatMsg && live()) this.eventBus?.publish?.('chat/message', userChatMsg);
+      }
+
+      if (isDirectUser && !source && !externalTaint && !missionId && !assignmentStep && isLocalSurfaceCommand(promptOverride)) {
+        if (!skipUserMessagePersist && !userChatMsg) throw new Error('Unable to persist the command');
+        return await answerLocalSurface(this, {
+          botId: bot.id, prompt: promptOverride, attached: trustedAttachments.length > 0, userMessage: userChatMsg,
+          runId, dryRun: effectiveDryRun, live, now,
+        });
       }
 
       // 3. Resolve Triage Route & Decision (bypass Stage-1 skip filter for direct user chat!)
