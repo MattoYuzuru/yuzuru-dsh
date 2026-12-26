@@ -250,10 +250,14 @@ test('vault login never injects secrets on missing isolation or off-origin, GET 
             request: { method: 'POST', url: 'https://other.test/redirect' } } });
         }
         if (method === 'Fetch.failRequest') refusedRedirect = true;
-        if (method === 'Runtime.evaluate') {
+        if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn') {
           if (params.expression === 'document.readyState') return { result: { value: 'complete' } };
-          if (mode === 'no-world') assert.ok(!params.expression.includes('synthetic-value'));
-          const value = vm.runInNewContext(params.expression, {
+          const expression = params.expression || '(' + params.functionDeclaration + ')(...args)';
+          assert.ok(!expression.includes('synthetic-value'));
+          if (mode === 'no-world') assert.equal(params.arguments, undefined);
+          else assert.equal(params.executionContextId, 7);
+          const value = vm.runInNewContext(expression, {
+            args: params.arguments?.map(arg => arg.value),
             URL, location: new URL(url),
             document: {
               URL: url, body: {}, querySelector: () => null,

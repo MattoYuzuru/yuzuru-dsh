@@ -73,12 +73,19 @@ function sandbox(t) {
           case 'Page.createIsolatedWorld': state.onIsolate?.(); return reply({ executionContextId: 7 });
           case 'Runtime.evaluate':
             if (params.expression === 'document.readyState') return reply({ result: { value: 'complete' } });
-            if (params.expression.includes('setVal(passEl')) {
+            if (state.secret) assert.ok(!params.expression.includes(state.secret));
+            return reply({ result: { value: { href: url, text: '' } } });
+          case 'Runtime.callFunctionOn':
+            if (params.functionDeclaration.includes('setVal(passEl')) {
               if (state.challenge) return reply({ result: { value: { filled: false, code: 'CAPTCHA_REQUIRED' } } });
-              assert.equal(params.contextId, 7);
+              assert.equal(params.executionContextId, 7);
+              assert.equal(params.silent, true);
+              assert.equal(params.arguments.length, 2);
+              for (const arg of params.arguments) if (arg.value) assert.ok(!params.functionDeclaration.includes(arg.value));
               if (state.form) {
                 const { context, submitted } = state.form;
-                const value = runInNewContext(params.expression, context);
+                const value = runInNewContext('(' + params.functionDeclaration + ')(...args)',
+                  { ...context, args: params.arguments.map(arg => arg.value) });
                 if (!submitted()) return reply({ result: { value } });
               }
               state.value = randomUUID();
@@ -86,8 +93,7 @@ function sandbox(t) {
               state.http = 200;
               return reply({ result: { value: { filled: true } } });
             }
-            return reply({ result: { value: { href: url, text: '' } } });
-          case 'Runtime.callFunctionOn': return reply({ result: { value: { title: 'Portal', text: 'Ready', controls: [] } } });
+            return reply({ result: { value: { title: 'Portal', text: 'Ready', controls: [] } } });
           default: return reply({});
         }
       });

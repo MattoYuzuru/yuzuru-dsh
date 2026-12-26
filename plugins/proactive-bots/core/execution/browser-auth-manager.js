@@ -787,8 +787,8 @@ export class BrowserAuthManager {
           };
         }
 
-        // H2 ATOMIC single Runtime.evaluate in an isolated world: exact origin check + CAPTCHA check
-        // + visible password input + <form action> origin check + fill + submit.
+        // One isolated function checks the exact origin and CAPTCHA state, verifies a
+        // visible password input and same-origin POST form, then fills and submits.
         let isolatedContextId;
         if (mainFrame.id && typeof session.send === 'function') {
           try {
@@ -804,7 +804,7 @@ export class BrowserAuthManager {
         // is ever embedded in the fallback expression, and filling is disabled.
         if (!unchanged()) throw new Error('Login cancelled');
         const isolated = isolatedContextId > 0 && !blocked;
-        const atomicExpr = `(() => {
+        const atomicFill = `function (login, password) {
           const expectedOrigin = ${JSON.stringify(expectedOrigin)};
           const allowedOrigins = ${JSON.stringify(allowedOrigins)};
           let loc;
@@ -863,16 +863,29 @@ export class BrowserAuthManager {
             return true;
           };
 
-          if (userEl && ${JSON.stringify(Boolean(creds.username))}) setVal(userEl, ${JSON.stringify(isolated ? creds.username : '')});
-          if (!safeForm() || (${Boolean(profile)} && userEl.value !== ${JSON.stringify(isolated ? creds.username : '')})) return denied;
-          setVal(passEl, ${JSON.stringify(isolated ? creds.password : '')});
+          if (userEl && login) setVal(userEl, login);
+          if (!safeForm() || (${Boolean(profile)} && userEl.value !== login)) return denied;
+          setVal(passEl, password);
           if (!safeForm()) return denied;
           if (subEl) subEl.click();
           else form.requestSubmit();
           return { ok: true, filled: true, origin: loc.origin };
-        })()`;
+        }`;
 
-        const atomicRes = await this._evaluate(session, atomicExpr, isolatedContextId !== undefined ? { contextId: isolatedContextId } : {});
+        // Never put credentials into script source or exception diagnostics. Missing
+        // isolation only permits the challenge check, with no supplied arguments.
+        let atomicRes;
+        if (isolated) {
+          const reply = await session.send('Runtime.callFunctionOn', {
+            executionContextId: isolatedContextId, functionDeclaration: atomicFill,
+            arguments: [{ value: creds.username || '' }, { value: creds.password }],
+            returnByValue: true, silent: true,
+          }).catch(() => null);
+          if (!reply || reply.exceptionDetails) throw new Error('Isolated browser input unavailable');
+          atomicRes = reply.result?.value;
+        } else {
+          atomicRes = await this._evaluate(session, '(' + atomicFill + ')()');
+        }
         if (!isolated || atomicRes?.filled !== true) {
           const code = ['CAPTCHA_REQUIRED', 'UNTRUSTED_REDIRECT', 'UNTRUSTED_FORM_ACTION', 'ISOLATION_REQUIRED']
             .includes(atomicRes?.code) ? atomicRes.code : 'LOGIN_FORM_NOT_FOUND';
