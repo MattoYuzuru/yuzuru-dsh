@@ -1,6 +1,6 @@
 import { html, clip } from './remote-shared/panels.js'
 import { wallLabel } from './reminder-time.js'
-import { stages, orderFor, maxCalls } from './project-plan.js'
+import { stages, orderFor, maxCalls, readFee } from './project-plan.js'
 
 const usd = amount => (amount / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, '').replace('.', ',') + ' $'
 const label = {
@@ -48,9 +48,11 @@ export function preview(p, button) {
     text: [
       '<b>План проекта</b>  ·  Dots Cloud', '', html(p.goal),
       ...(p.url ? ['', 'Один раз передам адрес в DeepSeek Fetch', html(p.url)] : []),
-      '', ...steps(p), '', model(p), 'До <b>' + usd(p.quote.total) + '</b> из бюджета API.',
+      '', ...steps(p), '', model(p), '<b>Лимит на весь проект · ' + usd(p.quote.total) + '</b>',
+      'Оплата по использованию. Фактическая сумма будет в кабинете DeepSeek.',
       'Три запроса и один запасной на доработку или ручной повтор. Проверяет та же модель в отдельном запросе.',
-      'До 10 минут работы. Сохраню материалы на сервере до приёмки, максимум на сутки. В историю чата Dots они не попадут.',
+      'До 10 минут работы. Перед каждым этапом возможна задержка в несколько секунд.',
+      'Сохраню материалы на сервере до приёмки, максимум на сутки. В историю чата Dots они не попадут.',
       '', 'Можно остановиться перед итогом и выбрать формат. Подтвердите за три минуты.',
     ].join('\n'),
     rows: [
@@ -67,7 +69,7 @@ export function intro(button, read, note) {
       ...(note ? [html(note), ''] : []),
       '<b>Проект</b>  ·  Dots Cloud', '',
       'Пришлите задачу и исходные данные в одном сообщении. Я покажу план и предел расходов до запуска.',
-      '', '<code>/project Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽ и резервом 10 %.</code>',
+      '', '<code>/project Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽ и резервом 10 % от суммы с доставкой.</code>',
       ...(read ? ['', '<code>/project https://example.org/ Для чего нужен этот сайт?</code>'] : []),
       '', 'Только указанные материалы. Без доступа к компьютеру и другим чатам.',
       'До 2 800 знаков. Один проект одновременно, до трёх за сутки. Управление через /project и /tasks.',
@@ -135,6 +137,7 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
   } else if (p.status === 'paused' || p.status === 'interrupted') {
     rows.push([open(p.status === 'paused' ? 'Продолжить' : 'Повторить этап', 'resume', {}, 'primary')])
   } else if (['arming', 'queue', 'working', 'notice'].includes(p.status)) {
+    if (publishing) lines.push('', 'Каждый этап может начаться с задержкой. Ход работы — кнопка «Обновить».')
     if (p.checkpoint && !p.parts.review) lines.push('', 'Перед итогом дождусь вашего выбора.')
     rows.push([open('Обновить', 'refresh'), open('Пауза', 'pause')])
   }
@@ -146,7 +149,14 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
     ...(part ? [open('К проекту', 'refresh')] : [button('‹ Задачи', { action: 'tasks', preserve: keep, once: true })]),
     open(p.status === 'failed' ? 'Удалить' : 'Остановить', 'stop', {}, 'danger'),
   ])
-  lines.push('', model(p), 'Запросы · ' + p.calls + ' из ' + maxCalls + '  ·  резерв ' + usd(p.used) + ' из ' + usd(p.quote.total),
-    'До ' + wallLabel(p.zone, p.until) + ' ' + html(p.zone) + '  ·  /project')
+  lines.push('', model(p), 'Попыток · ' + p.calls + ' из ' + maxCalls + '  ·  лимит проекта ' + usd(p.quote.total))
+  if (p.used) {
+    if (p.priced === p.calls && (!p.url || p.parts.source)) {
+      const estimate = Math.ceil(1e6 * p.estimate) + (p.parts.source ? readFee : 0)
+      lines.push('Оценка по пиковому тарифу · ' + usd(estimate))
+    }
+    lines.push('Фактические списания — в кабинете DeepSeek.')
+  }
+  lines.push('До ' + wallLabel(p.zone, p.until) + ' ' + html(p.zone) + '  ·  /project')
   return { text: lines.join('\n'), rows }
 }

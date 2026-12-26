@@ -422,6 +422,7 @@ export class CloudLlmClient {
         if (project && (!(cost <= project.maxUsd) || result.tokensIn > project.maxInput || result.tokensOut > maxTokens)) {
           throw remoteFailure('project_usage')
         }
+        project?.recordEstimate?.(cost)
       }
       signal.throwIfAborted()
       authorize()

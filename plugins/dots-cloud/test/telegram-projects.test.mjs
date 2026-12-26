@@ -23,7 +23,7 @@ const day = 86_400_000
 const view = { botId: 'cloud', modelId: 'flash', web: { read: true } }
 const button = (text, command, style) => ({ text, command, style })
 const url = 'https://example.org/news'
-const goal = 'Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽ и резервом 10 %.'
+const goal = 'Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽ и резервом 10 % от стоимости с доставкой.'
 const timeout = { timeout: 8000 }
 const path = 'telegram_projects:44556677'
 
@@ -129,6 +129,13 @@ test('Projects are opt-in. Only priced owner-only official routes, public URLs a
   }
   assert.ok(parseAssignment(url + ' Test', false).error)
   assert.equal(parseAssignment(goal, false).goal, goal)
+  for (const step of ['draft', 'review', 'final', 'revise']) {
+    const [system, input] = messagesFor({ step, goal, parts: { review: 'База резерва — допущение.' } })
+    assert.match(system.content, /assignment имеет приоритет/)
+    assert.match(system.content, /Не называй их допущениями/)
+    assert.match(system.content, /Не придумывай сомнения/)
+    assert.equal(JSON.parse(input.content).assignment, goal)
+  }
   const route = f.app.llmClient.routes[0]
   for (const patch of [{ tier: 'subscription' }, { vaultKey: 'another_api_key' }, { model: 'unknown' },
     { costPer1kOut: 0.0001 }, { baseUrl: 'https://example.org' }, { telegramOnly: false }, { maxTokens: 1 }]) {
@@ -210,6 +217,9 @@ test('Confirmed assignments resume between stages, isolate history and require a
   await f.advance()
   const final = f.sent.at(-1)
   assert.match(final.text, /Жду приёмки/)
+  assert.match(final.text, /Оценка по пиковому тарифу · 0,001272 \$/)
+  assert.match(final.text, /лимит проекта 0,039382 \$/)
+  assert.match(final.text, /Фактические списания — в кабинете DeepSeek/)
   assert.equal(f.requests.length, 4)
   assert.ok(f.requests.every(({ body }) => body.url || (body.max_tokens === 2048 &&
     body.thinking.type === 'disabled' && !body.tools && body.model === 'deepseek-flash')))
@@ -262,7 +272,7 @@ test('Stalled provider, late results, restarts and ambiguous sends never replay.
   assert.doesNotMatch(uncertain.text, /Проверено/)
   const result = f.act(control(uncertain, 'Показать без повторной оплаты'))
   assert.match(result.text, /Проверено 4/)
-  assert.doesNotMatch(result.text, /late result|доработать/)
+  assert.doesNotMatch(result.text, /late result|доработать|Оценка по пиковому тарифу/)
   assert.equal(f.sent.length, 1)
   assert.equal(f.requests.length, 4)
 })
@@ -543,6 +553,8 @@ test('Loopback Telegram and DeepSeek: owner buttons, duplicate, cold restart, ch
   assert.equal(cards.length, 1)
   assert.match(plan.text, /deepseek-flash/)
   assert.match(plan.text, /0,0386/)
+  assert.match(plan.text, /Лимит на весь проект/)
+  assert.match(plan.text, /перед каждым этапом возможна задержка/i)
   assert.equal(modelCalls.length, 0)
   click(plan, 'С паузой перед итогом', outsider)
   click(plan, 'С паузой перед итогом', voice, 4444)

@@ -127,7 +127,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       const proposal = {
         ...task, id: randomUUID(), rev: 0, zone: remote.tasks.timeZone, botId: view.botId,
         modelId: view.modelId, quote: pricing, created: now, expires: now + 180_000,
-        calls: 0, used: 0, parts: {}, format: 'long',
+        calls: 0, used: 0, priced: 0, estimate: 0, parts: {}, format: 'long',
       }
       if (!payable(proposal, pricing.total)) return show('Смета превышает лимит проекта или дневной остаток. Проверьте настройки доступа и бюджета.')
       draft = proposal
@@ -236,6 +236,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       }
       const reading = p.step === 'source'
       const messages = reading ? null : messagesFor(p)
+      let estimate
       p.used += cost
       if (!reading) p.calls++
       p.status = 'working'
@@ -255,12 +256,17 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
         }
         const { maxInput, maxTokens } = p.quote
         return llmClient.completeRemote({
-          ...request, messages, effort: 'none', project: { maxInput, maxTokens, maxUsd: cost / 1e6 },
+          ...request, messages, effort: 'none',
+          project: { maxInput, maxTokens, maxUsd: cost / 1e6, recordEstimate: usd => { estimate = usd } },
         })
       })
       authorize()
       const part = preparePart(p.step, value)
       if (!part) throw new Error('empty')
+      if (!reading && Number.isFinite(estimate) && Number.isFinite(p.estimate)) {
+        p.estimate += estimate
+        p.priced++
+      }
       p.parts[p.step] = part
       const order = orderFor(p)
       p.step = order[order.indexOf(p.step) + 1] ?? null
