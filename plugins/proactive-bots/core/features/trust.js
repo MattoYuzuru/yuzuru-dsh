@@ -30,7 +30,11 @@ export function createFeature(services, overrides = {}) {
   const sites = async bot => services.browserAuth && services.sealedVault?.listSites
     ? siteAccess(services).grantedSites(bot.id) : [];
   const restricted = bot => bot?.governance?.defaultMode === 'dry_run' || bot?.governance?.riskOverrides?.L4 === 'dry_run';
-  const report = async (bot, context = host()) => effectiveAccess(services, bot, context, await sites(bot), cloud.allowed(bot));
+  const report = async (bot, context = host()) => {
+    const access = effectiveAccess(services, bot, context, await sites(bot), cloud.allowed(bot));
+    access.browser.cloudSessions = cloud.health(bot, access.browser.cloudPages);
+    return access;
+  };
   let disposed = false;
   const live = () => { if (disposed) throw new DisposedError(); };
   const requireActive = bot => {
@@ -205,6 +209,14 @@ export function createFeature(services, overrides = {}) {
     if (body.action === 'permissions') {
       onlyKeys(body, ['action','botId','revision','patch']);
       return queue(bot, 'permissions', validateScopePatch(services, bot, body.patch, host()), signal);
+    }
+    if (body.action === 'cloud.discover') {
+      onlyKeys(body, ['action','botId','revision']);
+      return guarded(bot.id, signal, async bounded => ({ pages: await cloud.discover(bot, bounded) }));
+    }
+    if (body.action === 'cloud.check') {
+      onlyKeys(body, ['action','botId','revision','url']);
+      return guarded(bot.id, signal, async bounded => ({ session: await cloud.check(bot, body.url, bounded) }));
     }
     if (body.action === 'cloud.verify') {
       onlyKeys(body, ['action','botId','revision','url']);

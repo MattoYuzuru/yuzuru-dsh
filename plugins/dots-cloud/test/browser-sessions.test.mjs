@@ -301,3 +301,22 @@ test('cancel after Chrome created a tab but before its acknowledgement closes th
   assert.ok(!state.methods.includes('Target.attachToTarget'))
   assert.ok(!state.methods.includes('Page.navigate'))
 })
+
+test('signed discovery lists only exact scoped pages, never account metadata, network or browser sessions', async t => {
+  const { call, state, policy, row } = await fixture(t)
+  const list = { action: 'discover', botId }
+  const settings = { ...row, controls: [{ action: 'click', label: 'Next page' }] }
+  policy([settings, { ...row, url: origin + '/lessons' }, { ...row, url: origin + '/oauth' },
+    { ...row, url: origin + '/home?user=1' }, { ...row, profile: 'blocked', port: 2345, url: 'https://other.example.org/' }])
+  state.dns = ['127.0.0.1']
+  state.loggedIn = false
+  assert.deepEqual(await call(list), { status: 200, body: { ok: true, pages: [url, origin + '/lessons'] } })
+  assert.equal((await call({ ...list, botId: 'missing' })).status, 403)
+  assert.equal((await call({ ...list, url })).status, 400)
+  state.stopped = true
+  assert.equal((await call(list)).status, 403)
+  state.stopped = false
+  state.active = false
+  assert.equal((await call(list)).status, 403)
+  assert.deepEqual(state.methods, [])
+})

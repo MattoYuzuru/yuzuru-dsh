@@ -41,10 +41,11 @@ export async function readCloudSession(options) {
   return requestPage(options, sessionRoute);
 }
 
-async function requestPage({ env, fetchImpl, botId, url, signal, binding, interaction }, route) {
+async function requestPage({ env, fetchImpl, botId, url, signal, binding, interaction, discover = false }, route) {
   const origin = cloudReaderOrigin(env);
   const key = readKey(env.DSH_DOTS_AUTH_FILE);
   const request = route === publicRoute ? { botId, url }
+    : discover ? { botId, action: 'discover' }
     : interaction ? { botId, url, action: 'control', binding, approvalId: interaction.approvalId,
       expiresAt: interaction.expiresAt, control: interaction.control }
     : binding ? { botId, url, action: 'read', binding } : { botId, url, action: 'probe' };
@@ -76,6 +77,11 @@ async function requestPage({ env, fetchImpl, botId, url, signal, binding, intera
     }
     const raw = JSON.parse(Buffer.concat(parts).toString('utf8'));
     if (route === sessionRoute) {
+      if (discover) {
+        if (raw?.ok !== true || !Array.isArray(raw.pages) || raw.pages.length > 64 ||
+          !raw.pages.every(v => typeof v === 'string' && v.length <= 1024)) return { ok: false, code: 'CLOUD_DENIED' };
+        return { ok: true, pages: raw.pages };
+      }
       if (raw?.ok !== true || raw.origin !== new URL(url).origin || !/^[a-f0-9]{64}$/.test(raw.binding)
           || (binding && binding !== raw.binding)) return { ok: false, code: 'CLOUD_DENIED' };
       if (!binding) return { ok: true, binding: raw.binding };

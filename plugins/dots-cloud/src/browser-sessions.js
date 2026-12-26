@@ -20,7 +20,7 @@ const requirePrivate = (stat, folder = false) => {
 
 // Read only a bounded owner file. Re-read after navigation, so replacing or
 // deleting the policy immediately prevents a response from reaching the Dot.
-function readPolicy(file, botId, url) {
+function sessionRows(file) {
   if (!file || !isAbsolute(file)) denied()
   let fd, rows
   try {
@@ -31,6 +31,11 @@ function readPolicy(file, botId, url) {
     rows = JSON.parse(readFileSync(fd, 'utf8')).sessions
   } catch { denied() } finally { if (fd !== undefined) closeSync(fd) }
   if (!Array.isArray(rows) || rows.length > 64) denied()
+  requirePrivate(lstatSync(realpathSync(dirname(file))), true)
+  return rows
+}
+
+function readPolicy(file, botId, url, rows = sessionRows(file)) {
   const matching = rows.filter(r => r?.botId === botId && r.url === url.href)
   if (matching.length !== 1) denied()
   const row = matching[0]
@@ -47,7 +52,6 @@ function readPolicy(file, botId, url) {
     }
   }
   const base = realpathSync(dirname(file))
-  requirePrivate(lstatSync(base), true)
   const directory = join(base, 'dots-browser-' + profile)
   const stat = lstatSync(directory)
   requirePrivate(stat, true)
@@ -63,19 +67,20 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
     let input
     try { input = JSON.parse(rawBody) } catch { return reject(400, 'invalid_browser_request') }
     const { action, botId, url, binding } = input || {}
+    const discover = action === 'discover'
     const probe = action === 'probe'
     const interact = action === 'control'
     if (interact && (!/^apr_[a-z0-9]{26}$/.test(input.approvalId) || typeof input.approvalId !== 'string'
       || !Number.isSafeInteger(input.expiresAt) || input.expiresAt <= Date.now() || input.expiresAt > Date.now() + 180_000
       || !input.control)) return reject(400, 'invalid_browser_request')
     if (typeof botId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(botId)
-      || typeof url !== 'string' || url.length > 1024 || /[?#]/.test(url)
-      || (!probe && (action !== 'read' && !interact || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)))
-      || Object.keys(input).length !== (probe ? 3 : interact ? 7 : 4)) return reject(400, 'invalid_browser_request')
+      || (!discover && (typeof url !== 'string' || url.length > 1024 || /[?#]/.test(url)))
+      || (!discover && !probe && (action !== 'read' && !interact || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)))
+      || Object.keys(input).length !== (discover ? 2 : probe ? 3 : interact ? 7 : 4)) return reject(400, 'invalid_browser_request')
     if (!env?.DSH_DOTS_BROWSER_SESSIONS_FILE) return reject(503, 'browser_session_disabled')
     const controller = new AbortController()
     const bounded = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(25_000)].filter(Boolean))
-    const authorize = () => {
+    const authorizedDomains = () => {
       bounded.throwIfAborted()
       const bot = store.getBot(botId)
       const config = bot?.config
@@ -87,14 +92,39 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
         || isMacOnlyCompartment(config?.compartment, config)
         || !['cloud_browser', 'hybrid'].includes(caps?.mode) || !Array.isArray(caps.allowedDomains)
         || (caps.maxConcurrentTabs !== undefined && (!Number.isInteger(caps.maxConcurrentTabs) || caps.maxConcurrentTabs < 1))) denied()
-      const target = scopedUrl(url, caps.allowedDomains, redactor)
-      if (url !== target.href || /[a-z0-9_-]{32,}/i.test(target.pathname)) denied()
+      if (!caps.allowedDomains.length) denied()
+      return caps.allowedDomains
+    }
+    const exactPage = (value, domains) => {
+      const target = scopedUrl(value, domains, redactor)
+      if (value !== target.href || value.length > 1024 || /[?#]/.test(value)
+        || /[a-z0-9_-]{32,}/i.test(decodeURIComponent(target.pathname))) denied()
+      return target
+    }
+    const authorize = () => {
+      const target = exactPage(url, authorizedDomains())
       const policy = readPolicy(env.DSH_DOTS_BROWSER_SESSIONS_FILE, botId, target)
       if (!probe && policy.binding !== binding) denied()
       if (interact && (input.expiresAt <= Date.now() || !exactControl(input.control, policy.controls, redactor))) denied()
       return { target, policy }
     }
     try {
+      if (discover) {
+        // Owner-only configuration discovery. Do not query Chrome, DNS or the target site.
+        const domains = authorizedDomains()
+        const file = env.DSH_DOTS_BROWSER_SESSIONS_FILE
+        const rows = sessionRows(file)
+        const pages = []
+        for (const row of rows) {
+          if (row?.botId !== botId) continue
+          try {
+            const target = exactPage(row.url, domains)
+            const policy = readPolicy(file, botId, target, rows)
+            if (!decodeURIComponent(target.href).includes(policy.accountMarker)) pages.push(target.href)
+          } catch { /* Skip unconfigured or unscoped pages without disclosing metadata. */ }
+        }
+        return { status: 200, body: { ok: true, pages: pages.sort() } }
+      }
       const { target, policy } = authorize()
       if (active.has(botId) || active.size >= 2) return reject(429, 'browser_busy')
       active.set(botId, controller)

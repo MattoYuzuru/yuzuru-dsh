@@ -315,3 +315,35 @@ test('status distinguishes optional host services, explicit L4 simulation and cu
   await assert.rejects(() => feature.agent({ botId, args: { action: 'computer', bundleId: app, operation: 'focus' } }), /ACCESS_READ_ONLY/);
   assert.equal((await feature.handle({ method: 'GET' })).vault.available, false);
 });
+
+test('owner can find only approved-domain cloud pages and independently verify a signed-in profile', async t => {
+  let reply = { ok: true, binding: 'b'.repeat(64) };
+  const f = await setup(t, { cloud: { read: async opts => {
+    if (opts.discover) return { ok: true, pages: [url, url, 'https://elsewhere.example.org/', url + '?id=1', url + '#name', 'bad'] };
+    return reply;
+  } } });
+  await f.approve(await f.permissions());
+  const owner = (action, opts = {}) => f.owner({ action, botId, revision: 2, ...opts });
+  const check = () => owner('cloud.check', { url });
+  const sessions = async () => (await f.invoke({ action: 'status' })).access.browser.cloudSessions;
+  await assert.rejects(() => f.invoke({ action: 'cloud.discover' }));
+  assert.deepEqual((await owner('cloud.discover')).pages, [url]);
+  assert.deepEqual(await sessions(), []);
+  await assert.rejects(check);
+  await f.approve(await owner('cloud.verify', { url }));
+  assert.equal((await sessions())[0].state, 'ready');
+  assert.equal((await check()).session.state, 'ready');
+  assert.equal((await sessions())[0].state, 'ready');
+  reply = { ok: false, code: 'AUTH_REQUIRED' };
+  assert.equal((await check()).session.state, 'sign_in');
+  const read = await f.invoke({ action: 'cloud_read', url });
+  assert.equal(read.code, 'AUTH_REQUIRED');
+  assert.equal((await sessions())[0].state, 'sign_in');
+  reply = { ok: true, binding: 'a'.repeat(64) };
+  assert.equal((await check()).session.state, 'changed');
+  assert.equal((await check()).session.state, 'changed');
+  await f.approve(await owner('cloud.verify', { url }));
+  assert.equal((await check()).session.state, 'ready');
+  await owner('revoke', { scope: 'cloud', url });
+  assert.deepEqual(await sessions(), []);
+});

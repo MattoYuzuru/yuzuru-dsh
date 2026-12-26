@@ -29,12 +29,17 @@
       return patch;
     }
 
-    function DotsTrustEditor({ bot, host, tr, busy, perform, inspect, apps }) {
+    function DotsTrustEditor({ bot, host, tr, busy, perform, inspect, apps, cloudRequest }) {
       const initial = dotsTrustFields(bot.capabilities);
       const [fields, setFields] = useState(initial);
       const [review, setReview] = useState(null);
       const [ack, setAck] = useState(false);
       const [page, setPage] = useState('');
+      const [catalog, setCatalog] = useState(null);
+      const discover = () => {
+        setCatalog(null);
+        void cloudRequest({ action: 'cloud.discover' }, data => setCatalog(data.pages));
+      };
       const patch = dotsTrustPatch(bot.capabilities, fields);
       const keys = Object.keys(patch);
       const effective = bot.effective;
@@ -154,6 +159,25 @@
         actions_simulated: tr('Approval-only actions are disabled in this simulation.', 'Для действий с обязательным подтверждением включён пробный режим.'),
         lms_grant_unverified: tr('Check your LMS sign-in below.', 'Проверьте вход в LMS в разделе сайтов ниже.'),
       };
+      const sessionLabels = {
+        unchecked: tr('Not checked recently', 'Давно не проверяли'),
+        ready: tr('Sign-in confirmed', 'Вход подтверждён'),
+        sign_in: tr('Sign in again on the cloud host', 'Войдите снова на облачном сервере'),
+        changed: tr('Profile or settings changed. Review access again.', 'Изменился профиль или настройки. Проверьте доступ заново.'),
+        unavailable: tr('Check the server or permissions', 'Проверьте сервер и права'),
+        suspended: tr('Access suspended', 'Доступ приостановлен'),
+      };
+      const cloudEntry = url => {
+        const session = effective.browser.cloudSessions?.find(s => s.url === url);
+        return h('div', { key: url, className: 'dots-trust-stack' },
+          h('strong', { dir: 'ltr', style: { overflowWrap: 'anywhere', fontSize: 12 } }, url),
+          hint(sessionLabels[session?.state || 'suspended'],
+            session?.checkedAt ? ' · ' + new Date(session.checkedAt).toLocaleTimeString() : ''),
+          line(session ? button(tr('Check sign-in', 'Проверить вход'), () => void cloudRequest({ action: 'cloud.check', url })) : null,
+            effective.browser.cloud && !effective.restricted && (!session || session.state === 'changed')
+              ? button(tr('Review again', 'Проверить заново'), () => startReview({ action: 'cloud.verify', url })) : null,
+            revoke('cloud', url)));
+      };
       const activityLabel = {
         'trust.permissions': tr('Permissions', 'Изменение прав'), 'trust.computer': tr('Mac action', 'Действие на Mac'),
         'trust.cloud': tr('Cloud sign-in', 'Вход в облаке'), 'trust.revoke': tr('Revocation', 'Отзыв прав'),
@@ -218,9 +242,18 @@
               'Используйте отдельный профиль на сервере Dots Cloud. Войдите там в аккаунт и добавьте точный адрес страницы в список на сервере. Локальные cookies и пароли останутся на этом устройстве.')),
             hint(tr('Each click or search filter requires a separate approval and an allowed control on the cloud host.',
               'Каждое нажатие или заполнение фильтра нужно разрешить на облачном сервере и отдельно подтвердить в Dots.')),
-            ...bot.cloudPages.map(url => h('div', { key: url, className: 'dots-card-head' },
-              h('span', { dir: 'ltr', style: { overflowWrap: 'anywhere' } }, url), revoke('cloud', url))),
+            ...bot.cloudPages.map(cloudEntry),
             effective.browser.cloud ? h(Fragment, null,
+              line(button(tr('Find pages on server', 'Найти страницы на сервере'), discover, effective.restricted)),
+              catalog ? h('div', { className: 'dots-trust-stack' },
+                hint(catalog.length ? tr('Select a page. Finding it does not grant access or verify sign-in.',
+                  'Выберите страницу. Поиск не подтверждает вход и не выдаёт доступ.')
+                  : tr('No matching pages. Check the server list, browser profile and domain permissions.',
+                    'Страниц нет. Проверьте список на сервере, профиль браузера и разрешённые домены.')),
+                ...catalog.map(url => h('button', { type: 'button', key: url, className: 'dots-btn dots-btn-sm',
+                  dir: 'ltr', style: { whiteSpace: 'normal', textAlign: 'start', height: 'auto', overflowWrap: 'anywhere' },
+                  disabled: busy, onClick: () => setPage(url) }, url))
+              ) : null,
               h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, tr('HTTPS page without query or fragment', 'HTTPS-страница без параметров и якоря')),
                 h('input', { className: 'dots-input', type: 'url', dir: 'ltr', value: page, autoComplete: 'off', disabled: busy, maxLength: 1024,
                   onChange: e => setPage(e.target.value), placeholder: 'https://example.org/home' })),
@@ -298,6 +331,14 @@
         setApps(result.apps);
         return tr('Available Mac apps', 'Доступные приложения Mac') + ' · ' + result.apps.length;
       });
+      const cloudRequest = (data, done) => operation(async () => {
+        const value = await store.api(path, { method: 'POST', body: { ...data, botId: bot.id, revision: bot.revision } });
+        if (data.action === 'cloud.discover' ? !Array.isArray(value.pages) : !value.session?.state) throw new Error();
+        done?.(value);
+        return data.action === 'cloud.discover'
+          ? tr('Pages found', 'Найдено страниц') + ' · ' + value.pages.length
+          : tr('Check complete. See the page status.', 'Проверка завершена. Посмотрите статус страницы.');
+      });
       const perform = data => operation(async () => {
         const request = await store.api(path, { method: 'POST', body: { ...data, botId: bot.id, revision: bot.revision } });
         if (data.action === 'revoke') {
@@ -341,6 +382,6 @@
           onChange: ev => { setSelected(ev.target.value); setNote(''); } },
           ...view.bots.map(row => h('option', { key: row.id, value: row.id }, row.name))) : null,
         busy || note ? h('div', { className: 'dots-hint', role: 'status' }, busy ? tr('Checking…', 'Проверяю…') : note) : null,
-        bot ? h(DotsTrustEditor, { key: bot.id + ':' + bot.revision, bot, host: view.host, tr, busy: busy || failed, perform, inspect, apps }) : null,
+        bot ? h(DotsTrustEditor, { key: bot.id + ':' + bot.revision, bot, host: view.host, tr, busy: busy || failed, perform, inspect, apps, cloudRequest }) : null,
         typeof DotsTrustVault === 'function' ? h(DotsTrustVault, { store, snap, t }) : null);
     }
