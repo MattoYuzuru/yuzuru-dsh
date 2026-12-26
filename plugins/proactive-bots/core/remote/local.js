@@ -69,6 +69,7 @@ export function createLocalAdapter(services, overrides = {}) {
       return { state: { ...state, detail } };
     };
     if (!bot) return unavailable(state.bots.length ? 'Бот недоступен. Выбери другого.' : 'Сначала создай бота в Dots.');
+    state.revision = bot.revision;
     if (strict && state.paused) throw new LocalFailure('paused');
     if (typeof getOptionalService(services.ctx, 'llm')?.prepareCall !== 'function') {
       return unavailable('Подключи модель в настройках Harness.');
@@ -181,6 +182,7 @@ export function createLocalAdapter(services, overrides = {}) {
     try {
       return await interruptible(signal, async () => {
         let { bot } = await selection(options, true);
+        if (options.revision !== undefined && options.revision !== bot.revision) throw new LocalFailure('choice');
         signal.throwIfAborted();
         job.botId = bot.id;
         // Cover media preparation too. The runner owns a separate run controller.

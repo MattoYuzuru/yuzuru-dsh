@@ -12,7 +12,7 @@ const errCode = error => typeof error?.code === 'string' ? error.code : 'failed'
 const now = () => Date.now();
 const emptyView = { bots: [], models: [], paused: true };
 const selection = view => ({ botId: view.botId, modelId: view.modelId, effort: view.effort });
-const sameChoice = (a, b) => a.botId === b.botId && a.modelId === b.modelId && a.effort === b.effort;
+const sameChoice = (a, b) => a.botId === b.botId && a.modelId === b.modelId && a.effort === b.effort && a.revision === b.revision;
 const mediaRef = value => value && ({
   file_id: value.file_id, file_size: value.file_size, width: value.width, height: value.height, duration: value.duration,
 });
@@ -282,7 +282,6 @@ export class TelegramRemote {
     this.#save({ waiting: this.#waiting.length });
     queued.ack = this.#deliver('<b>В очереди · ' + this.#waiting.length + ' из 3</b>\n\nОтвечу по порядку. /cancel остановит всё.',
       [[this.#button('Убрать из очереди', { action: 'drop', id })]], item.messageId, undefined, item.msg.messageId).catch(() => undefined);
-    await queued.ack;
   }
 
   #run(item) {
@@ -477,7 +476,7 @@ export class TelegramRemote {
       const media = await this.#api.media(msg, signal);
       if (msg.voice || msg.video_note) onStage('speech');
       const result = await cancellable(signal, () => this.adapter.ask({
-        ...selection(view), text, media, signal, requestId: job.id, channelId: this.#record.channelId,
+        ...selection(view), revision: view.revision, text, media, signal, requestId: job.id, channelId: this.#record.channelId,
         onProgress: progress, onStage, videoFrames: item.videoFrames,
       }));
       await stopIndicators();

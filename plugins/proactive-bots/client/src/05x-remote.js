@@ -90,6 +90,9 @@
         : !status.enabled ? tr('Off', 'Выключен') : !status.connected ? tr('Connecting', 'Подключение')
           : !status.ownerId ? tr('Pairing', 'Привязка') : status.running ? tr('Replying', 'Отвечает') : tr('Connected', 'Подключён');
       const stage = status?.enabled && !status.ownerId;
+      const efforts = { off: tr('Off', 'Выключено'), none: tr('None', 'Без рассуждения'), low: tr('Low', 'Низкая'),
+        medium: tr('Medium', 'Средняя'), high: tr('High', 'Высокая'), xhigh: tr('Very high', 'Очень высокая'),
+        minimal: tr('Minimal', 'Минимальная'), max: tr('Maximum', 'Максимальная') };
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
         h('div', { className: 'dots-card' },
           h('div', { className: 'dots-card-head' },
@@ -133,7 +136,10 @@
             row(button(tr('Allow this account', 'Разрешить доступ'), 'confirm', 'dots-btn-primary'))) : null,
           status?.ownerId ? hint(tr('Send /start. Choose a Dot with /bots, a model with /model and reasoning depth with /effort. Stop a reply with /cancel.',
             'Отправьте /start. Выберите бота через /bots, модель через /model и глубину рассуждения через /effort. Команда /cancel остановит ответ.')) : null,
-          status?.modelId ? hint([bots.find(item => item.id === status.botId)?.name, status.modelId, status.effort].filter(Boolean).join(' · ')) : null,
+          status?.modelId ? hint([bots.find(item => item.id === status.botId)?.name,
+            status.modelId === 'auto' ? tr('Automatic', 'Авто') : status.modelId,
+            status.effort === 'auto' ? null : efforts[status.effort] || status.effort,
+            status.queued ? tr('Queued ', 'В очереди ') + status.queued : null].filter(Boolean).join(' · ')) : null,
           status?.ownerId ? row(h(Switch, {
             checked: status.videoFrames, disabled: busy || status.running,
             label: tr('Include video frames', 'Анализировать кадры кружков'), onChange: () => void run('frames'),

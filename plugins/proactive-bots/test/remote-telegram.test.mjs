@@ -96,6 +96,7 @@ async function fixture(t, options = {}) {
       config: tune(config, models[0]), inputModalities: models[0].inputModalities,
       async *stream(input) {
         responses.push(input);
+        await options.beforeReply?.(input);
         yield { type: 'text-delta', text: 'Привет **мир** <опасно> & ' + token };
       },
     }),
@@ -490,4 +491,23 @@ test('queued media is blocked before download when permissions change. Retry can
   assert.ok(!api.log.some(row => row.method === 'getFile'));
   assert.equal(api.out.filter(m => m.text.includes('Сейчас пауза')).length, 2);
   assert.ok(!api.out.some(m => m.text.includes('late')));
+});
+
+test('three messages use the same Dots channel sequentially and keep each earlier answer', async t => {
+  const block = Promise.withResolvers();
+  let first = true;
+  const { connect, make, api, responses, get } = await fixture(t, {
+    beforeReply: () => { if (first) { first = false; return block.promise; } },
+  });
+  await connect();
+  api.queue.push(make('/model zai/glm-5.3-flash'), make('first-7'), make('second-8'), make('third-9'));
+  await until(async () => (await get()).queued === 2 && responses.length === 1);
+  assert.equal(responses.length, 1);
+  block.resolve();
+  await until(async () => (await get()).running === false);
+  assert.equal(responses.length, 3);
+  assert.doesNotMatch(JSON.stringify(responses[0]), /second-8|third-9/);
+  assert.match(JSON.stringify(responses[1]), /first-7/);
+  assert.match(JSON.stringify(responses[2]), /second-8/);
+  assert.equal(api.out.filter(m => m.text.includes('Привет')).length, 3);
 });
