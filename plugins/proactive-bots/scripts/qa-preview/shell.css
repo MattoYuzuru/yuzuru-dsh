@@ -1,0 +1,47 @@
+/* Stand-in DSH host tokens. The browser executes the unchanged plugin bundle. */
+:root {
+  color-scheme: light;
+  --dsw-alias-bg-base: #fff;
+  --dsw-alias-bg-layer-1: #f7f8fb;
+  --dsw-alias-bg-layer-2: #eef0f5;
+  --dsw-alias-bg-overlay: #14203155;
+  --dsw-alias-label-primary: #181d29;
+  --dsw-alias-label-secondary: #535d6f;
+  --dsw-alias-label-tertiary: #677384;
+  --dsw-alias-label-on-color: #fff;
+  --dsw-alias-label-primary-foreground: #fff;
+  --dsw-alias-border-l1: #888ea433;
+  --dsw-alias-border-l2: #888ea455;
+  --dsw-alias-border-l3: #888ea488;
+  --dsw-alias-state-business-primary: #3574ec;
+  --dsw-alias-state-error-primary: #e34747;
+  --dsw-alias-state-success-primary: #158455;
+  --dsw-alias-state-warn-primary: #c6841a;
+  --dsw-alias-state-warn-label: #ba7310;
+  --dsw-alias-card-fill: var(--dsw-alias-bg-base);
+  --dsw-specific-menu: var(--dsw-alias-bg-base);
+  --dsw-specific-input-major: var(--dsw-alias-bg-base);
+  --dsw-alias-interactive-bg-hover: #888ea425;
+  --dsw-alias-button-info-fill: #3574ec;
+  --dsw-alias-button-info-hover: #3269cc;
+  --dsw-alias-button-primary-fill: #3574ec;
+  --dsw-radius-sm: 5px;
+  --dsw-radius-md: 8px;
+  --dsw-radius-lg: 12px;
+  --dsw-radius-xl: 16px;
+  --dsw-font-family: system-ui, sans-serif;
+  --dsw-font-mono: ui-monospace, monospace;
+}
+:root.dark {
+  color-scheme: dark;
+  --dsw-alias-bg-base: #18191d;
+  --dsw-alias-bg-layer-1: #212328;
+  --dsw-alias-bg-layer-2: #303238;
+  --dsw-alias-label-primary: #f9f9fb;
+  --dsw-alias-label-secondary: #c4c6cf;
+  --dsw-alias-label-tertiary: #a7adbb;
+}
+body { margin: 0; background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-family); }
+#app { height: 100dvh; }
+.settings #app { max-width: 860px; padding: 20px; box-sizing: border-box; margin: auto; }
+.compact #app { max-width: 390px; margin: auto; outline: 1px solid var(--dsw-alias-border-l2); }

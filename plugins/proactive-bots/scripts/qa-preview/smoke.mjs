@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+/**
+ * Optional DOM integration smoke. This runs the actual plugin bundle in jsdom,
+ * with React, an in-process plugin runtime, real HTTP handlers and follow
+ * frames. Requires esbuild, react, react-dom and jsdom in argv[2]/node_modules.
+ * No browser, profile, port, credential or external model needed.
+ * node scripts/qa-preview/smoke.mjs /path/to/temporary/dependency-directory
+ */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Script } from 'node:vm';
+import { deps, routes, client, shellBundle, follow, dispose, runtime } from './host.mjs';
+
+const { JSDOM } = createRequire(join(deps, 'package.json'))('jsdom');
+const fatal = [];
+const requests = [];
+const stats = {};
+async function until(predicate, description) {
+  const end = performance.now() + 5500;
+  while (performance.now() < end) {
+    if (fatal.length) throw fatal[0];
+    const value = predicate();
+    if (value) return value;
+    await delay(15);
+  }
+  throw Error('Timed out waiting for ' + description);
+}
+function mount(query = '') {
+  const dom = new JSDOM('<div id="app"></div>', {
+    url: 'http://dots.test/' + query, pretendToBeVisual: true, runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  const d = w.document;
+  w.structuredClone = structuredClone;
+  w.Element.prototype.scrollIntoView = () => {};
+  w.addEventListener('error', e => fatal.push(e.error));
+  w.EventSource = class TestStream {
+    controller = new AbortController();
+    constructor() {
+      this.run().catch(e => fatal.push(e));
+    }
+    async run() {
+      for await (const frame of follow(this.controller.signal)) {
+        this.onmessage({ data: JSON.stringify(frame) });
+      }
+    }
+    close() { this.controller.abort(); }
+  };
+  w.fetch = async (input, init) => {
+    const request = new Request(new URL(input, w.location.href), init);
+    const path = new URL(request.url).pathname;
+    const route = routes.get(path);
+    if (!route) throw Error('missing test route ' + path);
+    const response = await route.fetch(request);
+    requests.push({ path, method: request.method, status: response.status });
+    return response;
+  };
+  for (const [filename, source] of [['shell.js', shellBundle], ['client.js', client]]) {
+    new Script(source, { filename }).runInContext(dom.getInternalVMContext());
+  }
+  return {
+    w, d, find: selector => d.querySelector(selector),
+    close() {
+      w.dispatchEvent(new w.Event('pagehide'));
+      w.close();
+    },
+  };
+}
+
+async function exerciseChat() {
+  const page = mount();
+  const { w, find, d } = page;
+  try {
+    const composer = await until(() => find('.dots-composer-input'), 'the composer');
+    const chooser = await until(() => find('.dots-model-chip'), 'model picker');
+    chooser.click();
+    const model = await until(() => [...d.querySelectorAll('[role=dialog] button')]
+      .find(b => b.textContent.includes('qwen3.8-flash')), 'configured Qwen model');
+    model.click();
+    await until(() => find('.dots-model-chip')?.textContent.includes('qwen3.8-flash'), 'pinned model');
+    stats.model = 'qwen3.8-flash';
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const paste = new w.Event('paste', { bubbles: true, cancelable: true });
+    const files = [new w.File([png], 'demo.png', { type: 'image/png' })];
+    Object.defineProperty(paste, 'clipboardData', { value: { files } });
+    composer.dispatchEvent(paste);
+    await until(() => find('img[alt="demo.png"]'), 'staged PNG');
+    stats.paste = paste.defaultPrevented;
+    const prompt = 'Проверь связь';
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(composer, prompt);
+    composer.dispatchEvent(new w.Event('input', { bubbles: true }));
+    await until(() => !find('.dots-send-dsh:not(.is-stop)')?.disabled, 'enabled send button');
+    const start = performance.now();
+    find('.dots-send-dsh:not(.is-stop)').click();
+    await until(() => d.body.textContent.includes(prompt), 'user bubble');
+    stats.echoMs = Math.round(performance.now() - start);
+    await until(() => d.body.textContent.includes('Проверка связи'), 'simulated assistant reply');
+    stats.replyMs = Math.round(performance.now() - start);
+    await until(() => !find('.dots-send-dsh.is-stop'), 'end of run');
+    const rows = await runtime.repository.listChatMessages('bot_prime');
+    assert.equal(rows.filter(m => m.role === 'user' && m.text === prompt).length, 1);
+    assert.equal(rows.find(m => m.role === 'user').attachments?.[0]?.name, 'demo.png');
+    assert.ok(find('.dots-md strong') || find('.dots-md b'), 'bold Markdown');
+    stats.attachment = 'persisted';
+  } finally { page.close(); }
+}
+
+async function exerciseRefresh() {
+  const page = mount('?lang=en');
+  try {
+    await until(() => page.find('.dots-model-chip')?.textContent.includes('qwen3.8-flash'), 'saved route after remount');
+    await until(() => page.d.body.textContent.includes('Проверка связи'), 'saved text after remount');
+    const img = await until(() => page.find('img[alt="demo.png"]'), 'saved image after remount');
+    assert.match(img.getAttribute('src'), /^(?:data:image\/png|\/api\/proactive-bots\/attachments)/);
+    stats.remount = true;
+  } finally { page.close(); }
+}
+
+async function exerciseSettings(lang) {
+  const page = mount('?settings&lang=' + lang);
+  try {
+    const section = await until(() => page.find('.dots-settings'), lang + ' settings');
+    const text = section.textContent;
+    assert.ok(text.length > 200 && !text.includes('settings.appearanceSection'));
+    if (lang === 'ru') assert.match(text, /[а-яё]{5}/i);
+    if (lang === 'en') assert.match(text, /[a-z]{5}/i);
+    stats[lang + 'Settings'] = true;
+  } finally { page.close(); }
+}
+
+try {
+  await exerciseSettings('ru');
+  await exerciseSettings('en');
+  await exerciseChat();
+  await exerciseRefresh();
+  assert.deepEqual(fatal, []);
+  assert.deepEqual(requests.filter(r => r.status >= 400), []);
+} catch (error) {
+  process.exitCode = 1;
+  console.error(error);
+} finally {
+  console.log(JSON.stringify({ kind: 'React/jsdom + simulated provider', ...stats,
+    requests: requests.length, failed: requests.filter(r => r.status >= 400) }));
+  await dispose();
+}

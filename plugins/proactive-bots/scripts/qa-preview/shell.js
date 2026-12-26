@@ -1,0 +1,105 @@
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+
+const params = new URLSearchParams(location.search);
+const lang = params.get('lang') === 'en' ? 'en' : 'ru';
+document.documentElement.lang = lang;
+for (const name of ['dark', 'compact', 'settings']) {
+  document.documentElement.classList.toggle(name, params.has(name));
+}
+window.__ModuleLoader__ = {
+  load(spec) {
+    const plugin = spec.factory(name => {
+      if (name === 'react') return React;
+      throw new Error('Missing host module ' + name);
+    });
+    const h = React.createElement;
+    const cleanups = [];
+    const slots = [];
+    const ctx = {
+      get(name) { return this[name]; },
+      effect(fn) { cleanups.push(fn()); },
+      slots: {
+        inject(name, factory) { cleanups.push(factory()); },
+        register(meta, component) {
+          slots.push({ meta, component });
+          return () => {};
+        },
+      },
+      locale: {
+        register() { return () => {}; },
+        bind() { return key => plugin.LOCALES[lang][key] ?? key; },
+      },
+    };
+    plugin.mountDots(ctx, (_, sinks) => {
+      const stream = new EventSource('/events');
+      stream.onmessage = event => {
+        const frame = JSON.parse(event.data);
+        if (frame.type === 'baseline') sinks.baseline(frame);
+        else sinks.update(frame);
+      };
+      stream.onerror = () => sinks.failed();
+      return () => stream.close();
+    });
+    const name = params.has('settings') ? 'settings.section' : 'main';
+    const root = createRoot(document.querySelector('#app'));
+    root.render(h(React.Fragment, null, ...slots
+      .filter(s => [name, 'shell.overlay'].includes(s.meta.name))
+      .map(({ meta, component }) => h(component, {
+        key: meta.id || meta.name, ...meta.inject(), t: ctx.locale.bind(meta.locale),
+      }))));
+    window.addEventListener('pagehide', () => {
+      root.unmount();
+      for (const fn of cleanups.reverse()) fn?.();
+    }, { once: true });
+  },
+};
+
+// No hardware access. Opt in to two silent Web Audio sources for device switching.
+if (params.has('devices')) {
+  const sources = ['Studio', 'Headset'].map(label => ({
+    kind: 'audioinput', label: 'QA ' + label, deviceId: 'demo-' + label,
+  }));
+  const devices = Object.assign(new EventTarget(), {
+    enumerateDevices: async () => sources,
+    async getUserMedia({ audio }) {
+      const deviceId = audio?.deviceId?.exact ?? audio?.deviceId?.ideal ?? sources[0].deviceId;
+      if (!sources.some(s => s.deviceId === deviceId)) throw new Error('Unknown preview input');
+      const context = new AudioContext();
+      const { stream } = context.createMediaStreamDestination();
+      const [track] = stream.getTracks();
+      track.getSettings = () => ({ deviceId });
+      const stop = track.stop.bind(track);
+      track.stop = () => { stop(); void context.close(); };
+      return stream;
+    },
+  });
+  Object.defineProperty(navigator, 'mediaDevices', { value: devices });
+}
+
+// Supply a QA-only image through the composer's actual file handler. No clipboard.
+if (params.has('photo')) {
+  const picker = document.createElement('button');
+  picker.textContent = 'QA · PNG';
+  picker.style.cssText = 'position:fixed;bottom:2px;left:2px;z-index:10000';
+  picker.onclick = () => {
+    const input = document.querySelector('input[type=file][accept*="image"]');
+    if (!input) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 480;
+    canvas.height = 270;
+    const ctx = canvas.getContext('2d');
+    for (const [index, color] of ['#0755dd', '#ee382f', '#078c39'].entries()) {
+      ctx.fillStyle = color;
+      ctx.fillRect(index * 160, 0, 160, 270);
+    }
+    canvas.toBlob(blob => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([blob], 'colors.png', { type: blob.type }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      picker.remove();
+    });
+  };
+  document.body.append(picker);
+}
