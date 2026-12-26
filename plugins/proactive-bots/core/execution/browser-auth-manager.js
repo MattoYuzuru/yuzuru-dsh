@@ -271,14 +271,14 @@ export class BrowserAuthManager {
     this._idleTimer.unref();
   }
 
-  async useProfile(id, fn, signal, onStopped, { visible = false } = {}) {
+  async useProfile(id, fn, signal, onStopped) {
     if (!id || this.cdpUrl || this._forgetting || this.profile.read()?.id !== id) throw new Error('Profile changed');
     this._users++;
     clearTimeout(this._idleTimer);
     try {
       signal?.throwIfAborted();
       if (!this.managed.endpoint) {
-        this._opening ??= this.openManagedChrome(onStopped, { automatic: true, background: !visible, id })
+        this._opening ??= this.openManagedChrome(onStopped, { automatic: true, background: true, id })
           .finally(() => { this._opening = null; });
         if (!await this._opening) throw new Error('Profile unavailable');
       }
@@ -289,6 +289,18 @@ export class BrowserAuthManager {
       this._users--;
       this._idle();
     }
+  }
+
+  // Existing sessions stay headless. Upgrade only for an explicitly permitted
+  // credential submission, and never close another operation's browser.
+  async visibleForRenewal(id, signal, onStopped) {
+    signal.throwIfAborted();
+    if (this.activeProfile !== id || this._forgetting || this.cdpUrl) return false;
+    if (!this.managed.current.background) return true;
+    if (this._users !== 1 || this._visits.size || this._logins.size) return false;
+    if (!await this.closeManagedChrome()) return false;
+    signal.throwIfAborted();
+    return this.openManagedChrome(onStopped, { automatic: true, id });
   }
 
   async forgetProfile() {
@@ -501,8 +513,10 @@ export class BrowserAuthManager {
     await Promise.all([this.managed.stop(), this._stopOperations()]);
   }
 
-  async _consumeIdentity(session, domain, consume, ifMissing) {
-    const { cookies } = await session.send('Network.getCookies', { urls: [`https://${domain}`] });
+  async _consumeIdentity(session, domain, consume, ifMissing, destination) {
+    const urls = [`https://${domain}`];
+    if (destination && URL.parse(destination)?.origin === urls[0]) urls.push(destination);
+    const { cookies } = await session.send('Network.getCookies', { urls });
     const rows = activeCookies(cookies ?? [], domain).map(c => [c.name, c.domain, c.path || '/', c.value]);
     if (!rows.length) {
       if (ifMissing) return ifMissing();
@@ -561,10 +575,7 @@ export class BrowserAuthManager {
       throw new Error('cdp_not_configured: set Integrations -> Browser Automation -> CDP endpoint URL in Dots Settings');
     }
 
-    const endpoint = this.cdpUrl;
-    const base = new URL(endpoint);
-    if ((base.protocol !== 'https:' && !(base.protocol === 'http:' && canonicalCdpHost(base.hostname) === 'loopback'))
-      || base.username || base.password || base.search || base.hash) throw new Error('Invalid CDP endpoint');
+    const endpoint = this._localEndpoint();
     const opts = { redirect: 'error', signal: AbortSignal.timeout(10000) };
     let target = null;
     let createRes = await this.fetchImpl(`${endpoint}/json/new?about:blank`, { ...opts, method: 'PUT' });
@@ -582,7 +593,7 @@ export class BrowserAuthManager {
     }
     let session;
     try {
-      if (endpoint !== this.cdpUrl) throw new Error('CDP endpoint changed');
+      if (endpoint !== this._localEndpoint()) throw new Error('CDP endpoint changed');
       const wsUrl = this._validateCdpWebSocketUrl(rawWsUrl);
       if (new URL(wsUrl).pathname !== `/devtools/page/${targetId}`) throw new Error('CDP target mismatch');
       session = new MinimalCdpSession(wsUrl, { WebSocketImpl: this.WebSocketImpl });
@@ -1003,7 +1014,14 @@ export class BrowserAuthManager {
         throw new Error();
       }
       controller.signal.addEventListener('abort', close, { once: true });
-      login.timer = setTimeout(() => void this.cancelHitlLogin({ domain }), 10 * 60 * 1000);
+      login.timer = setTimeout(() => {
+        if (this._logins.get(domain) !== login) return;
+        void this.cancelHitlLogin({ domain });
+        const status = this.sealedVault?.getSitePublic?.(domain)?.sessionStatus;
+        if (['temporary_pending', 'hitl_pending'].includes(status?.method)) {
+          try { this.sealedVault.recordSessionStatus(domain, { authenticated: false, method: 'cancelled' }); } catch {}
+        }
+      }, 10 * 60 * 1000);
       login.timer.unref();
       this.sealedVault?.recordSessionStatus(domain, {
         authenticated: false, method: this.managed.endpoint ? 'temporary_pending' : 'hitl_pending', cookieCount: 0, error: null,

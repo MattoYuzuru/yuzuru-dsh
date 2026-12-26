@@ -139,7 +139,7 @@ export async function readLmsPage(auth, { host, request, signal, verify, redacto
       const aborted = () => done.resolve({ ok: false, code: 'ABORTED' });
       const allowed = async () => {
         signal.throwIfAborted();
-        return await auth._consumeIdentity(session, host, verify) === true && !signal.aborted;
+        return await auth._consumeIdentity(session, host, verify, undefined, url) === true && !signal.aborted;
       };
       const intercept = async params => {
         const { requestId, resourceType, request: page, responseStatusCode: status, responseHeaders } = params;

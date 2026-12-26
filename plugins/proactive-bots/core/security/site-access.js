@@ -57,8 +57,10 @@ export class SiteAccess {
     this.s = services;
     if (services.browserAuth?.profile) services.browserAuth.mayStart = () => !services.killSwitch?.isGlobalPaused?.();
     this.active = new Set();
+    this.stale = new Set();
     this.pendingGrants = new Set();
     const stopVault = services.sealedVault?.onAccessChange?.((host, botId) => {
+      for (const key of this.stale) if (key.startsWith(host + '/')) this.stale.delete(key);
       for (const job of [...this.active, ...this.pendingGrants]) {
         if (job.host === host && (!botId || job.botId === botId)) job.controller.abort();
       }
@@ -199,7 +201,7 @@ export class SiteAccess {
         assertBrowserScope(bot, domain, 'local');
         const grant = this._grant(bot, domain);
         if (!grant) continue;
-        const state = grant.profile ? browserAuth.activeProfile === grant.profile ? 'ready'
+        const state = this.stale.has(domain + '/' + grant.id) ? 'renew' : grant.profile ? browserAuth.activeProfile === grant.profile ? 'ready'
           : !browserAuth.cdpUrl && browserAuth.profile.read()?.id === grant.profile ? 'sleeping' : 'renew'
           : localEndpoint(browserAuth) ? 'ready' : 'renew';
         result.push({ domain, scope: grant.scope, state, savedLogin: site.hasSecret,
@@ -226,9 +228,10 @@ export class SiteAccess {
     let active = false;
     if (grant) {
       this.s.killSwitch?.assertCanRun(caller);
-      if (grant.profile && !localEndpoint(this.s.browserAuth)) {
+      if (grant.profile && grant.profile !== this.s.browserAuth.activeProfile) {
         const info = (await this.grantedSites(caller)).find(s => s.domain === domain);
         if (info?.state === 'sleeping') return { ...info, action, authenticated: false, needsRenewal: false };
+        return { domain, action, scope: 'none', authenticated: false, needsRenewal: true };
       }
       try {
         active = await this.s.browserAuth.withSessionIdentity(domain, material =>
@@ -366,6 +369,7 @@ export class SiteAccess {
       if (raw?.code !== 'AUTH_REQUIRED' || !raw.expired || steps.length || !grant.renewal
         || grant.renewal !== auth.formPolicy(host) || !vault.matchesFormLogin(host, grant.identity, grant.renewal)
         || (grant.renewedAt && Date.now() - Date.parse(grant.renewedAt) < 60_000)) return raw;
+      if (!await auth.visibleForRenewal(grant.profile, signal, changed)) return raw;
       const before = await fingerprint();
       if (!current() || (before && before !== grant.identity)) return { ok: false, code: 'SESSION_CHANGED' };
       const login = await auth.autoLoginWithSealedSecret({ domain: host, signal, renewal: grant });
@@ -374,7 +378,7 @@ export class SiteAccess {
       const next = await fingerprint();
       if (!current() || !vault.renewSiteAccess(host, grant, next)) return { ok: false, code: 'SESSION_CHANGED' };
       return run(next);
-    }, signal, changed, { visible: Boolean(grant.renewal) });
+    }, signal, changed);
   }
 
   async _visit({ bot, u, channel, grant, signal, steps = [], approvalId = null, lms = null }) {
@@ -418,11 +422,16 @@ export class SiteAccess {
             ? this._profileVisit({ host, grant, signal: combined, run, steps }) : run(grant?.identity));
         } catch { raw = { ok: false }; }
       }
-      if (combined.aborted) return { ok: false, code: 'ABORTED' };
+      if (combined.aborted) return { ok: false, code: ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'].includes(raw?.code) ? raw.code : 'ABORTED' };
       const current = await this.s.repository.getBot(botId);
       assertBrowserScope(current, host, channel);
       if (current.createdAt !== bot.createdAt || (grant && this._grant(current, host)?.id !== grant.id)) {
         return { ok: false, code: 'ABORTED' };
+      }
+      if (grant) {
+        const key = host + '/' + grant.id;
+        if (raw?.ok) this.stale.delete(key);
+        else if (['AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'SESSION_CHANGED'].includes(raw?.code)) this.stale.add(key);
       }
       if (lms && (!this.s.lmsConnector?.enabled || this.s.lmsConnector.domain !== host)) return { ok: false, code: 'ABORTED' };
       const result = lms && raw?.ok

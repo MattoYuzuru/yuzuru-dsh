@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { existsSync, statSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
@@ -75,8 +76,14 @@ function sandbox(t) {
             if (params.expression.includes('setVal(passEl')) {
               if (state.challenge) return reply({ result: { value: { filled: false, code: 'CAPTCHA_REQUIRED' } } });
               assert.equal(params.contextId, 7);
+              if (state.form) {
+                const { context, submitted } = state.form;
+                const value = runInNewContext(params.expression, context);
+                if (!submitted()) return reply({ result: { value } });
+              }
               state.value = randomUUID();
               state.submits++;
+              state.http = 200;
               return reply({ result: { value: { filled: true } } });
             }
             return reply({ result: { value: { href: url, text: '' } } });
@@ -147,6 +154,7 @@ test('restart and idle retain a signed profile, scope and identity without launc
   assert.ok(!readFileSync(f.vault.vaultPath, 'utf8').includes(f.value));
   f.value = randomUUID();
   assert.equal((await f.read()).code, 'SESSION_CHANGED');
+  assert.equal((await f.sites.grantedSites(botId))[0].state, 'renew');
   assert.equal((await f.sites.manageProfile('forget')).ok, true);
   assert.ok(!existsSync(opts.cwd));
   assert.deepEqual(f.vault.siteAccess(domain), []);
@@ -168,7 +176,8 @@ test('one visible re-login renews a missing session. Never substitute a differen
   f.value = '';
   assert.equal((await f.read()).text, 'Ready');
   assert.equal(f.submits, 2);
-  assert.ok(!f.launches[1].args.includes('--headless'));
+  assert.ok(f.launches[1].args.includes('--headless'));
+  assert.ok(!f.launches[2].args.includes('--headless'));
   assert.equal(f.vault.siteAccess(domain)[0].id, grant.id);
   assert.notEqual(f.vault.siteAccess(domain)[0].identity, grant.identity);
   f.value = '';
@@ -314,4 +323,72 @@ test('wipe interrupts a renewed profile before submission and grants no future w
   assert.deepEqual(await f.sites.grantedSites(botId), []);
   assert.equal((await f.read()).code, 'SITE_GRANT_REQUIRED');
   assert.equal(f.launches.length, 1);
+});
+
+test('the actual isolated login function fills a single visible form, rejects ambiguous inputs, and retries one LMS 401', async t => {
+  const f = sandbox(t);
+  await f.open();
+  let submitted = 0, filled = 0, ambiguous = false;
+  const form = {
+    method: 'post', action: 'https://' + domain + '/login', target: '',
+    querySelector() { return { form, hasAttribute: () => false, click() { submitted++; } }; },
+  };
+  class Input {
+    constructor(type) { this.form = form; this.type = type; }
+    set value(v) { this.v = v; filled++; }
+    get value() { return this.v; }
+    dispatchEvent() {}
+    checkVisibility() { return true; }
+  }
+  const user = new Input('email'), pass = new Input('password');
+  const context = {
+    URL, location: new URL(url), Event, HTMLInputElement: Input, HTMLElement: Input,
+    document: {
+      URL: url, body: {}, querySelector: () => null,
+      querySelectorAll: selector => selector === 'input[type="password"]'
+        ? ambiguous ? [pass, new Input('password')] : [pass] : [user],
+    },
+  };
+  f.form = { context, submitted: () => submitted > f.submits };
+  await f.password();
+  assert.equal(submitted, 1);
+  assert.equal(filled, 2);
+  assert.ok(pass.value === f.secret);
+  f.http = 401;
+  f.payload = { courses: [{ name: 'Neural networks', grade: 9 }] };
+  const response = await f.lms({ action: 'performance' });
+  assert.equal(response.data.courses[0].grade, 9);
+  assert.equal(submitted, 2);
+  assert.equal(filled, 4);
+  ambiguous = true;
+  const denied = await f.auth.autoLoginWithSealedSecret({ domain, settleMs: 1 });
+  assert.equal(denied.code, 'UNTRUSTED_FORM_ACTION');
+  assert.equal(submitted, 2);
+  assert.equal(filled, 4);
+});
+
+test('owner profile buttons use only the trusted command and require a second click before deleting', async () => {
+  const ui = { h: () => ({}), dotsText: (_, en) => en, Fragment: 'fragment' };
+  runInNewContext(readFileSync(new URL('../client/src/05d-site-access.js', import.meta.url), 'utf8'), ui);
+  const calls = [], buttons = {};
+  const owner = {
+    view: { configured: { chrome: { available: true, canPersist: true, persistent: false } } },
+    button: (label, fn) => { buttons[label] = fn; },
+    store: { api: (url, opts) => { calls.push({ url, ...opts }); return { result: { ok: true } }; } },
+  };
+  let armed;
+  const render = () => ui.DedicatedChrome({ owner, armed, setArmed: v => { armed = v; } });
+  render();
+  assert.equal(calls.length, 0);
+  await buttons['Create saved profile']();
+  owner.view.configured.chrome.persistent = true;
+  render();
+  await buttons['Open window']();
+  await buttons['Remove profile']();
+  assert.equal(calls.length, 2);
+  render();
+  await buttons['Confirm profile removal']();
+  assert.deepEqual(calls.map(c => c.body.operation), ['enable', 'open', 'forget']);
+  assert.ok(calls.every(c => c.url === '/api/proactive-bots/trust' && c.method === 'POST'
+    && c.body.action === 'browser_profile' && Object.keys(c.body).length === 2));
 });

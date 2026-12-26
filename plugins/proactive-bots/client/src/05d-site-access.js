@@ -250,8 +250,8 @@
             { value: 'cloud', label: tr('Cloud', 'Облако') },
           ] }),
           h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } },
-            cloud ? tr('Public pages only. The same Dot and domains must be enabled in Dots Cloud.',
-              'Только публичные страницы. В Dots Cloud нужно разрешить того же бота и те же домены.')
+            cloud ? tr('For signed-in reads, configure a separate cloud profile in the Dot permissions.',
+              'Для чтения после входа настройте отдельный облачный профиль в разделе прав бота.')
             : tr('Without a browser connection Dots can read public page text without scripts or cookies.',
               'Без подключения к браузеру Dots может прочитать текст публичной страницы без скриптов и cookies.')),
           cloud && !canCloud ? h('div', { className: 'dots-hint' },
@@ -347,7 +347,9 @@
         !sites.length && view ? h('div', { className: 'dots-hint' }, t('auth.vaultEmpty')) : null,
         ...sites.map(site => h('details', { key: site.siteId, className: 'dots-auth-card' },
           h('summary', { style: { cursor: 'pointer', overflowWrap: 'anywhere' } }, site.domain, ' · ',
-            site.sessionActive ? tr('Session detected', 'Сессия найдена') : site.hasSecret ? t('auth.statusSaved') : t('auth.statusExpired'),
+            site.sessionActive && site.sessionStatus?.method?.startsWith('persistent_') && !view?.configured?.chrome?.running
+              ? tr('Saved · checked on use', 'Вход сохранён · проверим при запросе')
+              : site.sessionActive ? tr('Session detected', 'Сессия найдена') : site.hasSecret ? t('auth.statusSaved') : t('auth.statusExpired'),
             site.grants.length ? ' · ' + site.grants.length : ''),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 } },
             site.label !== site.domain ? h('strong', null, site.label) : null,

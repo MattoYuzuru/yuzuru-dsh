@@ -234,10 +234,10 @@ export async function visitSite(manager, {
   const send = (method, params) => browser.send(method, params, sessionId);
   const tab = (method, params) => { check(); return send(method, params); };
   let failure = 'CDP_ERROR';
-  const verify = async () => {
+  const verify = async (target = url) => {
     if (authenticated) {
       failure = 'SESSION_CHANGED';
-      if (await manager._consumeIdentity({ send: tab }, hostname, verifySessionIdentity) !== true) throw new Error('Session changed');
+      if (await manager._consumeIdentity({ send: tab }, hostname, verifySessionIdentity, undefined, target) !== true) throw new Error('Session changed');
       failure = 'CDP_ERROR';
     }
     check();
@@ -279,7 +279,7 @@ export async function visitSite(manager, {
           || (frame.securityOrigin && frame.securityOrigin !== origin)) return { ok: false, code: 'UNTRUSTED_REDIRECT' };
         const { executionContextId } = await tab('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'dots-site' });
         if (!Number.isInteger(executionContextId) || executionContextId <= 0) return { ok: false, code: 'UNSUPPORTED_PAGE' };
-        await verify();
+        await verify(frame.url);
         if (guard.loading) continue;
         const reply = await tab('Runtime.callFunctionOn', {
           executionContextId, functionDeclaration: inspectPage.toString(),
