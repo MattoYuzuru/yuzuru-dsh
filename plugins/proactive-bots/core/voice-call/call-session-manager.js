@@ -1475,18 +1475,28 @@ export class CallSessionManager {
           }
         });
       },
-    }).catch(() => {
-      // An interrupted stream must never send a fabricated tool receipt.
-      const partial = session.activeTurnId === finalTurnId ? session.activeTurnSpokenText.trim() : '';
-      return { aborted: fastAc.signal.aborted, clauses: [], failed: true, spokenText: partial ||
-        (session.language === 'ru' ? 'Не удалось получить ответ. Повтори, пожалуйста.' : 'I could not get a reply. Please try again.') };
-    });
+    }).catch(() => ({ failed: true }));
 
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
     }
     if (fastAc.signal.aborted || session.turnIndex !== currentTurnIndex) {
       return { callId, turnId: finalTurnId, aborted: true, text: transcript, spokenText: '' };
+    }
+    if (fastResult.failed || fastResult.aborted) {
+      // The provider failed after it may already have sent caption/audio
+      // fragments. Cancel queued synthesis and replace the partial caption.
+      // Do not turn either the fragment or the retry hint into a saved answer.
+      fastAc.abort();
+      if (session.activeFastController === fastAc) session.activeFastController = null;
+      session.ttsRouter.discardTurn?.(callId, finalTurnId);
+      this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: '' });
+      session.browserReceipt = null;
+      session.incompleteReply = true;
+      this._finishPlayback(session, finalTurnId);
+      const retry = session.language === 'ru' ? 'Ответ прервался. Повтори, пожалуйста.' : 'The reply was interrupted. Please try again.';
+      this._emit('call.fast.delta', { callId, turnId: finalTurnId, fullText: retry, done: true, failed: true });
+      return { callId, turnId: finalTurnId, failed: true, aborted: !!fastResult.aborted, text: transcript, spokenText: retry, deepSpawned, deepPromise };
     }
     if (fastResult.spokenText) {
       session.activeTurnSpokenText = fastResult.spokenText;
@@ -1552,6 +1562,7 @@ export class CallSessionManager {
         callId, turnId: finalTurnId, fullText: safeAnswer, done: true,
         playbackPending: session.audioStarted && !ttsError && session.playbackDrained !== finalTurnId,
       });
+      session.incompleteReply = false;
       session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
       session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString() });
     }
@@ -1617,7 +1628,7 @@ export class CallSessionManager {
           chatDraft: true, conversationHistory: session.conversationHistory,
           policy: session.routingPolicy, fastOverride: session.fastOverride, signal: ac.signal,
         });
-        if (draft.aborted || draft.policyUnavailable || draft.freeOnlyUnavailable ||
+        if (draft.aborted || draft.failed || draft.policyUnavailable || draft.freeOnlyUnavailable ||
             draft.route?.provider === 'deterministic-fallback' || draft.control?.track === 'action') {
           throw new Error('No draft available');
         }
@@ -1625,7 +1636,7 @@ export class CallSessionManager {
       } else if (command.source === 'summary') {
         const turns = session.fullTranscript.filter(t => !t.callCommand);
         if (turns.length) note = await this._summarizeCall({ ...session, fullTranscript: turns }, ac.signal);
-      } else {
+      } else if (!session.incompleteReply || !['assistant', 'last'].includes(command.source)) {
         note = noteFromTranscript(command, session.fullTranscript);
       }
       if (!active()) return { callId, turnId, aborted: true };

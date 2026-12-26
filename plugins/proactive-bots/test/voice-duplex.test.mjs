@@ -612,3 +612,24 @@ test('partial voice registration releases surviving routes and permits a clean r
   assert.equal(active.size,0);
   assert.deepEqual(released.slice(3), ['state','engines','control','audio-chunk','start']);
 });
+
+test('a failed follow-up cannot save either the cutoff or a stale previous answer', async t => {
+  const { post, repository, frames, inputs } = await setup(t, {
+    fast: async function* ({ turnId }) {
+      if (turnId !== 'cutoff') { yield quick; return; }
+      yield '{"track":"fast_only"}\nНеоконченная фраза. Я ещё не проверил все';
+      throw new Error('incomplete');
+    },
+  });
+  assert.equal((await post('Что нового?', 'first')).failed, undefined);
+  const failure = await post('Расскажи подробнее', 'cutoff');
+  assert.equal(failure.failed, true);
+  assert.match(failure.spokenText, /прервался/);
+  const done = frames('call.fast.delta').filter(event => event.turnId === 'cutoff' && event.done);
+  assert.deepEqual(done.map(event => event.fullText), [failure.spokenText]);
+  assert.equal((await post('Сохрани последний ответ в чат', 'stale')).noteSaved, false);
+  assert.equal((await repository.listChatMessages('one')).length, 0);
+  await post('Повтори', 'recovered');
+  assert.equal((await post('Сохрани последний ответ в чат', 'save')).noteSaved, true);
+  assert.doesNotMatch(JSON.stringify(inputs.at(-1).messages), /Неоконченная|прервался/);
+});

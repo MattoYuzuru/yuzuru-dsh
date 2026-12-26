@@ -643,6 +643,15 @@
       };
 
       const handleUiRequest = result => {
+        if (result?.failed && result.turnId) {
+          // A provider can terminate after audio has already reached the client.
+          // Cancel only that turn, without reporting a user interruption.
+          if (lastPlayedTurnIdRef.current === result.turnId) playbackRef.current?.stopImmediate();
+          const stale = abortedTurnIdsRef.current;
+          stale.add(result.turnId);
+          if (stale.size > 64) stale.delete(stale.values().next().value);
+          return;
+        }
         if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
         if (result?.uiRequest === 'review_window') {
           if (typeof DotsDiveShare !== 'function') {

@@ -236,13 +236,6 @@ const BENIGN_FINISH_KINDS = new Set([
   'completed',
   'complete',
   'success',
-  'length',
-  'max_tokens',
-  'max-tokens',
-  'tool_calls',
-  'tool-calls',
-  'tool_use',
-  'tool-use',
 ]);
 
 function scrubErrorText(raw, redactor = null) {
@@ -636,10 +629,6 @@ export class DualBrainOrchestrator {
         signal,
       })) {
         signal?.throwIfAborted?.();
-        if (chunk?.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
-          yield chunk.text;
-          continue;
-        }
         if (chunk?.type === 'error') {
           const failObj = chunk.error ?? chunk.failure ?? chunk;
           const rawMsg = failObj?.message || (typeof failObj === 'string' ? failObj : 'DSH stream error');
@@ -649,17 +638,21 @@ export class DualBrainOrchestrator {
           err.streamFailure = true;
           throw err;
         }
-        if (chunk?.type === 'finish') {
+        // This is a text-only stream. A token limit, tool request or moderation
+        // stop cannot complete an answer, even after several spoken clauses.
+        if (chunk?.type === 'finish' || chunk?.stopReason != null || chunk?.finishReason != null) {
           const reason = chunk.reason && typeof chunk.reason === 'object' ? chunk.reason : null;
-          const kind = String(reason?.kind ?? '').trim().toLowerCase();
-          const failure = reason?.failure && typeof reason.failure === 'object' ? reason.failure : null;
-          if (signal?.aborted || kind === 'abort' || kind === 'aborted' || kind === 'cancelled') {
+          const kinds = [reason?.kind ?? (reason ? '' : chunk.reason), chunk.stopReason, chunk.finishReason]
+            .map(value => String(value?.kind ?? value ?? '').trim().toLowerCase());
+          const kind = kinds.find(value => !BENIGN_FINISH_KINDS.has(value));
+          const failure = reason?.failure || chunk.failure || chunk.error;
+          if (signal?.aborted || ['abort', 'aborted', 'cancelled', 'canceled'].includes(kind)) {
             const abortErr = new Error(scrubErrorText(failure?.message || 'DSH stream aborted', this.redactor));
             abortErr.name = 'AbortError';
             abortErr.code = failure?.code || 'ABORTED';
             throw abortErr;
           }
-          if (failure || (kind && !BENIGN_FINISH_KINDS.has(kind))) {
+          if (failure || kind) {
             const rawMsg = failure?.message
               || reason?.message
               || `DSH stream finished with failure (${failure?.code || kind || 'unknown'})`;
@@ -670,6 +663,9 @@ export class DualBrainOrchestrator {
             err.streamFailure = true;
             throw err;
           }
+        }
+        if (chunk?.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
+          yield chunk.text;
         }
       }
     } catch (err) {
