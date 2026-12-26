@@ -143,13 +143,14 @@ export class AutoMemoryIngestor {
           let target = this.sqliteStore.getEntityRaw(id);
           if (!target || (target.status === 'retracted' && explicit)) {
             target = this.dendrem.upsertEntity({
-              id, ...labels, kind: f.kind || 'observation', summary: summaryText,
+              id, ...labels, validFrom: nowIso, kind: f.kind || 'observation', summary: summaryText,
               canonicalName: clip(this._scrub(f.canonicalName || summaryText), 120),
               attributes: { autoFact: true }, provenance: [provenance],
             }, options);
           }
           const result = this.dendrem.upsertEdge({
-            ...labels, fromEntityId: user.id, toEntityId: target.id, relation, summaryText,
+            // Use one timestamp for the source and trigger eligibility, even across a clock tick.
+            ...labels, validFrom: nowIso, fromEntityId: user.id, toEntityId: target.id, relation, summaryText,
             exclusivityKey: explicit ? f.exclusivityKey : null,
             polarity: f.polarity || 'positive', confidence: explicit ? 0.95 : 0.65,
             weight: explicit ? 0.9 : 0.6, provenance,

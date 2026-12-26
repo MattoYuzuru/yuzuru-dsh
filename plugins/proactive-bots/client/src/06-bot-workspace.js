@@ -1625,6 +1625,36 @@
             }))));
     }
 
+    function DotsReminderList({ store, botId, items, t }) {
+      const [busy, setBusy] = useState(null);
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const cancel = async item => {
+        if (busy) return;
+        setBusy(item.id);
+        try {
+          await store.cancelReminder(botId, item);
+          store.showToast(tr('Reminder cancelled', 'Напоминание отменено'), 'success');
+        } catch {
+          store.showToast(tr('Check the current reminder list.', 'Проверьте актуальный список напоминаний.'), 'error');
+        } finally { setBusy(null); }
+      };
+      return h('details', { className: 'dots-profile-block' },
+        h('summary', { style: { cursor: 'pointer' } },
+          tr('Topic reminders', 'Напоминания по теме'), items.length ? ' · ' + items.length : ''),
+        h('p', { className: 'dots-hint' }, tr(
+          'Shown in a reply when you return to the topic. For example, “When we discuss Japan, remind me to check my passport.”',
+          'Появятся в ответе, когда вы вернётесь к теме. Например, «Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт».')),
+        ...items.map(item => h('div', { key: item.id, style: { marginTop: 10, overflowWrap: 'anywhere' } },
+          h('div', null, item.text),
+          h('div', { className: 'dots-card-head', style: { flexWrap: 'wrap', marginTop: 5 } },
+            h('span', { className: 'dots-hint', title: new Date(item.expiresAt).toLocaleString(detectLocaleLang(t)) },
+              item.explicit ? tr('Requested', 'По просьбе') : tr('Inferred', 'Из беседы'),
+              tr(' · until ', ' · до '), new Date(item.expiresAt).toLocaleDateString(detectLocaleLang(t))),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: Boolean(busy),
+              'aria-label': tr('Cancel reminder · ', 'Отменить напоминание · ') + item.text,
+              onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
+    }
+
     function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t }) {
       const [layer, setLayer] = useState('working_core');
       const [soulText, setSoulText] = useState(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
@@ -1681,6 +1711,7 @@
       };
 
       return h('div', { className: 'dots-profile-stack' },
+        h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [], t }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('config.soulTitle')),

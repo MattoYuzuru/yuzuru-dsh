@@ -7,6 +7,7 @@
  */
 
 import fs from 'node:fs';
+import { listContextualReminders } from '../governor/contextual-reminders.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
 import { resolveChatReply, chatExtras, normalizeChatPrompt, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import os from 'node:os';
@@ -711,6 +712,12 @@ export class ProactiveBotsHttpController {
     }
   }
 
+  async _activeReminders(botId) {
+    const { repository, memoryIngestor, sqliteStore, dendrem } = this.services;
+    const bot = await repository.getBot(botId);
+    return listContextualReminders({ bot, store: sqliteStore, dendrem, now: memoryIngestor?.clock?.() });
+  }
+
   async handleMemory(request) {
     try {
       const url = new URL(request.url, 'http://dsh.internal');
@@ -807,9 +814,26 @@ export class ProactiveBotsHttpController {
         const postcards = typeof this.services.dreamer?.listPostcards === 'function'
           ? this.services.dreamer.listPostcards(16)
           : [];
+        if (scope === 'bot_memory' && botId) res.reminders = await this._activeReminders(botId);
         return jsonOk({ ...res, snapshots, postcards });
       }
       const body = await readJsonBody(request);
+      if (body.action === 'cancel_reminder') {
+        const { botId, id, expiresAt } = body;
+        if (typeof botId !== 'string' || !SAFE_BOT_ID_RE.test(botId) || typeof id !== 'string' || !expiresAt) {
+          throw new ValidationError('Select an active reminder');
+        }
+        // Rechecking the expiry prevents stale UI from cancelling a re-armed reminder.
+        const items = await this._activeReminders(botId);
+        const live = this.services.sqliteStore.getProspectiveTrigger(id);
+        if (!items.some(item => item.id === id && item.expiresAt === expiresAt)
+          || live?.botId !== botId || live.status !== 'armed' || live.expiresAt !== expiresAt) {
+          throw new ValidationError('Reminder changed or no longer active');
+        }
+        this.services.sqliteStore.updateProspectiveTriggerStatus(id, 'cancelled');
+        this.services.eventBus?.publish?.('memory/updated', { botId });
+        return jsonOk({ cancelled: true });
+      }
       if (body.action === 'list_snapshots') {
         const rawSnapshots = typeof this.services.dreamer?.listSnapshots === 'function'
           ? this.services.dreamer.listSnapshots(16)

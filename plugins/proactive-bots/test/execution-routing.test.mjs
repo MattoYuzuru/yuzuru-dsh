@@ -62,7 +62,8 @@ test('fast answer skips CLI and empty Ollama, then a strong tier can use another
   const fast = router.resolveRoute({ ...t0, prompt: 'Hi!' }).selected;
   assert.equal(fast.billingTier, 'flat_subscription');
   assert.equal(isExternalCliProvider(fast.provider), false);
-  assert.equal(fast.reasoningEffort, 'off');
+  // Some fast adapters (e.g. Z.AI GLM 5.3) have no off mode.
+  assert.equal(fast.reasoningEffort, router.findModel(fast.provider, fast.model).efforts.includes('off') ? 'off' : 'low');
   const deep = router.resolveRoute({ ...t2, prompt: 'Debug the root cause', taskDomain: 'coding', requireExactTier: true }).selected;
   assert.ok(router.findModel(deep.provider, deep.model).capabilityTiers.includes(t2.tier));
   assert.equal(deep.reasoningEffort, 'high');

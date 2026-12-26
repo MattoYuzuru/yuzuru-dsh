@@ -144,6 +144,23 @@ function completed(tokens, reminder) {
   return tokens.includes(IRREGULAR.get(verb) ?? regular);
 }
 
+// Owner UI projection. No prompts, cookies, unfiltered graph payloads or internal flags.
+export function listContextualReminders({ store, dendrem, bot, now = new Date() }) {
+  if (!bot?.id || !store?.listArmedProspectiveTriggers || !dendrem) return [];
+  const requester = memoryRequester(bot);
+  const items = [];
+  for (const trigger of store.listArmedProspectiveTriggers({ botId: bot.id })) {
+    if (trigger.payload?.kind !== KIND || trigger.linkedEdgeIds?.length !== 1
+        || !(Date.parse(trigger.expiresAt) > now.getTime())) continue;
+    const edge = store.getEdgeRaw(trigger.linkedEdgeIds[0]);
+    if (!eligible(edge, requester, dendrem, now) || edge.revokedBy || Date.parse(edge.validTo) <= now.getTime()) continue;
+    const parsed = parseReminder(edge.summaryText);
+    if (!parsed) continue;
+    items.push({ id: trigger.id, expiresAt: trigger.expiresAt, explicit: parsed.explicit, text: parsed.summary });
+  }
+  return items.sort((a, b) => a.expiresAt.localeCompare(b.expiresAt));
+}
+
 function classify(text) {
   const input = userStatements(text);
   const clauses = input.split(/(?<=[.!?])\s+|[\n;]+/u).map(clause => {

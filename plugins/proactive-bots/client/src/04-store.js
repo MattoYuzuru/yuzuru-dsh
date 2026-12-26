@@ -187,6 +187,7 @@
           memory: {
             lifeGraphHits: [],
             botRecordsByBotId: {},
+            remindersByBotId: {},
             snapshots: [],
             postcards: [],
           },
@@ -2749,6 +2750,9 @@
             const rawHits = Array.isArray(data.hits) ? data.hits : (Array.isArray(data.records) ? data.records : []);
             memory.lifeGraphHits = rawHits.map(item => (item?.edge ? { ...item.edge, score: item.score } : item));
           } else if (botId) {
+            if (scope === 'bot_memory') memory.remindersByBotId = {
+              ...memory.remindersByBotId, [botId]: Array.isArray(data.reminders) ? data.reminders : [],
+            };
             memory.botRecordsByBotId = {
               ...memory.botRecordsByBotId,
               [botId]: Array.isArray(data.records) ? data.records : [],
@@ -2759,6 +2763,16 @@
           return { ...prev, memory };
         });
         return data;
+      }
+
+      async cancelReminder(botId, item) {
+        try {
+          await this.api(API.MEMORY, { method: 'POST', body: {
+            action: 'cancel_reminder', botId, id: item.id, expiresAt: item.expiresAt,
+          } });
+        } finally {
+          await this.queryMemory({ scope: 'bot_memory', botId });
+        }
       }
 
       async confirmT2(recordId, kind = 'edge') {
@@ -2864,7 +2878,7 @@
         const data = await this.api(API.MEMORY, { method: 'POST', body: { action: 'clear_all' } });
         this.setState(prev => ({
           ...prev,
-          memory: { ...prev.memory, lifeGraphHits: [], botRecordsByBotId: {} },
+          memory: { ...prev.memory, lifeGraphHits: [], botRecordsByBotId: {}, remindersByBotId: {} },
         }));
         this.showToast(this.t('toast.saved'), 'success');
         return data;

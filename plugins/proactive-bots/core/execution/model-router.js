@@ -791,14 +791,14 @@ export class ModelRouter {
       }
     }
     // 2. Dynamic DeepSeek v4.1 flash 1214 pattern matcher
-    if (/deepseek[-_.]?v4\.1[-_.]?flash[-_.]?1214/i.test(m)) {
+    if (/^deepseek[-_.]?v4\.1[-_.]?flash[-_.]?1214$/i.test(m)) {
       const ds = this.models.find(e =>
         (!p || e.provider.toLowerCase() === p) && /deepseek[-_.]?(?:v4\.1[-_.]?)?flash/i.test(e.id),
       );
       if (ds) return ds;
     }
     // 3. Dynamic GLM 5.4 MAX matcher
-    if (/glm[-_.]?5\.4(?:[-_.]?max)?/i.test(m)) {
+    if (/^glm[-_.]?5\.4(?:[-_.]?max)?$/i.test(m)) {
       const glm = this.models.find(e =>
         (!p || e.provider.toLowerCase() === p) && /glm[-_.]?5\.4/i.test(e.id),
       );
