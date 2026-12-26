@@ -13,6 +13,9 @@
       const [changingVisibility, setChangingVisibility] = useState(false);
       const [sitesOpen, setSitesOpen] = useState(false);
       useEffect(() => () => store.setPreviewAppearance(null), [store]);
+      useEffect(() => {
+        if (view !== 'summary') void store.loadRouting().catch(() => {});
+      }, [store, view]);
 
       if (view === 'summary') return h('span', null, t('settings.sub'));
       if (!snap.settings) return null;
@@ -167,18 +170,26 @@
               value: draft.uiTheme || draft.ambientTheme || 'abyssal_whale', onChange: uiTheme => preview({ uiTheme }), t,
             })),
             field('settings.fontSize', h(Segmented, {
+              label: t('settings.fontSize'),
               value: String(draft.chatFontSize ?? draft.fontSizePreset ?? 'auto'),
               options: FONT_SIZE_PRESETS.map(p => ({ value: p, label: p === 'auto' ? t('settings.fontSizeAuto') : p })),
               onChange: val => preview({ chatFontSize: val === 'auto' ? 'auto' : Number(val) }),
             })),
             field('settings.defaultBrevity', h(Segmented, {
+              label: t('settings.defaultBrevity'),
               value: draft.responseBrevity || draft.defaultBrevity || 'concise',
               options: [
                 { value: 'concise', label: t('onboard.brevityConcise') },
                 { value: 'balanced', label: t('onboard.brevityBalanced') },
                 { value: 'detailed', label: t('onboard.brevityDetailed') },
               ],
-              onChange: responseBrevity => preview({ responseBrevity }),
+              onChange: responseBrevity => change({ responseBrevity }),
+            })),
+            field('settings.defaultTone', h(Segmented, {
+              label: t('settings.defaultTone'),
+              value: draft.responseTone || draft.defaultTone || 'warm',
+              options: TONE_MODES.map(mode => ({ value: mode, label: t(`onboard.tone${mode.charAt(0).toUpperCase()}${mode.slice(1)}`) })),
+              onChange: responseTone => change({ responseTone }),
             }))),
           section('settings.modelsSection',
             row(

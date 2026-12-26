@@ -139,6 +139,11 @@ test('profile honors per-bot chat settings and serializes changes against the la
   const components = tree(ui.RightProfileCustomizeTab(props), false);
   const get = label => components.find(node => node.props?.label === store.t(label)).props;
   const tone = get('panel.toneTitle'), brevity = get('panel.brevityTitle');
+  const inherited = { ...manifest, chatConfig: { tone: 'inherit', brevity: 'inherit' } };
+  const shared = { ...store.state, settings: { responseBrevity: 'balanced', responseTone: 'playful' } };
+  const common = tree(ui.RightProfileCustomizeTab({ ...props, manifest: inherited, snap: shared }), false);
+  assert.equal(common.find(node => node.props?.label === store.t('panel.toneTitle')).props.value, 'playful');
+  assert.equal(common.find(node => node.props?.label === store.t('panel.brevityTitle')).props.value, 'balanced');
   assert.equal(tone.value, 'direct');
   assert.equal(brevity.value, 'detailed');
   tone.onChange('calm');

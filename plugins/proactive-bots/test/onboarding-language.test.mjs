@@ -26,6 +26,9 @@ test('first meeting follows the selected language and tone, including default pr
     assert.equal(welcomeMessage.metadata.language, russian ? 'ru' : 'en');
     assert.match(manifest.description, russian ? /сроками/ : /deadlines/);
     assert.match(soul.identity, russian ? /помощник/ : /assistant/);
+    assert.match(soul.rawMarkdown, russian ? /## Стиль общения/ : /## Tone & Voice/);
+    assert.ok(soul.rawMarkdown.includes(soul.userContract));
+    assert.ok(soul.antiGoals.every(rule => soul.rawMarkdown.includes(rule)));
     assert.match(triggers[0].promptTemplate, russian ? /учёбе/ : /LMS/);
     assert.match(note.title, russian ? /Заметка/ : /note/);
     assert.equal(note.content, 'Сохранить **точно**.');

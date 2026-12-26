@@ -1933,6 +1933,21 @@
         }
       };
 
+      const profileSetting = (key, title, value, fallback, options) => {
+        const inherited = value === 'inherit';
+        const change = next => void saveProfile({ chatConfig: { [key]: next } });
+        return h(Fragment, null,
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, title),
+            !inherited && h('button', {
+              type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+              'aria-label': title + ' · ' + t('panel.useDefault'),
+              title: t('panel.useDefault') + ' · ' + options.find(o => o.value === fallback)?.label,
+              onClick: () => change('inherit'),
+            }, t('panel.useDefault'))),
+          h(Segmented, { label: title, options, value: inherited ? fallback : value, onChange: change }));
+      };
+
       const activeModelDisplay = pinnedRoute === 'auto'
         ? dotsText(t, 'Auto', 'Авто')
         : pinnedRoute.split('/').pop();
@@ -1963,26 +1978,13 @@
 
         // 2. Brevity, Tone & Ambient Theme
         h('div', { className: 'dots-profile-block' },
-          h('span', { className: 'dots-label' }, t('panel.brevityTitle')),
-          h(Segmented, {
-            value: brevity, label: t('panel.brevityTitle'),
-            options: [
-              { value: 'inherit', label: dotsText(t, 'Default', 'По умолчанию') },
-              { value: 'concise', label: t('onboard.brevityConcise') },
-              { value: 'balanced', label: t('onboard.brevityBalanced') },
-              { value: 'detailed', label: t('onboard.brevityDetailed') },
-            ],
-            onChange: brevity => void saveProfile({ chatConfig: { brevity } }),
-          }),
-          h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.toneTitle')),
-          h(Segmented, {
-            value: tone, label: t('panel.toneTitle'),
-            options: [
-              { value: 'inherit', label: dotsText(t, 'Default', 'По умолчанию') },
-              ...TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
-            ],
-            onChange: tone => void saveProfile({ chatConfig: { tone } }),
-          }),
+          profileSetting('brevity', t('panel.brevityTitle'), brevity, snap.settings?.responseBrevity || 'concise', [
+            { value: 'concise', label: t('onboard.brevityConcise') },
+            { value: 'balanced', label: t('onboard.brevityBalanced') },
+            { value: 'detailed', label: t('onboard.brevityDetailed') },
+          ]),
+          profileSetting('tone', t('panel.toneTitle'), tone, snap.settings?.responseTone || 'warm',
+            TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) }))),
           h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.themeTitle')),
           h(AmbientThemePicker, {
             value: snap.settings?.uiTheme || snap.settings?.ambientTheme || 'dsh_native',
@@ -2022,7 +2024,9 @@
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('panel.voiceStackTitle')),
-            h('code', { className: 'dots-inline-code' }, `STT: ${runtime?.stt?.modelId || t('config.autoRoute')}`)),
+            runtime?.stt?.modelId && h('code', {
+              className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
+            }, runtime.stt.modelId)),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
             ...engines.map((eng) => {
               const ready = eng.configured !== false || eng.location === 'browser';

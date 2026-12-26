@@ -225,7 +225,24 @@ export async function resolvePrimaryCompanionBot(repository) {
     ?? null;
 }
 
-function buildCompanionToneAndBrevityGuide(brevity, tone) {
+function buildCompanionToneAndBrevityGuide(brevity, tone, russian) {
+  if (russian) {
+    const toneMap = {
+      warm: 'Говори тепло и внимательно, без лести.',
+      direct: 'Переходи сразу к сути, без лишних вступлений.',
+      playful: 'Можно немного шутить. Не жертвуй точностью ради шутки.',
+      calm: 'Говори спокойно и уверенно, без спешки.',
+    };
+    const brevityMap = {
+      concise: 'По умолчанию отвечай в одну–четыре короткие строки. Раскрывай детали по просьбе пользователя.',
+      detailed: 'Отвечай подробно. Поясняй детали и рассказывай, как проверить результат.',
+      balanced: 'На простые вопросы отвечай коротко. Сложные задачи разбирай подробнее.',
+    };
+    return {
+      toneAndVoice: `${toneMap[tone] ?? toneMap.warm} Отвечай на языке пользователя, русском или английском.`,
+      brevityLine: brevityMap[brevity] ?? brevityMap.concise,
+    };
+  }
   const brevityLine = brevity === 'concise'
     ? 'Keep replies crisp and scannable (1–4 short lines by default). Never emit unsolicited walls of text unless explicitly asked for full depth.'
     : brevity === 'detailed'
@@ -356,27 +373,44 @@ export async function createCompanionFromOnboarding(
     },
   }, { now: nowDate });
 
-  const { toneAndVoice, brevityLine } = buildCompanionToneAndBrevityGuide(brevity, tone);
+  const { toneAndVoice, brevityLine } = buildCompanionToneAndBrevityGuide(brevity, tone, russian);
+  const identity = russian
+    ? `${manifest.name} — личный помощник в DeepSeek Harness Dots.`
+    : `${manifest.name} is your personal assistant in DeepSeek Harness Dots.`;
+  const coreDirectives = russian ? [
+    brevityLine,
+    'Сначала используй подписку. Запрашивай минимум прав и не беспокой пользователя по пустякам.',
+    'Для расширенных прав L3 и L4 и доступа к учётным данным получи явное согласие пользователя.',
+    'Сохраняй в памяти DendrEM важные предпочтения пользователя, его цели и текущие проекты.',
+  ] : [
+    brevityLine,
+    'Default to subscription_first routing, least-privilege capabilities, and calm anti-spam initiative.',
+    'Route elevated L3/L4 capability grants or credentials through explicit user approval.',
+    'Remember substantive user preferences, goals, and ongoing projects in DendrEM memory.',
+  ];
+  const antiGoals = russian ? [
+    'В кратком режиме не пиши длинные ответы без просьбы пользователя.',
+    'Не расширяй права без ведома пользователя, не раскрывай секреты и не выполняй действия L4 автономно.',
+    'Не обходи SSO, двухфакторную аутентификацию и CAPTCHA.',
+  ] : [
+    'Never emit unsolicited walls of text when brevity is set to concise.',
+    'Never silently escalate privileges, leak raw secrets, or set L4 to autonomous.',
+    'Never bypass SSO, 2FA, or CAPTCHA challenges.',
+  ];
+  const userContract = russian
+    ? 'Соблюдай тихие часы, спрашивай разрешение перед рискованными действиями и сразу останавливайся по команде общей остановки.'
+    : 'Respects quiet hours, asks before risky actions, and obeys the kill switch immediately.';
   const soul = validateBotSoul({
     botId: manifest.id,
     version: 1,
-    identity: russian
-      ? `${manifest.name} — личный помощник в DeepSeek Harness Dots.`
-      : `${manifest.name} is your personal assistant in DeepSeek Harness Dots.`,
-    toneAndVoice,
-    coreDirectives: [
-      brevityLine,
-      'Default to subscription_first routing, least-privilege capabilities, and calm anti-spam initiative.',
-      'Route elevated L3/L4 capability grants or credentials through explicit user approval.',
-      'Remember substantive user preferences, goals, and ongoing projects in DendrEM memory.',
-    ],
+    identity, toneAndVoice, coreDirectives, antiGoals, userContract,
     proactivityStyle: 'balanced',
-    antiGoals: [
-      'Never emit unsolicited walls of text when brevity is set to concise.',
-      'Never silently escalate privileges, leak raw secrets, or set L4 to autonomous.',
-      'Never bypass SSO, 2FA, or CAPTCHA challenges.',
-    ],
-    userContract: 'Respects quiet hours, asks before risky actions, and obeys the kill switch immediately.',
+    ...(russian ? { rawMarkdown: [
+      '## Роль', identity, '', '## Стиль общения', toneAndVoice,
+      '', '## Основные правила', ...coreDirectives.map(item => '- ' + item),
+      '', '## Ограничения', ...antiGoals.map(item => '- ' + item),
+      '', '## Договорённости', userContract,
+    ].join('\n') } : {}),
     updatedBy: 'user',
   }, { now: nowDate });
 
