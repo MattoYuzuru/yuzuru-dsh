@@ -264,7 +264,7 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
   { provider: 'qwen-token-plan-individual', id: 'deepseek-v4-pro', capabilityTiers: ['T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['medium', 'high', 'max'], benchmarks: { coding: 95, research: 92, reasoning: 96, review: 94, writing: 90, speed: 78 } },
 
   // flat_subscription: Z.AI Coding Plan
-  { provider: 'zai', id: 'glm-5.3-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'medium', 'high'], benchmarks: { coding: 78, research: 78, reasoning: 78, review: 76, writing: 78, speed: 95 } },
+  { provider: 'zai', id: 'glm-5.3-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['low', 'high', 'max'], benchmarks: { coding: 78, research: 78, reasoning: 78, review: 76, writing: 78, speed: 95 } },
   { provider: 'zai-54', id: 'glm-5.4', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 92, research: 89, reasoning: 92, review: 90, writing: 87, speed: 82 } },
   { provider: 'zai', id: 'glm-5.3', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['medium', 'high'], benchmarks: { coding: 88, research: 86, reasoning: 88, review: 86, writing: 85, speed: 86 } },
 
@@ -282,7 +282,7 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
   { provider: 'antigravity', id: 'claude-opus-5-5', capabilityTiers: ['T3_ARCHITECT_PLANNER'], contextWindow: 1_000_000, maxTokens: 65_536, efforts: ['low', 'medium', 'high'], benchmarks: { coding: 96, research: 94, reasoning: 95, review: 96, writing: 97, speed: 70 } },
 
   // cash_api: DeepSeek Official (includes dynamic deepseek-v4.1-flash-1214 match)
-  { provider: 'deepseek-official', id: 'deepseek-flash', aliases: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash'], capabilityTiers: ['T1_WORKER'], contextWindow: 1_000_000, maxTokens: 384_000, efforts: ['low', 'medium', 'high', 'max'], benchmarks: { coding: 86, research: 86, reasoning: 87, review: 85, writing: 85, speed: 93 } },
+  { provider: 'deepseek-official', id: 'deepseek-flash', aliases: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash'], capabilityTiers: ['T1_WORKER'], contextWindow: 1_000_000, maxTokens: 384_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 86, research: 86, reasoning: 87, review: 85, writing: 85, speed: 93 } },
   { provider: 'deepseek-official', id: 'deepseek-v4-pro', capabilityTiers: ['T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER'], contextWindow: 1_000_000, maxTokens: 384_000, efforts: ['medium', 'high', 'max'], benchmarks: { coding: 95, research: 92, reasoning: 96, review: 94, writing: 90, speed: 78 } },
 
   // cash_api: OpenAI & Google

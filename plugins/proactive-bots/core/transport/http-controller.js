@@ -860,7 +860,10 @@ export class ProactiveBotsHttpController {
       }
       if (body.action === 'clear_all') {
         // C3: Clear BOTH botMemory AND dendrem/lifeGraph so bot notes are never retained after clear_all!
-        const targetBotId = body.botId ? String(body.botId).trim() : null;
+        if (Object.hasOwn(body, 'botId') && (typeof body.botId !== 'string' || !body.botId.trim())) {
+          throw new ValidationError('Invalid botId for clear_all');
+        }
+        const targetBotId = body.botId?.trim() ?? null;
         const ingestRes = this.services.memoryIngestor?.clearMemory
           ? await this.services.memoryIngestor.clearMemory({
               botId: targetBotId,

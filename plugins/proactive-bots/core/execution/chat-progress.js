@@ -109,6 +109,7 @@ export class ChatProgress {
     this.owner.eventBus?.publish?.('bot/activity', {
       botId: this.botId, runId: this.runId, label, phase: this.group ? 'lanes' : 'typing',
       startedAtMs: this.started,
+      ...(!this.group ? { stage: this.stage, toolCount: this.tools } : {}),
       ...(this.route ? { route: this.route, effort: this.effort } : {}),
       ...(this.group ? { groupId: this.group.groupId } : {}),
     });

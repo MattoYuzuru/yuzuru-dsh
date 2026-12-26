@@ -38,6 +38,7 @@ import {
   selectDynamicEffort,
   settleCashGuard,
 } from './model-router.js';
+import { RESPONSE_TONE_MODES } from '../domain/defaults.js';
 import { PRIME_BOT_ID } from '../domain/prime-bootstrap.js';
 import { buildBotSelfAwarenessPrompt } from '../prime/self-runtime.js';
 
@@ -455,7 +456,8 @@ function buildBrevityToneDirective({ bot, settings }) {
   const effectiveBrevity = (botBrevity && botBrevity !== 'inherit')
     ? botBrevity
     : (settings?.responseBrevity || 'concise');
-  const effectiveTone = settings?.responseTone || 'warm';
+  const botTone = bot?.chatConfig?.tone;
+  const effectiveTone = RESPONSE_TONE_MODES.includes(botTone) ? botTone : (settings?.responseTone || 'warm');
   const lines = [`TONE: ${effectiveTone.toUpperCase()}.`];
   if (effectiveBrevity === 'concise') {
     lines.push(
