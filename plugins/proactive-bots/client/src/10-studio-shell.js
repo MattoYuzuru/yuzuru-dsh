@@ -35,12 +35,15 @@
       ];
 
       const getPreview = (bot) => {
+        if (snap.botActivityByBot?.[bot.id]) {
+          return { text: dotsProgressLabel(snap.botActivityByBot[bot.id], bot.name, t), ts: null, active: true };
+        }
         const msgs = snap.chatMessagesByBot[bot.id] ?? [];
         const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
         if (lastMsg) {
           const txt = lastMsg.role === 'call_summary'
-            ? `📞 ${formatDurationSec(lastMsg.callMeta?.durationSec ?? 0)} · ${lastMsg.callMeta?.summary || t('panel.callLabel')}`
-            : String(lastMsg.text ?? '').replace(/\s+/g, ' ').trim();
+            ? `${formatDurationSec(lastMsg.callMeta?.durationSec ?? 0)} · ${lastMsg.callMeta?.summary || t('panel.callLabel')}`
+            : formatPinnedMessageExcerpt(lastMsg, t);
           return { text: txt.slice(0, 68), ts: lastMsg.createdAt };
         }
         const lastDeliv = snap.deliveries.find(d => d.botId === bot.id);
@@ -89,13 +92,13 @@
             h('span', null, f.label),
             f.badge > 0 ? h('span', { className: 'dots-folder-badge' }, String(f.badge)) : null))),
 
-        snap.chatFolder !== 'fleet'
+        snap.chatFolder !== 'fleet' && (allBots.length > 4 || query)
           ? h('div', { className: 'dots-rpanel-search' },
               h(SmallIcon, { kind: 'search', size: 13 }),
               h('input', {
                 type: 'search',
                 className: 'dots-rpanel-search-input',
-                placeholder: t('panel.searchPlaceholder'),
+                placeholder: t('panel.searchPlaceholder'), 'aria-label': t('panel.searchPlaceholder'),
                 value: query,
                 onChange: e => setQuery(e.target.value),
               }))
@@ -127,39 +130,30 @@
                     snap.globalPaused ? t('sidebar.resumeAll') : t('sidebar.pauseAll')),
                 h(AuthVaultPanel, { store, snap, t }))
             : h('div', { className: 'dots-chat-list' },
+                !filteredBots.length
+                  ? h('div', { className: 'dots-empty', role: 'status' },
+                      query ? dotsText(t, 'No matching chats', 'Таких чатов нет') : dotsText(t, 'No active chats', 'Нет активных чатов'))
+                  : null,
                 ...filteredBots.map((b) => {
                   const isSel = snap.activeView === 'bot' && snap.selectedBotId === b.id;
                   const isPaused = snap.globalPaused || b.status === 'paused' || snap.pausedBots.includes(b.id);
                   const unread = snap.deliveries.filter(d => d.botId === b.id && !d.userReaction).length + (b.pendingApprovals || 0);
                   const preview = getPreview(b);
-                  return h('div', {
-                    key: b.id,
+                  return h('button', {
+                    key: b.id, type: 'button', 'aria-current': isSel ? 'true' : undefined,
                     className: `dots-chat-row-item${isSel ? ' is-selected' : ''}`,
-                    role: 'button',
-                    tabIndex: 0,
                     onClick: () => store.selectBot(b.id),
-                    onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); store.selectBot(b.id); } },
                   },
-                    h('div', { className: 'dots-chat-row-avatar-wrap' },
-                      h(BotMascotAvatar, { bot: b, size: 38 }),
-                      h('span', { className: `dots-avatar-presence${isPaused ? ' is-paused' : ' is-live'}` })),
-                    h('div', { className: 'dots-chat-row-body' },
-                      h('div', { className: 'dots-chat-row-top' },
+                    h('span', { className: 'dots-chat-row-avatar-wrap' },
+                      h(BotMascotAvatar, { bot: snap.botDetailsById[b.id]?.manifest || b, size: 38 })),
+                    h('span', { className: 'dots-chat-row-body' },
+                      h('span', { className: 'dots-chat-row-top' },
                         h('span', { className: 'dots-chat-row-name' }, b.name),
                         preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts)) : null),
-                      h('div', { className: 'dots-chat-row-bottom' },
-                        h('span', { className: 'dots-chat-row-preview' }, preview.text),
-                        unread > 0 ? h('span', { className: 'dots-unread-pill' }, String(unread)) : null)),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-bare-icon dots-row-call-hover',
-                      title: t('actions.call'),
-                      'aria-label': t('actions.call'),
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        void store.startCall(b.id, { botName: b.name, botEmoji: b.emojiOrIcon || '✦' });
-                      },
-                    }, h(SmallIcon, { kind: 'phone', size: 14 })));
+                      h('span', { className: 'dots-chat-row-bottom' },
+                        h('span', { className: 'dots-chat-row-preview' + (preview.active ? ' is-working' : '') },
+                          isPaused ? t('status.paused') : preview.text),
+                        unread > 0 ? h('span', { className: 'dots-unread-pill' }, String(unread)) : null)));
                 }))),
       );
     }
@@ -167,7 +161,31 @@
     function DotsStudioPage({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
-      const dragRef = useRef(null);
+      const rootRef = useRef(null);
+      const stopDragging = useRef(null);
+      // The DSH workspace can be narrow even on a wide monitor. Let the
+      // conversation keep the full width and open navigation as a drawer.
+      useEffect(() => {
+        if (!rootRef.current || typeof ResizeObserver !== 'function') return;
+        const observer = new ResizeObserver(entries => {
+          const width = entries[0]?.contentRect.width;
+          if (!width) return;
+          const compact = width < 740;
+          if (store.state.compactStudio === compact) return;
+          store.setState({ compactStudio: compact, rightPanelOpen: compact ? false : readStoredPref('dsh.dots.rightPanelOpen', true) !== false });
+        });
+        observer.observe(rootRef.current);
+        return () => { observer.disconnect(); stopDragging.current?.(); };
+      }, [store]);
+      useEffect(() => {
+        if (!snap.compactStudio || !snap.rightPanelOpen || typeof document === 'undefined') return;
+        const dismiss = e => {
+          if (e.key === 'Escape' && !e.defaultPrevented && !store.state.newBotModalOpen
+              && !document.querySelector?.('dialog[open]')) store.setRightPanelOpen(false);
+        };
+        document.addEventListener('keydown', dismiss);
+        return () => document.removeEventListener('keydown', dismiss);
+      }, [store, snap.compactStudio, snap.rightPanelOpen]);
 
       const liveBots = useMemo(
         () => snap.bots.filter(b => b.status !== 'archived'),
@@ -188,17 +206,18 @@
         e.preventDefault();
         const startX = e.clientX;
         const startWidth = snap.rightPanelWidth || 336;
-        dragRef.current = { startX, startWidth };
+        stopDragging.current?.();
 
         const onMove = (ev) => {
           const delta = startX - ev.clientX;
           store.setRightPanelWidth(startWidth + delta);
         };
         const onUp = () => {
-          dragRef.current = null;
+          stopDragging.current = null;
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
         };
+        stopDragging.current = onUp;
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
       };
@@ -212,7 +231,7 @@
       // Loading screen before initial baseline/loadAll finishes
       if (!snap.loaded && snap.loading && liveBots.length === 0) {
         return h('div', {
-          className: 'dots-root dots-studio-v2',
+          ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
@@ -224,7 +243,7 @@
       // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
       if (liveBots.length === 0 && (snap.loaded || !snap.loading)) {
         return h('div', {
-          className: 'dots-root dots-studio-v2',
+          ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
@@ -234,7 +253,7 @@
       }
 
       return h('div', {
-        className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}`,
+        ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
         'data-dots-theme': theme, lang: detectLocaleLang(t),
         style: rootStyle,
       },
@@ -260,12 +279,23 @@
           snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
+        snap.rightPanelOpen && snap.compactStudio
+          ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'),
+              onClick: () => store.setRightPanelOpen(false) }) : null,
         snap.rightPanelOpen
           ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
               h('div', {
                 className: 'dots-rpanel-resizer',
                 role: 'separator',
-                'aria-orientation': 'vertical',
+                'aria-orientation': 'vertical', tabIndex: 0,
+                'aria-label': dotsText(t, 'Panel width', 'Ширина панели'),
+                'aria-valuemin': 268, 'aria-valuemax': 560, 'aria-valuenow': snap.rightPanelWidth || 336,
+                onKeyDown: e => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  const sizes = { Home: 268, End: 560, ArrowLeft: snap.rightPanelWidth + 16, ArrowRight: snap.rightPanelWidth - 16 };
+                  store.setRightPanelWidth(sizes[e.key]);
+                },
                 onMouseDown: onResizeStart,
               }),
               snap.rightPanelMode === 'call_detail' && snap.activeCallDetailId

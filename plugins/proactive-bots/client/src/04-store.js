@@ -1715,6 +1715,7 @@
           ...prev,
           activeView: 'bot',
           selectedBotId: botId,
+          ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
           rightPanelMode: prev.rightPanelMode === 'call_detail' ? 'chats' : prev.rightPanelMode,
         }));
         void this.loadBotDetail(botId);
@@ -1723,7 +1724,7 @@
 
       setRightPanelOpen(open) {
         const flag = Boolean(open);
-        writeStoredPref('dsh.dots.rightPanelOpen', flag);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', flag);
         this.setState(prev => ({ ...prev, rightPanelOpen: flag }));
       }
 
@@ -1739,7 +1740,7 @@
 
       openBotProfile(botId = null, tab = null) {
         const targetId = botId || this.state.selectedBotId || PRIME_BOT_ID;
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
           selectedBotId: targetId,
@@ -1756,13 +1757,13 @@
       }
 
       openChatsList() {
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', activeCallDetailId: null }));
       }
 
       async openCallDetail(callId) {
         if (!callId) return;
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
           rightPanelOpen: true,
@@ -1801,7 +1802,7 @@
       }
 
       setActiveView(view) {
-        this.setState(prev => ({ ...prev, activeView: view }));
+        this.setState(prev => ({ ...prev, activeView: view, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
         if (view === 'approvals') void this.loadApprovals();
         if (view === 'life_graph') void this.queryMemory({ scope: 'life_graph', q: '' });
         if (view === 'cloud') void this.loadCloud();
@@ -3323,7 +3324,7 @@
           method: 'POST',
           body: { settings: draft, expectedRevision: this.state.settings?.revision },
         });
-        const nextSettings = data?.settings ? { ...draft, ...data.settings } : draft;
+        const nextSettings = { ...this.state.settings, ...draft, ...(data?.settings ?? {}) };
         this.setState(prev => ({
           ...prev,
           settings: nextSettings,

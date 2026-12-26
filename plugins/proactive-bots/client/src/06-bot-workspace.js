@@ -511,6 +511,8 @@
       const selectionPopRef = useRef(null);
       const highlightTimerRef = useRef(null);
       const skipAutoScrollRef = useRef(false);
+      const followsLatest = useRef(true);
+      const [showLatest, setShowLatest] = useState(false);
       const dictCaptureRef = useRef(null);
       const dictRecognitionRef = useRef(null);
       const dictTimerRef = useRef(null);
@@ -540,6 +542,8 @@
         clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = null;
         skipAutoScrollRef.current = false;
+        followsLatest.current = true;
+        setShowLatest(false);
         if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
@@ -956,10 +960,21 @@
           skipAutoScrollRef.current = false;
           return;
         }
-        if (scrollRef.current) {
+        if (scrollRef.current && followsLatest.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         }
-      }, [timelineItems.length, isRunning, bot.id]);
+      }, [timelineItems.length, timelineItems.at(-1)?.id, isRunning, bot.id]);
+
+      useEffect(() => {
+        const stream = scrollRef.current;
+        if (typeof ResizeObserver !== 'function' || !stream?.firstElementChild) return;
+        const observer = new ResizeObserver(() => {
+          if (followsLatest.current) stream.scrollTop = stream.scrollHeight;
+        });
+        observer.observe(stream.firstElementChild);
+        observer.observe(stream);
+        return () => observer.disconnect();
+      }, [bot.id]);
 
       const sendPrompt = async (overrideText = null, dryRun = false) => {
         if (overrideText === null && (store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
@@ -979,6 +994,8 @@
           store.clearBotDraft?.(sendBotId);
         }
         skipAutoScrollRef.current = false;
+        followsLatest.current = true;
+        setShowLatest(false);
         setSelectionReply(null);
         setStartersOpen(false);
         try {
@@ -1171,6 +1188,12 @@
         h('div', {
           ref: scrollRef,
           className: 'dots-chat-stream',
+          onScroll: e => {
+            const stream = e.currentTarget;
+            const distance = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+            followsLatest.current = distance < 60;
+            setShowLatest(distance > 140);
+          },
           onMouseUp: updateSelectionReply,
           onKeyUp: updateSelectionReply,
         },
@@ -1354,6 +1377,14 @@
         // Clean Native DSH-Style Bottom Composer (NEVER locked out while running!)
         h('div', { className: 'dots-composer-dock' },
           h('div', { className: 'dots-composer-inner' },
+            showLatest ? h('button', {
+              type: 'button', className: 'dots-to-latest', 'aria-label': dotsText(t, 'Latest messages', 'К последним сообщениям'),
+              onClick: () => {
+                followsLatest.current = true;
+                setShowLatest(false);
+                if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+              },
+            }, h(SmallIcon, { kind: 'chevron', size: 18 })) : null,
             isRunning && !(hasActiveLanes && activity?.phase === 'lanes')
               ? h(TypingIndicatorBubble, { botName: displayName, activity, t })
               : null,
@@ -1979,7 +2010,7 @@
               className: `dots-engine-opt${pinnedRoute === 'auto' ? ' is-selected' : ''}`,
               disabled: busy,
               onClick: () => void applyModel('auto'),
-            }, h('span', null, t('config.autoRoute')), h(SmallIcon, { kind: 'check', size: 13 })),
+            }, h('span', null, t('config.autoRoute')), pinnedRoute === 'auto' ? h(SmallIcon, { kind: 'check', size: 13 }) : null),
             ...modelOptionsFor(snap).map((o) => {
               const full = `${o.provider}/${o.model}`;
               return h('button', {
@@ -2004,7 +2035,6 @@
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
             ...engines.map((eng) => {
               const ready = eng.configured !== false || eng.location === 'browser';
-              const tag = ready ? (eng.location === 'local' ? dotsText(t, 'On device', 'На устройстве') : (eng.location === 'browser' ? dotsText(t, 'System', 'Система') : dotsText(t, 'Cloud', 'Облако'))) : t('panel.ttsNotReady');
               return h('button', {
                 key: eng.id,
                 type: 'button',
@@ -2012,8 +2042,8 @@
                 disabled: !ready,
                 onClick: () => void applyTts(eng.id),
               },
-                h('span', null, typeof dotsEngineLabel === 'function' ? dotsEngineLabel(t, eng) : (eng.label || eng.id)),
-                h(Badge, { tone: !ready ? 'neutral' : (eng.location === 'local' ? 'accent' : 'success') }, tag));
+                h('span', null, dotsEngineLabel(t, eng)),
+                ttsEngineId === eng.id ? h(SmallIcon, { kind: 'check' }) : null);
             })),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
@@ -2102,8 +2132,6 @@
       const manifest = detail?.manifest ?? bot;
       const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true;
       const displayName = isPrime ? (bot.name || 'Prime') : bot.name;
-      const runtime = snap.runtimeByBot[bot.id] ?? null;
-
       return h('div', { className: 'dots-rpanel-inner' },
         // Top Bar: Back to Chats ("Отмена") on left, icon-only Close (×) on right
         h('div', { className: 'dots-rpanel-head' },

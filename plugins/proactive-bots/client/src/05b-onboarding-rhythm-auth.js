@@ -205,10 +205,12 @@
     }
 
     function AuthPromptVisualBlock({ block, store, t, botId }) {
+      if (typeof SiteAccessCard !== 'function') return h('span', null, block?.domain || t('auth.vaultTitle'));
       return h(SiteAccessCard, { block, store, t, botId });
     }
 
     function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false }) {
+      if (typeof SiteAccessPanel !== 'function') return null;
       return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd });
     }
 

@@ -93,7 +93,6 @@
     const BREVITY_MODES = Object.freeze(['concise', 'balanced', 'detailed']);
     const TONE_MODES = Object.freeze(['warm', 'direct', 'playful', 'calm']);
     const FONT_SIZE_PRESETS = Object.freeze(['auto', '13', '15', '16', '18']);
-    const ONBOARDING_NAME_CHIPS = Object.freeze(['Nautilus', 'Kaito', 'Orca', 'Mira', 'Fin', 'Луна', 'Кит']);
 
     const DEFAULT_TTS_ENGINES = Object.freeze([
       // Display fallback catalog; the host `/call/engines` response overrides it (zero-cost browser fallback first).
