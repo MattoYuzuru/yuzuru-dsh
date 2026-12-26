@@ -84,10 +84,8 @@ export function createFeature(services, overrides = {}) {
     return instance;
   }
 
-  async function activate(instance) {
-    remote = instance;
-    error = null;
-    services.redactor?.registerSecret?.(secret, config.token);
+  function scheduleExpiry(instance) {
+    clearTimeout(timer);
     if (config.expiresAt) {
       timer = setTimeout(() => {
         void serialize(async () => {
@@ -96,6 +94,13 @@ export function createFeature(services, overrides = {}) {
       }, Math.max(0, config.expiresAt - now()));
       timer.unref?.();
     }
+  }
+
+  async function activate(instance) {
+    remote = instance;
+    error = null;
+    services.redactor?.registerSecret?.(secret, config.token);
+    scheduleExpiry(instance);
     await remote.start();
   }
 
@@ -136,6 +141,12 @@ export function createFeature(services, overrides = {}) {
       save(record);
       await activate(instance);
       return result(pairingCode ? { pairingCode } : {});
+    }
+    if (body?.action === 'renew' && remote && !config?.ownerId && !config.pendingOwnerId) {
+      const pairingCode = randomBytes(18).toString('base64url');
+      save({ ...config, pairHash: digest(pairingCode).toString('hex'), expiresAt: now() + 10 * 60_000 });
+      scheduleExpiry(remote);
+      return result({ pairingCode });
     }
     if (body?.action === 'confirm') {
       const ownerId = String(body.ownerId ?? '');
