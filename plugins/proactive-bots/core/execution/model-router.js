@@ -215,6 +215,15 @@ function automaticEffort(desired, efforts) {
   return matchSupportedEffort(desired, ordinary.length ? ordinary : efforts);
 }
 
+// Small, matched, strict-format quantity suite (16 + 29 questions, low,
+// 2026-12-26). Keep the general estimate as half the reasoning score.
+// No changes to explicit pins, billing group, tools or quota checks.
+const CALCULATION_SAMPLE = new Map([
+  ['qwen-token-plan-individual/qwen3.8-flash', 45 / 45],
+  ['zai/glm-5.3-flash', 41 / 45],
+  ['deepseek-official/deepseek-flash', 45 / 45],
+]);
+
 export function selectDynamicEffort(prompt, route = null, { isDirectQuick = false, supportedEfforts = null } = {}) {
   const text = String(prompt ?? '').trim();
   const lower = text.toLowerCase();
@@ -814,7 +823,7 @@ export class ModelRouter {
   resolveRoute({
     policy = DEFAULT_MODEL_ROUTING_POLICY,
     tier = null,
-    taskDomain = 'hybrid', // 'coding' | 'research' | 'writing' | 'orchestrator' | 'hybrid'
+    taskDomain = 'hybrid', // 'coding' | 'research' | 'writing' | 'orchestrator' | 'hybrid' | 'calculation'
     voiceFastTrack = false,
     preferDirectApi = false, // Soft preference inside a ladder step. CLI remains eligible.
     requireExactTier = false,
@@ -945,6 +954,10 @@ export class ModelRouter {
       let qualityScore;
       if (targetTier === 'T0_REFLEX') {
         qualityScore = b.speed * 0.65 + b.reasoning * 0.20 + b.writing * 0.15;
+      } else if (taskDomain === 'calculation') {
+        const sample = CALCULATION_SAMPLE.get(providerId(entry.provider) + '/' + entry.id);
+        const reasoning = sample == null ? b.reasoning : (b.reasoning + sample * 100) / 2;
+        qualityScore = reasoning * 0.65 + b.speed * 0.30 + b.review * 0.05;
       } else if (taskDomain === 'coding') {
         qualityScore = b.coding * 0.45 + b.reasoning * 0.30 + b.review * 0.20 + b.speed * 0.05;
       } else if (taskDomain === 'research') {
@@ -1061,6 +1074,8 @@ export class ModelRouter {
       reasoningEffort = matchSupportedEffort(requested, winner.entry.efforts);
     } else if (targetTier === 'T0_REFLEX') {
       reasoningEffort = automaticEffort('off', winner.entry.efforts);
+    } else if (taskDomain === 'calculation') {
+      reasoningEffort = automaticEffort('low', winner.entry.efforts);
     } else if (prompt != null) {
       reasoningEffort = selectDynamicEffort(prompt, null, { supportedEfforts: winner.entry.efforts });
     } else {

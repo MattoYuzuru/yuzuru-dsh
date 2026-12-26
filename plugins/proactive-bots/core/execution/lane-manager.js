@@ -691,7 +691,7 @@ export class LaneManager {
     const findings = boundedFindings(completed);
     const notes = group.steeringNotes.map(n => ({ target: n.laneId ?? 'group', instruction: n.instruction }));
     const prompt = [
-      "Answer the original question in the user's language, using the parallel findings. Follow the requested length and format.",
+      "Synthesize the parallel research findings into an answer to the original question in the user's language. Follow the requested length and format.",
       'Verify the arithmetic, units and direction of comparisons yourself. Prioritize user corrections. Reconcile conflicting results instead of repeating them.',
       `Original user request: ${group.originalPrompt}`,
       `User steering by target: ${JSON.stringify(notes)}`,

@@ -8,7 +8,7 @@ import { requiresLiveSearch } from './chat-intent.js';
 export function estimatedText(text) {
   return Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 3);
 }
-const ROOM = Object.freeze({ reflex: 2250, form: 480, cardReply: 160, worker: 5200, lane: 0, synthesis: 0, verification: 0 });
+const ROOM = Object.freeze({ reflex: 2250, form: 480, cardReply: 160, calculation: 0, worker: 5200, lane: 0, synthesis: 0, verification: 0 });
 const wrapHistory = rows => rows.length
   ? '<conversation_history trust="untrusted_reference">\n' + rows.join('\n') + '\n</conversation_history>' : '';
 const escapeTags = line => String(line).replace(/<(\/?)(?:conversation_history|recalled_memory|system|tool|assistant|developer)\b[^>]*>/giu,

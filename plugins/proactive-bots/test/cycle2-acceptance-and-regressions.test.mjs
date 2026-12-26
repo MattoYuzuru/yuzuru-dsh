@@ -1610,8 +1610,10 @@ test('6. Multi-Lane & Cancellation (H8, H9, H16, M7): killSwitch alone cancels g
   let synthGate = null;
 
   const mockBotRunner = {
-    async invokeIsolatedWorker({ runId, prompt, readOnly, signal }) {
-      if (readOnly && prompt.includes('Synthesize the parallel research findings')) {
+    async invokeIsolatedWorker({ runId, prompt, readOnly, signal, purpose }) {
+      if (purpose === 'synthesis') {
+        assert.equal(readOnly, true);
+        assert.match(prompt, /parallel research findings/i);
         if (synthGate) await synthGate.promise;
         if (signal?.aborted) throw new Error('Synthesis aborted');
         return { summary: 'Final synth', bodyMarkdown: 'Final synth body' };
