@@ -54,7 +54,12 @@ function words(text) {
 
 function stem(word) {
   if (word.startsWith('вотчлист')) return 'watchlist';
-  return word.length >= 6 ? word.replace(/(?:иями|ами|ями|ыми|ого|ому|ой|ах|ях|ов|ей|ом|ем|ам|ям|ую|ая|ия|а|е|у|ы|и|ю)$/u, '') : word;
+  // Nouns ending in a vowel + й change that й in oblique cases
+  // (чай/чая, музей/музея). Match the nominative rather than a 2-letter prefix.
+  const oblique = /^([а-я]+[аеоу])(?:я|ю|ем)$/u.exec(word);
+  if (oblique && oblique[1].length >= 2) return oblique[1] + 'й';
+  const base = word.replace(/(?:иями|ами|ями|ыми|ого|ому|ой|ах|ях|ов|ей|ом|ем|ам|ям|ую|ая|ия|а|е|у|ы|и|ю)$/u, '');
+  return base.length >= 4 ? base : word;
 }
 
 function timeWindow(query, now, zone) {
@@ -105,6 +110,9 @@ function analyze(query, now, zone) {
   if (/не люблю|не нравится|don['’]t like|do not like/u.test(query)) {
     attributes.delete('prefers');
     attributes.add('dislikes');
+  }
+  if (topics.size > 1 && (attributes.has('prefers') || attributes.has('dislikes'))) {
+    for (const descriptor of ['сорт', 'марка', 'тип', 'вид', 'brand', 'type', 'kind']) topics.delete(descriptor);
   }
   if (attributes.has('relationship')) attributes.delete('name_is');
   const profile = PROFILE.test(query);
