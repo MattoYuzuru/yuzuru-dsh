@@ -426,12 +426,22 @@ export class TelegramRemote {
   }
 
   async #show(cmd, messageId) {
+    if (cmd.action === 'model' && !cmd.page && this.adapter.refreshModels) {
+      const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(8000)]);
+      try { await cancellable(signal, () => this.adapter.refreshModels(signal)); }
+      catch {
+        this.#life.signal.throwIfAborted();
+        cmd = { ...cmd, notice: 'Не удалось обновить модели ChatGPT. Показан последний список.' };
+      }
+    }
     const view = await this.#view();
     let history;
     if (cmd.action === 'history' && !view.paused && view.botId) {
       const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
       try {
-        history = await cancellable(signal, () => this.adapter.history?.({ botId: view.botId, channelId: this.#record.channelId }));
+        history = await cancellable(signal, () => this.adapter.history?.({
+          botId: view.botId, channelId: this.#record.channelId, modelId: view.modelId,
+        }));
       } catch { this.#life.signal.throwIfAborted(); }
     }
     const card = panel({

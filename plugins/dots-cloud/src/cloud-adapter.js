@@ -6,6 +6,7 @@ import { sourceLink } from './remote-shared/public-web.js'
 import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
 import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
+import { createPlan } from './siwc/plan.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -33,7 +34,7 @@ function efforts(route) {
  * or automatic injection of unrelated cloud memories. Only server-defined identities
  * and pinned routes are eligible, even if a transport callback contains stale IDs.
  */
-export function createCloudAdapter({ store, runner, llmClient, vault, config }) {
+export function createCloudAdapter({ store, runner, llmClient, vault, config, plan = createPlan({ config }) }) {
   const options = config.telegramRemote || {}
   const historyKey = (id, channelId) => {
     if (typeof channelId !== 'string' || !ID.test(channelId)) fail('unavailable')
@@ -63,8 +64,12 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
     }
     return bots
   }
-  const routes = () => (llmClient?.selectRoutes({ remote: true }) || [])
-    .filter(r => typeof r.id === 'string' && ID.test(r.id) && clean(r.id) === r.id && routeIds.includes(r.id))
+  const routes = () => [
+    ...(llmClient?.selectRoutes({ remote: true }) || []).filter(r => typeof r.id === 'string' &&
+      ID.test(r.id) && !r.id.startsWith('siwc-') && clean(r.id) === r.id && routeIds.includes(r.id)),
+    ...(plan?.routes() ?? []),
+  ]
+  const channelFor = (channelId, route) => route?.protocol === 'siwc' ? channelId + '.' + route.account : channelId
   const stopped = () => options.enabled !== true || runner.atc.isStopped()
   const canBrowse = route => Boolean(options.web === true && route && isOfficial(route))
   function assertActive(botId) {
@@ -81,6 +86,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
   }
 
   return {
+    ...(plan && { refreshModels: signal => !stopped() && plan.refreshCatalog(signal) }),
     taskAccess(botId, modelId) {
       try {
         assertActive(botId)
@@ -95,12 +101,15 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
       // Auto-select only for a new pairing. A stale selection must never silently
       // switch identity or forward the next message to a different provider.
       const bot = botId == null ? bots.find(b => !b.paused) || bots[0] : bots.find(b => b.id === botId)
-      const models = routes().map(r => ({
+      const available = routes()
+      const models = available.map(r => ({
         id: r.id, title: `${limit(clean(r.title || r.model), 72)} · ${r.tier === 'cash' ? 'API $' : 'план'}`,
         efforts: efforts(r),
       }))
-      const model = modelId == null ? models[0] : models.find(m => m.id === modelId)
-      const web = canBrowse(routes().find(route => route.id === model?.id))
+      // Only a deliberate /model choice can use ChatGPT plan quota.
+      const model = modelId == null ? models.find(m => !m.id.startsWith('siwc-')) : models.find(m => m.id === modelId)
+      const selected = available.find(route => route.id === model?.id)
+      const web = canBrowse(selected)
       return {
         bots, botId: bot?.id || '', models, modelId: model?.id || '',
         web: { search: web, read: web },
@@ -109,13 +118,17 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         detail: !bot ? 'Собеседник недоступен. Выберите другого через /bots.'
           : !models.length ? 'Проверьте разрешённые модели, ключи и дневной бюджет Dots Cloud.'
             : !model ? 'Прежняя модель недоступна. Выберите другую через /model.'
-              : 'Dots Cloud · диалог без доступа к компьютеру',
+              : selected?.protocol === 'siwc'
+                ? 'Только текст · отдельная история. Расходуются лимит и доступные кредиты ChatGPT.'
+                : 'Dots Cloud · диалог без доступа к компьютеру',
       }
     },
 
-    async history({ botId, channelId }) {
+    async history({ botId, channelId, modelId }) {
       assertActive(botId)
-      return turns(botId, channelId)
+      const route = modelId?.startsWith('siwc-') ? routes().find(r => r.id === modelId) : null
+      if (modelId?.startsWith('siwc-') && !route) return []
+      return turns(botId, channelFor(channelId, route))
     },
 
     async cancel({ requestId, botId }) {
@@ -125,13 +138,16 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
 
     async ask({ botId, modelId, effort, text, media, web, signal, channelId, requestId, onProgress, onStage }) {
       assertActive(botId)
-      const key = historyKey(botId, channelId)
       if (active.has(botId)) fail('unavailable')
       const route = routes().find(r => r.id === modelId)
       if (!route) {
+        if (modelId?.startsWith('siwc-')) fail('plan_login')
         if (routeIds.includes(modelId) && llmClient?.routes.some(r => r.id === modelId && r.tier === 'cash')) fail('budget')
         fail('unavailable')
       }
+      if (route.protocol === 'siwc' && (web || media)) fail('plan_text')
+      channelId = channelFor(channelId, route)
+      const key = historyKey(botId, channelId)
       if (effort && !efforts(route).includes(effort)) fail('unavailable')
       if (web && !canBrowse(route)) fail('web_unsupported')
       if (web && (media || typeof text !== 'string' || web.value !== text.trim() || clean(text) !== text
@@ -217,9 +233,9 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           userPrompt: limit(prompt, 16384),
         })
         await onProgress?.('Готовлю ответ…')
-        const reply = limit(clean(await llmClient.completeRemote({
-          ...request, routeId: route.id, messages, effort, photo, frames,
-        })), 16000)
+        const reply = limit(clean(route.protocol === 'siwc'
+          ? await plan.ask({ ...request, id: route.id, messages })
+          : await llmClient.completeRemote({ ...request, routeId: route.id, messages, effort, photo, frames })), 16000)
         authorize()
         const answer = web ? withoutGeneratedLinks(reply) || 'Нашёл источники, но не удалось составить пересказ.' : reply
         const question = web ? '/' + web.kind + ' ' + prompt : prompt
@@ -241,7 +257,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
         if (stopped() || runner.atc.stopSignal?.aborted) fail('paused')
         if (combined.aborted) throw new DOMException('Cancelled', 'AbortError')
         fail(['paused', 'transcription', 'vision', 'media', 'budget', 'timeout', 'incomplete',
-          'web', 'web_input', 'web_unsupported'].includes(error?.code)
+          'web', 'web_input', 'web_unsupported', 'plan_login', 'plan_permission', 'plan_limit', 'plan_text'].includes(error?.code)
           ? error.code : 'unavailable')
       } finally {
         active.delete(botId)
