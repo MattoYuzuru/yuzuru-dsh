@@ -252,3 +252,16 @@ test('nightly summaries contribute only matched observations from the requested 
   assert.doesNotMatch((await recall('What about Orion?')).markdown, /shopping|bridge/);
   assert.equal((await recall('Hello')).markdown, '');
 });
+
+test('polite requests, generic instructions and auto-generated prompts do not become personal evidence', async t => {
+  const { recall, save, edge } = setup(t);
+  save('Orion Rust notes', { layer: 'working_core', pinned: true });
+  save('[2026-03-08T03:00:00Z] (proactive_tick)\nUser: SyntheticTask\nDot: Sure');
+  edge('salutation', 'greet', 'Привет из старой записи');
+  for (const query of ['Объясни мне синтаксис Rust', 'Tell me about Orion', 'How do I install Rust?',
+    'Переведи «наш текущий проект Orion»', 'What about SyntheticTask?']) {
+    assert.equal((await recall(query)).markdown, '', query);
+  }
+  assert.equal((await recall('Привет')).lifeGraphCount, 0);
+  assert.match((await recall('Tell me about my Orion project')).markdown, /Rust notes/);
+});

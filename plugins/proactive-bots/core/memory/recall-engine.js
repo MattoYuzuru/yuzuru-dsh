@@ -88,6 +88,9 @@ function timeWindow(query, now, zone) {
 }
 
 function analyze(query, now, zone) {
+  if (GREETING.test(query)) {
+    return { topics: new Set(), attributes: new Set(), terms: [], pins: true };
+  }
   const window = timeWindow(query, now, zone);
   const history = Boolean(window || HISTORY.test(query));
   const attributes = new Set();
@@ -112,7 +115,7 @@ function analyze(query, now, zone) {
     return { topics: new Set(), attributes: new Set(['diet_is', 'prefers', 'dislikes']),
       terms: [], pins: false, profile: false, history, window, meal };
   }
-  const pins = GREETING.test(query) || CONTINUATION.test(query) || (profile && !topics.size);
+  const pins = CONTINUATION.test(query) || (profile && !topics.size);
   const terms = topics.size ? [...topics] : [...attributes].flatMap(a => ATTRIBUTES[a]);
   if (topics.has('watchlist')) terms.push('вотчлист');
   return { topics, attributes, terms, profile, pins, history, window };
@@ -162,10 +165,10 @@ function evidence(item, intent, summaryDay = null) {
   let content = item.summaryText ?? item.content;
   // Generated episodes contain both sides of a turn. An assistant answer or a
   // question about a fact is not evidence that the user asserted that fact.
-  const chat = episode && /^\[[^\]]+\] \([^)]+\)\n/u.test(content);
+  const chat = episode && /^\[[^\]]+\] \(([^)]+)\)\n/u.exec(content);
   if (chat && !intent.history) {
     // A previous assertion in the transcript can outlive a retracted graph fact.
-    if (intent.attributes.size) return;
+    if (intent.attributes.size || chat[1] !== 'user_chat') return;
     content = content.match(/^User: (.+)$/mu)?.[1];
     if (!content || content.endsWith('?')) return;
   }
@@ -191,7 +194,10 @@ function evidence(item, intent, summaryDay = null) {
     - Number(tainted) * 4;
   const label = graph ? item.relation : layer;
   const source = summaryDay ? 'nrem_summary' : item.provenance?.sourceKind ?? (episode && tags[0]);
-  const provenance = [at?.slice(0, 10), label, source, item.trustTier, tainted && 'TAINTED', item.id]
+  // Denote the UTC instant near day boundaries rather than presenting it as
+  // the user's local date. Compacted summaries carry day-level provenance.
+  const observed = intent.window && !summaryDay ? at : at?.slice(0, 10);
+  const provenance = [observed, label, source, item.trustTier, tainted && 'TAINTED', item.id]
     .filter(Boolean).map(s => clip(s, 48)).join(' | ');
   const value = excerpt(content, matches);
   return {
@@ -210,7 +216,7 @@ function candidates(ingestor, requester, local, intent, now) {
       : ingestor.botMemory?.list(botId, { ...options, ...filter }) ?? [];
     for (const item of records) {
       if (item.botId !== botId || !permitted(item, requester, local, now)) continue;
-      if (item.tags.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
+      if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
         // A nightly summary may span unrelated topics and days. The per-line
         // date is the observation day. The row timestamp is the compaction day.
         if (!intent.terms.length && !intent.window) continue;
@@ -280,7 +286,7 @@ export async function buildRecallBlock(ingestor, {
   if (budget && requester.allowedCompartments.length) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = prospectiveRows(prospectiveCues);
-    if (needsPersonalMemory(query) || GREETING.test(query) || CONTINUATION.test(query)) {
+    if (needsPersonalMemory(query) || GREETING.test(query)) {
       const intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC');
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now));
     }

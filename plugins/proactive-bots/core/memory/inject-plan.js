@@ -21,13 +21,17 @@ const VOLATILE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 // JavaScript's \b treats Cyrillic letters as non-word characters. Require whole
 // words on both sides so "работает" does not request personal data via "бот".
-const PERSONAL_SCOPE = /(?:^|[^\p{L}\p{N}])(?:my|mine|our|ours|me|i|we|us|remember|recall|remind|discussed|last time|yesterday|мо(?:й|я|е|и|его|ему|ей|ю|их|им|ем|ими)|меня|мне|мной|я|мы|нас|нам|наш[а-я]*|вспомн[а-я]*|напомн[а-я]*|помнишь|обсуждали|говорили|позавчера|вчера|в прошлый раз)(?![\p{L}\p{N}])/u;
+const PERSONAL_SCOPE = /(?:^|[^\p{L}\p{N}])(?:my|mine|our|ours|we|remember|recall|remind|discussed|last time|yesterday|мо(?:й|я|е|и|его|ему|ей|ю|их|им|ем|ими)|меня|мной|мы|нас|нам|наш(?:а|е|и|у|ей|им|их|его|ему|ем|ими)?|вспомн[а-я]*|напомн[а-я]*|помнишь|обсуждали|говорили|позавчера|вчера|в прошлый раз)(?![\p{L}\p{N}])/u;
 const GENERAL_REQUEST = /^(?:(?:please|пожалуйста)[, ]+)?(?:translate|переведи|перевод|calculate|посчитай|вычисли|define|синтаксис|syntax of)(?:\s|$)/u;
+const EXPLANATION = /^(?:(?:please|пожалуйста)[, ]+)?(?:explain|how (?:can|do) i|what is|who is|tell me about|объясни|как (?:мне|работает)|что такое|кто такой|расскажи мне (?:о|про))(?:\s|$)/u;
 
 export function needsPersonalMemory(query) {
   const text = String(query ?? '').trim().toLowerCase().replaceAll('ё', 'е');
   if (!text || GENERAL_REQUEST.test(text)) return false;
-  return PERSONAL_SCOPE.test(text)
+  if (PERSONAL_SCOPE.test(text) || /(?:about me|обо мне)/u.test(text)) return true;
+  // Politeness markers ("explain to me") alone do not imply a personal request.
+  if (EXPLANATION.test(text)) return false;
+  return /(?:^|[^\p{L}\p{N}])(?:me|i|я|мне|this topic|этой теме)(?![\p{L}\p{N}])/u.test(text)
     || /^(?:what about|how about|что (?:там )?(?:с|по)|как там|продолжим|продолжай|continue)\s/u.test(text);
 }
 
