@@ -37,24 +37,25 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
     .replace(/\b\d{5,16}:[\w-]{25,}\b/g, '[REDACTED]')
   const definitions = options.bots ?? [{ id: 'cloud', title: 'Cloud Dot' }]
   const routeIds = Array.isArray(options.routeIds) ? options.routeIds : []
-  const botList = () => (Array.isArray(definitions) ? definitions : [])
-    .filter(b => typeof b?.id === 'string' && ID.test(b.id) && clean(b.id) === b.id
-      && definitions.filter(other => other?.id === b.id).length === 1 && !store.isTombstoned(b.id))
-    .filter(b => {
-      const row = store.getBot(b.id)
-      return !isMacOnlyCompartment(b.compartment, b) && (!row ||
-        (['CloudAutonomous', 'HybridPreferLocal'].includes(row.locality)
-          && !isMacOnlyCompartment(row.config?.compartment, row.config)))
-    })
-    .map(b => {
-      const row = store.getBot(b.id)
-      return {
-        id: b.id,
-        title: clean(b.title || row?.name || b.id).slice(0, 80),
-        paused: b.paused === true || row?.enabled === false ||
+  function botList() {
+    if (!Array.isArray(definitions)) return []
+    const bots = []
+    for (const bot of definitions) {
+      const id = bot?.id
+      if (typeof id !== 'string' || !ID.test(id) || clean(id) !== id ||
+        definitions.filter(other => other?.id === id).length !== 1 || store.isTombstoned(id)) continue
+      const row = store.getBot(id)
+      if (isMacOnlyCompartment(bot.compartment, bot) || (row &&
+        (!['CloudAutonomous', 'HybridPreferLocal'].includes(row.locality) ||
+          isMacOnlyCompartment(row.config?.compartment, row.config)))) continue
+      bots.push({
+        id, title: clean(bot.title || row?.name || id).slice(0, 80),
+        paused: bot.paused === true || row?.enabled === false ||
           (row?.config?.status !== undefined && row.config.status !== 'active'),
-      }
-    })
+      })
+    }
+    return bots
+  }
   const routes = () => (llmClient?.selectRoutes({ remote: true }) || [])
     .filter(r => typeof r.id === 'string' && ID.test(r.id) && clean(r.id) === r.id && routeIds.includes(r.id))
   const stopped = () => options.enabled !== true || runner.atc.isStopped()
@@ -74,18 +75,22 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
   return {
     async describe({ botId, modelId, effort } = {}) {
       const bots = botList()
-      const bot = bots.find(b => b.id === botId) || bots.find(b => !b.paused) || bots[0]
+      // Auto-select only for a new pairing. A stale selection must never silently
+      // switch identity or forward the next message to a different provider.
+      const bot = botId == null ? bots.find(b => !b.paused) || bots[0] : bots.find(b => b.id === botId)
       const models = routes().map(r => ({
         id: r.id, title: `${clean(r.title || r.model).slice(0, 72)} · ${r.tier === 'cash' ? 'API $' : 'план'}`,
         efforts: efforts(r),
       }))
-      const model = models.find(m => m.id === modelId) || models[0]
+      const model = modelId == null ? models[0] : models.find(m => m.id === modelId)
       return {
         bots, botId: bot?.id || '', models, modelId: model?.id || '',
         effort: model?.efforts.includes(effort) ? effort : model?.efforts[0] || '',
         paused: stopped() || !bot || bot.paused,
-        detail: models.length ? 'Dots Cloud · диалог без доступа к компьютеру'
-          : 'Проверьте разрешённые модели, ключи и дневной бюджет Dots Cloud.',
+        detail: !bot ? 'Собеседник недоступен. Выберите другого через /bots.'
+          : !models.length ? 'Проверьте разрешённые модели, ключи и дневной бюджет Dots Cloud.'
+            : !model ? 'Прежняя модель недоступна. Выберите другую через /model.'
+              : 'Dots Cloud · диалог без доступа к компьютеру',
       }
     },
 
@@ -96,7 +101,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
 
     async cancel({ requestId, botId }) {
       const job = active.get(botId)
-      if (job?.requestId === requestId) job?.controller.abort()
+      if (job && job.requestId === requestId) job.controller.abort()
     },
 
     async ask({ botId, modelId, effort, text, media, signal, channelId, requestId, onProgress }) {

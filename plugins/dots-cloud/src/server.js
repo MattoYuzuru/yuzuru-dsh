@@ -145,13 +145,14 @@ export function createDotsCloudServer(opts = {}) {
   const remoteStatus = { enabled: remoteEnabled, running: false }
   async function startRemote() {
     if (!remoteEnabled || closed || telegramRemote) return
-    const ownerId = String(config.telegramRemote.ownerId ?? '')
+    const owner = config.telegramRemote.ownerId
+    const ownerId = typeof owner === 'string' || Number.isSafeInteger(owner) ? String(owner) : ''
     const token = vault.get('telegram_bot_token')
     if (!/^[1-9]\d{0,15}$/.test(ownerId) || !Number.isSafeInteger(Number(ownerId))) {
       remoteStatus.error = 'owner_id_required'
       return
     }
-    if (typeof token !== 'string' || !/^[1-9]\d{0,15}:[A-Za-z0-9_-]{20,128}$/.test(token)) {
+    if (typeof token !== 'string' || !/^[1-9]\d{3,15}:[A-Za-z0-9_-]{30,128}$/.test(token)) {
       remoteStatus.error = 'bot_token_required'
       return
     }
@@ -159,7 +160,7 @@ export function createDotsCloudServer(opts = {}) {
       remoteStatus.error = 'route_ids_required'
       return
     }
-    const key = `telegram_remote:${ownerId}:${token.split(':')[0]}`
+    const key = `telegram_remote:${token.split(':')[0]}`
     try {
       const { TelegramRemote } = await import('./remote-shared/telegram.js')
       if (closed) return

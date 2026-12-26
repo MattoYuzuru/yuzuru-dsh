@@ -224,13 +224,12 @@ export class CloudLlmClient {
 
   _resolveRouteKey(route) {
     if (!this.vault || !route) return null
-    const direct = this.vault.get(route.vaultKey)
-    if (direct) return direct
-    if (Array.isArray(route.fallbackVaultKeys)) {
-      for (const fallbackKey of route.fallbackVaultKeys) {
-        const hit = this.vault.get(fallbackKey)
-        if (hit) return hit
-      }
+    const keys = [route.vaultKey, ...(Array.isArray(route.fallbackVaultKeys) ? route.fallbackVaultKeys : [])]
+    for (const key of keys) {
+      // A new Bot API credential must never become a model key, even via a fallback alias.
+      if (/^(?:vault:\/\/)?telegram_bot_token$/i.test(String(key).trim())) continue
+      const value = this.vault.get(key)
+      if (value) return value
     }
     return null
   }
@@ -276,19 +275,29 @@ export class CloudLlmClient {
     return this._serialize(() => this._completeInner(args))
   }
 
-  _serialize(run) {
+  _serialize(run, signal) {
     // Jobs, Telegram turns and transcriptions share the same daily budget and queue.
-    const next = this._completionChain.then(run, run)
+    const previous = this._completionChain
+    const next = previous.then(run)
     this._completionChain = next.then(() => {}, () => {})
-    return next
+    if (!signal) return next
+    // A queued cancellation should acknowledge immediately even behind a slow mission.
+    // Once dequeued the request's own signal takes over and preserves cost accounting.
+    const cancelled = new Promise((_, reject) => {
+      const stop = () => reject(signal.reason)
+      if (signal.aborted) return stop()
+      signal.addEventListener('abort', stop, { once: true })
+      previous.then(() => signal.removeEventListener('abort', stop))
+    })
+    return Promise.race([next, cancelled])
   }
 
   _safeRemoteRoute(route) {
-    if (!['openai', 'gemini'].includes(route.protocol) || !route.model) return false
+    if (!['openai', 'gemini'].includes(route.protocol) || typeof route.model !== 'string' || !route.model.trim()) return false
     if (route.task === 'transcription' && route.protocol !== 'openai') return false
     if (this.routes.filter(r => r.id === route.id).length !== 1) return false
     const keys = [route.vaultKey, ...(Array.isArray(route.fallbackVaultKeys) ? route.fallbackVaultKeys : [])]
-    if (keys.some(key => !/^[a-z0-9_]+_api_key$/.test(key))) return false
+    if (keys.some(key => typeof key !== 'string' || !/^[a-z0-9_]+_api_key$/.test(key))) return false
     if (typeof this._resolveRouteKey(route) !== 'string') return false
     try {
       const url = new URL(this._validateRouteEndpoint(route))
@@ -363,7 +372,7 @@ export class CloudLlmClient {
         throw remoteFailure(audio ? 'transcription' : 'unavailable')
       }
       return this._redactText(result.text.trim())
-    })
+    }, signal)
   }
 
   async _transcribe(route, apiKey, audio, signal) {

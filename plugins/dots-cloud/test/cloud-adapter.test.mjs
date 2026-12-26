@@ -66,11 +66,11 @@ async function fixture(t) {
     },
   }
   let app
-  function open() {
+  function open(telegramRemoteOverrides) {
     const vault = new VaultBroker()
     vault.setSecret('openai_api_key', apiKey)
     vault.setSecret('telegram_bot_token', token)
-    app = createDotsCloudServer({ config, vault, dbPath })
+    app = createDotsCloudServer({ config, vault, dbPath, telegramRemoteOverrides })
     return { app, adapter: createCloudAdapter({ ...app, config }) }
   }
   t.after(async () => {
@@ -84,7 +84,10 @@ async function fixture(t) {
 
 test('Remote chat pins the selected model and effort, protects secrets, scopes context and survives restart', async t => {
   const { app, adapter, calls, open, apiKey, token } = await fixture(t)
-  const info = await adapter.describe({ botId: 'bad', effort: 'unsupported', modelId: 'unused' })
+  const stale = await adapter.describe({ botId: 'bad', modelId: 'unused' })
+  assert.equal(stale.botId, '')
+  assert.equal(stale.modelId, '')
+  const info = await adapter.describe({ effort: 'unsupported' })
   assert.equal(info.botId, 'desk')
   assert.equal(info.modelId, 'chat')
   assert.equal(info.effort, 'low')
@@ -196,4 +199,175 @@ test('The sealed Telegram bot key requires explicit vault sync opt-in and a nume
   assert.ok(!JSON.stringify(result).includes(token))
   assert.equal(app.telegramRemote, null)
   assert.equal(app.telegramClient, null)
+})
+
+test('Laptop off: cloud server, Telegram polling, menu, speech and chat, restart and durable revocation', { timeout: 10000 }, async t => {
+  const { app, open, calls, token, config } = await fixture(t)
+  await app.close()
+  const owner = { id: 110, is_bot: false }
+  const me = { id: 123456789, is_bot: true, username: 'test_cloud_bot' }
+  const chat = { type: 'private', id: owner.id }
+  const updates = []
+  const sent = []
+  const offsets = []
+  let menu = []
+  let requests = 0
+  let seq = 0
+  function message(fields, from = owner) {
+    const id = ++seq
+    updates.push({ update_id: id, message: {
+      date: Math.floor(Date.now() / 1000), message_id: id, from, chat: { ...chat, id: from.id }, ...fields,
+    } })
+  }
+  async function until(fn) {
+    for (let i = 0; i < 250; i++) {
+      if (fn()) return
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.fail('Timed out waiting for the loopback bot')
+  }
+  const telegram = http.createServer(async (req, res) => {
+    requests++
+    // Strip the Bot API URL prefix in fetchImpl. The fake server never receives a token.
+    if (req.url === '/voice.oga') return res.end('OggS-voice-content')
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    let result = true
+    switch (req.url) {
+      case '/getMe': result = me; break
+      case '/getWebhookInfo': result = { url: '' }; break
+      case '/getMyCommands': result = menu; break
+      case '/setMyCommands': menu = body.commands; break
+      case '/deleteMyCommands': menu = []; break
+      case '/getUpdates':
+        offsets.push(body.offset)
+        result = updates.filter(u => u.update_id >= body.offset)
+        break
+      case '/getFile': result = { file_path: 'voice/voice.oga' }; break
+      case '/sendMessage':
+      case '/editMessageText':
+        result = { ...body, message_id: body.message_id || sent.length + 200 }
+        sent.push(result)
+        break
+    }
+    res.end(JSON.stringify({ ok: true, result }))
+  })
+  await new Promise(resolve => telegram.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    telegram.closeAllConnections()
+    telegram.close()
+  })
+  const overrides = {
+    claimDelayMs: 1,
+    fetchImpl: (url, opts) => {
+      const target = new URL(url)
+      assert.ok(target.origin === 'https://api.telegram.org' && target.pathname.includes('/bot' + token + '/'))
+      return fetch(`http://127.0.0.1:${telegram.address().port}/${target.pathname.split('/').at(-1)}`, opts)
+    },
+  }
+  const first = open(overrides).app
+  await first.listen()
+  await until(() => first.telegramRemote?.status().connected && offsets.length)
+  assert.equal(first.telegramClient, null)
+  assert.equal(first.bridgeHub.getNodeSnapshot().length, 0)
+  assert.ok(menu.some(row => row.command === 'model'))
+  message({ text: 'not the owner' }, { ...owner, id: 999 })
+  message({ text: '/effort high' })
+  message({ voice: { file_id: 'voice', duration: 4 } })
+  await until(() => sent.some(m => m.text.includes('Расшифровка')) && !first.telegramRemote.status().running)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].body.reasoning_effort, 'high')
+  assert.ok(!JSON.stringify(sent).includes(token))
+  assert.ok(sent.every(m => String(m.chat_id) === String(owner.id)))
+  await first.close()
+  const previous = offsets.length
+  const next = open(overrides).app
+  await next.listen()
+  await until(() => offsets.length > previous)
+  assert.equal(offsets[previous], seq + 1)
+  assert.equal(next.telegramRemote.status().effort, 'high')
+  message({ text: 'А дальше?' })
+  await until(() => calls.length >= 3 && !next.telegramRemote.status().running)
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].body.messages[1].content, 'Расшифровка [REDACTED]')
+  await next.close()
+  config.telegramRemote.routeIds = ['paid']
+  const recovered = open(overrides).app
+  await recovered.listen()
+  message({ text: 'Do not silently forward this' })
+  await until(() => sent.at(-1)?.text.includes('/model'))
+  assert.equal(calls.length, 3)
+  message({ text: '/model paid' })
+  await until(() => recovered.telegramRemote.status().modelId === 'paid')
+  message({ text: 'Explicitly approved for paid' })
+  await until(() => calls.length >= 4 && !recovered.telegramRemote.status().running)
+  assert.equal(calls[3].body.model, 'paid')
+  assert.ok(!JSON.stringify(calls).includes('Do not silently forward this'))
+  message({ text: '/disconnect' })
+  await until(() => sent.at(-1)?.text.includes('Отключить Telegram?'))
+  const card = sent.at(-1)
+  const button = card.reply_markup.inline_keyboard.flat().find(b => b.text === 'Отключить')
+  updates.push({ update_id: ++seq, callback_query: {
+    id: 'disconnect', from: owner, data: button.callback_data,
+    message: { from: me, chat, message_id: card.message_id },
+  } })
+  await until(() => !menu.length && recovered.telegramRemote.status().error === 'revoked')
+  await recovered.close()
+  const count = requests
+  const revoked = open(overrides).app
+  await revoked.listen()
+  assert.equal(revoked.telegramRemote.status().enabled, false)
+  assert.equal(revoked.telegramRemote.status().error, 'revoked')
+  assert.equal(requests, count)
+})
+
+test('Reject unsafe or ambiguous routes before I/O, including a bot token as a fallback model key', async t => {
+  const { app, adapter, calls } = await fixture(t)
+  const client = app.llmClient
+  const route = client.routes[0]
+  for (const override of [
+    { baseUrl: 'https://api.openai.com/v1' }, { baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
+    { baseUrl: 'http://example.invalid/v1' }, { baseUrl: 'https://example.invalid/?access=private' },
+    { vaultKey: 'telegram_bot_token' }, { fallbackVaultKeys: ['telegram_bot_token'] },
+    { tier: 'cash', costPer1kIn: 0, costPer1kOut: 0 },
+  ]) {
+    client.routes = [{ ...route, ...override }]
+    assert.equal((await adapter.describe()).models.length, 0)
+  }
+  client.routes = [route, route]
+  assert.equal((await adapter.describe()).models.length, 0)
+  client.routes = [{ ...route, telegramOnly: false, vaultKey: 'missing', fallbackVaultKeys: ['vault://telegram_bot_token'] }]
+  assert.deepEqual(client.selectRoutes(), [])
+  assert.equal(calls.length, 0)
+})
+
+test('Queued cancellation is immediate and makes no late request behind another job', { timeout: 2000 }, async t => {
+  const { app, calls, adapter } = await fixture(t)
+  const blocker = Promise.withResolvers()
+  app.llmClient._completionChain = blocker.promise
+  const controller = new AbortController()
+  const pending = assert.rejects(adapter.ask({ ...turn, signal: controller.signal }), { name: 'AbortError' })
+  controller.abort()
+  await pending
+  blocker.resolve()
+  await app.llmClient._completionChain
+  assert.deepEqual(calls, [])
+  assert.deepEqual(await adapter.history(turn), [])
+})
+
+test('Missing cash reserve blocks a request and ambiguous paid failure retains the reservation across restarts', async t => {
+  const { app, adapter, calls, open } = await fixture(t)
+  app.llmClient.dailyCashBudgetUsd = 0.0001
+  const paid = { ...turn, modelId: 'paid', effort: '' }
+  await assert.rejects(adapter.ask(paid), { code: 'budget' })
+  assert.equal(calls.length, 0)
+  app.llmClient.dailyCashBudgetUsd = 2
+  app.llmClient.routes.find(r => r.id === 'paid').model = 'fail'
+  await assert.rejects(adapter.ask(paid), { code: 'unavailable' })
+  const reserve = app.llmClient.spentCashTodayUsd
+  assert.ok(reserve > 0)
+  await app.close()
+  assert.equal(open().app.llmClient.spentCashTodayUsd, reserve)
+  assert.equal(calls.length, 1)
 })
