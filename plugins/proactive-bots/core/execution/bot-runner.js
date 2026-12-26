@@ -515,9 +515,9 @@ function buildAttachmentBlocksAndPromptNote(attachments = []) {
       } catch {
         // fail closed on unreadable / symlinked image
       }
-      untrustedBlocks.push(`<untrusted_attachment kind="image" name="${escapeXmlAttr(name)}" mediaType="${escapeXmlAttr(mediaType)}" path="${escapeXmlAttr(localPath)}" />`);
+      untrustedBlocks.push(`<untrusted_attachment kind="image" name="${escapeXmlAttr(name)}" mediaType="${escapeXmlAttr(mediaType)}" />`);
     } else if (localPath) {
-      untrustedBlocks.push(`<untrusted_attachment kind="file" name="${escapeXmlAttr(name)}" mediaType="${escapeXmlAttr(mediaType)}" path="${escapeXmlAttr(localPath)}" />`);
+      untrustedBlocks.push(`<untrusted_attachment kind="file" name="${escapeXmlAttr(name)}" mediaType="${escapeXmlAttr(mediaType)}" />`);
     } else {
       untrustedBlocks.push(`<untrusted_attachment kind="${isImage ? 'image' : 'file'}" name="${escapeXmlAttr(name)}" mediaType="${escapeXmlAttr(mediaType)}" sizeBytes="${Number(rawAtt.sizeBytes) || 0}" />`);
     }
@@ -1235,7 +1235,9 @@ export class BotRunner {
       : [];
     // Real conversation history only: exclude the current run's own ack/progress/status rows.
     const conversationHistory = recentChat
-      .filter(m => !remoteChannel || (m?.metadata?.source === 'telegram' && m.metadata.channelId === remoteChannel))
+      .filter(m => remoteChannel
+        ? m?.metadata?.source === 'telegram' && m.metadata.channelId === remoteChannel
+        : !m?.metadata?.channelId && !['telegram', 'deepdive'].includes(m?.metadata?.source))
       .filter(m => !runId || m?.runId !== runId)
       .filter(m => !this.servicesRef?.memoryIngestor?.isHistorySuppressed?.(bot.id, m?.runId))
       .filter(m => m && (m.text || m.callMeta?.summary) && isConversationTurn(m));
@@ -1719,7 +1721,7 @@ export class BotRunner {
     const origin = ['telegram', 'surface'].includes(source) ? source : null;
     const remoteChannel = origin === 'telegram' && typeof channelId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(channelId) ? channelId : null;
     if (origin === 'telegram' && !remoteChannel) throw new PolicyDeniedError('unpaired_telegram_channel');
-    noTools = noTools || origin === 'surface';
+    noTools = Boolean(noTools || origin);
     const restricted = Boolean(readOnly || noTools || remoteChannel);
     const originMeta = origin ? { source: origin, ...(remoteChannel ? { channelId: remoteChannel } : {}) } : {};
     const isDirectUser = directUserRequest === true || triggerKind === 'user_chat';
@@ -2051,6 +2053,7 @@ export class BotRunner {
         if (progress) progress.stage = 'reply';
         const recentForFastMessages = this.repository?.listChatMessages
           ? (await this.repository.listChatMessages(bot.id, { limit: 12 }).catch(() => []))
+              .filter(m => !m?.metadata?.channelId && !['telegram', 'deepdive'].includes(m?.metadata?.source))
               .filter(m => m && m.runId !== runId && m.text && isConversationTurn(m))
               .filter(m => !this.servicesRef?.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId))
           : [];
