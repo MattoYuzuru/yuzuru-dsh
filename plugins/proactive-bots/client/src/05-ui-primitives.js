@@ -184,10 +184,11 @@
       }, h('span', { className: 'dots-switch-knob' }));
     }
 
-    function Segmented({ value, options, onChange }) {
-      return h('div', { className: 'dots-seg', role: 'tablist' },
+    function Segmented({ value, options, onChange, label }) {
+      return h('div', { className: 'dots-seg', role: 'tablist', 'aria-label': label },
         ...options.map(opt => h('button', {
           key: opt.value,
+          title: opt.title,
           type: 'button',
           role: 'tab',
           'aria-selected': value === opt.value,

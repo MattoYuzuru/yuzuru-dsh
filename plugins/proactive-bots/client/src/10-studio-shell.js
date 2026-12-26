@@ -166,6 +166,7 @@
 
     function DotsStudioPage({ store, t }) {
       const snap = useStore(store);
+      t = resolveDotsTranslator(store, t);
       const dragRef = useRef(null);
 
       const liveBots = useMemo(
@@ -212,7 +213,7 @@
       if (!snap.loaded && snap.loading && liveBots.length === 0) {
         return h('div', {
           className: 'dots-root dots-studio-v2',
-          'data-dots-theme': theme,
+          'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
           h('main', { className: 'dots-main', style: { alignItems: 'center', justifyContent: 'center', gap: 12 } },
@@ -224,7 +225,7 @@
       if (liveBots.length === 0 && (snap.loaded || !snap.loading)) {
         return h('div', {
           className: 'dots-root dots-studio-v2',
-          'data-dots-theme': theme,
+          'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
           h('main', { className: 'dots-main' },
@@ -234,7 +235,7 @@
 
       return h('div', {
         className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}`,
-        'data-dots-theme': theme,
+        'data-dots-theme': theme, lang: detectLocaleLang(t),
         style: rootStyle,
       },
         // Main Left Workspace: Active Chat Canvas OR Selected Global View (SINGLE 52px topbar!)

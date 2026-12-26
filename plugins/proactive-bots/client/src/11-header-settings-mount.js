@@ -452,6 +452,7 @@
     }
 
     function DotsToast({ store, t }) {
+      t = resolveDotsTranslator(store, t);
       const snap = useStore(store);
       if (!snap.toast) return null;
       const cls = snap.toast.tone === 'error' ? ' is-error' : (snap.toast.tone === 'success' ? ' is-success' : '');
@@ -470,7 +471,7 @@
       ensureStyles();
       ctx.effect(() => () => removeStyles(), 'proactive-bots: styles');
       ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'proactive-bots: locale');
-      const t = ctx.locale.bind(NS);
+      const hostTranslator = ctx.locale.bind(NS);
 
       const openStudio = () => {
         const layout = getService(ctx, 'layout');
@@ -479,7 +480,10 @@
         }
       };
 
-      const store = new DotsClientStore({ t });
+      const connection = getService(ctx, 'connection');
+      const fetchImpl = typeof connection?.fetch === 'function' ? connection.fetch.bind(connection) : undefined;
+      const store = new DotsClientStore({ t: hostTranslator, fetchImpl });
+      const t = store.t;
       store.start(sinks => subscribe(ctx, sinks));
       ctx.effect(() => () => store.dispose(), 'proactive-bots: store lifecycle');
 
@@ -613,6 +617,9 @@
     return {
       inject: ['slots', 'locale', 'remote'],
       DotsClientStore,
+      DotsLanguagePicker,
+      resolveDotsTranslator,
+      dotsText,
       requestFactoryPlan,
       BargeInVadDetector,
       DualHorizonSegmenter,

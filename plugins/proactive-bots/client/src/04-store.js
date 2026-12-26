@@ -156,7 +156,8 @@
     class DotsClientStore {
       constructor({ fetchImpl, t } = {}) {
         this.fetchImpl = fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-        this.t = typeof t === 'function' ? t : (k => en[k] ?? k);
+        this.hostTranslator = typeof t === 'function' ? t : DOTS_TRANSLATORS.en;
+        this.t = key => resolveDotsTranslator(this, this.hostTranslator)(key);
         this.listeners = new Set();
         this.ttsChunkListeners = new Set();
         this.deepCardListeners = new Set();
@@ -177,6 +178,7 @@
         this.generation = 0;
 
         this.state = {
+          interfaceLanguage: normalizeDotsLanguage(readStoredPref(DOTS_LANGUAGE_PREF, 'auto')),
           loading: true,
           loaded: false,
           streamConnected: false,
@@ -525,6 +527,7 @@
           phase: chosenAct.phase || 'typing',
           ...(chosenAct.label ? { label: chosenAct.label } : {}),
           ...(chosenAct.route ? { route: chosenAct.route } : {}),
+          ...(chosenAct.effort ? { effort: chosenAct.effort } : {}),
           startedAtMs: chosenAct.startedAtMs ?? Date.now(),
         };
         const plainObj = {};
@@ -1317,6 +1320,7 @@
             phase: phase || existing?.phase || 'typing',
             label: payload.label ?? existing?.label ?? null,
             route: payload.route ?? existing?.route ?? null,
+            effort: payload.effort ?? existing?.effort ?? null,
             startedAtMs: payload.startedAtMs ?? existing?.startedAtMs ?? Date.now(),
             isPending: false,
             seq: ++this._seq,
@@ -1390,6 +1394,12 @@
         if (type.startsWith('call.') && type !== 'call.started') {
           if (!this.state.call.active) return;
           if (payload.callId !== this.state.call.callId || (!payload.callId && type !== 'call.ended')) return;
+        }
+
+        if (type === 'call.ending') {
+          // Stop the microphone before the final transcript has finished saving.
+          this.applyFrame({ type: 'call.ended', payload: { callId: payload.callId } });
+          return;
         }
 
         if (type === 'call.started') {
@@ -2367,7 +2377,7 @@
         const optId = `msg_u_${nowMs}_${++this._seq}_${Math.random().toString(36).slice(2, 6)}`;
         const pendingKey = `pending_${nowMs}_${++this._seq}`;
         const startCancelEpoch = this._getBotCancelEpoch(botId);
-        const typingLabel = /[А-Яа-яЁё]/u.test(userText) ? 'Печатает…' : 'Typing…';
+        const typingLabel = dotsText(this.t, 'Typing…', 'Печатает…');
         const hasOptimisticUserMsg = Boolean(userText || cleanAtts.length > 0);
         const useAsyncTwoBeat = Boolean(this.state.streamConnected && hasOptimisticUserMsg && !dryRun);
 
@@ -2428,7 +2438,7 @@
               action: 'trigger',
               botId,
               promptOverride: userText || undefined,
-              ...(cleanAtts.length > 0 ? { attachments: cleanAtts } : {}),
+              ...(cleanAtts.length > 0 ? { attachments: cleanAtts.map(({ id }) => ({ id })) } : {}),
               ...(wireReplyTo ? { replyTo: wireReplyTo } : {}),
               dryRun,
               ...(useAsyncTwoBeat ? { async: true } : {}),
@@ -3067,7 +3077,7 @@
       }
 
       async uploadAttachment(file, botId = this.state.selectedBotId) {
-        if (!file) throw new Error('No file selected');
+        if (!file) throw new Error(dotsText(this.t, 'Select a file', 'Выберите файл'));
         const targetBotId = String(botId ?? this.state.selectedBotId ?? '').trim() || undefined;
         const name = file.name || `attachment_${Date.now()}`;
         const mimeType = file.type || 'application/octet-stream';
@@ -3080,12 +3090,12 @@
               const idx = res.indexOf(',');
               resolve(idx >= 0 ? res.slice(idx + 1) : res);
             };
-            reader.onerror = () => reject(reader.error || new Error('File read error'));
+            reader.onerror = () => reject(reader.error || new Error(dotsText(this.t, 'Could not read the file', 'Не удалось прочитать файл')));
             reader.readAsDataURL(file);
           } else if (typeof file.arrayBuffer === 'function') {
             file.arrayBuffer().then(buf => resolve(bytesToBase64(new Uint8Array(buf)))).catch(reject);
           } else {
-            reject(new Error('File reader unavailable'));
+            reject(new Error(dotsText(this.t, 'File reader unavailable', 'Чтение файлов недоступно')));
           }
         });
         const endpoint = targetBotId
@@ -3180,6 +3190,12 @@
           return { ...prev, activeLanesByBot: nextMap };
         });
         return data;
+      }
+
+      setInterfaceLanguage(value) {
+        const interfaceLanguage = normalizeDotsLanguage(value);
+        writeStoredPref(DOTS_LANGUAGE_PREF, interfaceLanguage);
+        this.setState({ interfaceLanguage });
       }
 
       setPreviewAppearance(patch) {
@@ -3483,10 +3499,10 @@
         }
       }
 
-      async sendCallAudioChunk({ turnId, seq, isPartial, audioBase64, text, language } = {}) {
+      async sendCallAudioChunk({ turnId, seq, isPartial, audioBase64, text, language, pushToTalk = false } = {}) {
         const callId = this.state.call.callId;
         if (!callId) return null;
-        return this.api(API.CALL_AUDIO_CHUNK, {
+        const result = await this.api(API.CALL_AUDIO_CHUNK, {
           method: 'POST',
           body: {
             callId,
@@ -3494,10 +3510,15 @@
             seq: Number(seq) || 0,
             isPartial: Boolean(isPartial),
             ...(audioBase64 ? { audioBase64 } : {}),
+            ...(audioBase64 && pushToTalk ? { pushToTalk: true } : {}),
             ...(text ? { text } : {}),
             language: language ?? detectLocaleLang(this.t),
           },
         });
+        if (result?.ended === true && result.reason === 'voice_hangup' && this.state.call.callId === callId) {
+          this.applyFrame({ type: 'call.ended', payload: { callId } });
+        }
+        return result;
       }
 
       async sendCallText(rawText) {
@@ -3533,12 +3554,12 @@
         if (action === 'mute') {
           const muted = extra.muted !== undefined ? Boolean(extra.muted) : !this.state.call.muted;
           wireExtra.muted = muted;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, state: muted ? 'muted' : 'listening' } }));
+          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, pttActive: false, state: muted ? 'muted' : 'listening' } }));
         } else if (action === 'hold') {
           const onHold = extra.held !== undefined ? Boolean(extra.held) : (extra.onHold !== undefined ? Boolean(extra.onHold) : !this.state.call.onHold);
           wireExtra.held = onHold;
           wireExtra.onHold = onHold;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, state: onHold ? 'hold' : 'listening' } }));
+          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, pttActive: false, state: onHold ? 'hold' : 'listening' } }));
         } else if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
           const engineId = extra.engineId ?? extra.ttsEngineId;
           wireExtra.engineId = engineId;

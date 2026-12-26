@@ -83,15 +83,15 @@
       }
     }
 
-    function formatDateTime(iso) {
+    function formatDateTime(iso, t) {
       if (!iso) return '—';
       const ms = Date.parse(iso);
       if (!Number.isFinite(ms)) return String(iso);
       try {
         const d = new Date(ms);
-        const date = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        return `${date} ${time}`;
+        return d.toLocaleString(detectLocaleLang(t), {
+          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+        });
       } catch {
         return String(iso).slice(0, 16).replace('T', ' ');
       }
@@ -100,7 +100,7 @@
     function detectLocaleLang(t) {
       try {
         const code = t('_lang');
-        return code === 'ru' ? 'ru' : 'en';
+        return /^ru(?:-|$)/i.test(code) ? 'ru' : 'en';
       } catch {
         return 'en';
       }
@@ -114,12 +114,11 @@
       }
     }
 
-    function formatBytes(bytes) {
-      const n = Number(bytes);
-      if (!Number.isFinite(n) || n <= 0) return '0 B';
-      if (n < 1024) return `${Math.round(n)} B`;
-      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    function formatBytes(bytes, t) {
+      const n = Math.max(0, Number(bytes) || 0);
+      const power = n < 1024 ? 0 : (n < 1048576 ? 1 : 2);
+      const formatted = (n / 1024 ** power).toLocaleString(detectLocaleLang(t), { maximumFractionDigits: power ? 1 : 0 });
+      return formatted + ' ' + dotsText(t, ['B', 'KB', 'MB'], ['Б', 'КБ', 'МБ'])[power];
     }
 
     const RHYTHM_DAY_ORDER = Object.freeze([1, 2, 3, 4, 5, 6, 0]); // Mon..Sun (cron 0=Sun..6=Sat)
