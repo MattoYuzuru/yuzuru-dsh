@@ -103,6 +103,42 @@ test('a reply steers only the quoted group, even after another starts, and canno
   await other.donePromise;
 });
 
+test('direct research controls stop protected input before dispatch, acknowledgement or steering', async t => {
+  const tools = new Map(), calls = [];
+  const { runtime, bot } = await setup(t, {
+    ctx: { tools: { register(item) { tools.set(item.name, item); return () => tools.delete(item.name); } } },
+    workerInvoker: args => { calls.push(args.prompt); return new Promise(() => {}); },
+  });
+  runtime.agentBotRegistry.set('worker', botId);
+  const marker = 'synthetic-protected-input';
+  runtime.redactor.registerSecret('fixture', marker);
+  const post = async (handler, body) => {
+    const res = await runtime.http[handler](new Request('http://dsh.internal/', {
+      method: 'POST', body: JSON.stringify({ botId, ...body }),
+    }));
+    assert.equal(res.status, 403);
+    assert.ok(!(await res.text()).includes(marker));
+  };
+  await post('handleLanes', { action: 'launch', originalPrompt: marker });
+  await post('handleLanes', { action: 'launch', lanes: ['Цена', { title: 'План', objective: marker }] });
+  assert.equal(calls.length, 0);
+  const { group, donePromise } = await runtime.laneManager.launchGroup({
+    bot, maxParallel: 1, originalPrompt: 'Сравни редакторы', lanes: ['План', 'Сроки'],
+  });
+  const spec = { botId, groupId: group.groupId, laneId: 'lane_2', instruction: 'Учти ' + marker };
+  await post('handleLanes', { ...spec, action: 'steer' });
+  await post('handleLanes', { ...spec, action: 'add_lane', title: 'Цена', objective: marker });
+  await post('handleBots', { ...spec, action: 'steer_lane' });
+  await assert.rejects(tools.get('bot_lanes_manage').execute({ ...spec, action: 'steer' }, { agentId: 'worker' }));
+  const active = runtime.laneManager.getActiveGroup(bot.id);
+  assert.equal(active.lanes.length, 2);
+  assert.equal(active.steeringNotes.length, 0);
+  const messages = await runtime.repository.listChatMessages(botId);
+  assert.ok(!JSON.stringify([active, calls, messages, runtime.eventBus.eventsSince()]).includes(marker));
+  await runtime.laneManager.cancelAll();
+  await donePromise;
+});
+
 for (const stage of ['prompt', 'steering', 'new lane']) {
   test('a memory opt-out in the ' + stage + ' applies to the whole research result', async t => {
     const gate = Promise.withResolvers();

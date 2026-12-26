@@ -206,6 +206,16 @@ export class LaneManager {
     group.privateHistory = true;
   }
 
+  _checkInstructions(...values) {
+    if (!this.redactor?.scrubString) return;
+    for (const value of values) {
+      if (value == null || this.redactor.scrubString(String(value)) === String(value)) continue;
+      throw new PolicyDeniedError(/[А-Яа-яЁё]/u.test(value)
+        ? 'Уберите секрет из задачи. Для него есть защищённый ввод в настройках доступа.'
+        : 'Remove the secret from the task. Use protected input in Access settings.');
+    }
+  }
+
   _emitUpdated(group) {
     const pub = this._publicGroup(group);
     this.eventBus?.publish?.('lanes/updated', { botId: group.botId, group: pub });
@@ -731,6 +741,8 @@ export class LaneManager {
     now = this.clock(),
   }) {
     if (!bot?.id) throw new Error('LaneManager.launchGroup requires bot');
+    this._checkInstructions(originalPrompt, ...(Array.isArray(lanes) ? lanes : []).filter(Boolean).slice(0, 4)
+      .flatMap(item => typeof item === 'string' ? [item] : [item.title, item.label, item.objective, item.task, item.focus]));
     if (bot.status && bot.status !== 'active' && dryRun !== true) {
       throw new PolicyDeniedError(`Lane launch blocked: bot "${bot.slug ?? bot.id}" is ${bot.status}; only active bots can run (use dryRun for simulation)`);
     }
@@ -1024,6 +1036,7 @@ export class LaneManager {
   async steer({ botId = null, groupId = null, laneId = null, instruction, attachments = [], skipChatPersist = false }) {
     const cleanInstruction = String(instruction ?? '').trim();
     if (!cleanInstruction) throw new Error('steer requires non-empty instruction');
+    this._checkInstructions(cleanInstruction);
     const group = this._findTargetGroupInternal({ botId, groupId });
     if (!this._canEdit(group)) throw new Error('No active or matching lane group found');
     const targetLane = laneId == null ? null : group.lanes.find(l => l.laneId === laneId || String(l.index) === String(laneId));
@@ -1086,6 +1099,7 @@ export class LaneManager {
    * Dynamically enqueue a new lane into the group's single shared FIFO bounded queue (`M7`).
    */
   async addLane({ botId = null, groupId = null, title, objective, focus = '', route = null, botOverride = null, attachments = [] }) {
+    this._checkInstructions(title, objective, focus);
     const group = this._findTargetGroupInternal({ botId, groupId });
     if (!group) throw new Error('No lane group found for addLane');
     if (!this._canEdit(group)) throw new Error('Cannot add lane to an inactive group');
