@@ -1,0 +1,298 @@
+import AppKit
+import ScreenCaptureKit
+
+func send(_ message: [String: Any]) {
+    guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+    data.append(0x0a)
+    FileHandle.standardOutput.write(data)
+}
+
+@MainActor final class Coordinator: NSObject, NSApplicationDelegate {
+    private let island = Island()
+    private var state = IslandState()
+    private var selection: WindowPicker?
+    private var openPanel: NSOpenPanel?
+    private var filter: SCContentFilter?
+    private var job: Task<Void, Never>?
+    private var ticker: Timer?
+    private var started = Date()
+    private var nextSample = Date()
+    private var generation = 0
+    private var previous: [String] = []
+    private var exclusions: [String] = []
+    private var configured = false
+    private var mode = "local"
+    private var lastTimer = -1
+    private var screenWasActive = false
+    private var pendingMark = false
+    private let standalone: Bool
+
+    init(standalone: Bool) { self.standalone = standalone }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        island.view.action = { [weak self] cmd in self?.command(["cmd":cmd]) }
+        NotificationCenter.default.addObserver(self, selector: #selector(reflow), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleep), name: event, object: nil)
+        }
+        let timer = Timer(timeInterval: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.5 : 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        ticker = timer
+        RunLoop.main.add(timer, forMode: .common)
+        if standalone {
+            configured = true
+            state.phase = "review"
+            state.message = state.t("Start from Dots → DeepDive", "Запустите из Dots → DeepDive")
+            reflow()
+            return
+        }
+        send(["kind":"ready", "protocol":1])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let line = readLine() {
+                guard line.utf8.count <= 8192, let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String:Any] else { continue }
+                DispatchQueue.main.async { [weak self] in self?.command(value) }
+            }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+
+    @objc func reflow() { if configured { island.present(state) } }
+    @objc func sleep() { if state.busy { finish("idle", "sleep") } }
+    func applicationWillTerminate(_ notification: Notification) { release() }
+
+    private func push(_ reason: String = "") {
+        if !standalone {
+            send(["kind":"state", "phase":state.phase, "source":state.source, "count":state.count,
+                  "manual":state.manual, "reason":reason, "seconds":state.seconds])
+        }
+        reflow()
+    }
+
+    private func release() {
+        generation += 1
+        pendingMark = false
+        job?.cancel()
+        job = nil
+        selection?.close()
+        selection = nil
+        openPanel?.cancel(nil)
+        openPanel = nil
+        filter = nil
+        previous = []
+    }
+
+    private func finish(_ phase: String, _ reason: String = "") {
+        release()
+        state.phase = phase
+        state.message = ""
+        if phase != "review" { state.count = 0 }
+        if phase == "idle" { state.source = "" }
+        island.expanded = true
+        push(reason)
+    }
+
+    private func tick() {
+        guard configured else { return }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            island.view.tick = (island.view.tick + 1) % 64
+            island.view.needsDisplay = true
+        }
+        guard state.busy else { return }
+        let elapsed = max(0, Int(Date().timeIntervalSince(started)))
+        if elapsed >= 900 || (state.phase == "picking" && elapsed >= 90) {
+            finish(state.count > 0 ? "review" : "idle", "timeout")
+            return
+        }
+        if state.phase != "picking" && !island.panel.isVisible { finish("idle", "hidden"); return }
+        if elapsed != lastTimer {
+            state.seconds = elapsed
+            lastTimer = elapsed
+            reflow()
+        }
+        guard state.live, state.source == "window", let filter else { return }
+        // Suspend automatic observations as soon as the user switches applications.
+        if !state.manual && NSWorkspace.shared.frontmostApplication?.processIdentifier != filter.includedWindows.first?.owningApplication?.processID {
+            if screenWasActive || elapsed >= 5 { pause() }
+            return
+        }
+        screenWasActive = true
+        if !state.manual && job == nil && Date() >= nextSample { sample(mark: false) }
+    }
+
+    private func command(_ data: [String:Any]) {
+        guard let cmd = data["cmd"] as? String else { return }
+        if cmd == "quit" || cmd == "close" { release(); NSApp.terminate(nil); return }
+        if cmd == "configure", !state.busy, state.phase != "review" {
+            state.language = data["language"] as? String == "en" ? "en" : "ru"
+            state.palette = data["palette"] as? String ?? "sapphire"
+            state.style = data["style"] as? String ?? "whale"
+            mode = (data["mode"] as? String) ?? "local"
+            exclusions = Array(((data["exclusions"] as? [String]) ?? []).prefix(16))
+            configured = true
+            island.expanded = true
+            finish("idle")
+            return
+        }
+        guard configured else { return }
+        switch cmd {
+        case "toggle": island.expanded.toggle(); reflow()
+        case "discard": finish("idle")
+        case "mark":
+            guard state.live, state.source == "window" else { return }
+            if job == nil { sample(mark: true) } else { pendingMark = true }
+        case "pause": pause()
+        case "resume":
+            guard state.phase == "paused", filter != nil else { return }
+            state.phase = "recording"
+            screenWasActive = false
+            nextSample = Date()
+            push()
+        case "stop":
+            if state.busy { finish(state.count > 0 ? "review" : "idle", state.count == 0 ? "empty" : "") }
+        case "window", "video", "snapshot":
+            guard !state.busy, state.phase != "review" else { return }
+            start(cmd, manual: (data["manual"] as? Bool) != false)
+        default: break
+        }
+    }
+
+    private func pause() {
+        guard state.live && state.source == "window" else { return }
+        generation += 1
+        job?.cancel()
+        job = nil
+        pendingMark = false
+        state.phase = "paused"
+        island.expanded = true
+        push()
+    }
+
+    private func start(_ source: String, manual: Bool) {
+        release()
+        started = Date()
+        state.seconds = 0
+        state.count = 0
+        state.phase = "picking"
+        state.source = source
+        state.manual = source == "window" && manual
+        screenWasActive = false
+        island.expanded = true
+        push()
+        let token = generation
+        if source == "video" {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.quickTimeMovie, .mpeg4Movie, .movie]
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            panel.message = state.t("Local video, up to 15 minutes. Only stills are analyzed.", "Локальное видео до 15 минут. Анализируем только кадры.")
+            openPanel = panel
+            panel.begin { [weak self] response in
+                guard let self, self.generation == token else { return }
+                self.openPanel = nil
+                guard response == .OK, let url = panel.url else { self.finish("idle", "cancelled"); return }
+                self.readVideo(url)
+            }
+            return
+        }
+        let picker = WindowPicker()
+        selection = picker
+        picker.present { [weak self, weak picker] result, failed in
+            guard let self, let picker, self.selection === picker else { return }
+            guard self.state.phase == "picking" else { self.finish("idle", "cancelled"); return }
+            guard let result else { self.finish(failed ? "failed" : "idle", failed ? "picker" : "cancelled"); return }
+            guard Guardrail.allows(result, exclusions: self.exclusions) else { self.finish("blocked", "private"); return }
+            self.filter = result
+            self.started = Date()
+            self.state.phase = "recording"
+            self.push()
+            if source == "snapshot" { self.sample(mark: true) }
+        }
+    }
+
+    private func sample(mark: Bool) {
+        guard let filter, job == nil, state.live else { return }
+        let token = generation
+        let app = filter.includedWindows.first?.owningApplication?.applicationName ?? "App"
+        let time = Int(Date().timeIntervalSince(started) * 1000)
+        nextSample = Date().addingTimeInterval(2)
+        job = Task {
+            do {
+                let frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: mode == "cloud" && state.source != "snapshot")
+                guard token == generation else { return }
+                job = nil
+                guard Guardrail.allows(filter, exclusions: exclusions) else { finish("blocked", "private"); return }
+                accept(frame, app: app, atMs: time, mark: mark)
+                if state.source == "snapshot" { finish(state.count > 0 ? "review" : "idle", state.count > 0 ? "" : "empty") }
+                else if pendingMark { pendingMark = false; sample(mark: true) }
+            } catch {
+                if token == generation { failure(error) }
+            }
+        }
+    }
+
+    private func readVideo(_ url: URL) {
+        let token = generation
+        started = Date()
+        state.phase = "recording"
+        push()
+        job = Task { [self] in
+            do {
+                try await VisionAnalysis.video(url, exclusions: exclusions, picture: mode == "cloud") { [weak self] frame, atMs in
+                    guard let self, token == self.generation else { return }
+                    self.accept(frame, app: "Video", atMs: atMs, mark: false)
+                }
+                if token == generation { finish(state.count > 0 ? "review" : "idle", state.count > 0 ? "" : "empty") }
+            } catch {
+                if token == generation { failure(error) }
+            }
+        }
+    }
+
+    private func failure(_ error: Error) {
+        if case AnalysisError.sensitive = error { finish("blocked", "private") }
+        else { finish("failed", state.source == "video" ? "video" : "capture") }
+    }
+
+    private func accept(_ frame: Sample, app: String, atMs: Int, mark: Bool) {
+        guard state.live else { return }
+        let fresh = frame.labels.filter { !previous.contains($0) }
+        previous = frame.labels
+        if !mark && fresh.isEmpty { return }
+        let labels = Array((mark ? frame.labels : fresh).prefix(state.source == "snapshot" ? 36 : 14))
+        if labels.isEmpty && state.source == "snapshot" { return }
+        var event: [String:Any] = ["kind":"frame", "marked":mark, "atMs":atMs, "app":String(app.prefix(56)), "labels":labels]
+        if let jpeg = frame.jpeg { event["jpeg"] = jpeg }
+        send(event)
+        state.count += 1
+        if state.count >= 120 { finish("review", "limit") } else { reflow() }
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let arguments = CommandLine.arguments
+if arguments.count >= 3 && arguments[1] == "--preview" {
+    try preview(URL(fileURLWithPath: arguments[2]), compact: arguments.contains("--compact"),
+                language: arguments.contains("--en") ? "en" : "ru", style: "whale", palette: "sapphire")
+    exit(0)
+}
+if arguments.contains("--self-test") {
+    let image = NSImage(size: NSSize(width: 940, height: 260))
+    image.lockFocus()
+    NSColor.white.setFill()
+    NSRect(origin: .zero, size: image.size).fill()
+    ("Export Report" as NSString).draw(at: NSPoint(x: 80, y: 120), withAttributes: [.font: NSFont.systemFont(ofSize: 64), .foregroundColor: NSColor.black])
+    image.unlockFocus()
+    let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+    let sample = try VisionAnalysis.scan(cg, exclusions: [], picture: false)
+    let privateTerms = ["Private Window", "Incognito", "Ввести пароль", "Confidential", "1Password", "Two-factor"]
+    let privacy = privateTerms.allSatisfy { Guardrail.sensitive($0, exclusions: ["Confidential"]) }
+    let artwork = species.count == 8 && swatches.count == 8 && species.keys.allSatisfy { avatarImage(style: $0, palette: "sapphire") != nil }
+    let ocr = sample.labels.joined(separator: " ").lowercased().contains("export") && sample.jpeg == nil
+    send(["kind":"test","artwork":artwork,"ocr":ocr,"privacy":privacy])
+    exit(artwork && ocr && privacy ? 0 : 1)
+}
+let coordinator = MainActor.assumeIsolated { Coordinator(standalone: !arguments.contains("--bridge")) }
+app.delegate = coordinator
+app.run()
