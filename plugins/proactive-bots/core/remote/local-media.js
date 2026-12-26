@@ -1,5 +1,5 @@
 import { accessSync, constants } from 'node:fs';
-import { decodeNoteAudio } from './shared/video-frames.js';
+import { decodeNoteAudio, extractFrames } from './shared/video-frames.js';
 import path from 'node:path';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { API_ROUTES, sniffRasterImageMime } from '../transport/http-controller.js';
@@ -106,6 +106,7 @@ async function transcribe(services, pcm, signal) {
 }
 
 async function attachPhoto(services, { bytes, mime }, botId, signal) {
+  signal.throwIfAborted();
   const mediaType = sniffRasterImageMime(bytes);
   const ext = IMAGE_EXTENSIONS.get(mediaType);
   const maxBytes = getOptionalService(services.ctx, 'attachments') ? 5 * MiB : 4 * MiB;
@@ -122,7 +123,17 @@ async function attachPhoto(services, { bytes, mime }, botId, signal) {
   const refs = [{ id: attachment.id }];
   const [verified] = services.resolveTrustedAttachments(refs, { botId, strictOwnership: true });
   if (verified?.kind !== 'image' || verified.botId !== botId || verified.mediaType !== mediaType) throw new LocalFailure('media');
-  return refs;
+  return [{ id: verified.id, kind: 'image', sizeBytes: verified.sizeBytes }];
+}
+
+export async function videoAttachments(services, media, botId, signal, duration) {
+  const frames = await extractFrames({ bytes: media.bytes, duration, signal, ffmpegPath: decoderPath() });
+  const attachments = [];
+  for (const bytes of frames) {
+    const refs = await attachPhoto(services, { bytes, mime: 'image/jpeg' }, botId, signal);
+    attachments.push(...refs);
+  }
+  return attachments;
 }
 
 export async function prepareMedia(services, media, botId, signal) {
@@ -132,7 +143,7 @@ export async function prepareMedia(services, media, botId, signal) {
   if (media.kind === 'photo') return { attachments: await attachPhoto(services, media, botId, signal) };
   const pcm = await decodeAudio(media.bytes, audioFormat(media), signal);
   try {
-    return { transcript: await transcribe(services, pcm, signal) };
+    return { transcript: await transcribe(services, pcm, signal), duration: pcm.length / PCM_RATE };
   } catch {
     throw new LocalFailure('transcription');
   }

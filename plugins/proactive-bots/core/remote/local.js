@@ -4,7 +4,7 @@ import { applyFleetLimits } from '../execution/model-router.js';
 import { normalizeChatPrompt } from '../shared/chat-reply.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { createRunId } from '../shared/ids.js';
-import { LocalFailure, prepareMedia } from './local-media.js';
+import { LocalFailure, prepareMedia, videoAttachments } from './local-media.js';
 
 const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -122,6 +122,23 @@ export function createLocalAdapter(services, overrides = {}) {
     return { state, bot: { ...bot, modelRouting: { ...policy, tier, pinnedRoute } } };
   }
 
+  // Frame extraction requires positive image capability. Freeze the eligible
+  // route for this one call so a quota change cannot redirect the images to a
+  // different provider. Never turn an automatic cash candidate into a user pin.
+  function frameRoute(bot) {
+    const policy = bot.modelRouting;
+    const pin = policy.pinnedRoute;
+    const tiers = pin ? [policy.tier] : [policy.tier, 'T1_WORKER', 'T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER'];
+    for (const tier of tiers) {
+      const { selected } = modelRouter.resolveRoute({ policy, tier, requiresImage: true, preferDirectApi: true });
+      if (!selected || (!pin && selected.billingTier === 'cash_api')) continue;
+      const { provider, model } = selected;
+      if (!modelRouter.findModel(provider, model)?.inputModalities?.includes('image')) continue;
+      return pin ?? { provider, model };
+    }
+    return null;
+  }
+
   async function describe(options = {}) {
     try { return (await selection(options)).state; }
     catch { throw new LocalFailure('unavailable'); }
@@ -169,17 +186,29 @@ export function createLocalAdapter(services, overrides = {}) {
         // Cover media preparation too. The runner owns a separate run controller.
         unregister = killSwitch.registerRunController('telegram_' + runId, bot.id, controller);
         const photo = media?.kind === 'photo';
-        let attachments = [], transcript;
+        let attachments = [], transcript, mediaNote, framePin;
         if (media) {
           await progress(photo ? 'Подготавливаю фото…' : 'Распознаю речь…');
           const prepared = await prepareMedia(services, media, bot.id, signal);
           signal.throwIfAborted();
           attachments = prepared.attachments ?? [];
           transcript = prepared.transcript && clean(prepared.transcript);
+          if (media.kind === 'video_note') {
+            const enabled = options.videoFrames ?? (services.env?.DSH_DOTS_TELEGRAM_VIDEO_FRAMES === '1');
+            framePin = enabled === true && frameRoute(bot);
+            if (!enabled) mediaNote = 'Только звук. Анализ кадров выключен.';
+            else if (!framePin) mediaNote = 'Кадры пропущены. Выберите модель с поддержкой изображений в /model.';
+            else {
+              await progress('Подготавливаю кадры…');
+              try {
+                attachments = await videoAttachments(services, media, bot.id, signal, prepared.duration);
+              } catch {
+                signal.throwIfAborted();
+                mediaNote = 'Кадры пропущены. Не удалось обработать видео.';
+              }
+            }
+          }
         }
-        const promptOverride = normalizeChatPrompt({
-          promptOverride: [clean(text), transcript].filter(Boolean).join('\n'), attachments,
-        }, attachments);
         await progress('Готовлю ответ…');
         signal.throwIfAborted();
         // Progress and STT may both wait on I/O. Recheck the bot before invoking
@@ -188,6 +217,21 @@ export function createLocalAdapter(services, overrides = {}) {
         if (refreshed.bot.revision !== bot.revision) throw new LocalFailure('unavailable');
         bot = refreshed.bot;
         signal.throwIfAborted();
+        if (framePin && attachments.length) {
+          const confirmed = frameRoute(bot);
+          if (confirmed?.provider === framePin.provider && confirmed.model === framePin.model) {
+            bot.modelRouting.pinnedRoute = framePin;
+            mediaNote = attachments.length === 2 ? 'Переданы расшифровка и два кадра.' : 'Переданы расшифровка и один кадр.';
+          } else {
+            attachments = [];
+            mediaNote = 'Кадры пропущены. Модель стала недоступна.';
+          }
+        }
+        const visualContext = media?.kind === 'video_note' && attachments.length
+          ? '[Видеокружок. Приложены отдельные кадры. Расшифровка речи ниже.]' : '';
+        const promptOverride = normalizeChatPrompt({
+          promptOverride: [clean(text), visualContext, transcript].filter(Boolean).join('\n'), attachments,
+        }, attachments);
         killSwitch.assertCanRun(bot.id);
         const result = await services.botRunner.executeTick({
           bot, runId, triggerKind: 'user_chat', source: 'telegram', channelId,
@@ -196,12 +240,12 @@ export function createLocalAdapter(services, overrides = {}) {
         });
         signal.throwIfAborted();
         killSwitch.assertCanRun(bot.id);
-        checkRun(result, photo);
+        checkRun(result, attachments.length > 0);
         const reply = result.chatMessage;
         if (!scoped(reply, bot.id, channelId) || reply.role !== 'assistant' || reply.runId !== runId) {
           throw new LocalFailure('unavailable');
         }
-        return { text: clean(reply.text), ...(transcript ? { transcript } : {}) };
+        return { text: clean(reply.text), ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}) };
       });
     } catch (error) {
       if (killSwitch?.isBotPaused?.(job.botId) || error?.code === 'proactive_bots/kill_switch') throw new LocalFailure('paused');

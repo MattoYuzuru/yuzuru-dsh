@@ -169,7 +169,10 @@ test('real FFmpeg decodes both Ogg/Opus and MP4 with video to canonical WAV befo
   for (const video of [false, true]) {
     const media = await note(t, video);
     const reply = await adapter.ask({ ...selected, text: 'Подпись', media });
-    assert.deepEqual(reply, { text: 'Принято', transcript: 'Синтетическая фраза' });
+    assert.equal(reply.text, 'Принято');
+    assert.equal(reply.transcript, 'Синтетическая фраза');
+    if (video) assert.match(reply.mediaNote, /выключен/);
+    assert.ok(!calls.at(-1).messages[0].content.some(b => b.type === 'image'));
     assert.match(calls.at(-1).messages[0].content[0].text, /Подпись\nСинтетическая фраза/);
   }
   assert.equal(chunks.length, 2);
@@ -349,4 +352,61 @@ test('shared frame extractor emits only two small, distinct JPEGs from a real MP
   }
   await assert.rejects(extractFrames({ bytes, ffmpegPath: ffmpeg, signal: AbortSignal.abort() }), { code: 'timeout' });
   await assert.rejects(extractFrames({ bytes: Buffer.from('#EXTM3U\nfile:///invalid'), ffmpegPath: ffmpeg }), { code: 'media' });
+});
+
+test('video frame consent is explicit, revocable and scoped to confirmed vision models', withDecoder, async t => {
+  const saved = [];
+  const { adapter, calls, runtime } = await fixture(t, { ctx: {
+    localVoice: { transcribeCallChunk: () => ({ text: 'Покажи цвета' }) },
+    attachments: { saveImages: async ([file]) => {
+      saved.push(file);
+      return [{ attachmentId: 'jpeg' + saved.length }];
+    } },
+  } });
+  const media = await note(t, true);
+  const request = { ...selected, media, videoFrames: true };
+  const bot = await runtime.repository.getBot(botId);
+  const reply = await adapter.ask(request);
+  assert.match(reply.mediaNote, /два кадра/);
+  assert.equal(reply.transcript, 'Покажи цвета');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].messages[0].content.filter(b => b.type === 'image').map(b => b.attachment.attachmentId),
+    ['jpeg1', 'jpeg2']);
+  assert.ok(saved.every(file => file.mediaType === 'image/jpeg' && file.data.length <= 512 * 1024));
+  const history = await runtime.repository.listChatMessages(botId);
+  assert.equal(history.find(m => m.role === 'user').attachments.length, 2);
+  assert.doesNotMatch(JSON.stringify(history), /data:image|localPath|dshRef/);
+  const noVision = await adapter.ask({ ...request, modelId: 'zai/glm-5.3' });
+  assert.match(noVision.mediaNote, /Кадры пропущены/);
+  assert.equal(noVision.transcript, 'Покажи цвета');
+  assert.equal(calls[1].model, 'glm-5.3');
+  assert.equal(calls[1].messages[0].content.length, 1);
+  assert.equal(saved.length, 2);
+  runtime.env.DSH_DOTS_TELEGRAM_VIDEO_FRAMES = '1';
+  const disabled = await adapter.ask({ ...request, videoFrames: false });
+  assert.match(disabled.mediaNote, /выключен/);
+  assert.equal(saved.length, 2);
+  const auto = await adapter.ask({ botId, channelId, media });
+  assert.match(auto.mediaNote, /два кадра/);
+  assert.equal(saved.length, 4);
+  assert.deepEqual(await runtime.repository.getBot(botId), bot);
+});
+
+test('missing capability information and broken frame uploads keep a transcript, never a hidden model retry', withDecoder, async t => {
+  let saves = 0;
+  const { adapter, calls, runtime } = await fixture(t, { ctx: {
+    localVoice: { transcribeCallChunk: () => ({ text: 'Пример' }) },
+    attachments: { saveImages: () => { saves++; throw new Error('private storage message'); } },
+  } });
+  const request = { ...selected, media: await note(t, true), videoFrames: true };
+  const failed = await adapter.ask(request);
+  assert.match(failed.mediaNote, /Кадры пропущены/);
+  assert.doesNotMatch(JSON.stringify(failed), /private storage/);
+  assert.equal(saves, 1);
+  delete runtime.modelRouter.findModel('zai', 'glm-5.3-flash').inputModalities;
+  const unknown = await adapter.ask(request);
+  assert.match(unknown.mediaNote, /Кадры пропущены/);
+  assert.equal(saves, 1);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.messages[0].content.length === 1));
 });
