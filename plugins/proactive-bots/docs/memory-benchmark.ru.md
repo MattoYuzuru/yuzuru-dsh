@@ -1,4 +1,6 @@
-# Как проверить, что Dots нашёл нужные сведения
+# Первая проверка поиска на LongMemEval Oracle
+
+Здесь сохранены исходные измерения для сравнения версий `256661e` и `5a015eb`. [Повторная проверка текущего поиска](memory-retrieval.ru.md) включает независимые диалоги LoCoMo, разбор ролей собеседников и отдельные проверки на русском и английском.
 
 Из 454 вопросов с доступным размеченным источником Dots нашёл хотя бы один источник в **306 случаях (67,4%)**. Для **228 вопросов (50,2%)** он нашёл все такие источники. В 148 случаях не нашлось ни одного. Эти результаты оценивают подбор материала до вызова модели. Правильность конечного ответа остаётся открытым вопросом.
 
@@ -18,7 +20,10 @@ data="$work/longmemeval_oracle.json"
 curl -q --fail --location --silent --show-error \
   https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_oracle.json \
   --output "$data"
-env HOME="$work" node scripts/bench-memory.mjs "$data"
+mkdir -p "$work/after/scripts"
+git archive 5a015eb -- core | tar -xf - -C "$work/after"
+cp scripts/bench-memory.mjs "$work/after/scripts/"
+env HOME="$work" node "$work/after/scripts/bench-memory.mjs" "$data"
 ```
 
 Контрольная сумма SHA-256 исходных 15 388 478 байт равна `821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c`. Для сравнения с прежней реализацией используйте тот же скрипт поверх архива исходного каталога `core`. Эти команды требуют локальной истории Git с ревизией `256661e`.

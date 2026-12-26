@@ -46,6 +46,9 @@ const totals = { questions: data.length, futureQuestions: 0, pairs: 0, futurePai
   abstention: 0, abstentionWithEvidence: 0, abstentionReturned: 0, abstentionTokens: 0, noPastGold: 0 };
 const byType = {};
 const all = counters();
+const roleStats = () => ({ marked: 0, overStorageLimit: 0, storedWhole: 0,
+  found: 0, renderedExcerpt: 0, renderedWhole: 0, partnerOnly: 0 });
+const byMarkedRole = { user: roleStats(), assistant: roleStats() };
 function counters() {
   return { questions: 0, gold: 0, returned: 0, unmarked: 0, tokens: 0, hits: 0, excerpt: 0, whole: 0, hitAt1: 0, any: 0, complete: 0,
     recentHits: 0, recentAny: 0, recentComplete: 0, recentAt1: 0, latestGold: 0, latestRecent: 0 };
@@ -78,7 +81,7 @@ async function measure(item) {
     totals.pairs += past.length;
     totals.futurePairs += records.length - past.length;
     totals.futureQuestions += Number(records.length !== past.length);
-    const runIds = new Map(), gold = new Set(), marked = new Map();
+    const runIds = new Map(), gold = new Set(), marked = new Map(), sourceData = new Map();
     for (const [i, { ms, user, assistant }] of past.entries()) {
       now = ms;
       const runId = 'exchange-' + i;
@@ -89,6 +92,7 @@ async function measure(item) {
       if (user?.has_answer || assistant?.has_answer) {
         gold.add(runId);
         marked.set(runId, [user, assistant].filter(turn => turn?.has_answer).map(turn => normalized(turn.content)));
+        sourceData.set(runId, { user, assistant, episodeId: result.episodicId });
       }
     }
     now = queryAt;
@@ -108,6 +112,30 @@ async function measure(item) {
       return;
     }
     if (!gold.size) { totals.noPastGold++; return; }
+
+    // A matched exchange can still omit the marked speaker. Score each marked
+    // side separately after retrieval, with no labels exposed to the engine.
+    for (const [id, source] of sourceData) {
+      const episode = source.episodeId && sqliteStore.getBotMemoryRaw(source.episodeId, { botId: bot.id });
+      const visible = lines.filter((_, i) => sources[i] === id);
+      for (const [role, partner] of [['user', 'assistant'], ['assistant', 'user']]) {
+        const turn = source[role];
+        if (!turn?.has_answer) continue;
+        const original = turn.content.replace(/\s+/gu, ' ').trim();
+        const text = normalized(original);
+        const other = source[partner] && normalized(source[partner].content);
+        const stats = byMarkedRole[role];
+        stats.marked++;
+        stats.overStorageLimit += Number(original.length > 600);
+        stats.storedWhole += Number(Boolean(text && episode && normalized(episode.content).includes(text)));
+        if (!visible.length) continue;
+        const hit = Boolean(text && visible.some(line => containsExcerpt(line, text)));
+        stats.found++;
+        stats.renderedExcerpt += Number(hit);
+        stats.renderedWhole += Number(Boolean(text && visible.some(line => line.includes(text))));
+        stats.partnerOnly += Number(Boolean(!hit && other && visible.some(line => containsExcerpt(line, other))));
+      }
+    }
 
     // Matched count, same stored, unsuppressed and unexpired episodes. This
     // measures ranking against recency, not whether a model answers correctly.
@@ -145,4 +173,4 @@ async function measure(item) {
 }
 
 for (const item of data) await measure(item);
-console.log(JSON.stringify({ dataset: 'LongMemEval Oracle', sha256: expected, totals, all, byType }, null, 2));
+console.log(JSON.stringify({ dataset: 'LongMemEval Oracle', sha256: expected, totals, all, byType, byMarkedRole }, null, 2));
