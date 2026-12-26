@@ -211,6 +211,10 @@ function evidence(item, intent, summaryDay = null) {
   // Generated episodes contain both sides of a turn. An assistant answer or a
   // question about a fact is not evidence that the user asserted that fact.
   const chat = episode && /^\[[^\]]+\] \(([^)]+)\)\n/u.exec(content);
+  // Keep the distinction after reload, also for older tainted turns with
+  // no speaker metadata. Voice transcription is not proof of authorship.
+  if (!intent.history && tainted && (chat || summaryDay || tags.includes('conversation_turn')
+      || tags.includes('voice_call'))) return;
   let mixedQuestion = false;
   let context;
   const user = chat && content.match(/^User: (.+)$/mu)?.[1];
@@ -261,7 +265,8 @@ function evidence(item, intent, summaryDay = null) {
     .filter(Boolean).map(s => clip(s, 48)).join(' | ');
   let value = excerpt(content, matches);
   if (chat && intent.history) {
-    const lines = (a, b) => [a && 'User: ' + a, b && 'Dot: ' + b].filter(Boolean).join(' ');
+    const speaker = tainted ? 'Unverified speaker: ' : 'User: ';
+    const lines = (a, b) => [a && speaker + a, b && 'Dot: ' + b].filter(Boolean).join(' ');
     const share = user && assistant ? Math.min(150, user.length) : 360;
     value = lines(user && excerpt(user, matches, share),
       assistant && excerpt(assistant, matches, user ? 360 - share : 360));

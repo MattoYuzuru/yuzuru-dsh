@@ -237,6 +237,10 @@ export class AutoMemoryIngestor {
     const userClean = this._scrub(userText).trim();
     const assistantClean = this._scrub(assistantText).trim();
     const hasExplicitFacts = Array.isArray(extractedFacts) && extractedFacts.length > 0;
+    // Lack of a source-taint signal is not proof of authorship. Keep the
+    // caller's explicit denial through storage, restart and digest creation.
+    const unverifiedSpeaker = source === 'user_chat' && trustedUserText === false;
+    if (unverifiedSpeaker) tainted = true;
     const isUserOrigin = source === 'user_chat' && (trustedUserText ?? !tainted) === true && Boolean(userClean);
     const cueKey = this._cueKey(botId, runId, route);
     const prepared = this._preparedCues.get(cueKey);
@@ -338,7 +342,7 @@ export class AutoMemoryIngestor {
     }
 
     const digestLine = userClean
-      ? `User asked "${clip(userClean, 110)}" → ${clip(assistantClean || '(no reply)', 110)}`
+      ? `${unverifiedSpeaker ? 'Unverified speaker' : 'User'} asked "${clip(userClean, 110)}" → ${clip(assistantClean || '(no reply)', 110)}`
       : clip(assistantClean, 200);
     const digestUpdated = this._updateWorkingCoreDigest({
       botId, episodicId,

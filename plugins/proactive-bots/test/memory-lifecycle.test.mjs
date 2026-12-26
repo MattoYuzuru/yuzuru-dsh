@@ -118,6 +118,32 @@ test('only explicit personal assertions become user facts and sensitive turns ne
   assert.doesNotMatch((await f.recall('q2', 'Where do I live?')).markdown, /Munich/);
 });
 
+test('unverified chat and voice can establish conversation history but not a personal assertion', async t => {
+  const f = setup(t, true);
+  const typed = await f.say('guest', 'I chose an amber tablet.', { trustedUserText: false });
+  await f.ingestor.ingestVoiceCall({
+    bot: f.bot, callRecord: { id: 'guest-voice', turns: [{ role: 'user', text: 'I chose a silver camera.' }] },
+  });
+  f.botMemory.upsert({
+    id: 'legacy', botId: f.bot.id, layer: 'episodic_run', title: 'Earlier chat',
+    content: '[2025-03-08T03:00:00Z] (user_chat)\nUser: I chose a green backpack.',
+    trustTier: 'T3_EXTERNAL_UNTRUSTED', tainted: true,
+  }, { caller: 'agent' });
+  f.reopen();
+  for (const [i, topic] of ['tablet', 'camera', 'backpack'].entries()) {
+    const current = await f.recall('ask' + i, 'What color is my ' + topic + '?');
+    assert.equal(current.markdown, '', topic);
+    const history = await f.recall('history' + i, 'What did we discuss about the ' + topic + '?');
+    assert.match(history.markdown, /TAINTED/);
+    assert.ok(history.markdown.includes(topic));
+    if (topic !== 'camera') assert.match(history.markdown, /Unverified speaker:/);
+  }
+  const record = f.store.getBotMemoryRaw(typed.episodicId, { botId: f.bot.id });
+  assert.equal(record.trustTier, 'T3_EXTERNAL_UNTRUSTED');
+  assert.equal(record.tainted, true);
+  assert.equal(f.edges().length, 0);
+});
+
 test('one-turn memory bypass precedes cue, hint, history and fact selection and is suppressed on replay', async t => {
   const f = setup(t, true);
   await f.say('known', 'My name is Era. When we discuss Atlas, remind me to check the figures.');
