@@ -242,8 +242,12 @@ export function parseSurface(input) {
     const field = { kind: 'datetime', id: c.id, label, mode };
     for (const bound of ['min', 'max']) {
       if (c[bound] === undefined) continue;
-      if (!record(c[bound])) field[bound] = moment(mode, c[bound]);
-      else {
+      if (!record(c[bound])) {
+        // Literal times in Basic require an RFC 3339 zone. Our local-time
+        // subset only uses civil minute values via an @path binding.
+        check(mode === 'date');
+        field[bound] = moment(mode, c[bound]);
+      } else {
         const path = binding(c[bound]);
         const ref = bindings.get(path);
         if (ref) {
