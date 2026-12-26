@@ -207,3 +207,28 @@ test('dry-run governance and spending caps survive handoff, without memory write
   assert.ok(reservations.every(r => r.maxUsdPerRun === 1 && r.botHardCapDailyUsd === 3));
   assert.equal(settlements.length, 3);
 });
+
+test('explicit parallel online checks require an observed web request in each lane and propagate taint to the final message', async () => {
+  const request = { ...task, originalPrompt: 'Проверь в интернете две цены.' };
+  const failed = setup(() => ({ text: 'unsupported claim', tokensOut: 1 }));
+  const stopped = await (await failed.manager.launchGroup(request)).donePromise;
+  assert.equal(stopped.status, 'failed');
+  assert.equal(stopped.metrics.totalTokensOut, 2);
+  assert.doesNotMatch(failed.chat.at(-1).text, /unsupported claim/);
+  const partial = setup(args => {
+    if (isSynthesis(args)) {
+      assert.equal(args.webRequired, false);
+      assert.equal(args.tainted, true);
+      assert.doesNotMatch(args.prompt, /unchecked/);
+      return { text: 'One source.' };
+    }
+    assert.equal(args.webRequired, true);
+    assert.equal(args.readOnly, true);
+    return args.runId.includes('_L1_') ? { text: 'First source', webRequested: true } : { text: 'unchecked' };
+  });
+  const result = await (await partial.manager.launchGroup(request)).donePromise;
+  assert.equal(result.status, 'completed');
+  assert.equal(partial.chat.at(-1).metadata.tainted, true);
+  assert.equal(partial.chat.at(-1).metadata.lanesCompleted, 1);
+  assert.match(partial.chat.at(-1).text, /One source/);
+});

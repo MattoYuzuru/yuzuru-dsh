@@ -18,7 +18,7 @@ export function chatIntent(prompt, attachments = []) {
 // Only require observed web access for an instruction to actually go online.
 export function requiresLiveSearch(prompt) {
   const text = String(prompt ?? '');
-  return !NEGATIVE.test(text) && /(?:загугли|(?:найди|поищи|сверь|проверь|сравни|посмотри|открой|прочитай|узнай).{0,110}(?:в интернете|в сети|онлайн|на (?:официальн\p{L}* )?сайт|по (?:официальн\p{L}* )?сайт|https?:\/\/)|\b(?:search (?:the )?(?:internet|web)|(?:look up|check|find|verify|compare).{0,100}online|browse (?:the )?web|(?:open|read|fetch) https?:\/\/))/iu.test(text);
+  return !NEGATIVE.test(text) && /(?:загугли|(?:найди|поищи|ищи|сверь|проверь|сравни|посмотри|открой|прочитай|исследуй|узнай).{0,110}(?:в интернете|в сети|онлайн|через браузер|на (?:официальн\p{L}* )?сайт|по (?:официальн\p{L}* )?сайт|https?:\/\/)|\b(?:search (?:the )?(?:internet|web)|(?:look up|check|find|verify|compare).{0,100}online|browse (?:the )?web|(?:open|read|fetch) https?:\/\/))/iu.test(text);
 }
 
 export function isWebRead(name, args) {

@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { requiresLiveSearch } from './chat-intent.js';
 import { ChatProgress } from './chat-progress.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../domain/defaults.js';
 import { createPrefixedId } from '../shared/ids.js';
@@ -473,12 +474,14 @@ export class LaneManager {
   }
 
   async _runAdmitted(group, bot, { lane, prompt, route, signal, attachments = [] }) {
+    const request = group.originalPrompt.split('\nCurrent user message:\n').at(-1);
+    const webRequired = Boolean(lane && !group.dryRun && requiresLiveSearch(request));
     const pin = bot.modelRouting?.pinnedRoute;
     const userPinned = Boolean(pin && pin.provider === route?.provider && pin.model === route?.model);
     if (route && this.modelRouter?.resolveRoute) {
       route = this.modelRouter.resolveRoute({
         policy: { ...bot.modelRouting, pinnedRoute: route },
-        userPinned, tier: 'T2_DEEP_REASONER', taskDomain: 'research', prompt,
+        userPinned, requiresTools: webRequired, tier: 'T2_DEEP_REASONER', taskDomain: 'research', prompt,
         estimatedContextTokens: Math.max(4000, estimateTokensFromText(prompt)),
       })?.selected;
       if (lane) lane.route = route;
@@ -513,7 +516,7 @@ export class LaneManager {
         if (!this._isGroupLive(group)) throw new Error('Group invalidated');
         const options = {
           bot, runId, parent, prompt, route, signal: childSignal, attachments,
-          dryRun: group.dryRun, readOnly: true, tainted: group.tainted,
+          dryRun: group.dryRun, readOnly: true, webRequired, tainted: group.tainted,
         };
         if (isolated) return this.botRunner.invokeIsolatedWorker(options);
         return this.swarmOrchestrator.workerRunner({
@@ -545,8 +548,13 @@ export class LaneManager {
       }
       signal.throwIfAborted();
       if (!this._isGroupLive(group)) throw new Error('Group invalidated');
+      if (webRequired && !out?.webRequested) {
+        throw new Error(/[А-Яа-яЁё]/u.test(request)
+          ? 'Поиск в этом потоке не выполнялся. Данные не проверены.'
+          : 'This lane skipped the requested online lookup.');
+      }
       const text = workerText(out, this.redactor);
-      group.tainted ||= Boolean(out?.tainted || out?.taintedByExternalInput);
+      group.tainted ||= Boolean(webRequired || out?.tainted || out?.taintedByExternalInput);
       return text;
     } finally {
       group.reservedUsd -= resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
@@ -601,6 +609,9 @@ export class LaneManager {
     const completed = group.lanes.filter(l => l.status === 'completed');
     const isRu = /[А-Яа-яЁё]/u.test(group.originalPrompt);
     if (!completed.length) {
+      if (requiresLiveSearch(group.originalPrompt)) return isRu
+        ? 'Не удалось проверить источники. Проверьте доступ модели к веб-поиску.'
+        : 'No sources could be checked. Check the model’s web search access.';
       return isRu ? 'Ни один из потоков исследования не завершился успешно.'
         : 'None of the research lanes completed successfully.';
     }
@@ -810,7 +821,7 @@ export class LaneManager {
           const finalMsg = await this.repository.appendChatMessage({
             botId: bot.id, role: 'assistant', text: synthesis, runId: group.parentRunId, dryRun: group.dryRun,
             metadata: {
-              beat: 'multi_lane_synthesis', groupId, lanesCompleted: completed,
+              beat: 'multi_lane_synthesis', groupId, lanesCompleted: completed, tainted: Boolean(group.tainted),
               lanesTotal: group.lanes.length, steeringCount: group.steeringNotes.length,
             },
             createdAt: this.clock().toISOString(),

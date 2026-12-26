@@ -143,6 +143,28 @@ async function exerciseRefresh() {
   } finally { page.close(); }
 }
 
+async function exerciseReminder() {
+  const bot = await runtime.repository.getBot('bot_prime');
+  await runtime.memoryIngestor.ingestTurn({
+    bot, runId: 'qa-reminder', source: 'user_chat', trustedUserText: true,
+    userText: 'Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.', assistantText: 'Хорошо.',
+  });
+  const page = mount('?lang=ru');
+  try {
+    (await until(() => page.find('.dots-center-identity'), 'profile button')).click();
+    (await until(() => [...page.d.querySelectorAll('[role=tab]')].find(el => el.textContent === 'Память'), 'memory tab')).click();
+    const section = await until(() => [...page.d.querySelectorAll('details')].find(el =>
+      el.textContent.includes('Напоминания по теме · 1')), 'one active topic reminder');
+    section.querySelector('summary').click();
+    const cancel = section.querySelector('button[aria-label^="Отменить напоминание"]');
+    assert.match(cancel.getAttribute('aria-label'), /паспорт/);
+    cancel.click();
+    await until(() => !section.querySelector('button'), 'reminder removed');
+    assert.equal(runtime.sqliteStore.listArmedProspectiveTriggers({ botId: bot.id }).length, 0);
+    stats.reminderCancelled = true;
+  } finally { page.close(); }
+}
+
 async function exerciseSettings(lang) {
   const page = mount('?settings&devices&lang=' + lang);
   try {
@@ -188,6 +210,7 @@ try {
   await exerciseSettings('en');
   await exerciseChat();
   await exerciseRefresh();
+  await exerciseReminder();
   assert.deepEqual(fatal, []);
   assert.deepEqual(requests.filter(r => r.status >= 400), []);
 } catch (error) {
