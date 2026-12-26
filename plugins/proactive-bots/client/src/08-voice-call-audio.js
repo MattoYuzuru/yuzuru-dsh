@@ -1081,7 +1081,17 @@
           this._notify('missing');
           void this.refreshDevices(!this.deviceId);
         };
-        this._trackState = () => this._notify(this.track?.muted ? 'interrupted' : 'ready');
+        this._trackState = () => {
+          if (!this.track) return;
+          if (this.track.muted) {
+            this._clearAudio();
+            this._notify('interrupted');
+          } else if (this.active && !this.processor && !this.muted && !this.onHold) {
+            this._syncInput();
+          } else {
+            this._notify('ready');
+          }
+        };
 
         this.vad = new BargeInVadDetector();
         this.segmenter = new DualHorizonSegmenter();
@@ -1162,11 +1172,20 @@
 
       async refreshDevices(changed = false) {
         const scan = ++this._scan;
-        const inputs = await listCallMicrophones(this.env.navigator?.mediaDevices);
-        if (scan !== this._scan || this._disposed || !inputs) return;
+        const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
+        if (scan !== this._scan || this._disposed || !devices) return;
+        const { inputs, systemDefault } = devices;
+        const previousDefault = this._systemDefault;
+        this._systemDefault = systemDefault;
         const previouslyListed = this.inputs.some(input => input.id === this.deviceId);
         this.inputs = inputs;
         const found = inputs.some(input => input.id === this.deviceId);
+        // A newly selected system headset does not always end the old track.
+        // Follow that change only when the user chose the system route.
+        if (changed && this.active && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
+          void this.start({ restart: true }).catch(() => {});
+          return;
+        }
         // Only trust removal when the device was previously visible. Several
         // browsers omit IDs and labels until permission has been granted.
         if (changed && this.active && this.deviceId && previouslyListed && !found) {

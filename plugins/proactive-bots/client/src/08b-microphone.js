@@ -17,11 +17,16 @@
       if (!media?.enumerateDevices) return null;
       try {
         const inputs = new Map();
+        let systemDefault = '';
         for (const { kind, deviceId, label } of await media.enumerateDevices()) {
-          if (kind !== 'audioinput' || !deviceId || deviceId === 'default') continue;
+          if (kind !== 'audioinput' || !deviceId) continue;
+          if (deviceId === 'default') {
+            systemDefault = label || '';
+            continue;
+          }
           inputs.set(deviceId, { id: deviceId, label: label || '' });
         }
-        return [...inputs.values()];
+        return { inputs: [...inputs.values()], systemDefault: systemDefault || inputs.keys().next().value || '' };
       } catch {
         return null;
       }
@@ -55,7 +60,7 @@
         const refresh = async () => {
           const ticket = ++version;
           const list = await listCallMicrophones(media);
-          if (ticket === version && list) setInputs(list);
+          if (ticket === version && list) setInputs(list.inputs);
         };
         refreshRef.current = refresh;
         void refresh();

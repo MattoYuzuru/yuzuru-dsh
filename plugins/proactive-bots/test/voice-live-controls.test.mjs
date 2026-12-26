@@ -64,6 +64,9 @@ test('direct RU / EN commands distinguish explicit call controls from conversati
     assert.equal(parseCallCommand(phrase), null, phrase);
   }
   assert.equal(parseCallCommand('Запиши в чат: «Заверши звонок»').text, 'Заверши звонок');
+  assert.equal(parseCallCommand('Сохрани, пожалуйста, это мне в чат.').source, 'last');
+  assert.equal(parseCallCommand('Напиши в чат: ответ').text, 'ответ');
+  assert.equal(parseCallCommand('Положи, пожалуйста, трубку').kind, 'hangup');
   assert.equal(parseCallCommand('Сохрани в чате итоги нашего звонка.').source, 'summary');
   assert.equal(parseCallCommand('Save a summary of this call in the chat.').source, 'summary');
 });
@@ -328,4 +331,28 @@ test('a late manual voice check cannot override the latest selection', async t =
   old.resolve({ allowed: true });
   assert.equal((await first).stale, true);
   assert.equal(manager.getState(callId).tts.voice, 'Yuri');
+});
+
+test('command-only calls keep local notes out of automatic model summaries', async t => {
+  const { manager, callId, post, repository } = await fixture(t);
+  let requests = 0;
+  manager.ctx = { llm: { prepareCall() { requests++; } } };
+  manager.orchestrator.ctx = manager.ctx;
+  await post({ turnId: 'one', text: 'Write in chat: CODEWORD' });
+  await post({ turnId: 'end', text: 'Hang up' });
+  assert.equal(requests, 0);
+  const record = await repository.getCallRecord(callId);
+  assert.doesNotMatch(record.summary, /CODEWORD/);
+  assert.match(record.transcript[0].text, /CODEWORD/);
+});
+
+test('a placeholder STT status defers to the actual adapter selection', async t => {
+  const seen = [];
+  const { manager, callId, post } = await fixture(t, {
+    local: { status: async () => ({ sttModelId: 'default' }), prepareModel: async id => { seen.push(id); } },
+    transcribe: ({ modelId }) => { seen.push(modelId); return { modelId: 'actual-stt', text: 'Привет.' }; },
+  });
+  await post({ turnId: 'recognize', audioBase64: 'AA==' });
+  assert.deepEqual(seen, [undefined, undefined]);
+  assert.equal(manager.getState(callId).sttModelId, 'actual-stt');
 });

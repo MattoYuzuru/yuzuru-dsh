@@ -9,7 +9,7 @@ const source = (await Promise.all([
 ].map(file => readFile(new URL('../client/src/' + file, import.meta.url), 'utf8')))).join('\n');
 
 function loadClient(extras = {}) {
-  return runInNewContext(source + '\n({CallAudioPipeline, CallMicrophonePreference, CallInputSelect, VoiceCallOverlay})', {
+  return runInNewContext(source + '\n({CallAudioPipeline, CallMicrophonePreference, CallInputSelect, CallVoicePicker, VoiceCallOverlay})', {
     Float32Array, Uint8Array, DataView, Buffer,
     dotsText: (t, en, ru) => t.lang === 'ru' ? ru : en,
     h: (type, props, ...children) => ({ type, props, children }),
@@ -142,6 +142,36 @@ test('system default recovers after ended, while denial never falls back or repr
   assert.equal(states.at(-1).status, 'denied');
   assert.doesNotMatch(JSON.stringify(states), /private device label/);
   assert.equal(pipe.active, false);
+  await pipe.dispose();
+});
+
+test('only the system route follows a new headset without an ended event, OS mute clears partial audio', async () => {
+  const { make, requests, media, streams, states } = microphoneFixture();
+  const pipe = make();
+  await pipe.start();
+  await tick();
+  media.inventory[0] = input('default', 'Default headset');
+  media.dispatchEvent(new Event('devicechange'));
+  await tick();
+  assert.equal(streams[0].track.stopped, 1);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].audio.deviceId, undefined);
+  await pipe.selectMicrophone('headset');
+  await tick();
+  media.inventory[0] = input('default', 'Default built-in');
+  media.dispatchEvent(new Event('devicechange'));
+  await tick();
+  assert.equal(requests.length, 3);
+  const track = streams.at(-1).track;
+  for (let i = 0; i < 10; i++) pipe.ingestSamples(speech());
+  track.muted = true;
+  track.dispatchEvent(new Event('mute'));
+  assert.equal(pipe.flushSegment(), null);
+  assert.equal(states.at(-1).status, 'interrupted');
+  track.muted = false;
+  track.dispatchEvent(new Event('unmute'));
+  assert.equal(states.at(-1).status, 'ready');
+  assert.ok(pipe.processor);
   await pipe.dispose();
 });
 
@@ -295,4 +325,32 @@ test('native headset and desktop rates yield exactly one second of 16 kHz speech
     const samples = (final.wavBytes.length - 44) / 2 + pipe.remainder.length;
     assert.equal(samples, 16000, String(rate));
   }
+});
+
+test('voice picker offers installed speakers for the current language and separates provider presets', () => {
+  let state;
+  const saved = [];
+  const { CallVoicePicker } = loadClient({
+    useState: initial => [state ?? initial, value => { state = value; }],
+    useEffect: effect => effect(),
+    speechSynthesis: { getVoices: () => [
+      { name: 'Milena', lang: 'ru-RU', localService: true },
+      { name: 'Milena', lang: 'ru-RU', localService: true },
+      { name: 'Premium', lang: 'en-US', localService: true },
+      { name: 'Remote', lang: 'ru-RU', localService: false },
+    ] },
+  });
+  const view = engine => CallVoicePicker({
+    engine, call: { callId: 'live', language: 'ru', actualVoice: 'Milena' },
+    t: { lang: 'ru' }, onSelect: (...args) => saved.push(args),
+  });
+  const browser = { id: 'browser-webspeech' };
+  view(browser);
+  const select = view(browser).children[1];
+  assert.deepEqual(select.children.map(option => option.props.value), ['system-default', 'Milena']);
+  assert.equal(select.props.value, 'Milena');
+  select.props.onChange({ target: { value: 'system-default' } });
+  const provider = view({ id: 'test-tts', voices: ['one', 'two'] }).children[1];
+  provider.props.onChange({ target: { value: 'two' } });
+  assert.deepEqual(saved, [['browser-webspeech', 'system-default'], ['test-tts', 'two']]);
 });
