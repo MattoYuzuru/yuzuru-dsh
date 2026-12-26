@@ -14,6 +14,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHmac,
   randomBytes,
 } from 'node:crypto';
 import {
@@ -91,6 +92,7 @@ export class SealedSiteVault {
     this._corruptError = null;
     this._key = this._loadOrCreateKey();
     this._entries = new Map(); // domain -> vault entry (encrypted secret blob + public metadata)
+    this._accessListeners = new Set();
 
     if (this.vaultPath) {
       this._loadFromDisk();
@@ -166,9 +168,10 @@ export class SealedSiteVault {
 
   _assertExistingEntriesDecryptable(entriesIterable = this._entries.values()) {
     for (const entry of entriesIterable) {
-      if (!entry?.secretEnvelope) continue;
       try {
-        const decrypted = this._decryptPayload(entry.secretEnvelope);
+        if (entry?.accessEnvelope) this._readAccess(entry);
+        if (!entry?.secretEnvelope) continue;
+        const decrypted = this._readSecret(entry);
         if (!decrypted || typeof decrypted !== 'object') {
           throw new Error('empty_decrypted_payload');
         }
@@ -211,6 +214,7 @@ export class SealedSiteVault {
   _registerSecrets(siteId, domain, secretObj) {
     if (!this.redactor || typeof this.redactor.registerSecret !== 'function' || !secretObj) return;
     const baseHandle = `vault:${domain}:${siteId}`;
+    if (secretObj.username) this.redactor.registerSecret(`${baseHandle}:username`, secretObj.username);
     if (secretObj.password) {
       this.redactor.registerSecret(`${baseHandle}:password`, secretObj.password);
     }
@@ -247,11 +251,11 @@ export class SealedSiteVault {
       }
       for (const entry of parsed.entries) {
         const domain = normalizeDomain(entry?.domain);
-        if (!domain) continue;
+        if (!domain || this._entries.has(domain)) throw new Error('Invalid or duplicate site record');
         this._entries.set(domain, entry);
         if (entry.secretEnvelope) {
           try {
-            const decrypted = this._decryptPayload(entry.secretEnvelope);
+            const decrypted = this._readSecret(entry);
             this._registerSecrets(entry.siteId, domain, decrypted);
           } catch {
             // Leave entry metadata intact; decryption failure surfaces only on resolve
@@ -288,6 +292,66 @@ export class SealedSiteVault {
       if (entry.siteId === raw) return entry;
     }
     return null;
+  }
+
+  _readSecret(entry) {
+    const secret = this._decryptPayload(entry.secretEnvelope);
+    // Old v1 entries have no binding. New writes bind secrets to the site inside GCM.
+    if (secret?.siteId !== undefined && (secret.siteId !== entry.siteId || secret.domain !== entry.domain ||
+        secret.loginUrl !== entry.loginUrl)) throw new Error('Invalid site binding');
+    return secret;
+  }
+
+  _readAccess(entry) {
+    if (!entry?.accessEnvelope) return [];
+    const access = this._decryptPayload(entry.accessEnvelope);
+    if (access?.siteId !== entry.siteId || access.domain !== entry.domain || !Array.isArray(access.grants)) {
+      throw new Error('Invalid site grant binding');
+    }
+    return access.grants;
+  }
+
+  // Cookie material never leaves the host or gets persisted. Rotation requires fresh consent.
+  browserIdentity(domain, endpoint, cookieMaterial) {
+    return createHmac('sha256', this._key)
+      .update(JSON.stringify(['dots-site-access-v1', domain, endpoint, cookieMaterial])).digest('hex');
+  }
+
+  onAccessChange(fn) {
+    this._accessListeners.add(fn);
+    return () => this._accessListeners.delete(fn);
+  }
+
+  _accessChanged(domain, botId = null) {
+    for (const fn of this._accessListeners) fn(domain, botId);
+  }
+
+  siteAccess(domain) {
+    this._assertHealthy();
+    return this._readAccess(this._entries.get(domain));
+  }
+
+  setSiteAccess(domain, botId, grant) {
+    this._assertHealthy();
+    this._assertExistingEntriesDecryptable();
+    const entry = this._entries.get(domain);
+    if (!entry || !botId) throw new ValidationError('Unknown site or Dot');
+    const grants = this._readAccess(entry).filter(g => g.botId !== botId);
+    if (grant) {
+      if (!entry.sessionStatus?.authenticated || !['read', 'actions'].includes(grant.scope)
+        || !grant.identity || !grant.botCreatedAt) throw new ValidationError('Invalid site access');
+      grants.push({
+        botId, botCreatedAt: grant.botCreatedAt, scope: grant.scope, identity: grant.identity,
+        id: createPrefixedId('access'), issuedAt: this.clock().toISOString(),
+      });
+    }
+    const accessEnvelope = grants.length
+      ? this._encryptPayload({ domain, siteId: entry.siteId, grants }) : null;
+    const next = { ...entry, accessEnvelope, updatedAt: this.clock().toISOString() };
+    const staged = new Map(this._entries).set(domain, next);
+    this._persistEntriesSnapshot(staged.values());
+    this._entries.set(domain, next);
+    this._accessChanged(domain, botId);
   }
 
   _toPublicDescriptor(entry) {
@@ -335,7 +399,7 @@ export class SealedSiteVault {
 
     let prevDecrypted = null;
     if (existing?.secretEnvelope) {
-      try { prevDecrypted = this._decryptPayload(existing.secretEnvelope); } catch {}
+      prevDecrypted = this._readSecret(existing);
     }
 
     const nextUsername = username !== undefined && username !== ''
@@ -348,7 +412,17 @@ export class SealedSiteVault {
       ? structuredClone(extra)
       : (prevDecrypted?.extra ?? {});
 
+    const pinnedUrl = String(loginUrl || existing?.loginUrl || `https://${normalized}`).trim();
+    let parsed;
+    try { parsed = new URL(pinnedUrl); } catch {}
+    const loopback = ['localhost', '127.0.0.1'].includes(normalized);
+    if (!parsed || parsed.hostname !== normalized || parsed.username || parsed.password || parsed.search || parsed.hash
+      || pinnedUrl.length > 500 || (loopback ? !['http:', 'https:'].includes(parsed.protocol) :
+        (parsed.protocol !== 'https:' || parsed.port))) {
+      throw new ValidationError('Use the exact HTTPS site login address without query or fragment');
+    }
     const secretPayload = {
+      siteId, domain: normalized, loginUrl: pinnedUrl,
       username: nextUsername,
       password: nextPassword,
       extra: nextExtra,
@@ -364,11 +438,11 @@ export class SealedSiteVault {
       domain: normalized,
       label: String(label || existing?.label || normalized).trim().slice(0, 120),
       maskedUsername: maskUsername(nextUsername),
-      loginUrl: String(loginUrl || existing?.loginUrl || `https://${normalized}`).trim().slice(0, 500),
+      loginUrl: pinnedUrl,
       authMode: String(authMode || existing?.authMode || 'form_fill').trim().slice(0, 48),
       hasSecret,
       secretEnvelope,
-      sessionStatus: existing?.sessionStatus ?? {
+      sessionStatus: {
         authenticated: false,
         method: null,
         accountLabel: null,
@@ -391,6 +465,7 @@ export class SealedSiteVault {
       this._registerSecrets(siteId, normalized, secretPayload);
     }
     this._entries.set(normalized, entry);
+    this._accessChanged(normalized);
     return this._toPublicDescriptor(entry);
   }
 
@@ -412,7 +487,7 @@ export class SealedSiteVault {
     const entry = this._findEntry(domainOrSiteId);
     if (!entry || !entry.secretEnvelope) return null;
     try {
-      const decrypted = this._decryptPayload(entry.secretEnvelope);
+      const decrypted = this._readSecret(entry);
       if (!decrypted) return null;
       this._registerSecrets(entry.siteId, entry.domain, decrypted);
       return {
@@ -447,6 +522,7 @@ export class SealedSiteVault {
     if (existing) {
       const updated = {
         ...existing,
+        ...(!authenticated ? { accessEnvelope: null } : {}),
         sessionStatus: {
           authenticated: Boolean(authenticated),
           method: method ? String(method).slice(0, 64) : null,
@@ -461,6 +537,7 @@ export class SealedSiteVault {
       staged.set(existing.domain, updated);
       this._persistEntriesSnapshot(staged.values());
       this._entries.set(existing.domain, updated);
+      if (!authenticated) this._accessChanged(existing.domain);
       return this._toPublicDescriptor(updated);
     }
 
@@ -502,15 +579,18 @@ export class SealedSiteVault {
     this._persistEntriesSnapshot(staged.values());
     this._unregisterSecrets(entry.siteId, entry.domain);
     this._entries.delete(entry.domain);
+    this._accessChanged(entry.domain);
     return true;
   }
 
   wipeAll() {
     this._assertHealthy();
+    this._assertExistingEntriesDecryptable();
     const count = this._entries.size;
     this._persistEntriesSnapshot([]);
     for (const entry of this._entries.values()) {
       this._unregisterSecrets(entry.siteId, entry.domain);
+      this._accessChanged(entry.domain);
     }
     this._entries.clear();
     return { wiped: count };

@@ -409,12 +409,14 @@ export class ActuationGateway {
     const [chromeRes, cloudRes] = await Promise.all([
       this.localChrome.releaseAll(),
       this.cloudBrowser.releaseAll(),
+      this.siteAccess?.release(),
     ]);
     const cuRes = this.computerUse.releaseInputMutex();
     return { chromeRes, cloudRes, cuRes };
   }
 
   dispose() {
+    this.siteAccess?.stopListening?.();
     try { this._killSwitchDispose?.(); } catch {}
     return this.releaseAll();
   }

@@ -1,0 +1,67 @@
+/** Signed, public-only reads. Never send the profile, site vault, raw bridge key or browser state. */
+import { constants, openSync, closeSync, fstatSync, readFileSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { PolicyDeniedError } from '../shared/errors.js';
+
+const route = '/v1/browser/read';
+
+function readKey(file) {
+  let fd;
+  try {
+    if (!isAbsolute(file)) throw new Error();
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65536 || (stat.mode & 0o077) || stat.uid !== process.getuid?.()) throw new Error();
+    const key = JSON.parse(readFileSync(fd, 'utf8'))?.dsh_dots_hmac_secret;
+    if (typeof key === 'string' && key.trim().length >= 32) return key.trim();
+  } catch {} finally { if (fd !== undefined) closeSync(fd); }
+  throw new PolicyDeniedError('BROWSER_CLOUD_AUTH_FILE_REQUIRED');
+}
+
+function daemonOrigin(raw) {
+  let parsed;
+  try { parsed = new URL(raw); } catch {}
+  if (!parsed || parsed.origin !== raw.replace(/\/$/, '')
+    || !(parsed.protocol === 'https:' ||
+      (parsed.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(parsed.hostname)))) {
+    throw new PolicyDeniedError('BROWSER_CLOUD_ORIGIN_REQUIRED');
+  }
+  return parsed.origin;
+}
+
+export async function readCloudPage({ env, fetchImpl, botId, url, signal }) {
+  const origin = daemonOrigin(env.DSH_DOTS_BROWSER_CLOUD_URL);
+  const key = readKey(env.DSH_DOTS_AUTH_FILE);
+  const body = JSON.stringify({ botId, url });
+  const timestamp = String(Date.now());
+  const hash = createHash('sha256').update(body).digest('hex');
+  const signature = createHmac('sha256', key).update(['POST', route, timestamp, hash].join('\n')).digest('hex');
+  try {
+    const response = await (fetchImpl || globalThis.fetch)(origin + route, {
+      method: 'POST', redirect: 'error', credentials: 'omit', signal,
+      body, headers: {
+        'content-type': 'application/json',
+        'x-dots-timestamp': timestamp,
+        'x-dots-signature': 'hmac-sha256=' + signature,
+      },
+    });
+    if (!response.ok) {
+      await response.body?.cancel?.();
+      if ([401, 403].includes(response.status)) return { ok: false, code: 'CLOUD_DENIED' };
+      return { ok: false, code: 'BROWSER_UNAVAILABLE' };
+    }
+    const parts = [];
+    let bytes = 0;
+    for await (const chunk of response.body) {
+      bytes += chunk.length;
+      if (bytes > 96 * 1024) throw new Error();
+      parts.push(chunk);
+    }
+    const raw = JSON.parse(Buffer.concat(parts).toString('utf8'));
+    if (raw?.ok === true && raw.trustTier === 'T3_EXTERNAL_UNTRUSTED' && typeof raw.text === 'string') {
+      return { ok: true, origin: raw.origin, text: raw.text, truncated: raw.truncated === true };
+    }
+  } catch {}
+  return { ok: false, code: 'BROWSER_UNAVAILABLE' };
+}
