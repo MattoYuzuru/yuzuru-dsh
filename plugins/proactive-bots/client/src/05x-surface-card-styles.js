@@ -34,6 +34,8 @@
 }
 .dots-surface-options {
   display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  max-height: min(22rem, 55vh); max-height: clamp(9rem, 55dvh, 22rem);
+  overflow-y: auto; padding: 5px; margin: -5px; scroll-padding-block: 6px;
 }
 .dots-surface-option, .dots-surface-input, .dots-surface-seat {
   appearance: none; background: var(--dots-surface); color: inherit; border: 1px solid var(--dsw-alias-border-l2);
@@ -41,6 +43,24 @@
   width: 100%; min-width: 0; overflow-wrap: anywhere; white-space: normal;
 }
 .dots-surface-input { resize: vertical; white-space: pre-wrap; }
+.dots-surface-date label { display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr); }
+.dots-surface-date input {
+  appearance: auto; resize: none; line-height: 1.4; min-height: 40px;
+  white-space: nowrap; font-variant-numeric: tabular-nums; max-width: 100%; color-scheme: inherit;
+}
+.dots-surface-date input:disabled { opacity: .65; }
+.dots-surface-date input[aria-invalid=true] { border-color: var(--dsw-alias-state-error-primary); }
+.dots-surface-field [role=alert] { color: var(--dsw-alias-state-error-primary); }
+.dots-surface-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.dots-surface-quick .dots-btn {
+  padding: 6px 10px; height: auto; min-height: 34px; min-width: 0; max-width: 100%;
+  font-variant-numeric: tabular-nums; white-space: normal; border-radius: 12px;
+}
+.dots-surface-quick .dots-btn[aria-pressed=true] {
+  background: var(--pick-tint); color: var(--dots-accent-text); border-color: var(--pick-border);
+  font-weight: 600;
+}
+.dots-surface-summary time { font-weight: 550; font-variant-numeric: tabular-nums; }
 .dots-surface-option, .dots-surface-seat {
   cursor: pointer; transition: background-color 120ms, border-color 120ms;
   display: flex; align-items: center; gap: 9px; text-align: start;
@@ -87,6 +107,7 @@
 }
 .dots-surface-viewport {
   overflow: auto; min-width: 0; max-height: 350px; flex: 1 1 auto; scroll-padding: 7px 7px 7px 46px;
+  max-height: clamp(9rem, 52dvh, 350px);
 }
 .dots-surface-plan { width: max-content; margin-inline: auto; padding: 5px; display: grid; gap: 6px; }
 .dots-surface-row {
@@ -142,9 +163,15 @@
 .dots-surface-actions .dots-btn { min-height: 34px; height: auto; white-space: normal; padding-block: 6px; max-width: 100%; }
 @container dots-pick (max-width: 380px) {
   .dots-surface-actions .dots-btn { flex: 1 1 100%; }
+  .dots-surface-quick .dots-btn { flex: 1 1 5em; padding-inline: 5px; }
   .dots-surface-head, .dots-surface-body, .dots-surface-foot { padding-inline: 10px; }
   .dots-surface-theatre { gap: 5px; padding: 4px; }
   .dots-surface-row { grid-template-columns: 2em repeat(var(--seat-cols), 30px); gap: 5px; }
+}
+@media (pointer: coarse) {
+  .dots-surface-option, .dots-surface-date input, .dots-surface-quick .dots-btn,
+  .dots-surface-actions .dots-btn { min-height: 44px; }
+  .dots-surface-date input { font-size: max(16px, 1em); }
 }
 @media (forced-colors: active) {
   .dots-surface-seat[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -4px; }
