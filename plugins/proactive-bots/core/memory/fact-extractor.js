@@ -43,7 +43,7 @@ export function extractUserFacts(text) {
   for (const raw of String(text ?? '').slice(0, 8000).split(/(?<=[.!?])\s+|[\n;]+/u)) {
     if (facts.size >= 12) break;
     let sentence = raw.trim().replace(/[.!]+$/u, '').trim();
-    if (!sentence || sentence.length > 300 || /[?«»"“”]/u.test(sentence)) continue;
+    if (!sentence || sentence.length > 300 || sentence.includes('?')) continue;
     const prefix = /^(?:запомни(?:,? что)?|remember(?: that)?|исправление|поправка|correction)[,:\s]+/iu;
     const explicit = prefix.test(sentence);
     sentence = sentence.replace(prefix, '').trim();
@@ -54,6 +54,7 @@ export function extractUserFacts(text) {
       for (const entry of reminders) add(entry);
       continue;
     }
+    if (/[«»"“”]/u.test(sentence)) continue;
     const parts = sentence.split(/(?:,\s*(?:а |но )?|\s+(?:и|and)\s+)(?=(?:я |мне |меня |мо[йяеё] |i |my |(?:не )?люблю |предпочитаю ))/iu);
     for (const part of parts) {
       if (facts.size >= 12) break;

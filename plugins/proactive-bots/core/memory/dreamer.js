@@ -20,7 +20,7 @@
  */
 
 import { NotFoundError } from '../shared/errors.js';
-import { estimateTokens } from '../shared/hash.js';
+import { estimateTokens, sha256Hex } from '../shared/hash.js';
 import { computeActrRetrieval, propagateTaint } from './dendrem-service.js';
 
 const ENTITY_SCRUB_PATTERNS = [
@@ -145,7 +145,7 @@ function splitRecordsIntoChunks(records = [], maxItems = MAX_CHUNK_EPISODES, max
   let cur = [];
   let curChars = 0;
   for (const rec of records) {
-    const estLineChars = Math.min(240, String(rec?.content ?? '').length) + String(rec?.title ?? '').length + 12;
+    const estLineChars = String(rec?.content ?? '').length + String(rec?.title ?? '').length + 20;
     if (cur.length > 0 && (cur.length >= maxItems || curChars + estLineChars > maxChars)) {
       chunks.push(cur);
       cur = [];
@@ -207,7 +207,6 @@ export class NightlyDreamer {
     this.botMemory = botMemory;
     this.clock = clock;
     this.compactorFn = compactorFn;
-    this._postcards = [];
   }
 
   listSnapshots(limit = 16) {
@@ -228,7 +227,9 @@ export class NightlyDreamer {
     const persisted = [];
     try {
       const rows = this.store.db
-        .prepare("SELECT * FROM bot_memory_records WHERE tags_json LIKE '%\"rem_postcard\"%' ORDER BY created_at DESC LIMIT ?")
+        .prepare(`SELECT * FROM bot_memory_records m WHERE tags_json LIKE '%"rem_postcard"%'
+          AND NOT EXISTS (SELECT 1 FROM memory_suppressions s WHERE s.kind='record' AND s.target_id=m.id)
+          ORDER BY created_at DESC LIMIT ?`)
         .all(cap);
       for (const row of rows) {
         let tags = [];
@@ -245,18 +246,10 @@ export class NightlyDreamer {
         });
       }
     } catch {
-      // Fallback cleanly to in-memory ring if store unavailable
+      // Never retain an in-memory copy past a correction or forget.
     }
 
-    const byId = new Map();
-    for (const p of [...this._postcards, ...persisted]) {
-      if (p?.id && !byId.has(p.id)) {
-        byId.set(p.id, p);
-      }
-    }
-    return [...byId.values()]
-      .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
-      .slice(0, cap);
+    return persisted;
   }
 
   /**
@@ -270,11 +263,16 @@ export class NightlyDreamer {
     label = `dream-${botId}`,
   } = {}) {
     // 1. Capture immutable bot-scoped pre-dream snapshot BEFORE any mutation
-    const snapshot = this.store.createSnapshot(label, { botId });
+    if (!botId || botId === '*' || botId === 'global') throw new NotFoundError('A single bot is required for compaction');
+    const snapshot = this.store.createSnapshot(label, { botId, preserveTurns: true });
 
     const episodics = this.botMemory.list(botId, { layer: 'episodic_run' });
-    const workingCore = this.botMemory.list(botId, { layer: 'working_core' });
-    const eligibleInputs = [...workingCore, ...episodics].filter(isEligibleForVerifiedCompaction);
+    // Chat turns remain individually searchable for their configured retention
+    // period. Never recursively compact pinned summaries, rolling digests or
+    // expiring sources into an immortal record.
+    const eligibleInputs = episodics.filter(rec => isEligibleForVerifiedCompaction(rec)
+      && !rec.expiresAt && !rec.tags.includes('conversation_turn') && !rec.tags.includes('user_chat')
+      && !rec.tags.includes('voice_call') && rec.content.length <= MAX_CHUNK_CHARS);
 
     // 2. Phase A — NREM: Partition strictly by botId + compartment + syncPolicy + trustTier
     // so CONFIDENTIAL_NDA, PERSONAL_PRIVATE, mac_only, and valid trust tiers are ALWAYS preserved!
@@ -301,9 +299,8 @@ export class NightlyDreamer {
 
     const runTx = (fn) => (typeof this.store._runInTransaction === 'function' ? this.store._runInTransaction(fn) : fn());
 
-    let groupIdx = 0;
+    const pending = [];
     for (const [groupKey, groupInputs] of groups.entries()) {
-      groupIdx += 1;
       const [, compartment, groupSyncPolicy, groupTrustTier] = groupKey.split('::');
       // H14: Split large groups into bounded chunks (<= 25 episodes / <= 24,000 chars each)
       // so 100% of episodes are represented in persisted summaries — ZERO silent drops!
@@ -321,14 +318,8 @@ export class NightlyDreamer {
         } else {
           const uniqueLines = [];
           const seen = new Set();
-          for (const snippet of residualSnippets) {
-            if (!seen.has(snippet)) {
-              seen.add(snippet);
-              uniqueLines.push(`- [RESIDUAL] ${snippet}`);
-            }
-          }
           for (const rec of chunkInputs) {
-            const line = `- ${rec.title}: ${rec.content.slice(0, 220)}`;
+            const line = `- [${rec.createdAt.slice(0, 10)}] ${rec.title}: ${rec.content}`.replace(/\s+/gu, ' ');
             if (!seen.has(line)) {
               seen.add(line);
               uniqueLines.push(line);
@@ -367,10 +358,16 @@ export class NightlyDreamer {
         ) ? 'mac_only' : groupSyncPolicy;
         const chunkEpisodics = chunkInputs.filter(r => r.layer === 'episodic_run');
         const chunkLabel = chunks.length > 1 ? ` (${chunkIdx + 1}/${chunks.length})` : '';
-        const summaryId = `mem_nrem_${botId}_${dayKey}_${groupIdx}_${chunkIdx + 1}`;
         const chunkLineageIds = chunkInputs.map(r => r.id);
+        const summaryId = `mem_nrem_${botId}_${dayKey}_${sha256Hex(chunkLineageIds).slice(0, 16)}`;
 
-        runTx(() => {
+        pending.push(() => {
+          // A compactor may have yielded while the user edited or forgot an input.
+          for (const input of chunkInputs) {
+            const current = this.store.getBotMemoryRaw(input.id, { botId });
+            if (!current || sha256Hex(current) !== sha256Hex(input)
+              || this.store.isHistorySuppressed(botId, input.sourceRunId)) return;
+          }
           const callerForTier = effectiveTrust === 'T2_CONFIRMED' ? 'user' : 'agent';
           const upserted = this.botMemory.upsert({
             id: summaryId,
@@ -378,6 +375,7 @@ export class NightlyDreamer {
             layer: 'working_core',
             title: `Nightly NREM Core (${dayKey}) [${compartment}]${chunkLabel}`,
             content: compactedText,
+            tags: ['nrem_summary'],
             pinned: true,
             compartment,
             syncPolicy: effectiveSyncPolicy,
@@ -413,7 +411,8 @@ export class NightlyDreamer {
 
     // 3. Automatic Rollback if rare exceptions dropped!
     if (rolledBack) {
-      this.store.restoreSnapshot(snapshot.snapshotId);
+      // Nothing has been written. Replaying a snapshot here could overwrite
+      // unrelated turns which arrived while an async compactor was running.
       this.store.appendForensicEvent({
         actor: 'sleep_worker',
         botId,
@@ -425,7 +424,7 @@ export class NightlyDreamer {
           snapshotId: snapshot.snapshotId,
           mdlScore: finalMdl.score,
           minReconstructability,
-          droppedProbes: finalMdl.droppedProbes,
+          droppedCount: finalMdl.droppedProbes.length,
         },
       });
       return {
@@ -444,13 +443,14 @@ export class NightlyDreamer {
       };
     }
 
-    const prunedExpired = this.botMemory.pruneExpired();
+    runTx(() => { for (const write of pending) write(); });
+    const prunedExpired = this.botMemory.pruneExpired(botId);
 
     // Apply Elastic-Net weight downscaling on inactive non-pinned edges
     const nowMs = this.clock().getTime();
     let decayedEdges = 0;
     for (const edge of this.store.listEdgesRaw({ includeRevoked: false })) {
-      if (edge.decayClass === 'PinnedHard') continue;
+      if (edge.decayClass === 'PinnedHard' || edge.provenance?.botId !== botId) continue;
       const elapsedSec = Math.max(0, (nowMs - Date.parse(edge.lastAccessedAt)) / 1000);
       const actr = computeActrRetrieval({
         decayClass: edge.decayClass,
@@ -466,7 +466,7 @@ export class NightlyDreamer {
 
     // 4. Phase B — Lightweight REM: Entity-Scrubbed Cross-Branch Postcards + Disconfirming Audit
     const postcards = this._generateRemPostcards(maxPostcards, { botId });
-    const disconfirmingAudit = this._runDisconfirmingAudit();
+    const disconfirmingAudit = this._runDisconfirmingAudit(botId);
 
     this.store.appendForensicEvent({
       actor: 'sleep_worker',
@@ -506,8 +506,9 @@ export class NightlyDreamer {
     // Strictly exclude CONFIDENTIAL_NDA, SECRET_NO_MEMORY, T2_PROPOSED, T3_EXTERNAL_UNTRUSTED, and tainted edges!
     const eligibleEdges = this.store.listEdgesRaw({ includeRevoked: false })
       .filter(e =>
-        e.compartment !== 'CONFIDENTIAL_NDA'
-        && e.compartment !== 'SECRET_NO_MEMORY'
+        ['PUBLIC', 'INTERNAL'].includes(e.compartment)
+        && ['system', botId].includes(e.provenance?.botId)
+        && e.status === 'confirmed' && !e.expiredAt && e.syncPolicy !== 'mac_only'
         && e.trustTier !== 'T2_PROPOSED'
         && e.trustTier !== 'T3_EXTERNAL_UNTRUSTED'
         && e.tainted !== true,
@@ -544,8 +545,6 @@ export class NightlyDreamer {
           createdAt,
         };
         postcards.push(postcard);
-        this._postcards.unshift(postcard);
-        if (this._postcards.length > 32) this._postcards.pop();
         const derivedCompartment = mostRestrictiveCompartment(
           edgeA.compartment || 'INTERNAL',
           edgeB.compartment || 'INTERNAL',
@@ -564,6 +563,7 @@ export class NightlyDreamer {
             title: `REM Postcard: ${slices[i]} ↔ ${slices[j]}`,
             content: abstractBridge,
             tags: ['rem_postcard', slices[i], slices[j]],
+            lineageEventIds: [edgeA.id, edgeB.id],
             compartment: derivedCompartment,
             syncPolicy: derivedSyncPolicy,
             trustTier: 'T1_VERIFIED_LOCAL',
@@ -583,9 +583,10 @@ export class NightlyDreamer {
    * Anti-Sycophancy Disconfirming-Evidence Audit: finds active positive plans/commitments
    * that have historical negative-polarity or retracted counter-evidence on the same topic/entity.
    */
-  _runDisconfirmingAudit() {
+  _runDisconfirmingAudit(botId) {
     const allEdges = this.store.listEdgesRaw({ includeRevoked: true })
-      .filter(e => e.compartment !== 'SECRET_NO_MEMORY');
+      .filter(e => ['PUBLIC', 'INTERNAL'].includes(e.compartment) && !e.tainted && e.syncPolicy !== 'mac_only'
+        && e.trustTier !== 'T2_PROPOSED' && ['system', botId].includes(e.provenance?.botId));
     const activePositive = allEdges.filter(e => !e.revokedBy && e.polarity === 'positive' && e.status !== 'retracted');
     const counterEvidence = allEdges.filter(e =>
       e.polarity === 'negative'

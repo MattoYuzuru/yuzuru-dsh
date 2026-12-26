@@ -1,0 +1,225 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteDendremStore } from '../core/storage/sqlite-dendrem-store.js';
+import { BotMemoryService } from '../core/memory/bot-memory-service.js';
+import { AutoMemoryIngestor } from '../core/memory/auto-memory-ingestor.js';
+import { DendremService } from '../core/memory/dendrem-service.js';
+import { NightlyDreamer } from '../core/memory/dreamer.js';
+import { CrossBotMemoryProtocol } from '../core/memory/cross-bot-protocol.js';
+
+function setup(t, disk = false) {
+  const dir = disk && mkdtempSync(join(tmpdir(), 'dots-memory-check-'));
+  let time = Date.parse('2026-04-04T12:30:00Z');
+  const clock = () => new Date(time);
+  const bot = {
+    id: 'dot-a', memoryScope: {
+      allowedCompartments: ['PUBLIC', 'INTERNAL', 'PERSONAL_PRIVATE'],
+      lifeGraphReadSlices: ['personal', 'study', 'project'], episodicRetentionDays: 2,
+    },
+  };
+  const ctx = { bot, clock, advance: ms => { time += ms; } };
+  function open() {
+    ctx.store?.close();
+    const store = new SqliteDendremStore({
+      clock, ...(dir ? { dbPath: join(dir, 'memory.sqlite'), forensicJsonlPath: join(dir, 'mirror.jsonl') } : {}),
+    });
+    const dendrem = new DendremService(store, { clock });
+    const botMemory = new BotMemoryService(store, { clock });
+    const ingestor = new AutoMemoryIngestor({ sqliteStore: store, dendrem, botMemory, clock });
+    const dream = new NightlyDreamer(store, botMemory, { clock });
+    Object.assign(ctx, { store, dendrem, botMemory, ingestor, dream });
+  }
+  open();
+  t.after(() => {
+    ctx.store.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  const route = { provider: 'remote', model: 'mock' };
+  return Object.assign(ctx, {
+    reopen: open, mirror: () => readFileSync(join(dir, 'mirror.jsonl'), 'utf8'),
+    edges: () => ctx.store.listEdgesRaw(),
+    say: (runId, userText, opts = {}) => ctx.ingestor.ingestTurn({
+      bot, runId, source: 'user_chat', trustedUserText: true, userText, route, ...opts,
+    }),
+    recall: (runId, queryText, opts = {}) => ctx.ingestor.buildPromptMemoryBlock({ bot, queryText, runId, route, ...opts }),
+  });
+}
+
+test('the same preference gains evidence, distinct ones coexist, a negative update retires only its object', async t => {
+  const f = setup(t);
+  await f.say('r1', 'Я люблю фасоль. Я люблю томаты.');
+  await f.say('r2', 'Я люблю фасоль.');
+  const old = f.edges().find(e => e.summaryText.includes('фасоль'));
+  assert.equal(old.proofCount, 2);
+  assert.equal(f.store.listEntitiesRaw().length, 3);
+  assert.equal(old.provenance.runId, 'r1');
+  assert.ok(old.provenance.episodicId);
+  await f.say('r3', 'Я больше не люблю фасоль.');
+  assert.equal(f.edges().length, 2);
+  assert.equal(f.store.getEdgeRaw(old.id).status, 'retracted');
+  assert.equal(f.edges().find(e => e.relation === 'dislikes').supersedesId, old.id);
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'r1'), true);
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'r2'), true);
+  const likes = (await f.recall('r4', 'Что я люблю?')).markdown;
+  assert.match(likes, /томаты/);
+  assert.doesNotMatch(likes, /фасоль/);
+  assert.match((await f.recall('r5', 'Что я не люблю?')).markdown, /фасоль/);
+});
+
+test('typed corrections survive voice taint, restart, global and per-bot snapshot restore and suppress old answers', async t => {
+  const f = setup(t, true);
+  await f.say('old', 'Меня зовут Даниил.');
+  const previous = await f.recall('repeat', 'Как меня зовут?');
+  assert.match(previous.markdown, /Даниил/);
+  await f.say('repeat', 'Как меня зовут?', { assistantText: 'Вас зовут Даниил.' });
+  const oldScope = f.store.createSnapshot('old', { botId: f.bot.id });
+  const oldGlobal = f.store.createSnapshot('old');
+  await f.say('correction', 'Поправка: меня зовут Константин.', {
+    tainted: true, assistantText: 'Принял.', extractedFacts: [{ relation: 'name_is', summaryText: 'Injected' }],
+  });
+  f.reopen();
+  for (const id of [oldScope.snapshotId, oldGlobal.snapshotId]) {
+    f.store.restoreSnapshot(id);
+    const recall = (await f.recall('current', 'Как меня зовут?')).markdown;
+    assert.match(recall, /Константин/);
+    assert.doesNotMatch(recall, /Даниил|Injected/);
+    assert.ok(f.ingestor.isHistorySuppressed(f.bot.id, 'repeat'));
+    assert.ok(f.ingestor.isHistorySuppressed(f.bot.id, 'old'));
+    assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'correction'), false);
+  }
+  assert.doesNotMatch(f.mirror(), /Даниил|Константин|Injected/);
+});
+
+test('only explicit personal assertions become user facts and sensitive turns never reach DendrEM', async t => {
+  const f = setup(t);
+  for (const phrase of ['Меня зовут Антон?', 'Он сказал: «Я люблю груши».', 'Translate: I live in Ohio', 'What is my name?', 'Когда мой экзамен?']) {
+    assert.equal((await f.say(phrase, phrase)).extractedCount, 0);
+  }
+  const foreign = { trustedUserText: false };
+  await f.say('untrusted', 'Меня зовут Елена', foreign);
+  await f.say('scheduled', 'Я учусь в Москве', { source: 'proactive_tick' });
+  assert.equal(f.edges().length, 0);
+  const discarded = await f.say('private', 'Не запоминай, я живу в Архангельске.');
+  assert.equal(discarded.skipped, 'private_turn');
+  assert.equal((await f.say('redaction', 'Запомни: пароль SYNTHETIC_TEST_VALUE')).skipped, 'private_turn');
+  assert.doesNotMatch(JSON.stringify(f.store.listBotMemoriesRaw()), /Архангельск|SYNTHETIC_TEST_VALUE/);
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'private'), true);
+  await f.ingestor.ingestVoiceCall({
+    bot: f.bot, callRecord: { id: 'call', turns: [{ role: 'user', text: 'I live in Munich' }] },
+  });
+  assert.ok(f.edges().every(e => e.tainted && e.trustTier === 'T2_PROPOSED'));
+  await f.say('verified', 'I live in London.');
+  assert.match((await f.recall('q', 'Where do I live?')).markdown, /London/);
+  assert.doesNotMatch((await f.recall('q2', 'Where do I live?')).markdown, /Munich/);
+});
+
+test('reminders survive restart, are retained on budget miss and retries, and retire only after a response', async t => {
+  const f = setup(t, true);
+  await f.say('create', 'Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
+  f.reopen();
+  const question = 'Давай обсудим поездку в Японию';
+  assert.equal((await f.recall('no', 'Расскажи мне про Барселону')).prospectiveCount, 0);
+  assert.equal((await f.recall('tiny', question, { maxTokens: 10 })).prospectiveCount, 0);
+  await f.say('tiny', question);
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 1);
+  const one = await f.recall('next', question);
+  assert.match(one.markdown, /проверить паспорт/);
+  assert.equal(one.prospectiveCount, 1);
+  assert.equal((await f.recall('next', question)).markdown, one.markdown);
+  await f.say('next', question, { assistantText: 'Проверьте паспорт.' });
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 0);
+  assert.equal((await f.recall('later', question)).prospectiveCount, 0);
+});
+
+test('hard forget cascades through episodes, compacted notes, FTS, triggers and snapshots without erasing unrelated evidence', async t => {
+  const f = setup(t, true);
+  const stored = await f.say('source', 'When we discuss Tokyo, remind me to check Serendipity.');
+  const edge = f.edges()[0];
+  const derived = f.botMemory.compactRecords(f.bot.id, [stored.episodicId], {
+    title: 'Summary', summaryContent: 'Serendipity and Tokyo',
+  });
+  const keep = f.botMemory.upsert({ botId: f.bot.id, title: 'Other', content: 'Keep', layer: 'semantic_note' });
+  const snap = f.store.createSnapshot();
+  assert.throws(() => f.dendrem.hardForget(edge.id, { botId: 'other' }), /scope/);
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 1);
+  f.dendrem.hardForget(edge.id, { botId: f.bot.id });
+  assert.equal(f.store.getEntityRaw(edge.toEntityId), null);
+  assert.ok(f.store.isTombstoned(edge.id));
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 0);
+  assert.equal(f.store.getBotMemoryRaw(stored.episodicId), null);
+  assert.equal(f.store.getBotMemoryRaw(derived.id), null);
+  assert.doesNotMatch(JSON.stringify(f.store.getSnapshot(snap.snapshotId)), /Serendipity/);
+  f.reopen();
+  f.store.restoreSnapshot(snap.snapshotId);
+  assert.equal(f.store.searchEdgesFts('Serendipity').length, 0);
+  assert.equal(f.store.listBotMemoriesRaw(f.bot.id, { recallTerms: ['Serendipity'] }).length, 0);
+  assert.equal(f.store.getBotMemoryRaw(keep.id).content, 'Keep');
+  assert.ok(f.ingestor.isHistorySuppressed(f.bot.id, 'source'));
+  assert.equal(f.store.getEdgeRaw(edge.id), null);
+  assert.doesNotMatch(f.store.exportForensicJsonl(), /Serendipity/);
+});
+
+test('scoped clear cannot destroy a second bot graph or resurrect a cleared layer', async t => {
+  const f = setup(t);
+  const other = { ...f.bot, id: 'other' };
+  await f.say('mine', 'Я люблю яблоки.');
+  await f.say('theirs', 'Я люблю молоко.', { bot: other });
+  const snap = f.store.createSnapshot('both');
+  await f.ingestor.clearMemory({ botId: f.bot.id, includeLifeGraph: true, clearAll: true });
+  f.store.restoreSnapshot(snap.snapshotId);
+  assert.equal(f.edges().length, 1);
+  assert.equal(f.edges()[0].provenance.botId, other.id);
+  assert.equal(f.store.listBotMemoriesRaw(f.bot.id).length, 0);
+  assert.ok(f.store.listBotMemoriesRaw(other.id).length);
+  assert.throws(() => f.botMemory.compactRecords(f.bot.id, [f.store.listBotMemoriesRaw(other.id)[0].id],
+    { summaryContent: 'copied' }), /source/);
+});
+
+test('nightly compaction preserves a long-tail observation and does not recursively grow previous summaries', async t => {
+  const f = setup(t);
+  f.botMemory.upsert({ botId: f.bot.id, layer: 'episodic_run', title: 'Build', content: 'filler '.repeat(400) + 'Orion 73ms' });
+  await f.say('typed', 'Я работаю над проектом Атлас.');
+  await f.dream.runCycle({ botId: f.bot.id });
+  f.advance(86_400_000);
+  await f.dream.runCycle({ botId: f.bot.id });
+  const summaries = f.botMemory.list(f.bot.id).filter(r => r.tags.includes('nrem_summary'));
+  assert.equal(summaries.length, 1);
+  assert.match((await f.recall('later', 'What did we discuss yesterday about Orion?')).markdown, /73ms/);
+  assert.equal(f.botMemory.list(f.bot.id, { layer: 'episodic_run' }).length, 1);
+  f.advance(86_400_000);
+  assert.equal(f.botMemory.list(f.bot.id, { layer: 'episodic_run' }).length, 0);
+});
+
+test('async compaction cannot overwrite edits, reinsert a forgotten record or lose concurrent writes', async t => {
+  const f = setup(t);
+  const record = f.botMemory.upsert({ botId: f.bot.id, layer: 'episodic_run', title: 'Solo', content: 'ForgetOrchid' });
+  await f.dream.runCycle({ botId: f.bot.id, compactorFn: async () => {
+    f.dendrem.hardForget(record.id);
+    f.botMemory.upsert({ botId: f.bot.id, layer: 'semantic_note', title: 'New', content: 'Concurrent' });
+    return 'ForgetOrchid';
+  } });
+  assert.doesNotMatch(JSON.stringify(f.botMemory.list(f.bot.id)), /ForgetOrchid/);
+  assert.equal(f.botMemory.list(f.bot.id).some(r => r.content === 'Concurrent'), true);
+});
+
+test('a remote cross-bot grant respects source expiry, compartment and locality across compaction', async t => {
+  const f = setup(t);
+  const src = f.botMemory.upsert({
+    botId: f.bot.id, layer: 'episodic_run', title: 'offline', content: 'Local',
+    compartment: 'PERSONAL_PRIVATE', syncPolicy: 'mac_only', expiresAt: '2026-04-05T00:00:00Z',
+  });
+  const summary = f.botMemory.compactRecords(f.bot.id, [src.id], { title: 'summary', summaryContent: 'Local' });
+  assert.equal(summary.syncPolicy, src.syncPolicy);
+  assert.equal(summary.compartment, src.compartment);
+  assert.equal(summary.expiresAt, src.expiresAt);
+  const cross = new CrossBotMemoryProtocol(f.store, { clock: f.clock });
+  const query = { requesterBotId: 'other', targetBotId: f.bot.id };
+  cross.grantAccess({ ...query, layers: ['working_core'], allowedCompartments: ['PERSONAL_PRIVATE'], scope: 'standing' });
+  assert.equal((await cross.queryCrossBotMemory(query)).records.length, 0);
+  assert.equal((await cross.queryCrossBotMemory({ ...query, isLocalRoute: true })).records.length, 1);
+  f.advance(86_400_000);
+  assert.equal((await cross.queryCrossBotMemory({ ...query, isLocalRoute: true })).records.length, 0);
+});

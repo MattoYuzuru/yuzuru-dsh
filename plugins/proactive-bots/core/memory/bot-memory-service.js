@@ -167,9 +167,9 @@ export class BotMemoryService {
     return { evicted, totalTokens: total };
   }
 
-  pruneExpired() {
+  pruneExpired(botId = null) {
     const nowMs = this.clock().getTime();
-    const all = this.store.listBotMemoriesRaw(null);
+    const all = this.store.listBotMemoriesRaw(botId, { includeSuppressed: true });
     let pruned = 0;
     for (const rec of all) {
       if (rec.expiresAt && Date.parse(rec.expiresAt) <= nowMs) {
