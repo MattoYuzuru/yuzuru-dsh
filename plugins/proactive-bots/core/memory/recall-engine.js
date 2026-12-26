@@ -5,6 +5,7 @@
 import { dreamHints } from './dream-patterns.js';
 import { shouldBypassMemory } from './fact-extractor.js';
 import { deadlineSlot, requestedDeadline } from './named-deadline.js';
+import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence } from './recall-policy.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
@@ -95,7 +96,7 @@ function timeWindow(query, now, zone) {
   };
 }
 
-function analyze(query, now, zone) {
+function analyze(query, now, zone, raw) {
   const deadlineKey = requestedDeadline(query);
   if (deadlineKey) {
     // Product names often differ by just one digit. Match the complete label
@@ -107,7 +108,7 @@ function analyze(query, now, zone) {
     return { topics: new Set(), attributes: new Set(), terms: [], pins: true };
   }
   const window = timeWindow(query, now, zone);
-  const history = Boolean(window || HISTORY.test(query) || /what did i promise|что я обещал/u.test(query));
+  const history = Boolean(window || HISTORY.test(query) || /what did i promise|что я обещал|(?:did you|you previously) (?:say|recommend|suggest|tell|give)|ты (?:посоветовал|сказал|дал|предложил)/u.test(query));
   const pendingReminders = !history && /напоминани|reminders?|pending|активн/u.test(query);
   const attributes = new Set();
   const topics = new Set();
@@ -140,7 +141,16 @@ function analyze(query, now, zone) {
   const pins = CONTINUATION.test(query) || (profile && !topics.size);
   const terms = topics.size ? [...topics] : [...attributes].flatMap(a => ATTRIBUTES[a]);
   if (topics.has('watchlist')) terms.push('вотчлист');
-  return { topics, attributes, terms, profile, pins, history, window, pendingReminders };
+  // A named topic in a direct question should not silently match a different
+  // one just because the two share a generic word. Ignore sentence initials.
+  const names = new Set();
+  for (const match of raw.matchAll(/[\p{L}\p{N}]+/gu)) {
+    if (!/^\p{Lu}/u.test(match[0]) || !match.index || /[.!?]\s*$/u.test(raw.slice(0, match.index))) continue;
+    const token = stem(normalize(match[0]));
+    if (topics.has(token) && token.length > 1) names.add(token);
+  }
+  return { topics, names, attributes, terms, profile, pins, history, window, pendingReminders,
+    owner: !history && aboutOwner(query) };
 }
 
 function permitted(item, requester, local, now) {
@@ -157,13 +167,13 @@ function clip(value, maxLength) {
   return text.length <= maxLength ? text : text.slice(0, maxLength - 1).trimEnd() + '…';
 }
 
-function excerpt(text, matches) {
+function excerpt(text, matches, size = 360) {
   const clean = String(text).replace(/\s+/gu, ' ').trim();
-  if (clean.length <= 360 || !matches.length) return clip(clean, 360);
+  if (clean.length <= size || !matches.length) return clip(clean, size);
   const normalized = normalize(clean);
   const positions = matches.map(term => normalized.indexOf(term)).filter(pos => pos >= 0);
-  const start = positions.length ? Math.max(0, Math.min(...positions) - 100) : 0;
-  return clip((start ? '…' : '') + clean.slice(start), 360);
+  const start = positions.length ? Math.max(0, Math.min(...positions) - Math.floor(size / 3)) : 0;
+  return clip((start ? '…' : '') + clean.slice(start), size);
 }
 
 // Do not lose the facts preceding a follow-up question in the same user
@@ -190,6 +200,8 @@ function evidence(item, intent, summaryDay = null) {
   }
   if (tags.includes('contextual_commitment') && !intent.history) return;
   if (item.relation === 'commitment' && !intent.attributes.has('commitment')) return;
+  if (graph && !intent.history && !intent.topics.size && (intent.attributes.has(item.relation) || intent.profile)
+      && !['ent_user_self', 'ent_user', 'owner', 'user'].includes(item.fromEntityId)) return;
 
   const tainted = propagateTaint([item]);
   if (intent.meal && (!graph || tainted || item.trustTier !== 'T0_USER_EXPLICIT'
@@ -200,19 +212,31 @@ function evidence(item, intent, summaryDay = null) {
   // question about a fact is not evidence that the user asserted that fact.
   const chat = episode && /^\[[^\]]+\] \(([^)]+)\)\n/u.exec(content);
   let mixedQuestion = false;
+  let context;
+  const user = chat && content.match(/^User: (.+)$/mu)?.[1];
+  const assistant = chat && content.match(/^Dot: (.+)$/mu)?.[1];
   if (chat && !intent.history) {
     // A previous assertion in the transcript can outlive a retracted graph fact.
     if (intent.attributes.size || chat[1] !== 'user_chat') return;
-    const user = content.match(/^User: (.+)$/mu)?.[1];
     mixedQuestion = Boolean(user?.includes('?'));
-    content = observations(user);
+    const asserted = observations(user);
+    if (!asserted) return;
+    content = intent.owner ? ownerObservations(asserted) : asserted;
     if (!content) return;
+    if (content === asserted && !tainted && mixedQuestion && contextualQuestion(user)) {
+      context = 'User statement and follow-up (question is not evidence): ' + user;
+    }
+  } else if (chat && intent.history) {
+    // Match on what the speakers actually said, not the timestamp or role
+    // labels that also appear in the rendered transcript.
+    content = [user, assistant].filter(Boolean).join(' ');
   }
   const title = chat ? '' : item.title;
-  const text = [title, content, ...tags].filter(Boolean).join(' ');
+  const text = [title, content, ...(chat ? [] : tags)].filter(Boolean).join(' ');
   const tokens = words(text);
   const stems = new Set(tokens.map(stem));
   const matches = [...intent.topics].filter(t => stems.has(t));
+  const titleOnly = title && matches.length && !words(content).some(word => intent.topics.has(stem(word)));
   const attribute = graph && Object.hasOwn(ATTRIBUTES, item.relation)
     ? intent.attributes.has(item.relation)
     : [...intent.attributes].some(a => ATTRIBUTES[a].some(prefix => tokens.some(token => token.startsWith(prefix))));
@@ -232,13 +256,24 @@ function evidence(item, intent, summaryDay = null) {
   const source = summaryDay ? 'nrem_summary' : item.provenance?.sourceKind ?? (episode && tags[0]);
   // Denote the UTC instant near day boundaries rather than presenting it as
   // the user's local date. Compacted summaries carry day-level provenance.
-  const observed = intent.window && !summaryDay ? at : at?.slice(0, 10);
+  const observed = (intent.window || (chat && intent.history)) && !summaryDay ? at : at?.slice(0, 10);
   const provenance = [observed, label, source, item.trustTier, tainted && 'TAINTED', item.id]
     .filter(Boolean).map(s => clip(s, 48)).join(' | ');
-  const value = excerpt(content, matches);
+  let value = excerpt(content, matches);
+  if (chat && intent.history) {
+    const lines = (a, b) => [a && 'User: ' + a, b && 'Dot: ' + b].filter(Boolean).join(' ');
+    const share = user && assistant ? Math.min(150, user.length) : 360;
+    value = lines(user && excerpt(user, matches, share),
+      assistant && excerpt(assistant, matches, user ? 360 - share : 360));
+    if (!tainted) context = lines(user, assistant);
+  } else if (chat && !tainted && content.length > 360) {
+    context ??= content;
+  }
+  const prefix = '[' + provenance + '] ' + (title ? clip(title, 82) + ': ' : '');
   return {
-    layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matched: matches.length,
-    key: normalize(value), line: `[${provenance}] ${title ? clip(title, 82) + ': ' : ''}${value}`,
+    layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matches, titleOnly, pin,
+    key: normalize(value), line: prefix + value,
+    expanded: context && context.length > value.length && context.length <= 1220 ? prefix + context : undefined,
   };
 }
 
@@ -277,16 +312,17 @@ function candidates(ingestor, requester, local, intent, now) {
     load({ layer: 'working_core', recallTerms: intent.terms.length ? intent.terms : ['nrem'], limit: 32 }, true);
   }
   if (ingestor.dendrem && (intent.terms.length || intent.profile || intent.meal)) {
+    const automatic = { ...requester, automaticRecall: true };
     const graphQuery = intent.topics.size ? intent.terms : [...intent.attributes, ...intent.terms];
     let hits = [];
     try {
-      hits = ingestor.dendrem.search(requester, graphQuery.join(' '), {
+      hits = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
         limit: 32, promptOnly: true, isLocalRoute: local, now, exclusivityKey: intent.deadlineKey,
       });
       if (intent.deadlineKey && !hits.length) {
         // Older profiles lack slot keys. Keep the same access checks, avoid
         // mutating the profile and never guess between competing old dates.
-        const older = ingestor.dendrem.search(requester, graphQuery.join(' '), {
+        const older = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
           limit: 100, promptOnly: true, isLocalRoute: local, now,
         }).filter(({ edge }) => !edge.exclusivityKey && edge.relation === 'academic_event'
           && edge.trustTier === 'T0_USER_EXPLICIT' && deadlineSlot(edge.summaryText) === intent.deadlineKey);
@@ -303,6 +339,12 @@ function candidates(ingestor, requester, local, intent, now) {
         .filter(t => t.payload?.kind === 'contextual_reminder' && (!t.expiresAt || Date.parse(t.expiresAt) > now.getTime()))
         .flatMap(t => t.linkedEdgeIds)) : null;
     for (const { edge } of hits) {
+      // Automatic personal recall is narrower than the shared graph API.
+      // Without a matching source bot, private chat facts stay out of prompts.
+      const source = edge.provenance;
+      if (!['PUBLIC', 'INTERNAL'].includes(edge.compartment)
+          && (!source?.sourceKind || ['user_chat', 'voice_call_user', 'model_proposal'].includes(source.sourceKind))
+          && (!source?.botId || source.botId !== botId)) continue;
       if (edge.relation === 'commitment' && activeCommitments && !activeCommitments.has(edge.id)) continue;
       if (!permitted(edge, requester, local, now) || !ingestor.dendrem.canRead(requester, edge)) continue;
       if (requester.lifeGraphReadSlices?.length === 0 && edge.compartment !== 'PUBLIC') continue;
@@ -315,12 +357,7 @@ function candidates(ingestor, requester, local, intent, now) {
   // notes or episodes. Explicit history questions still show dated evidence.
   const current = ranked.filter(r => !r.tainted && intent.attributes.has(r.relation));
   const direct = !intent.history && !intent.topics.size && current.length;
-  // When specific evidence is available, a stray common word in an earlier
-  // question's preamble does not justify exposing its whole observation.
-  const specific = ranked.some(r => r.matched >= 2);
-  const relevant = specific ? ranked.filter(r => !r.mixedQuestion || r.matched >= 2) : ranked;
-  return (direct ? current : relevant).sort((a, b) => b.score - a.score
-    || String(b.at).localeCompare(String(a.at)) || a.id.localeCompare(b.id));
+  return rankEvidence(direct ? current : ranked, intent);
 }
 
 function prospectiveRows(cues) {
@@ -343,7 +380,8 @@ export async function buildRecallBlock(ingestor, {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = prospectiveRows(prospectiveCues);
     if (needsPersonalMemory(query) || GREETING.test(query)) {
-      const intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC');
+      const intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
+        String(queryText).slice(0, 4096).trim());
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now));
     }
     rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
@@ -357,6 +395,13 @@ export async function buildRecallBlock(ingestor, {
   }
 
   const rankedRecallLines = used.map(r => r.line);
+  // Allocate breadth first. A longer source is worthwhile only when it
+  // displaces neither a reminder nor another already admitted record.
+  for (const [index, row] of used.entries()) {
+    if (!row.expanded) continue;
+    rankedRecallLines[index] = ingestor._scrub?.(row.expanded) ?? row.expanded;
+    if (estimateTokens(formatRecallBlock(rankedRecallLines)) > budget) rankedRecallLines[index] = row.line;
+  }
   const markdown = formatRecallBlock(rankedRecallLines);
   const injectPlan = markdown ? buildInjectPlan({
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,

@@ -933,6 +933,7 @@ export class SqliteDendremStore {
 
   searchEdgesFts(query, {
     limit = 30, includeRevoked = false, allowedCompartments = null, readSlices = null,
+    automaticBotId = null,
     isLocalRoute = true, promptOnly = false, recentIfEmpty = false, asOf = null, exclusivityKey = null,
   } = {}) {
     const ftsQuery = escapeFtsQuery(query);
@@ -944,6 +945,15 @@ export class SqliteDendremStore {
     if (exclusivityKey) {
       sql += ' AND e.exclusivity_key = ?';
       params.push(exclusivityKey);
+    }
+    // Narrow only automatic injection. Existing graph operations and explicit
+    // grants continue to use their own authorization. Unknown private sources
+    // on legacy profiles must not crowd out authorized memories before LIMIT.
+    if (automaticBotId) {
+      sql += ` AND (e.compartment IN ('PUBLIC','INTERNAL') OR CASE WHEN json_valid(e.provenance_json) THEN
+        (coalesce(json_extract(e.provenance_json,'$.sourceKind'),'') NOT IN ('','user_chat','voice_call_user','model_proposal')
+          OR json_extract(e.provenance_json,'$.botId')=?) ELSE 0 END)`;
+      params.push(automaticBotId);
     }
     if (!includeRevoked) sql += " AND e.revoked_by IS NULL AND e.valid_to IS NULL AND e.status != 'retracted'";
     if (promptOnly) {

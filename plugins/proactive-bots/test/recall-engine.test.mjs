@@ -285,3 +285,76 @@ test('polite requests, generic instructions and auto-generated prompts do not be
   assert.equal((await recall('Привет')).lifeGraphCount, 0);
   assert.match((await recall('Tell me about my Orion project')).markdown, /Rust notes/);
 });
+
+test('two speakers remain distinct on long turns and spare capacity expands history after allocating sources', async t => {
+  const { recall, save, ingestor } = setup(t);
+  const a = 'Orion ' + 'ordinary background '.repeat(24) + 'first end';
+  const b = 'The Orion estimate was 460. ' + 'observations '.repeat(36) + 'hidden-marker';
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: ' + a + '\nDot: ' + b, { id: 'long' });
+  save('Orion additional record', { id: 'second' });
+  ingestor._scrub = text => text.replaceAll('hidden-marker', '[filtered]');
+  const query = 'What did you recommend to me about Orion?';
+  const short = await recall(query, { maxTokens: 240 });
+  assert.equal(short.episodicCount, 2);
+  assert.match(short.markdown, /User: Orion/);
+  assert.match(short.markdown, /Dot: The Orion estimate was 460/);
+  assert.doesNotMatch(short.markdown, /first end|hidden-marker/);
+  const large = await recall(query);
+  assert.deepEqual(large.evidenceIds, short.evidenceIds);
+  assert.match(large.markdown, /first end/);
+  assert.match(large.markdown, /\[filtered\]/);
+  assert.doesNotMatch(JSON.stringify(large), /hidden-marker/);
+  for (const maxTokens of [0, 60, 120, 240, 260, large.tokenEstimate - 1, large.tokenEstimate]) {
+    const block = await recall(query, { maxTokens });
+    assert.ok(block.stats.tokenEstimate <= maxTokens);
+    assert.equal(block.stats.tokenEstimate, estimateTokens(block.markdown));
+    assert.equal(block.markdown.split('\n').filter(l => l.startsWith('- ')).length, block.evidenceIds.length);
+  }
+  assert.doesNotMatch((await recall('What about Orion?')).markdown, /estimate was 460/);
+});
+
+test('direct observation can include a labelled request for help, never a competing value or invented evidence', async t => {
+  const { recall, save } = setup(t);
+  save('[2026-03-09T03:00:00Z] (user_chat)\nUser: I chose Atlas for backup. Any tips?\nDot: Try Vega.');
+  const block = await recall('What about Atlas?');
+  assert.match(block.markdown, /question is not evidence/);
+  assert.match(block.markdown, /I chose Atlas for backup. Any tips\?/);
+  assert.doesNotMatch(block.markdown, /Vega/);
+  assert.equal((await recall('What about tips?')).markdown, '');
+  save('[2026-03-09T03:00:00Z] (user_chat)\nUser: I chose Upsilon. Can you use Beta instead?');
+  assert.doesNotMatch((await recall('What about Upsilon?')).markdown, /Beta/);
+  save('[2026-03-09T03:00:00Z] (user_chat)\nUser: Мой запас хранится в Сигме. Есть советы?');
+  assert.match((await recall('Что там с Сигмой?')).markdown, /Есть советы/);
+});
+
+test('a different subject, a missing named item or a shared descriptor is insufficient for a personal answer', async t => {
+  const { recall, save, edge } = setup(t);
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: Mira uses a blue tablet. I own a red camera.');
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: Моя сестра купила янтарный планшет. Я выбрал камеру.');
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: I chose a coat in size 17.');
+  save('[2026-03-08T03:00:00Z] (user_chat)\nUser: The Orion folder is brown.');
+  edge('third', 'lives_in', 'Mira lives in Santiago', { fromEntityId: 'person-mira' });
+  for (const query of ['What color is my tablet?', 'Какого цвета мой планшет?', 'What is my shoe size?',
+    'What is my Vega folder color?', 'Where do I live?']) assert.equal((await recall(query)).markdown, '', query);
+  const camera = await recall('What color is my camera?');
+  assert.match(camera.markdown, /red camera/);
+  assert.doesNotMatch(camera.markdown, /tablet/);
+  assert.match((await recall('What did we discuss about Mira?')).markdown, /Mira/);
+});
+
+test('private automatic graph provenance is filtered before top-k without narrowing explicit access', async t => {
+  const { bot, sqliteStore, ingestor, edge, recall } = setup(t);
+  const privateFact = (id, author) => edge(id, 'tracks', 'Orion ' + id, {
+    compartment: 'PERSONAL_PRIVATE', provenance: { sourceKind: 'user_chat', botId: author },
+  });
+  const own = privateFact('local', bot.id).edge;
+  for (let i = 0; i < 140; i++) privateFact('different-' + i, 'other');
+  const legacy = privateFact('legacy', 'old').edge;
+  sqliteStore.upsertEdge({ ...legacy, provenance: { sourceKind: 'user_chat' } });
+  assert.deepEqual((await recall('What about Orion?')).evidenceIds, [own.id]);
+  const requester = { botId: bot.id, ...bot.memoryScope };
+  assert.ok(ingestor.dendrem.getEdgeById(requester, legacy.id));
+  assert.ok(ingestor.dendrem.search(requester, 'Orion').some(({ edge }) => edge.id !== own.id));
+  bot.memoryScope.lifeGraphReadSlices = [];
+  assert.equal((await recall('What about Orion?')).markdown, '');
+});

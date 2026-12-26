@@ -671,6 +671,7 @@ export class DendremService {
       limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,
       allowedCompartments: owner || requester?.maxCompartment ? null : [...allowed],
       readSlices: !owner && slices ? [...slices] : null,
+      automaticBotId: requester?.automaticRecall === true ? requester.botId : null,
       isLocalRoute, promptOnly, exclusivityKey, asOf: new Date(now).toISOString(), recentIfEmpty: !String(query ?? '').trim(),
     });
     const vecHits = this.store.searchEdgeVectorsTwoTable(query, {
