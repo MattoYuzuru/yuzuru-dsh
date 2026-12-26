@@ -1,4 +1,6 @@
 import http from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
+import { runInNewContext } from 'node:vm'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -15,6 +17,43 @@ const origin = 'https://portal.example.org'
 const url = origin + '/dashboard'
 const probe = { action: 'probe', botId, url }
 const ip = '93.184.216.34'
+// Run the actual isolated-world function against a synthetic document.
+function simulatePage(params, state, marker) {
+  class Element {
+    getAttribute(key) { return key === 'aria-label' ? this.label : null }
+    hasAttribute() { return false }
+    matches() { return false }
+    closest() { return null }
+    checkVisibility() { return true }
+    getClientRects() { return [1] }
+  }
+  class HTMLInputElement extends Element {
+    label = 'Filter'
+    set value(text) { state.filter = text }
+    dispatchEvent(e) { state.events.push(e.type) }
+  }
+  class HTMLButtonElement extends Element {
+    label = 'Next page'
+    click() { state.clicks++ }
+  }
+  const lines = [marker, 'Schedule', state.filter || '', 'email@example.org', 'secret: value']
+  const controls = [new HTMLButtonElement(), new HTMLInputElement()]
+  if (state.duplicate) controls.push(new HTMLButtonElement())
+  if (state.form) for (const control of controls) control.form = {}
+  const document = {
+    body: {}, readyState: 'complete',
+    querySelector: () => state.loggedIn ? null : {},
+    createTreeWalker: () => ({ nextNode: () => lines.length ? { parentElement: new Element(), nodeValue: lines.shift() } : null }),
+    querySelectorAll: () => controls,
+  }
+  const window = {}
+  window.top = window
+  const args = params.arguments.map(arg => arg.value)
+  return runInNewContext('(' + params.functionDeclaration + ')(...args)', {
+    args, document, window, location: { href: url }, HTMLInputElement, HTMLButtonElement, NodeFilter: { SHOW_TEXT: 4 }, Event,
+  }, { timeout: 500 })
+}
+
 async function fixture(t) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'dedicated-cloud-')))
   const file = join(base, 'policy.json')
@@ -22,7 +61,7 @@ async function fixture(t) {
   const directory = join(base, 'dots-browser-' + profile)
   mkdirSync(directory, { mode: 0o700 })
   const marker = randomUUID()
-  const state = { active: true, stopped: false, loggedIn: true, open: 0, closed: 0, methods: [], denied: [] }
+  const state = { active: true, stopped: false, loggedIn: true, open: 0, closed: 0, methods: [], denied: [], events: [], clicks: 0 }
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     const wsHost = state.badEndpoint ? 'outside.invalid' : '127.0.0.1'
@@ -80,16 +119,16 @@ async function fixture(t) {
         assert.equal(params.executionContextId, 7)
         assert.ok(!params.functionDeclaration.includes(marker))
         assert.ok(params.arguments[1].value === marker)
-        const ready = state.loggedIn
         if (state.hang) { state.hang.resolve(); return }
         state.beforeReturn?.()
-        return reply({ result: { value: ready ? { verified: true, text: 'Schedule\n' + marker + '\nemail@example.org\nsecret: value' } : { signedOut: true } } })
+        return reply({ result: { value: simulatePage(params, state, marker) } })
       }
       reply({})
     })
   })
   const caps = { mode: 'cloud_browser', allowedDomains: ['portal.example.org'] }
   const store = {
+    db: new DatabaseSync(':memory:'),
     getBot: id => id === botId ? { enabled: state.active, locality: 'HybridPreferLocal', config: { capabilities: { browser: caps } } } : null,
     isTombstoned: () => false,
   }
@@ -101,7 +140,7 @@ async function fixture(t) {
     assert.ok(!JSON.stringify(result).includes(marker))
     return result
   }
-  t.after(() => { handler.dispose(); server.closeAllConnections(); server.close(); rmSync(base, { recursive: true, force: true }) })
+  t.after(() => { handler.dispose(); store.db.close(); server.closeAllConnections(); server.close(); rmSync(base, { recursive: true, force: true }) })
   return { call, handler, state, file, row, policy, directory, profileArgs }
 }
 
@@ -190,4 +229,55 @@ test('one active session per bot, abort and disposal close only the task-owned t
     assert.equal(state.closed, state.open)
   }
   assert.equal((await call()).status, 403)
+})
+
+test('authenticated control requires a fresh operator-bound page, one-use approval and one visible non-form element', async t => {
+  const { call, state, row, policy } = await fixture(t)
+  const click = { action: 'click', label: 'Next page' }
+  const fill = { action: 'fill', label: 'Filter' }
+  const controls = [click, fill]
+  const stale = await call()
+  policy([{ ...row, controls }])
+  const { binding } = (await call()).body
+  const read = { ...probe, action: 'read', binding }
+  const input = {
+    ...read, action: 'control', control: click,
+    approvalId: 'apr_' + 'a'.repeat(26), expiresAt: Date.now() + 120_000,
+  }
+  assert.notEqual(binding, stale.body.binding)
+  assert.deepEqual((await call(read)).body.controls, controls)
+  for (const patch of [{ approvalId: 'no' }, { expiresAt: 0 }, { expiresAt: Date.now() + 999_999 }, { secret: true }]) {
+    assert.equal((await call({ ...input, ...patch })).status, 400)
+  }
+  const denied = async patch => assert.equal((await call({ ...input, ...patch })).status, 403)
+  await denied({ binding: stale.body.binding })
+  for (const control of [{ ...click, label: 'Other' }, { ...click, filter: 'Text' }, fill,
+    { ...fill, filter: 'password' }, { ...fill, filter: '123456' }, { ...fill, filter: 'https://example.org/' }]) {
+    await denied({ control })
+  }
+  assert.equal(state.clicks, 0)
+  const acted = await call(input)
+  assert.equal(acted.status, 200)
+  assert.equal(acted.body.actionsTaken, 1)
+  await denied({})
+  assert.equal(state.clicks, 1)
+  const filtered = await call({ ...input, approvalId: 'apr_' + 'b'.repeat(26), control: { ...fill, filter: 'Алгебра' } })
+  assert.equal(filtered.status, 200)
+  assert.match(filtered.body.text, /Алгебра/)
+  assert.deepEqual(state.events, ['input','change'])
+  state.duplicate = true
+  await denied({ approvalId: 'apr_' + 'c'.repeat(26) })
+  state.duplicate = false
+  state.form = true
+  await denied({ approvalId: 'apr_' + 'd'.repeat(26) })
+  state.form = false
+  state.loggedIn = false
+  assert.equal((await call({ ...input, approvalId: 'apr_' + 'e'.repeat(26) })).status, 409)
+  state.loggedIn = true
+  for (const bad of [[click,click], [{ ...click, label: 'Save' }], [{ ...fill, extra: true }]]) {
+    policy([{ ...row, controls: bad }])
+    assert.equal((await call()).status, 403)
+  }
+  assert.equal(state.clicks, 1)
+  assert.equal(state.open, state.closed)
 })

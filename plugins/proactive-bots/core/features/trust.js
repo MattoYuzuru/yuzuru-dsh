@@ -13,9 +13,9 @@ const requireMatch = (bot, op) => {
   if (!bot || bot.status === 'archived' || bot.id !== op.botId || bot.revision !== op.revision ||
       (op.createdAt !== undefined && bot.createdAt !== op.createdAt)) throw new ConflictError('ACCESS_CHANGED');
 };
-const opTitle = { permissions: 'Dots · Access / Доступ', computer: 'Mac · Action / Действие', cloud: 'Cloud · Signed-in page / Страница с авторизацией' };
+const opTitle = { cloud_control: 'Cloud · Filter / Фильтр', permissions: 'Dots · Access / Доступ', computer: 'Mac · Action / Действие', cloud: 'Cloud · Signed-in page / Страница с авторизацией' };
 const previewOf = data => JSON.stringify(data);
-const activityTypes = ['trust.permissions','trust.computer','trust.cloud','trust.revoke','trust.cloud_read','trust.controls',
+const activityTypes = ['trust.permissions','trust.computer','trust.cloud','trust.revoke','trust.cloud_read','trust.controls','trust.cloud_control',
   'browser.read','browser.actions','browser.access','vault.request','vault.grant','vault.use','vault.revoke','vault.check'];
 
 export function createFeature(services, overrides = {}) {
@@ -37,10 +37,12 @@ export function createFeature(services, overrides = {}) {
     killSwitch?.assertCanRun?.(bot.id);
   };
   const cancel = id => {
+    cloud.clear(id);
     for (const job of active) if (!id || id === job.botId) job.controller.abort();
   };
   const unsubscribe = eventBus?.subscribe?.(({ type, payload }) => {
-    if (['bot/archived', 'bot/updated'].includes(type)) {
+    if (type === 'kill_switch/global') cancel();
+    if (['bot/archived', 'bot/updated', 'kill_switch/bot'].includes(type)) {
       const id = payload?.bot?.id || payload?.botId;
       if (id) cancel(id);
     }
@@ -91,7 +93,7 @@ export function createFeature(services, overrides = {}) {
       a.pendingOperation.createdAt === bot.createdAt && a.pendingOperation.revision === bot.revision);
     const approval = previous ?? await policyGate.createApprovalRequest({
       botId: bot.id, actionType: 'trust.' + type, riskTier: 'L4', title: opTitle[type] + ' · ' + bot.name,
-      preview, pendingOperation, ttlMs: type === 'computer' ? 120_000 : 300_000, tainted: type === 'computer',
+      preview, pendingOperation, ttlMs: ['computer','cloud_control'].includes(type) ? 120_000 : 300_000, tainted: ['computer','cloud_control'].includes(type),
     });
     if (!previous) eventBus?.publish?.('approval/requested', { approval });
     return { status: 'awaiting_approval', executed: false, approvalId: approval.id };
@@ -123,6 +125,8 @@ export function createFeature(services, overrides = {}) {
       killSwitch?.abortBotRuns?.(bot.id);
       eventBus?.publish?.('bot/updated', { bot: updated });
       result = { revision: updated.revision };
+    } else if (op.type === 'cloud_control') {
+      result = await guarded(bot.id, null, signal => cloud.apply(bot, record, signal));
     } else if (op.type === 'cloud') {
       cloud.grant(bot, op.data);
       result = { granted: true };
@@ -137,16 +141,27 @@ export function createFeature(services, overrides = {}) {
   async function revoke(body, bot) {
     onlyKeys(body, ['action','scope','botId','revision','url']);
     if (body.scope === 'cloud') {
-      if (!body.url) throw new ValidationError('CLOUD_URL_REQUIRED');
+      if (typeof body.url !== 'string' || !cloud.list(bot).includes(body.url)) throw new ValidationError('CLOUD_URL_REQUIRED');
+      // Bump the revision to invalidate any pending grant or interaction for the old page.
+      const updated = await repository.patchBot(bot.id, current => {
+        requireMatch(current, body);
+        live();
+        return current;
+      });
       cancel(bot.id);
       cloud.revoke(bot.id, body.url);
+      killSwitch?.abortBotRuns?.(bot.id);
+      eventBus?.publish?.('bot/updated', { bot: updated });
     } else {
       const patch = revocation(body.scope);
       const updated = await repository.patchBot(bot.id, current => {
         requireMatch(current, body);
         live();
         const draft = mergeScopePatch(services, current, patch);
-        if (body.scope === 'all') draft.capabilities.secretBindings = [];
+        if (body.scope === 'all') {
+          draft.capabilities.secretBindings = [];
+          draft.capabilities.dshPlugins = [];
+        }
         return draft;
       });
       killSwitch?.abortBotRuns?.(bot.id);
@@ -214,6 +229,14 @@ export function createFeature(services, overrides = {}) {
         onlyKeys(args, args.action === 'request' ? ['action','kind','endpoint'] : ['action','id']);
         return vault.agent({ ...args, botId, signal: bounded });
       }
+      if (args.action === 'cloud_control') {
+        onlyKeys(args, ['action','url','operation','label','filter']);
+        return queue(bot, 'cloud_control', cloud.propose(bot, args), bounded);
+      }
+      if (args.action === 'cloud_result') {
+        onlyKeys(args, ['action','id']);
+        return cloud.take(bot, args.id);
+      }
       if (args.action === 'cloud_read') {
         onlyKeys(args, ['action','url']);
         const raw = await cloud.visit(bot, args.url, bounded);
@@ -253,6 +276,6 @@ export function createFeature(services, overrides = {}) {
   return {
     handle, prompt, agent, applyApproved,
     async reset() { cancel(); computer.clear(); claims.clear(); cloud.reset(); await vault.reset(); },
-    async dispose() { disposed = true; cancel(); unsubscribe?.(); await vault.dispose(); },
+    async dispose() { disposed = true; cancel(); cloud.clear(); unsubscribe?.(); await vault.dispose(); },
   };
 }

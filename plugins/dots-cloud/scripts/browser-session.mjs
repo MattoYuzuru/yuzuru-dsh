@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import { isIPv4 } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { allowedControls } from '../src/session-controls.js'
 import { resolveSafePublicUrl } from '../src/ssrf-guard.js'
 import { containsBankCardPan, containsPrivateKeyMaterial, RedactionEngine } from '../src/vault.js'
 
@@ -41,16 +42,7 @@ function selectSession(rows, name) {
   for (const row of rows) {
     requireSetup(row && Object.keys(row).every(k => ['botId', 'url', 'profile', 'port', 'accountMarker', 'controls'].includes(k)))
     const { botId, profile, port, accountMarker, controls = [] } = row
-    requireSetup(Array.isArray(controls) && controls.length <= 8)
-    const seen = new Set()
-    for (const control of controls) {
-      requireSetup(control && Object.keys(control).length === 2 && ['click', 'fill'].includes(control.action)
-        && typeof control.label === 'string' && control.label.length > 0 && control.label.length <= 120
-        && control.label.trim() === control.label && !/[\p{Cc}\p{Cf}]/u.test(control.label))
-      const key = JSON.stringify([control.action, control.label])
-      requireSetup(!seen.has(key))
-      seen.add(key)
-    }
+    requireSetup(allowedControls(controls))
     requireSetup(typeof botId === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(botId)
       && typeof profile === 'string' && profileName.test(profile)
       && Number.isInteger(port) && port >= 1024 && port <= 65535

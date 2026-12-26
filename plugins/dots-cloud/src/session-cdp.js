@@ -1,5 +1,5 @@
 /**
- * Fixed, read-only client for the dedicated cloud Chrome. One fresh target per
+ * Fixed, operator-scoped client for the dedicated cloud Chrome. One fresh target per
  * request. No tab enumeration, credential/storage access, or agent-provided JS.
  */
 import http from 'node:http'
@@ -46,7 +46,7 @@ function verifyProcess(args, { directory, port }, addresses, hostname) {
 }
 
 // Executed only in a fresh isolated world, bound to the initial main frame.
-function inspectSignedInPage(url, marker, probe) {
+function inspectSignedInPage(url, marker, probe, control) {
   if (location.href !== url || window !== window.top) return { denied: true }
   if (!document.body || document.readyState === 'loading') return { pending: true }
   if (document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^="cc-"],[id*="captcha" i],iframe[src*="challenge" i]')) {
@@ -69,7 +69,31 @@ function inspectSignedInPage(url, marker, probe) {
       text += (text ? '\n' : '') + value.slice(0, 16384)
     }
   }
-  return !matched ? { pending: true } : { verified: true, text }
+  if (!matched) return { pending: true }
+  if (!control) return { verified: true, text }
+  const matches = []
+  for (const element of document.querySelectorAll('button[type=button],input[type=text],input[type=search]')) {
+    if (element.form || element.closest('form') || element.matches(':disabled,[aria-disabled=true]') || element.readOnly
+      || element.hasAttribute('formaction') || element.hasAttribute('popovertarget')
+      || element.closest('[inert],[hidden],[aria-hidden=true],[contenteditable]')
+      || !element.getClientRects().length || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
+    const button = element instanceof HTMLButtonElement
+    if (button !== (control.action === 'click') || !button && !(element instanceof HTMLInputElement)) continue
+    const label = (element.getAttribute('aria-label') || (button ? element.innerText : element.placeholder) || '').trim()
+    const meta = [element.id, element.name, element.title, element.autocomplete, element.placeholder, element.innerText,
+      element.getAttribute('aria-label')].join(' ')
+    if (label !== control.label || /password|passcode|email|phone|otp|card|user.?name|secret|token|login|confirm|consent|allow|agree|payment|submit|send|delete|парол|оплат|подтверд|отправ|удал|войти/i.test(meta)) continue
+    matches.push(element)
+  }
+  if (matches.length !== 1) return { denied: true }
+  const el = matches[0]
+  if (control.action === 'click') el.click()
+  else {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, control.filter)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  return { acted: true }
 }
 
 const policy = [
@@ -77,7 +101,7 @@ const policy = [
   "style-src 'self' 'unsafe-inline'", "worker-src 'none'", "form-action 'none'", "frame-src 'none'", "base-uri 'none'",
 ]
 
-export async function readDedicatedPage({ target, policy: profile, addresses, probe, signal, check }) {
+export async function readDedicatedPage({ target, policy: profile, addresses, probe, control, signal, check }) {
   const endpoint = await debuggerEndpoint(profile.port, signal)
   const ws = await connectWebSocket(endpoint, { timeoutMs: 3000, maxPayloadBytes: 512 * 1024, signal })
   let seq = 0
@@ -161,6 +185,7 @@ export async function readDedicatedPage({ target, policy: profile, addresses, pr
     check()
     const nav = await page('Page.navigate', { url: target.href })
     if (!nav.frameId || nav.errorText || nav.isDownload) deny()
+    let acted = false
     for (let attempt = 0; attempt < 100; attempt++) {
       if (stopped) throw stopped
       if (!loaded || attempt > 0) await delay(100, null, { signal })
@@ -170,15 +195,21 @@ export async function readDedicatedPage({ target, policy: profile, addresses, pr
       if (frame?.id !== nav.frameId || frame.url !== target.href || frame.securityOrigin !== target.origin) deny()
       const { executionContextId } = await page('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'dots-cloud' })
       if (!Number.isInteger(executionContextId) || executionContextId <= 0) deny()
+      if (control && !acted) check()
       const reply = await page('Runtime.callFunctionOn', {
         executionContextId, returnByValue: true, functionDeclaration: inspectSignedInPage.toString(),
-        arguments: [target.href, profile.accountMarker, probe].map(value => ({ value })),
+        arguments: [target.href, profile.accountMarker, probe, acted ? null : control].map(value => ({ value })),
       })
       const data = reply.result?.value
       if (reply.exceptionDetails || !data || data.denied || stopped) deny()
       if (data.pending) continue
+      if (control && !acted && data.acted === true) {
+        acted = true
+        await delay(350, null, { signal })
+        continue
+      }
       if (data.verified !== true) throw failure('AUTH_REQUIRED')
-      return { authenticated: true, origin: target.origin, ...(probe ? {} : { text: data.text }) }
+      return { authenticated: true, acted, origin: target.origin, ...(probe ? {} : { text: data.text }) }
     }
     throw failure('AUTH_REQUIRED')
   } finally {

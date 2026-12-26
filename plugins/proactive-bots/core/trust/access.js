@@ -172,7 +172,11 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   return {
     paused, dryRun, issues: alert,
     filesystem: paused ? 'none' : dryRun && caps.filesystem.mode !== 'none' ? 'read_only' : caps.filesystem.mode,
+    roots: !paused && ['read_only', 'workspace_write'].includes(caps.filesystem.mode)
+      ? caps.filesystem.allowedRoots.filter(v => typeof v === 'string' && services.redactor?.scrubString?.(v) === v) : [],
     shell: shell && !paused && !dryRun ? caps.shell.mode : 'none',
+    commands: shell && !paused && !dryRun && caps.shell.mode !== 'unrestricted'
+      ? caps.shell.commandAllowlist.filter(v => /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v)) : [],
     computer: { apps: paused || dryRun ? [] : allowedApps, accessibility: host.computer.accessibility },
     mcp: { allowed: activeMcp, configured: activeMcp.filter(v => host.mcp.configured.includes(v)),
       telegram: activeMcp.some(v => /telegram/i.test(v)) },

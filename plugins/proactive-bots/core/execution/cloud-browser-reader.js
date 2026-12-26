@@ -41,10 +41,12 @@ export async function readCloudSession(options) {
   return requestPage(options, sessionRoute);
 }
 
-async function requestPage({ env, fetchImpl, botId, url, signal, binding }, route) {
+async function requestPage({ env, fetchImpl, botId, url, signal, binding, interaction }, route) {
   const origin = cloudReaderOrigin(env);
   const key = readKey(env.DSH_DOTS_AUTH_FILE);
   const request = route === publicRoute ? { botId, url }
+    : interaction ? { botId, url, action: 'control', binding, approvalId: interaction.approvalId,
+      expiresAt: interaction.expiresAt, control: interaction.control }
     : binding ? { botId, url, action: 'read', binding } : { botId, url, action: 'probe' };
   const body = JSON.stringify(request);
   const timestamp = String(Date.now());
@@ -79,7 +81,8 @@ async function requestPage({ env, fetchImpl, botId, url, signal, binding }, rout
       if (!binding) return { ok: true, binding: raw.binding };
     }
     if (raw?.ok === true && raw.trustTier === 'T3_EXTERNAL_UNTRUSTED' && typeof raw.text === 'string') {
-      return { ok: true, origin: raw.origin, text: raw.text, truncated: raw.truncated === true };
+      return { ok: true, origin: raw.origin, text: raw.text, truncated: raw.truncated === true,
+        ...(route === sessionRoute ? { actionsTaken: raw.actionsTaken, controls: raw.controls } : {}) };
     }
   } catch {}
   return { ok: false, code: 'BROWSER_UNAVAILABLE' };

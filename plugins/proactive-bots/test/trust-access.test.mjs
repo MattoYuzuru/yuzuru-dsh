@@ -240,3 +240,56 @@ test('owner editor stages maximum permissions locally and needs explicit consent
   assert.ok(result.capabilities.filesystem.deniedPaths.includes('~/.dsh'));
   assert.ok(result.capabilities.filesystem.deniedPaths.includes('~/Library/Application Support/Google/Chrome'));
 });
+
+test('authorized cloud interaction binds one exact read to one approval and one sanitized result, revoked pages invalidate re-grants', async t => {
+  const calls = [];
+  const controls = [{ action: 'click', label: 'Next page' }, { action: 'fill', label: 'Filter' }];
+  const f = await setup(t, { cloud: { read: async opts => {
+    if (!opts.binding) return { ok: true, binding: 'b'.repeat(64) };
+    if (opts.interaction) calls.push(opts.interaction);
+    return { ok: true, origin: new URL(url).origin, actionsTaken: opts.interaction ? 1 : 0,
+      text: opts.interaction ? 'Schedule 2' : 'Schedule 1', controls: opts.interaction ? [] : controls,
+      irrelevant: true };
+  } } });
+  await f.approve(await f.permissions());
+  const verify = () => f.owner({ action: 'cloud.verify', botId, revision: 2, url });
+  await f.approve(await verify());
+  const read = () => f.invoke({ action: 'cloud_read', url });
+  const click = { action: 'cloud_control', url, operation: 'click', label: 'Next page' };
+  const proposal = () => f.invoke(click);
+  await assert.rejects(proposal, /CLOUD_READ_CONTROL_FIRST/);
+  assert.deepEqual((await read()).controls, controls);
+  for (const patch of [{ filter: 'Text' }, { label: 'Other' }, { url: url + '/different' }, { operation: 'fill', label: 'Filter' },
+    { operation: 'fill', label: 'Filter', filter: '123456' }, { operation: 'fill', label: 'Filter', filter: 'password' }]) {
+    await assert.rejects(() => f.invoke({ ...click, ...patch }));
+  }
+  await assert.rejects(() => f.invoke(click, { readOnly: true }));
+  const req = await proposal();
+  assert.equal((await proposal()).approvalId, req.approvalId);
+  assert.equal(calls.length, 0);
+  const approved = await f.decide(req);
+  assert.equal(approved.riskTier, 'L4');
+  assert.equal((await f.feature.applyApproved(approved)).executed, true);
+  assert.deepEqual(calls, [{ control: controls[0], approvalId: req.approvalId, expiresAt: Date.parse(approved.expiresAt) }]);
+  await assert.rejects(proposal);
+  await assert.rejects(() => f.feature.applyApproved(approved));
+  const take = id => f.invoke({ action: 'cloud_result', id });
+  await assert.rejects(() => take('other-id'));
+  const result = await take(req.approvalId);
+  assert.equal(result.text, 'Schedule 2');
+  assert.equal(result.irrelevant, undefined);
+  assert.equal(result.trustTier, 'T3_EXTERNAL_UNTRUSTED');
+  await assert.rejects(() => take(req.approvalId));
+  await read();
+  const fill = await f.invoke({ ...click, operation: 'fill', label: 'Filter', filter: 'Алгебра' });
+  await f.approve(fill);
+  assert.deepEqual(calls[1].control, { ...controls[1], filter: 'Алгебра' });
+  const pending = await verify();
+  await f.owner({ action: 'revoke', scope: 'cloud', botId, revision: 2, url });
+  await assert.rejects(() => take(fill.approvalId));
+  await assert.rejects(() => f.approve(pending), /ACCESS_CHANGED/);
+  assert.deepEqual((await f.snapshot()).bots[0].cloudPages, []);
+  const status = await f.invoke({ action: 'status' });
+  assert.deepEqual(status.access.commands, ['pwd']);
+  assert.deepEqual(status.access.roots, ['~/Projects']);
+});

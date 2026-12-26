@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { scopedUrl, sanitizeText } from './browser-read.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
 import { resolveSafePublicUrl } from './ssrf-guard.js'
+import { allowedControls, exactControl } from './session-controls.js'
 import { readDedicatedPage } from './session-cdp.js'
 
 const reject = (status, error) => ({ status, body: { ok: false, error } })
@@ -33,9 +34,9 @@ function readPolicy(file, botId, url) {
   const matching = rows.filter(r => r?.botId === botId && r.url === url.href)
   if (matching.length !== 1) denied()
   const row = matching[0]
-  const { profile, port, accountMarker } = row
-  if (Object.keys(row).some(key => !['botId','url','profile','port','accountMarker'].includes(key))
-    || typeof profile !== 'string' || !/^[a-z][a-z0-9-]{0,30}$/.test(profile)
+  const { profile, port, accountMarker, controls = [] } = row
+  if (Object.keys(row).some(key => !['botId','url','profile','port','accountMarker','controls'].includes(key))
+    || !allowedControls(controls) || typeof profile !== 'string' || !/^[a-z][a-z0-9-]{0,30}$/.test(profile)
     || !Number.isInteger(port) || port < 1024 || port > 65535
     || typeof accountMarker !== 'string' || accountMarker.length < 3 || accountMarker.length > 120
     || accountMarker.trim() !== accountMarker || /[\p{Cc}\p{Cf}]/u.test(accountMarker)) denied()
@@ -51,8 +52,8 @@ function readPolicy(file, botId, url) {
   const stat = lstatSync(directory)
   requirePrivate(stat, true)
   const binding = createHash('sha256')
-    .update(JSON.stringify([botId, url.href, directory, stat.dev, stat.ino, port, accountMarker])).digest('hex')
-  return { directory, port, accountMarker, binding }
+    .update(JSON.stringify([botId, url.href, directory, stat.dev, stat.ino, port, accountMarker, controls])).digest('hex')
+  return { directory, port, accountMarker, controls, binding }
 }
 
 export function createBrowserSessions({ store, runner, redactor, env, dnsLookup, read = readDedicatedPage }) {
@@ -63,10 +64,14 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
     try { input = JSON.parse(rawBody) } catch { return reject(400, 'invalid_browser_request') }
     const { action, botId, url, binding } = input || {}
     const probe = action === 'probe'
+    const interact = action === 'control'
+    if (interact && (!/^apr_[a-z0-9]{26}$/.test(input.approvalId) || typeof input.approvalId !== 'string'
+      || !Number.isSafeInteger(input.expiresAt) || input.expiresAt <= Date.now() || input.expiresAt > Date.now() + 180_000
+      || !input.control)) return reject(400, 'invalid_browser_request')
     if (typeof botId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(botId)
       || typeof url !== 'string' || url.length > 1024 || /[?#]/.test(url)
-      || (!probe && (action !== 'read' || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)))
-      || Object.keys(input).length !== (probe ? 3 : 4)) return reject(400, 'invalid_browser_request')
+      || (!probe && (action !== 'read' && !interact || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)))
+      || Object.keys(input).length !== (probe ? 3 : interact ? 7 : 4)) return reject(400, 'invalid_browser_request')
     if (!env?.DSH_DOTS_BROWSER_SESSIONS_FILE) return reject(503, 'browser_session_disabled')
     const controller = new AbortController()
     const bounded = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(25_000)].filter(Boolean))
@@ -85,6 +90,7 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
       if (url !== target.href || /[a-z0-9_-]{32,}/i.test(target.pathname)) denied()
       const policy = readPolicy(env.DSH_DOTS_BROWSER_SESSIONS_FILE, botId, target)
       if (!probe && policy.binding !== binding) denied()
+      if (interact && (input.expiresAt <= Date.now() || !exactControl(input.control, policy.controls, redactor))) denied()
       return { target, policy }
     }
     try {
@@ -94,12 +100,26 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
       const { addresses } = await resolveSafePublicUrl(url, { dnsLookup })
       const check = () => { if (authorize().policy.binding !== policy.binding) denied() }
       check()
-      const result = await read({ target, policy, addresses, probe, signal: bounded, check })
+      if (interact) {
+        // Persist the claim before any interaction. Never re-run an ambiguous network failure.
+        if (!store.db) denied()
+        store.db.exec('CREATE TABLE IF NOT EXISTS browser_claims (approval TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
+        store.db.prepare('DELETE FROM browser_claims WHERE expires < ?').run(Date.now() - 300_000)
+        const claim = store.db.prepare('INSERT OR IGNORE INTO browser_claims VALUES (?,?)').run(input.approvalId, input.expiresAt)
+        if (claim.changes !== 1) denied()
+      }
+      const result = await read({ target, policy, addresses, probe, control: interact ? input.control : null, signal: bounded, check })
       check()
       if (result?.authenticated !== true || result?.origin !== target.origin) return reject(409, 'browser_sign_in_required')
       const body = { ok: true, origin: target.origin, binding: policy.binding }
       if (!probe) {
         if (typeof result.text !== 'string') denied()
+        if (interact) {
+          if (result.acted !== true) denied()
+          body.actionsTaken = 1
+        } else if (policy.controls.length) {
+          body.controls = policy.controls.filter(c => redactor.redactString(c.label) === c.label)
+        }
         const text = result.text.split(policy.accountMarker).join('[ACCOUNT]')
           .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[EMAIL]')
           .replace(/https?:\/\/\S+|[A-Za-z0-9+/=_-]{28,}/gi, '[REDACTED]')
