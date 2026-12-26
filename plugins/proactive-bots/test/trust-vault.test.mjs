@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer, get as httpGet } from 'node:http';
+import { runInNewContext } from 'node:vm';
 import { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SealedSiteVault } from '../core/security/sealed-site-vault.js';
+import { SecretVaultBroker } from '../core/security/vault-broker.js';
 import { KillSwitch } from '../core/security/kill-switch.js';
 import { RedactionEngine } from '../core/security/redactor.js';
 import { createTrustVault } from '../core/trust/vault.js';
@@ -234,4 +237,138 @@ test('card is bound to the current Dot, bulk revocation leaves other Dots intact
   assert.deepEqual((await card(botId)).entries, []);
   assert.equal((await f.first()).botId, 'dot-2');
   await assert.rejects(() => f.use(id));
+});
+
+test('loopback transport observes one authenticated GET, no redirects and immediate cancellation on revoke', async t => {
+  const credential = fresh();
+  const observations = [];
+  const started = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const server = createServer((req, res) => {
+    observations.push({
+      method: req.method, path: req.url, authorized: req.headers.authorization === 'Bearer ' + credential,
+    });
+    if (observations.length === 1) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ value: 42, reflected: credential }));
+    } else if (observations.length === 2) {
+      res.writeHead(307, { location: '/another-route' });
+      res.end();
+    } else {
+      res.on('close', closed.resolve);
+      started.resolve();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const f = fixture(t, {
+    // The test transport terminates locally. Production has no loopback switch.
+    get: (url, opts, cb) => httpGet({
+      host: '127.0.0.1', port: server.address().port, path: url.pathname, signal: opts.signal,
+      headers: opts.headers, agent: false,
+    }, cb),
+  });
+  const id = await f.grant({ value: credential, limit: 3, field: 'value', output: 'number' });
+  assert.deepEqual((await f.use(id)).result, { ok: true, status: 200, code: 'success', value: 42 });
+  assert.equal((await f.use(id)).result.code, 'redirect');
+  const pending = f.use(id);
+  await started.promise;
+  assert.equal(await f.vault.revokeBot(botId), 1);
+  await assert.rejects(pending);
+  await closed.promise;
+  assert.deepEqual(observations, Array(3).fill({ method: 'GET', path: '/v1/quota', authorized: true }));
+  assert.ok(!JSON.stringify(f.events).includes(credential));
+});
+
+test('user interface trusts only the verified request, clears credentials before awaiting the owner route', async t => {
+  const f = fixture(t);
+  const { entry } = await f.vault.agent(request);
+  const state = [], refs = [];
+  let index = 0;
+  let refIndex = 0;
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
+  const env = {
+    h, Fragment: 'fragment', dotsText: (_, en) => en, URL,
+    useState(initial) {
+      const cursor = index++;
+      if (state[cursor] === undefined) state[cursor] = initial;
+      return [state[cursor], next => { state[cursor] = next; }];
+    },
+    useRef(initial) { return refs[refIndex++] ??= { current: initial }; },
+  };
+  const src = readFileSync(new URL('../client/src/05x-trust-vault.js', import.meta.url), 'utf8');
+  const { DotsApiGrant, DotsTrustVaultCard } = runInNewContext(src + '\n;({ DotsApiGrant, DotsTrustVaultCard })', env);
+  const card = DotsTrustVaultCard({ store: {}, botId, block: { requestId: entry.id, endpoint: 'https://other.example.com' } });
+  assert.equal(card.props.requestId, entry.id);
+  assert.equal(card.props.endpoint, undefined);
+  assert.equal(DotsTrustVaultCard({ store: {}, botId, block: { requestId: 'invalid' } }), null);
+  const row = await f.first();
+  const credential = fresh();
+  let send;
+  const owner = {
+    tr: en => en, button: (label, onClick, disabled) => h('button', { onClick, disabled }, label),
+    run(body) {
+      assert.equal(refs[0].current.value.length, 0);
+      send = f.vault.handle(body);
+    },
+  };
+  const elements = node => typeof node === 'object' && node ? [node, ...node.children.flatMap(elements)] : [];
+  const render = () => {
+    index = refIndex = 0;
+    return elements(DotsApiGrant({ owner, mode: 'grant', entry: row }));
+  };
+  const initial = render();
+  assert.ok(!initial.some(el => el.props.type === 'password'));
+  initial.find(el => el.props.type === 'checkbox').props.onChange({ target: { checked: true } });
+  const verified = render();
+  const password = verified.find(el => el.props.type === 'password');
+  assert.equal(password.props.value, undefined);
+  assert.equal(password.props.onChange, undefined);
+  password.props.ref.current = { value: credential };
+  verified.find(el => el.children[0] === 'Save and allow').props.onClick();
+  const saved = await send;
+  assert.equal(saved.vault.entries[0].status, 'ready');
+  assert.ok(!JSON.stringify([saved, state, refs, f.events]).includes(credential));
+  await f.use(row.id);
+  assert.ok(f.calls[0].opts.headers.Authorization === 'Bearer ' + credential);
+});
+
+test('credential broker reserves per-run quota before awaiting resolution and contains provider errors', async () => {
+  const value = fresh();
+  const redactor = new RedactionEngine();
+  const binding = {
+    injectionMode: 'http_header', handle: 'quota', credentialRecordId: 'ref', allowedHosts: ['api.example.com'], maxUsesPerRun: 1,
+  };
+  const bot = { id: botId, capabilities: { secretBindings: [binding] } };
+  const ready = Promise.withResolvers();
+  let requests = 0;
+  const broker = new SecretVaultBroker({
+    credentials: { resolve: () => ready.promise }, redactor,
+  });
+  const call = (extra = {}) => broker.executeHttpWithSecret({
+    bot, runId: 'r', secretHandle: 'quota', url: endpoint,
+    fetchImpl: async () => { requests++; return { status: 200, text: async () => value }; }, ...extra,
+  });
+  const pending = call();
+  await assert.rejects(() => call(), /maxUsesPerRun/);
+  ready.resolve(value);
+  assert.ok(!(await pending).body.includes(value));
+  assert.equal(requests, 1);
+  broker.clearRunUsage('r');
+  await assert.rejects(() => call({ fetchImpl: async () => { throw new Error(value); } }),
+    error => !String(error).includes(value));
+  await assert.rejects(() => call({ runId: 'other', url: 'https://' + value + '@api.example.com' }),
+    error => !String(error).includes(value));
+});
+
+test('redactor covers error metadata, keys, JSON escapes and form-encoded secrets', () => {
+  const redactor = new RedactionEngine();
+  const value = fresh() + ' " %+';
+  redactor.registerSecret('form', value);
+  const error = Object.assign(new Error(value), { name: value, code: value });
+  const result = redactor.scrub({
+    [value]: error, escaped: JSON.stringify(value), encoded: new URLSearchParams({ q: value }).toString(),
+  });
+  assert.ok(!JSON.stringify(result).includes(value.slice(0, 16)));
 });

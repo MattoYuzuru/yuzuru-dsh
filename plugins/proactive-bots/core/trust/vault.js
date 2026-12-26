@@ -42,6 +42,7 @@ export function createTrustVault(services, overrides = {}) {
     for (const [key, job] of active) if (id === job.botId) cancel(key);
   });
   const runnable = bot => bot?.createdAt && bot.status === 'active' && bot.governance?.defaultMode !== 'dry_run'
+    && bot.governance?.riskOverrides?.L4 !== 'dry_run'
     && !killSwitch?.isBotPaused?.(bot.id) && !killSwitch?.isGlobalPaused?.();
   function checkBot(bot) {
     if (!runnable(bot)) deny('VAULT_DOT_NOT_ACTIVE');
