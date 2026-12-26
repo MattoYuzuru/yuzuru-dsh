@@ -46,7 +46,10 @@
         }
         const lastDeliv = snap.deliveries.find(d => d.botId === bot.id);
         if (lastDeliv) {
-          return { text: String(lastDeliv.plainTextFallback || lastDeliv.title || '').slice(0, 68), ts: lastDeliv.createdAt };
+          const text = formatPinnedMessageExcerpt({
+            role: 'assistant', text: lastDeliv.bodyMarkdown || lastDeliv.plainTextFallback || lastDeliv.title,
+          }, t);
+          return { text: text.slice(0, 68), ts: lastDeliv.createdAt };
         }
         return { text: t('panel.noPreview'), ts: null };
       };

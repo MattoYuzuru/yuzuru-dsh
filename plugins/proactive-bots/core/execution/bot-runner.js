@@ -2006,7 +2006,7 @@ export class BotRunner {
       if (isDirectUser && !source && !externalTaint && !missionId && !assignmentStep && (card || isLocalSurfaceCommand(promptOverride))) {
         if (!skipUserMessagePersist && !userChatMsg) throw new Error('Unable to persist the command');
         const local = await answerLocalSurface(this, {
-          botId: bot.id, card, prompt: promptOverride, attached: trustedAttachments.length > 0, userMessage: userChatMsg,
+          botId: bot.id, card, prompt: promptOverride, ownerRequested: trustedUserText === true, attached: trustedAttachments.length > 0, userMessage: userChatMsg,
           runId, dryRun: effectiveDryRun, live, now,
         });
         if (progress && !effectiveDryRun && !local.invalidated) telemetry?.elapsed('local', Date.now() - startMs);
