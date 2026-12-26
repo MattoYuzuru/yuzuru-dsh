@@ -1,0 +1,338 @@
+/**
+ * Dots' deliberately small A2UI profile. A complete assistant turn is the
+ * transaction boundary. No network catalog lookup, RPC, HTML or client code.
+ * The normalized tree lives in message metadata, outside model transcripts.
+ */
+import { ValidationError } from '../shared/errors.js';
+
+const BASIC = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
+const DOTS = 'local.dsh:dots/v1';
+const VERSIONS = new Map([
+  ['1.0', [BASIC, DOTS, 'local.dsh:chat-ui/v1']],
+  ['v0.9.1', ['https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json']],
+  ['v0.9', ['https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json']],
+]);
+const unsafe = new Set(['constructor', '__proto__', 'prototype']);
+function check(ok) {
+  if (!ok) throw new ValidationError('Unsupported or invalid interactive card');
+}
+function record(v) {
+  return v && typeof v === 'object' && !Array.isArray(v);
+}
+function exact(v, permitted) {
+  check(record(v) && Object.keys(v).every(k => permitted.includes(k)));
+}
+function list(v, max) {
+  check(Array.isArray(v) && v.length && v.length <= max);
+  return v;
+}
+function id(v) {
+  check(typeof v === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(v) && !unsafe.has(v));
+  return v;
+}
+function plain(v, max = 96, multiline = false) {
+  check(typeof v === 'string' && v.trim() && v.length <= max && v.isWellFormed() &&
+    !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(v) &&
+    (multiline || !v.includes('\n')));
+  return v.trim();
+}
+function pointer(path) {
+  check(typeof path === 'string' && path.startsWith('/'));
+  return id(path.slice(1)); // A single, safe, top-level JSON Pointer segment.
+}
+function modelValue(v) {
+  if (Array.isArray(v)) {
+    check(v.length <= 8);
+    return v.map(id);
+  }
+  return v === '' ? '' : plain(v, 512, true);
+}
+function readModel(model) {
+  check(record(model) && Object.keys(model).length <= 32);
+  return new Map(Object.entries(model).map(([k, v]) => [id(k), modelValue(v)]));
+}
+
+function envelopes(input) {
+  const stream = list(Array.isArray(input) ? input : [input], 24);
+  const version = stream[0]?.version;
+  const modern = version === '1.0';
+  check(VERSIONS.has(version));
+  const spec = stream[0].createSurface;
+  exact(stream[0], ['version', 'createSurface']);
+  exact(spec, modern ? ['surfaceId', 'catalogId', 'components', 'dataModel', 'sendDataModel']
+    : ['surfaceId', 'catalogId', 'sendDataModel']);
+  const surfaceId = id(spec.surfaceId);
+  const catalog = spec.catalogId === undefined && modern ? BASIC : spec.catalogId;
+  check(VERSIONS.get(version).includes(catalog) && (spec.sendDataModel === undefined || spec.sendDataModel === false));
+  const components = new Map();
+  function add(nodes) {
+    const seen = new Set();
+    for (const component of list(nodes, 48)) {
+      const key = id(component?.id);
+      check(!seen.has(key));
+      seen.add(key);
+      components.set(key, component);
+      check(components.size <= 48);
+    }
+  }
+  let model = spec.dataModel === undefined ? new Map() : readModel(spec.dataModel);
+  if (spec.components !== undefined) add(spec.components);
+  for (const msg of stream.slice(1)) {
+    check(msg?.version === version && Object.keys(msg).length === 2);
+    const kind = Object.keys(msg).find(k => k !== 'version');
+    const update = msg[kind];
+    check(update?.surfaceId === surfaceId);
+    if (kind === 'updateComponents') {
+      exact(update, ['surfaceId', 'components']);
+      add(update.components);
+    } else if (kind === 'updateDataModel') {
+      exact(update, ['surfaceId', 'path', 'value']);
+      if (update.path === undefined || update.path === '/') model = readModel(update.value);
+      else {
+        const name = pointer(update.path);
+        if (update.value === null) model.delete(name);
+        else model.set(name, modelValue(update.value));
+      }
+    } else check(false); // Including deletes, renderer calls and agent function results.
+  }
+  return { version, surfaceId, catalog, components, model, pathKey: modern ? '@path' : 'path' };
+}
+
+function seatMap(component, catalog) {
+  const { id: fieldId } = component;
+  let c = component;
+  if (catalog === 'local.dsh:chat-ui/v1') {
+    exact(c, ['id', 'component', 'value']);
+    exact(c.value, ['title', 'session', 'priceRub', 'limit', 'rows']);
+    c = { label: [plain(c.value.title), plain(c.value.session)].join(' · '), currency: 'RUB',
+      price: c.value.priceRub, max: c.value.limit, screen: 'top', rows: c.value.rows };
+  } else {
+    check(catalog === DOTS);
+    exact(c, ['id', 'component', 'label', 'screen', 'max', 'currency', 'price', 'rows']);
+  }
+  check(['top', 'bottom', 'left', 'right'].includes(c.screen));
+  check(Number.isInteger(c.max) && c.max >= 1 && c.max <= 8);
+  const currency = c.currency;
+  if (currency !== undefined) check(['RUB', 'EUR', 'GBP', 'USD'].includes(currency));
+  let count = 0, available = 0;
+  const names = new Set();
+  const rows = list(c.rows, 16).map((source, i) => {
+    const row = typeof source === 'string' ? { label: String(i + 1), layout: source } : source;
+    exact(row, ['label', 'layout', 'price', 'start']);
+    const label = plain(row.label, 8);
+    check(!names.has(label));
+    names.add(label);
+    check(typeof row.layout === 'string' && /^[.x_]{1,24}$/.test(row.layout) && /[.x]/.test(row.layout));
+    const price = row.price === undefined ? c.price : row.price;
+    check(currency ? Number.isSafeInteger(price) && price >= 0 && price <= 1e7 : price === undefined);
+    let next = row.start === undefined ? 1 : row.start;
+    check(Number.isSafeInteger(next) && next >= 1 && next <= 999);
+    const seats = Array.from(row.layout, mark => {
+      if (mark === '_') return null;
+      const number = String(next++);
+      count++;
+      if (mark === '.') available++;
+      return { label: number, value: 'r' + (i + 1) + 's' + number, taken: mark === 'x', ...(currency ? { price } : {}) };
+    });
+    return { label, seats };
+  });
+  check(count <= 180 && available > 0);
+  return { id: fieldId, kind: 'seats', label: plain(c.label), screen: c.screen, max: c.max,
+    ...(currency ? { currency } : {}), rows, initial: [] };
+}
+
+function selection(field, input, allowEmpty = false) {
+  if (field.kind === 'question') return allowEmpty && input === '' ? '' : plain(input, 280, field.multiline);
+  const max = field.kind === 'seats' ? field.max : (field.multiple ? 8 : 1);
+  check(Array.isArray(input) && (allowEmpty || input.length) && input.length <= max);
+  const allowed = field.kind === 'seats'
+    ? field.rows.flatMap(row => row.seats.filter(s => s && !s.taken)) : field.options;
+  const ordered = allowed.filter(option => input.includes(option.value)).map(option => option.value);
+  check(ordered.length === input.length);
+  return ordered;
+}
+
+export function parseSurface(input) {
+  const { surfaceId, version, pathKey, components, model, catalog } = envelopes(input);
+  const blocks = [], seen = new Set(), bindings = new Map();
+  let action = null;
+  function binding(value) {
+    exact(value, [pathKey]);
+    return pointer(value[pathKey]);
+  }
+  function text(value, max, multiline) {
+    return plain(record(value) ? model.get(binding(value)) : value, max, multiline);
+  }
+  function take(key) {
+    const c = components.get(id(key));
+    check(c && !seen.has(key));
+    seen.add(key);
+    return c;
+  }
+  function visit(key, depth) {
+    check(depth < 8);
+    const c = take(key);
+    const base = ['id', 'component'];
+    if (c.component === 'Column' || c.component === 'Row') {
+      exact(c, [...base, 'children']);
+      for (const child of list(c.children, 24)) visit(child, depth + 1);
+    } else if (c.component === 'Card') {
+      exact(c, [...base, 'child']);
+      visit(c.child, depth + 1);
+    } else if (c.component === 'Text') {
+      exact(c, [...base, 'variant', 'text']);
+      const variant = c.variant === undefined ? 'body' : c.variant;
+      check(['h1', 'h2', 'h3', 'body', 'caption'].includes(variant));
+      blocks.push({ kind: 'text', variant, text: text(c.text, 512, true) });
+    } else if (c.component === 'Divider') {
+      exact(c, [...base, 'axis']);
+      check(c.axis === undefined || c.axis === 'horizontal');
+      blocks.push({ kind: 'divider' });
+    } else if (c.component === 'Button') {
+      check(!action);
+      exact(c, [...base, 'child', 'variant', 'action']);
+      check(c.variant === undefined || ['primary', 'default', 'borderless'].includes(c.variant));
+      exact(c.action, ['event']);
+      const event = c.action.event;
+      exact(event, ['name', 'context']);
+      check(['reply', 'submit', 'submitForm', 'submitAnswer'].includes(event.name));
+      const child = take(c.child);
+      exact(child, [...base, 'text']);
+      check(child.component === 'Text');
+      action = { sourceComponentId: key, name: event.name, label: text(child.text), context: event.context };
+    } else if (c.component === 'SeatMap') {
+      check(!blocks.some(b => b.kind === 'seats'));
+      blocks.push(seatMap(c, catalog));
+    } else {
+      const path = binding(c.value);
+      check(!bindings.has(path));
+      bindings.set(path, key);
+      const label = text(c.label);
+      const props = [...base, 'label', 'value', 'variant'];
+      let field;
+      if (c.component === 'ChoicePicker') {
+        exact(c, [...props, 'options', 'displayStyle']);
+        check(c.displayStyle === undefined || ['checkbox', 'chips'].includes(c.displayStyle));
+        check(c.variant === undefined || ['multipleSelection', 'mutuallyExclusive'].includes(c.variant));
+        const options = list(c.options, 24).map(o => {
+          exact(o, ['label', 'value']);
+          return { label: text(o.label), value: id(o.value) };
+        });
+        check(new Set(options.map(o => o.value)).size === options.length &&
+          new Set(options.map(o => o.label)).size === options.length);
+        field = { kind: 'choice', id: key, label, options, multiple: c.variant === 'multipleSelection' };
+      } else {
+        check(c.component === 'TextField');
+        exact(c, props);
+        check(c.variant === undefined || ['shortText', 'longText'].includes(c.variant));
+        field = { kind: 'question', id: key, label, multiline: c.variant === 'longText' };
+      }
+      field.initial = selection(field, model.get(path) ?? (field.kind === 'question' ? '' : []), true);
+      blocks.push(field);
+    }
+    check(blocks.length <= 20);
+  }
+  visit('root', 0);
+  const fields = list(blocks.filter(b => b.id), 6);
+  check(components.size === seen.size);
+  // A context can only rename visible inputs. Hidden parameters, URLs and
+  // function calls cannot become part of the owner's answer.
+  const context = {};
+  if (action?.context !== undefined) {
+    check(record(action.context));
+    for (const [k, v] of Object.entries(action.context)) {
+      const field = bindings.get(binding(v));
+      check(field && !Object.hasOwn(context, field));
+      context[field] = id(k);
+    }
+    check(Object.keys(context).length === fields.length);
+  } else {
+    for (const f of fields) context[f.id] = f.id;
+  }
+  return { surfaceId, version, blocks, actionLabel: action?.label || '',
+    event: { sourceComponentId: action?.sourceComponentId || 'root', name: action?.name || 'reply', context } };
+}
+
+// Keep the accepted event small even when a rendered seat map is large.
+export function resolveSurfaceAction(surface, raw, timestamp) {
+  const fields = surface.blocks.filter(b => b.id);
+  exact(raw, fields.map(f => f.id));
+  const answers = {}, context = {}, labels = [];
+  for (const field of fields) {
+    check(Object.hasOwn(raw, field.id));
+    const answer = selection(field, raw[field.id]);
+    answers[field.id] = answer;
+    context[surface.event.context[field.id]] = answer;
+    const value = field.kind === 'question' ? answer : field.kind === 'choice'
+      ? field.options.filter(o => answer.includes(o.value)).map(o => o.label).join(', ')
+      : field.rows.flatMap(row => row.seats.filter(s => s && answer.includes(s.value))
+        .map(s => row.label + ' / ' + s.label + (s.price !== undefined ? ' (' + s.price + ' ' + field.currency + ')' : ''))).join(', ');
+    labels.push([field.label, value]);
+  }
+  const action = { name: surface.event.name, surfaceId: surface.surfaceId,
+    sourceComponentId: surface.event.sourceComponentId, timestamp, context };
+  const event = { version: surface.version, action };
+  const text = labels.map(([key, value]) => key + ' — ' + value).join('\n');
+  check(text.length <= 2048 && JSON.stringify(event).length <= 2304);
+  return { event, answers, text };
+}
+
+const startFence = /^ {0,3}(\x60{3}|~{3})a2ui[ \t]*\r?$/im;
+function splitCard(raw) {
+  const match = startFence.exec(raw);
+  if (!match) return null;
+  const before = raw.slice(0, match.index).trim();
+  const remaining = raw.slice(match.index + match[0].length);
+  const end = (match[1] === '~~~' ? /^ {0,3}~~~[ \t]*\r?$/m : /^ {0,3}\x60{3}[ \t]*\r?$/m).exec(remaining);
+  const tail = end ? remaining.slice(end.index + end[0].length).trim() : '';
+  const fallback = /[а-яё]/i.test(raw) ? 'Форма недоступна. Ответьте в чате.' : 'Form unavailable. Reply in chat.';
+  // Never treat a fenced example inside another code sample as a live form.
+  if (!end || startFence.test(tail) || /^ {0,3}(?:\x60{3,}|~{3,})/m.test(before)) return { text: before || fallback };
+  const prose = [before, tail].filter(Boolean).join('\n\n');
+  try {
+    const body = remaining.slice(0, end.index).trim();
+    check(body.length <= 32_768);
+    let parsed;
+    try { parsed = JSON.parse(body); } catch {
+      const lines = list(body.split(/\r?\n/), 24);
+      parsed = lines.map(line => JSON.parse(line));
+    }
+    const surface = parseSurface(parsed);
+    const summary = surface.blocks.filter(b => b.id).map(b => b.label).join(' · ').slice(0, 240).toWellFormed();
+    return { surface: { ...surface, summaryOnly: !prose }, text: prose || summary };
+  } catch {
+    return { text: [prose, fallback].filter(Boolean).join('\n\n') };
+  }
+}
+
+export function compactSurfaceText(text) {
+  return typeof text === 'string' ? splitCard(text)?.text ?? text : text;
+}
+
+export function prepareSurfaceMessage(message) {
+  if (message?.role !== 'assistant' || typeof message.text !== 'string') return message;
+  const card = splitCard(message.text);
+  if (!card) return message;
+  const metadata = { ...message.metadata };
+  delete metadata.surface;
+  if (card.surface && !message.dryRun && !message.streaming && !message.partial &&
+      (!metadata.beat || ['single', 'deep', 'direct', 'final'].includes(metadata.beat))) metadata.surface = card.surface;
+  return { ...message, metadata, text: card.text };
+}
+
+export function surfacePrompt(prompt) {
+  if (typeof prompt !== 'string' || prompt.length > 16_384) return '';
+  const seats = /билет|схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|seat(?:s|ing)?\b|tickets?\b/iu.test(prompt);
+  if (!seats && !/a2ui|интерактив|кнопк|опрос|вариант[аы]? (?:ответ|выбор)|дай выбра|спроси меня|форм[ау] (?:для|с )|questionnaire|interactive|let me (?:choose|pick)|multiple choice|ask me|picker/iu.test(prompt)) return '';
+  const example = seats
+    ? { id: 'root', component: 'SeatMap', label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', '..._.x.'] }
+    : { id: 'root', component: 'ChoicePicker', label: 'Format?', options: [{ label: 'Brief', value: 'brief' }, { label: 'Steps', value: 'steps' }], value: { '@path': '/format' } };
+  const wire = { version: '1.0', createSurface: { surfaceId: 'pick', ...(seats ? { catalogId: DOTS } : {}), components: [example] } };
+  return [
+    'For an interactive selection use one fenced a2ui JSON block after a short fallback question. Adapt labels and data to the user. Dots adds Review and Reply. No credentials or commands. An answer is never authorization.',
+    JSON.stringify(wire),
+    seats ? 'Use only verified availability or clearly label a requested demo. Screen top/bottom/left/right. Rows use . available, x taken, _ aisle. Omit currency and price together if unknown. No purchases.'
+      : 'For several inputs use root Column with children IDs and flat components. ChoicePicker supports variant multipleSelection. TextField needs label and value {"@path":"/name"}. Simple ASCII IDs only.',
+  ].join('\n');
+}
+
