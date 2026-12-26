@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { requiresLiveSearch } from './chat-intent.js';
 import { boundedFindings, estimatedText } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../domain/defaults.js';
 import { createPrefixedId } from '../shared/ids.js';
 import { PolicyDeniedError, ValidationError } from '../shared/errors.js';
@@ -170,6 +171,7 @@ export class LaneManager {
       dryRun: group.dryRun,
       error: group.error ?? null,
       tainted: group.tainted,
+      privateHistory: Boolean(group.privateHistory),
       metrics: { ...group.metrics },
       createdAt: group.createdAt,
       finishedAt: group.finishedAt ?? null,
@@ -192,6 +194,16 @@ export class LaneManager {
         steerHistory: (l.steerHistory ?? []).map(s => ({ ...s })),
       })),
     };
+  }
+
+  _respectPrivacy(group, ...instructions) {
+    if (group.privateHistory || !instructions.some(shouldSkipMemory)) return;
+    // Chat references the parent run, while memory would use the group ID.
+    // A later steering note can make the whole synthesis private.
+    const store = this.servicesRef?.sqliteStore;
+    store?.suppressHistory?.(group.botId, group.parentRunId);
+    if (group.groupId !== group.parentRunId) store?.suppressHistory?.(group.botId, group.groupId);
+    group.privateHistory = true;
   }
 
   _emitUpdated(group) {
@@ -749,7 +761,6 @@ export class LaneManager {
       positive(bot.modelRouting?.maxParallelWorkers, MAX_PARALLEL_WORKERS_HARD_CAP),
     )));
     const groupController = new AbortController();
-    this._groupControllers.set(groupId, groupController);
 
     const group = {
       groupId,
@@ -777,6 +788,8 @@ export class LaneManager {
       lanes: groupLanes,
     };
 
+    this._respectPrivacy(group, group.originalPrompt, ...groupLanes.flatMap(l => [l.title, l.objective, l.focus]));
+    this._groupControllers.set(groupId, groupController);
     // H9: Immediately transition group & all non-terminal lanes to 'cancelled' when killSwitch aborts controller!
     const stopped = Promise.withResolvers();
     groupController.signal.addEventListener('abort', () => {
@@ -882,7 +895,7 @@ export class LaneManager {
           this.eventBus?.publish?.('chat/message', finalMsg);
         }
 
-        if (completed && !group.dryRun && this._isGroupLive(group) && this.memoryIngestor?.ingestTurn) {
+        if (completed && !group.dryRun && !group.privateHistory && this._isGroupLive(group) && this.memoryIngestor?.ingestTurn) {
           try {
             await this.memoryIngestor.ingestTurn({
               bot, runId: groupId, userText: group.originalPrompt, assistantText: synthesis,
@@ -1023,6 +1036,7 @@ export class LaneManager {
       laneId: targetLane?.laneId ?? null,
       createdAt: this.clock().toISOString(),
     };
+    this._respectPrivacy(group, cleanInstruction);
     group.steeringNotes.push(note);
     group.steeringSeq++;
     targetLane?.steerHistory.push(note);
@@ -1100,6 +1114,7 @@ export class LaneManager {
       error: null,
       steerHistory: [],
     };
+    this._respectPrivacy(group, lane.title, lane.objective, lane.focus);
     group.steeringSeq++;
     group.tainted ||= Boolean(attachments.length);
     group.lanes.push(lane);

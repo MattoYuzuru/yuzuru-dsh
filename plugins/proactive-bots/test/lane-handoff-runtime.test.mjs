@@ -103,6 +103,37 @@ test('a reply steers only the quoted group, even after another starts, and canno
   await other.donePromise;
 });
 
+for (const stage of ['prompt', 'steering', 'new lane']) {
+  test('a memory opt-out in the ' + stage + ' applies to the whole research result', async t => {
+    const gate = Promise.withResolvers();
+    const { runtime, bot } = await setup(t, {
+      workerInvoker: async () => { await gate.promise; return { text: 'Результаты готовы.' }; },
+    });
+    const writes = [];
+    runtime.memoryIngestor.ingestTurn = async args => { writes.push(args); };
+    const parentRunId = 'parent-run';
+    const { group, donePromise } = await runtime.laneManager.launchGroup({
+      bot, parentRunId, maxParallel: 1, lanes: ['План', 'Сроки'],
+      originalPrompt: stage === 'prompt' ? 'Сравни варианты, не запоминай' : 'Сравни варианты',
+    });
+    const spec = { botId, groupId: group.groupId };
+    assert.equal(group.privateHistory, stage === 'prompt');
+    if (stage === 'steering') await runtime.laneManager.steer({ ...spec, instruction: 'Учти скидку, не запоминай' });
+    if (stage === 'new lane') await runtime.laneManager.addLane({ ...spec, objective: 'Сравни ещё цены без сохранения' });
+    assert.ok(runtime.sqliteStore.isHistorySuppressed(botId, parentRunId));
+    assert.ok(runtime.sqliteStore.isHistorySuppressed(botId, group.groupId));
+    gate.resolve();
+    const final = await donePromise;
+    assert.equal(final.status, 'completed');
+    assert.equal(final.privateHistory, true);
+    assert.equal(writes.length, 0);
+    assert.equal(runtime.laneManager.listGroups(botId)[0].privateHistory, true);
+    const last = (await runtime.repository.listChatMessages(botId)).at(-1);
+    assert.equal(last.runId, parentRunId);
+    assert.equal(last.metadata.beat, 'multi_lane_synthesis');
+  });
+}
+
 for (const stage of ['create', 'start', 'worker', 'wait', 'dispose']) {
   test('a stalled ' + stage + ' cannot starve the next research lane or deliver a late result', { timeout: 3000 }, async t => {
     const gate = Promise.withResolvers();
