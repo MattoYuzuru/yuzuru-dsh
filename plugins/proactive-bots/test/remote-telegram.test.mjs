@@ -310,3 +310,58 @@ test('commands, state and responses never contain raw transport secrets; standal
   assert.ok(pieces.length > 1);
   assert.ok(pieces.every(s => s.length < 4096 && s.isWellFormed()));
 })
+
+test('renewal invalidates the first code, expiration prevents binding, and one-time codes stay out of public status', async t => {
+  const { get, post, api, make, tick, restart } = await fixture(t)
+  const old = await post('connect', { token })
+  const fresh = await post('renew')
+  assert.notEqual(fresh.pairingCode, old.pairingCode)
+  const wrong = make('/start ' + old.pairingCode)
+  api.queue.push(wrong)
+  await until(() => api.log.some(r => r.method === 'getUpdates' && r.data.offset === wrong.update_id + 1))
+  assert.equal((await get()).pendingOwnerId, null)
+  assert.ok(!JSON.stringify(await get()).includes(fresh.pairingCode))
+  await restart()
+  api.queue.push(make('/start ' + fresh.pairingCode))
+  await until(async () => (await get()).pendingOwnerId)
+  tick(600001)
+  await assert.rejects(post('confirm', { ownerId }), /telegram_pair/)
+  await restart()
+  assert.equal((await get()).enabled, false)
+  assert.equal((await get()).error, 'expired')
+})
+
+test('Telegram cooldown is respected and a second poller conflict stops new calls', async t => {
+  const { api, get, connect, next, make } = await fixture(t)
+  await connect()
+  api.code = { method: 'sendMessage', status: 429 }
+  const before = Date.now()
+  await next(make('/start'))
+  assert.ok(Date.now() - before > 900)
+  api.code = { method: 'getUpdates', status: 409 }
+  await until(async () => (await get()).error === 'conflict')
+  const count = api.log.length
+  await sleep(220)
+  assert.equal(api.log.length, count)
+  assert.equal((await get()).connected, false)
+})
+
+test('user frame consent is explicit, persistent and revocable independently of the connection', async t => {
+  const flags = []
+  const { api, make, next, connect, get, post, restart } = await fixture(t, { adapter: adapter(async ({ videoFrames }) => {
+    flags.push(videoFrames)
+    return { text: 'processed', mediaNote: videoFrames ? 'frames sent' : 'audio only' }
+  }) })
+  await connect()
+  assert.equal((await get()).videoFrames, false)
+  await post('frames', { enabled: true })
+  await restart()
+  assert.equal((await get()).videoFrames, true)
+  api.files.set('v', { path: 'video/video.mp4', bytes: Buffer.from('0000ftypmp4') })
+  const video = () => make(undefined, { video_note: { file_id: 'v', duration: 1 } })
+  await next(video(), /frames sent/)
+  await until(async () => !(await get()).running)
+  await post('frames', { enabled: false })
+  await next(video(), /audio only/)
+  assert.deepEqual(flags, [true, false])
+})

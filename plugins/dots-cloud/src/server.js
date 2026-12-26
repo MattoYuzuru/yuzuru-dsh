@@ -11,6 +11,7 @@
  */
 
 import http from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import { RequestAuthenticator } from './auth.js'
 import { BridgeHub } from './bridge-hub.js'
 import { createBrowserReader } from './browser-read.js'
@@ -142,6 +143,7 @@ export function createDotsCloudServer(opts = {}) {
   })
 
   let telegramRemote = null
+  let pollerLock = null
   const remoteStatus = { enabled: remoteEnabled, running: false }
   async function startRemote() {
     if (!remoteEnabled || closed || telegramRemote) return
@@ -164,6 +166,19 @@ export function createDotsCloudServer(opts = {}) {
     try {
       const { TelegramRemote } = await import('./remote-shared/telegram.js')
       if (closed) return
+      // Separate file, no user data. The OS releases the SQLite lock even if
+      // this process dies. A rolling deployment must not create two pollers
+      // against the same cloud state before Telegram can report a conflict.
+      if (store.dbPath && store.dbPath !== ':memory:') {
+        pollerLock = new DatabaseSync(store.dbPath + '.telegram.lock')
+        try { pollerLock.exec('BEGIN EXCLUSIVE') }
+        catch {
+          pollerLock.close()
+          pollerLock = null
+          remoteStatus.error = 'conflict'
+          return
+        }
+      }
       telegramRemote = new TelegramRemote({
         ...opts.telegramRemoteOverrides,
         token, ownerId, mode: 'cloud',
@@ -178,6 +193,8 @@ export function createDotsCloudServer(opts = {}) {
     } catch {
       await telegramRemote?.dispose().catch(() => {})
       telegramRemote = null
+      pollerLock?.close()
+      pollerLock = null
       remoteStatus.error = 'remote_start_failed'
     }
   }
@@ -595,6 +612,8 @@ export function createDotsCloudServer(opts = {}) {
     runner.stop()
     await telegramRemote?.dispose().catch(() => {})
     telegramRemote = null
+    pollerLock?.close()
+    pollerLock = null
     bridgeHub.closeAll('server_shutdown')
     if (browserSessions) {
       await browserSessions.then(handler => handler.dispose()).catch(() => {})

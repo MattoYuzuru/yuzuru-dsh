@@ -273,6 +273,18 @@ test('Laptop off: cloud server, Telegram polling, menu, speech and chat, restart
   assert.equal(first.telegramClient, null)
   assert.equal(first.bridgeHub.getNodeSnapshot().length, 0)
   assert.ok(menu.some(row => row.command === 'model'))
+  const secondVault = new VaultBroker()
+  secondVault.setSecret('telegram_bot_token', token)
+  let duplicateCalls = 0
+  const duplicate = createDotsCloudServer({
+    config, vault: secondVault, dbPath: first.store.dbPath,
+    telegramRemoteOverrides: { fetchImpl: async () => { duplicateCalls++; throw new Error('duplicate') } },
+  })
+  try {
+    await duplicate.listen()
+    assert.equal(duplicate.telegramRemote, null)
+    assert.equal(duplicateCalls, 0)
+  } finally { await duplicate.close() }
   message({ text: 'not the owner' }, { ...owner, id: 999 })
   message({ text: '/effort high' })
   message({ voice: { file_id: 'voice', duration: 4 } })

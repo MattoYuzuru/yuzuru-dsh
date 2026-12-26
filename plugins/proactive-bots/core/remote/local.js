@@ -52,7 +52,7 @@ export function createLocalAdapter(services, overrides = {}) {
     const bots = all.filter(b => b.status !== 'archived').map(b => ({
       id: b.id, title: clean(b.name || b.slug || b.id),
       paused: Boolean(b.status !== 'active' || b.governance?.defaultMode === 'dry_run' ||
-        settings.globalPaused || killSwitch.isGlobalPaused() || killSwitch.isBotPaused(b.id)),
+        settings.dotsEnabled === false || settings.globalPaused || killSwitch.isGlobalPaused() || killSwitch.isBotPaused(b.id)),
     }));
     const current = botId ? bots.find(b => b.id === botId) : bots[0];
     const bot = current && all.find(b => b.id === current.id);
