@@ -147,6 +147,23 @@ export function createDotsCloudServer(opts = {}) {
   })
   const readBrowser = createBrowserReader({ store, runner, steelClient, redactor: vault.redactor })
 
+  let browserSessions
+  async function handleBrowserSession(rawBody, signal) {
+    if (closed || runner.atc.isStopped()) return { status: 403, body: { ok: false, error: 'browser_denied' } }
+    try {
+      browserSessions ??= import('./browser-sessions.js')
+        .then(({ createBrowserSessions }) => createBrowserSessions({ store, runner, redactor: vault.redactor, env: process.env }))
+      const handler = await browserSessions
+      if (!closed && !signal.aborted && !runner.atc.isStopped()) {
+        const result = await handler({ rawBody, signal })
+        if (!closed && !signal.aborted && !runner.atc.isStopped()) return result
+      }
+      return { status: 403, body: { ok: false, error: 'browser_denied' } }
+    } catch {
+      return { status: 503, body: { ok: false, error: 'browser_session_unavailable' } }
+    }
+  }
+
   const activeSockets = new Set()
   const authFailures = new Map()
   const authRateLimit = {
@@ -200,7 +217,8 @@ export function createDotsCloudServer(opts = {}) {
 
       const needsBody = method === 'POST' || method === 'PUT' || method === 'PATCH'
       const browserRead = method === 'POST' && pathname === '/v1/browser/read'
-      const bodyLimit = browserRead ? 8192 : MAX_BODY_BYTES
+      const browserSession = method === 'POST' && pathname === '/v1/browser/session'
+      const bodyLimit = browserRead || browserSession ? 8192 : MAX_BODY_BYTES
       const hasSignatureHeader = Boolean(req.headers['x-dots-signature'])
       let rawBody = ''
       let bodyRead = false
@@ -223,13 +241,18 @@ export function createDotsCloudServer(opts = {}) {
         bodyRead = true
       }
 
-      if (browserRead) {
+      if (browserRead || browserSession) {
+        if (browserSession && authResult.method !== 'hmac-sha256') {
+          return sendJson(res, 403, { ok: false, error: 'browser_signature_required' })
+        }
         if (req.url !== pathname || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
           return sendJson(res, 400, { ok: false, error: 'invalid_browser_request' })
         }
         const cancel = new AbortController()
         res.once('close', () => cancel.abort())
-        const result = await readBrowser(rawBody, cancel.signal)
+        const result = browserSession
+          ? await handleBrowserSession(rawBody, cancel.signal)
+          : await readBrowser(rawBody, cancel.signal)
         return sendJson(res, result.status, result.body)
       }
 
@@ -526,6 +549,9 @@ export function createDotsCloudServer(opts = {}) {
 
     runner.stop()
     bridgeHub.closeAll('server_shutdown')
+    if (browserSessions) {
+      await browserSessions.then(handler => handler.dispose()).catch(() => {})
+    }
     if (steelClient) {
       await Promise.race([
         steelClient.reapAll('server_shutdown'),
