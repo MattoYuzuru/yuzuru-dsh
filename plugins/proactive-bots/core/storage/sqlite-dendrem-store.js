@@ -93,6 +93,7 @@ export class SqliteDendremStore {
     this.db = new DatabaseSync(dbPath);
     this._configurePragmas(exclusiveLocking);
     this._initSchema();
+    this._initRecallIndex();
   }
 
   _configurePragmas(exclusiveLocking) {
@@ -345,6 +346,46 @@ export class SqliteDendremStore {
         snapshot_json TEXT NOT NULL
       );
     `);
+  }
+
+  // The external-content index stores tokens, not a second copy of the conversation.
+  // Existing installs are backfilled once; triggers cover every writer, including rollback.
+  _initRecallIndex() {
+    this._runInTransaction(() => {
+      const firstUse = !this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_memory_fts'").get();
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS bot_memory_fts USING fts5(
+          title, content, tags_json, content='bot_memory_records', content_rowid='rowid'
+        );
+        CREATE TRIGGER IF NOT EXISTS bot_memory_ai AFTER INSERT ON bot_memory_records BEGIN
+          INSERT INTO bot_memory_fts(rowid,title,content,tags_json) VALUES(new.rowid,new.title,new.content,new.tags_json);
+        END;
+        CREATE TRIGGER IF NOT EXISTS bot_memory_ad AFTER DELETE ON bot_memory_records BEGIN
+          INSERT INTO bot_memory_fts(bot_memory_fts,rowid,title,content,tags_json) VALUES('delete',old.rowid,old.title,old.content,old.tags_json);
+        END;
+        CREATE TRIGGER IF NOT EXISTS bot_memory_au AFTER UPDATE OF title, content, tags_json ON bot_memory_records BEGIN
+          INSERT INTO bot_memory_fts(bot_memory_fts,rowid,title,content,tags_json) VALUES('delete',old.rowid,old.title,old.content,old.tags_json);
+          INSERT INTO bot_memory_fts(rowid,title,content,tags_json) VALUES(new.rowid,new.title,new.content,new.tags_json);
+        END;
+        CREATE TABLE IF NOT EXISTS memory_suppressions (
+          kind TEXT NOT NULL, target_id TEXT NOT NULL, PRIMARY KEY(kind, target_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_botmem_run ON bot_memory_records(bot_id,source_run_id);
+        CREATE INDEX IF NOT EXISTS idx_botmem_date ON bot_memory_records(bot_id,created_at);
+      `);
+      if (firstUse) this.db.exec("INSERT INTO bot_memory_fts(bot_memory_fts) VALUES('rebuild')");
+    });
+  }
+
+  suppressHistory(botId, runId) {
+    if (!botId || !runId) return;
+    this.db.prepare("INSERT OR IGNORE INTO memory_suppressions VALUES ('run',?)").run(sha256Hex([botId, runId]));
+  }
+
+  isHistorySuppressed(botId, runId) {
+    return Boolean(botId && runId && this.db.prepare(
+      "SELECT 1 FROM memory_suppressions WHERE kind='run' AND target_id=?",
+    ).get(sha256Hex([botId, runId])));
   }
 
   getJournalMode() {
@@ -959,8 +1000,12 @@ export class SqliteDendremStore {
   // Zero-Token Prospective Triggers (<2ms)
   // ---------------------------------------------------------------------------
 
+  getProspectiveTrigger(id) {
+    return this._hydrateProspectiveTrigger(this.db.prepare('SELECT * FROM prospective_triggers WHERE id = ?').get(id));
+  }
+
   upsertProspectiveTrigger(trigger) {
-    this.db.prepare(`
+    const info = this.db.prepare(`
       INSERT INTO prospective_triggers (
         id, bot_id, cue_signature, cue_keywords_json, trigger_predicate_json,
         compartment, expires_at, cancellation_check_query, linked_edge_ids_json,
@@ -978,6 +1023,7 @@ export class SqliteDendremStore {
         status = excluded.status,
         payload_json = excluded.payload_json,
         fired_at = excluded.fired_at
+      WHERE prospective_triggers.bot_id = excluded.bot_id
     `).run(
       trigger.id,
       trigger.botId,
@@ -994,6 +1040,7 @@ export class SqliteDendremStore {
       trigger.createdAt,
       trigger.firedAt ?? null,
     );
+    if (!info.changes) throw new PolicyDeniedError('Trigger belongs to another bot');
     return trigger;
   }
 
@@ -1072,6 +1119,7 @@ export class SqliteDendremStore {
         token_estimate = excluded.token_estimate,
         importance = excluded.importance,
         access_count = excluded.access_count,
+        source_run_id = excluded.source_run_id,
         lineage_json = excluded.lineage_json,
         last_accessed_at = excluded.last_accessed_at,
         expires_at = excluded.expires_at,
@@ -1139,18 +1187,45 @@ export class SqliteDendremStore {
     return this._hydrateBotMemory(this.db.prepare('SELECT * FROM bot_memory_records WHERE id = ?').get(id));
   }
 
-  listBotMemoriesRaw(botId = null, { layer = null } = {}) {
-    let sql = 'SELECT * FROM bot_memory_records WHERE 1=1';
+  listBotMemoriesRaw(botId = null, {
+    layer = null, recallTerms = null, limit = null, allowedCompartments = null, isLocalRoute = true,
+    promptOnly = false, pinnedOnly = false, createdFrom = null, createdBefore = null,
+  } = {}) {
+    const match = Array.isArray(recallTerms) ? escapeFtsQuery(recallTerms.join(' ')) : '';
+    let sql = 'SELECT m.* FROM bot_memory_records m';
+    if (match) sql += ' JOIN bot_memory_fts ON bot_memory_fts.rowid = m.rowid';
+    sql += ' WHERE 1=1';
     const params = [];
-    if (botId) {
-      sql += ' AND bot_id = ?';
-      params.push(botId);
+    if (match) {
+      sql += ' AND bot_memory_fts MATCH ?';
+      params.push(match);
     }
-    if (layer) {
-      sql += ' AND layer = ?';
-      params.push(layer);
+    for (const [condition, value] of [
+      ['m.bot_id = ?', botId], ['m.layer = ?', layer],
+      ['m.created_at >= ?', createdFrom], ['m.created_at < ?', createdBefore],
+    ]) {
+      if (value) {
+        sql += ' AND ' + condition;
+        params.push(value);
+      }
     }
-    sql += ' ORDER BY pinned DESC, updated_at DESC';
+    if (Array.isArray(allowedCompartments)) {
+      if (!allowedCompartments.length) return [];
+      sql += ` AND m.compartment IN (${allowedCompartments.map(() => '?').join(',')})`;
+      params.push(...allowedCompartments);
+    }
+    if (pinnedOnly) sql += ' AND m.pinned = 1';
+    if (!isLocalRoute) sql += " AND m.sync_policy != 'mac_only' AND m.compartment NOT IN ('CONFIDENTIAL_NDA','SECRET_NO_MEMORY')";
+    if (promptOnly) {
+      sql += " AND m.trust_tier != 'T2_PROPOSED' AND m.compartment != 'SECRET_NO_MEMORY' AND (m.expires_at IS NULL OR m.expires_at > ?)";
+      params.push(this.clock().toISOString());
+    }
+    sql += ' ORDER BY ' + (match ? 'bm25(bot_memory_fts, 2.0, 1.0, 0.3), ' : '')
+      + (Array.isArray(recallTerms) ? '' : 'm.pinned DESC, ') + 'm.updated_at DESC, m.id';
+    if (limit != null) {
+      sql += ' LIMIT ?';
+      params.push(Math.max(0, Math.min(500, Math.trunc(Number(limit) || 0))));
+    }
     return this.db.prepare(sql).all(...params).map(r => this._hydrateBotMemory(r));
   }
 
@@ -1377,6 +1452,7 @@ export class SqliteDendremStore {
       this.db.exec('DELETE FROM warm_vectors;');
       this.db.exec('DELETE FROM cold_archive_index;');
       this.db.exec('DELETE FROM forget_tombstones;');
+      this.db.exec('DELETE FROM memory_suppressions;');
       this.db.exec('DELETE FROM prospective_triggers;');
       this.db.exec('DELETE FROM memory_snapshots;');
       this.db.exec('DELETE FROM cross_bot_grants;');
