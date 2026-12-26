@@ -16,6 +16,7 @@
       const [selected, setSelected] = useState(null);
       const [brief, setBrief] = useState('');
       const [format, setFormat] = useState('concise');
+      const [language, setLanguage] = useState(tr('en', 'ru'));
       const [schedule, setSchedule] = useState('manual');
       const [localTime, setTime] = useState('09:00');
       const [name, setName] = useState('');
@@ -35,6 +36,7 @@
         setBrief('');
         setSchedule('manual');
         setFormat('concise');
+        setLanguage(tr('en', 'ru'));
         setTime('09:00');
       };
       if (!template) {
@@ -72,8 +74,8 @@
         const slugs = new Set(snap.bots.filter(b => b.status !== 'archived').map(b => b.slug));
         let slug = template.slug || template.id;
         for (let i = 2; slugs.has(slug); i++) slug = template.id.slice(0, 40) + '-' + i;
-        onCreate(template.id, { name: name.trim(), slug, brief: brief.trim(), format,
-          language: tr('en', 'ru'), schedule, ...(timed ? { localTime } : {}) });
+        onCreate(template.id, { name: name.trim(), slug, brief: brief.trim(), format, language,
+          schedule, ...(timed ? { localTime } : {}) });
       };
       return h('div', { className: 'dots-preset-detail' },
         h('button', { type: 'button', className: 'dots-rpanel-back', disabled: busy, ref: title, onClick: () => setSelected(null) },
@@ -105,6 +107,9 @@
           h('option', { value: 'daily' }, tr('Every day', 'Каждый день')),
           h('option', { value: 'weekdays' }, tr('Weekdays', 'По будням')),
           h('option', { value: 'weekly' }, tr('On Mondays', 'По понедельникам')))),
+          field(tr('Reply language', 'Язык ответа'), h('select', {
+            className: 'dots-select dots-preset-language', value: language, disabled: busy, onChange: e => setLanguage(e.target.value),
+          }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский'))),
           timed && field(tr('Start time', 'Время запуска'), h('input', {
             type: 'time', className: 'dots-input', value: localTime, disabled: busy, onChange: e => setTime(e.target.value),
           }))),
@@ -165,9 +170,10 @@
 .dots-preset-actions > span, .dots-preset-example > span:nth-child(2) { flex: 1 1 185px; }
 .dots-preset-example { font-size: 12px; }
 .dots-preset-controls { grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr)); }
+.dots-preset-controls:has(input[type=time]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dots-surface-help .dots-md-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @container dots-preset (max-width: 425px) {
-  .dots-preset-controls { grid-template-columns: minmax(0, 1fr); }
+  .dots-preset-controls, .dots-preset-controls:has(input[type=time]) { grid-template-columns: minmax(0, 1fr); }
   .dots-preset-actions > button { width: 100%; }
 }
 `;

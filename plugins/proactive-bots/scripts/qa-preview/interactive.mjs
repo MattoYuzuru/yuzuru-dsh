@@ -165,6 +165,9 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
     const name = await until(() => presets.find('.dots-preset-detail input[type=text]'), 'configure a preset');
     const schedule = presets.d.querySelectorAll('.dots-preset-controls select')[1];
     assert.equal(schedule.value, 'manual');
+    const language = presets.find('.dots-preset-language');
+    assert.equal(language.value, 'ru');
+    enter(presets, language, 'en');
     enter(presets, name, 'Тестовый помощник');
     enter(presets, presets.find('.dots-preset-detail textarea'), 'Понедельник и пятница');
     enter(presets, schedule, 'weekdays');
@@ -175,10 +178,12 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
     await until(() => !presets.find('.dots-modal') && presets.find('.dots-center-identity-name')?.textContent === 'Тестовый помощник',
       'created preset chat');
     const created = (await runtime.repository.listBots()).find(b => b.name === 'Тестовый помощник');
+    assert.equal(created.status, 'active');
     const [trigger] = await runtime.repository.getTriggers(created.id);
     if (full) {
       assert.equal(trigger.cron.expression, '15 10 * * 1-5');
       assert.match(trigger.promptTemplate, /Понедельник и пятница/);
+      assert.match(trigger.promptTemplate, /Use English/);
     }
     stats.preset = { created: true, schedule: trigger.cron.expression };
   } finally { presets.close(); }
