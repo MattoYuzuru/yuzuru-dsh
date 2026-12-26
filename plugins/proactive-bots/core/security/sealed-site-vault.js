@@ -83,7 +83,6 @@ export class SealedSiteVault {
   #apiEnvelope = null;
   #wipeListeners = new Set();
 
-
   /**
    * @param {{ dataDir?: string | null, redactor?: import('./redactor.js').RedactionEngine | null, clock?: () => Date }} [options]
    */
@@ -651,13 +650,12 @@ export class SealedSiteVault {
     this.#apiEnvelope = envelope;
   }
 
-  deleteApiEntry(id) {
+  deleteApiEntries(ids) {
     const rows = this.#apiRows();
-    const keep = rows.filter(r => r.entry.id !== id);
-    if (keep.length === rows.length) return false;
+    const keep = rows.filter(r => !ids.has(r.entry.id));
+    if (keep.length === rows.length) return;
     this.#saveApiRows(keep);
-    this.#forgetCredential(id);
-    return true;
+    for (const id of ids) this.#forgetCredential(id);
   }
 
   // Host code only. The owner and tool APIs can select a grant, never a callback.

@@ -23,6 +23,7 @@ export function createTrustVault(services, overrides = {}) {
   const { sealedVault: sealed, repository, redactor, eventBus, killSwitch, auditLedger } = services;
   const now = () => (overrides.clock ?? sealed.clock ?? (() => new Date()))().getTime();
   const active = new Map();
+  const botVersions = new Map();
   let epoch = 0;
   let disposed = false;
   const ready = () => Boolean(!disposed && sealed?.listApiEntries && repository?.getBot && redactor?.scrubString);
@@ -169,8 +170,10 @@ export function createTrustVault(services, overrides = {}) {
     const keys = ['botId', 'action', 'signal'];
     only(body, keys.concat(action === 'request' ? ['kind', 'endpoint'] : ['id']));
     input(typeof botId === 'string' && botId);
+    const botVersion = botVersions.get(botId);
     const bot = await repository.getBot(botId);
     check(version, signal);
+    if (botVersions.get(botId) !== botVersion) deny();
     if (!bot?.createdAt || bot.id !== botId) deny();
     if (action === 'status') {
       return { entries: sealed.listApiEntries()
@@ -181,17 +184,37 @@ export function createTrustVault(services, overrides = {}) {
     deny();
   }
 
+  async function revokeBot(botId) {
+    input(typeof botId === 'string' && botId);
+    if (!ready()) return 0;
+    botVersions.set(botId, (botVersions.get(botId) ?? 0) + 1);
+    const rows = sealed.listApiEntries().filter(row => row.botId === botId);
+    sealed.deleteApiEntries(new Set(rows.map(row => row.id)));
+    for (const row of rows) cancel(row.id);
+    for (const row of rows) await log(row, 'revoke');
+    return rows.length;
+  }
+
   async function handle(body, signal) {
     const version = epoch;
     check(version, signal);
     const { action, id, revision } = body;
     const keys = ['action', 'id', 'revision'];
     let response = {};
+    if (action === 'vault.card') {
+      only(body, ['action', 'id', 'botId']);
+      const vault = await snapshot();
+      check(version, signal);
+      const entry = vault.entries.find(r => r.id === id && r.botId === body.botId && r.status !== 'unbound');
+      return { vault: { ...vault, entries: entry ? [entry] : [], bots: vault.bots.filter(b => b.id === entry?.botId) } };
+    }
     if (action === 'vault.request') {
       only(body, ['action', 'kind', 'endpoint', 'botId']);
       input(typeof body.botId === 'string' && body.botId);
+      const botVersion = botVersions.get(body.botId);
       const bot = await repository.getBot(body.botId);
       check(version, signal);
+      if (botVersions.get(body.botId) !== botVersion) deny();
       if (bot?.id !== body.botId) deny();
       const { entry } = await request(bot, body, 'user');
       response = { entry };
@@ -200,7 +223,7 @@ export function createTrustVault(services, overrides = {}) {
       if (existing.revision !== revision) deny();
       if (action === 'vault.revoke') {
         only(body, keys);
-        sealed.deleteApiEntry(id);
+        sealed.deleteApiEntries(new Set([id]));
         cancel(id);
         await log(existing, existing.hasCredential ? 'revoke' : 'decline');
       } else {
@@ -243,7 +266,7 @@ export function createTrustVault(services, overrides = {}) {
     }
   };
   return {
-    snapshot, agent: guarded(agent), handle: guarded(handle), reset,
+    snapshot, agent: guarded(agent), handle: guarded(handle), revokeBot: guarded(revokeBot), reset,
     dispose() { disposed = true; reset(); stopWipe?.(); stopEvents?.(); },
   };
 }

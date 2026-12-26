@@ -220,3 +220,18 @@ test('serial use, revoke while resolving, abort before header injection', async 
   assert.equal(f.calls.length, 0);
   assert.equal(await f.first(), undefined);
 });
+
+test('card is bound to the current Dot, bulk revocation leaves other Dots intact', async t => {
+  const f = fixture(t);
+  const id = await f.grant();
+  await f.vault.agent({ ...request, kind: 'api_key' });
+  await f.vault.agent({ ...request, botId: 'dot-2' });
+  const card = async botId => (await f.vault.handle({ action: 'vault.card', id, botId })).vault;
+  assert.equal((await card(botId)).entries.length, 1);
+  assert.deepEqual((await card('dot-2')).entries, []);
+  assert.equal(await f.vault.revokeBot(botId), 2);
+  assert.equal(await f.vault.revokeBot(botId), 0);
+  assert.deepEqual((await card(botId)).entries, []);
+  assert.equal((await f.first()).botId, 'dot-2');
+  await assert.rejects(() => f.use(id));
+});
