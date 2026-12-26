@@ -8,7 +8,7 @@ import { requiresLiveSearch } from './chat-intent.js';
 export function estimatedText(text) {
   return Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 3);
 }
-const ROOM = Object.freeze({ reflex: 2250, form: 480, worker: 5200, lane: 0, synthesis: 0, verification: 0 });
+const ROOM = Object.freeze({ reflex: 2250, form: 480, cardReply: 160, worker: 5200, lane: 0, synthesis: 0, verification: 0 });
 const wrapHistory = rows => rows.length
   ? '<conversation_history trust="untrusted_reference">\n' + rows.join('\n') + '\n</conversation_history>' : '';
 const escapeTags = line => String(line).replace(/<(\/?)(?:conversation_history|recalled_memory|system|tool|assistant|developer)\b[^>]*>/giu,
@@ -65,10 +65,10 @@ export function interactiveRequest(text, attachments = []) {
   if (typeof text !== 'string' || !text || text.length > 2200 || attachments.length || wantsRawJson(text)
     || requiresLiveSearch(text)) return null;
   const directive = surfacePrompt(text);
-  if (!directive || /(?:без (?:форм|кнопок|интерактив)|не (?:показывай|делай|добавляй|рисуй)|\b(?:no|without) (?:interactive|buttons|forms?)|напиши код|реализуй|протокол|документаци|настрой|файл|отправь|поищи|найди|проверь|забронируй|купи|оплати|свободн|наличи|регистраци|актуальн|сегодня|завтра в кино|утвержд|сайт|https?:\/\/|\b(?:api|implementation|register|docs|documentation|buy|book|pay|availability|available|reserve|today|search|live)\b)/iu.test(text)) return null;
+  if (!directive || /(?:без (?:форм|кнопок|интерактив)|не (?:показывай|делай|добавляй|рисуй)|\b(?:no|without) (?:interactive|buttons|forms?)|объясни|расскажи|напиши код|реализуй|протокол|документаци|настрой|файл|отправь|поищи|найди|проверь|забронируй|купи|оплати|свободн|наличи|регистраци|актуальн|сегодня|завтра в кино|утвержд|сайт|https?:\/\/|\b(?:api|implementation|register|docs|documentation|buy|book|pay|availability|available|reserve|today|search|live)\b)/iu.test(text)) return null;
   const seating = /схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|\b(?:seat(?:s|ing)?|tickets?)\b/iu.test(text);
   if (seating && !/(?:демо|пример|воображаем|вымышлен|макет|образец|sample|demo|mock|fictional)/iu.test(text)) return null;
-  if (!seating && !/(?:покажи|опрос|выведи|нарисуй|сделай|составь|предложи|спроси|дай выбра|создай|давай выбер|хочу выбра|помоги выбра|\b(?:create|show|give|poll|let me|ask me|make|draw|offer)\b)/iu.test(text)) return null;
+  if (!seating && !/(?:покажи|выведи|нарисуй|сделай|составь|предложи|спроси|дай выбра|создай|давай выбер|хочу выбра|помоги выбра|\b(?:create|show|give|poll|let me|ask me|make|draw|offer)\b)/iu.test(text)) return null;
   if (!seating && !/(?:кнопк|опрос|интерактив|варианты ответа|форм[ау] (?:для|с )|a2ui|дай выбра|\b(?:poll|questionnaire|interactive|buttons|multiple choice|picker)\b)/iu.test(text)) return null;
   return { seating, directive };
 }

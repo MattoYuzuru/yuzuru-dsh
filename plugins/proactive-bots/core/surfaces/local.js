@@ -26,10 +26,10 @@ function commandReply(prompt, redactor, attached) {
 
 // The HTTP async path already persisted the owner message. Both paths use
 // the same correlation ID for follow events, without scheduling a job.
-export async function answerLocalSurface(runner, { botId, prompt, attached, userMessage, runId, dryRun, live, now }) {
+export async function answerLocalSurface(runner, { botId, prompt, attached, userMessage, runId, dryRun, live, now, card = null }) {
   const stale = { run: null, skipped: true, invalidated: true, envelope: null };
   if (!live()) return stale;
-  const text = commandReply(prompt, runner.redactor, attached);
+  const text = card || commandReply(prompt, runner.redactor, attached);
   const chatMessage = await runner.repository.appendChatMessage({
     botId, runId, dryRun, role: 'assistant', text,
     metadata: { beat: 'direct', localSurface: true },

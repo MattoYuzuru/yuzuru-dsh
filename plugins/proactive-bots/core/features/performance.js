@@ -8,7 +8,7 @@ export const TARGETS = Object.freeze({
   handoff: 5500, queue: 2500, lane: 45000, synthesis: 20000, research: 90000,
 });
 const WINDOW = 128;
-const ROLES = new Set(['reflex', 'worker', 'form', 'triage', 'review', 'lane', 'synthesis', 'verification']);
+const ROLES = new Set(['reflex', 'worker', 'form', 'cardReply', 'triage', 'review', 'lane', 'synthesis', 'verification']);
 const isCount = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e9;
 const count = v => isCount(v) ? v : 0;
 
@@ -79,7 +79,14 @@ export function createFeature(services) {
         reported: cache.length, cached: cache.length ? sum(cache, 'cached') : null, cacheInput: sum(cache, 'input'),
         cacheWrite: sum(measured, 'write'), efforts });
     }
-    return { window: WINDOW, chat, timings, byRole };
+    const policy = services.browserAuth?.managedStatus?.()?.resources;
+    const browser = policy ? {
+      cooldownSeconds: count(policy.cooldownSeconds), maxTasks: count(policy.maxTasks),
+      rssLimitMiB: count(policy.rssLimitMiB), cpuLimitPercent: count(policy.cpuLimitPercent),
+      cpuPercent: Number.isFinite(policy.cpuPercent) ? Math.round(policy.cpuPercent) : null,
+      rssMiB: Number.isFinite(policy.rssMiB) ? Math.round(policy.rssMiB) : null,
+    } : null;
+    return { window: WINDOW, chat, timings, byRole, browser };
   }
   function reset() {
     generation++;
