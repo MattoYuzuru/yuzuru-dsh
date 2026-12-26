@@ -50,7 +50,7 @@ async function search(services, bot, query, signal) {
   const seen = new Set();
   const rows = await Promise.all(result.sources.slice(0, 5).map(async item => {
     try {
-      const url = target(item?.url, bot, redactor);
+      const url = target(typeof item?.url === 'string' ? item.url.split('#', 1)[0] : null, bot, redactor);
       if (seen.has(url.href)) return null;
       seen.add(url.href);
       await assertPublicAnswers(url.hostname, browserLookup);

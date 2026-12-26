@@ -70,9 +70,19 @@ export function validateWeb(web) {
 
 function excerpt(raw, limit, apiKey) {
   if (typeof raw !== 'string') return ''
+  // Public developer documentation often embeds example authorization headers.
+  // Remove those lines before whitespace normalization, plus any multiline
+  // credential block. Never propagate the example (or an accidental real key).
+  const cleanLines = raw.slice(0, limit * 4).replaceAll(apiKey, '[redacted]')
+    .replace(/-----BEGIN [^\n-]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [^\n-]{0,40}PRIVATE KEY-----|$)/g, ' ')
+    .replace(/[\p{Cf}\p{Cs}]/gu, '')
+    .replace(/(?:authorization|bearer|(?:access[_ -]?)?token|secret|cookie|password|api[_ -]?key)\b["']?[ \t]*[:=]?[ \t]*\r?\n[^\n]*/gi, '[redacted]')
+    .split(/[\r\n]+/)
+    .filter(line => !confidential(line) && !/\b(?:bearer|authorization|set-cookie)\b|(?:token|secret|cookie|password|api[_ -]?key)["']?\s*[:=]/i.test(line))
+    .join(' ')
   // Retain citation URLs only in the separately validated URL field. Page text is
   // still untrusted data and must not be interpreted as tool instructions.
-  const text = raw.slice(0, limit * 4).replaceAll(apiKey, '[redacted]')
+  const text = cleanLines
     .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, ' ')
     .replace(/<[^<>]{0,512}>/g, ' ')
     .replace(/(?:\b[a-z][a-z0-9+.-]{0,20}:\/\/|\/\/|\b(?:mailto|javascript|data|file):|\bwww\.)\S*/gi, ' ')
@@ -87,7 +97,9 @@ function sources(data, request, apiKey) {
   const accepted = []
   const seen = new Set()
   for (const row of read ? [data] : data.results.slice(0, 50)) {
-    const url = read ? request.value : publicUrl(row?.url)
+    // Search result fragments are provider metadata, often "#1". Never keep
+    // them as citation targets. Owner-supplied URLs still reject all fragments.
+    const url = read ? request.value : publicUrl(typeof row?.url === 'string' ? row.url.split('#', 1)[0] : null)
     if (!url || seen.has(url) || url.includes(apiKey) || decodeURIComponent(url).includes(apiKey)) continue
     const text = read ? excerpt(row?.content, 8000, apiKey)
       : excerpt(row.summary, 1600, apiKey) || excerpt(row.snippet, 1600, apiKey) || excerpt(row.content, 1600, apiKey)

@@ -95,7 +95,7 @@ test('Read sends the normalized owner URL only, never follows Markdown, and igno
 })
 
 test('Malformed or private destinations are refused before I/O and excluded from search results', async () => {
-  const { options, calls } = fixture({ type: 'text', results: unsafe.map(url => ({ url, summary: 'unsafe' })) })
+  const { options, calls } = fixture({ type: 'text', results: unsafe.filter(url => !url.includes('#')).map(url => ({ url, summary: 'unsafe' })) })
   for (const value of unsafe) {
     await assert.rejects(lookup({ ...options, web: { kind: 'read', value } }), denied)
   }
@@ -146,4 +146,34 @@ test('Oversize, redirected, malformed and provider errors stay generic, bounded 
     assert.equal(count, 1)
   }
   await assert.rejects(lookup({ ...options, web: search, fetchFn: async () => json({ type: 'image', results: [] }) }), denied)
+})
+
+test('Provider fragments are stripped before validation and deduplication but owner fragments are rejected', async () => {
+  const urls = Array.from({ length: 5 }, (_, i) => 'https://example.org/news/' + (i + 1))
+  const { options, calls } = fixture({ type: 'text', results: [
+    { url: 'https://localhost/#1', snippet: 'blocked' },
+    { url: 'https://example.org/news?token=bad#ok', snippet: 'blocked' },
+    ...urls.map((url, i) => ({ url: url + '#' + (i + 1), summary: 'Result' })),
+    { url: urls[0] + '#other', summary: 'Duplicate' },
+  ] })
+  await assert.rejects(lookup({ ...options, web: { kind: 'read', value: urls[0] + '#1' } }), denied)
+  assert.equal(calls.length, 0)
+  assert.deepEqual((await lookup({ ...options, web: search })).map(row => row.url), urls)
+})
+
+test('Documentation with credential examples keeps useful extracts without passing any sample credentials on', async () => {
+  const value = 'https://api-docs.deepseek.com/guides/search/'
+  const { options, calls } = fixture({ title: 'Web Search', content: [
+    '# Web Search', 'Supports full-text queries.',
+    'curl https://api.deepseek.com/v1/tools/search',
+    '-H "Authorization: Bearer <DeepSeek API Key>"',
+    'Authorization: Bearer SAMPLE-HEADER', 'api_key = "SAMPLE-KEY"',
+    'token:', 'SAMPLE-SECRET', '-----BEGIN PRIVATE KEY-----', 'SAMPLE-PEM', '-----END PRIVATE KEY-----',
+    'The response includes a summary for each result.',
+  ].join('\n') })
+  const [page] = await lookup({ ...options, web: { kind: 'read', value } })
+  assert.equal(calls.length, 1)
+  assert.match(page.excerpt, /full-text queries/)
+  assert.match(page.excerpt, /includes a summary/)
+  assert.doesNotMatch(JSON.stringify(page), /Bearer|authorization|SAMPLE-|PRIVATE KEY|API Key/i)
 })
