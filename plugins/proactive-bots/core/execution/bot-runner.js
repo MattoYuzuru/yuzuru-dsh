@@ -1695,6 +1695,7 @@ export class BotRunner {
     triggerKind = trigger?.kind ?? 'manual',
     dryRun = false,
     missionId = null,
+    assignmentStep = false,
     bypassStage0 = false,
     directUserRequest = false,
     trustedUserText = false,
@@ -1866,6 +1867,11 @@ export class BotRunner {
           downgradeReason: null,
           stateHash: computeStateHash({ runId, prompt }),
         };
+      } else if (missionId && assignmentStep) {
+        // This is a scheduled owner order. It needs no reflex decision about whether
+        // to interrupt. Keep the ordinary preflight, worker policy and spend gates.
+        triageSignal = { actionNeeded: true, urgency: 0, importance: 1, novelty: 1, confidence: 1, tainted: sourceTaint };
+        decision = { level: 'I1', finalScore: 1, downgradeReason: null, stateHash: computeStateHash({ missionId, runId }) };
       } else {
         const triageResolution = this.modelRouter.resolveRoute({
           policy: bot.modelRouting,
@@ -2032,7 +2038,8 @@ export class BotRunner {
       let typingStatusLabel = isDirectUser ? (/[А-Яа-яЁё]/u.test(prompt) ? 'Думает и проверяет…' : 'Thinking & using tools…') : `Running ${bot.name}…`;
 
       const intent = chatIntent(prompt, trustedAttachments);
-      const webRequired = isDirectUser && !noTools && !effectiveDryRun && !attachmentReview && requiresLiveSearch(prompt);
+      const webRequired = !noTools && !effectiveDryRun && !attachmentReview && (assignmentStep
+        ? assignmentStep.requiresWeb === true : isDirectUser && requiresLiveSearch(prompt));
       const pin = bot.modelRouting?.pinnedRoute;
       const canPlan = !pin && !trustedAttachments.length && this.servicesRef?.laneManager
         && (bot.modelRouting?.maxParallelWorkers ?? 3) > 1 && CHAT_MULTI_LANE_RE.test(prompt) && !NO_PARALLEL_RE.test(prompt);
@@ -2331,7 +2338,7 @@ export class BotRunner {
           prompt: withChatReply(prompt, replyTo),
           route: executionRoute,
           dryRun: effectiveDryRun,
-          readOnly: restricted || effectiveDryRun || attachmentReview,
+          readOnly: restricted || effectiveDryRun || attachmentReview || Boolean(assignmentStep),
           noTools,
           remoteChannel,
           webRequired,
@@ -2394,7 +2401,7 @@ export class BotRunner {
         ? checkedJson(execResult.bodyMarkdown ?? execResult.summary)
         : stripLeakedControlJson(execResult.bodyMarkdown ?? rawSummary);
       if (!rawSummary && !rawBody) throw new Error('Worker returned empty output');
-      const scrubbedSummary = this.redactor ? this.redactor.scrubString(rawSummary) : rawSummary;
+      const scrubbedSummary = assignmentStep ? 'Assignment step processed' : (this.redactor ? this.redactor.scrubString(rawSummary) : rawSummary);
       const scrubbedBody = this.redactor ? this.redactor.scrubString(rawBody) : rawBody;
       if (isDirectUser && wantsRawJson(prompt)) checkedJson(scrubbedBody);
       const tainted = Boolean(triageSignal?.tainted || execResult.tainted);
@@ -2494,7 +2501,7 @@ export class BotRunner {
       if (exceeded) return await reportBlocked({ run: runRecord, skipped: false, decision, envelope: null });
       // 6. Pre-Delivery Re-Check & DeliveryEnvelope Emission
       let envelope = null;
-      if (decision.level !== 'I0' && live()) {
+      if (!assignmentStep && decision.level !== 'I0' && live()) {
         const candidateEnv = validateDeliveryEnvelope({
           id: createEnvelopeId(),
           botId: bot.id,
@@ -2574,7 +2581,7 @@ export class BotRunner {
       }
 
       // Ingest turn into DendrEM cognitive memory + emit update event
-      if (!noTools && !remoteChannel && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
+      if (!assignmentStep && !noTools && !remoteChannel && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
         await this.servicesRef.memoryIngestor.ingestTurn({
           bot,
           runId,
@@ -2593,7 +2600,8 @@ export class BotRunner {
         this.eventBus?.publish?.('run/completed', { run: runRecord });
       }
 
-      return { run: runRecord, skipped: false, decision, envelope, userMessage: userChatMsg, chatMessage: assistantChatMsg };
+      return { run: runRecord, skipped: false, decision, envelope, userMessage: userChatMsg, chatMessage: assistantChatMsg,
+        ...(assignmentStep && finalStatus === 'completed' && !effectiveDryRun ? { assignmentOutput: scrubbedBody } : {}) };
     } catch (error) {
       if (activeReservation) {
         settleCashGuard(this.cashGuard, {

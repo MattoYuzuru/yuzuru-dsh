@@ -26,6 +26,7 @@ import {
   createTriggerId,
   sanitizeSlug,
 } from '../shared/ids.js';
+import { validateAssignmentState } from '../autonomy/assignment-state.js';
 import { estimateTokens } from '../shared/hash.js';
 import { validateCronAndTimezone } from '../governor/scheduler.js';
 import {
@@ -882,6 +883,7 @@ export function validateMissionRecord(raw, { now = new Date() } = {}) {
     locality: assertEnum(raw.locality, TASK_LOCALITIES, 'mission.locality', 'CloudAutonomous'),
     status: assertEnum(raw.status, MISSION_STATUSES, 'mission.status', 'draft'),
     successCriteria: uniqueStrings(raw.successCriteria, 500),
+    ...(raw.assignment ? { assignment: validateAssignmentState(raw.assignment) } : {}),
     steps,
     currentStepIndex: clampInt(raw.currentStepIndex, 0, Math.max(0, steps.length), 0),
     linkedLifeGraphGoalIds: uniqueStrings(raw.linkedLifeGraphGoalIds, 128),

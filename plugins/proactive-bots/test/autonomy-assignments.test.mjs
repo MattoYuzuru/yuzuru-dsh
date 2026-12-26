@@ -1,0 +1,252 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAssignments } from '../core/autonomy/assignments.js';
+import { BotRunner } from '../core/execution/bot-runner.js';
+import { ModelRouter } from '../core/execution/model-router.js';
+import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
+import { CashGuard } from '../core/execution/cash-guard.js';
+import { RiskPolicyGate } from '../core/security/policy-gate.js';
+import { RedactionEngine } from '../core/security/redactor.js';
+import { KillSwitch } from '../core/security/kill-switch.js';
+import { MemoryProactiveRepository } from '../core/storage/repository.js';
+import { DomainProactiveRepository } from '../core/storage/domain-repository.js';
+import { validateBotManifest } from '../core/domain/schemas.js';
+import { InitiativeGovernor } from '../core/governor/initiative-governor.js';
+import { MissionStateMachine } from '../core/governor/mission-sm.js';
+import { createPrimeToolHandlers } from '../core/prime/prime-tools.js';
+import { ConflictError, PolicyDeniedError, ValidationError } from '../core/shared/errors.js';
+
+const spec = {
+  action: 'create', botId: 'dot', title: 'Compare two drafts', objective: 'Check the structure of the supplied drafts',
+  successCriteria: ['List the missing sections', 'Recommend the shortest coherent outline'],
+  cadenceMinutes: 60, activate: true,
+};
+const sample = { outcome: 'submitted', note: 'Missing an introduction', refs: ['https://example.org/draft'] };
+function domainStorage() {
+  const tables = new Map();
+  return { async open() { return {
+    table(id) {
+      if (!tables.has(id)) {
+        const map = new Map();
+        tables.set(id, { get: k => map.get(k), put: async (k, v) => map.set(k, structuredClone(v)),
+          keys: () => map.keys(), entries: () => map.entries(), delete: async k => map.delete(k) });
+      }
+      return tables.get(id);
+    },
+    close: async () => {},
+  }; } };
+}
+
+async function fixture(t, { storage, worker, bot = {}, time } = {}) {
+  const state = time ?? { now: Date.parse('2026-03-29T00:55:00Z') };
+  const clock = () => new Date(state.now);
+  const repository = storage ? await DomainProactiveRepository.open(storage, { clock }) : new MemoryProactiveRepository({ clock });
+  if (!await repository.getBot('dot')) await repository.saveBot(validateBotManifest({
+    name: 'Test', id: 'dot', status: 'active', ...bot,
+    modelRouting: { primary: { provider: 'qwen-token-plan-individual', model: 'deepseek-v4.1-flash' } },
+  }));
+  const events = [], calls = [];
+  const cashGuard = new CashGuard({ clock });
+  const killSwitch = new KillSwitch({ repository });
+  const services = {
+    repository, killSwitch, cashGuard, features: {}, redactor: new RedactionEngine(),
+    modelRouter: new ModelRouter({ cashGuard }), jobsAnchor: new ProactiveJobsAnchor(),
+    missionSm: new MissionStateMachine({ repository, clock }),
+    eventBus: { publish(type, payload) { events.push({ type, payload }); } },
+    governor: new InitiativeGovernor({ killSwitch, clock }), policyGate: new RiskPolicyGate({ repository, clock }),
+  };
+  services.botRunner = new BotRunner({
+    ...services, clock, servicesRef: services, workerInvoker: async options => {
+      calls.push(options);
+      const data = worker ? await worker(options, calls.length) : sample;
+      return { bodyMarkdown: typeof data === 'string' ? data : JSON.stringify(data), tokensIn: 100, tokensOut: 20 };
+    },
+  });
+  const feature = services.features.autonomy = createAssignments(services, { clock });
+  t.after(async () => { await feature.dispose(); services.policyGate.dispose?.(); await repository.close(); });
+  const post = async body => (await feature.handle({ method: 'POST', body })).mission;
+  const control = (m, action, input = {}) => post({ missionId: m.id, expectedRevision: m.revision, action, ...input });
+  const get = m => repository.getMission(m.id);
+  const advance = minutes => { state.now += minutes * 60_000; };
+  const run = async m => { await feature.tick(); await feature.idle(); return get(m); };
+  return { services, feature, repository, clock, time: state, calls, events, post, get, control, advance, run };
+}
+
+test('durable assignment advances one milestone, resumes across restart without a burst, requires inspection', async t => {
+  const storage = domainStorage();
+  const first = await fixture(t, { storage });
+  const created = await first.post({ ...spec, startAt: '2026-03-29T03:00:00+02:00' });
+  assert.equal((await first.run(created)).revision, created.revision);
+  first.advance(5);
+  await Promise.all(Array.from({ length: 60 }, () => first.feature.tick()));
+  await first.feature.idle();
+  const m = await first.get(created);
+  assert.equal(first.calls.length, 1);
+  assert.equal(first.calls[0].readOnly, true);
+  assert.equal(first.calls[0].onToolCall('bot_trigger_now', {}).abort, true);
+  assert.equal(m.steps[0].checkpointNote, sample.note);
+  assert.deepEqual(m.steps[0].artifactRefs, sample.refs);
+  assert.equal(m.currentStepIndex, 1);
+  assert.equal(m.nextCheckAt, '2026-03-29T02:00:00.000Z');
+  assert.equal((await first.repository.getRun(m.runIds[0])).missionId, m.id);
+  assert.equal((await first.repository.listDeliveries()).length, 0);
+  assert.equal((await first.repository.listChatMessages('dot')).length, 0);
+  assert.ok(!JSON.stringify(await first.repository.listRuns()).includes(sample.note));
+  await assert.rejects(first.control(m, 'accept'), ConflictError);
+  await first.feature.dispose();
+  first.advance(60 * 72);
+  const next = await fixture(t, { storage, time: first.time });
+  await next.feature.start();
+  await next.feature.idle();
+  const reviewed = await next.run(m);
+  assert.equal(next.calls.length, 1);
+  assert.match(next.calls[0].prompt, /Missing an introduction/);
+  assert.equal(reviewed.status, 'waiting_external');
+  assert.equal(reviewed.assignment.lastOutcome, 'review');
+  assert.equal(reviewed.runIds.length, 2);
+  assert.equal(new Set(reviewed.runIds).size, 2);
+  const sentBack = await next.control(reviewed, 'return', { stepIndex: 0, guidance: 'Include a generic sample' });
+  assert.equal(sentBack.status, 'paused');
+  await next.control(sentBack, 'resume');
+  const corrected = await next.run(m);
+  assert.match(next.calls.at(-1).prompt, /Include a generic sample/);
+  const accepted = await next.control(corrected, 'accept');
+  assert.equal(accepted.status, 'completed');
+  await assert.rejects(next.control(accepted, 'resume'), ConflictError);
+  assert.ok(next.events.some(e => e.type === 'mission/updated' && e.payload.mission.status === 'completed'));
+});
+
+test('agent proposals are inert and legacy lifecycle, custom ids and cross-bot calls cannot mutate an assignment', async t => {
+  const f = await fixture(t);
+  const handlers = createPrimeToolHandlers(f.services);
+  const invoke = (args, botId = 'dot') => handlers.bot_mission_manage(args, { _callerContext: { kind: 'agent_tool', botId } });
+  const body = { action: 'propose_assignment', botId: 'dot', payload: { ...spec, status: 'active' } };
+  await assert.rejects(invoke(body, 'another'), PolicyDeniedError);
+  const { mission } = await invoke(body);
+  assert.equal(mission.status, 'draft');
+  assert.equal((await f.run(mission)).revision, 1);
+  assert.equal((await invoke({ action: 'list_assignments' })).assignments.length, 1);
+  await assert.rejects(invoke({ action: 'list_assignments', botId: 'another' }), PolicyDeniedError);
+  for (const action of ['activate', 'resume', 'pause', 'checkpoint', 'complete', 'link_daily_task']) {
+    await assert.rejects(invoke({ action, missionId: mission.id }), PolicyDeniedError);
+  }
+  const created = await invoke({ action: 'create', botId: 'dot', payload: { ...mission, status: 'active' } });
+  assert.notEqual(created.mission.id, mission.id);
+  assert.equal(created.mission.assignment, undefined);
+  await f.run(mission);
+  assert.equal(f.calls.length, 0);
+  await f.control(mission, 'activate');
+  assert.equal((await f.run(mission)).currentStepIndex, 1);
+});
+
+test('invalid input, overlong fields, duplicate criteria, dates and registered secrets do not enter storage', async t => {
+  const f = await fixture(t);
+  f.services.redactor.registerSecret('fixture', 'synthetic-value-under-test');
+  for (const patch of [
+    { title: '' }, { objective: 'synthetic-value-under-test' }, { title: 'password=abc' },
+    { deadlineAt: '2026-03-28T00:00:00Z' }, { deadlineAt: '2027-02-29T07:30:00Z' },
+    { startAt: '2026-03-29T05:30' }, { startAt: '2026-06-02T03:00:00Z', deadlineAt: '2026-06-01T04:00:00Z' },
+    { cadenceMinutes: 14 }, { cadenceMinutes: NaN }, { cadenceMinutes: 'daily' }, { successCriteria: [] },
+    { successCriteria: ['one', ' one '] }, { successCriteria: ['z'.repeat(241)] }, { objective: 'z'.repeat(4001) },
+  ]) await assert.rejects(f.post({ ...spec, ...patch }), ValidationError);
+  assert.deepEqual(await f.repository.listMissions(), []);
+});
+
+test('scheduled and manual run claims obey kill switches, settings, dates, and stale owner revisions', async t => {
+  const f = await fixture(t);
+  const initial = await f.post({ ...spec, deadlineAt: '2026-03-29T03:00:00Z' });
+  await f.repository.saveSettings({ dotsEnabled: false });
+  await assert.rejects(f.control(initial, 'run'), PolicyDeniedError);
+  await f.run(initial);
+  await f.repository.saveSettings({ dotsEnabled: true, globalPaused: true });
+  await f.run(initial);
+  await f.repository.saveSettings({ globalPaused: false });
+  f.services.killSwitch.pausedBots.add('dot');
+  await f.run(initial);
+  assert.equal(f.calls.length, 0);
+  f.services.killSwitch.pausedBots.delete('dot');
+  const pause = await f.control(initial, 'pause', { pauseUntil: '2026-03-29T01:15:00Z' });
+  await assert.rejects(f.control(initial, 'resume'), ConflictError);
+  f.advance(19);
+  assert.equal((await f.run(pause)).status, 'paused');
+  f.advance(1);
+  await f.run(pause);
+  const partial = await f.run(pause);
+  assert.equal(partial.steps[0].status, 'done');
+  f.advance(120);
+  const expired = await f.run(partial);
+  assert.equal(expired.assignment.lastOutcome, 'deadline');
+  assert.equal(f.calls.length, 1);
+  await assert.rejects(f.control(expired, 'resume'), ConflictError);
+  const updated = await f.control(expired, 'edit', { deadlineAt: null, guidance: 'Use plain language' });
+  await f.control(updated, 'resume');
+  assert.equal((await f.run(updated)).assignment.lastOutcome, 'review');
+});
+
+test('pausing or cancelling the actual worker fences a late completion and never records false progress', async t => {
+  for (const action of ['cancel', 'pause']) {
+    const gate = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    const f = await fixture(t, { worker: async opt => { entered.resolve(opt); await gate.promise; return sample; } });
+    const m = await f.post(spec);
+    const claimed = await f.control(m, 'run');
+    const { signal } = await entered.promise;
+    const updated = await f.control(claimed, action);
+    assert.ok(signal.aborted);
+    gate.resolve();
+    await f.feature.idle();
+    assert.deepEqual(await f.get(m), updated);
+    assert.equal(updated.steps[0].status, 'pending');
+    assert.equal(updated.assignment.inFlight, null);
+  }
+});
+
+test('restart during an ambiguous claim parks it without replay, even after an old worker returns', async t => {
+  const storage = domainStorage();
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  const f = await fixture(t, { storage, worker: async () => { entered.resolve(); await gate.promise; return sample; } });
+  const m = await f.post(spec);
+  await f.feature.tick();
+  await entered.promise;
+  await f.feature.dispose();
+  const next = await fixture(t, { storage, time: f.time });
+  const interrupted = await next.run(m);
+  gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(interrupted.assignment.lastOutcome, 'interrupted');
+  assert.equal(interrupted.status, 'stalled');
+  assert.deepEqual(await next.run(m), interrupted);
+  assert.equal(next.calls.length, 0);
+});
+
+test('checkpoint validation rejects malformed output, secret-bearing links, unverified online work and dry runs', async t => {
+  for (const [result, outcome, extra = {}, bot = {}] of [
+    ['completed!', 'invalid'], [{ outcome: 'submitted', note: '' }, 'invalid'],
+    [{ ...sample, refs: ['javascript:alert(0)'] }, 'invalid'],
+    [{ ...sample, refs: ['https://example.org/?secret=abc'] }, 'invalid'],
+    [{ ...sample, refs: ['https://name:pass@example.org/'] }, 'invalid'],
+    [{ ...sample, outcome: 'blocked' }, 'blocked'],
+    [sample, 'failed', { objective: 'Search the web for concise outlines' }],
+    [sample, 'dry_run', {}, { governance: { defaultMode: 'dry_run' } }],
+    [sample, 'approval', {}, { governance: { riskOverrides: { L1: 'ask_first' } } }],
+  ]) {
+    const f = await fixture(t, { worker: () => result, bot });
+    const m = await f.run(await f.post({ ...spec, ...extra }));
+    assert.equal(m.assignment.lastOutcome, outcome);
+    assert.notEqual(m.steps[0].status, 'done');
+    assert.equal(m.nextCheckAt, null);
+    if (outcome === 'approval') assert.equal(f.calls.length, 0);
+  }
+});
+
+test('three identical partial observations stall further automatic work, with the evidence intact', async t => {
+  const f = await fixture(t, { worker: () => ({ ...sample, outcome: 'progress' }) });
+  const m = await f.post(spec);
+  for (let n = 0; n < 9; n++) { await f.run(m); f.advance(61); }
+  const stalled = await f.get(m);
+  assert.equal(f.calls.length, 3);
+  assert.equal(stalled.status, 'stalled');
+  assert.equal(stalled.stallState.stallReason, 'repeated_progress_hash_3x');
+  assert.equal(stalled.steps[0].checkpointNote, sample.note);
+  assert.equal(stalled.assignment.history.length, 7);
+});

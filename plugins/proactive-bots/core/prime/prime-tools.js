@@ -1031,10 +1031,15 @@ export function createPrimeToolHandlers(services) {
       });
     },
 
-    async bot_mission_manage(args = {}) {
+    async bot_mission_manage(args = {}, { _callerContext = null } = {}) {
       const action = args.action;
+      // Agent proposals can be reviewed and scheduled by the owner only.
+      const managed = await services.features?.autonomy?.manageMission?.(args, _callerContext);
+      if (managed) return managed;
       if (action === 'create') {
-        const created = await missionSm.create({ ...(args.payload ?? {}), botId: args.botId });
+        // Never allow legacy create to overwrite an owner assignment by choosing its ID.
+        const { id, assignment, ...payload } = args.payload ?? {};
+        const created = await missionSm.create({ ...payload, botId: args.botId });
         return { action, mission: created };
       }
       if (!args.missionId) throw new ValidationError(`bot_mission_manage("${action}") requires missionId`);
@@ -1586,7 +1591,7 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
     { name: 'bot_grant_scope', description: 'Propose an elevated capability/secret/cross-bot grant (always creates L3/L4 ApprovalRequestRecord).' },
     { name: 'bot_inspect_memory', description: 'Query or propose Life Graph entries, own bot memory, or granted cross-bot memory.' },
     { name: 'bot_trigger_now', description: 'Trigger an immediate proactive bot tick (supports dryRun: true).' },
-    { name: 'bot_mission_manage', description: 'Manage H3/H4 Mission checkpoints, status transitions, Daily Plan links, and waiting_local_bridge handoffs.' },
+    { name: 'bot_mission_manage', description: 'Manage H3/H4 mission checkpoints, status and handoffs. Use action=propose_assignment, botId, payload={title,objective,successCriteria:string[],cadenceMinutes?,startAt?,deadlineAt?} to propose a durable assignment for owner activation in Today. Use ISO dates with offsets. action=list_assignments lists your own assignments. Never claim a draft is scheduled.' },
     { name: 'bot_send_to_bot', description: 'Send a scoped message from Prime or a bot to another bot.' },
     { name: 'swarm_dispatch', description: 'Dispatch bounded multi-model swarms (fan_out_research, watcher_verifier, mission_executors, sleep_consolidator, quota_failover). If bot_runtime_status reports a planner, plan_handoff proposes a plan for review with mission.objective, mission.criteria and optional mission.sourceMessageId.' },
     { name: 'bot_audit_query', description: 'Query redacted hash-chained audit logs, verify chain integrity, and explain run decisions.' },
