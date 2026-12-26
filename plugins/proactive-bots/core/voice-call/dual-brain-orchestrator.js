@@ -970,6 +970,7 @@ export class DualBrainOrchestrator {
           const permittedCandidates = candidates.filter(c => isRoutePermittedByBillingPolicy(c, policy, {
             userPinned: Boolean(c.userPinned),
           }));
+          const estimatedInput = estimateTokensFromText([systemPrompt, ...messages.map(m => m.content)].join('\n'));
           let streamedAny = false;
           let lastErr = null;
           for (const cand of permittedCandidates) {
@@ -977,7 +978,7 @@ export class DualBrainOrchestrator {
             const resv = reserveCashGuard(this.cashGuard, {
               route: cand,
               policy,
-              inputTokens: 1500,
+              inputTokens: Math.max(1500, estimatedInput),
               outputTokens: 400,
               userPinned: Boolean(cand.userPinned),
               botId: bot?.id ?? 'fleet',
@@ -995,7 +996,7 @@ export class DualBrainOrchestrator {
                 streamedAny = true;
                 await consumeDelta(delta);
               }
-              const fIn = estimateTokensFromText(systemPrompt + '\n' + String(transcript ?? ''));
+              const fIn = estimatedInput;
               const fOut = estimateTokensFromText(rawSpokenStream);
               const fUsd = streamedAny ? estimateStepUsd(cand, fIn, fOut) : 0;
               settleCashGuard(this.cashGuard, {
@@ -1206,7 +1207,7 @@ export class DualBrainOrchestrator {
           fastDraft,
           deepBrief,
           lanes: laneList,
-          hotContext,
+          hotContext, chatContext,
           signal,
           updateLane: async (laneId, patch) => {
             const target = laneList.find(l => l.id === laneId);

@@ -238,7 +238,7 @@
                 onClick:async () => {
                   const receipt = await store.sendCallControl('cancel_work');
                   if (!receipt?.ok) store.showToast(dotsText(t, 'Cancellation failed', 'Не удалось остановить задачу'), 'error');
-                } }, dotsText(t, 'Stop all', 'Остановить всё')))
+                } }, dotsText(t, 'Stop tasks', 'Остановить задачи')))
           : null,
 
         ...(call.queuedAmendments ?? []).filter((qa) => !call.transcript.some(
@@ -373,6 +373,7 @@
         partialInFlightRef.current = false;
         lastPlayedTurnIdRef.current = null;
         abortedTurnIdsRef.current.clear();
+        let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
           onVoiceResult: result => {
             if (!isCurrent()) return;
@@ -393,7 +394,7 @@
               }
               const tid = endedTurnId || lastPlayedTurnIdRef.current;
               if (tid && !meta?.interrupted) {
-                void store.sendCallControl('playback_ended', { turnId: tid });
+                void store.sendCallControl('playback_ended', { turnId: tid, playbackSeq });
               }
             }
           },
@@ -479,6 +480,7 @@
               });
               return;
             }
+            recognizing = seg.turnId;
             setAwaitingStt(ids => [...ids, seg.turnId]);
             void store.sendCallAudioChunk({
               turnId: seg.turnId,
@@ -488,6 +490,7 @@
               audioBase64: seg.audioBase64,
             }).then(result => {
               if (result?.ok === false || result?.error) showAudioError();
+              if (isCurrent()) handleUiRequest(result);
               if (isCurrent() && (result?.filtered || result?.text === '' || result?.ignored)) {
                 // Remove only this turn's stale partial, never a later final.
                 store.setState(prev => ({ ...prev, call: { ...prev.call,
@@ -496,6 +499,7 @@
                 } }));
               }
             }).catch(showAudioError).finally(() => {
+              if (recognizing === seg.turnId) recognizing = null;
               if (isCurrent()) setAwaitingStt(ids => ids.filter(id => id !== seg.turnId));
             });
           },
@@ -511,13 +515,17 @@
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
           if (store.state.call.onHold && !store.state.call.pttActive) return;
           if ((chunk?.voiceEpoch ?? 0) < (store.state.call.resumeVoiceEpoch ?? 0)) return;
-          if (pipeline.hasFloor) {
+          if (recognizing === chunk?.turnId || (recognizing && store.state.call.transcript?.some(
+            row => row.turnId === recognizing && row.role === 'user' && !row.isPartial,
+          ))) recognizing = null;
+          if (pipeline.hasFloor || recognizing) {
             interrupt(chunk?.turnId);
             return;
           }
           if (!store.state.call.voiceLocked && chunk?.engineId !== 'browser-webspeech') {
             store.setState(prev => ({ ...prev, call: { ...prev.call, voiceLocked: true } }));
           }
+          playbackSeq = chunk?.playbackSeq;
           if (chunk?.turnId) lastPlayedTurnIdRef.current = chunk.turnId;
           playback.enqueueChunk({ ...chunk, engineId: chunk?.engineId || store.state.call.ttsEngineId });
         });
@@ -634,6 +642,17 @@
         if (toChat && !failed) store.selectBot(call.botId);
       };
 
+      const handleUiRequest = result => {
+        if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
+        if (result?.uiRequest === 'review_window') {
+          if (typeof DotsDiveShare !== 'function') {
+            store.showToast(dotsText(t, 'Window sharing is unavailable.', 'Не удалось открыть выбор окна.'), 'error');
+            return;
+          }
+          store.setCallMinimized(false);
+          setSharing(true);
+        }
+      };
       if (call.voiceInChat) {
         return h('div', { className:'dots-overlay dots-call-pill', 'data-dots-theme':theme, role:'region',
           'aria-label':dotsText(t, 'Call in chat', 'Звонок в чате'), style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 24px)' } },
@@ -703,6 +722,7 @@
         const msg = fallbackText;
         setFallbackText('');
         const result = await store.sendCallText(msg);
+        if (call.callId === store.state.call.callId) handleUiRequest(result);
         if ((!result || result.ignored) && call.callId === store.state.call.callId) {
           setFallbackText(current => current || msg);
         }

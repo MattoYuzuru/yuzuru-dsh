@@ -24,6 +24,14 @@ export function parseCallCommand(value, botName = '') {
   const bare = text.replace(/[\s.,!?…]+$/u, '').replace(/(?:[\s,]+(?:пожалуйста|сейчас|спасибо|please|now|thanks)){1,3}$/iu, '');
   const direct = bare.replace(/[, ]+пожалуйста[, ]+/iu, ' ');
   if (HANGUP.test(direct)) return { kind: 'hangup' };
+  // Only surface the local controls. A transcript can never approve a window,
+  // capture a screen, choose an external chat or turn the microphone back on.
+  if (/^(?:(?:перейди|перейд[её]м|вернись|верн[её]мся|переключись|продолжим|продолжи) (?:в|на) (?:(?:этот|наш|текстовый) )?чат(?:е)?|(?:switch to|move to|continue in|go back to) (?:the |our )?(?:text )?chat)$/iu.test(direct)) {
+    return { kind: 'chat_handoff' };
+  }
+  if (/^(?:(?:посмотри|взгляни|глянь) на (?:мой )?экран|(?:покажу|показать|поделиться) (?:тебе )?экран(?:ом)?|(?:look at|check|share) (?:my |the )?screen)$/iu.test(direct)) {
+    return { kind: 'review_window' };
+  }
 
   const command = NOTE_VERB.exec(text.replace(/^([\p{L}]+),\s*/u, '$1 '));
   if (!command) return null;

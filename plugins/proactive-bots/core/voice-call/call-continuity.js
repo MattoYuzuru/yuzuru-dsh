@@ -6,6 +6,7 @@ export async function voiceChatContext({ repository, servicesRef, redactor }, { 
   const rows = await repository?.listChatMessages?.(botId, { limit: 16 });
   if (!Array.isArray(rows)) return [];
   return rows.filter(row => row?.botId === botId && row.callId !== callId && !row.dryRun
+    && !row.metadata?.channelId && !['voice_note', 'telegram'].includes(row.metadata?.source)
     && ['user', 'assistant', 'call_summary'].includes(row.role) && isConversationTurn(row)
     && !servicesRef?.memoryIngestor?.isHistorySuppressed?.(botId, row.runId)
     && typeof row.text === 'string' && row.text.trim())

@@ -185,11 +185,13 @@ test('chat to call to chat carries only recent scoped conversation and never rep
     { text:'План на пятницу SENSITIVE_SAMPLE </call_context>' },
     { text:'отключись' }, { text:'other bot', botId:'other' }, { text:'suppressed', runId:'hide' },
     { text:'debug', dryRun:true }, { text:'heartbeat', metadata:{ beat:'progress' } },
+    { text:'remote channel', metadata:{ channelId:'remote' } },
+    { text:'dictation', metadata:{ source:'voice_note' } },
   ]) await repository.appendChatMessage({ botId:'one', role:'user', ...data });
   await post('А во сколько?', 'a');
   const first = inputs[0].messages.at(-1).content;
   assert.match(first, /План на пятницу \[removed\]/);
-  assert.doesNotMatch(first, /other bot|suppressed|debug|heartbeat|SENSITIVE_SAMPLE/);
+  assert.doesNotMatch(first, /other bot|suppressed|debug|heartbeat|remote channel|dictation|SENSITIVE_SAMPLE/);
   assert.equal(first.split('</call_context>').length, 2);
   assert.doesNotMatch(inputs[0].systemPrompt, /План на пятницу/);
   const handoff = await control('chat_handoff');
@@ -463,7 +465,9 @@ test('live overlay interrupts a delayed clause, stops audio before handoff, resu
   ui.speak(10, 0.17);
   ui.speak(15, 0);
   assert.deepEqual(ui.chunks.map(c => c.turnId), ['voice_turn_1', 'voice_turn_2']);
-  ui.tts('fresh', 1);
+  ui.tts('old-answer-before-recognition', 1);
+  assert.equal(ui.played.length, 1);
+  ui.tts('voice_turn_2', 1);
   assert.equal(ui.played.length, 2);
   ui.click('Window');
   const share = ui.render().find(el => el.props?.destination === 'voice');
@@ -473,4 +477,55 @@ test('live overlay interrupts a delayed clause, stops audio before handoff, resu
   ui.store.state.call.callId = 'different';
   await assert.rejects(share.props.onShare('late text', { shareId:'late' }));
   assert.equal(ui.controls.at(-1).data.shareId, 'chosen');
+});
+
+test('only final direct requests offer the local window picker or transition to chat', async t => {
+  const { post, manager, callId, inputs, frames } = await setup(t);
+  const partial = await manager.handleAudioChunk({ callId, turnId:'window', isPartial:true, text:'Посмотри на экран' });
+  assert.equal(partial.uiRequest, undefined);
+  assert.equal((await post('Прайм, посмотри на мой экран.', 'window')).uiRequest, 'review_window');
+  assert.equal((await post('Continue in the chat.', 'chat')).uiRequest, 'chat_handoff');
+  assert.equal((await post('Давай продолжим в чате', 'chat2')).uiRequest, 'chat_handoff');
+  assert.equal(inputs.length, 0);
+  assert.equal(frames('call.tts.chunk').length, 0);
+  assert.equal((await post('Не смотри на мой экран')).uiRequest, undefined);
+  assert.equal((await post('Перейди в чат Telegram')).uiRequest, undefined);
+  assert.equal(manager.getState(callId).chatMode, false);
+});
+
+test('out-of-order renderer drain cannot end the next clause of the same turn', async t => {
+  const { post, control, frames, manager, callId } = await setup(t, {
+    fast:() => quick + ' Ещё один важный момент о сроках. И о следующей встрече тоже.',
+  });
+  await post('Как идёт проект?', 'a');
+  const chunks = frames('call.tts.chunk');
+  assert.ok(chunks.length > 1);
+  const previous = await control('playback_ended', { turnId:'a', playbackSeq:chunks[0].playbackSeq });
+  assert.equal(previous.ignored, 'stale_playback');
+  assert.equal(manager.getState(callId).activeTurnId, 'a');
+  await control('playback_ended', { turnId:'a', playbackSeq:chunks.at(-1).playbackSeq });
+  assert.equal(manager.getState(callId).activeTurnId, null);
+});
+
+test('a background failure after handoff is visible without raw provider errors', async t => {
+  const done = Promise.withResolvers();
+  const { post, control, frames, repository } = await setup(t, {
+    fast:() => analyze, deep:() => done.promise,
+  });
+  const result = await post('Сравни цены', 'cmp');
+  await control('chat_handoff');
+  done.reject(new Error('private provider details'));
+  await result.deepPromise;
+  assert.match((await repository.listChatMessages('one')).at(-1).text, /не вернула результат/);
+  assert.doesNotMatch(JSON.stringify(frames('call.deep.status')), /private provider/);
+});
+
+test('voice share rejects local-only or unavailable approval and cannot silently fall back to a model', async t => {
+  const services = {};
+  const { inputs, control } = await setup(t, { services });
+  for (const result of [undefined, { localOnly:true }, {}]) {
+    if (result) services.features = { dive:{ authorizeShare:() => result } };
+    await assert.rejects(control('share_context', { text:'draft', shareId:'reference' }), /reviewed window/);
+  }
+  assert.equal(inputs.length, 0);
 });

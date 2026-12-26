@@ -651,6 +651,7 @@ export class CallSessionManager {
       playbackAbort: new AbortController(),
       speechUntil: 0,
       speechSeq: 0,
+      playbackSeq: 0,
       deepLanes: new Map(),
       voiceEpoch: 0,
       inputEpoch: 0,
@@ -839,7 +840,7 @@ export class CallSessionManager {
         chime: Boolean(chime && chunk.chunkIndex === 0),
         isAmendment,
         ...(amendmentId ? { amendmentId } : {}),
-        ...chunk, voiceEpoch: epoch,
+        ...chunk, voiceEpoch: epoch, playbackSeq: ++session.playbackSeq,
         ...(session.ttsRouter.localOnly ? { localOnly: true } : {}),
         ...(session.turnStartMs != null && session.activeTurnId === turnId && !session.audioStarted
           ? { ttfaMs: Math.max(0, this.clock().getTime() - session.turnStartMs) } : {}),
@@ -858,7 +859,8 @@ export class CallSessionManager {
     const ac = new AbortController();
     session.activeFastController?.abort();
     session.activeFastController = ac;
-    const amendTurnId = `${amendment.turnId}:amendment`;
+    const baseId = `${amendment.turnId}:amendment`;
+    const amendTurnId = session.bargeInCommittedTurns.has(baseId) ? createPrefixedId('replay') : baseId;
     session.activeTurnId = amendTurnId;
     session.activeTurnSpokenText = cleanText;
     this.bargeInLedger.registerTurn({ callId: session.callId, turnId: amendTurnId, fullText: cleanText });
@@ -993,7 +995,8 @@ export class CallSessionManager {
           spokenAmendment: deepResult.spokenAmendment,
           visualCard: deepResult.visualCard,
           lanesSummary: deepResult.lanesSummary,
-          callState: session.chatMode || session.speechUntil > this.clock().getTime() ? 'USER_SPEAKING' : session.state,
+          callState: session.chatMode || session.speechUntil > this.clock().getTime() ||
+            session.inFlightFinalTurns.size > 0 ? 'USER_SPEAKING' : session.state,
           silentMs,
           currentTurnIndex: session.turnIndex,
         });
@@ -1031,6 +1034,10 @@ export class CallSessionManager {
           });
         }
 
+        if (session.deepLanes.size) {
+          this._emit('call.deep.status', { callId: session.callId, turnId, state: 'running',
+            lanes: [...session.deepLanes.values()].flat() });
+        }
         if (session.chatMode) await this._publishHandoff(session);
         if (decision.action === 'speak_now') {
           await this._speakAmendment(session, decision.amendment, { chime: Boolean(decision.chime) });
@@ -1049,13 +1056,23 @@ export class CallSessionManager {
         return { deepResult, decision };
       } catch (error) {
         if (!deepAc.signal.aborted && session.state !== CALL_STATES.ENDED) {
+          session.deepLanes.delete(turnId);
+          if (session.fullTranscript.some(row => row.turnId === turnId + ':amendment')) {
+            // The result was delivered. A voice outage is not a failed task.
+            session.ttsUnavailable = true;
+            this._emit('call.tts.unavailable', { callId: session.callId, turnId });
+            return null;
+          }
+          const failure = session.language === 'en'
+            ? 'The background task returned no result. Ask me to retry or check it in chat.'
+            : 'Фоновая задача не вернула результат. Попросите повторить запрос или проверьте его в чате.';
           this._emit('call.deep.status', {
-            callId: session.callId,
-            turnId,
-            state: 'failed',
-            error: String(error?.message ?? error).slice(0, 180),
-            lanes: [],
+            callId: session.callId, turnId, state: 'failed', error: failure,
+            lanes: [...session.deepLanes.values()].flat(),
           });
+          session.fullTranscript.push({ role: 'assistant', text: failure, turnId: turnId + ':failed', ts: this.clock().toISOString() });
+          this._emit('call.fast.delta', { callId: session.callId, turnId: turnId + ':failed', fullText: failure, done: true });
+          if (session.chatMode) await this._publishHandoff(session);
         }
         return null;
       } finally {
@@ -1293,6 +1310,11 @@ export class CallSessionManager {
     const command = parseCallCommand(transcript, session.bot?.name);
     if (command) {
       session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, callCommand: true, ts: this.clock().toISOString() });
+      if (command.kind === 'review_window' || command.kind === 'chat_handoff') {
+        session.activeTurnId = null;
+        if (!session.held) this._setState(session, CALL_STATES.LISTENING);
+        return { callId, turnId: finalTurnId, uiRequest: command.kind };
+      }
       if (command.kind === 'hangup') {
         this._emit('call.ending', { callId, reason: 'voice_hangup' });
         await this.endCall(callId, { reason: 'voice_hangup' });
@@ -2020,6 +2042,12 @@ export class CallSessionManager {
     }
 
     if (action === 'playback_ended') {
+      // A receipt can cross the next clause in transit. Only the newest
+      // playable chunk drains the turn. Older renderers omit this counter.
+      if ((params.turnId && params.turnId !== session.activeTurnId)
+        || (params.playbackSeq !== undefined && params.playbackSeq !== session.playbackSeq)) {
+        return { ok: true, action, ignored: 'stale_playback' };
+      }
       session.lastBotPlaybackEndedAtMs = this.clock().getTime();
       const turnId = params.turnId || session.activeTurnId;
       if (turnId && turnId === session.activeTurnId) {
