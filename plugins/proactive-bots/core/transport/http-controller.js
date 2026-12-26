@@ -432,6 +432,14 @@ export class ProactiveBotsHttpController {
         }
         const localCommand = isLocalSurfaceCommand(body.promptOverride);
         const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
+        const scrub = this.services.redactor?.scrubString?.bind(this.services.redactor);
+        if (scrub && body.promptOverride && scrub(body.promptOverride) !== body.promptOverride) {
+          if (localCommand) body.promptOverride = body.promptOverride.split(/\s/u)[0];
+          else throw new PolicyDeniedError(/[А-Яа-яЁё]/u.test(body.promptOverride)
+            ? 'В сообщении обнаружен секрет. Уберите его и откройте защищённый ввод в настройках доступа.'
+            : 'A secret was detected. Remove it and use the protected input in Access settings.');
+        }
+        if (replyTo && scrub && scrub(replyTo.quote) !== replyTo.quote) throw new PolicyDeniedError('Remove secrets from the quote');
         if (!share && !localCommand && !trustedAttachments.length && isTaskStatus(body.promptOverride)) {
           // Return a synchronous chat pair even for async clients. No typing or idle event
           // from this exchange should replace an unrelated task's running indicator.

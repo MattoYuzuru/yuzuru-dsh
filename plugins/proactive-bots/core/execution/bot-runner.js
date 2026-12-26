@@ -1830,6 +1830,12 @@ export class BotRunner {
   }) {
     const startMs = Date.now();
     const startEpoch = this.servicesRef?.resetEpoch ?? 0;
+    if (promptOverride && this.redactor?.scrubString) {
+      const cleaned = this.redactor.scrubString(promptOverride);
+      if (cleaned !== promptOverride) promptOverride = isLocalSurfaceCommand(promptOverride)
+        ? promptOverride.trim().split(/\s/u)[0] : cleaned;
+      if (replyTo?.quote) replyTo = { ...replyTo, quote: this.redactor.scrubString(replyTo.quote) };
+    }
     const runId = externalRunId || createRunId();
     let effectiveDryRun = dryRun === true || bot.governance?.defaultMode === 'dry_run';
     // Internal channels cannot grant authority. Policy is rechecked at the worker.
@@ -1969,7 +1975,10 @@ export class BotRunner {
       const safeAttachments = trustedAttachments.map(sanitizeAttachmentMeta).filter(Boolean);
       // A failed response may never reach the ingestor. Suppress the pair before
       // appending the user row so the next request cannot accidentally see it.
-      if (isDirectUser && shouldSkipMemory(prompt)) {
+      // Telegram's adapter already strips registered values before this
+      // boundary. A redaction marker alone doesn't opt out of paired history.
+      const privacyText = remoteChannel ? prompt.replace(/\[REDACTED(?::[^\]]+)?\]/gu, '…') : prompt;
+      if (isDirectUser && shouldSkipMemory(privacyText)) {
         this.servicesRef?.sqliteStore?.suppressHistory?.(bot.id, runId);
       }
       const sourceTaint = Boolean(restricted || externalTaint || trustedAttachments.length > 0 || triggerKind === 'event_bus');

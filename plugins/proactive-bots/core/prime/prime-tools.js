@@ -1537,6 +1537,13 @@ export function createPrimeToolHandlers(services) {
         });
         return { action, group: res.group, ackMessage: res.ackMessage };
       }
+      // Owner controls remain available through the UI. A model must not
+      // mutate an opt-out run or recover its contents via a mutation result.
+      const groups = laneManager.listGroups(args.botId ?? null);
+      const target = args.groupId ? groups.find(g => g.groupId === args.groupId) : laneManager.getActiveGroup?.(args.botId ?? null);
+      if (target?.privateHistory || (action === 'cancel_all' && groups.some(g => g.privateHistory && g.status === 'running'))) {
+        throw new PolicyDeniedError('Private task. Manage it in Dots.');
+      }
       if (action === 'steer') {
         return await laneManager.steer({
           botId: args.botId ?? null,
