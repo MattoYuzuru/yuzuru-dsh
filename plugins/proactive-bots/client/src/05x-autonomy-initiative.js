@@ -1,0 +1,176 @@
+    const dotsInitiativeCss = `
+      .dots-initiative { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+      .dots-initiative .di-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+      .dots-initiative .di-row > strong { flex:1 1 98px; min-width:0; }
+      .dots-initiative .di-row > select { width:auto; max-width:100%; min-width:0; flex:0 1 auto; }
+      .dots-initiative .di-item { display:grid; gap:6px; min-width:0; }
+      .dots-initiative .di-item + .di-item { border-block-start:1px solid var(--dsw-alias-border-l1); padding-block-start:10px; }
+      .dots-initiative .di-title { display:flex; gap:6px; align-items:center; color:var(--dots-accent-text); }
+    `;
+
+    function useDotsInitiative({ store, snap, t, botId }, today) {
+      const [data, setData] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [refresh, setRefresh] = useState(0);
+      const generation = useRef(0);
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const url = '/api/proactive-bots/autonomy';
+      const assignments = today ? (snap.missions || []).filter(m => m.assignment && (!botId || m.botId === botId)) : [];
+      const stamp = JSON.stringify([botId, snap.globalPaused, snap.pausedBots, snap.initiativeRevision,
+        (snap.bots || []).map(b => [b.id, b.status, b.revision]), assignments.map(m => [m.id, m.status, m.revision])]);
+      const enabled = today && data?.profiles?.some(p => p.style !== 'off' && !p.suspended);
+      useEffect(() => {
+        if (!enabled) return;
+        const timer = setInterval(() => {
+          if (typeof document === 'undefined' || !document.hidden) setRefresh(n => n + 1);
+        }, 60000);
+        return () => clearInterval(timer);
+      }, [enabled]);
+      useEffect(() => {
+        const id = ++generation.current;
+        if (!store?.api || (today && (!assignments.length || snap.globalPaused))) {
+          setData(null);
+          return;
+        }
+        const path = url + '?area=initiative' + (today ? '&view=today' : '')
+          + (botId ? '&botId=' + encodeURIComponent(botId) : '');
+        store.api(path).then(result => {
+          if (id !== generation.current) return;
+          setData(result?.available ? result : null);
+          setError(old => result?.available ? (old === 'read' ? '' : old) : 'read');
+        }).catch(() => {
+          if (id === generation.current) { setData(null); setError('read'); }
+        });
+        return () => { ++generation.current; };
+      }, [store, stamp, refresh]);
+      const save = async (profile, change) => {
+        if (busy) return;
+        setBusy(true);
+        setError('');
+        try {
+          const result = await store.api(url, { method: 'POST', body: {
+            area: 'initiative', botId: profile.botId, version: profile.version, ...change,
+          } });
+          if (!result?.saved) throw new Error();
+          if (store.setState) store.setState(prev => ({ ...prev, initiativeRevision: (prev.initiativeRevision || 0) + 1 }));
+          else setRefresh(n => n + 1);
+        } catch (e) {
+          setError(e?.status === 409 ? 'stale' : 'write');
+          setRefresh(n => n + 1);
+        } finally { setBusy(false); }
+      };
+      const status = error ? h('div', { role: 'status', className: 'di-row dots-hint' },
+        error === 'stale' ? tr('This changed. Check the latest version.', 'Данные изменились. Проверьте новую версию.')
+          : error === 'write' ? tr('Could not save your choice.', 'Не удалось сохранить выбор.')
+          : tr('Suggestions unavailable.', 'Подсказки недоступны.'),
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => { setError(''); setRefresh(n => n + 1); } },
+          tr('Refresh', 'Обновить'))) : null;
+      return { data, assignments, save, busy, tr, status };
+    }
+
+    function DotsInitiative({ store, snap, t }) {
+      const { data, save, busy, tr, status } = useDotsInitiative({ store, snap, t }, false);
+      const styles = {
+        off: tr('No suggestions', 'Без подсказок'),
+        reserved: tr('Remind · 24 h', 'Напомнить · 24 ч'),
+        balanced: tr('Flag risks · 3 days', 'Показать риски · 3 дня'),
+        assertive: tr('Anticipate · 7 days', 'Предвидеть · 7 дней'),
+        prepare: tr('Prepare a plan · 7 days', 'Подготовить план · 7 дней'),
+      };
+      return h('section', { className: 'dots-initiative' }, h('style', null, dotsInitiativeCss),
+        h('strong', null, tr('Assignment suggestions', 'Подсказки по поручениям')),
+        h('div', { className: 'dots-hint' }, tr(
+          'Choose how far ahead each Dot looks in Today. All enabled levels flag blocked work and schedules that cannot fit. No new permissions, runs or notifications.',
+          'Выберите, за сколько до срока показать подсказку в «Сегодня». На любом включённом уровне бот также отмечает препятствия и нехватку времени по расписанию. Права, запуски и уведомления не меняются.')),
+        status,
+        ...(data?.profiles || []).map(p => {
+          const name = snap.bots?.find(b => b.id === p.botId)?.name || p.botId;
+          return h('div', { key: p.botId, className: 'di-item' },
+            h('label', { className: 'di-row' }, h('strong', null, name),
+              h('select', { className: 'dots-select', value: p.style, disabled: busy,
+                onChange: ev => void save(p, { action: 'set_style', style: ev.target.value }) },
+                ...Object.entries(styles).map(([id, label]) => h('option', { key: id, value: id }, label)))),
+            p.suspended ? h('div', { className: 'dots-hint' }, tr('Suggestions paused', 'Подсказки на паузе')) : null,
+            p.style === 'off' && p.suggested ? h('div', { className: 'dots-hint' }, tr('Profile preference · ', 'Стиль в профиле · ') + styles[p.suggested])
+              : p.style === 'prepare' ? h('div', { className: 'dots-hint' }, tr(
+                'Also drafts a local timeline and review checklist on assignment updates. Nothing is sent or rescheduled.',
+                'При изменении поручения бот сам подготовит план и список для проверки на этом устройстве. Ничего не отправит и не перенесёт.'))
+              : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
+                ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
+                : tr('Also flags a tight schedule and coinciding deadlines.', 'Также показывает малый запас времени и совпадающие сроки.')) : null,
+            p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
+              type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
+              onClick: () => void save(p, { action: 'restore' }) },
+              tr('Restore hidden suggestions', 'Вернуть скрытые подсказки'))) : null);
+        }));
+    }
+
+    function dotsForecastText(card, tr, t) {
+      const when = iso => formatDateTime(iso, t);
+      switch (card.reason) {
+        case 'plan': return tr('A draft plan is ready. Check the order of steps.', 'План готов. Проверьте порядок шагов.');
+        case 'approval': return tr('Review the pending approval to unblock the next step.', 'Проверьте запрос на подтверждение. Следующий шаг ждёт вашего решения.');
+        case 'bridge': return tr('Check the local connection before the next step.', 'Для следующего шага проверьте подключение к компьютеру.');
+        case 'blocked': return tr('Review the last result before resuming the assignment.', 'Проверьте последний результат, прежде чем продолжать поручение.');
+        case 'review': return tr('All steps are ready for review. Check the result before closing.', 'Все шаги готовы к проверке. Сверьте результат перед завершением.');
+        case 'cadence': case 'tight': {
+          const last = when(card.earliestLastStepAt);
+          return tr(
+            `With ${card.remaining} steps left and ${card.cadenceMinutes} min between steps, the last can start no earlier than ${last}. `,
+            `Осталось шагов — ${card.remaining}. При интервале ${card.cadenceMinutes} мин последний начнётся не раньше ${last}. `)
+            + (card.reason === 'cadence'
+              ? tr('Check the schedule or start earlier.', 'Проверьте расписание или начните раньше.')
+              : tr('There is less than one interval to spare.', 'В запасе меньше одного интервала.'));
+        }
+        case 'overlap': return tr(`${card.concurrent} assignments share this deadline. Decide which goes first.`,
+          `Срок совпадает у ${card.concurrent} поручений. Решите, какое выполнить первым.`);
+        default: return tr(`Check the next step before the deadline. ${card.remaining} remaining.`,
+          `Проверьте следующий шаг до срока. Осталось шагов — ${card.remaining}.`);
+      }
+    }
+
+    function dotsInitiativeDraft(draft, mission, tr, t) {
+      if (!draft) return null;
+      const title = index => mission.steps?.[index]?.title || tr('Step ', 'Шаг ') + (index + 1);
+      return h('details', { className: 'dots-details' },
+        h('summary', null, tr('Draft plan and review', 'План и проверка')),
+        draft.plan.length && mission.deadlineAt ? h('div', { className: 'dots-hint' }, tr(
+          'Latest start limits at the current interval. Allow extra time for each step. The schedule has not changed.',
+          'Начать нужно раньше указанных дат при текущем интервале. Заложите время на сами шаги. Расписание не изменилось.')) : null,
+        draft.plan.length ? h('ol', null, ...draft.plan.map(row => h('li', { key: row.index },
+          title(row.index), row.beforeAt ? tr(' · before ', ' · до ') + formatDateTime(row.beforeAt, t) : null))) : null,
+        draft.review.length ? h('strong', null, tr('Check the results', 'Проверить результаты')) : null,
+        draft.review.length ? h('ul', null, ...draft.review.map(row => h('li', { key: row.index },
+          title(row.index), row.references ? tr(' · references ', ' · ссылок ') + row.references : tr(' · no links attached', ' · без ссылок')))) : null);
+    }
+
+    function DotsAnticipation(props) {
+      const { t, snap } = props;
+      const { data, assignments, save, busy, tr, status } = useDotsInitiative(props, true);
+      if (snap.globalPaused || !assignments.length || (!data && !status)) return null;
+      const cards = (data?.items || []).flatMap(card => {
+        const mission = assignments.find(m => m.botId === card.botId && m.id === card.missionId && m.revision === card.revision);
+        const profile = data.profiles.find(p => p.botId === card.botId);
+        if (!mission || !profile || profile.suspended || snap.pausedBots?.includes(card.botId)
+            || snap.bots?.find(b => b.id === card.botId)?.status !== 'active') return [];
+        return [h('article', { key: card.key, className: 'di-item' },
+          h('div', { className: 'di-row' }, h('strong', null, mission.title),
+            card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t)) : null),
+          h('div', null, dotsForecastText(card, tr, t)),
+          dotsInitiativeDraft(card.draft, mission, tr, t),
+          h('div', { className: 'di-row' },
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
+              const row = document.getElementById('dots-assignment-' + card.missionId);
+              row?.scrollIntoView?.({ block: 'center' });
+              row?.focus?.({ preventScroll: true });
+            } }, tr('Go to assignment', 'К поручению')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
+              onClick: () => void save(profile, { action: 'hide', key: card.key }) },
+              tr('Hide until it changes', 'Скрыть до изменений'))))];
+      });
+      if (!cards.length && !status) return null;
+      return h('section', { className: 'dots-initiative dots-card' }, h('style', null, dotsInitiativeCss),
+        h('strong', { className: 'di-title' }, h(SmallIcon, { kind: 'sparkles' }), tr('Looking ahead', 'На что обратить внимание')),
+        status, ...cards);
+    }
