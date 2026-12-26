@@ -191,6 +191,7 @@ export function createLocalAdapter(services, overrides = {}) {
           await progress(photo ? 'Подготавливаю фото…' : 'Распознаю речь…');
           const prepared = await prepareMedia(services, media, bot.id, signal);
           signal.throwIfAborted();
+          options.onStage?.('prepared');
           attachments = prepared.attachments ?? [];
           transcript = prepared.transcript && clean(prepared.transcript);
           if (media.kind === 'video_note') {

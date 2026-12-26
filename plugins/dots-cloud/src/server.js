@@ -180,6 +180,8 @@ export function createDotsCloudServer(opts = {}) {
         }
       }
       telegramRemote = new TelegramRemote({
+        speechTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 125_000 : 50_000,
+        taskTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 220_000 : 180_000,
         ...opts.telegramRemoteOverrides,
         token, ownerId, mode: 'cloud',
         scrub: text => vault.redactor.redactString(text),

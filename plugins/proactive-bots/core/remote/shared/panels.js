@@ -29,6 +29,7 @@ export function commands(mode) {
 const errors = {
   paused: 'Сейчас пауза. Проверьте настройки Dots или выберите другого собеседника.',
   transcription: 'Не удалось распознать речь. Проверьте настройки распознавания или пришлите текст.',
+  speech_timeout: 'Распознавание заняло слишком много времени. Отправьте короткую запись или попробуйте ещё раз.',
   vision: 'Эта модель не может прочитать фото. Выберите модель с поддержкой изображений.',
   media: 'Пришлите фото до 4 МБ, голосовое или кружок до 12 МБ и до 3 минут.',
   budget: 'Лимит расходов исчерпан. Проверьте бюджет Dots или выберите другую модель.',
@@ -46,7 +47,7 @@ export function problem(code) {
 }
 
 const levels = {
-  auto: 'Авто', minimal: 'Минимальная', low: 'Низкая', medium: 'Средняя',
+  auto: 'Авто', off: 'Выключено', minimal: 'Минимальная', low: 'Низкая', medium: 'Средняя',
   high: 'Высокая', xhigh: 'Очень высокая', max: 'Максимальная', none: 'Без рассуждения',
 };
 function level(id) {
@@ -57,7 +58,7 @@ export function titleFor(entries, id, fallback) {
   return clip(entries?.find(e => e.id === id)?.title || id || fallback);
 }
 
-export function panel({ action, page = 0, view, mode, job, button, notice, history }) {
+export function panel({ action, page = 0, view, mode, job, queued, button, notice, history }) {
   const { bots, botId, models, modelId, effort, paused } = view;
   const current = models.find(m => m.id === modelId);
   const name = html(titleFor(bots, botId, 'Собеседник не выбран'));
@@ -67,7 +68,7 @@ export function panel({ action, page = 0, view, mode, job, button, notice, histo
   const rows = [];
   const go = (label, action, style) => button(label, { action }, style);
   const back = () => rows.push([go('‹ В меню', 'status')]);
-  const stop = () => job && rows.push([button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger')]);
+  const stop = () => job && rows.push([button(queued ? 'Остановить всё' : 'Остановить ответ', { action: 'cancel', job: job.id }, 'danger')]);
 
   if (notice) lines.push(html(notice), '');
   if (action === 'disconnect') {
@@ -107,6 +108,7 @@ export function panel({ action, page = 0, view, mode, job, button, notice, histo
       'Отправьте вопрос или фото с подписью. Голосовые и кружки я сначала расшифрую.',
       '', '<b>Выбор</b>   /bots · /model · /effort',
       '<b>Диалог</b>   /history · /cancel',
+      'Можно отправить ещё три сообщения подряд. Команда /cancel остановит ответ и очистит очередь.',
       '<b>Доступ</b>   /status · /disconnect', '',
       'Фото до 4 МБ. Голосовые и кружки до 12 МБ и 3 минут. Для медиа нужны настроенные модели.', '',
       'Не отправляйте пароли или ключи. Сообщения проходят через Telegram и выбранные сервисы Dots.');
@@ -116,6 +118,7 @@ export function panel({ action, page = 0, view, mode, job, button, notice, histo
     lines.push(`<b>${where}</b>  ·  ${state}`, '', `<b>${name}</b>`,
       model + (effort && effort !== 'auto' ? '  ·  ' + html(level(effort)) : ''));
     if (view.detail) lines.push(html(clip(view.detail, 290)));
+    if (queued) lines.push('В очереди · ' + queued + ' из 3');
     if (action === 'start') lines.push('', 'Напишите вопрос, пришлите фото, голосовое или кружок.');
     stop();
     rows.push([go('Собеседник', 'bots', 'primary'), go('Модель', 'model')]);

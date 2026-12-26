@@ -106,7 +106,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
       if (job && job.requestId === requestId) job.controller.abort()
     },
 
-    async ask({ botId, modelId, effort, text, media, signal, channelId, requestId, onProgress }) {
+    async ask({ botId, modelId, effort, text, media, signal, channelId, requestId, onProgress, onStage }) {
       assertActive(botId)
       const key = historyKey(botId, channelId)
       if (active.has(botId)) fail('unavailable')
@@ -141,11 +141,13 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
             ? await transcribeLocally(local, media, combined)
             : await llmClient.completeRemote({ ...request, routeId, audio: media })
           transcript = clean(speech).slice(0, 12000)
+          onStage?.('prepared')
         }
         authorize()
         let frames = [], mediaNote
         if (media?.kind === 'video_note' && options.videoFrames === true) {
           if (route.vision === true) {
+            await onProgress?.('Подготавливаю кадры…')
             try {
               const samples = await extractFrames({
                 bytes: media.bytes, duration: media.duration, signal: combined,
@@ -168,6 +170,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config }) 
           recentTurns: recent.map(m => ({ role: m.role, content: m.text })),
           userPrompt: prompt.slice(0, 16384),
         })
+        await onProgress?.('Готовлю ответ…')
         const answer = clean(await llmClient.completeRemote({
           ...request, routeId: route.id, messages, effort, photo, frames,
         })).slice(0, 16000)

@@ -365,3 +365,129 @@ test('user frame consent is explicit, persistent and revocable independently of 
   await next(video(), /audio only/)
   assert.deepEqual(flags, [true, false])
 })
+
+test('cold STT has a hard deadline; queued photo and next question run once; retry requires a fresh owner click', async t => {
+  const calls = [];
+  let active = 0, peak = 0, interrupted = false;
+  const { api, connect, make, next, get, click } = await fixture(t, {
+    progressMs: 120, speechTimeoutMs: 1300,
+    adapter: adapter(async ({ text, media, signal, onProgress, onStage }) => {
+      active++;
+      peak = Math.max(peak, active);
+      const item = media?.kind || text;
+      calls.push(item);
+      try {
+        if (item === 'voice' && calls.length === 1) {
+          await new Promise(resolve => signal.addEventListener('abort', () => { interrupted = true; resolve(); }, { once: true }));
+          return { text: 'late result' };
+        }
+        onStage('prepared');
+        await onProgress('Запрос модели…');
+        await sleep(180);
+        return { text: 'done ' + item };
+      } finally { active--; }
+    }),
+  });
+  await connect();
+  api.files.set('v', { path: 'voice/abc.oga', bytes: Buffer.from('OggS-example') });
+  api.files.set('p', { path: 'photo/example.jpg', bytes: Buffer.from([255, 216, 255, 0]) });
+  const first = make(undefined, { voice: { file_id: 'v', duration: 5 } });
+  const photo = make(undefined, { photo: [{ file_id: 'p' }] });
+  api.queue.push(first, photo, photo, make('reply'));
+  const repeated = make('duplicate', { message_id: photo.message.message_id });
+  api.queue.push(repeated);
+  await until(async () => (await get()).queued === 2);
+  assert.equal(api.log.filter(row => row.method === 'getFile').length, 1);
+  const retry = await until(() => api.out.find(m => m.text.includes('Распознавание заняло')));
+  assert.ok(interrupted);
+  assert.ok(api.out.some(m => /Распознаю речь.*1 с/.test(m.text)));
+  assert.ok(api.out.some(m => /В очереди · 2/.test(m.text)));
+  await until(() => api.out.some(m => m.text.includes('done reply')));
+  await until(async () => !(await get()).running);
+  assert.deepEqual(calls, ['voice', 'photo', 'reply']);
+  assert.equal(peak, 1);
+  assert.ok(!JSON.stringify(api.out).includes('late result'));
+  const q = api.out.find(m => m.reply_parameters?.message_id === photo.message.message_id);
+  assert.ok(api.out.some(m => m.message_id === q.message_id && m.text.includes('done photo')));
+  const wrong = click(retry, 'Повторить');
+  wrong.callback_query.from.id++;
+  api.queue.push(wrong);
+  await next(make('/status'));
+  assert.equal(calls.length, 3);
+  const repeat = click(retry, 'Повторить');
+  api.queue.push(repeat, click(retry, 'Повторить'));
+  await until(() => api.out.some(m => m.text.includes('done voice')));
+  await until(async () => !(await get()).running);
+  assert.deepEqual(calls, ['voice', 'photo', 'reply', 'voice']);
+  assert.ok(api.out.some(m => m.text.includes('Запрос модели')));
+});
+
+test('queue is bounded and individually removable. /cancel stops everything and restart never replays requests', async t => {
+  const calls = [], stops = [];
+  const { api, connect, make, next, get, click, restart } = await fixture(t, {
+    adapter: adapter(async ({ text, signal }) => {
+      calls.push(text);
+      if (text.startsWith('long')) {
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        stops.push(text);
+      }
+      return { text: 'done ' + text };
+    }),
+  });
+  await connect();
+  await next(make('long one'));
+  await until(() => calls.length === 1);
+  api.queue.push(make('a'), make('b'), make('c'), make('overflow'));
+  const full = await until(() => api.out.find(m => m.text.includes('Очередь заполнена')));
+  assert.equal((await get()).queued, 3);
+  const queued = api.out.find(m => m.text.includes('В очереди · 2'));
+  await next(click(queued, 'Убрать'), /убрано/);
+  assert.equal((await get()).queued, 2);
+  await next(make('/cancel'), /остановлен/);
+  await until(async () => !(await get()).running);
+  assert.equal((await get()).queued, 0);
+  assert.deepEqual(calls, ['long one']);
+  await next(click(full, 'Повторить'), /устарел/);
+  const running = make('long two');
+  const pending = make('not after restart');
+  api.queue.push(running, pending);
+  await until(async () => calls.length === 2 && (await get()).queued === 1);
+  await restart();
+  await until(async () => (await get()).connected);
+  api.queue.push(running, pending, make('duplicate', { message_id: pending.message.message_id }));
+  await next(make('/status'), /не повторяю прерванные запросы \(2\)/);
+  assert.deepEqual(calls, ['long one', 'long two']);
+  assert.deepEqual(stops, ['long one', 'long two']);
+  assert.equal((await get()).queued, 0);
+});
+
+test('queued media is blocked before download when permissions change. Retry cannot cross a different model selection', async t => {
+  let paused = false;
+  let modelId = 'm';
+  const gate = Promise.withResolvers();
+  let called = 0;
+  const worker = adapter(async ({ text }) => {
+    called++;
+    if (text === 'bad') throw Object.assign(new Error('invalid'), { code: 'unavailable' });
+    await gate.promise;
+    return { text: 'late' };
+  });
+  const original = worker.describe;
+  worker.describe = async () => ({ ...await original(), paused, modelId });
+  const { api, connect, make, next, get, click } = await fixture(t, { adapter: worker });
+  await connect();
+  const fail = await next(make('bad'), /Повтор может/);
+  modelId = 'different';
+  await next(click(fail, 'Повторить'), /устарел/);
+  assert.equal(called, 1);
+  modelId = 'm';
+  api.queue.push(make('long'), make(undefined, { voice: { file_id: 'secret', duration: 1 } }));
+  await until(async () => called === 2 && (await get()).queued === 1);
+  paused = true;
+  gate.resolve();
+  await until(async () => !(await get()).running);
+  assert.equal(called, 2);
+  assert.ok(!api.log.some(row => row.method === 'getFile'));
+  assert.equal(api.out.filter(m => m.text.includes('Сейчас пауза')).length, 2);
+  assert.ok(!api.out.some(m => m.text.includes('late')));
+});

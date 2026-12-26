@@ -12,6 +12,22 @@ const errCode = error => typeof error?.code === 'string' ? error.code : 'failed'
 const now = () => Date.now();
 const emptyView = { bots: [], models: [], paused: true };
 const selection = view => ({ botId: view.botId, modelId: view.modelId, effort: view.effort });
+const sameChoice = (a, b) => a.botId === b.botId && a.modelId === b.modelId && a.effort === b.effort;
+const mediaRef = value => value && ({
+  file_id: value.file_id, file_size: value.file_size, width: value.width, height: value.height, duration: value.duration,
+});
+const receipt = msg => ({
+  messageId: msg.message_id, photo: msg.photo?.map(mediaRef), voice: mediaRef(msg.voice), video_note: mediaRef(msg.video_note),
+});
+
+async function cancellable(signal, work) {
+  signal.throwIfAborted();
+  const stop = Promise.withResolvers();
+  const abort = () => stop.reject(failure('stopped'));
+  signal.addEventListener('abort', abort, { once: true });
+  try { return await Promise.race([work(), stop.promise]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
 const sameCommands = (a, b) => Array.isArray(a) && a.length === b.length
   && a.every((row, i) => row.command === b[i].command && row.description === b[i].description);
 
@@ -22,6 +38,8 @@ export class TelegramRemote {
   #life = new AbortController();
   #running;
   #job;
+  #waiting = [];
+  #retries = new Map();
   #buttons = new Map();
   #verified = false;
   #connected = false;
@@ -41,6 +59,8 @@ export class TelegramRemote {
     this.now = nowFn;
     this.claimDelayMs = claimDelayMs;
     this.taskTimeoutMs = taskTimeoutMs;
+    this.speechTimeoutMs = options.speechTimeoutMs ?? 45_000;
+    this.progressMs = options.progressMs ?? 12_000;
     this.onPair = onPair;
     this.onRevoke = onRevoke;
     this.videoFrames = options.videoFrames;
@@ -60,7 +80,7 @@ export class TelegramRemote {
     return {
       enabled: !this.#record.revoked, connected: this.#connected, mode: this.mode,
       ownerId: this.ownerId || null, username: this.username, error: this.#error,
-      running: Boolean(this.#job), lastPollAt: this.#lastPoll || null,
+      running: Boolean(this.#job), queued: this.#waiting.length, lastPollAt: this.#lastPoll || null,
       lastContactAt: this.#lastContact || this.#record.contact || null,
       interrupted: Boolean(this.#record.inFlight && !this.#job),
       ...selection(this.#record.selection),
@@ -158,6 +178,9 @@ export class TelegramRemote {
   }
 
   #abortJob() {
+    this.#waiting = [];
+    for (const entry of this.#retries.values()) clearTimeout(entry.timer);
+    this.#retries.clear();
     const job = this.#job;
     if (!job || job.controller.signal.aborted) return;
     job.controller.abort();
@@ -199,8 +222,10 @@ export class TelegramRemote {
     }
     if (String(sender.id) !== this.ownerId) return;
     if (cb && (typeof cb.id !== 'string' || String(msg.from?.id) !== this.#api.id || !msg.from.is_bot)) return;
+    const seen = this.#record.received || [];
+    if (!cb && seen.includes(msg.message_id)) return;
     this.#lastContact = this.now();
-    this.#save({ contact: this.#lastContact });
+    this.#save({ contact: this.#lastContact, ...(!cb && { received: [...seen.slice(-63), msg.message_id] }) });
     if (cb) {
       const entry = this.#buttons.get(cb.data);
       const fresh = entry && entry.messageId === msg.message_id && entry.expires > this.now();
@@ -220,23 +245,61 @@ export class TelegramRemote {
       const choice = ['model', 'bots', 'effort'].includes(action) ? command?.[3]?.trim() : undefined;
       return this.#command({ action, choice });
     }
-    if (this.#job) return this.#show({ action: 'status', notice: problem('busy') });
     if (!msg.text && !msg.photo && !msg.voice && !msg.video_note) {
       return this.#show({ action: 'status', notice: problem('unsupported') });
     }
     const view = await this.#view();
     if (view.paused || !view.botId || !view.modelId) return this.#show({ action: 'status', notice: problem(view.paused ? 'paused' : 'unavailable') });
     if (this.#life.signal.aborted) return;
-    const job = { id: randomUUID(), botId: view.botId, controller: new AbortController() };
-    this.#save({ inFlight: true, selection: selection(view) });
+    return this.#enqueue({ text, msg: receipt(msg), view, videoFrames: this.videoFrames });
+  }
+
+  #retryButton(item) {
+    const id = randomUUID();
+    const timer = setTimeout(() => this.#retries.delete(id), 10 * 60_000);
+    timer.unref?.();
+    this.#retries.set(id, { item, timer });
+    if (this.#retries.size > 4) {
+      const first = this.#retries.keys().next().value;
+      clearTimeout(this.#retries.get(first).timer);
+      this.#retries.delete(first);
+    }
+    return this.#button('Повторить', { action: 'retry', id }, 'primary');
+  }
+
+  async #enqueue(item) {
+    if (this.#life.signal.aborted || this.#record.revoked) return;
+    if (!this.#job) return this.#run(item);
+    if (this.#waiting.length === 3) {
+      return this.#deliver('<b>Очередь заполнена</b>\n\nСообщение не добавлено. Повторите после одного из ответов.',
+        [[this.#retryButton(item)]], item.messageId, undefined, item.msg.messageId);
+    }
+    // Keep only text and Telegram file references in RAM. Download and recheck
+    // current permissions at the front of the queue, never during admission.
+    const id = randomUUID();
+    const queued = { ...item, id };
+    this.#waiting.push(queued);
+    this.#save({ waiting: this.#waiting.length });
+    queued.ack = this.#deliver('<b>В очереди · ' + this.#waiting.length + ' из 3</b>\n\nОтвечу по порядку. /cancel остановит всё.',
+      [[this.#button('Убрать из очереди', { action: 'drop', id })]], item.messageId, undefined, item.msg.messageId).catch(() => undefined);
+    await queued.ack;
+  }
+
+  #run(item) {
+    if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
+    const job = { id: randomUUID(), botId: item.view.botId, controller: new AbortController() };
+    this.#save({ inFlight: true, waiting: this.#waiting.length, selection: selection(item.view) });
     this.#job = job;
-    void this.#answer(job, view, text, msg).catch(error => {
+    void this.#answer(job, item).catch(error => {
       if (!this.#life.signal.aborted) this.#error = safeCode(error);
     }).finally(() => {
       if (this.#job !== job) return;
       this.#job = null;
       if (this.#life.signal.aborted) return;
-      try { this.#save({ inFlight: false }); }
+      try {
+        if (this.#waiting.length) this.#run(this.#waiting.shift());
+        else this.#save({ inFlight: false, waiting: 0 });
+      }
       catch { this.#error = 'storage'; this.#life.abort(); this.#connected = false; }
     });
   }
@@ -248,6 +311,22 @@ export class TelegramRemote {
 
   async #command(cmd, messageId) {
     const { action, choice } = cmd;
+    if (action === 'drop' && messageId) {
+      const index = this.#waiting.findIndex(entry => entry.id === cmd.id);
+      if (index === -1) return;
+      this.#waiting.splice(index, 1);
+      this.#save({ waiting: this.#waiting.length });
+      return this.#deliver('Сообщение убрано из очереди.', [], messageId);
+    }
+    if (action === 'retry' && messageId) {
+      const held = this.#retries.get(cmd.id);
+      if (held) { this.#retries.delete(cmd.id); clearTimeout(held.timer); }
+      const view = await this.#view();
+      if (!held || !sameChoice(held.item.view, view) || view.paused || held.item.videoFrames !== this.videoFrames) {
+        return this.#deliver('Запрос устарел или изменились настройки. Отправьте сообщение заново.', [], messageId);
+      }
+      return this.#enqueue({ ...held.item, view, messageId, ack: null });
+    }
     if (action === 'unlink' && messageId) {
       this.#abortJob();
       this.#save({ revoked: true, inFlight: false });
@@ -262,9 +341,17 @@ export class TelegramRemote {
     if (action === 'cancel') {
       const job = this.#job;
       if (job && (!cmd.job || cmd.job === job.id)) {
+        const cleared = [...this.#waiting];
+        job.cleared = cleared.length;
         this.#abortJob();
+        this.#save({ waiting: 0 });
+        for (const entry of cleared) {
+          const target = await entry.ack;
+          if (target) await this.#deliver('Очередь очищена. Запрос отменён.', [], target).catch(() => {});
+        }
         return;
       }
+      if (!cmd.job && !job) this.#abortJob();
       return this.#show({ action: 'status', notice: 'Нет активного ответа.' });
     }
     if (choice) {
@@ -298,20 +385,19 @@ export class TelegramRemote {
       try { history = await this.adapter.history?.({ botId: view.botId, channelId: this.#record.channelId }); } catch {}
     }
     const card = panel({
-      ...cmd, view, history, mode: this.mode, job: this.#job, button: this.#button.bind(this),
-      notice: cmd.notice || (this.status().interrupted ? 'Предыдущий ответ прервался. Отправьте вопрос ещё раз.' : ''),
+      ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
+      notice: cmd.notice || (this.status().interrupted ? 'После перезапуска не повторяю прерванные запросы (' + (1 + (this.#record.waiting || 0)) + '). Отправьте их заново.' : ''),
     });
     return this.#deliver(card.text, card.rows, messageId);
   }
 
   #button(text, command, style) {
-    return { text: this.scrub(text), command, style };
+    return { text: this.scrub(text), command, style, id: randomBytes(12).toString('base64url') };
   }
 
-  async #deliver(text, rows, messageId, signal = this.#life.signal) {
+  async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo) {
     const bindings = [];
-    const inline_keyboard = rows.map(row => row.map(({ text, command, style }) => {
-      const id = randomBytes(12).toString('base64url');
+    const inline_keyboard = rows.map(row => row.map(({ text, command, style, id }) => {
       bindings.push([id, command]);
       return { text, callback_data: id, style };
     }));
@@ -321,7 +407,9 @@ export class TelegramRemote {
     };
     const send = () => messageId
       ? this.#call('editMessageText', { ...data, message_id: messageId }, signal)
-      : this.#call('sendMessage', { ...data, protect_content: true }, signal);
+      : this.#call('sendMessage', { ...data, protect_content: true,
+        ...(replyTo && { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }),
+      }, signal);
     let response;
     try { response = await send(); }
     catch (error) {
@@ -342,43 +430,83 @@ export class TelegramRemote {
     return target;
   }
 
-  async #answer(job, view, text, msg) {
+  async #answer(job, item) {
+    const { view, text, msg } = item;
     const deadline = AbortSignal.timeout(this.taskTimeoutMs);
-    const signal = AbortSignal.any([this.#life.signal, job.controller.signal, deadline]);
+    const speech = new AbortController();
+    const signal = AbortSignal.any([this.#life.signal, job.controller.signal, deadline, speech.signal]);
     const title = titleFor(view.bots, view.botId, 'Dots');
-    let messageId;
-    const rows = [[this.#button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger')]];
-    let last = 0;
-    const progress = async label => {
-      if (last && this.now() - last < 1400) return;
-      last = this.now();
-      messageId = await this.#deliver(`<b>${html(title)}</b>\n\n<i>${html(clip(label, 130))}</i>`, rows, messageId, signal);
+    let messageId = item.ack ? await item.ack : item.messageId;
+    const cancel = this.#button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger');
+    const started = Date.now();
+    let last = 0, label = '', pending, pulse, typing, stageTimer, completed = false;
+    const progress = async (next = label, force = false) => {
+      label = next;
+      const elapsed = Math.floor((Date.now() - started) / 1000);
+      if (pending || signal.aborted || (!force && Date.now() - last < 1400)) return;
+      last = Date.now();
+      const behind = this.#waiting.length;
+      const extra = (elapsed ? ' · ' + elapsed + ' с' : '') + (behind ? '\nВ очереди · ' + behind : '');
+      cancel.text = behind ? 'Остановить всё' : 'Остановить ответ';
+      pending = this.#deliver(`<b>${html(title)}</b>\n\n<i>${html(clip(label, 130))}</i>${extra}`,
+        [[cancel]], messageId, signal, msg.messageId).then(id => { messageId = id; }).finally(() => { pending = null; });
+      await pending;
     };
-    let typing;
+    const stopIndicators = async () => {
+      clearTimeout(stageTimer);
+      clearInterval(pulse);
+      clearInterval(typing);
+      await pending?.catch(() => {});
+    };
+    const onStage = stage => {
+      clearTimeout(stageTimer);
+      if (stage === 'speech') {
+        stageTimer = setTimeout(() => speech.abort(), this.speechTimeoutMs);
+        stageTimer.unref?.();
+      }
+    };
     try {
+      const current = await this.#view();
+      if (current.paused) throw failure('paused');
+      if (!sameChoice(current, view) || this.videoFrames !== item.videoFrames) throw failure('choice');
       await progress(msg.voice || msg.video_note ? 'Распознаю речь…' : msg.photo ? 'Смотрю фото…' : 'Готовлю ответ…');
       typing = setInterval(() => { void this.#call('sendChatAction', { chat_id: this.ownerId, action: 'typing' }, signal).catch(() => {}); }, 4500);
       typing.unref?.();
+      pulse = setInterval(() => { void progress(label, true).catch(() => {}); }, this.progressMs);
+      pulse.unref?.();
       const media = await this.#api.media(msg, signal);
-      signal.throwIfAborted();
-      const result = await this.adapter.ask({
-        ...selection(view), text, media, signal, requestId: job.id, channelId: this.#record.channelId, onProgress: progress,
-        videoFrames: this.videoFrames,
-      });
+      if (msg.voice || msg.video_note) onStage('speech');
+      const result = await cancellable(signal, () => this.adapter.ask({
+        ...selection(view), text, media, signal, requestId: job.id, channelId: this.#record.channelId,
+        onProgress: progress, onStage, videoFrames: item.videoFrames,
+      }));
+      await stopIndicators();
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw failure('failed');
+      completed = true;
       const output = answers({ ...result, title });
       for (let i = 0; i < output.length; i++) {
         if (i > 0) await sleep(1050, undefined, { signal });
         const current = await this.#view();
         if (current.paused || current.botId !== view.botId) throw failure('paused');
         const footer = i === output.length - 1 ? [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]] : [];
-        await this.#deliver(output[i], footer, i ? undefined : messageId, signal);
+        await this.#deliver(output[i], footer, i ? undefined : messageId, signal, msg.messageId);
       }
     } catch (error) {
+      await stopIndicators();
       if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
-      const code = deadline.aborted ? 'timeout' : signal.aborted ? 'cancelled' : errCode(error);
-      await this.#deliver(`<b>${html(title)}</b>\n\n${problem(code)}`, [[this.#button('Меню', { action: 'status' })]], messageId);
-    } finally { clearInterval(typing); }
+      const code = job.controller.signal.aborted ? 'cancelled' : speech.signal.aborted ? 'speech_timeout'
+        : deadline.aborted ? 'timeout' : errCode(error);
+      const buttons = [this.#button('Меню', { action: 'status' })];
+      let description = problem(code);
+      if (job.cleared) description += ' Убрано из очереди · ' + job.cleared + '.';
+      if (completed && !['cancelled', 'paused'].includes(code)) {
+        description = 'Не удалось доставить весь ответ. Проверьте /history.';
+      } else if (['speech_timeout', 'timeout', 'transcription', 'network', 'unavailable', 'failed'].includes(code)) {
+        buttons.unshift(this.#retryButton(item));
+        description += '\nПовтор может снова израсходовать квоту.';
+      }
+      await this.#deliver(`<b>${html(title)}</b>\n\n${description}`, [buttons], messageId, undefined, msg.messageId);
+    } finally { await stopIndicators(); }
   }
 }
