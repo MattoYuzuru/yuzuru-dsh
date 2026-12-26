@@ -42,6 +42,7 @@ function fixture(options = {}) {
             pause({ responseStatusCode: options.redirect ? 302 : 200,
               responseHeaders: options.redirect ? [{ name: 'location', value: options.redirect }] : [{ name: 'content-type', value: 'text/html' }] });
             for (const extra of options.requests ?? []) pause(extra);
+            if (options.bytes) event('Network.loadingFinished', { encodedDataLength: options.bytes });
             return respond({ frameId: 'root' });
           case 'Page.getFrameTree':
             return respond({ frameTree: { frame: { id: 'root', url: options.frame ?? url } } });
@@ -279,5 +280,20 @@ test('vault login never injects secrets on missing isolation or off-origin, GET 
     assert.equal(result.code, expected, mode);
     assert.equal(filled, false);
     if (mode === 'redirect') assert.equal(refusedRedirect, true);
+  }
+});
+
+test('reading a page omits expensive assets, closes oversized pages and bounds repeated resource requests', async () => {
+  const requests = ['Image', 'Font', 'Media', 'Prefetch', 'Script'].map(resourceType =>
+    ({ resourceType, requestId: resourceType, request: { url, method: 'GET' } }));
+  const r = fixture({ requests });
+  assert.equal((await r.manager.visit({ url })).ok, true);
+  assert.deepEqual(r.commands('Fetch.failRequest').map(row => row.requestId), ['Image','Font','Media','Prefetch']);
+  assert.deepEqual(r.commands('Fetch.continueRequest').map(row => row.requestId), ['main','Script']);
+  for (const options of [{ bytes: 16 * 1024 * 1024 + 1 }, { requests: Array(200).fill(requests[0]) }]) {
+    const f = fixture(options);
+    assert.equal((await f.manager.visit({ url })).code, 'BROWSER_RESOURCE_LIMIT');
+    assert.equal(f.commands('Target.closeTarget').length, 1);
+    assert.equal(f.commands('Runtime.callFunctionOn').length, 0);
   }
 });

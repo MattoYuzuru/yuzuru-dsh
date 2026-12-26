@@ -130,6 +130,7 @@ export function hostAccess(services, computer, force = false) {
   const mcp = integrations.mcp || {};
   const excluded = serverNames(mcp.excludedServers);
   const scope = getOptionalService(services.ctx, mcp.scopeServiceName || 'localMcpScope');
+  const managed = services.browserAuth?.managedStatus?.();
   const bound = typeof scope?.setAgentPolicy === 'function' || typeof scope?.runWithPolicy === 'function';
   const configured = serverNames(discoverConnectedMcpServers({ integrations, force }));
   const candidates = serverNames([...configured, ...(mcp.defaultServers ?? [])]).filter(v => !excluded.includes(v));
@@ -140,11 +141,11 @@ export function hostAccess(services, computer, force = false) {
     commands: (integrations.identity?.shellAllowlist ?? []).filter(v => /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v)),
     browser: { cloudConfigured: Boolean(env.DSH_DOTS_BROWSER_CLOUD_URL && env.DSH_DOTS_AUTH_FILE),
       localConfigured: Boolean(services.browserAuth?.activeEndpoint || services.browserAuth?.cdpUrl),
-      managed: Boolean(services.browserAuth?.managedStatus?.()?.available) },
+      managed: Boolean(managed?.available), cooldownSeconds: managed?.resources?.cooldownSeconds || 0 },
     lms: { configured: Boolean(services.lmsConnector?.isConfigured?.()),
       domain: services.lmsConnector?.domain || integrations.lms?.domain || '',
       enabled: services.lmsConnector?.enabled === true, helper: Boolean(services.lmsConnector?.scriptPath),
-      persistent: Boolean(services.browserAuth?.managedStatus?.()?.persistent) },
+      persistent: Boolean(managed?.persistent) },
   };
 }
 
@@ -169,6 +170,7 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   if (servers.length && !host.mcp.bound) alert.push('mcp_scope_missing');
   if (servers.length !== caps.mcpServers.length) alert.push('excluded_servers');
   if (caps.shell.enabled && !shell) alert.push('command_list_missing');
+  if (local && host.browser.cooldownSeconds && !host.browser.localConfigured) alert.push('browser_cooling');
   if (cloud && !host.browser.cloudConfigured) alert.push('cloud_missing');
   if (cloud && !caps.browser.allowedDomains.length) alert.push('cloud_domains_missing');
   if (caps.computerUse.enabled && !hasApp) alert.push('mac_helper_missing');

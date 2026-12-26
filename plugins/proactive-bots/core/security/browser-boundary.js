@@ -16,12 +16,22 @@ for (const subnet of [
 const publicV6 = new BlockList();
 publicV6.addSubnet('2000::', 3, 'ipv6');
 
-export async function assertPublicAnswers(host, resolve = lookup) {
-  let records;
-  try { records = await resolve(host, { all: true, verbatim: true }); } catch {}
-  if (!records?.length || records.some(({ address }) => {
+export async function assertPublicAnswers(host, resolve = lookup, signal) {
+  let records, abort;
+  signal?.throwIfAborted();
+  try {
+    const lookupResult = resolve(host, { all: true, verbatim: true });
+    records = signal ? await Promise.race([lookupResult, new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+    })]) : await lookupResult;
+  } catch {} finally { if (abort) signal.removeEventListener('abort', abort); }
+  signal?.throwIfAborted();
+  if (!Array.isArray(records) || !records.length || records.length > 128 || records.some(row => {
+    const address = row?.address;
     const family = isIP(address);
-    return !family || (family === 6 && !publicV6.check(address, 'ipv6'))
+    return !family || address.includes('%') || (family === 6 && !publicV6.check(address, 'ipv6'))
       || blocked.check(address, family === 6 ? 'ipv6' : 'ipv4');
   })) throw new PolicyDeniedError('BROWSER_PUBLIC_DNS_REQUIRED');
   return records.map(({ address }) => ({ address, family: isIP(address) }));
@@ -88,7 +98,7 @@ export function browserSteps(steps) {
 export function pageResult(raw, u, redactor, steps = []) {
   if (raw?.ok !== true) {
     const safeCodes = ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'SENSITIVE_PAGE', 'SENSITIVE_CONTROL', 'UNTRUSTED_REDIRECT',
-      'CONTROL_NOT_FOUND', 'AMBIGUOUS_CONTROL', 'CDP_NOT_CONFIGURED', 'CDP_UNAVAILABLE', 'SESSION_CHANGED', 'ABORTED', 'CLOUD_DENIED',
+      'CONTROL_NOT_FOUND', 'AMBIGUOUS_CONTROL', 'CDP_NOT_CONFIGURED', 'CDP_UNAVAILABLE', 'BROWSER_RESOURCE_LIMIT', 'SESSION_CHANGED', 'ABORTED', 'CLOUD_DENIED',
       'UNSUPPORTED_PAGE', 'READ_ONLY', 'NAVIGATION_TIMEOUT', 'NAVIGATION_FAILED', 'RENDERER_REQUIRED'];
     return { ok: false, code: safeCodes.includes(raw?.code) ? raw.code : 'BROWSER_UNAVAILABLE' };
   }

@@ -147,6 +147,9 @@ test('restart and idle retain a signed profile, scope and identity without launc
   assert.equal((await f.read()).text, 'Ready');
   assert.equal(f.launches[1].opts.cwd, opts.cwd);
   assert.ok(f.launches[1].args.includes('--headless'));
+  assert.ok(f.launches[1].args.includes('--host-resolver-rules=MAP ' + domain + ' 93.184.216.34, MAP * ~NOTFOUND'));
+  assert.ok(f.launches[1].args.includes('--no-proxy-server'));
+  assert.ok(f.launches[1].args.includes('--disable-quic'));
   await wait(100);
   assert.equal(f.running.length, 0);
   assert.ok(existsSync(opts.cwd));

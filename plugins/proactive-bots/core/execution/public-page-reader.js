@@ -83,7 +83,7 @@ export async function readPublicPage({ url, signal, resolve, redactor, get = htt
     if (u.origin !== origin || [u.href, decodeURIComponent(u.href), ...u.searchParams.values()].some(s => redactor.scrubString(s) !== s)) {
       return { ok: false, code: 'UNTRUSTED_REDIRECT' };
     }
-    const pinned = await assertPublicAnswers(u.hostname, resolve);
+    const pinned = await assertPublicAnswers(u.hostname, resolve, signal);
     signal.throwIfAborted();
     const res = await requestPage(get, u, pinned, signal);
     try {

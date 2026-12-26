@@ -320,3 +320,19 @@ test('signed discovery lists only exact scoped pages, never account metadata, ne
   assert.equal((await call(list)).status, 403)
   assert.deepEqual(state.methods, [])
 })
+
+test('aborted cloud DNS never retains an active slot or navigates late', async t => {
+  const { call, state } = await fixture(t)
+  const lookup = Promise.withResolvers()
+  state.dns = lookup.promise
+  const stop = new AbortController()
+  const pending = call(probe, stop.signal)
+  stop.abort()
+  assert.equal((await pending).status, 504)
+  state.dns = null
+  assert.equal((await call()).status, 200)
+  lookup.resolve([{ address: ip, family: 4 }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(state.open, 1)
+  assert.equal(state.closed, 1)
+})

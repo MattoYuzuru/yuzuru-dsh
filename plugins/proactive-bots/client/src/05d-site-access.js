@@ -295,6 +295,16 @@
         h('div', { className: 'dots-hint' }, tr(
           'Chrome keeps site data on this Mac. Granted Dots can start it for a task. Automatic launches close after 90 seconds of inactivity. Owner windows close after 10 minutes.',
           'Chrome хранит данные сайтов на этом Mac. Боты с доступом могут запустить его для задачи. При автозапуске Chrome закроется через 90 секунд простоя, при ручном запуске через 10 минут.')),
+        chrome.canPersist && chrome.resources ? h('div', { className: 'dots-hint', role: 'status' },
+          tr('Background limits', 'Ограничения в фоне'), ' · ', chrome.resources.maxTasks,
+          tr(' tasks', ' задачи'), ' · ', chrome.resources.rssLimitMiB, tr(' MiB', ' МиБ'),
+          ' · CPU ', chrome.resources.cpuLimitPercent, '%',
+          chrome.resources.rssMiB != null ? h('div', null, tr('Latest estimate', 'Последняя оценка'),
+            ' · ', chrome.resources.rssMiB, tr(' MiB', ' МиБ'), chrome.resources.cpuPercent != null ? ' · CPU ' + chrome.resources.cpuPercent + '%' : null) : null,
+          chrome.resources.limitedBy ? h('div', null, tr('Chrome stopped after sustained load. Automatic launches resume within a minute.',
+            'Chrome закрыт из-за высокой нагрузки. Автозапуск возобновится в течение минуты.')) :
+            h('div', null, tr('Sustained excess closes background Chrome. 100% CPU equals one core.',
+              'При длительном превышении лимита фоновый Chrome закроется. 100% CPU соответствует одному ядру.'))) : null,
         chrome.canPersist && (!running || chrome.background) ? button(tr('Open window', 'Открыть окно'), async () =>
           await dotsBrowserProfile(owner, 'open') ? tr('Chrome opened.', 'Chrome открыт.') : tr('Cannot open Chrome. Check running tasks and pause.', 'Не удалось открыть Chrome. Проверьте задачи и паузу.')) : null,
         running ? button(tr('Close Chrome now', 'Закрыть Chrome сейчас'), async () =>

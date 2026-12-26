@@ -2,6 +2,8 @@
  * One owner-started Chrome per runtime. No debugging socket, user-selected
  * executable, command-line URLs or inherited application environment.
  */
+import { isIP } from 'node:net';
+import { BackgroundBudget } from '../trust/browser-budget.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, mkdtempSync, realpathSync } from 'node:fs';
@@ -122,9 +124,10 @@ async function exited(proc, ms) {
 }
 
 export class ManagedChrome {
-  constructor({ spawnImpl = spawn, available = installed } = {}) {
+  constructor({ spawnImpl = spawn, available = installed, budget = new BackgroundBudget() } = {}) {
     this.spawn = spawnImpl;
     this.available = available;
+    this.budget = budget;
     this.current = null;
   }
 
@@ -135,9 +138,12 @@ export class ManagedChrome {
     return this.current.pipe.connect();
   }
 
-  async open(onStopped, { profile = null, background = false } = {}) {
-    if (this.current || !this.available()) return false;
-    const proc = { profile, background, done: Promise.withResolvers(), endpoint: 'pipe:' + randomUUID(), onStopped };
+  async open(onStopped, { profile = null, background = false, pin } = {}) {
+    if (this.current || !this.available() || (background && pin && this.budget.limited)) return false;
+    if (pin && (!background || !/^[a-z0-9.-]{1,253}$/.test(pin.host) || !isIP(pin.address) || pin.address.includes('%'))) return false;
+    const address = pin && (isIP(pin.address) === 6 ? '[' + pin.address + ']' : pin.address);
+    const rules = (pin ? 'MAP ' + pin.host + ' ' + address + ', ' : '') + 'MAP * ~NOTFOUND';
+    const proc = { profile, background, pin, done: Promise.withResolvers(), endpoint: 'pipe:' + randomUUID(), onStopped };
     this.current = proc;
     try {
       const dir = proc.dir = profile?.dir ?? mkdtempSync(process.platform === 'darwin' ? '/private/tmp/dots-chrome-' : '/tmp/dots-chrome-');
@@ -147,7 +153,7 @@ export class ManagedChrome {
         '--disable-background-networking', '--disable-background-mode',
         '--disable-breakpad', '--disable-notifications',
         ...(profile ? ['--disk-cache-size=33554432', '--media-cache-size=8388608'] : ['--use-mock-keychain']),
-        ...(background ? ['--headless'] : []), 'about:blank',
+        ...(background ? ['--headless', '--disable-quic', '--no-proxy-server', '--host-resolver-rules=' + rules] : []), 'about:blank',
       ], {
         shell: false, detached: false, cwd: dir,
         env: { HOME: dir, TMPDIR: dir, PATH: '/usr/bin:/bin' },
@@ -167,6 +173,7 @@ export class ManagedChrome {
       client.close();
       if (!version.product?.startsWith('Chrome/') || proc.stopping || this.current !== proc) throw failure();
       proc.ready = true;
+      this.monitor();
       return true;
     } catch {
       await this.stop(proc);
@@ -174,10 +181,18 @@ export class ManagedChrome {
     }
   }
 
+  monitor() {
+    const proc = this.current;
+    if (proc?.ready && this.budget.watch?.proc !== proc) {
+      this.budget.start(proc, () => { if (proc === this.current) void this.stop(proc); });
+    }
+  }
+
   stop(proc = this.current) {
     if (!proc) return Promise.resolve(true);
     if (!proc.stopping) {
       proc.ready = false;
+      this.budget.stop(proc);
       proc.stopping = Promise.resolve().then(async () => {
         try { proc.onStopped?.(); } catch {}
         if (proc.child) {

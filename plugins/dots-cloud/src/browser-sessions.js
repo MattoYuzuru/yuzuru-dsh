@@ -128,7 +128,16 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
       const { target, policy } = authorize()
       if (active.has(botId) || active.size >= 2) return reject(429, 'browser_busy')
       active.set(botId, controller)
-      const { addresses } = await resolveSafePublicUrl(url, { dnsLookup })
+      // Never retain an active slot while waiting on an uncancellable OS DNS lookup.
+      let abort
+      const { addresses } = await Promise.race([
+        resolveSafePublicUrl(url, { dnsLookup }),
+        new Promise((_, reject) => {
+          abort = () => reject(bounded.reason)
+          if (bounded.aborted) abort()
+          else bounded.addEventListener('abort', abort, { once: true })
+        }),
+      ]).finally(() => bounded.removeEventListener('abort', abort))
       const check = () => { if (authorize().policy.binding !== policy.binding) denied() }
       check()
       if (interact) {

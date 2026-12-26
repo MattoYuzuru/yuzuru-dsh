@@ -151,9 +151,17 @@ const POLICY = [
 
 function guardRequests(browser, sessionId, origin, readOnly, signal, send) {
   const state = { failure: '', secured: false, loading: false };
+  let requests = 0, bytes = 0;
+  const maxBytes = 16 * 1024 * 1024;
+  const heavyAssets = new Set(['Image', 'Media', 'Font', 'Ping', 'Prefetch', 'EventSource', 'WebSocket', 'WebTransport']);
   const fail = code => { state.failure ||= code; };
   browser.onEvent = message => {
     if (message.sessionId !== sessionId) return;
+    if (message.method === 'Network.loadingFinished') {
+      bytes += Math.max(0, Number(message.params?.encodedDataLength) || 0);
+      if (bytes > maxBytes) fail('BROWSER_RESOURCE_LIMIT');
+      return;
+    }
     if (message.method === 'Fetch.authRequired') {
       fail('AUTH_REQUIRED');
       send('Fetch.continueWithAuth', {
@@ -175,6 +183,8 @@ function guardRequests(browser, sessionId, origin, readOnly, signal, send) {
     };
     const decide = async () => {
       if (signal.aborted || state.failure) return deny();
+      if (++requests > 192) return deny('BROWSER_RESOURCE_LIMIT');
+      if (readOnly && heavyAssets.has(resourceType)) return deny();
       if (!validSiteUrl(request?.url, origin)) return deny(document ? 'UNTRUSTED_REDIRECT' : '');
       if (readOnly && !['GET', 'HEAD'].includes(request.method)) return deny(document ? 'READ_ONLY' : '');
       if (responseErrorReason) return deny(document ? 'NAVIGATION_FAILED' : '');
@@ -193,10 +203,12 @@ function guardRequests(browser, sessionId, origin, readOnly, signal, send) {
         if (!to || !validSiteUrl(to.href, origin)) return deny('UNTRUSTED_REDIRECT');
         return send('Fetch.continueResponse', { requestId });
       }
+      if (Number(header('content-length')) > maxBytes) return deny('BROWSER_RESOURCE_LIMIT');
       if (responseStatusCode < 200 || responseStatusCode >= 300 || !/^text\/html\b/i.test(header('content-type'))
         || /attachment/i.test(header('content-disposition'))) return deny('UNSUPPORTED_PAGE');
-      const headers = responseHeaders.filter(h => !/^(?:link|refresh|report-to|reporting-endpoints|nel)$/i.test(h.name));
-      headers.push({ name: 'Content-Security-Policy', value: [...POLICY, 'connect-src ' + origin].join('; ') });
+      const headers = responseHeaders.filter(h => !/^(?:link|refresh|report-to|reporting-endpoints|nel|alt-svc)$/i.test(h.name));
+      const light = readOnly ? ["img-src 'none'", "media-src 'none'", "font-src 'none'"] : [];
+      headers.push({ name: 'Content-Security-Policy', value: [...POLICY, ...light, 'connect-src ' + origin].join('; ') });
       state.secured = true;
       state.loading = false;
       return send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: headers });

@@ -251,6 +251,7 @@ export class BrowserAuthManager {
     if (this.profile.supported) {
       status.canPersist = !this.cdpUrl;
       status.background = Boolean(this.managed.current?.background);
+      if (this.managed.budget) status.resources = this.managed.budget.status();
       status.idleSeconds = Math.ceil(this.idleMs / 1000);
       try { status.persistent = Boolean(this.profile.read()); }
       catch { status.profileUnavailable = true; }
@@ -262,6 +263,7 @@ export class BrowserAuthManager {
     clearTimeout(this._idleTimer);
     if (!this.activeProfile || this._users || this._logins.size || this._visits.size) return;
     const proc = this.managed.current;
+    this.managed.budget?.stop(proc);
     const ms = proc.background || proc.automatic ? this.idleMs : 600_000;
     this._idleTimer = setTimeout(() => {
       if (this.managed.current === proc && !this._users && !this._logins.size && !this._visits.size) {
@@ -271,19 +273,29 @@ export class BrowserAuthManager {
     this._idleTimer.unref();
   }
 
-  async useProfile(id, fn, signal, onStopped) {
+  async useProfile(id, fn, signal, onStopped, route) {
     if (!id || this.cdpUrl || this._forgetting || this.profile.read()?.id !== id) throw new Error('Profile changed');
     this._users++;
     clearTimeout(this._idleTimer);
     try {
       signal?.throwIfAborted();
+      const matches = proc => !route || !proc?.background ||
+        (proc.pin?.host === route.host && route.addresses.some(r => r.address === proc.pin.address));
+      if (this.managed.endpoint && !matches(this.managed.current)) {
+        // Never retarget a browser serving another request, or restart an owner's window.
+        if (this._users !== 1 || this._visits.size || this._logins.size || !await this.closeManagedChrome()) throw new Error('Browser busy');
+        signal?.throwIfAborted();
+      }
       if (!this.managed.endpoint) {
-        this._opening ??= this.openManagedChrome(onStopped, { automatic: true, background: true, id })
+        const first = route?.addresses.find(r => r.family === 4) || route?.addresses[0];
+        const pin = route ? { host: route.host, address: first?.address } : undefined;
+        this._opening ??= this.openManagedChrome(onStopped, { automatic: true, background: true, id, pin })
           .finally(() => { this._opening = null; });
         if (!await this._opening) throw new Error('Profile unavailable');
       }
       signal?.throwIfAborted();
-      if (id !== this.activeProfile || this._forgetting) throw new Error('Profile changed');
+      if (id !== this.activeProfile || this._forgetting || !matches(this.managed.current)) throw new Error('Profile changed');
+      this.managed.monitor?.();
       return await fn();
     } finally {
       this._users--;
@@ -329,7 +341,7 @@ export class BrowserAuthManager {
     }
   }
 
-  async openManagedChrome(onStopped, { automatic = false, background = false, id } = {}) {
+  async openManagedChrome(onStopped, { automatic = false, background = false, id, pin } = {}) {
     if (this.cdpUrl || this.managed.current || this._forgetting || this.mayStart?.() === false) return false;
     let profile;
     try { profile = this.profile.read(); } catch { return false; }
@@ -340,7 +352,7 @@ export class BrowserAuthManager {
       void this._stopOperations();
       this.expireTemporarySessions();
       onStopped?.();
-    }, { profile, background });
+    }, { profile, background, pin });
     if (opened && this.managed.current) {
       this.managed.current.automatic = automatic;
       this._idle();

@@ -353,7 +353,7 @@ export class SiteAccess {
     return { origin: result.origin, actionsTaken: result.actionsTaken };
   }
 
-  async _profileVisit({ host, grant, signal, run, steps }) {
+  async _profileVisit({ host, grant, signal, run, steps, addresses }) {
     const { browserAuth: auth, sealedVault: vault, eventBus } = this.s;
     const changed = () => eventBus?.publish?.('vault/updated', { browser: true });
     return auth.useProfile(grant.profile, async () => {
@@ -378,7 +378,7 @@ export class SiteAccess {
       const next = await fingerprint();
       if (!current() || !vault.renewSiteAccess(host, grant, next)) return { ok: false, code: 'SESSION_CHANGED' };
       return run(next);
-    }, signal, changed);
+    }, signal, changed, { host, addresses });
   }
 
   async _visit({ bot, u, channel, grant, signal, steps = [], approvalId = null, lms = null }) {
@@ -386,12 +386,18 @@ export class SiteAccess {
     const host = u.hostname;
     const botId = bot.id;
     killSwitch?.assertCanRun(botId);
+    const managedTask = channel === 'local' && Boolean(grant?.profile ||
+      (browserAuth?.managed?.endpoint && !browserAuth.managed.current?.background));
+    if (managedTask && [...this.active].filter(a => a.managedTask).length >= 2) throw new PolicyDeniedError('BROWSER_BUSY');
+    if (grant?.profile && !browserAuth?.managed?.endpoint && browserAuth?.managed?.budget?.limited) {
+      return { ok: false, code: 'BROWSER_RESOURCE_LIMIT' };
+    }
     if ([...this.active].filter(a => a.botId === botId).length >= bot.capabilities.browser.maxConcurrentTabs
       || (grant && [...this.active].some(a => a.host === host && a.authenticated))) {
       throw new PolicyDeniedError('BROWSER_BUSY');
     }
     const controller = new AbortController();
-    const job = { host, botId, channel, controller, authenticated: Boolean(grant), actions: Boolean(steps.length) };
+    const job = { host, botId, channel, controller, managedTask, authenticated: Boolean(grant), actions: Boolean(steps.length) };
     this.active.add(job);
     const stop = killSwitch?.registerRunController(createPrefixedId('browser'), botId, controller);
     const combined = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000), ...(signal ? [signal] : [])]);
@@ -400,7 +406,7 @@ export class SiteAccess {
       let raw;
       if (channel === 'cloud') {
         raw = await readCloudPage({ env, fetchImpl, botId, url: u.href, signal: combined });
-      } else if (!grant && !localEndpoint(browserAuth)) {
+      } else if (!grant && (!localEndpoint(browserAuth) || browserAuth?.managed?.current?.background)) {
         try {
           raw = await readPublicPage({
             url: u.href, signal: combined, resolve: this.s.browserLookup, redactor, get: this.s.browserGet,
@@ -408,7 +414,7 @@ export class SiteAccess {
         } catch { raw = { ok: false }; }
       } else {
         if (!localEndpoint(browserAuth) && !grant?.profile) return { ok: false, code: 'CDP_NOT_CONFIGURED' };
-        await assertPublicAnswers(host, this.s.browserLookup);
+        const addresses = await assertPublicAnswers(host, this.s.browserLookup, combined);
         combined.throwIfAborted();
         const run = identity => lms ? readLmsPage(browserAuth, {
           host, request: lms, signal: combined, redactor,
@@ -419,8 +425,11 @@ export class SiteAccess {
         });
         try {
           raw = await (grant?.profile
-            ? this._profileVisit({ host, grant, signal: combined, run, steps }) : run(grant?.identity));
+            ? this._profileVisit({ host, grant, signal: combined, run, steps, addresses }) : run(grant?.identity));
         } catch { raw = { ok: false }; }
+      }
+      if (grant?.profile && browserAuth?.managed?.budget?.limited && !browserAuth?.managed?.endpoint) {
+        return { ok: false, code: 'BROWSER_RESOURCE_LIMIT' };
       }
       if (combined.aborted) return { ok: false, code: ['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'].includes(raw?.code) ? raw.code : 'ABORTED' };
       const current = await this.s.repository.getBot(botId);
