@@ -49,7 +49,7 @@ export class TelegramRemote {
     const identity = createHash('sha256').update([token, mode, this.ownerId].join('\0')).digest('hex');
     this.#record = saved?.identity === identity ? { ...saved } : {
       identity, channelId: randomUUID(), selection: { botId: initialBotId || undefined },
-      offset: 0, after: Math.floor(this.now() / 1000),
+      offset: options.initialOffset || 0, lastUpdate: this.now(), after: Math.floor(this.now() / 1000),
     };
     if (this.#record.revoked) this.#error = 'revoked';
     this.username = this.#record.username || null;
@@ -272,7 +272,10 @@ export class TelegramRemote {
       const field = { model: 'modelId', bots: 'botId', effort: 'effort' }[action];
       const next = { ...selection(view), [field]: choice };
       if (action === 'model') next.effort = undefined;
-      if (action === 'bots') next.modelId = next.effort = undefined;
+      if (action === 'bots') {
+        next.modelId = this.mode === 'cloud' ? (this.#record.selection?.modelId || view.modelId) : undefined;
+        if (this.mode !== 'cloud') next.effort = undefined;
+      }
       const available = action === 'model' ? view.models.map(m => m.id) : action === 'bots' ? view.bots.map(b => b.id)
         : view.models.find(m => m.id === view.modelId)?.efforts || [];
       const resolved = await this.#view(next);
@@ -281,7 +284,7 @@ export class TelegramRemote {
         || !available.includes(choice) || resolved[field] !== choice) {
         return this.#show({ action, notice: problem('choice') }, messageId);
       }
-      this.#save({ selection: selection(resolved) });
+      this.#save({ selection: { ...selection(resolved), modelId: resolved.modelId || next.modelId } });
       return this.#show({ action: 'status' }, messageId);
     }
     return this.#show(cmd, messageId);
@@ -362,10 +365,11 @@ export class TelegramRemote {
       });
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw failure('failed');
-      if ((await this.#view()).paused) throw failure('paused');
       const output = answers({ ...result, title });
       for (let i = 0; i < output.length; i++) {
         if (i > 0) await sleep(1050, undefined, { signal });
+        const current = await this.#view();
+        if (current.paused || current.botId !== view.botId) throw failure('paused');
         const footer = i === output.length - 1 ? [[this.#button('Меню', { action: 'status' }), this.#button('Модель', { action: 'model' })]] : [];
         await this.#deliver(output[i], footer, i ? undefined : messageId, signal);
       }
