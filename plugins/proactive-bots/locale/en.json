@@ -524,7 +524,7 @@
     "lanes.steered": "steered",
     "lanes.completed": "done",
     "lanes.failed": "failed",
-    "lanes.steerPrompt": "For task {n}, ",
+    "lanes.steerPrompt": "Steer lane {n} to check ",
     "reply.action": "Reply",
     "reply.quoteSelection": "Reply to selection",
     "reply.toYou": "Replying to you",

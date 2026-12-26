@@ -706,10 +706,12 @@
             id: l.id || l.laneId || `lane_${idx + 1}`,
             label: l.label || l.title || l.objective || l.query || `Lane ${idx + 1}`,
             status: l.status || l.state || 'running',
-            startedAtMs: l.startedAtMs ?? grpObj?.startedAtMs ?? nowMs,
+            startedAtMs: l.startedAtMs ?? (l.status === 'queued' ? null : grpObj?.startedAtMs ?? nowMs),
           }));
           const hasActive = normalized.some(l => this._isActiveLaneStatus(l.status));
-          if (!hasActive) {
+          // A lane can finish one frame before the group begins synthesis.
+          // Only a group terminal event closes a known running group.
+          if (!hasActive && grpObj?.status !== 'running' && !grpObj?.synthesizing) {
             if (resolvedGroupId) this._markLaneGroupCompleted(resolvedGroupId);
             const curGrp = nextLanes[botId];
             if (!curGrp || !resolvedGroupId || curGrp.groupId === resolvedGroupId) {
@@ -724,6 +726,8 @@
           }
           nextLanes[botId] = {
             groupId: resolvedGroupId || `lg_${nowMs}`,
+            status: grpObj?.status,
+            synthesizing: grpObj?.synthesizing === true,
             startedAtMs: grpObj?.startedAtMs ?? nowMs,
             lanes: normalized,
           };
@@ -869,9 +873,10 @@
 
       hasActiveLanes(botId) {
         if (!botId) return false;
-        const lanes = this.state.activeLanesByBot?.[botId]?.lanes;
+        const group = this.state.activeLanesByBot?.[botId];
+        const lanes = group?.lanes;
         if (!Array.isArray(lanes)) return false;
-        return lanes.some(l => this._isActiveLaneStatus(l?.status));
+        return group.synthesizing || lanes.some(l => this._isActiveLaneStatus(l?.status));
       }
 
       // -----------------------------------------------------------------------
@@ -3242,6 +3247,14 @@
         this.setState((prev) => {
           const curGrp = prev.activeLanesByBot[botId];
           if (!curGrp || (targetGroupId && curGrp.groupId !== targetGroupId)) return prev;
+          if (data?.group?.groupId === targetGroupId && Array.isArray(data.group.lanes)) {
+            // The follow stream can move into synthesis while the cancellation
+            // receipt for an earlier lane is still in flight.
+            if (curGrp.synthesizing && data.group.status === 'running' && !data.group.synthesizing) return prev;
+            const patch = this._applyLaneGroupUpdate(prev, botId, data.group);
+            return patch ? { ...prev, activeLanesByBot: patch.activeLanesByBot,
+              ...(patch.syncRunning ? this._syncRunningSnapshot(prev, botId) : {}) } : prev;
+          }
           const remaining = curGrp.lanes.filter(l => l.id !== laneId);
           const nextMap = { ...prev.activeLanesByBot };
           const hasActive = remaining.some(l => this._isActiveLaneStatus(l?.status));

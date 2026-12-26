@@ -524,7 +524,7 @@
     "lanes.steered": "уточнено",
     "lanes.completed": "готово",
     "lanes.failed": "ошибка",
-    "lanes.steerPrompt": "Для задачи {n} уточни, ",
+    "lanes.steerPrompt": "В потоке {n} учти ",
     "reply.action": "Ответить",
     "reply.quoteSelection": "Ответить на цитату",
     "reply.toYou": "Ответ на ваше сообщение",

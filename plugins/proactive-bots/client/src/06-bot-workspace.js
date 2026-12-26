@@ -434,7 +434,8 @@
       const [nowMs, setNowMs] = useState(() => Date.now());
       const lanes = Array.isArray(group?.lanes) ? group.lanes : [];
       const isTerminal = !group || ['completed', 'cancelled', 'failed'].includes(group.status);
-      const hasRunning = !isTerminal && lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued');
+      const synthesizing = !isTerminal && group.synthesizing === true;
+      const hasRunning = !isTerminal && (synthesizing || lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'));
 
       useEffect(() => {
         if (!hasRunning) return;
@@ -452,23 +453,29 @@
             'aria-expanded': !collapsed, onClick: () => setCollapsed(v => !v),
           },
             h('span', { className: 'dots-dot is-active' }),
-            h('span', null, tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
+            h('span', { role: 'status' }, synthesizing
+              ? dotsText(t, 'Combining findings', 'Собираю общий ответ')
+              : tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
             h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
         !collapsed
           ? lanes.map((lane, idx) => {
               const isTerminalLane = lane.status === 'completed' || lane.status === 'failed' || lane.status === 'cancelled';
               const isQueuedLane = lane.status === 'queued';
               const endMs = isTerminalLane ? Number(lane.finishedAtMs || nowMs) : nowMs;
-              const elapsed = isQueuedLane && !lane.startedAtMs
+              const elapsed = Number.isFinite(lane.elapsedMs) ? Math.max(0, Math.floor(lane.elapsedMs / 1000)) : isQueuedLane && !lane.startedAtMs
                 ? 0
                 : Math.max(0, Number(lane.elapsedSec) || Math.floor((endMs - Number(lane.startedAtMs || endMs)) / 1000));
+              const timing = Number.isFinite(lane.queueMs)
+                ? dotsText(t, 'In queue', 'В очереди') + ' ' + formatDurationSec(Math.floor(lane.queueMs / 1000)) +
+                  ' · ' + dotsText(t, 'Working', 'В работе') + ' ' + formatDurationSec(elapsed)
+                : undefined;
               const statusKey = lane.status === 'completed'
                 ? 'completed'
                 : (lane.status === 'steered' ? 'steered' : (lane.status === 'failed' || lane.status === 'cancelled' ? 'failed' : 'running'));
               const tone = statusKey === 'completed' ? 'success' : (statusKey === 'failed' ? 'error' : (statusKey === 'steered' ? 'accent' : (isQueuedLane ? 'neutral' : 'warn')));
-              return h('div', { key: lane.id || idx, className: 'dots-lane-row' },
+              return h('div', { key: lane.id || idx, className: 'dots-lane-row', title: timing },
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
-                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${idx + 1}.`),
+                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${lane.index ?? idx + 1}.`),
                   h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
                   h(Badge, { tone }, (isQueuedLane || lane.status === 'cancelled' ? dotsActivityName(t, lane.status) : t(`lanes.${statusKey}`)) + ' · ' + formatDurationSec(elapsed))),
                 !isTerminalLane
@@ -477,7 +484,7 @@
                         type: 'button',
                         className: 'dots-btn dots-btn-sm',
                         style: { height: 22, padding: '0 7px', fontSize: 11 },
-                        onClick: () => onSteer?.(lane, idx + 1),
+                        onClick: () => onSteer?.(lane, lane.index ?? idx + 1),
                       }, t('lanes.steer')),
                       h('button', {
                         type: 'button',
@@ -575,7 +582,7 @@
         activeLaneGroup
         && !['completed', 'cancelled', 'failed'].includes(activeLaneGroup.status)
         && Array.isArray(activeLaneGroup.lanes)
-        && activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'),
+        && (activeLaneGroup.synthesizing || activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued')),
       );
       const replyTarget = snap.replyTargetByBot?.[bot.id] ?? null;
       const pinnedMessageId = snap.pinnedMessageIdByBot?.[bot.id] ?? null;
@@ -1426,8 +1433,23 @@
                   botId: bot.id,
                   store,
                   t,
-                  onSteer: (_lane, num) => {
-                    setPromptText(prev => (prev.trim() ? prev : tpl(t('lanes.steerPrompt'), { n: num })));
+                  onSteer: (lane, num) => {
+                    if (promptText.trim() || replyTarget || uploadingCount || stagedAttachments.length) {
+                      store.showToast(dotsText(t, 'Finish your draft before steering a task.',
+                        'Сначала завершите черновик, затем уточните задачу.'));
+                      return;
+                    }
+                    const target = (snap.chatMessagesByBot[bot.id] ?? []).findLast(m =>
+                      m.metadata?.groupId === activeLaneGroup.groupId && m.metadata?.beat === 'multi_lane_ack');
+                    if (!target?.id || !target.text) {
+                      store.showToast(dotsText(t, 'The original task message is unavailable.',
+                        'Сообщение о запуске исследования недоступно.'), 'error');
+                      return;
+                    }
+                    store.setReplyTarget(bot.id, { messageId: target.id, role: target.role,
+                      quote: lane.title && target.text.includes(lane.title) ? lane.title :
+                        buildFullMessageReplyQuote(target.text, REPLY_QUOTE_MAX_UNITS) });
+                    setPromptText(tpl(t('lanes.steerPrompt'), { n: num }));
                     setTimeout(() => inputRef.current?.focus?.(), 0);
                   },
                 })
