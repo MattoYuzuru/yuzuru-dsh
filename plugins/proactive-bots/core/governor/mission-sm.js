@@ -249,6 +249,8 @@ export class MissionStateMachine {
     if (handoff.cancellationCheckQuery && this.prospectiveMatcher) {
       const check = this.prospectiveMatcher.checkCancellation({
         id: handoff.id,
+        botId: mission.botId,
+        createdAt: handoff.createdAt,
         expiresAt: handoff.expiresAt,
         linkedEdgeIds: [],
         cancellationCheckQuery: handoff.cancellationCheckQuery,

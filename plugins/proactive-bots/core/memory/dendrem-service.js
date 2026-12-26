@@ -33,6 +33,8 @@ import {
   sha256Hex,
 } from '../shared/hash.js';
 
+import { forgetGraphRecords, hardForget, retireMemory } from './memory-lineage.js';
+
 const FUNCTIONAL_EXCLUSIVE_RELATIONS = new Set([
   'name_is',
   'studies_at',
@@ -213,7 +215,15 @@ export class DendremService {
   // ---------------------------------------------------------------------------
 
   upsertEntity(rawInput, { caller = 'agent', actor = 'bot_worker', botId = 'system' } = {}) {
+    return this.store._runInTransaction(() => this._writeEntity(rawInput, { caller, actor, botId }));
+  }
+
+  _writeEntity(rawInput, { caller, actor, botId }) {
     const now = this.clock();
+    if (caller !== 'user' && rawInput?.trustTier === 'T0_USER_EXPLICIT') {
+      throw new SecurityInvariantError('Only explicit user input may create T0 memory');
+    }
+    rawInput = { ...rawInput, id: String(rawInput?.id ?? '').trim() };
     const contentHash = sha256Hex(`${rawInput?.canonicalName ?? ''}|${rawInput?.summary ?? ''}`);
 
     // Anti-zombie tombstone check
@@ -245,6 +255,8 @@ export class DendremService {
 
     const entity = validateLifeGraphEntity({
       ...rawInput,
+      provenance: caller === 'user' && rawInput?.provenance?.length
+        ? rawInput.provenance : [{ botId, observedAt: now.toISOString(), sourceKind: actor }],
       trustTier: rawInput?.trustTier ?? (caller === 'user' ? 'T0_USER_EXPLICIT' : 'T2_PROPOSED'),
       status: rawInput?.status ?? (caller === 'user' ? 'confirmed' : 'proposed'),
     }, { now });
@@ -256,7 +268,7 @@ export class DendremService {
       compartment: entity.compartment,
       trustTier: entity.trustTier,
       tainted: entity.tainted,
-      payload: entity,
+      payload: { id: entity.id, revision: entity.revision, kind: entity.kind },
     });
 
     this.store.upsertEntity(entity);
@@ -286,7 +298,15 @@ export class DendremService {
    *     NOOP reinforcement (`proofCount++`, `accessCount++`), preserving `tainted` (`No Taint Laundering`).
    */
   upsertEdge(rawInput, { caller = 'agent', actor = 'bot_worker', botId = 'system', dedupThreshold = 0.85 } = {}) {
+    return this.store._runInTransaction(() => this._writeEdge(rawInput, { caller, actor, botId, dedupThreshold }));
+  }
+
+  _writeEdge(rawInput, { caller, actor, botId, dedupThreshold }) {
     const now = this.clock();
+    if (caller !== 'user' && rawInput?.trustTier === 'T0_USER_EXPLICIT') {
+      throw new SecurityInvariantError('Only explicit user input may create T0 memory');
+    }
+    rawInput = { ...rawInput, id: String(rawInput?.id ?? '').trim() };
     const nowIso = now.toISOString();
     const contentHash = sha256Hex(`${rawInput?.fromEntityId ?? ''}|${rawInput?.relation ?? ''}|${rawInput?.toEntityId ?? ''}|${rawInput?.summaryText ?? ''}`);
 
@@ -313,18 +333,24 @@ export class DendremService {
 
     const candidate = validateLifeGraphEdge({
       ...rawInput,
+      provenance: caller === 'user' && rawInput?.provenance
+        ? { ...rawInput.provenance, botId: botId === 'system' ? rawInput.provenance.botId ?? botId : botId }
+        : { botId, sourceKind: actor, observedAt: nowIso },
       trustTier: rawInput?.trustTier ?? (caller === 'user' ? 'T0_USER_EXPLICIT' : 'T2_PROPOSED'),
       status: rawInput?.status ?? (caller === 'user' ? 'confirmed' : 'proposed'),
     }, { now });
 
+    if (this.store.isTombstoned(candidate.fromEntityId) || this.store.isTombstoned(candidate.toEntityId)) {
+      throw new PolicyDeniedError('Cannot reference a forgotten entity');
+    }
     // Fetch existing ACTIVE edges on the same subject + relation (or exclusivityKey)
     const activePeers = this.store.listEdgesRaw({
       fromEntityId: candidate.fromEntityId,
       includeRevoked: false,
-    }).filter(e =>
-      e.relation === candidate.relation
-      || (candidate.exclusivityKey && e.exclusivityKey && e.exclusivityKey === candidate.exclusivityKey),
-    );
+    }).filter(e => e.id !== candidate.id && (
+      e.relation === candidate.relation || e.id === candidate.supersedesId
+      || (candidate.exclusivityKey && e.exclusivityKey === candidate.exclusivityKey)
+    ));
 
     // STEP 1: Contradiction Detection BEFORE Dedup!
     const contradicted = [];
@@ -336,13 +362,14 @@ export class DendremService {
 
     if (contradicted.length > 0) {
       // Agent proposals must not retract trusted records; keep them pending for owner confirmation.
-      if (caller !== 'user') {
+      if (caller !== 'user' || candidate.status === 'proposed' || candidate.trustTier === 'T2_PROPOSED' || candidate.tainted) {
         const trustedContradictions = contradicted.filter(e => e.trustTier !== 'T2_PROPOSED' || e.status === 'confirmed');
         if (trustedContradictions.length > 0) {
           const pendingEdge = validateLifeGraphEdge({
             ...candidate,
             id: existingById ? undefined : candidate.id,
             supersedesId: null,
+            status: 'proposed', trustTier: 'T2_PROPOSED',
           }, { now });
           this.store.appendForensicEvent({
             actor,
@@ -351,7 +378,7 @@ export class DendremService {
             compartment: pendingEdge.compartment,
             trustTier: pendingEdge.trustTier,
             tainted: pendingEdge.tainted,
-            payload: { newEdge: pendingEdge, blockedContradictionIds: trustedContradictions.map(e => e.id) },
+            payload: { id: pendingEdge.id, blockedContradictionIds: trustedContradictions.map(e => e.id) },
           });
           this.store.upsertEdge(pendingEdge);
           this.store.upsertWarmVector({
@@ -381,6 +408,14 @@ export class DendremService {
         revokedIds.push(oldEdge.id);
       }
 
+      retireMemory(this.store, { edges: contradicted });
+      for (const old of contradicted) {
+        if (old.toEntityId === candidate.toEntityId) continue;
+        const target = this.store.getEntityRaw(old.toEntityId);
+        if (!target?.attributes?.autoFact || this.store.listEdgesRaw({ toEntityId: target.id }).length) continue;
+        this.store.upsertEntity({ ...target, status: 'retracted', revokedBy: candidate.id, validTo: nowIso });
+      }
+
       const supersedingEdge = {
         ...candidate,
         supersedesId: revokedIds[0],
@@ -393,7 +428,7 @@ export class DendremService {
         compartment: supersedingEdge.compartment,
         trustTier: supersedingEdge.trustTier,
         tainted: supersedingEdge.tainted,
-        payload: { newEdge: supersedingEdge, revokedIds },
+        payload: { id: supersedingEdge.id, revokedIds },
       });
 
       this.store.upsertEdge(supersedingEdge);
@@ -412,6 +447,10 @@ export class DendremService {
     // STEP 2: Near-Duplicate NOOP Reinforcement (only when NOT a contradiction)
     const candVec = computeDeterministicEmbedding(`${candidate.relation} ${candidate.summaryText}`);
     for (const existing of activePeers) {
+      if (candidate.trustTier !== existing.trustTier || candidate.compartment !== existing.compartment
+        || candidate.syncPolicy !== existing.syncPolicy || candidate.domainSlice !== existing.domainSlice
+        || existing.status !== candidate.status || candidate.tainted !== existing.tainted) continue;
+      if (candidate.provenance?.sourceKind === 'user_chat' && existing.toEntityId !== candidate.toEntityId) continue;
       const exactTriple = existing.toEntityId === candidate.toEntityId
         && existing.relation === candidate.relation
         && existing.polarity === candidate.polarity;
@@ -420,9 +459,11 @@ export class DendremService {
 
       // Agent proposals cannot reinforce/mutate trusted records either; insert a new pending proposal.
       if (caller !== 'user' && (existing.trustTier !== 'T2_PROPOSED' || existing.status === 'confirmed')) continue;
-      if (exactTriple || (existing.polarity === candidate.polarity && sim >= dedupThreshold)) {
+      if (exactTriple || (existing.polarity === candidate.polarity && sim >= dedupThreshold
+        && candidate.summaryText.trim().toLowerCase() === existing.summaryText.trim().toLowerCase())) {
         const reinforced = {
           ...existing,
+          provenance: { ...existing.provenance, lastSeenAt: nowIso },
           proofCount: existing.proofCount + 1,
           accessCount: existing.accessCount + 1,
           confidence: Math.min(1, Math.max(existing.confidence, candidate.confidence) + 0.03),
@@ -445,7 +486,7 @@ export class DendremService {
       compartment: candidate.compartment,
       trustTier: candidate.trustTier,
       tainted: candidate.tainted,
-      payload: candidate,
+      payload: { id: candidate.id, revision: candidate.revision },
     });
 
     this.store.upsertEdge(candidate);
@@ -462,30 +503,19 @@ export class DendremService {
   }
 
   _isContradiction(existing, candidate) {
-    // 1. Opposite polarity on the same (from, relation, to)
-    if (existing.toEntityId === candidate.toEntityId && existing.polarity !== candidate.polarity) {
-      return true;
-    }
-    // 2. Explicit negation/reversal language targeting same subject+relation (even when summary wording is very similar!)
-    const candNeg = NEGATION_RE.test(candidate.summaryText);
-    const existNeg = NEGATION_RE.test(existing.summaryText);
-    if (candNeg !== existNeg && existing.relation === candidate.relation) {
-      return true;
-    }
-    // 3. Different target on an exclusive/functional relation or shared exclusivityKey
-    if (existing.toEntityId !== candidate.toEntityId) {
-      if (candidate.exclusivityKey && existing.exclusivityKey === candidate.exclusivityKey) {
-        return true;
-      }
-      if (FUNCTIONAL_EXCLUSIVE_RELATIONS.has(candidate.relation.toLowerCase())) {
-        return true;
-      }
-    }
-    // 4. Explicit caller override requesting replacement of a specific edge
-    if (candidate.supersedesId && candidate.supersedesId === existing.id) {
-      return true;
-    }
-    return false;
+    if (candidate.supersedesId === existing.id) return true;
+    const sameTarget = existing.toEntityId === candidate.toEntityId;
+    const sameSlot = candidate.exclusivityKey && existing.exclusivityKey === candidate.exclusivityKey;
+    if ((sameTarget || sameSlot) && existing.polarity !== candidate.polarity) return true;
+    if (sameSlot && (!sameTarget || candidate.relation !== existing.relation)) return true;
+    if (existing.relation !== candidate.relation) return false;
+    if (!sameTarget && FUNCTIONAL_EXCLUSIVE_RELATIONS.has(candidate.relation.toLowerCase())) return true;
+    // Negating one fact cannot revoke every other fact about the user.
+    if (NEGATION_RE.test(candidate.summaryText) === NEGATION_RE.test(existing.summaryText)) return false;
+    if (sameTarget) return true;
+    if (candidate.relation !== 'prefers') return false;
+    const previousObject = existing.summaryText.replace(/^.*?\bprefers?\s+/i, '').toLowerCase().trim();
+    return previousObject.length > 2 && candidate.summaryText.toLowerCase().includes(previousObject);
   }
 
   /**
@@ -736,42 +766,21 @@ export class DendremService {
    * Cascade Hard Forget: writes an anti-zombie tombstone and removes the record from
    * entities, edges, FTS5, warm vectors, cold archive, and bot memories.
    */
-  hardForget(targetId, { reason = 'user_forget', actor = 'user' } = {}) {
-    let contentHash = null;
-    const edge = this.store.getEdgeRaw(targetId);
-    if (edge) {
-      contentHash = sha256Hex(`${edge.fromEntityId}|${edge.relation}|${edge.toEntityId}|${edge.summaryText}`);
-      this.store.deleteEdgeRaw(targetId);
-    }
-    const entity = this.store.getEntityRaw(targetId);
-    if (entity) {
-      contentHash = sha256Hex(`${entity.canonicalName}|${entity.summary}`);
-      this.store.deleteEntityRaw(targetId);
-      // Also remove incident edges referencing this entity
-      for (const rel of [
-        ...this.store.listEdgesRaw({ fromEntityId: targetId, includeRevoked: true }),
-        ...this.store.listEdgesRaw({ toEntityId: targetId, includeRevoked: true }),
-      ]) {
-        this.store.deleteEdgeRaw(rel.id);
-      }
-    }
-    const botMem = this.store.getBotMemoryRaw(targetId);
-    if (botMem) {
-      contentHash = sha256Hex(`${botMem.botId}|${botMem.title}|${botMem.content}`);
-      this.store.deleteBotMemoryRaw(targetId);
-    }
+  hardForget(targetId, options = {}) {
+    return hardForget(this.store, targetId, options);
+  }
 
-    this.store.addTombstone(targetId, { contentHash, reason });
-    this.store.appendForensicEvent({
-      actor,
-      botId: botMem?.botId ?? 'system',
-      eventType: 'memory.hard_forget',
-      compartment: 'INTERNAL',
-      trustTier: 'T0_USER_EXPLICIT',
-      tainted: false,
-      payload: { targetId, contentHash, reason },
+  clearBotGraph(botId) {
+    if (!botId) throw new PolicyDeniedError('Bot identifier required for scoped graph clear');
+    return this.store._runInTransaction(() => {
+      const edges = this.store.listEdgesRaw({ includeRevoked: true }).filter(e => e.provenance?.botId === botId);
+      const entities = this.store.listEntitiesRaw({ includeRevoked: true }).filter(entity =>
+        entity.id !== 'ent_user_self' && entity.provenance?.at(-1)?.botId === botId
+        && ['fromEntityId', 'toEntityId'].every(key => this.store.listEdgesRaw({
+          [key]: entity.id, includeRevoked: true,
+        }).every(e => e.provenance?.botId === botId)));
+      forgetGraphRecords(this.store, { edges, entities, botId, reason: 'clear_bot_graph' });
+      return { clearedLifeGraph: true, edgeCount: edges.length, entityCount: entities.length };
     });
-
-    return { forgotten: true, targetId, contentHash };
   }
 }

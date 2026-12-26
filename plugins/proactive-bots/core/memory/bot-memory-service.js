@@ -9,6 +9,7 @@
  *  - `No Untrusted Procedural Promotion` blocking tainted/T3 promotion to `procedural_skill`
  */
 
+import { COMPARTMENT_RANK } from '../domain/defaults.js';
 import { validateBotMemoryRecord } from '../domain/schemas.js';
 import { NotFoundError, SecurityInvariantError } from '../shared/errors.js';
 import { estimateTokens } from '../shared/hash.js';
@@ -33,28 +34,33 @@ export class BotMemoryService {
     }
     const record = validateBotMemoryRecord(rawRecord, { now });
 
-    this.store.appendForensicEvent({
-      actor: caller === 'user' ? 'user' : 'bot_worker',
-      botId: record.botId,
-      eventType: 'bot_memory.upsert',
-      compartment: record.compartment,
-      trustTier: record.trustTier,
-      tainted: record.tainted,
-      payload: { id: record.id, layer: record.layer, title: record.title, tokenEstimate: record.tokenEstimate },
-    });
-
-    this.store.upsertBotMemory(record);
-
-    if (record.layer === 'working_core') {
-      this.enforceWorkingCoreBudget(record.botId, workingCoreTokenBudget);
+    const existing = this.store.getBotMemoryRaw(record.id);
+    if (existing && caller === 'agent' && ['T0_USER_EXPLICIT', 'T2_CONFIRMED'].includes(existing.trustTier)) {
+      throw new SecurityInvariantError('Agent cannot overwrite a confirmed user memory');
     }
+    return this.store._runInTransaction(() => {
+      this.store.upsertBotMemory(record);
+      this.store.appendForensicEvent({
+        actor: caller === 'user' ? 'user' : 'bot_worker',
+        botId: record.botId,
+        eventType: 'bot_memory.upsert',
+        compartment: record.compartment,
+        trustTier: record.trustTier,
+        tainted: record.tainted,
+        payload: { id: record.id, layer: record.layer, tokenEstimate: record.tokenEstimate },
+      });
 
-    return record;
+      if (record.layer === 'working_core') {
+        this.enforceWorkingCoreBudget(record.botId, workingCoreTokenBudget);
+      }
+
+      return record;
+    });
   }
 
   list(botId, { layer = null, promptOnly = false, includeExpired = false, allowedCompartments = null, isLocalRoute = true } = {}) {
     const nowMs = this.clock().getTime();
-    const compSet = Array.isArray(allowedCompartments) && allowedCompartments.length > 0
+    const compSet = Array.isArray(allowedCompartments)
       ? new Set(allowedCompartments)
       : null;
     return this.store.listBotMemoriesRaw(botId, { layer }).filter((rec) => {
@@ -109,17 +115,25 @@ export class BotMemoryService {
    * while strictly enforcing `No Taint Laundering`.
    */
   compactRecords(botId, recordIds, { title, summaryContent, targetLayer = 'working_core' }) {
-    const sources = recordIds.map(id => this.store.getBotMemoryRaw(id)).filter(Boolean);
-    if (sources.length === 0) {
+    const sources = recordIds.map(id => this.store.getBotMemoryRaw(id, { botId })).filter(Boolean);
+    if (!botId || !sources.length || sources.length !== recordIds.length) {
       throw new NotFoundError('No source memory records found for compaction');
     }
+    if (sources.some(rec => !visibleInPrompt(rec) || (rec.expiresAt && Date.parse(rec.expiresAt) <= this.clock().getTime())
+        || this.store.isHistorySuppressed(botId, rec.sourceRunId))) {
+      throw new SecurityInvariantError('Cannot compact expired or quarantined sources');
+    }
+    const compartment = sources.reduce((level, rec) =>
+      COMPARTMENT_RANK[rec.compartment] > COMPARTMENT_RANK[level] ? rec.compartment : level, 'PUBLIC');
+    const syncPolicy = sources.some(rec => rec.syncPolicy === 'mac_only') ? 'mac_only' : 'cloud_mirror';
+    const expiresAt = sources.map(rec => rec.expiresAt).filter(Boolean).sort()[0];
     const tainted = propagateTaint(sources);
     if (targetLayer === 'procedural_skill') {
       assertPromotionAllowed({ id: recordIds.join(','), tainted, trustTier: tainted ? 'T3_EXTERNAL_UNTRUSTED' : 'T1_VERIFIED_LOCAL' }, 'procedural_skill');
     }
     const record = validateBotMemoryRecord({
       botId,
-      layer: targetLayer,
+      layer: targetLayer, compartment, syncPolicy, expiresAt,
       title: title || `Compacted (${sources.length} entries)`,
       content: summaryContent,
       tags: [...new Set(sources.flatMap(s => s.tags ?? []))],

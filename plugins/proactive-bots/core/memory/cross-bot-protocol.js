@@ -66,6 +66,7 @@ export class CrossBotMemoryProtocol {
   }
 
   findActiveGrant(requesterBotId, targetBotId) {
+    if (!requesterBotId || !targetBotId) return null;
     if (requesterBotId === targetBotId) {
       return { selfAccess: true, layers: ['working_core', 'episodic_run', 'procedural_skill', 'semantic_note'], allowedCompartments: ['PUBLIC', 'INTERNAL', 'PERSONAL_PRIVATE', 'CONFIDENTIAL_NDA'] };
     }
@@ -97,6 +98,7 @@ export class CrossBotMemoryProtocol {
     layers = null,
     limit = 20,
     promptOnly = true,
+    isLocalRoute = false,
     runId = null,
   }) {
     const grant = this.findActiveGrant(requesterBotId, targetBotId);
@@ -126,11 +128,15 @@ export class CrossBotMemoryProtocol {
     const allowedCompartments = new Set(grant.allowedCompartments ?? ['PUBLIC', 'INTERNAL']);
     allowedCompartments.delete('SECRET_NO_MEMORY');
 
-    const rawRecords = this.store.listBotMemoriesRaw(targetBotId);
+    const rawRecords = this.store.listBotMemoriesRaw(targetBotId, {
+      allowedCompartments: [...allowedCompartments], isLocalRoute, promptOnly,
+    });
     const q = String(query ?? '').trim().toLowerCase();
 
     const filtered = rawRecords.filter((rec) => {
       if (!effectiveLayers.includes(rec.layer)) return false;
+      if (rec.expiresAt && Date.parse(rec.expiresAt) <= this.clock().getTime()) return false;
+      if (!isLocalRoute && (rec.syncPolicy === 'mac_only' || rec.compartment === 'CONFIDENTIAL_NDA')) return false;
       if (!allowedCompartments.has(rec.compartment)) return false;
       if (promptOnly && !visibleInPrompt(rec)) return false;
       if (q) {
@@ -138,7 +144,7 @@ export class CrossBotMemoryProtocol {
         return hay.includes(q);
       }
       return true;
-    }).slice(0, limit);
+    }).slice(0, Math.min(100, Math.max(0, Math.trunc(Number(limit) || 0))));
 
     // Consume one_shot grant counter
     if (!grant.selfAccess) {

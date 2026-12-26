@@ -303,6 +303,7 @@ export async function buildRecallBlock(ingestor, {
     workingCoreCount: count('working_core'), episodicCount: count('episodic_run'),
     lifeGraphCount: count('life_graph'), semanticCount: count('semantic_note'),
     proceduralCount: count('procedural_skill'), prospectiveCount: count('prospective'),
+    evidenceIds: used.map(r => r.id),
     prospectiveEdgeIds: used.filter(r => r.layer === 'prospective').map(r => r.id),
     tainted: propagateTaint(used), tokenEstimate: estimateTokens(markdown),
   };

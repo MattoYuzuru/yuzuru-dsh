@@ -122,15 +122,25 @@ export class SqliteDendremStore {
     }
     this.db.exec('BEGIN IMMEDIATE;');
     this._txDepth = 1;
+    this._pendingMirror = [];
     try {
       const result = fn();
       this.db.exec('COMMIT;');
+      // Never publish records from a rolled-back transaction. SQLite is authoritative.
+      if (this._pendingMirror.length) {
+        try {
+          appendFileSync(this.forensicJsonlPath, this._pendingMirror.join(''), 'utf8');
+        } catch {
+          this.mirrorWriteFailed = true;
+        }
+      }
       return result;
     } catch (err) {
       try { this.db.exec('ROLLBACK;'); } catch {}
       throw err;
     } finally {
       this._txDepth = 0;
+      this._pendingMirror = null;
     }
   }
 
@@ -370,6 +380,11 @@ export class SqliteDendremStore {
         CREATE TABLE IF NOT EXISTS memory_suppressions (
           kind TEXT NOT NULL, target_id TEXT NOT NULL, PRIMARY KEY(kind, target_id)
         );
+        CREATE TABLE IF NOT EXISTS memory_evidence (
+          edge_id TEXT NOT NULL, bot_id TEXT NOT NULL, episode_id TEXT NOT NULL, run_id TEXT,
+          PRIMARY KEY(edge_id, episode_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_mem_evidence_bot ON memory_evidence(bot_id,run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_run ON bot_memory_records(bot_id,source_run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_date ON bot_memory_records(bot_id,created_at);
       `);
@@ -458,7 +473,9 @@ export class SqliteDendremStore {
     };
 
     if (this.forensicJsonlPath) {
-      appendFileSync(this.forensicJsonlPath, `${JSON.stringify(record)}\n`, 'utf8');
+      const line = `${JSON.stringify(record)}\n`;
+      if (this._txDepth) this._pendingMirror.push(line);
+      else appendFileSync(this.forensicJsonlPath, line, 'utf8');
     }
     return record;
   }
@@ -751,7 +768,7 @@ export class SqliteDendremStore {
 
       // Sync FTS5 row atomically with life_edges
       this.db.prepare('DELETE FROM life_edges_fts WHERE edge_id = ?').run(edge.id);
-      if (!edge.revokedBy && edge.status !== 'retracted') {
+      if (!edge.revokedBy && !edge.validTo && edge.status !== 'retracted') {
         this.db.prepare(`
           INSERT INTO life_edges_fts (edge_id, from_entity_id, to_entity_id, relation, summary_text, compartment)
           VALUES (?, ?, ?, ?, ?, ?)
@@ -765,6 +782,7 @@ export class SqliteDendremStore {
         );
       } else {
         this.db.prepare('DELETE FROM warm_vectors WHERE record_id = ?').run(edge.id);
+        this.db.prepare('DELETE FROM cold_archive_index WHERE record_id = ?').run(edge.id);
       }
 
       return edge;
@@ -1096,6 +1114,9 @@ export class SqliteDendremStore {
 
   upsertBotMemory(record) {
     // C3: Strict SQL ownership check — never allow one bot to overwrite another bot's memory row!
+    if (this.isTombstoned(record.id, sha256Hex(`${record.botId}|${record.title}|${record.content}`))) {
+      throw new PolicyDeniedError('Cannot resurrect forgotten bot memory');
+    }
     const existing = this.db.prepare('SELECT bot_id FROM bot_memory_records WHERE id = ?').get(record.id);
     if (existing && existing.bot_id !== record.botId) {
       throw new PolicyDeniedError(`Memory record ${record.id} belongs to another bot`, {
@@ -1200,7 +1221,7 @@ export class SqliteDendremStore {
 
   listBotMemoriesRaw(botId = null, {
     layer = null, recallTerms = null, limit = null, allowedCompartments = null, isLocalRoute = true,
-    promptOnly = false, pinnedOnly = false, createdFrom = null, createdBefore = null,
+    promptOnly = false, pinnedOnly = false, createdFrom = null, createdBefore = null, includeSuppressed = false,
   } = {}) {
     const match = Array.isArray(recallTerms) ? escapeFtsQuery(recallTerms.join(' ')) : '';
     let sql = 'SELECT m.* FROM bot_memory_records m';
@@ -1225,6 +1246,7 @@ export class SqliteDendremStore {
       sql += ` AND m.compartment IN (${allowedCompartments.map(() => '?').join(',')})`;
       params.push(...allowedCompartments);
     }
+    if (!includeSuppressed) sql += " AND NOT EXISTS (SELECT 1 FROM memory_suppressions s WHERE s.kind='record' AND s.target_id=m.id)";
     if (pinnedOnly) sql += ' AND m.pinned = 1';
     if (!isLocalRoute) sql += " AND m.sync_policy != 'mac_only' AND m.compartment NOT IN ('CONFIDENTIAL_NDA','SECRET_NO_MEMORY')";
     if (promptOnly) {
@@ -1319,15 +1341,18 @@ export class SqliteDendremStore {
   // Immutable Memory Snapshots (1-Click Dreamer Rollback)
   // ---------------------------------------------------------------------------
 
-  createSnapshot(label = 'pre-dreamer', { botId = null } = {}) {
+  createSnapshot(label = 'pre-dreamer', { botId = null, preserveTurns = false } = {}) {
     const snapshotId = createSnapshotId();
     const createdAt = this.clock().toISOString();
     const scopedBotId = botId && botId !== 'global' && botId !== '*' ? String(botId) : null;
     const payload = {
       ...(scopedBotId ? { botId: scopedBotId } : {}),
-      entities: this.listEntitiesRaw({ includeRevoked: true }),
-      edges: this.listEdgesRaw({ includeRevoked: true }),
-      botMemories: this.listBotMemoriesRaw(scopedBotId),
+      // A scoped Dreamer rollback never touches the shared graph.
+      entities: scopedBotId ? [] : this.listEntitiesRaw({ includeRevoked: true }),
+      edges: scopedBotId ? [] : this.listEdgesRaw({ includeRevoked: true }),
+      ...(preserveTurns && scopedBotId ? { preserveTurns: true } : {}),
+      botMemories: this.listBotMemoriesRaw(scopedBotId).filter(m =>
+        !(preserveTurns && scopedBotId && m.tags.includes('conversation_turn'))),
     };
     const snapshotJson = canonicalJson(payload);
     const stateHash = sha256Hex(snapshotJson);
@@ -1387,16 +1412,22 @@ export class SqliteDendremStore {
       ? String(rawScoped)
       : null;
 
+    if (snap.state.botId && scopedBotId !== snap.state.botId) {
+      throw new PolicyDeniedError('Snapshot does not belong to this bot');
+    }
     this._runInTransaction(() => {
       const tombstones = new Set(
-        this.db.prepare('SELECT target_id FROM forget_tombstones').all().map(r => r.target_id),
+        this.db.prepare("SELECT target_id FROM forget_tombstones UNION SELECT target_id FROM memory_suppressions WHERE kind='record'")
+          .all().map(r => r.target_id),
       );
 
       if (scopedBotId) {
         // H12: Bot-scoped rollback touches ONLY this bot's memories — never wipes global/other-bot Life Graph!
-        this.db.prepare('DELETE FROM bot_memory_records WHERE bot_id = ?').run(scopedBotId);
+        const guard = snap.state.preserveTurns ? ` AND instr(tags_json,'"conversation_turn"')=0` : '';
+        this.db.prepare('DELETE FROM bot_memory_records WHERE bot_id = ?' + guard).run(scopedBotId);
         for (const mem of snap.state.botMemories ?? []) {
-          if (!mem?.id || tombstones.has(mem.id)) continue;
+          if (!mem?.id || tombstones.has(mem.id)
+          || this.isTombstoned(null, sha256Hex(`${mem.botId}|${mem.title}|${mem.content}`))) continue;
           if (mem.botId !== scopedBotId) continue;
           this.upsertBotMemory(mem);
         }
@@ -1407,6 +1438,16 @@ export class SqliteDendremStore {
         return;
       }
 
+      // A rollback may revert derived state. It cannot undo later user corrections.
+      const superseded = new Set(this.db.prepare("SELECT target_id FROM memory_suppressions WHERE kind='edge'").all().map(row => row.target_id));
+      const afterCorrections = this.listEdgesRaw({ includeRevoked: true }).filter(edge =>
+        superseded.has(edge.id) || superseded.has(edge.supersedesId));
+      const afterEntities = new Map(afterCorrections.flatMap(e => [e.fromEntityId, e.toEntityId])
+        .map(id => [id, this.getEntityRaw(id)]).filter(([, value]) => value));
+      const afterEdges = new Map(afterCorrections.map(edge => [edge.id, edge]));
+      for (const e of snap.state.entities ?? []) if (!afterEntities.has(e.id)) afterEntities.set(e.id, e);
+      for (const e of snap.state.edges ?? []) if (!afterEdges.has(e.id) && !superseded.has(e.id)) afterEdges.set(e.id, e);
+
       // Global rollback: rebuild entities, edges, FTS, warm_vectors, and bot memories while honoring tombstones!
       this.db.exec('DELETE FROM life_entities;');
       this.db.exec('DELETE FROM life_edges;');
@@ -1415,15 +1456,15 @@ export class SqliteDendremStore {
       this.db.exec('DELETE FROM cold_archive_index;');
       this.db.exec('DELETE FROM bot_memory_records;');
 
-      for (const entity of snap.state.entities ?? []) {
+      for (const entity of afterEntities.values()) {
         if (!entity?.id || tombstones.has(entity.id)) continue;
         this.upsertEntity(entity);
       }
-      for (const edge of snap.state.edges ?? []) {
+      for (const edge of afterEdges.values()) {
         if (!edge?.id || tombstones.has(edge.id)) continue;
         if (tombstones.has(edge.fromEntityId) || tombstones.has(edge.toEntityId)) continue;
         this.upsertEdge(edge);
-        if (!edge.revokedBy && edge.status !== 'retracted') {
+        if (!edge.revokedBy && !edge.validTo && edge.status !== 'retracted') {
           this.upsertWarmVector({
             recordId: edge.id,
             recordKind: 'edge',
@@ -1434,7 +1475,8 @@ export class SqliteDendremStore {
         }
       }
       for (const mem of snap.state.botMemories ?? []) {
-        if (!mem?.id || tombstones.has(mem.id)) continue;
+        if (!mem?.id || tombstones.has(mem.id)
+          || this.isTombstoned(null, sha256Hex(`${mem.botId}|${mem.title}|${mem.content}`))) continue;
         this.upsertBotMemory(mem);
       }
 
@@ -1465,6 +1507,7 @@ export class SqliteDendremStore {
       this.db.exec('DELETE FROM cold_archive_index;');
       this.db.exec('DELETE FROM forget_tombstones;');
       this.db.exec('DELETE FROM memory_suppressions;');
+      this.db.exec('DELETE FROM memory_evidence;');
       this.db.exec('DELETE FROM prospective_triggers;');
       this.db.exec('DELETE FROM memory_snapshots;');
       this.db.exec('DELETE FROM cross_bot_grants;');
