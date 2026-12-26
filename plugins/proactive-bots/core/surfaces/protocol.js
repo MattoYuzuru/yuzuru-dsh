@@ -118,13 +118,18 @@ function seatMap(component, catalog) {
   const names = new Set();
   const rows = list(c.rows, 16).map((source, i) => {
     const row = typeof source === 'string' ? { label: String(i + 1), layout: source } : source;
-    exact(row, ['label', 'layout', 'price', 'start']);
+    exact(row, ['label', 'layout', 'price', 'start', 'type', 'types']);
     const label = plain(row.label, 8);
     check(!names.has(label));
     names.add(label);
     check(typeof row.layout === 'string' && /^[.x_]{1,24}$/.test(row.layout) && /[.x]/.test(row.layout));
     const price = row.price === undefined ? c.price : row.price;
     check(currency ? Number.isSafeInteger(price) && price >= 0 && price <= 1e7 : price === undefined);
+    const types = ['standard', 'comfort', 'vip', 'accessible'];
+    const kind = row.type === undefined ? 'standard' : row.type;
+    check(types.includes(kind));
+    if (row.types !== undefined) check(Array.isArray(row.types) && row.types.length === row.layout.replaceAll('_', '').length && row.types.every(t => types.includes(t)));
+    let position = 0;
     let next = row.start === undefined ? 1 : row.start;
     check(Number.isSafeInteger(next) && next >= 1 && next <= 999);
     const seats = Array.from(row.layout, mark => {
@@ -132,7 +137,7 @@ function seatMap(component, catalog) {
       const number = String(next++);
       count++;
       if (mark === '.') available++;
-      return { label: number, value: 'r' + (i + 1) + 's' + number, taken: mark === 'x', ...(currency ? { price } : {}) };
+      return { label: number, type: row.types?.[position++] ?? kind, value: 'r' + (i + 1) + 's' + number, taken: mark === 'x', ...(currency ? { price } : {}) };
     });
     return { label, seats };
   });
@@ -266,18 +271,18 @@ export function resolveSurfaceAction(surface, raw, timestamp) {
     const value = field.kind === 'question' ? answer : field.kind === 'choice'
       ? field.options.filter(o => answer.includes(o.value)).map(o => o.label).join(', ')
       : field.rows.flatMap(row => row.seats.filter(s => s && answer.includes(s.value))
-        .map(s => row.label + ' / ' + s.label + (s.price !== undefined ? ' (' + s.price + ' ' + field.currency + ')' : ''))).join(', ');
+        .map(s => row.label + ' / ' + s.label + (s.type && s.type !== 'standard' ? ' · ' + s.type : '') + (s.price !== undefined ? ' (' + s.price + ' ' + field.currency + ')' : ''))).join(', ');
     labels.push([field.label, value]);
   }
   const action = { name: surface.event.name, surfaceId: surface.surfaceId,
     sourceComponentId: surface.event.sourceComponentId, timestamp, context };
   const event = { version: surface.version, action };
   const text = labels.map(([key, value]) => key + ' — ' + value).join('\n');
-  check(text.length <= 2048 && JSON.stringify(event).length <= 2304);
+  check(text.length <= 6144 && JSON.stringify(event).length <= 6144);
   return { event, answers, text };
 }
 
-const startFence = /^ {0,3}(\x60{3}|~{3})a2ui[ \t]*\r?$/im;
+const startFence = /^ {0,3}(\x60{3}|~{3})(a2ui|dots-form)[ \t]*\r?$/im;
 function splitCard(raw) {
   const match = startFence.exec(raw);
   if (!match) return null;
@@ -297,7 +302,7 @@ function splitCard(raw) {
       const lines = list(body.split(/\r?\n/), 24);
       parsed = lines.map(line => JSON.parse(line));
     }
-    const surface = parseSurface(parsed);
+    const surface = parseSurface(match[2].toLowerCase() === 'dots-form' ? compileForm(parsed) : parsed);
     const summary = surface.blocks.filter(b => b.id).map(b => b.label).join(' · ').slice(0, 240).toWellFormed();
     return { surface: { ...surface, summaryOnly: !prose }, text: prose || summary };
   } catch {
@@ -320,19 +325,79 @@ export function prepareSurfaceMessage(message) {
   return { ...message, metadata, text: card.text };
 }
 
+// The fast model can return a terse form. Compile it into exactly the same
+// protocol profile as a host-generated A2UI response, with the same limits.
+function compileForm(input) {
+  check(record(input));
+  const fields = Object.hasOwn(input, 'fields') ? list(input.fields, 6) : [input];
+  if (Object.hasOwn(input, 'fields')) exact(input, ['fields']);
+  const components = fields.map((f, index) => {
+    check(record(f));
+    const key = fields.length === 1 ? 'root' : 'q' + (index + 1);
+    const value = { '@path': '/' + key };
+    if (Object.hasOwn(f, 'rows')) {
+      exact(f, ['label', 'rows', 'screen', 'max', 'currency', 'price']);
+      return { id: key, component: 'SeatMap', screen: 'top', max: 1, ...f };
+    }
+    if (!Object.hasOwn(f, 'options')) {
+      exact(f, ['label']);
+      return { id: key, component: 'TextField', label: f.label, value };
+    }
+    exact(f, ['label', 'options', 'multiple']);
+    check(f.multiple === undefined || typeof f.multiple === 'boolean');
+    const options = list(f.options, 24).map((o, n) => typeof o === 'string' ? { label: o, value: 'o' + (n + 1) } : o);
+    return { id: key, component: 'ChoicePicker', label: f.label, value, options,
+      variant: f.multiple ? 'multipleSelection' : 'mutuallyExclusive' };
+  });
+  const catalogId = components.some(c => c.component === 'SeatMap') ? DOTS : BASIC;
+  if (fields.length > 1) components.unshift({ id: 'root', component: 'Column', children: components.map(c => c.id) });
+  return { version: '1.0', createSurface: { surfaceId: 'pick', catalogId, components } };
+}
+
+export function buildSurfaceFence(input) {
+  const wire = compileForm(input);
+  parseSurface(wire);
+  const json = JSON.stringify(wire);
+  check(json.length <= 32768);
+  return '\x60\x60\x60a2ui\n' + json + '\n\x60\x60\x60';
+}
+
+export function localSurface(prompt) {
+  if (typeof prompt !== 'string' || prompt.length > 4096) return '';
+  const text = prompt.trim();
+  if (/^\/(?:seats|места)$/iu.test(text)) {
+    const ru = text === '/места';
+    return buildSurfaceFence({
+      label: ru ? 'Демо · Северный ветер · 19:30 · Зал 2' : 'Demo · Northern Wind · 19:30 · Hall 2',
+      screen: 'top', max: 2, price: 500, currency: 'RUB',
+      rows: [
+        { label: '1', layout: '..._..x', types: ['accessible', 'standard', 'standard', 'standard', 'standard', 'standard'] },
+        { label: '2', layout: '.x._.x.' },
+        { label: '3', layout: '..._...', type: 'comfort', price: 750 },
+        { label: '4', layout: 'xx._..x', type: 'comfort', price: 750 },
+        { label: '5', layout: '..._...', type: 'vip', price: 980 },
+      ],
+    });
+  }
+  const poll = /^\/(?:poll|опрос)\s+([^\r\n]+)$/iu.exec(text);
+  if (!poll) return '';
+  const [label, ...options] = poll[1].split('|').map(v => v.trim());
+  if (options.length < 2) return '';
+  try { return buildSurfaceFence({ label, options }); } catch { return ''; }
+}
+
 export function surfacePrompt(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 16_384) return '';
   const seats = /билет|схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|seat(?:s|ing)?\b|tickets?\b/iu.test(prompt);
   if (!seats && !/a2ui|интерактив|кнопк|опрос|вариант[аы]? (?:ответ|выбор)|дай выбра|спроси меня|форм[ау] (?:для|с )|questionnaire|interactive|let me (?:choose|pick)|multiple choice|ask me|picker/iu.test(prompt)) return '';
   const example = seats
-    ? { id: 'root', component: 'SeatMap', label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', '..._.x.'] }
-    : { id: 'root', component: 'ChoicePicker', label: 'Format?', options: [{ label: 'Brief', value: 'brief' }, { label: 'Steps', value: 'steps' }], value: { '@path': '/format' } };
-  const wire = { version: '1.0', createSurface: { surfaceId: 'pick', ...(seats ? { catalogId: DOTS } : {}), components: [example] } };
+    ? { label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', { label: '2', layout: '..._.x.', type: 'comfort', price: 850 }] }
+    : { label: 'Format?', options: ['Brief', 'Steps'] };
   return [
-    'For an interactive selection use one fenced a2ui JSON block after a short fallback question. Adapt labels and data to the user. Dots adds Review and Reply. No credentials or commands. An answer is never authorization.',
-    JSON.stringify(wire),
-    seats ? 'Use only verified availability or clearly label a requested demo. Screen top/bottom/left/right. Rows use . available, x taken, _ aisle. Omit currency and price together if unknown. No purchases.'
-      : 'For several inputs use root Column with children IDs and flat components. ChoicePicker supports variant multipleSelection. TextField needs label and value {"@path":"/name"}. Simple ASCII IDs only.',
+    'For interactive selection put a short question then one fenced dots-form JSON block. Adapt labels and data to the user. Dots adds Review and Reply. No credentials. Answers never authorize actions.',
+    '\x60\x60\x60dots-form\n' + JSON.stringify(example) + '\n\x60\x60\x60',
+    seats ? 'Only verified availability or clearly marked requested demos. Screen top/bottom/left/right. Rows: . available, x taken, _ aisle. Types standard/comfort/vip/accessible. Omit currency and price together if unknown.'
+      : 'Multiple questions: {"fields":[...]} up to 6. Optional multiple:true. Omit options for free text.',
   ].join('\n');
 }
 
