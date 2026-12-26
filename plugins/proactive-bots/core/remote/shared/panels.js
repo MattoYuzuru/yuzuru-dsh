@@ -1,0 +1,155 @@
+// Telegram HTML comes exclusively from these templates. Provider/user values
+// are escaped before formatting. Buttons carry opaque capabilities, never IDs.
+export function html(value) {
+  return String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+export function clip(text, max = 72) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return clean.length <= max ? clean : clean.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
+export const privateScope = { type: 'all_private_chats' };
+
+export function commands(mode) {
+  return [
+    ['start', 'Главное меню'],
+    ['bots', 'Выбрать собеседника'],
+    ['model', 'Модель ответа'],
+    ['effort', 'Глубина рассуждения'],
+    ['status', mode === 'cloud' ? 'Состояние Dots Cloud' : 'Состояние Dots на компьютере'],
+    ['history', 'Последние сообщения из Telegram'],
+    ['cancel', 'Остановить ответ'],
+    ['help', 'Как пользоваться Dots'],
+    ['disconnect', 'Отключить Telegram'],
+  ].map(([command, description]) => ({ command, description }));
+}
+
+const errors = {
+  paused: 'Сейчас пауза. Проверьте настройки Dots или выберите другого собеседника.',
+  transcription: 'Не удалось распознать речь. Проверьте настройки распознавания или пришлите текст.',
+  vision: 'Эта модель не может прочитать фото. Выберите модель с поддержкой изображений.',
+  media: 'Пришлите фото до 4 МБ, голосовое или кружок до 12 МБ и до 3 минут.',
+  budget: 'Лимит расходов исчерпан. Проверьте бюджет Dots или выберите другую модель.',
+  timeout: 'Ответ занял слишком много времени. Попробуйте сократить вопрос.',
+  unavailable: 'Сейчас нет доступной модели или собеседника. Проверьте настройки Dots.',
+  busy: 'Сначала дождитесь ответа или остановите его.',
+  choice: 'Этот вариант уже недоступен. Выберите заново.',
+  unsupported: 'Могу принять текст, фото, голосовое или кружок.',
+  cancelled: 'Ответ остановлен.',
+  failed: 'Не удалось получить ответ. Проверьте подключение и модель в Dots.',
+};
+
+export function problem(code) {
+  return Object.hasOwn(errors, code) ? errors[code] : errors.failed;
+}
+
+const levels = {
+  auto: 'Авто', minimal: 'Минимальная', low: 'Низкая', medium: 'Средняя',
+  high: 'Высокая', xhigh: 'Очень высокая', max: 'Максимальная', none: 'Без рассуждения',
+};
+function level(id) {
+  return Object.hasOwn(levels, id) ? levels[id] : id;
+}
+
+export function titleFor(entries, id, fallback) {
+  return clip(entries?.find(e => e.id === id)?.title || id || fallback);
+}
+
+export function panel({ action, page = 0, view, mode, job, button, notice, history }) {
+  const { bots, botId, models, modelId, effort, paused } = view;
+  const current = models.find(m => m.id === modelId);
+  const name = html(titleFor(bots, botId, 'Собеседник не выбран'));
+  const model = html(titleFor(models, modelId, 'Нет доступной модели'));
+  const where = mode === 'cloud' ? 'Dots Cloud' : 'Dots · компьютер';
+  const lines = [];
+  const rows = [];
+  const go = (label, action, style) => button(label, { action }, style);
+  const back = () => rows.push([go('‹ В меню', 'status')]);
+  const stop = () => job && rows.push([button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger')]);
+
+  if (notice) lines.push(html(notice), '');
+  if (action === 'disconnect') {
+    lines.push('<b>Отключить Telegram?</b>', '', 'Текущий ответ остановится. История переписки останется. Для повторного подключения понадобится настройка в Dots.');
+    rows.push([go('Оставить', 'status'), go('Отключить', 'unlink', 'danger')]);
+  } else if (['model', 'bots', 'effort'].includes(action)) {
+    const choices = action === 'model' ? models : action === 'bots' ? bots
+      : (current?.efforts || []).map(id => ({ id, title: level(id) }));
+    const heading = { bots: 'Кому написать', model: 'Модель ответа', effort: 'Глубина рассуждения' }[action];
+    lines.push('<b>' + heading + '</b>', '', action === 'effort' ? model : name);
+    if (!choices.length) lines.push(action === 'effort' ? 'У этой модели нет выбора глубины.' : 'Список пуст. Проверьте настройки Dots.');
+    const pages = Math.ceil(choices.length / 6);
+    page = Math.max(0, Math.min(page, pages - 1));
+    for (const item of choices.slice(page * 6, page * 6 + 6)) {
+      const current = item.id === ({ model: modelId, bots: botId, effort })[action];
+      const label = (current ? '✓ ' : '') + clip(item.title || item.id, 48) + (item.paused ? ' · пауза' : '');
+      rows.push([button(label, { action, choice: item.id, botId, modelId }, current ? 'success' : undefined)]);
+    }
+    const nav = [];
+    if (page > 0) nav.push(button('‹ Назад', { action, page: page - 1 }));
+    if (page + 1 < pages) nav.push(button('Дальше ›', { action, page: page + 1 }));
+    if (nav.length) {
+      lines.push(`${page + 1} из ${pages}`);
+      rows.push(nav);
+    }
+    back();
+  } else if (action === 'history') {
+    lines.push(`<b>Telegram · ${name}</b>`);
+    for (const turn of (history || []).slice(-6)) {
+      const heading = turn.role === 'user' ? 'Вы' : name;
+      lines.push('', `<b>${heading}</b>\n${html(clip(turn.text, 390))}`);
+    }
+    if (!history?.length) lines.push('', 'Здесь появятся последние сообщения из этого подключения.');
+    back();
+  } else if (action === 'help') {
+    lines.push('<b>Как написать в Dots</b>', '',
+      'Отправьте вопрос или фото с подписью. Голосовые и кружки я сначала расшифрую.',
+      '', '<b>Выбор</b>   /bots · /model · /effort',
+      '<b>Диалог</b>   /history · /cancel',
+      '<b>Доступ</b>   /status · /disconnect', '',
+      'Фото до 4 МБ. Голосовые и кружки до 12 МБ и 3 минут. Для медиа нужны настроенные модели.', '',
+      'Не отправляйте пароли или ключи. Сообщения проходят через Telegram и выбранные сервисы Dots.');
+    back();
+  } else {
+    const state = paused ? 'Пауза' : job ? 'Отвечаю…' : 'На связи';
+    lines.push(`<b>${where}</b>  ·  ${state}`, '', `<b>${name}</b>`,
+      model + (effort && effort !== 'auto' ? '  ·  ' + html(level(effort)) : ''));
+    if (view.detail) lines.push(html(clip(view.detail, 290)));
+    if (action === 'start') lines.push('', 'Напишите вопрос, пришлите фото, голосовое или кружок.');
+    stop();
+    rows.push([go('Собеседник', 'bots', 'primary'), go('Модель', 'model')]);
+    if (current?.efforts?.length > 1) rows.push([go('Глубина рассуждения', 'effort')]);
+    rows.push([go('История', 'history'), go('Помощь', 'help')]);
+  }
+  return { text: lines.join('\n'), rows };
+}
+
+// Break on paragraph or word boundaries, never between a surrogate pair.
+// The 4096 limit applies after Telegram has parsed HTML.
+export function answers({ title, text, transcript }) {
+  const body = String(text ?? '').trim();
+  const output = [];
+  let remaining = body;
+  while (remaining && output.length < 12) {
+    const max = output.length ? 3600 : 2950;
+    let end = max;
+    if (remaining.length > max) {
+      const boundary = Math.max(remaining.lastIndexOf('\n', max), remaining.lastIndexOf(' ', max));
+      if (boundary > max * 0.6) end = boundary;
+      if (/[\uD800-\uDBFF]/.test(remaining[end - 1])) end--;
+    }
+    const part = remaining.slice(0, end);
+    remaining = remaining.slice(end).trimStart();
+    let prefix = '';
+    if (!output.length) {
+      prefix = `<b>${html(clip(title))}</b>\n\n`;
+      if (transcript) prefix += `<blockquote expandable>${html(clip(transcript, 800))}</blockquote>\n\n`;
+    }
+    const formatted = html(part).replace(/```(?:\w+)?\n([\s\S]*?)```|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g,
+      (_, pre, code, bold) => pre !== undefined ? `<pre>${pre}</pre>` : code ? `<code>${code}</code>` : `<b>${bold}</b>`);
+    output.push(prefix + formatted);
+  }
+  if (remaining) output[output.length - 1] += '\n\n<i>Ответ сокращён. Попросите продолжить.</i>';
+  return output;
+}
