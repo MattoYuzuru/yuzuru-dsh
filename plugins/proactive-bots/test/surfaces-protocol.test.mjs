@@ -151,7 +151,7 @@ test('the DSH Chat UI seat widget keeps source, center aisle and sequential seat
   assert.equal(surface.blocks[0].rows[0].seats[3].label, '3');
   assert.equal(surface.blocks[1].text, value.source);
   assert.throws(() => resolveSurfaceAction(surface, { root: ['r1s2'] }, now));
-  assert.match(resolveSurfaceAction(surface, { root: ['r1s3'] }, now).text, /1 \/ 3 \(350 RUB\)/);
+  assert.match(resolveSurfaceAction(surface, { root: ['r1s3'] }, now).text, /row 1, seat 3 · standard \(350 RUB\)/);
 });
 
 test('seat geometry is deterministic, including side screens, aisles, prices and mixed seat classes', () => {
@@ -163,7 +163,7 @@ test('seat geometry is deterministic, including side screens, aisles, prices and
     assert.equal(surface.blocks[0].rows[0].seats[2], null);
     assert.equal(surface.blocks[0].rows[0].seats[3].type, 'vip');
     const result = resolveSurfaceAction(surface, { root: ['r2s2', 'r1s7'] }, now);
-    assert.equal(result.text, 'Demo — A / 7 · vip (4 EUR), B / 2 (9 EUR)');
+    assert.equal(result.text, 'Demo — row A, seat 7 · VIP (4 EUR)\nrow B, seat 2 · standard (9 EUR)');
     for (const answer of [['r1s6'], ['r1s7', 'r1s7'], [], ['r1s5', 'r1s7', 'r2s1'], ['r3s2'], 'r1s7']) {
       assert.throws(() => resolveSurfaceAction(surface, { root: answer }, now));
     }

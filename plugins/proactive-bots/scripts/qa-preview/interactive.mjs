@@ -78,7 +78,7 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
     const rows = await runtime.repository.listChatMessages(botId);
     const replies = rows.filter(m => m.metadata?.replyTo?.messageId === message.id);
     assert.equal(replies.length, 1);
-    assert.equal(replies[0].text.includes('750 RUB'), true);
+    assert.match(replies[0].text, /ряд 3, место 2 · комфорт \(750 RUB\)/);
     assert.equal(replies[0].metadata?.tainted, true);
     assert.equal(rows.filter(m => m.role === 'assistant' && m.runId === replies[0].runId).length, 1);
     await until(() => find('[data-message-id="' + replies[0].id + '"] .dots-msg-reply-quote'), 'visible threaded reply');

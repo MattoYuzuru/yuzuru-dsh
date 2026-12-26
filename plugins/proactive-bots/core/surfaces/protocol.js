@@ -273,6 +273,18 @@ export function parseSurface(input) {
     event: { sourceComponentId: action?.sourceComponentId || 'root', name: action?.name || 'reply', context } };
 }
 
+function seatReply(field, answer) {
+  const ru = /[а-яё]/iu.test(field.label);
+  const names = ru
+    ? { standard: 'стандарт', comfort: 'комфорт', vip: 'VIP', accessible: 'доступное место' }
+    : { standard: 'standard', comfort: 'comfort', vip: 'VIP', accessible: 'accessible' };
+  return field.rows.flatMap(row => row.seats.filter(s => s && answer.includes(s.value)).map(s => {
+    const position = ru ? 'ряд ' + row.label + ', место ' + s.label : 'row ' + row.label + ', seat ' + s.label;
+    const price = s.price === undefined ? '' : ' (' + s.price + ' ' + field.currency + ')';
+    return position + ' · ' + names[s.type] + price;
+  })).join('\n');
+}
+
 // Keep the accepted event small even when a rendered seat map is large.
 export function resolveSurfaceAction(surface, raw, timestamp) {
   const fields = surface.blocks.filter(b => b.id);
@@ -285,8 +297,7 @@ export function resolveSurfaceAction(surface, raw, timestamp) {
     context[surface.event.context[field.id]] = answer;
     const value = field.kind === 'question' ? answer : field.kind === 'choice'
       ? field.options.filter(o => answer.includes(o.value)).map(o => o.label).join(', ')
-      : field.rows.flatMap(row => row.seats.filter(s => s && answer.includes(s.value))
-        .map(s => row.label + ' / ' + s.label + (s.type && s.type !== 'standard' ? ' · ' + s.type : '') + (s.price !== undefined ? ' (' + s.price + ' ' + field.currency + ')' : ''))).join(', ');
+      : seatReply(field, answer);
     labels.push([field.label, value]);
   }
   const action = { name: surface.event.name, surfaceId: surface.surfaceId,
