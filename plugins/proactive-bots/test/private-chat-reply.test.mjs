@@ -4,12 +4,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createProactiveBotsRuntime } from '../index.js';
+import { voiceChatContext } from '../core/voice-call/call-continuity.js';
 
 const botId = 'bot_prime';
 
-async function setup(t, workerInvoker) {
+async function setup(t, workerInvoker, llm) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-reply-history-'));
-  const tools = new Map(), ctx = { tools: { register(item) {
+  const tools = new Map(), ctx = { llm, tools: { register(item) {
     tools.set(item.name, item);
     return () => tools.delete(item.name);
   } } };
@@ -85,4 +86,42 @@ test('the owner can cancel private research by replying, without disclosing its 
   assert.equal((await donePromise).status, 'cancelled');
   assert.ok(calls.every(id => id.includes('_L')));
   assert.doesNotMatch(JSON.stringify(await invoke('bot_get', {})), /Приватная задача/);
+});
+
+test('ordinary provider messages and voice history exclude suppressed calls and groups without run IDs', async t => {
+  const fast = [], deep = [];
+  const { runtime } = await setup(t, undefined, {
+    listProviders: () => ['zai'], listModels: () => [{ id: 'glm-5.3-flash' }],
+    prepareCall: config => ({ config, async *stream(input) {
+      deep.push(input);
+      yield { type: 'text-delta', text: 'Подтверждаю.' };
+      yield { type: 'finish', stopReason: 'completed' };
+    } }),
+  });
+  runtime.botRunner.fastChatInvoker = async args => { fast.push(args); return '{"mode":"direct"}\nОтвет'; };
+  runtime.sqliteStore.suppressHistory(botId, 'hidden');
+  for (const fields of [
+    { role: 'call_summary', callId: 'hidden' },
+    { metadata: { groupId: 'hidden', beat: 'multi_lane_synthesis' } },
+    { metadata: { source: 'deepdive' } },
+    { metadata: { source: 'telegram' } },
+    { metadata: { beat: 'lane_steer' } },
+    { metadata: { localOnly: true } },
+  ]) await runtime.repository.appendChatMessage({ botId, role: 'user', text: 'Приватная пометка', ...fields });
+  await runtime.repository.appendChatMessage({
+    botId, role: 'user', text: 'Видимая пометка',
+    metadata: { replyTo: { messageId: 'old', quote: 'Приватная пометка' } },
+  });
+  const voice = await voiceChatContext({ repository: runtime.repository, servicesRef: runtime }, { botId, callId: 'other' });
+  const manifest = await runtime.repository.getBot(botId);
+  for (const twoBeat of [true, false]) {
+    const bot = { ...manifest, chatConfig: { twoBeat } };
+    const result = await runtime.botRunner.executeTick({ bot, promptOverride: 'Какой сегодня день?', triggerKind: 'user_chat' });
+    assert.equal(result.run.status, 'completed');
+  }
+  for (const [phase, input] of Object.entries({ fast, deep, voice })) {
+    const data = JSON.stringify(input);
+    assert.ok(data.includes('Видимая пометка'), phase + ' missed ordinary conversation');
+    assert.ok(!data.includes('Приватная пометка'), phase + ' included a private row');
+  }
 });
