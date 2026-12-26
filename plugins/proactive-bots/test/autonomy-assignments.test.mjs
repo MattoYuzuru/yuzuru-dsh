@@ -330,3 +330,104 @@ test('deadline during work, and a reset with a late provider, cannot commit a ch
     assert.ok(!f.events.some(e => e.payload?.mission?.steps[0].status === 'done'));
   }
 });
+
+test('a timed pause ends on the eligible poll and the earliest expiring task goes first', async t => {
+  const f = await fixture(t);
+  const end = ms => new Date(+f.clock() + ms).toISOString();
+  const task = { ...spec, successCriteria: ['Present the outline'] };
+  const first = await f.post({ ...task, deadlineAt: end(85_000) });
+  const second = await f.post({ ...task, deadlineAt: end(75_000) });
+  const paused = await f.control(second, 'pause', { pauseUntil: end(60_000) });
+  f.advance(1);
+  const result = await f.run(paused);
+  assert.equal(result.assignment.lastOutcome, 'review');
+  assert.equal((await f.get(first)).assignment.runCount, 0);
+  assert.equal((await f.run(first)).assignment.lastOutcome, 'review');
+  assert.equal(f.calls.length, 2);
+});
+
+test('seven bots, 15 assignments, pending work added mid-run and simultaneous polls preserve concurrency limits', async t => {
+  const release = Promise.withResolvers(), entered = Promise.withResolvers();
+  let active = 0, peak = 0, overlap = false;
+  const byBot = new Set();
+  const f = await fixture(t, { worker: async ({ bot }) => {
+    if (byBot.has(bot.id)) overlap = true;
+    byBot.add(bot.id);
+    peak = Math.max(peak, ++active);
+    if (active === 3) entered.resolve();
+    await release.promise;
+    byBot.delete(bot.id);
+    active--;
+    return sample;
+  } });
+  const baseBot = await f.repository.getBot('dot');
+  const missions = [];
+  for (let i = 0; i < 7; i++) {
+    const botId = 'worker-' + i;
+    await f.repository.saveBot(validateBotManifest({ ...baseBot, id: botId, slug: botId, name: botId }));
+    for (let j = 0; j < 2; j++) {
+      missions.push(await f.post({ ...spec, botId, title: botId + '-' + j, successCriteria: ['One outline'] }));
+    }
+  }
+  await f.feature.tick();
+  await entered.promise;
+  try {
+    assert.equal(f.calls.length, 3);
+    const botId = f.calls[0].bot.id;
+    const added = await f.post({ ...spec, botId, title: 'Added', successCriteria: ['One outline'],
+      deadlineAt: new Date(+f.clock() + 27_000).toISOString() });
+    missions.push(added);
+    await assert.rejects(f.control(added, 'run'), ConflictError);
+    await Promise.all(Array.from({ length: 60 }, () => f.feature.tick()));
+    assert.equal(f.calls.length, 3);
+    assert.equal((await f.get(added)).assignment.runCount, 0);
+  } finally { release.resolve(); }
+  await f.feature.idle();
+  await f.run(missions[0]);
+  assert.equal((await f.get(missions.at(-1))).assignment.lastOutcome, 'review');
+  for (let i = 0; i < missions.length; i++) await f.run(missions[0]);
+  for (const m of missions) {
+    const finished = await f.get(m);
+    assert.equal(finished.assignment.runCount, 1);
+    assert.equal(finished.assignment.lastOutcome, 'review');
+  }
+  assert.equal(peak, 3);
+  assert.equal(overlap, false);
+  assert.equal(f.calls.length, missions.length);
+  assert.equal((await f.repository.listDeliveries()).length, 0);
+});
+
+test('365 daily checkpoints carry the recurrence through history truncation and twelve repository reopenings', async t => {
+  const storage = domainStorage();
+  const worker = ({ prompt }) => {
+    // No in-process accumulator. Recover only the last recorded step from the
+    // real worker request, even after the 48-event and 256-run windows roll.
+    const [prior] = JSON.parse(prompt.split('\n')[3]);
+    const [n, sum] = prior.evidence ? prior.evidence.split(' ').map(Number) : [0, 0];
+    const next = n + 1;
+    return { outcome: next === 365 ? 'submitted' : 'progress', note: next + ' ' + (sum + next), refs: [] };
+  };
+  let f = await fixture(t, { storage, worker });
+  const task = await f.post({ ...spec, title: 'Annual recurrence', objective: 'Sum the integers from 1 through 365',
+    successCriteria: ['Show the count and cumulative sum, adding one number daily'], cadenceMinutes: 1440 });
+  for (let day = 1; day <= 365; day++) {
+    if (day > 1) f.advance(1440);
+    if (day % 30 === 0) {
+      await f.feature.dispose();
+      f = await fixture(t, { storage, worker, time: f.time });
+      await f.feature.start();
+    }
+    const result = await f.run(task);
+    assert.equal(result.assignment.runCount, day);
+    assert.equal(result.steps[0].checkpointNote, day + ' ' + (day * (day + 1) / 2));
+    assert.equal(result.status, day === 365 ? 'waiting_external' : 'active');
+  }
+  const done = await f.get(task);
+  assert.equal(done.steps[0].checkpointNote, '365 66795');
+  assert.equal(done.assignment.history.length, 48);
+  assert.equal(done.runIds.length, 256);
+  const runs = await f.repository.listRuns({ missionId: task.id, limit: 500 });
+  assert.equal(new Set(runs.map(run => run.id)).size, 365);
+  assert.equal((await f.control(done, 'accept')).status, 'completed');
+  assert.equal((await f.repository.listDeliveries()).length, 0);
+});

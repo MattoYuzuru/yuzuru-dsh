@@ -9,6 +9,7 @@ import {
 const terminal = m => ['cancelled', 'completed'].includes(m.status);
 const expired = (m, now) => m.deadlineAt && +now >= Date.parse(m.deadlineAt);
 const ready = m => m.steps.length > 0 && m.steps.every(s => s.status === 'done' && s.checkpointNote);
+const POLL_MS = 30_000;
 const resetStall = () => ({ recentProgressHashes: [], recentToolFingerprints: [], stallReason: null });
 const later = (now, start) => new Date(Math.max(+now, Date.parse(start))).toISOString();
 const stepsFor = criteria => criteria.map(title => ({ title, locality: 'LocalBound' }));
@@ -250,20 +251,33 @@ export function createAssignments(services, overrides = {}) {
   async function poll(epoch) {
     const list = (await repository.listMissions()).filter(m =>
       m.assignment?.activatedAt && (m.status === 'active' || (m.status === 'paused' && m.assignment.pauseUntil)));
-    list.sort((a, b) => String(a.nextCheckAt).localeCompare(String(b.nextCheckAt)));
+    // Keep oldest-due work first except when waiting for one more poll would
+    // necessarily miss a deadline. An earlier deadline wins a final-slot tie.
+    const asOf = +clock();
+    const urgent = m => m.deadlineAt && Date.parse(m.deadlineAt) <= asOf + POLL_MS
+      ? Date.parse(m.deadlineAt) : Infinity;
+    const due = m => Date.parse(m.nextCheckAt ?? m.assignment.pauseUntil) || 0;
+    list.sort((a, b) => urgent(a) - urgent(b) || due(a) - due(b)
+      || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const busy = new Set([...tasks.values()].map(task => task.botId));
-    for (const m of list) {
+    for (let m of list) {
       live(epoch);
       if (tasks.has(m.id)) continue;
       const now = clock();
       try {
-        if (expired(m, now)) await save(stop(m, now, 'deadline'), epoch);
-        else if (m.assignment.inFlight) await save(stop(m, now, 'interrupted', 'stalled'), epoch);
-        else if (m.status === 'paused') {
-          if (Date.parse(m.assignment.pauseUntil) <= +now && await available(m.botId)) {
-            await control({ action: 'resume', missionId: m.id, expectedRevision: m.revision }, epoch);
-          }
-        } else if (Date.parse(m.nextCheckAt) <= +now && !busy.has(m.botId) && tasks.size < 3) {
+        if (expired(m, now)) {
+          await save(stop(m, now, 'deadline'), epoch);
+          continue;
+        }
+        if (m.assignment.inFlight) {
+          await save(stop(m, now, 'interrupted', 'stalled'), epoch);
+          continue;
+        }
+        if (m.status === 'paused') {
+          if (Date.parse(m.assignment.pauseUntil) > +now || !await available(m.botId)) continue;
+          m = await control({ action: 'resume', missionId: m.id, expectedRevision: m.revision }, epoch);
+        }
+        if (Date.parse(m.nextCheckAt) <= +clock() && !busy.has(m.botId) && tasks.size < 3) {
           await launch(m, epoch);
           busy.add(m.botId);
         }
@@ -293,7 +307,7 @@ export function createAssignments(services, overrides = {}) {
     },
     async start() {
       if (interval || disposed || !repository?.listMissions) return;
-      interval = setInterval(() => { void tick()?.catch(reportError); }, 30_000);
+      interval = setInterval(() => { void tick()?.catch(reportError); }, POLL_MS);
       interval.unref?.();
       await tick().catch(reportError);
     },

@@ -11,11 +11,13 @@ import { ModelRouter } from '../core/execution/model-router.js';
 import { CashGuard } from '../core/execution/cash-guard.js';
 
 const day = Number(process.argv[2]);
+const competition = process.argv[3] === 'competition';
 const dir = process.env.HOME;
 assert.ok(dir && existsSync(join(dir, 'fixture.json')) && Number.isInteger(day));
 const epoch = Date.parse('2026-03-24T09:00:00Z');
 const at = n => new Date(epoch + n * 86_400_000);
-const clock = () => at(day);
+let elapsed = 0;
+const clock = () => new Date(+at(day) + elapsed);
 const domain = { table(name) {
   const path = join(dir, name + '.json');
   const records = new Map(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : []);
@@ -34,7 +36,18 @@ const runtime = await createProactiveBotsRuntime({}, { skipDefaultPrimeBootstrap
   featureFactories: { autonomy: createFeature },
   async workerInvoker({ prompt, runId, readOnly }) {
     assert.equal(readOnly, true);
-    const { currentCriterion: index } = JSON.parse(prompt.split('\n')[1]);
+    const { currentCriterion: index, objective } = JSON.parse(prompt.split('\n')[1]);
+    if (objective === 'Count a different series.') {
+      assert.equal(competition, true);
+      assert.equal(day, 4);
+      assert.equal(elapsed, 0);
+      assert.doesNotMatch(prompt, /Minimum 4|Maximum 19|Compute summary statistics/);
+      const count = JSON.parse(readFileSync(join(dir, 'extra.json'), 'utf8')).length;
+      appendFileSync(join(dir, 'runs.txt'), [day, 'count', runId].join(' ') + '\n');
+      return { bodyMarkdown: JSON.stringify({ outcome: 'submitted', note: 'Count ' + count, refs: [] }),
+        tokensIn: 100, tokensOut: 20 };
+    }
+    assert.doesNotMatch(prompt, /Count 3|Count a different series/);
     appendFileSync(join(dir, 'runs.txt'), [day, index, runId].join(' ') + '\n');
     if (day === 10) process.exit(62); // abrupt loss after admission, before a result
     const values = JSON.parse(readFileSync(join(dir, 'fixture.json'), 'utf8'));
@@ -61,7 +74,28 @@ try {
       activate: true, startAt: at(1).toISOString(), deadlineAt: at(14).toISOString() });
   }
   await feature.assignments.idle();
-  let [m] = await repository.listMissions();
+  const original = async () => (await repository.listMissions()).find(m => m.title === 'Compare the observations');
+  let m = await original();
+  if (competition && day === 1) {
+    // Arrives after the first checkpoint. On the next restart the older job
+    // has been due for two days, this one has just one polling slot left.
+    await api({ action: 'create', botId: 'dot', title: 'Count observations',
+      objective: 'Count a different series.', successCriteria: ['Number of measurements'],
+      activate: true, startAt: at(3).toISOString(), deadlineAt: new Date(+at(4) + 25_000).toISOString() });
+  }
+  if (competition && day >= 4) {
+    const extra = (await repository.listMissions()).find(m => m.title === 'Count observations');
+    assert.equal(extra.assignment.runCount, 1);
+    assert.equal(extra.steps[0].checkpointNote, 'Count 3');
+    if (day === 4) {
+      assert.equal(m.steps.filter(s => s.status === 'done').length, 1);
+      await control(extra, 'accept');
+      elapsed = 30_000;
+      await feature.assignments.tick();
+      await feature.assignments.idle();
+      m = await original();
+    } else assert.equal(extra.status, 'completed');
+  }
   if (day === 4) {
     assert.equal(m.steps.filter(s => s.status === 'done').length, 2);
     await control(m, 'pause', { pauseUntil: at(9).toISOString() });
