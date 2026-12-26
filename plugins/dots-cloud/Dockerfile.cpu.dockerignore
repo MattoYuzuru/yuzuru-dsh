@@ -1,0 +1,8 @@
+**
+!package.json
+!src/
+!src/**
+!config/
+!config/dots.yaml
+!deploy/
+!deploy/entrypoint.sh
