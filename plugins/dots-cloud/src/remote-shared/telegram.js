@@ -3,6 +3,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
+import { webIntent } from './public-web.js';
 import { answers, clip, commands, html, panel, privateScope, problem, titleFor } from './panels.js';
 
 const fatal = new Set(['conflict', 'webhook', 'menu', 'token', 'storage', 'revoked']);
@@ -97,11 +98,14 @@ export class TelegramRemote {
     return this.#api.call(method, params, signal);
   }
 
-  async #menu({ allowEmpty = false, signal } = {}) {
+  async #menu({ allowEmpty = false, signal, upgrade = false } = {}) {
     const list = await this.#call('getMyCommands', { scope: privateScope }, signal);
     if (allowEmpty && Array.isArray(list) && !list.length) return false;
     if (sameCommands(list, commands(this.mode))) return true;
-    if (sameCommands(list, commands(this.mode === 'local' ? 'cloud' : 'local'))) throw failure('conflict');
+    // Upgrade only the exact old menu of this mode, never a custom menu.
+    if (sameCommands(list, commands(this.mode, { legacy: true }))) return !upgrade;
+    const other = this.mode === 'local' ? 'cloud' : 'local';
+    if (sameCommands(list, commands(other)) || sameCommands(list, commands(other, { legacy: true }))) throw failure('conflict');
     throw failure('menu');
   }
 
@@ -118,7 +122,7 @@ export class TelegramRemote {
 
   async #open() {
     if (!this.#verified) await this.verify(this.#life.signal);
-    if (!await this.#menu({ allowEmpty: true })) {
+    if (!await this.#menu({ allowEmpty: true, upgrade: true })) {
       await this.#call('setMyCommands', { scope: privateScope, commands: commands(this.mode) });
       // If two installations boot at once, re-read before accepting work.
       await sleep(this.claimDelayMs, undefined, { signal: this.#life.signal });
@@ -237,9 +241,12 @@ export class TelegramRemote {
       return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id);
     }
     const text = this.scrub(msg.text ?? msg.caption).trim();
-    if (typeof msg.text === 'string' && text.startsWith('/')) {
-      const command = /^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text);
-      if (command?.[2] && command[2].toLowerCase() !== this.username.toLowerCase()) return;
+    const direct = typeof msg.text === 'string' && !msg.photo && !msg.voice && !msg.video_note;
+    const command = direct && /^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text);
+    if (command?.[2] && command[2].toLowerCase() !== this.username.toLowerCase()) return;
+    const web = direct ? webIntent(text, command) : null;
+    if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
+    if (!web && direct && text.startsWith('/')) {
       let action = command?.[1]?.toLowerCase();
       if (!commands(this.mode).some(row => row.command === action)) action = 'help';
       const choice = ['model', 'bots', 'effort'].includes(action) ? command?.[3]?.trim() : undefined;
@@ -251,7 +258,8 @@ export class TelegramRemote {
     const view = await this.#view();
     if (view.paused || !view.botId || !view.modelId) return this.#show({ action: 'status', notice: problem(view.paused ? 'paused' : 'unavailable') });
     if (this.#life.signal.aborted) return;
-    return this.#enqueue({ text, msg: receipt(msg), view, videoFrames: this.videoFrames });
+    if (web && view.web?.[web.kind] === false) return this.#show({ action: 'help', notice: problem('web_unsupported') });
+    return this.#enqueue({ text: web?.value ?? text, web, msg: receipt(msg), view, videoFrames: this.videoFrames });
   }
 
   #retryButton(item) {
@@ -472,7 +480,8 @@ export class TelegramRemote {
       const current = await this.#view(undefined, signal);
       if (current.paused) throw failure('paused');
       if (!sameChoice(current, view) || this.videoFrames !== item.videoFrames) throw failure('choice');
-      await progress(msg.voice || msg.video_note ? 'Распознаю речь…' : msg.photo ? 'Смотрю фото…' : 'Готовлю ответ…');
+      await progress(item.web ? (item.web.kind === 'search' ? 'Ищу источники…' : 'Читаю страницу…')
+        : msg.voice || msg.video_note ? 'Распознаю речь…' : msg.photo ? 'Смотрю фото…' : 'Готовлю ответ…');
       typing = setInterval(() => { void this.#call('sendChatAction', { chat_id: this.ownerId, action: 'typing' }, signal).catch(() => {}); }, 4500);
       typing.unref?.();
       pulse = setInterval(() => { void progress(label, true).catch(() => {}); }, this.progressMs);
@@ -481,7 +490,7 @@ export class TelegramRemote {
       if (msg.voice || msg.video_note) onStage('speech');
       const result = await cancellable(signal, () => this.adapter.ask({
         ...selection(view), revision: view.revision, text, media, signal, requestId: job.id, channelId: this.#record.channelId,
-        onProgress: progress, onStage, videoFrames: item.videoFrames,
+        onProgress: progress, onStage, web: item.web, videoFrames: item.videoFrames,
       }));
       await stopIndicators();
       signal.throwIfAborted();

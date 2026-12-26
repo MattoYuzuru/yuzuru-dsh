@@ -300,7 +300,7 @@ test('a concurrent local runtime cannot read or replace an active binding; reset
 });
 
 test('commands, state and responses never contain raw transport secrets; standalone copies stay in sync', async () => {
-  for (const file of ['telegram.js', 'bot-api.js', 'panels.js', 'video-frames.js']) {
+  for (const file of ['telegram.js', 'bot-api.js', 'panels.js', 'video-frames.js', 'public-web.js']) {
     const local = new URL('../core/remote/shared/' + file, import.meta.url);
     const cloud = new URL('../../dots-cloud/src/remote-shared/' + file, import.meta.url);
     const packaged = await readFile(cloud, 'utf8').catch(err => { if (err.code !== 'ENOENT') throw err; });
@@ -536,3 +536,70 @@ for (const stage of ['describe', 'history']) {
     assert.equal(api.out.length, 0);
   });
 }
+
+for (const mode of ['local', 'cloud']) {
+  test(mode + ' upgrades only the exact old private command list, preserving other owners and modes', async t => {
+    const { api, fetchImpl } = await fixture(t);
+    const previous = commands(mode, { legacy: true });
+    assert.equal(previous.length, 9);
+    const remote = new TelegramRemote({ token, mode, ownerId, fetchImpl, claimDelayMs: 1,
+      adapter: adapter(), state: { read() {}, write() {} } });
+    t.after(() => remote.dispose());
+    api.commands = commands(mode === 'cloud' ? 'local' : 'cloud', { legacy: true });
+    await assert.rejects(remote.verify(), { code: 'conflict' });
+    api.commands = [...previous.slice(0, -1), { ...previous.at(-1), description: 'Custom menu' }];
+    await assert.rejects(remote.verify(), { code: 'menu' });
+    api.commands = previous;
+    await remote.verify();
+    assert.equal(api.log.some(row => row.method === 'setMyCommands'), false);
+    await remote.start();
+    await until(() => remote.status().connected);
+    assert.deepEqual(api.commands, commands(mode));
+    assert.deepEqual(api.commands.filter(row => !['search', 'read'].includes(row.command)), previous);
+    const writes = api.log.filter(row => row.method === 'setMyCommands');
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].data.scope, { type: 'all_private_chats' });
+    await remote.dispose();
+  });
+}
+
+test('Full Telegram dispatch gates explicit web actions and links only public results', async t => {
+  const calls = [];
+  const { api, connect, make, next, get } = await fixture(t, { adapter: adapter(async ({ text, web }) => {
+    calls.push({ text, web });
+    if (!web) return { text: 'Обычный ответ' };
+    return {
+      text: 'Проверено [1]. https://model.invalid/made-up',
+      sources: [
+        { url: 'https://example.org/article?lang=ru&page=2', title: '<Отчёт> & выводы' },
+        { url: 'javascript:alert(1)', title: 'Bad' },
+        { url: 'https://127.0.0.1/', title: 'Bad' },
+      ],
+    };
+  }) });
+  await connect();
+  api.queue.push(make('/search@OtherBot не наш запрос'), make('/search отправлено', { forward_origin: { type: 'user' } }));
+  for (const text of ['/read https://localhost/', '/search', '/read https://example.com/a?token=x', '/search ' + 'x'.repeat(513)]) {
+    await next(make(text), /После \/search/);
+  }
+  assert.equal(calls.length, 0);
+  for (const [command, kind, value] of [
+    ['/search Пример', 'search', 'Пример'],
+    ['Найди в интернете: Пример', 'search', 'Пример'],
+    ['/read@test_dots_bot https://example.org/page', 'read', 'https://example.org/page'],
+    ['прочитай страницу https://example.org/page', 'read', 'https://example.org/page'],
+  ]) {
+    const reply = await next(make(command), /Проверено/);
+    await until(async () => !(await get()).running);
+    assert.deepEqual(calls.at(-1), { text: value, web: { kind, value } });
+    assert.match(reply.text, /<a href="https:\/\/example.org\/article\?lang=ru&amp;page=2">&lt;Отчёт&gt; &amp; выводы<\/a>/);
+    assert.doesNotMatch(reply.text, /Bad|model\.invalid|javascript:|127\.0\.0\.1/);
+    assert.equal(reply.link_preview_options.is_disabled, true);
+  }
+  await next(make('Что значит «найди в интернете»?'), /Обычный ответ/);
+  assert.equal(calls.at(-1).web, null);
+  api.files.set('photo', { path: 'photo/example.jpg', bytes: Buffer.from([255, 216, 255, 0]) });
+  await next(make(undefined, { caption: '/search запрос', photo: [{ file_id: 'photo' }] }), /Обычный ответ/);
+  assert.deepEqual(calls.at(-1), { text: '/search запрос', web: null });
+  assert.equal(calls.length, 6);
+});

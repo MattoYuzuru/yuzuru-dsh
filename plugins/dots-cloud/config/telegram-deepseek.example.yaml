@@ -8,6 +8,8 @@ telegramRemote:
   enabled: false
   ownerId: ""
   routeIds: ["flash", "pro"]
+  # Standalone Search/Fetch costs USD 0.00075 per successful command plus model usage.
+  web: false
   videoFrames: false
   localSpeech:
     enabled: false

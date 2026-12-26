@@ -1,5 +1,7 @@
 // Telegram HTML comes exclusively from these templates. Provider/user values
 // are escaped before formatting. Buttons carry opaque capabilities, never IDs.
+import { sourceLink } from './public-web.js';
+
 export function html(value) {
   return String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
     .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -12,12 +14,13 @@ export function clip(text, max = 72) {
 
 export const privateScope = { type: 'all_private_chats' };
 
-export function commands(mode) {
+export function commands(mode, { legacy = false } = {}) {
   return [
     ['start', 'Главное меню'],
     ['bots', 'Выбрать собеседника'],
     ['model', 'Модель ответа'],
     ['effort', 'Глубина рассуждения'],
+    ...(legacy ? [] : [['search', 'Найти в интернете'], ['read', 'Прочитать открытую страницу']]),
     ['status', mode === 'cloud' ? 'Состояние Dots Cloud' : 'Состояние Dots на компьютере'],
     ['history', 'Последние сообщения из Telegram'],
     ['cancel', 'Остановить ответ'],
@@ -35,6 +38,9 @@ const errors = {
   budget: 'Лимит расходов исчерпан. Проверьте бюджет Dots или выберите другую модель.',
   timeout: 'Ответ занял слишком много времени. Попробуйте сократить вопрос.',
   incomplete: 'Модель не завершила ответ. Попробуйте уточнить вопрос или попросить короткий ответ.',
+  web_input: 'После /search напишите запрос до 512 символов. После /read укажите одну открытую ссылку HTTPS без ключей и паролей.',
+  web_unsupported: 'Для этого собеседника или модели доступ к интернету не настроен.',
+  web: 'Не удалось получить открытые источники. Проверьте ссылку или уточните запрос.',
   unavailable: 'Сейчас нет доступной модели или собеседника. Проверьте настройки Dots.',
   busy: 'Сначала дождитесь ответа или остановите его.',
   choice: 'Этот вариант уже недоступен. Выберите заново.',
@@ -110,6 +116,12 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
       '', '<b>Выбор</b>   /bots · /model · /effort',
       '<b>Диалог</b>   /history · /cancel',
       'Можно отправить ещё три сообщения подряд. Команда /cancel остановит ответ и очистит очередь.',
+      '', '<b>Интернет</b>',
+      '/search запрос   ·   /read https://example.org',
+      'Можно написать «Найди в интернете…». На поиск уйдёт только ваш запрос. Для чтения нужна открытая страница.',
+      ...(view.web?.search || view.web?.read
+        ? [mode === 'cloud' ? 'Поиск и чтение через DeepSeek расходуют дневной бюджет.' : 'Доступ зависит от разрешений собеседника.']
+        : ['Включите доступ в настройках собеседника или Dots Cloud.']), '',
       '<b>Доступ</b>   /status · /disconnect', '',
       'Фото до 4 МБ. Голосовые и кружки до 12 МБ и 3 минут. Для медиа нужны настроенные модели.', '',
       'Не отправляйте пароли или ключи. Сообщения проходят через Telegram и выбранные сервисы Dots.');
@@ -131,8 +143,18 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
 
 // Break on paragraph or word boundaries, never between a surrogate pair.
 // The 4096 limit applies after Telegram has parsed HTML.
-export function answers({ title, text, transcript, mediaNote }) {
-  const body = String(text ?? '').trim().toWellFormed();
+export function answers({ title, text, transcript, mediaNote, sources }) {
+  const links = [];
+  for (const [index, source] of (Array.isArray(sources) ? sources.slice(0, 5) : []).entries()) {
+    const url = sourceLink(source?.url);
+    if (!url) continue;
+    const host = clip(url.hostname, 44);
+    const label = clip(source.title || host, 66).replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
+    const suffix = label === host ? '' : ' · ' + html(host);
+    links.push(`[${index + 1}] <a href="${html(url.href)}">${html(label)}</a>${suffix}`);
+  }
+  const raw = String(text ?? '').trim().toWellFormed();
+  const body = sources ? raw.replace(/(?:https?:\/\/|www\.)[^\s<>]+/giu, '[ссылка]') : raw;
   // Telegram HTML should never interpret Markdown punctuation in JSON values.
   let literal = false;
   if (/^[\[{"\d-]/.test(body)) {
@@ -141,7 +163,7 @@ export function answers({ title, text, transcript, mediaNote }) {
   const output = [];
   let remaining = body;
   while (remaining && output.length < 12) {
-    const max = output.length ? 3600 : 2840;
+    const max = links.length ? (transcript ? 2280 : 3000) : output.length ? 3600 : 2840;
     let end = max;
     if (remaining.length > max) {
       const boundary = Math.max(remaining.lastIndexOf('\n', max), remaining.lastIndexOf(' ', max));
@@ -161,5 +183,6 @@ export function answers({ title, text, transcript, mediaNote }) {
     output.push(prefix + formatted);
   }
   if (remaining) output[output.length - 1] += '\n\n<i>Ответ сокращён. Попросите продолжить.</i>';
+  if (links.length && output.length) output[output.length - 1] += '\n\n<b>Источники</b>\n' + links.join('\n');
   return output;
 }

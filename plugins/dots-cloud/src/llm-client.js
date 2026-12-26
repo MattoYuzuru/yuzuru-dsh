@@ -10,6 +10,7 @@
 
 import { readResponseJsonBounded, readResponseTextBounded } from './http-utils.js'
 import { deepSeekOptions, isDeepSeekSpeech, isOfficial, speech } from './deepseek-remote.js'
+import { lookup, validateWeb } from './deepseek-web.js'
 
 export const DEFAULT_LLM_ROUTES = Object.freeze([
   {
@@ -339,6 +340,38 @@ export class CloudLlmClient {
       if (route.task === 'transcription' && !(Number.isFinite(route.reserveUsd) && route.reserveUsd > 0)) return false
     }
     return true
+  }
+
+  // One standalone tool call. Use the same serialized budget as chat and ASR.
+  // Reserve before sending the request, including if delivery becomes ambiguous.
+  lookupRemote({ routeId, web, signal, authorize }) {
+    return this._serialize(async () => {
+      signal.throwIfAborted()
+      authorize()
+      const route = this.selectRoutes({ remote: true }).find(r => r.id === routeId)
+      if (!route) throw remoteFailure('budget')
+      if (!isOfficial(route) || route.vaultKey !== 'deepseek_api_key' || route.tier !== 'cash') {
+        throw remoteFailure('web_unsupported')
+      }
+      try { validateWeb(web) } catch { throw remoteFailure('web_input') }
+      const apiKey = this._resolveRouteKey(route)
+      if (this._redactText(web.value) !== web.value) throw remoteFailure('web_input')
+      const fee = 0.00075
+      const maxTokens = Number.isInteger(route.maxTokens) && route.maxTokens > 0 && route.maxTokens <= 16384
+        ? route.maxTokens : 2048
+      const reserve = this.spentCashTodayUsd + fee
+      if (reserve + maxTokens * route.costPer1kOut / 1000 > this.dailyCashBudgetUsd) throw remoteFailure('budget')
+      this.spentCashTodayUsd = reserve
+      this.persistSpent?.(this.spentCashDay, reserve)
+      const deadline = AbortSignal.timeout(Math.min(this.timeoutMs, 20_000))
+      const guard = AbortSignal.any([signal, deadline])
+      try {
+        return await beforeAbort(guard, () => lookup({ fetchFn: this.fetchFn, apiKey, signal: guard, web, authorize }))
+      } catch {
+        signal.throwIfAborted()
+        throw remoteFailure(deadline.aborted ? 'timeout' : 'web')
+      }
+    }, signal)
   }
 
   // A selected remote route is pinned. An error must never silently forward the same
