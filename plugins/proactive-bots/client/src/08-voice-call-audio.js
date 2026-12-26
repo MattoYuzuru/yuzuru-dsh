@@ -143,6 +143,7 @@
 
       resetTurn() {
         this.bargeInFiredForTurn = false;
+        this.speechActive = false;
         this.voicedStreak = 0;
       }
 
@@ -153,12 +154,15 @@
 
         if (db < -90) {
           this.voicedStreak = 0;
+          this.speechActive = false;
+          if (!isBotSpeaking) this.bargeInFiredForTurn = false;
           return { db, rms, level, voiced: false, speechOnset: false, bargeIn: false, thresholdDb: this.getThreshold(isBotSpeaking) };
         }
 
         const clamped = Math.max(-72, db);
         if (!this.calibrated && !isBotSpeaking) {
-          if (clamped <= -30) {
+          // Opening words can arrive before calibration. Never learn them as the room floor.
+          if (clamped < this.normalMinDb) {
             this.noiseFloorDb = this.calibCount === 0
               ? clamped
               : Math.min(-28, this.noiseFloorDb * 0.72 + clamped * 0.28);
@@ -254,6 +258,18 @@
         this.seq = 0;
         this.turnCounter = 0;
         this.currentTurnId = null;
+        this.extraPauseFrames = 0;
+        this.longPauses = false;
+        this.manualEndpoint = false;
+        this.lastVoicedFrame = 0;
+      }
+
+      // Late partials from a previous turn or rolling window must not delay a new endpoint.
+      acceptPartial(turnId, seq, text) {
+        if (!this.inUtterance || !turnId || this.currentTurnId !== turnId || this.seq !== seq) return;
+        const tail = String(text || '').trim().slice(-96);
+        const incomplete = /(?:[,—…]|\.{2,}|(?:^|\s)(?:и|или|но|чтобы|потому что|если|что|то есть|значит|ну|э+|and|or|but|because|so|if|to|um+|uh+)[.!?]?)$/iu.test(tail);
+        this.extraPauseFrames = incomplete ? Math.ceil(1150 / this.frameMs) : 0;
       }
 
       _concatFrames(frames) {
@@ -302,6 +318,7 @@
         this.framesSinceLastPartial += 1;
 
         if (voiced) {
+          if (this.silentFrames >= 6) this.lastVoicedFrame = this.activeFrames.length;
           this.voicedFrames += 1;
           this.silentFrames = 0;
           const r = computeRms(copy);
@@ -348,12 +365,17 @@
           });
         }
 
-        // Dual EOU threshold: 450 ms for short phrases (<1.5s), 650 ms for longer utterances
-        const requiredSilence = this.voicedFrames <= this.shortPhraseLimitFrames
-          ? this.shortEouFrames
-          : this.eouFrames;
+        // A speaker who has just resumed after hesitating gets extra room.
+        // PTT release is the endpoint in manual mode (the hard cap still applies).
+        const recentPause = this.lastVoicedFrame && this.activeFrames.length - this.lastVoicedFrame < 65;
+        const requiredSilence = Math.max(
+          this.voicedFrames <= this.shortPhraseLimitFrames ? this.shortEouFrames : this.eouFrames,
+          this.framesSinceLastPartial < Math.ceil(1800 / this.frameMs) ? this.extraPauseFrames : 0,
+          recentPause ? Math.ceil(850 / this.frameMs) : 0,
+          this.longPauses ? Math.ceil(1500 / this.frameMs) : 0,
+        );
 
-        if (this.silentFrames >= requiredSilence) {
+        if (!this.manualEndpoint && this.silentFrames >= requiredSilence) {
           const hadSpeech = this.voicedFrames >= this.minVoicedFrames && this.peakFrameRms >= this.minPeakRms;
           const finalSamples = hadSpeech ? this._concatFrames(this.activeFrames) : null;
           const turnId = hadSpeech ? this._ensureTurnId() : null;
@@ -389,6 +411,8 @@
       }
 
       reset() {
+        this.extraPauseFrames = 0;
+        this.lastVoicedFrame = 0;
         this.inUtterance = false;
         this.preRoll = [];
         this.activeFrames = [];
@@ -839,6 +863,7 @@
               this._utteranceTimers.delete(utt);
               if (this._pendingUtterances.size === 0 && this.activeSources.size === 0) {
                 const finished = turnId ?? this.clock.turnId ?? this._lastPlayedTurnId;
+                this.lastDrain = this.clock.computeSpokenAt(Infinity);
                 this.clock.reset();
                 this.nextPlayTime = 0;
                 this._setSpeaking(false, finished, { interrupted: false });
@@ -923,6 +948,7 @@
           if (gen !== this._playbackGen) return;
           if (this.activeSources.size === 0 && this._pendingUtterances.size === 0) {
             const finished = this.clock.turnId ?? this._lastPlayedTurnId;
+            this.lastDrain = this.clock.computeSpokenAt(Infinity);
             this.nextPlayTime = 0;
             this.clock.reset();
             this._setSpeaking(false, finished, { interrupted: false });
@@ -937,7 +963,10 @@
        */
       stopImmediate() {
         const now = this._nowSec();
-        const position = this.clock.computeSpokenAt(now);
+        const waitingId = this._waitingForVoices[0]?.turnId;
+        const position = this.clock.turnId ? this.clock.computeSpokenAt(now)
+          : this.lastDrain && (!waitingId || waitingId === this.lastDrain.turnId) ? this.lastDrain
+          : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
         // Bump generation immediately to neutralize all stale callbacks
         this._playbackGen += 1;
@@ -948,6 +977,7 @@
         for (const utt of this._pendingUtterances) {
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
+        const wasUsingSpeech = this.isSpeaking || this._pendingUtterances.size > 0;
         this._pendingUtterances.clear();
         for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
         this._utteranceTimers.clear();
@@ -989,10 +1019,13 @@
           stopAll();
         }
 
-        try { this.env.speechSynthesis?.cancel?.(); } catch {}
+        if (wasUsingSpeech) {
+          try { this.env.speechSynthesis?.cancel?.(); } catch {}
+        }
         const interruptedTurn = position?.turnId ?? this._lastPlayedTurnId;
         this.nextPlayTime = 0;
         this.clock.reset();
+        this.lastDrain = null;
         this._setSpeaking(false, interruptedTurn, { interrupted: true });
         return position;
       }
@@ -1061,6 +1094,7 @@
         playbackEngine = null,
         onSegment = () => {},
         onBargeIn = () => {},
+        onSpeechChange = () => {},
         onMicLevel = () => {},
         onMicrophoneChange = () => {},
         deviceId = readCallMicrophone(env),
@@ -1069,6 +1103,8 @@
         this.playbackEngine = playbackEngine;
         this.onSegment = onSegment;
         this.onBargeIn = onBargeIn;
+        this.onSpeechChange = onSpeechChange;
+        this.hasFloor = false;
         this.onMicLevel = onMicLevel;
         this.onMicrophoneChange = onMicrophoneChange;
         this.deviceId = deviceId;
@@ -1094,7 +1130,10 @@
         };
 
         this.vad = new BargeInVadDetector();
-        this.segmenter = new DualHorizonSegmenter();
+        this.segmenter = new DualHorizonSegmenter({
+          // Accept a short "stop" or a quiet headset without accepting a 2-frame click.
+          minVoicedFrames: 4, minPeakRms: 0.011, partialHorizonMs: 1200,
+        });
         this.muted = false;
         this.onHold = false;
         this.isBotSpeaking = false;
@@ -1116,8 +1155,15 @@
         this._syncInput();
       }
 
+      _setFloor(active) {
+        if (active === this.hasFloor) return;
+        this.hasFloor = active;
+        try { this.onSpeechChange(active); } catch {}
+      }
+
       flushSegment() {
         const seg = this.segmenter.flush();
+        this._setFloor(false);
         if (!seg) return null;
         const wavBytes = encodeWave16k(seg.samples, 16000);
         const audioBase64 = bytesToBase64(wavBytes, this.env);
@@ -1155,8 +1201,10 @@
             this.vad.resetTurn();
           }
         } else if (!this.isBotSpeaking && next) {
+          // Playback can arrive in the middle of input (e.g. a delayed clause).
+          // Keep the entire utterance, including its initial consonants.
           this.bargeInActive = false;
-          this.segmenter.reset();
+          this.vad.resetTurn();
         }
         this.isBotSpeaking = next;
       }
@@ -1339,6 +1387,7 @@
         try { this.source?.disconnect(); } catch {}
         try { node?.disconnect(); } catch {}
         this.segmenter.reset();
+        this._setFloor(false);
         this.vad = new BargeInVadDetector();
         this.bargeInActive = false;
         this.remainder = new Float32Array(0);
@@ -1442,11 +1491,15 @@
                 ? (res.voiced && res.confirmed && res.rms >= 0.025)
                 : (this.segmenter.inUtterance ? res.voiced : res.confirmed));
 
-          if (this.isBotSpeaking && !this.bargeInActive) {
+          // Buffer the first candidate frame even during playback. Do not retain
+          // an arbitrary tail of the bot's own speech as user pre-roll.
+          if (this.isBotSpeaking && !this.bargeInActive && !this.segmenter.inUtterance) {
+            this.segmenter.preRoll = res.voiced ? [new Float32Array(frame)] : [];
             continue;
           }
 
           const segments = this.segmenter.pushFrame(frame, allowForSegmenter);
+          this._setFloor(this.segmenter.inUtterance && this.segmenter.voicedFrames >= this.segmenter.minVoicedFrames);
           for (const seg of segments) {
             const wavBytes = encodeWave16k(seg.samples, 16000);
             const audioBase64 = bytesToBase64(wavBytes, this.env);

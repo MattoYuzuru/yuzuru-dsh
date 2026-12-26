@@ -16,7 +16,7 @@
 
 import { DEFAULT_MODEL_ROUTING_POLICY } from '../domain/defaults.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
-import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { createPrefixedId } from '../shared/ids.js';
 import {
   DEFAULT_CONNECTED_MODELS,
@@ -39,6 +39,7 @@ import { TurnArbiter } from './turn-arbiter.js';
 import { TtsRouter } from './tts/tts-router.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
+import { handoffText, matchesPlayback, voiceChatContext } from './call-continuity.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
 const MAX_CONCURRENT_DEEP_LANES = 3;
@@ -82,6 +83,7 @@ async function transcribeAudio(localVoice, request, session) {
 
 function pauseCapture(session) {
   session.inputEpoch++;
+  session.speechUntil = 0;
   session.captureAbort.abort();
   session.captureAbort = new AbortController();
 }
@@ -138,6 +140,10 @@ export function isLikelyCallPhantomTranscript(text, {
   const isQuietPeak = Number.isFinite(peakDb) && peakDb < -22;
   const isVeryShort = effDurationMs > 0 && effDurationMs <= 1200;
   const inEchoWindow = Number.isFinite(effMsSinceBot) && effMsSinceBot >= 0 && effMsSinceBot <= 1800;
+
+  // A clear, short "stop" or "no" is a valid interruption even right after playback.
+  if (/^(?:стоп|останови|отмена|да|нет|stop|cancel|yes|no)$/iu.test(clean)
+    && Number.isFinite(peakDb) && peakDb >= -16 && effDurationMs >= 160) return false;
 
   if (CALL_PHANTOM_FILLER_RE.test(clean)) {
     return isLowEnergy || isQuietPeak || isVeryShort || inEchoWindow;
@@ -332,6 +338,13 @@ export class CallSessionManager {
     this._disposed = false;
   }
 
+  _assertRunning(botId) {
+    const gate = this.servicesRef?.killSwitch;
+    if (gate?.isGlobalPaused?.() || gate?.isBotPaused?.(botId) || gate?.isPaused?.(botId)) {
+      throw new PolicyDeniedError('Voice calls are paused');
+    }
+  }
+
   _getLocalVoice() {
     return this._localVoice ?? getOptionalService(this.ctx, 'localVoice') ?? null;
   }
@@ -503,6 +516,7 @@ export class CallSessionManager {
       state: session.state,
       muted: session.muted,
       held: session.held,
+      chatMode: session.chatMode,
       language: session.language,
       sttModelId: session.sttModelId,
       autoDeep: session.autoDeep,
@@ -549,6 +563,7 @@ export class CallSessionManager {
       throw new ValidationError('CallSessionManager has been disposed');
     }
 
+    this._assertRunning(botId);
     const ttsRouter = this.ttsRouter.forCall?.() ?? this.ttsRouter;
     const now = this.clock();
     const callId = createPrefixedId('call', { nowMs: now.getTime() });
@@ -558,6 +573,9 @@ export class CallSessionManager {
       name: botId === 'bot_prime' ? 'Prime' : botId,
     };
 
+    if (settings?.globalPaused || ['paused', 'archived'].includes(bot?.status)) {
+      throw new PolicyDeniedError('Voice calls are paused');
+    }
     const localVoice = this._getLocalVoice();
     const liveStt = await optionalWithin(() => readActiveSttInfo(this.ctx, localVoice), 250, null);
     // Let voice-whisper use its own active model if status was slow or the
@@ -627,6 +645,13 @@ export class CallSessionManager {
 
     if (this._disposed) throw new ValidationError('CallSessionManager has been disposed');
     const session = {
+      chatMode: false,
+      handoffCursor: 0,
+      handoffQueue: Promise.resolve(),
+      playbackAbort: new AbortController(),
+      speechUntil: 0,
+      speechSeq: 0,
+      deepLanes: new Map(),
       voiceEpoch: 0,
       inputEpoch: 0,
       captureAbort: new AbortController(),
@@ -688,7 +713,14 @@ export class CallSessionManager {
       lastBotPlaybackEndedAtMs: 0,
     };
 
+    this._assertRunning(bot.id);
     this._sessions.set(callId, session);
+    session.unregisterPause = this.servicesRef?.killSwitch?.registerActuatorRelease?.(
+      callId, () => {
+        if (!this._isCallActive(session)) return;
+        this._emit('call.ending', { callId, reason: 'paused' });
+        return this.endCall(callId, { reason: 'paused' });
+      }, { botId: bot.id });
     this._setState(session, CALL_STATES.CONNECTING);
 
     // Check RAM Guard and pre-warm STT + TTS in parallel without blocking call setup on failures
@@ -736,7 +768,9 @@ export class CallSessionManager {
    * Passes per-session TTS engine/voice and notifies UI immediately if a runtime fallback activates!
    */
   async _speakClause(session, { turnId, clauseIndex, text, charStart, charEnd, isFinal, chime = false, isAmendment = false, amendmentId = null, signal }) {
-    if (session.held || !this._isCallActive(session)) return;
+    if (session.held || session.chatMode || turnId === session.quietTurn || !this._isCallActive(session)) return;
+    this._assertRunning(session.botId);
+    signal = signal ? AbortSignal.any([signal, session.playbackAbort.signal]) : session.playbackAbort.signal;
     if (session.ttsBlocked) throw new ValidationError('Selected voice exceeds the available memory budget');
     text = this.redactor?.scrubString?.(String(text ?? '')) ?? text;
     const clauseLanguage = detectClauseLanguage(text, session.language);
@@ -769,11 +803,12 @@ export class CallSessionManager {
     let confirmed = null;
     for await (const chunk of chunks) {
       signal?.throwIfAborted?.();
-      if (!this._isCallActive(session) || session.held || epoch !== session.voiceEpoch) return;
+      if (!this._isCallActive(session) || session.held || session.chatMode || turnId === session.quietTurn || epoch !== session.voiceEpoch) return;
       if (chunk.engineId === 'browser-webspeech') {
         session.browserReceipt = { turnId, epoch, fallback: Boolean(chunk.fallbackFrom), voice:chunk.voice };
       } else if (chunk.fallbackFrom && (chunk.audioBase64 || chunk.pcm16Base64)) confirmed = chunk;
       session.lastBotSpokeAtMs = this.clock().getTime();
+      session.recentPlayback = session.activeTurnSpokenText?.slice(-2500) || chunk.text || '';
 
       session.ttsUnavailable = false;
       // If runtime fallback locked a different engine/voice for this call, sync session & notify UI immediately (no silent wrong voice!)
@@ -819,7 +854,7 @@ export class CallSessionManager {
    */
   async _speakAmendment(session, amendment, { chime = true } = {}) {
     const cleanText = stripNonSpokenContent(amendment?.spokenAmendment ?? '').replace(/\s+/g, ' ').trim();
-    if (!cleanText || session.state === CALL_STATES.ENDED || session.held) return;
+    if (!cleanText || session.state === CALL_STATES.ENDED || session.held || session.chatMode) return;
     const ac = new AbortController();
     session.activeFastController?.abort();
     session.activeFastController = ac;
@@ -898,12 +933,14 @@ export class CallSessionManager {
    * Launch System 2 Deep Brain asynchronously under the hood (up to 3 concurrent independent lanes)
    * and wire completion into `TurnArbiter` + full transcript persistence.
    */
-  _launchDeepTrack(session, { turnId, turnIndex, transcript, fastDraft, control, hotContext }) {
+  _launchDeepTrack(session, { turnId, turnIndex, transcript, fastDraft, control, hotContext, chatContext }) {
+    this._assertRunning(session.botId);
     if (session.activeDeepControllers.size >= MAX_CONCURRENT_DEEP_LANES) {
       const oldestKey = session.activeDeepControllers.keys().next().value;
       if (oldestKey) {
         session.activeDeepControllers.get(oldestKey)?.abort();
         session.activeDeepControllers.delete(oldestKey);
+        session.deepLanes.delete(oldestKey);
       }
     }
     const deepAc = new AbortController();
@@ -926,21 +963,25 @@ export class CallSessionManager {
           lanes: control?.lanes ?? [],
           needsTools: Boolean(control?.needs_tools),
           hotContext,
+          chatContext,
           callSession: session,
           policy: session.routingPolicy,
           deepOverride: session.deepOverride,
           signal: deepAc.signal,
           onStatus: (statusPayload) => {
-            if (this._isCallActive(session)) {
+            if (this._isCallActive(session) && session.activeDeepControllers.get(turnId) === deepAc) {
+              if (statusPayload.state === 'running') session.deepLanes.set(turnId, statusPayload.lanes);
+              else session.deepLanes.delete(turnId);
               this._emit('call.deep.status', {
                 ...statusPayload,
+                lanes: [...session.deepLanes.values()].flat().concat(statusPayload.state === 'running' ? [] : statusPayload.lanes || []),
                 activeDeepCount: session.activeDeepControllers.size,
               });
             }
           },
         });
 
-        if (deepResult.cancelled || !this._isCallActive(session)) {
+        if (deepAc.signal.aborted || deepResult.cancelled || !this._isCallActive(session)) {
           return deepResult;
         }
 
@@ -952,7 +993,7 @@ export class CallSessionManager {
           spokenAmendment: deepResult.spokenAmendment,
           visualCard: deepResult.visualCard,
           lanesSummary: deepResult.lanesSummary,
-          callState: session.state,
+          callState: session.chatMode || session.speechUntil > this.clock().getTime() ? 'USER_SPEAKING' : session.state,
           silentMs,
           currentTurnIndex: session.turnIndex,
         });
@@ -976,7 +1017,7 @@ export class CallSessionManager {
         }
 
         // Always publish `dsh-visual` card immediately to UI transcript!
-        if (decision.publishCard && decision.amendment?.visualCard) {
+        if (decision.publishCard || cleanAmendText) {
           this._emit('call.deep.card', {
             callId: session.callId,
             turnId,
@@ -990,6 +1031,7 @@ export class CallSessionManager {
           });
         }
 
+        if (session.chatMode) await this._publishHandoff(session);
         if (decision.action === 'speak_now') {
           await this._speakAmendment(session, decision.amendment, { chime: Boolean(decision.chime) });
         } else if (decision.action === 'queued') {
@@ -1020,7 +1062,10 @@ export class CallSessionManager {
         if (session.abortController?.signal) {
           session.abortController.signal.removeEventListener('abort', onCallEnd);
         }
-        session.activeDeepControllers.delete(turnId);
+        if (session.activeDeepControllers.get(turnId) === deepAc) {
+          session.activeDeepControllers.delete(turnId);
+          session.deepLanes.delete(turnId);
+        }
         session.deepPromises.delete(promise);
       }
     })();
@@ -1044,11 +1089,14 @@ export class CallSessionManager {
     previousText = '',
     modelId = null,
     silentMs = null,
+    reviewedExcerpt = '',
   }) {
     const session = this._getSessionOrThrow(callId);
     if (!this._isCallActive(session)) {
       throw new ValidationError(`Call ${callId} has already ended`);
     }
+    this._assertRunning(session.botId);
+    if (session.chatMode) return { callId, ignored: true, reason: 'in_chat' };
     if (session.held && !(pushToTalk && audioBase64 && !text)) {
       return { callId, ignored: true, reason: 'on_hold' };
     }
@@ -1148,6 +1196,10 @@ export class CallSessionManager {
 
     // Filter short Whisper/GigaAM phantom filler artifacts ("Спасибо.", "Mm-hmm.", "Окей.", "Sber.") on noisy/echo clips
     const lastAudioEndMs = Math.max(session.lastBotSpokeAtMs || 0, session.lastBotPlaybackEndedAtMs || 0);
+    if (fromAudio && !pushToTalk && lastAudioEndMs && inputAtMs - lastAudioEndMs <= 2200
+      && matchesPlayback(transcript, session.recentPlayback)) {
+      return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: true, filteredReason: 'playback_echo' };
+    }
     if (fromAudio && isLikelyCallPhantomTranscript(transcript, {
       durationMs: sttMeta.durationMs,
       rmsDb: sttMeta.rmsDb,
@@ -1250,8 +1302,7 @@ export class CallSessionManager {
     }
     // 3a. Explicit cancel command ("стоп / отмена / не надо") cancels running Deep Brain!
     if (isExplicitCancelIntent(transcript) && session.activeDeepControllers.size > 0) {
-      for (const [, dc] of session.activeDeepControllers) dc.abort();
-      session.activeDeepControllers.clear();
+      await this.handleControl({ callId, action: 'cancel_work' });
       const ackText = /[А-Яа-яЁё]/u.test(transcript) ? 'Остановил глубокий разбор.' : 'Cancelled the deep analysis.';
       await this._speakQuickSystemConfirmation(session, finalTurnId, ackText);
       return {
@@ -1277,6 +1328,12 @@ export class CallSessionManager {
     }
 
     // 3c. Finalize Speculative Pre-Warm (0-20 ms cache hit!)
+    // Record a final immediately. Another turn or a chat handoff may arrive
+    // while the optional read-only lookups are still in flight.
+    const priorHistorySnapshot = [...session.conversationHistory];
+    session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
+    session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
+    const recentChat = optionalWithin(() => voiceChatContext(this, session), 85, []);
     const prewarmFinal = await optionalWithin(() => this.prewarmer.finalizeForTurn({
       callId,
       turnId: finalTurnId,
@@ -1285,11 +1342,12 @@ export class CallSessionManager {
       finalText: transcript,
       signal: session.abortController.signal,
     }), 110, { bundle: this.prewarmer.getHotContext?.(callId, finalTurnId) ?? null, cacheHit: false, deltaFetched: false });
+    const chatContext = await recentChat;
     // H17: Revalidate active call after async prewarm completion so late resolution NEVER emits state/deltas/audio!
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
     }
-    if (session.turnIndex !== currentTurnIndex || inputEpoch !== session.inputEpoch) {
+    if (session.turnIndex !== currentTurnIndex || (inputEpoch !== session.inputEpoch && finalTurnId !== session.quietTurn)) {
       return { callId, turnId: finalTurnId, aborted: true };
     }
 
@@ -1325,10 +1383,18 @@ export class CallSessionManager {
     this._clearPlaybackSafetyTimer(session);
     session.synthesisFinished = false;
 
-    // Commit user turn BEFORE runFastTurn so mid-stream barge_in keeps strict chronological user -> assistant order!
-    const priorHistorySnapshot = [...session.conversationHistory];
-    session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
-    session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
+    // The reviewed excerpt is for this answer only. It cannot authorize tool
+    // work, even if a model returns a control header embedded in the excerpt.
+    const allowDeep = session.autoDeep && !reviewedExcerpt;
+    let deepPromise = null;
+    const startDeep = fastDraft => {
+      if (!deepControl || deepSpawned || fastAc.signal.aborted || !this._isCallActive(session)) return;
+      deepSpawned = true;
+      deepPromise = this._launchDeepTrack(session, {
+        turnId: finalTurnId, turnIndex: currentTurnIndex, transcript, fastDraft, chatContext,
+        control: deepControl, hotContext: prewarmFinal.bundle,
+      });
+    };
 
     const fastResult = await this.orchestrator.runFastTurn({
       callId,
@@ -1337,15 +1403,16 @@ export class CallSessionManager {
       transcript,
       hotContext: prewarmFinal.bundle,
       conversationHistory: priorHistorySnapshot,
+      chatContext, reviewedExcerpt,
       bargeInRecord,
       injectedAmendments,
       policy: session.routingPolicy,
       fastOverride: session.fastOverride,
-      autoDeep: session.autoDeep,
+      autoDeep: allowDeep,
       callSession: session,
       signal: fastAc.signal,
       onControl: (control) => {
-        if (control?.track === 'spawn_deep' && session.autoDeep) {
+        if (control?.track === 'spawn_deep' && allowDeep) {
           deepControl = control;
         } else if (control?.track === 'action') {
           actionControl = control;
@@ -1362,6 +1429,9 @@ export class CallSessionManager {
         });
       },
       onClause: (clause) => {
+        // Start independent work by the first playable clause. An interruption
+        // after that point can stop the voice without cancelling the task.
+        startDeep(session.activeTurnSpokenText);
         if (clause.isFinal) sawFinalClause = true;
         // Keep bargeInLedger aligned to exact chunked spoken text!
         const prev = ttsChain;
@@ -1401,7 +1471,7 @@ export class CallSessionManager {
     }
 
     // If user explicitly asked for Telegram / sessions / tools / self-repair and System 1 didn't emit spawn_deep, auto-escalate!
-    if (!deepControl && !actionControl && session.autoDeep && !fastResult.failed && !fastResult.aborted && FORCE_TOOL_DEEP_RE.test(transcript)) {
+    if (!deepControl && !actionControl && allowDeep && !fastResult.failed && !fastResult.aborted && FORCE_TOOL_DEEP_RE.test(transcript)) {
       deepControl = {
         track: 'spawn_deep',
         deep_brief: transcript,
@@ -1414,18 +1484,7 @@ export class CallSessionManager {
     // Only the explicit owner controls can rotate the per-call voice epoch.
 
     // Spawn System 2 asynchronously under the hood if System 1 requested it (and not aborted before launch)
-    let deepPromise = null;
-    if (deepControl && !fastResult.failed && !fastResult.aborted && session.state !== CALL_STATES.ENDED) {
-      deepSpawned = true;
-      deepPromise = this._launchDeepTrack(session, {
-        turnId: finalTurnId,
-        turnIndex: currentTurnIndex,
-        transcript,
-        fastDraft: fastResult.spokenText,
-        control: deepControl,
-        hotContext: prewarmFinal.bundle,
-      });
-    }
+    if (!fastResult.failed && !fastResult.aborted) startDeep(fastResult.spokenText);
 
     await ttsChain;
     if (!this._isCallActive(session)) {
@@ -1435,7 +1494,7 @@ export class CallSessionManager {
       return { callId, turnId: finalTurnId, aborted: true, text: transcript, spokenText: '' };
     }
     // M3: Flush any trailing Yandex SpeechKit v3 coalesced clause when no explicit final clause arrived!
-    if (!ttsError && !session.held && !sawFinalClause && !fastResult.aborted && typeof session.ttsRouter?.finalizeTurn === 'function') {
+    if (!ttsError && !session.held && !session.chatMode && session.quietTurn !== finalTurnId && !sawFinalClause && !fastResult.aborted && typeof session.ttsRouter?.finalizeTurn === 'function') {
       try {
         const chunks = session.ttsRouter.finalizeTurn({
           callId,
@@ -1452,6 +1511,7 @@ export class CallSessionManager {
     if (fastAc.signal.aborted || !this._isCallActive(session) || session.turnIndex !== currentTurnIndex) {
       return { callId, turnId: finalTurnId, aborted: true };
     }
+    if (session.quietTurn === finalTurnId) ttsError = null;
     if (ttsError) {
       session.ttsRouter.discardTurn?.(callId, finalTurnId);
       session.ttsUnavailable = true;
@@ -1480,7 +1540,7 @@ export class CallSessionManager {
     // (or 15s safety timer expires) so mid-playback barge_in accurately records `spokenCharOffset`!
     if (session.activeFastController === fastAc) {
       session.activeFastController = null;
-      if (ttsError || session.held || !session.audioStarted || fastResult.aborted || !cleanSpoken) {
+      if (ttsError || session.held || session.chatMode || session.quietTurn === finalTurnId || !session.audioStarted || fastResult.aborted || !cleanSpoken) {
         this._clearPlaybackSafetyTimer(session);
         if (session.activeTurnId === finalTurnId) {
           session.activeTurnId = null;
@@ -1495,6 +1555,7 @@ export class CallSessionManager {
       }
     }
 
+    if (session.chatMode) await this._publishHandoff(session);
     return {
       callId,
       turnId: finalTurnId,
@@ -1662,7 +1723,7 @@ export class CallSessionManager {
       .slice(-24)
       .map(t => `${t.role === 'user' ? 'User' : (session.bot?.name || 'Bot')}: ${t.text}`)
       .join('\n')
-      .slice(0, 4000);
+      .slice(-4000);
 
     // H6: Resolve summary route strictly through ModelRouter.resolveRoute (userPinned: false) + CashGuard (ZERO hidden cash!)
     const killSwitch = this.servicesRef?.killSwitch;
@@ -1758,7 +1819,7 @@ export class CallSessionManager {
 
     const userSnippets = turns.filter(t => t.role === 'user').map(t => t.text.trim()).filter(Boolean);
     const botSnippets = turns.filter(t => t.role !== 'user').map(t => t.text.trim()).filter(Boolean);
-    const topics = userSnippets.slice(0, 3).join(' · ').slice(0, 220);
+    const topics = userSnippets.slice(-3).join(' · ').slice(0, 220);
     const outcome = botSnippets.slice(-1)[0]?.slice(0, 180) ?? '';
     return session.language === 'en'
       ? [topics || 'Voice call', outcome].filter(Boolean).join(' — ')
@@ -1831,12 +1892,99 @@ export class CallSessionManager {
     };
   }
 
+  // Serialize delivery so a deep result racing the handoff does not disappear
+  // between the snapshot and the chat write. Advance the cursor only on receipt.
+  _publishHandoff(session) {
+    const deliver = async () => {
+      if (!this._isCallActive(session)) return { delivered: false };
+      const end = session.fullTranscript.length;
+      const text = handoffText(session, session.fullTranscript.slice(session.handoffCursor, end));
+      if (!text) return { delivered: true, empty: true };
+      const { botId, callId } = session;
+      const saved = await this.repository?.appendChatMessage?.({
+        id: 'vh_' + callId + '_' + session.handoffCursor, callId, botId, role: 'assistant',
+        text: this.redactor?.scrubString?.(text) ?? text,
+        createdAt: this.clock().toISOString(),
+        metadata: { source: 'voice_handoff', tainted: true, trustTier: 'T3_EXTERNAL_UNTRUSTED' },
+      });
+      if (!saved?.id || saved.botId !== botId) return { delivered: false };
+      session.handoffCursor = end;
+      this.eventBus?.publish?.('chat/message', saved);
+      return { delivered: true, messageId: saved.id };
+    };
+    session.handoffQueue = session.handoffQueue.then(deliver).catch(() => ({ delivered: false }));
+    return session.handoffQueue;
+  }
+
   /**
    * Handle live call controls (`barge_in`, `mute`, `hold`, `switch_voice`, `switch_brain`,
    * `speak_amendment`, `toggle_deep_auto`, `hangup`).
    */
   async handleControl({ callId, action, ...params }) {
     const session = this._getSessionOrThrow(callId);
+
+    if (action !== 'hangup' && !this._isCallActive(session)) {
+      throw new ValidationError('Call has ended');
+    }
+    if (action === 'speech_activity') {
+      // The client is already recording but STT may be seconds away. Give
+      // speech precedence over automatic deep amendments, even on a lost end.
+      if (session.chatMode || session.held || session.muted || !Number.isSafeInteger(params.seq)
+        || params.seq <= session.speechSeq) return { ok: true, ignored: true };
+      session.speechSeq = params.seq;
+      session.lastUserActivityMs = this.clock().getTime();
+      session.speechUntil = params.active === true ? session.lastUserActivityMs + 32_000 : 0;
+      return { ok: true };
+    }
+
+    if (action === 'chat_handoff') {
+      this._assertRunning(session.botId);
+      if (!session.chatMode) {
+        session.chatMode = true;
+        pauseCapture(session);
+        session.quietTurn = session.activeTurnId;
+        session.playbackAbort.abort();
+        session.playbackAbort = new AbortController();
+        session.browserReceipt = null;
+        session.voiceEpoch++;
+        if (session.quietTurn) session.ttsRouter.discardTurn?.(callId, session.quietTurn);
+        if (session.synthesisFinished) this._finishPlayback(session, session.activeTurnId);
+      }
+      const result = await this._publishHandoff(session);
+      return { ok: true, chatMode: session.chatMode, ...result, running: session.activeDeepControllers.size };
+    }
+    if (action === 'resume_voice') {
+      this._assertRunning(session.botId);
+      session.chatMode = false;
+      return { ok: true, chatMode: false, voiceEpoch: session.voiceEpoch };
+    }
+    if (action === 'share_context') {
+      if (typeof params.text !== 'string' || params.text.length > 1500 || !params.text.trim()) {
+        throw new ValidationError('Expected a reviewed window excerpt of 1–1500 characters');
+      }
+      this._assertRunning(session.botId);
+      if (session.held || session.chatMode) throw new ValidationError('Resume voice before sharing');
+      const approval = this.servicesRef?.features?.dive?.authorizeShare?.({
+        botId: session.botId, body: { prompt: params.text, shareId: params.shareId }, destination: 'voice',
+      });
+      if (approval?.localOnly !== false) throw new PolicyDeniedError('A reviewed window excerpt is required');
+      const reviewedExcerpt = this.redactor?.scrubString?.(params.text) ?? params.text;
+      const result = await this.handleAudioChunk({
+        callId, turnId: createPrefixedId('excerpt'), reviewedExcerpt,
+        text: session.language === 'en'
+          ? 'Use the reviewed window excerpt to answer my last question or briefly explain what it shows.'
+          : 'Используй выбранный фрагмент окна для ответа на мой последний вопрос или кратко объясни, что в нём видно.',
+      });
+      return { ok: !result.ignored && !result.aborted, turnId: result.turnId };
+    }
+    if (action === 'cancel_work') {
+      const count = session.activeDeepControllers.size;
+      for (const dc of session.activeDeepControllers.values()) dc.abort();
+      session.activeDeepControllers.clear();
+      session.deepLanes.clear();
+      this._emit('call.deep.status', { callId, lanes: [], state: 'cancelled' });
+      return { ok: true, cancelled: count };
+    }
 
     if (action === 'browser_voice_result') {
       const expected = session.browserReceipt;
@@ -1900,8 +2048,10 @@ export class CallSessionManager {
 
       // Keep System 2 running UNLESS explicit cancelDeep=true
       if (params.cancelDeep === true) {
-        for (const [, dc] of session.activeDeepControllers) dc.abort();
+        for (const dc of session.activeDeepControllers.values()) dc.abort();
         session.activeDeepControllers.clear();
+        session.deepLanes.clear();
+        this._emit('call.deep.status', { callId, lanes: [], state: 'cancelled' });
       }
 
       const targetTurnId = params.turnId || session.activeTurnId;
@@ -1909,7 +2059,7 @@ export class CallSessionManager {
       const record = this.bargeInLedger.recordBargeIn({
         callId,
         turnId: targetTurnId,
-        fullText: params.fullText ?? session.activeTurnSpokenText,
+        fullText: session.activeTurnSpokenText,
         spokenCharOffset: params.spokenCharOffset ?? 0,
         clauseIndex: params.clauseIndex ?? null,
         interruptedAtMs: params.interruptedAtMs ?? this.clock().getTime(),
@@ -1918,6 +2068,7 @@ export class CallSessionManager {
       session.activeTurnId = null;
       session.activeTurnSpokenText = '';
       session.lastBargeIn = record;
+      session.lastBotPlaybackEndedAtMs = this.clock().getTime();
       session.bargeInCommittedTurns?.add(targetTurnId);
       // M1: Truncate (or record if interrupted mid-stream!) ONLY the interrupted turn's assistant entry
       // in BOTH fullTranscript AND conversationHistory — with ZERO duplicate assistant messages!
@@ -2181,6 +2332,7 @@ export class CallSessionManager {
 
     // H17: Immediately flip ended flag & abort call controller so NO late post-end events ever emit!
     session.ended = true;
+    session.unregisterPause?.();
     session.abortController?.abort('call_ended');
     this._clearPlaybackSafetyTimer(session);
     session.activeFastController?.abort();
@@ -2223,7 +2375,7 @@ export class CallSessionManager {
     if (this.repository && hasMeaningfulTurns && reason !== 'runtime_dispose') {
       const ttsActive = session.ttsRouter.getActiveConfig();
       const ttsActual = session.ttsRouter.getLastRuntimeMeta?.() ?? null;
-      const summary = await this._summarizeCall(session).catch(() => '');
+      const summary = await this._summarizeCall(session).catch(() => '') || handoffText(session, session.fullTranscript).slice(-520);
       const recordPayload = {
         id: callId,
         callId,

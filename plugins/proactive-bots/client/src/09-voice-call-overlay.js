@@ -150,7 +150,7 @@
 
       return h('canvas', {
         ref: canvasRef,
-        style: { width: LOGICAL_W, height: LOGICAL_H, display: 'block' },
+        style: { width: 'auto', height: 'clamp(54px, 13vh, 118px)', display: 'block' },
         'aria-hidden': 'true',
       });
     }
@@ -233,7 +233,12 @@
           ? h('div', { className: 'dots-deep-pill' },
               h('span', { className: 'dots-dot is-paused dots-pulse-dot' }),
               h('span', null, tpl(t('call.deepLanesPill'), { count: runningLanes.length, sec: Math.round(maxElapsed) })),
-              primaryLaneLabel ? h('span', { className: 'dots-hint' }, `· ${primaryLaneLabel}`) : null)
+              primaryLaneLabel ? h('span', { className: 'dots-hint', style:{ overflowWrap:'anywhere' } }, `· ${primaryLaneLabel}`) : null,
+              h('button', { type:'button', className:'dots-btn dots-btn-sm',
+                onClick:async () => {
+                  const receipt = await store.sendCallControl('cancel_work');
+                  if (!receipt?.ok) store.showToast(dotsText(t, 'Cancellation failed', 'Не удалось остановить задачу'), 'error');
+                } }, dotsText(t, 'Stop all', 'Остановить всё')))
           : null,
 
         ...(call.queuedAmendments ?? []).filter((qa) => !call.transcript.some(
@@ -281,6 +286,26 @@
           name === 'system-default' ? dotsText(t, 'Automatic', 'Автоматически') : name))));
     }
 
+    // Call summaries are references. A click sets an editable reply in this
+    // Dot's composer, never an automatic task or an external message.
+    function DotsVoiceFollowup({ store, t, message, onDraft }) {
+      if (!message?.id || !message.botId || !message.text?.trim()) return null;
+      const reply = text => {
+        if (store.state.selectedBotId && store.state.selectedBotId !== message.botId) return;
+        const quote = message.text.slice(0, 480).replace(/[\uD800-\uDBFF]$/u, '');
+        store.setReplyTarget(message.botId, { messageId: message.id, quote, role: 'call_summary', isSelection: false });
+        onDraft?.(text);
+      };
+      return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, justifyContent: 'flex-end' } },
+        h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick: () => reply('') },
+          dotsText(t, 'Reply to call', 'Ответить на итог')),
+        onDraft ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+          onClick: () => reply(dotsText(t,
+            'Turn the call decisions into next steps. Separate open questions and flag missing owners or dates.',
+            'Составь план по итогам звонка. Выдели открытые вопросы и отметь, где мы не договорились об ответственных или сроках.')) },
+          dotsText(t, 'Draft next steps', 'Наметить шаги')) : null);
+    }
+
     function VoiceCallOverlay({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
@@ -291,6 +316,12 @@
       const [brainMenuOpen, setBrainMenuOpen] = useState(false);
       const [stackInfoOpen, setStackInfoOpen] = useState(false);
       const [fallbackText, setFallbackText] = useState('');
+      const [longPauses, setLongPauses] = useState(false);
+      const [hasFloor, setHasFloor] = useState(false);
+      const [sharing, setSharing] = useState(false);
+      const interruptRef = useRef(null);
+      const voiceIdentity = useRef(null);
+      const [awaitingStt, setAwaitingStt] = useState([]);
       const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
       const playbackRef = useRef(null);
@@ -306,6 +337,10 @@
         lastPlayedTurnIdRef.current = null;
         setMic({ inputs: [], selected: '', status: 'pending' });
         setFallbackText('');
+        setHasFloor(false);
+        setSharing(false);
+        setAwaitingStt([]);
+        voiceIdentity.current = null;
         setVoiceMenuOpen(false);
         setBrainMenuOpen(false);
         setStackInfoOpen(false);
@@ -331,10 +366,10 @@
 
       // Audio pipeline + playback engine lifecycle tied to call.active
       useEffect(() => {
-        if (!call.active || !call.callId) return;
+        if (!call.active || !call.callId || call.voiceInChat) return;
 
         let disposed = false;
-        const isCurrent = () => !disposed && store.state.call.active && call.callId === store.state.call.callId;
+        const isCurrent = () => !disposed && store.state.call.active && !store.state.call.voiceInChat && call.callId === store.state.call.callId;
         partialInFlightRef.current = false;
         lastPlayedTurnIdRef.current = null;
         abortedTurnIdsRef.current.clear();
@@ -343,7 +378,7 @@
             if (!isCurrent()) return;
             if (result.ok && result.voice) {
               store.setState(prev => ({ ...prev, call: { ...prev.call, actualVoice:result.voice,
-                mappedVoice:result.mapped, ttsUnavailable:false } }));
+                mappedVoice:result.mapped, voiceLocked:true, ttsUnavailable:false } }));
             } else if (!result.ok) {
               store.applyFrame({id:0,type:'call.tts.unavailable',payload:{callId:call.callId}});
             }
@@ -363,6 +398,12 @@
             }
           },
         });
+        // A round trip through chat recreates Web Audio, but must not pick a
+        // new system voice when the OS changes its enumeration order.
+        if (voiceIdentity.current) {
+          playback._speechVoice = voiceIdentity.current.voice;
+          playback._speechLang = voiceIdentity.current.lang;
+        }
         playbackRef.current = playback;
 
         let errorToastId = null;
@@ -374,6 +415,25 @@
             'Не удалось обработать речь. Повторите или напишите сообщение.'), 'error');
           errorToastId = store.state.toast?.id;
         };
+        // A clause can arrive after the previous playback queue drained. Keep
+        // the heard offset for that gap, never borrow one from another turn.
+        const interrupt = incomingId => {
+          if (!isCurrent()) return;
+          const pos = playback.stopImmediate();
+          const turnId = incomingId || pos.turnId || lastPlayedTurnIdRef.current;
+          if (!turnId || abortedTurnIdsRef.current.has(turnId)) return;
+          abortedTurnIdsRef.current.add(turnId);
+          if (abortedTurnIdsRef.current.size > 64) {
+            abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
+          }
+          void store.sendCallControl('barge_in', {
+            turnId,
+            spokenCharOffset: pos.turnId === turnId ? pos.spokenCharOffset : 0,
+            ...(pos.turnId === turnId ? { spokenText: pos.spokenText, unspokenTail: pos.unspokenTail } : {}),
+          });
+        };
+        interruptRef.current = interrupt;
+        let speechSeq = call.lastSpeechSeq || 0;
         const pipeline = new CallAudioPipeline({
           playbackEngine: playback,
           onMicrophoneChange: next => {
@@ -389,22 +449,14 @@
             lastLevels = now;
             store.setCallLevels(lvl, bot);
           },
-          onBargeIn: () => {
+          onBargeIn: () => interrupt(),
+          onSpeechChange: active => {
             if (!isCurrent()) return;
-            const pos = playback.stopImmediate();
-            const interruptedTurnId = pos.turnId || lastPlayedTurnIdRef.current;
-            if (interruptedTurnId) {
-              abortedTurnIdsRef.current.add(interruptedTurnId);
-              if (abortedTurnIdsRef.current.size > 64) {
-                abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
-              }
+            setHasFloor(active);
+            if (active && playback._waitingForVoices.length) interrupt();
+            if (!store.state.call.onHold) {
+              void store.sendCallControl?.('speech_activity', { active, seq: ++speechSeq });
             }
-            void store.sendCallControl('barge_in', {
-              turnId: interruptedTurnId,
-              spokenCharOffset: pos.spokenCharOffset,
-              spokenText: pos.spokenText,
-              unspokenTail: pos.unspokenTail,
-            });
           },
           onSegment: (seg) => {
             if (!isCurrent()) return;
@@ -420,11 +472,14 @@
                 isPartial: true,
                 pushToTalk,
                 audioBase64: seg.audioBase64,
+              }).then(result => {
+                if (isCurrent() && result?.text) pipeline.segmenter.acceptPartial(seg.turnId, seg.seq, result.text);
               }).catch(() => {}).finally(() => {
                 if (isCurrent()) partialInFlightRef.current = false;
               });
               return;
             }
+            setAwaitingStt(ids => [...ids, seg.turnId]);
             void store.sendCallAudioChunk({
               turnId: seg.turnId,
               seq: seg.seq,
@@ -433,9 +488,21 @@
               audioBase64: seg.audioBase64,
             }).then(result => {
               if (result?.ok === false || result?.error) showAudioError();
-            }).catch(showAudioError);
+              if (isCurrent() && (result?.filtered || result?.text === '' || result?.ignored)) {
+                // Remove only this turn's stale partial, never a later final.
+                store.setState(prev => ({ ...prev, call: { ...prev.call,
+                  transcript: prev.call.transcript.filter(item => !(item.isPartial && item.turnId === seg.turnId)),
+                  state: prev.call.state === 'prewarming' ? 'listening' : prev.call.state,
+                } }));
+              }
+            }).catch(showAudioError).finally(() => {
+              if (isCurrent()) setAwaitingStt(ids => ids.filter(id => id !== seg.turnId));
+            });
           },
         });
+        pipeline.segmenter.turnCounter = call.lastVoiceTurn || 0;
+        pipeline.segmenter.longPauses = longPauses;
+        pipeline.segmenter.manualEndpoint = Boolean(call.onHold);
         pipelineRef.current = pipeline;
 
         const offTts = store.onTtsChunk((chunk) => {
@@ -443,12 +510,20 @@
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
           if (store.state.call.onHold && !store.state.call.pttActive) return;
+          if ((chunk?.voiceEpoch ?? 0) < (store.state.call.resumeVoiceEpoch ?? 0)) return;
+          if (pipeline.hasFloor) {
+            interrupt(chunk?.turnId);
+            return;
+          }
+          if (!store.state.call.voiceLocked && chunk?.engineId !== 'browser-webspeech') {
+            store.setState(prev => ({ ...prev, call: { ...prev.call, voiceLocked: true } }));
+          }
           if (chunk?.turnId) lastPlayedTurnIdRef.current = chunk.turnId;
           playback.enqueueChunk({ ...chunk, engineId: chunk?.engineId || store.state.call.ttsEngineId });
         });
-        const offCard = store.onDeepCard(() => {
+        const offCard = store.onDeepCard(card => {
           if (!isCurrent()) return;
-          if (!store.state.call.onHold) playback.playAmendmentChime();
+          if (!store.state.call.onHold && !pipeline.hasFloor && card?.action === 'speak_now') playback.playAmendmentChime();
         });
 
         pipeline.setMuted(call.muted);
@@ -461,27 +536,37 @@
           abortedTurnIdsRef.current.clear();
           offTts();
           offCard();
+          interruptRef.current = null;
           playbackRef.current = null;
           pipelineRef.current = null;
+          if (store.state.call.callId === call.callId && store.state.call.voiceInChat) {
+            voiceIdentity.current = { voice: playback._speechVoice, lang: playback._speechLang };
+            store.setState(prev => ({ ...prev, call: { ...prev.call, lastVoiceTurn: pipeline.segmenter.turnCounter,
+              lastSpeechSeq: speechSeq } }));
+          }
           void pipeline.dispose();
           playback.dispose();
           if (errorToastId && store.state.toast?.id === errorToastId) store.dismissToast();
         };
-      }, [call.active, call.callId]);
+      }, [call.active, call.callId, call.voiceInChat]);
 
       // Sync mute & hold state to audio pipeline (and stop playback immediately on Hold!)
       useEffect(() => {
+        if (pipelineRef.current) {
+          pipelineRef.current.segmenter.manualEndpoint = Boolean(call.onHold);
+          pipelineRef.current.segmenter.longPauses = longPauses;
+        }
         pipelineRef.current?.setMuted(call.muted);
         const holdEffective = Boolean(call.onHold && !call.pttActive);
         if (holdEffective) {
           playbackRef.current?.stopImmediate();
         }
         pipelineRef.current?.setHold(holdEffective);
-      }, [call.callId, call.muted, call.onHold, call.pttActive]);
+      }, [call.callId, call.muted, call.onHold, call.pttActive, longPauses]);
 
       // Release PTT even when focus moves to an input or leaves the window.
       useEffect(() => {
-        if (!call.active || !call.callId || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
+        if (!call.active || !call.callId || call.voiceInChat || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
         const press = e => {
           const live = store.state.call;
           const tag = e.target?.tagName?.toLowerCase();
@@ -511,16 +596,59 @@
           window.removeEventListener('blur', release);
           release();
         };
-      }, [call.active, call.callId, call.minimized, call.onHold, call.muted]);
+      }, [call.active, call.callId, call.minimized, call.onHold, call.muted, call.voiceInChat]);
 
       if (!call.active) return null;
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
       const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
-      const stateLabel = inputOff && call.state === 'listening'
+      const stateLabel = hasFloor && !call.muted ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
         ? dotsText(t, 'Text only', 'Только текст')
         : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
+
+      const transcribing = awaitingStt.some(id => !call.transcript?.some(row =>
+        row.turnId === id && row.role === 'user' && !row.isPartial));
+      const changeChannel = async toChat => {
+        if (!call.callId || store.state.call.callId !== call.callId || store.state.call.changingChannel) return;
+        // Close capture synchronously, including a pending permission request.
+        // A failed handoff must never reopen the microphone by itself.
+        store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: true,
+          minimized: true, changingChannel: true, pttActive: false } }));
+        setHasFloor(false);
+        setSharing(false);
+        if (toChat) {
+          void pipelineRef.current?.dispose();
+          playbackRef.current?.stopImmediate();
+        }
+        const res = await store.sendCallControl(toChat ? 'chat_handoff' : 'resume_voice');
+        if (store.state.call.callId !== call.callId) return;
+        const failed = !res?.ok || (toChat && !res.delivered);
+        const parked = toChat || failed;
+        store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: parked,
+          minimized: parked, changingChannel: false, handoffFailed: failed && toChat,
+          resumeVoiceEpoch: res?.voiceEpoch ?? prev.call.resumeVoiceEpoch } }));
+        if (failed) store.showToast(dotsText(t,
+          'Could not switch. The microphone stays off. Try again.',
+          'Не удалось переключиться. Микрофон выключен. Попробуйте ещё раз.'), 'error');
+        if (toChat && !failed) store.selectBot(call.botId);
+      };
+
+      if (call.voiceInChat) {
+        return h('div', { className:'dots-overlay dots-call-pill', 'data-dots-theme':theme, role:'region',
+          'aria-label':dotsText(t, 'Call in chat', 'Звонок в чате'), style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 24px)' } },
+          h('span', { className:'dots-hint', role:'status' }, call.botName, ' · ',
+            dotsText(t, 'Mic off', 'Микрофон выкл.')),
+          call.handoffFailed ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:call.changingChannel, onClick:() => void changeChannel(true) },
+            dotsText(t, 'Retry chat', 'В чат ещё раз')) : null,
+          h('button', { type:'button', className:'dots-btn dots-btn-sm dots-btn-primary',
+            disabled:call.changingChannel, onClick:() => void changeChannel(false) },
+            dotsText(t, 'Resume call', 'Вернуться в звонок')),
+          h('button', { type:'button', className:'dots-icon-btn dots-icon-btn-xs is-danger',
+            title:t('call.hangup'), 'aria-label':t('call.hangup'), onClick:() => void store.endCall() },
+            h(SmallIcon, { kind:'phone-off', size:13 })));
+      }
 
       // Minimized Floating Call Pill
       if (call.minimized) {
@@ -564,14 +692,31 @@
         const result = await store.sendCallControl('switch_voice', { engineId, ...(voice ? { voice } : {}) });
         if (!result?.ok || call.callId !== store.state.call.callId) return;
         // Changes are scoped to this Dot. Fleet defaults live in Settings.
+        store.setState(prev => ({ ...prev, call:{ ...prev.call, actualVoice:result.tts?.voice || voice,
+          voiceLocked:false, mappedVoice:false } }));
         setVoiceMenuOpen(false);
       };
 
-      const sendTyped = () => {
-        if (!fallbackText.trim()) return;
+      const sendTyped = async () => {
+        if (!fallbackText.trim() || !call.callId || call.onHold) return;
+        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
         const msg = fallbackText;
         setFallbackText('');
-        void store.sendCallText(msg);
+        const result = await store.sendCallText(msg);
+        if ((!result || result.ignored) && call.callId === store.state.call.callId) {
+          setFallbackText(current => current || msg);
+        }
+      };
+      const shareCallId = call.callId;
+      const onShare = async (text, { shareId } = {}) => {
+        const failed = dotsText(t, 'Could not use that excerpt. Try again.', 'Не удалось использовать фрагмент. Попробуйте ещё раз.');
+        const live = store.state.call;
+        if (!shareId || !live.active || live.callId !== shareCallId || live.voiceInChat || live.onHold) throw new Error(failed);
+        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
+        const res = await store.sendCallControl('share_context', { text, shareId });
+        if (!res?.ok || store.state.call.callId !== shareCallId) throw new Error(failed);
+        setSharing(false);
+        return true;
       };
 
       // Full Call Drawer
@@ -640,9 +785,34 @@
             onClick:()=>void store.sendCallControl('retry_local_voice') }, t('call.retryLocal'))) :
           (call.ttsFallbackFrom || call.mappedVoice) ? h('div', {role:'status',className:'dots-hint',style:{paddingInline:16}},
             t('call.voiceFallback'), ' · ', call.actualVoice || call.ttsActualEngineId) : null,
-        // High-DPI Retina Bioluminescent VoiceOrb
-        h('div', { className: 'dots-call-orb-wrap' },
+        h('div', { style: { display:'flex', alignItems:'center', flexWrap:'wrap', gap:6, padding:'8px 12px' } },
+          h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:!call.callId || hasFloor || transcribing, onClick:() => void changeChannel(true),
+            title:dotsText(t, 'Send recent turns to this chat and turn the microphone off',
+              'Перенести последние реплики в чат и выключить микрофон') },
+            transcribing ? dotsText(t, 'Transcribing…', 'Распознаю…') : dotsText(t, 'To chat', 'В чат')),
+          typeof DotsDiveShare === 'function' ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:!call.callId || call.onHold, 'aria-expanded':sharing, onClick:() => setSharing(v => !v) },
+            dotsText(t, 'Window', 'Окно')) : null,
+          h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:call.onHold,
+            'aria-pressed':longPauses, onClick:() => setLongPauses(v => !v),
+            title:dotsText(t, 'Wait 1.5 seconds before answering', 'Ждать 1,5 секунды тишины перед ответом') },
+            longPauses ? dotsText(t, 'Pause 1.5 s', 'Пауза 1,5 с') : dotsText(t, 'Auto pause', 'Пауза авто')),
+          hasFloor && !call.onHold ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-btn-primary',
+            onClick:() => pipelineRef.current?.flushSegment() }, dotsText(t, 'Send now', 'Договорил')) : null,
+          !hasFloor && call.state === 'speaking' ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            onClick:() => interruptRef.current?.(playbackRef.current?.isSpeaking ? undefined :
+              call.transcript.findLast(row => row.role === 'bot')?.turnId) },
+            dotsText(t, 'Interrupt', 'Перебить')) : null),
+        sharing && typeof DotsDiveShare === 'function'
+          ? h('div', { style:{ overflowY:'auto', maxHeight:'45%', padding:'0 12px 8px' } },
+              h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
+          : h('div', { className: 'dots-call-orb-wrap' },
           h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
+          h('div', { className:'dots-hint', style:{ textAlign:'center', overflowWrap:'anywhere' } },
+            dotsText(t, 'AI-generated voice', 'Голос синтезирован ИИ'),
+            call.voiceLocked && !call.ttsUnavailable ? ' · ' + dotsText(t, 'Voice locked', 'Голос закреплён') : '',
+            call.actualVoice && call.actualVoice !== 'system-default' ? ' · ' + call.actualVoice : ''),
           h(CallMicrophoneControl, {
             t, mic,
             onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
@@ -658,15 +828,17 @@
           h('input', {
             type: 'text',
             className: 'dots-input',
-            placeholder: t('call.textFallbackPlaceholder'),
+            placeholder: call.onHold ? dotsText(t, 'Resume to type', 'Снимите с паузы для ввода') : t('call.textFallbackPlaceholder'),
+            'aria-label': t('call.textFallbackPlaceholder'),
             value: fallbackText,
             onChange: e => setFallbackText(e.target.value),
-            onKeyDown: e => { if (e.key === 'Enter') sendTyped(); },
+            onKeyDown: e => { if (e.key === 'Enter' && !e.isComposing) void sendTyped(); },
           }),
           h('button', {
             type: 'button',
             className: 'dots-btn dots-btn-sm',
-            disabled: !fallbackText.trim(),
+            'aria-label': dotsText(t, 'Send', 'Отправить'),
+            disabled: !fallbackText.trim() || call.onHold || !call.callId,
             onClick: sendTyped,
           }, h(SmallIcon, { kind: 'send', size: 13 }))),
 
@@ -677,6 +849,9 @@
                 h('div', { className: 'dots-card-head' },
                   h('span', { className: 'dots-card-title' }, t('call.voiceEngine')),
                   h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setVoiceMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                h('div', { className:'dots-hint' }, dotsText(t,
+                  'AI-generated audio. The voice stays fixed after playback starts until you choose another one.',
+                  'Это синтезированная речь. После начала озвучки голос меняется только по вашему выбору.')),
                 h(CallVoicePicker, { t, call, engine: ttsActiveMeta, onSelect: selectVoice }),
                 ...[
                   { label: t('call.groupBrowser'), list: browserEngines },
