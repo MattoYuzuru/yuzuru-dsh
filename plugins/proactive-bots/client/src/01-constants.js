@@ -71,6 +71,9 @@
       'narwhal',
       'manta',
       'puffer',
+      'starfish',
+      'crab',
+      'shell',
     ]);
 
     const LEGACY_MASCOT_STYLE_MAP = Object.freeze({

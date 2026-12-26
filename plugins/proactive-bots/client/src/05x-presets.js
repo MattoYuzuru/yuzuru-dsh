@@ -58,7 +58,7 @@
           h('div', { className: 'dots-presets-grid' }, ...matching.map(item => h('button', {
             key: item.id, type: 'button', className: 'dots-preset-card', 'data-preset': item.id,
             onClick: () => open(item), disabled: busy,
-          }, h(BotMascotAvatar, { seed: item.id, size: 36 }),
+          }, h(BotMascotAvatar, { bot: item, size: 36 }),
           h('span', null, h('strong', null, localized(item, 'name')),
             h('span', null, localized(item, 'outcome') || localized(item, 'description'))),
           h(SmallIcon, { kind: 'chevron-right' })))));
@@ -81,7 +81,7 @@
         h('button', { type: 'button', className: 'dots-rpanel-back', disabled: busy, ref: title, onClick: () => setSelected(null) },
           h(SmallIcon, { kind: 'back' }), tr('All presets', 'Все шаблоны')),
         h('div', { className: 'dots-preset-hero' },
-          h(BotMascotAvatar, { seed: template.id, size: 52 }),
+          h(BotMascotAvatar, { bot: template, size: 52 }),
           h('div', null, h('strong', null, localized(template, 'name')),
             h('div', null, localized(template, 'description')),
             setup && h('div', { className: 'dots-hint' }, setup))),

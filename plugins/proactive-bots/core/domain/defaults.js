@@ -23,6 +23,9 @@ export const MARINE_MASCOT_STYLES = Object.freeze([
   'narwhal',
   'manta',
   'puffer',
+  'starfish',
+  'crab',
+  'shell',
 ]);
 
 export const LEGACY_AVATAR_STYLE_MAP = Object.freeze({

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { LEGACY_AVATAR_STYLE_MAP, MARINE_MASCOT_STYLES } from '../core/domain/defaults.js';
+import { instantiateTemplate, listBotTemplates } from '../core/domain/templates.js';
+import { validateBotManifest } from '../core/domain/schemas.js';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const parts = ['01-constants', '02b-mascots', '05-ui-primitives'].map(name => read('client/src/' + name + '.js'));
@@ -45,7 +47,7 @@ function luminance(hex) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-test('every palette preserves eight distinct silhouettes and a contrasting pair of dots', () => {
+test('every palette preserves eleven distinct silhouettes and a contrasting pair of dots', () => {
   for (const { id, top, mid, deep, ink } of MASCOT_PALETTES) {
     const silhouettes = new Set();
     for (const style of MASCOT_SPECIES_LIST) {
@@ -68,6 +70,47 @@ test('every palette preserves eight distinct silhouettes and a contrasting pair 
     }
     assert.equal(silhouettes.size, MASCOT_SPECIES_LIST.length);
   }
+});
+
+test('auto mode retains the original seed-to-shape mapping for every slot', () => {
+  const saved = ['whale', 'orca', 'dolphin', 'octopus', 'jellyfish', 'narwhal', 'manta', 'puffer'];
+  const seen = new Set();
+  for (let n = 0; n < 128; n++) {
+    const cfg = resolveMascotConfig({ avatarSeed: 'saved-' + n, avatarStyle: 'auto' });
+    assert.equal(cfg.style, saved[(cfg.hash >>> 5) % saved.length]);
+    seen.add(cfg.style);
+  }
+  assert.equal(seen.size, saved.length);
+});
+
+test('Prime and ten presets are distinguishable without color and retain the same look through creation and rename', () => {
+  const templates = listBotTemplates();
+  assert.equal(templates.length, 10);
+  const seen = new Set(['whale']);
+  const locales = ['ru', 'en'].map(lang => JSON.parse(read('locale/' + lang + '.json')).ui);
+  for (const item of templates) {
+    const preview = resolveMascotConfig(item);
+    assert.equal(preview.style, item.avatarStyle);
+    assert.equal(preview.palette.id, item.accentColor);
+    for (const t of locales) assert.ok(t['mascot.' + item.avatarStyle]);
+    assert.ok(!seen.has(preview.style), item.id);
+    seen.add(preview.style);
+    for (const language of ['ru', 'en']) {
+      const { manifest } = instantiateTemplate(item.id, { language, name: 'Renamed' });
+      const stored = validateBotManifest(JSON.parse(JSON.stringify(manifest)));
+      const { style, palette } = resolveMascotConfig(stored);
+      assert.equal(style, preview.style);
+      assert.equal(palette.id, preview.palette.id);
+      for (const size of [18, 30, 52]) {
+        const svg = bot => BotMascotAvatar({ bot, size }).children.slice(1).map(node => node.props.d ?? node.props.fill);
+        assert.deepEqual(svg(stored), svg(item));
+      }
+    }
+  }
+  assert.equal(seen.size, 11);
+  const custom = instantiateTemplate('morning-chief', { avatarStyle: 'whale', accentColor: 'plum' }).manifest;
+  assert.equal(resolveMascotConfig(custom).style, 'whale');
+  assert.equal(resolveMascotConfig(custom).palette.id, 'plum');
 });
 
 test('the DSH package icon and compact in-app whale use the same monochrome cutout', () => {

@@ -2322,10 +2322,10 @@ test('9. Scheduling & Approvals (H11, M9, M11): invalid cron/tz, server step-up 
 // 10. UI Polish Contracts (L1, Marine Mascots, settings.section, Zero Top-Clearance)
 // =============================================================================
 
-test('10. UI Polish Contracts (L1): 8 unique marine SVG gradient IDs, dynamic settings.section & sidebar.panellist toggle, preview preserves dirty baseline', () => {
+test('10. UI Polish Contracts (L1): 11 unique marine SVG identities, dynamic settings.section & sidebar.panellist toggle, preview preserves dirty baseline', () => {
   const { plugin, resetHooks, beginRender } = loadClientPluginWithHooks();
 
-  assert.equal(plugin.MASCOT_SPECIES_LIST.length, 8);
+  assert.equal(plugin.MASCOT_SPECIES_LIST.length, 11);
   resetHooks();
   const seenGradIds = new Set();
   for (const species of plugin.MASCOT_SPECIES_LIST) {
@@ -2338,7 +2338,7 @@ test('10. UI Polish Contracts (L1): 8 unique marine SVG gradient IDs, dynamic se
       seenGradIds.add(g.props.id);
     }
   }
-  assert.equal(seenGradIds.size, 16);
+  assert.equal(seenGradIds.size, 22);
 
   const slotsMap = new Map();
   let sidebarDisposedCount = 0;

@@ -4,14 +4,14 @@ import { createBotId, createTriggerId } from '../shared/ids.js';
 import { assignmentText } from '../autonomy/assignment-state.js';
 import { validateBotManifest, validateBotSoul, validateTriggerSpec } from './schemas.js';
 
-function preset({ id, name, description, outcome, setup, example, icon, color, instructions,
+function preset({ id, name, description, outcome, setup, example, icon, avatarStyle, accentColor, instructions,
   horizon = 'H3_mission', schedule = null, style = 'balanced', tier = 'T2_DEEP_REASONER' }) {
   const trigger = {
     name: name[0], horizon,
     promptTemplate: [description[0], outcome[0], 'Only use authorized data. If nothing changed since the last check, stay quiet.'].join(' '),
   };
   return Object.freeze({
-    id, slug: id, name: name[0], nameRu: name[1], emojiOrIcon: icon, accentColor: color,
+    id, slug: id, name: name[0], nameRu: name[1], emojiOrIcon: icon, avatarStyle, accentColor,
     description: description[0], descriptionRu: description[1], outcome: outcome[0], outcomeRu: outcome[1],
     setup: setup[0], setupRu: setup[1], example: example[0], exampleRu: example[1],
     horizon, locality: 'HybridPreferLocal', estimatedDailyUsd: 0,
@@ -44,7 +44,7 @@ function preset({ id, name, description, outcome, setup, example, icon, color, i
 
 export const BOT_TEMPLATES = Object.freeze([
   preset({
-    id: 'morning-chief', icon: '☀', color: '#f59e0b', horizon: 'H2_daily', schedule: '23 8 * * *',
+    id: 'morning-chief', icon: '☀', avatarStyle: 'starfish', accentColor: 'coral', horizon: 'H2_daily', schedule: '23 8 * * *',
     name: ['Day planner', 'План дня'],
     description: ['Fit today’s priorities around fixed commitments.', 'Распределяет задачи по свободным окнам между встречами.'],
     outcome: ['Three priorities, open time slots and what can wait.', 'Три приоритета, свободные окна и список того, что можно отложить.'],
@@ -54,7 +54,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Group routine items and explain one tradeoff if everything cannot fit. Never change the calendar.'],
   }),
   preset({
-    id: 'inbox-radar', icon: '✉', color: '#3b82f6', horizon: 'H1_watcher', schedule: 'heartbeat', style: 'reserved', tier: 'T1_WORKER',
+    id: 'inbox-radar', icon: '✉', avatarStyle: 'octopus', accentColor: 'indigo', horizon: 'H1_watcher', schedule: 'heartbeat', style: 'reserved', tier: 'T1_WORKER',
     name: ['Inbox triage', 'Разбор сообщений'],
     description: ['Find questions and commitments that need a response.', 'Находит вопросы и обещания, требующие ответа.'],
     outcome: ['Who needs what and when, with optional reply drafts.', 'Кто чего ждёт, сроки и при необходимости черновики ответов.'],
@@ -64,7 +64,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Skip automated marketing and unchanged items. Draft replies without sending.'],
   }),
   preset({
-    id: 'research-scout', icon: '🔭', color: '#8b5cf6', schedule: '17 11 * * *',
+    id: 'research-scout', icon: '🔭', avatarStyle: 'narwhal', accentColor: 'plum', schedule: '17 11 * * *',
     name: ['Fact checker', 'Проверка фактов'],
     description: ['Check claims against the evidence and flag conflicts.', 'Сверяет утверждения с источниками и отмечает противоречия.'],
     outcome: ['A short verdict for each claim, references and open questions.', 'Вывод по каждому тезису, ссылки и открытые вопросы.'],
@@ -74,7 +74,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Cite exact locations in material actually inspected and explain what would change your conclusion.'],
   }),
   preset({
-    id: 'market-monitor', icon: '📈', color: '#10b981', horizon: 'H1_watcher', schedule: 'heartbeat', style: 'reserved', tier: 'T1_WORKER',
+    id: 'market-monitor', icon: '📈', avatarStyle: 'dolphin', accentColor: 'kelp', horizon: 'H1_watcher', schedule: 'heartbeat', style: 'reserved', tier: 'T1_WORKER',
     name: ['Price tracker', 'Наблюдение за ценами'],
     description: ['Track meaningful changes against a chosen threshold.', 'Отмечает изменения цены относительно заданного порога.'],
     outcome: ['Old and new values, date, unit and source.', 'Прежняя и новая цена, дата, единица измерения и источник.'],
@@ -84,7 +84,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Suppress repeated threshold crossings until the value returns inside the range. Never place orders or give personalized trading advice.'],
   }),
   preset({
-    id: 'habit-coach', icon: '🧭', color: '#14b8a6', horizon: 'H4_evergreen', schedule: '11 19 * * 0', style: 'reserved',
+    id: 'habit-coach', icon: '🧭', avatarStyle: 'shell', accentColor: 'rose', horizon: 'H4_evergreen', schedule: '11 19 * * 0', style: 'reserved',
     name: ['Weekly review', 'Итоги недели'],
     description: ['Compare planned work with recorded results.', 'Сопоставляет планы с тем, что удалось сделать.'],
     outcome: ['A change since last week, a blocker and one adjustment to try.', 'Что изменилось за неделю, что мешало и какой приём попробовать.'],
@@ -94,7 +94,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Suggest one small experiment and a way to evaluate it. Avoid judgement, streak pressure and repeated reminders.'],
   }),
   preset({
-    id: 'devops-guardian', icon: '🛡', color: '#06b6d4', horizon: 'H1_watcher', schedule: 'heartbeat',
+    id: 'devops-guardian', icon: '🛡', avatarStyle: 'crab', accentColor: 'orca', horizon: 'H1_watcher', schedule: 'heartbeat',
     name: ['Build monitor', 'Проверка сборок'],
     description: ['Identify changes in builds, tests and review queues.', 'Находит изменения в сборках, тестах и очереди ревью.'],
     outcome: ['Failing check, first relevant change and a reproduction step.', 'Упавшая проверка, связанное изменение и шаг для воспроизведения.'],
@@ -104,7 +104,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Read only. Never trigger a deployment, modify a repository, or expose credentials.'],
   }),
   preset({
-    id: 'learning-guide', icon: '📖', color: '#6476d0',
+    id: 'learning-guide', icon: '📖', avatarStyle: 'manta', accentColor: 'biolum',
     name: ['Study partner', 'Помощник в учёбе'],
     description: ['Explain a topic from the learner’s starting point.', 'Объясняет тему с учётом того, что вы уже знаете.'],
     outcome: ['A short lesson, worked example and a question to check understanding.', 'Короткий урок, разобранный пример и вопрос для самопроверки.'],
@@ -114,7 +114,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Ask one retrieval question before revealing its answer. Adapt the next example to the observed mistake.'],
   }),
   preset({
-    id: 'choice-guide', icon: '⚖', color: '#c18832',
+    id: 'choice-guide', icon: '⚖', avatarStyle: 'puffer', accentColor: 'coral',
     name: ['Compare options', 'Сравнение вариантов'],
     description: ['Compare alternatives using the same criteria.', 'Сравнивает варианты по одним и тем же критериям.'],
     outcome: ['A comparison table, tradeoffs and the condition that would change the choice.', 'Таблица, компромиссы и условие, при котором выбор изменится.'],
@@ -124,7 +124,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Use only stated priorities. Test the recommendation against a plausible change in one assumption.'],
   }),
   preset({
-    id: 'writing-editor', icon: '✎', color: '#bc6e90',
+    id: 'writing-editor', icon: '✎', avatarStyle: 'orca', accentColor: 'indigo',
     name: ['Text editor', 'Редактор текста'],
     description: ['Adapt a draft to its reader and purpose.', 'Помогает подстроить черновик под читателя и задачу.'],
     outcome: ['A ready-to-use draft and any unresolved factual questions.', 'Готовый текст и вопросы по фактам, требующим проверки.'],
@@ -134,7 +134,7 @@ export const BOT_TEMPLATES = Object.freeze([
       'Use the requested length and tone. Return the draft first. Never send or publish it.'],
   }),
   preset({
-    id: 'meeting-notes', icon: '☷', color: '#368f88',
+    id: 'meeting-notes', icon: '☷', avatarStyle: 'jellyfish', accentColor: 'kelp',
     name: ['Meeting notes', 'Итоги встречи'],
     description: ['Turn notes into decisions, questions and next steps.', 'Выделяет из записей решения, вопросы и следующие шаги.'],
     outcome: ['Agreed actions with owners, dates and references to the original notes.', 'Договорённости, ответственные, сроки и ссылки на исходные записи.'],

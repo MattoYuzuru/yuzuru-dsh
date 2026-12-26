@@ -12,6 +12,9 @@
     ]);
 
     const MASCOT_SPECIES_LIST = Object.freeze(MASCOT_STYLES.filter(style => style !== 'auto'));
+    // The eight original positions and the modulus are part of saved auto
+    // identities. Explicit choices and new presets can use the full catalog.
+    const AUTO_MASCOT_SPECIES = Object.freeze(MASCOT_SPECIES_LIST.slice(0, 8));
 
     let mascotUidCounter = 0;
 
@@ -43,7 +46,7 @@
       const requestedStyle = normalizeMascotStyle(styleOverride || bot?.avatarStyle || (isPrime ? 'whale' : 'auto'));
       const style = requestedStyle !== 'auto'
         ? requestedStyle
-        : MASCOT_SPECIES_LIST[(hVal >>> 5) % MASCOT_SPECIES_LIST.length];
+        : AUTO_MASCOT_SPECIES[(hVal >>> 5) % AUTO_MASCOT_SPECIES.length];
 
       const explicitPaletteId = paletteOverride || bot?.accentColor || null;
       let palette = explicitPaletteId ? MASCOT_PALETTES.find(p => p.id === explicitPaletteId) : null;
@@ -61,7 +64,7 @@
     }
 
     // Draw the identifying feature at silhouette scale, so each species is
-    // distinguishable even at rail size or when all eight share one swatch.
+    // distinguishable even at rail size or when all share one swatch.
     const MASCOT_SHAPES = Object.freeze({
       whale: {
         back: 'M6 22 C16 22 22 29 22 38 C12 38 6 32 6 22 Z M19 39 C13 33 12 21 22 14 C29 23 28 34 19 39 Z',
@@ -102,6 +105,21 @@
         back: 'M32 5 C38 5 39 13 44 12 C52 10 55 14 53 21 C52 26 59 26 59 32 C59 38 52 38 53 43 C55 51 51 54 44 52 C39 51 38 59 32 59 C26 59 25 51 20 52 C13 54 9 51 11 43 C12 38 5 38 5 32 C5 26 12 26 11 21 C9 14 12 10 20 12 C25 13 26 5 32 5 Z',
         body: 'M11 32 A21 21 0 1 1 53 32 A21 21 0 1 1 11 32 Z',
         eyes: [32, 32],
+      },
+      starfish: {
+        back: 'M20 33 H44 L51 52 Q53 63 43 57 L32 50 L21 57 Q11 63 13 52 Z',
+        body: 'M27 8 Q32 -1 37 8 L42 21 L56 22 Q66 24 59 32 L47 42 Q41 48 32 48 Q23 48 17 42 L5 32 Q-2 24 8 22 L22 21 Z',
+        eyes: [32, 32],
+      },
+      crab: {
+        back: 'M19 43 Q-2 37 3 16 Q4 12 7 15 L12 21 L17 12 Q20 9 22 15 Q26 28 17 32 L23 37 Z M45 43 Q66 37 61 16 Q60 12 57 15 L52 21 L47 12 Q44 9 42 15 Q38 28 47 32 L41 37 Z',
+        body: 'M11 45 C11 32 20 24 32 24 C44 24 53 32 53 45 Q53 56 32 56 Q11 56 11 45 Z',
+        eyes: [32, 39],
+      },
+      shell: {
+        back: 'M21 39 H43 L48 53 Q50 60 43 58 Q32 54 21 58 Q14 60 16 53 Z',
+        body: 'M5 33 C-1 24 4 17 12 18 Q12 6 24 11 Q32 -1 40 11 Q52 6 52 18 C60 17 65 24 59 33 L43 49 Q32 57 21 49 Z',
+        eyes: [32, 30],
       },
     });
 
