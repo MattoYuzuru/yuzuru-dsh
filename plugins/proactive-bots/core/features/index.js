@@ -1,9 +1,10 @@
+import { createFeature as surfaces } from './surfaces.js';
 import { createFeature as trust } from './trust.js';
 import { DisposedError, ConflictError, ValidationError } from '../shared/errors.js';
 
 // All feature entry points live behind the native Connection owner boundary.
 // Factories are code imports or test overrides. Never evaluate config/module names.
-const builtins = Object.freeze({ trust,});
+const builtins = Object.freeze({ surfaces, trust,});
 const keys = Object.freeze(['trust', 'surfaces', 'autonomy', 'dive', 'remote', 'performance']);
 
 export function featureRegistry(services, overrides = {}) {
