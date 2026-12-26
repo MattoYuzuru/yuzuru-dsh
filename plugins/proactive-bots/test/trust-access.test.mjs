@@ -185,3 +185,58 @@ test('pause blocks new work but owner can revoke all including pending API input
   assert.equal(snapshot.bots[0].capabilities.shell.enabled, false);
   assert.equal(snapshot.bots[0].capabilities.computerUse.enabled, false);
 });
+
+test('owner editor stages maximum permissions locally and needs explicit consent before making the scoped request', async t => {
+  const { readFileSync } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  const f = await setup(t);
+  const { bots, host } = await f.snapshot();
+  let idx = 0;
+  let submitted;
+  const state = [];
+  const env = {
+    h: (type, props, ...children) => ({ type, props: props || {}, children }),
+    SmallIcon: 'icon', Switch: 'switch', Fragment: 'fragment',
+    useState(initial) {
+      const current = idx++;
+      if (state[current] === undefined) state[current] = initial;
+      return [state[current], next => {
+        state[current] = typeof next === 'function' ? next(state[current]) : next;
+      }];
+    },
+  };
+  const src = readFileSync(new URL('../client/src/05x-trust.js', import.meta.url), 'utf8');
+  const renderComponent = runInNewContext(src + '\n;DotsTrustEditor', env);
+  function render() {
+    idx = 0;
+    const tree = renderComponent({
+      bot: bots[0], host, busy: false, tr: (en, ru) => ru, apps: [app], perform: async data => { submitted = data; return true; },
+    });
+    const nodes = [];
+    function walk(node) {
+      if (!node?.type) return;
+      nodes.push(node); node.children.flat().forEach(walk);
+    }
+    walk(tree);
+    return nodes;
+  }
+  const button = label => render().find(node => node.type === 'button' && node.children.includes(label));
+  button('Расширенный').props.onClick();
+  assert.equal(submitted, undefined);
+  button('Проверить изменения').props.onClick();
+  assert.equal(button('Подтвердить и применить').props.disabled, true);
+  assert.equal(submitted, undefined);
+  render().find(node => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } });
+  assert.equal(button('Подтвердить и применить').props.disabled, false);
+  button('Подтвердить и применить').props.onClick();
+  assert.equal(submitted.action, 'permissions');
+  assert.equal(submitted.patch.filesystem.mode, 'full_home');
+  assert.equal(submitted.patch.shell.mode, 'unrestricted');
+  assert.equal(submitted.patch.computerUse, undefined);
+  const updated = JSON.parse(JSON.stringify(submitted.patch));
+  await f.approve(await f.permissions(updated));
+  const result = await f.record();
+  assert.equal(result.capabilities.filesystem.mode, 'full_home');
+  assert.ok(result.capabilities.filesystem.deniedPaths.includes('~/.dsh'));
+  assert.ok(result.capabilities.filesystem.deniedPaths.includes('~/Library/Application Support/Google/Chrome'));
+});
