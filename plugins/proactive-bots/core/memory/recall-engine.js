@@ -2,6 +2,7 @@
  * Select prompt evidence before rendering it. Search scores nominate candidates,
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
+import { dreamHints } from './dream-patterns.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
@@ -309,6 +310,7 @@ export async function buildRecallBlock(ingestor, {
       const intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC');
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now));
     }
+    rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
     for (const row of rows) {
       if (used.some(r => r.key === row.key || (r.layer === 'prospective' && r.id === row.id))) continue;
       row.line = ingestor._scrub?.(row.line) ?? row.line;

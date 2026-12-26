@@ -395,6 +395,44 @@ export class SqliteDendremStore {
           edge_id TEXT NOT NULL, bot_id TEXT NOT NULL, episode_id TEXT NOT NULL, run_id TEXT,
           PRIMARY KEY(edge_id, episode_id)
         );
+        -- Dreams are overlays on live, trusted episodes. They never alter source text.
+        CREATE TABLE IF NOT EXISTS dream_schedules (
+          bot_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, daily_time TEXT NOT NULL,
+          local_only INTEGER NOT NULL, last_day TEXT, digest TEXT
+        );
+        CREATE TABLE IF NOT EXISTS dream_inputs (
+          ordinal INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL,
+          record_id TEXT NOT NULL UNIQUE REFERENCES bot_memory_records(id) ON DELETE CASCADE,
+          fingerprint TEXT NOT NULL, signals TEXT NOT NULL, counters TEXT NOT NULL, local_only INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_dream_inputs ON dream_inputs(bot_id, ordinal);
+        CREATE TABLE IF NOT EXISTS dream_reviews (
+          id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, rule TEXT, status TEXT NOT NULL,
+          reviewed_at TEXT NOT NULL, expires_at TEXT, proof TEXT, votes TEXT,
+          last_input INTEGER NOT NULL, local_only INTEGER NOT NULL, undone_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_dream_reviews ON dream_reviews(bot_id, status, rule);
+        CREATE TABLE IF NOT EXISTS dream_links (
+          review_id TEXT NOT NULL REFERENCES dream_reviews(id) ON DELETE CASCADE,
+          record_id TEXT NOT NULL REFERENCES dream_inputs(record_id) ON DELETE CASCADE,
+          PRIMARY KEY (record_id, review_id)
+        );
+        -- A rewritten, corrected or forgotten episode is no longer evidence. Keep
+        -- only the occurrence of a review and an explicit owner's opt-out.
+        CREATE TRIGGER IF NOT EXISTS dream_input_retire BEFORE DELETE ON dream_inputs BEGIN
+          UPDATE dream_reviews SET status=CASE WHEN status='undone' THEN status ELSE 'retired' END,
+            rule=CASE WHEN status='undone' THEN rule END, proof=NULL, votes=NULL
+            WHERE id IN (SELECT review_id FROM dream_links WHERE record_id=old.record_id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS dream_record_change AFTER UPDATE OF
+          content, bot_id, tags_json, source_run_id, compartment, trust_tier, tainted, sync_policy, expires_at
+          ON bot_memory_records BEGIN
+          DELETE FROM dream_inputs WHERE record_id=old.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS dream_record_suppress AFTER INSERT ON memory_suppressions
+          WHEN new.kind='record' BEGIN
+          DELETE FROM dream_inputs WHERE record_id=new.target_id;
+        END;
         CREATE INDEX IF NOT EXISTS idx_mem_evidence_episode ON memory_evidence(episode_id);
         CREATE INDEX IF NOT EXISTS idx_mem_evidence_bot ON memory_evidence(bot_id,run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_run ON bot_memory_records(bot_id,source_run_id);
@@ -415,6 +453,8 @@ export class SqliteDendremStore {
   suppressHistory(botId, runId) {
     if (!botId || !runId) return;
     this.db.prepare("INSERT OR IGNORE INTO memory_suppressions VALUES ('run',?)").run(sha256Hex([botId, runId]));
+    this.db.prepare(`DELETE FROM dream_inputs WHERE record_id IN
+      (SELECT id FROM bot_memory_records WHERE bot_id=? AND source_run_id=?)`).run(botId, runId);
   }
 
   isHistorySuppressed(botId, runId) {
@@ -1525,6 +1565,7 @@ export class SqliteDendremStore {
       this.db.exec('DELETE FROM life_edges_fts;');
       this.db.exec('DELETE FROM warm_vectors;');
       this.db.exec('DELETE FROM cold_archive_index;');
+      this.db.exec('DELETE FROM dream_schedules; DELETE FROM dream_reviews;');
       this.db.exec('DELETE FROM forget_tombstones;');
       this.db.exec('DELETE FROM memory_suppressions;');
       this.db.exec('DELETE FROM memory_evidence;');

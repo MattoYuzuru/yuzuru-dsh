@@ -10,6 +10,7 @@
 
 import { ValidationError } from '../shared/errors.js';
 import { propagateTaint } from './dendrem-service.js';
+import { observeDreamTurn } from './dream-patterns.js';
 import { buildRecallBlock } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldSkipMemory } from './fact-extractor.js';
 import { recordEvidence, retireMemory } from './memory-lineage.js';
@@ -281,6 +282,9 @@ export class AutoMemoryIngestor {
           createdAt: nowIso,
         }, { workingCoreTokenBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000, caller: 'agent' });
         episodicId = rec.id;
+        if (isUserOrigin && trustedUserText === true && !tainted) {
+          observeDreamTurn(this.sqliteStore, bot, rec, userClean);
+        }
       } catch {
         // non-fatal
       }
