@@ -1,7 +1,17 @@
 import { ValidationError } from './errors.js';
 
+// Owner history can contain private material that should never be copied into
+// a new model turn, even through an older message's preview or a status reply.
+export function canReuseChatMessage(message, botId, memoryIngestor) {
+  const meta = message?.metadata;
+  if (!message || message.botId !== botId || meta?.channelId || meta?.localOnly ||
+      ['telegram', 'deepdive'].includes(meta?.source) || meta?.beat === 'lane_steer') return false;
+  return ![message.runId, message.callId ?? message.callMeta?.callId, meta?.targetRunId, meta?.groupId]
+    .some(id => id && memoryIngestor?.isHistorySuppressed?.(botId, id));
+}
+
 // A client can identify a selection, never supply a new author or a foreign message.
-export async function resolveChatReply(repository, botId, value) {
+export async function resolveChatReply(repository, botId, value, { memoryIngestor, steeringGroupId } = {}) {
   if (value == null) return null;
   const { messageId, quote } = value;
   if (typeof messageId !== 'string' || !messageId || messageId.length > 200 ||
@@ -10,7 +20,11 @@ export async function resolveChatReply(repository, botId, value) {
   }
   const messages = await repository.listChatMessages(botId, { limit: 400 });
   const original = messages.find(m => m.id === messageId && m.botId === botId);
-  if (!original || original.metadata?.channelId || original.metadata?.localOnly || !['user', 'assistant', 'call_summary'].includes(original.role) ||
+  // Owner-only steering routes use the message as a target. They never send
+  // its quoted text to workers or fall back to ordinary model dispatch.
+  const scopedControl = steeringGroupId && original?.metadata?.groupId === steeringGroupId;
+  if (!original || (!scopedControl && !canReuseChatMessage(original, botId, memoryIngestor)) ||
+      !['user', 'assistant', 'call_summary'].includes(original.role) ||
       !original.text?.includes(quote)) {
     throw new ValidationError('Reply target unavailable or selection does not match');
   }

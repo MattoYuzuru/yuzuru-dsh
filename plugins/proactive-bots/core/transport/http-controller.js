@@ -431,7 +431,6 @@ export class ProactiveBotsHttpController {
           if (typeof share?.localOnly !== 'boolean') throw new PolicyDeniedError('Invalid DeepDive share');
         }
         const localCommand = isLocalSurfaceCommand(body.promptOverride);
-        const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
         const scrub = this.services.redactor?.scrubString?.bind(this.services.redactor);
         if (scrub && body.promptOverride && scrub(body.promptOverride) !== body.promptOverride) {
           if (localCommand) body.promptOverride = body.promptOverride.split(/\s/u)[0];
@@ -439,8 +438,14 @@ export class ProactiveBotsHttpController {
             ? 'В сообщении обнаружен секрет. Уберите его и откройте защищённый ввод в настройках доступа.'
             : 'A secret was detected. Remove it and use the protected input in Access settings.');
         }
+        const status = !share && !localCommand && !trustedAttachments.length && isTaskStatus(body.promptOverride);
+        const steering = !share && !localCommand && !status && !trustedAttachments.length && body.dryRun !== true && body.promptOverride &&
+          await this.services.laneManager?.resolveChatSteering?.(bot.id, body.promptOverride, body.replyTo);
+        const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo, {
+          memoryIngestor: this.services.memoryIngestor, steeringGroupId: steering?.groupId,
+        });
         if (replyTo && scrub && scrub(replyTo.quote) !== replyTo.quote) throw new PolicyDeniedError('Remove secrets from the quote');
-        if (!share && !localCommand && !trustedAttachments.length && isTaskStatus(body.promptOverride)) {
+        if (status) {
           // Return a synchronous chat pair even for async clients. No typing or idle event
           // from this exchange should replace an unrelated task's running indicator.
           return jsonOk(await answerTaskStatus(this.services.botRunner, {
@@ -450,8 +455,6 @@ export class ProactiveBotsHttpController {
         if (body.dryRun !== true && bot.status !== 'active') {
           throw new PolicyDeniedError(`Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered.`);
         }
-        const steering = !share && !localCommand && !trustedAttachments.length && body.dryRun !== true && body.promptOverride &&
-          await this.services.laneManager?.resolveChatSteering?.(bot.id, body.promptOverride, replyTo);
         if (share || body.async === true || steering) {
           this.services.killSwitch?.assertCanRun?.(bot.id);
           const runId = createRunId();

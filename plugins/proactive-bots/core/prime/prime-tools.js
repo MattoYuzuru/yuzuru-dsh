@@ -1,6 +1,6 @@
 import { accessToolSchema } from '../trust/agent.js';
 import { browserTool, siteAccess } from '../security/site-access.js';
-import { resolveChatReply, normalizeChatPrompt } from '../shared/chat-reply.js';
+import { canReuseChatMessage, resolveChatReply, normalizeChatPrompt } from '../shared/chat-reply.js';
 /**
  * Chief Meta-Bot ("Prime") Self-Configuration & Fleet Control Toolset (Host Tools).
  *
@@ -252,9 +252,13 @@ export function createPrimeToolHandlers(services) {
       if (args.includeChat !== false && typeof repository.listChatMessages === 'function') {
         result.chatMessages = await repository.listChatMessages(bot.id, { limit: args.chatLimit ?? 120 });
         if (ctx._callerContext?.kind === 'agent_tool') {
-          result.chatMessages = result.chatMessages.filter(m => !m.metadata?.channelId &&
-            !services.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId) &&
-            !['telegram', 'deepdive'].includes(m.metadata?.source) && !m.metadata?.error);
+          result.chatMessages = result.chatMessages.filter(m =>
+            !m.metadata?.error && canReuseChatMessage(m, bot.id, services.memoryIngestor))
+            .map(message => {
+              if (!message.metadata?.replyTo) return message;
+              const { replyTo, ...metadata } = message.metadata;
+              return { ...message, metadata };
+            });
         }
       }
       if (args.includeCalls !== false && typeof repository.listCallRecords === 'function') {
@@ -1032,7 +1036,7 @@ export function createPrimeToolHandlers(services) {
         bot, signal,
         trigger,
         promptOverride,
-        replyTo: await resolveChatReply(repository, bot.id, args.replyTo),
+        replyTo: await resolveChatReply(repository, bot.id, args.replyTo, { memoryIngestor: services.memoryIngestor }),
         triggerKind: promptOverride ? 'user_chat' : 'manual',
         directUserRequest: true,
         trustedUserText: _callerContext?.kind === 'http_owner' && Boolean(promptOverride && !trustedAtts.length),
