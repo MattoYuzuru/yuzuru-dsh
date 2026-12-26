@@ -250,6 +250,7 @@
 
     function VoiceCallOverlay({ store, t }) {
       const snap = useStore(store);
+      t = resolveDotsTranslator(store, t);
       const call = snap.call;
 
       const [elapsedSec, setElapsedSec] = useState(0);
@@ -257,7 +258,7 @@
       const [brainMenuOpen, setBrainMenuOpen] = useState(false);
       const [stackInfoOpen, setStackInfoOpen] = useState(false);
       const [fallbackText, setFallbackText] = useState('');
-      const [micUnavailable, setMicUnavailable] = useState(false);
+      const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
       const playbackRef = useRef(null);
       const pipelineRef = useRef(null);
@@ -270,6 +271,8 @@
       useEffect(() => {
         abortedTurnIdsRef.current.clear();
         lastPlayedTurnIdRef.current = null;
+        setMic({ inputs: [], selected: '', status: 'pending' });
+        setFallbackText('');
       }, [call.callId]);
 
       useDismissibleLayer(voiceMenuOpen || brainMenuOpen, dockRef, () => {
@@ -326,10 +329,29 @@
         });
         playbackRef.current = playback;
 
+        let errorToastId = null;
+        let lastLevels = 0;
+        const showAudioError = () => {
+          if (!isCurrent()) return;
+          store.showToast(dotsText(store.t || t,
+            'Could not process your speech. Try again or type a message.',
+            'Не удалось обработать речь. Повторите или напишите сообщение.'), 'error');
+          errorToastId = store.state.toast?.id;
+        };
         const pipeline = new CallAudioPipeline({
           playbackEngine: playback,
+          onMicrophoneChange: next => {
+            if (isCurrent()) setMic(next);
+          },
           onMicLevel: (lvl) => {
-            if (isCurrent()) store.setCallLevels(lvl, playback.getLevel());
+            if (!isCurrent()) return;
+            // Keep VAD at full resolution without rerendering every Dots view at 31 Hz.
+            const now = Date.now();
+            if (now - lastLevels < 80 && (lvl || !store.state.call.micLevel)) return;
+            const bot = playback.getLevel();
+            if (lvl === store.state.call.micLevel && bot === store.state.call.botLevel) return;
+            lastLevels = now;
+            store.setCallLevels(lvl, bot);
           },
           onBargeIn: () => {
             if (!isCurrent()) return;
@@ -350,6 +372,9 @@
           },
           onSegment: (seg) => {
             if (!isCurrent()) return;
+            const live = store.state.call;
+            if (live.muted || (live.onHold && !live.pttActive)) return;
+            const pushToTalk = Boolean(live.onHold && live.pttActive);
             if (seg.isPartial) {
               if (partialInFlightRef.current) return;
               partialInFlightRef.current = true;
@@ -357,6 +382,7 @@
                 turnId: seg.turnId,
                 seq: seg.seq,
                 isPartial: true,
+                pushToTalk,
                 audioBase64: seg.audioBase64,
               }).catch(() => {}).finally(() => {
                 if (isCurrent()) partialInFlightRef.current = false;
@@ -367,8 +393,11 @@
               turnId: seg.turnId,
               seq: seg.seq,
               isPartial: false,
+              pushToTalk,
               audioBase64: seg.audioBase64,
-            }).catch(() => {});
+            }).then(result => {
+              if (result?.ok === false || result?.error) showAudioError();
+            }).catch(showAudioError);
           },
         });
         pipelineRef.current = pipeline;
@@ -386,11 +415,9 @@
           if (!store.state.call.onHold) playback.playAmendmentChime();
         });
 
-        pipeline.start().then(() => {
-          if (!disposed) setMicUnavailable(false);
-        }).catch(() => {
-          if (!disposed) setMicUnavailable(true);
-        });
+        pipeline.setMuted(call.muted);
+        pipeline.setHold(call.onHold && !call.pttActive);
+        void pipeline.start().catch(() => {});
 
         return () => {
           disposed = true;
@@ -400,8 +427,9 @@
           offCard();
           playbackRef.current = null;
           pipelineRef.current = null;
-          playback.dispose();
           void pipeline.dispose();
+          playback.dispose();
+          if (errorToastId && store.state.toast?.id === errorToastId) store.dismissToast();
         };
       }, [call.active, call.callId]);
 
@@ -415,39 +443,47 @@
         pipelineRef.current?.setHold(holdEffective);
       }, [call.callId, call.muted, call.onHold, call.pttActive]);
 
-      // Push-to-Talk (Space) while on Hold
+      // Release PTT even when focus moves to an input or leaves the window.
       useEffect(() => {
-        if (!call.active || call.minimized || typeof window === 'undefined') return;
-        const isTypingTarget = (el) => {
-          const tag = el?.tagName?.toLowerCase();
-          return tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable;
+        if (!call.active || !call.callId || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
+        const press = e => {
+          const live = store.state.call;
+          const tag = e.target?.tagName?.toLowerCase();
+          if (e.code !== 'Space' || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
+            || ['input', 'textarea', 'select', 'button'].includes(tag) || e.target?.isContentEditable
+            || live.callId !== call.callId || !live.onHold || live.muted || live.pttActive) return;
+          e.preventDefault();
+          store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
+          pipelineRef.current?.setHold(false);
         };
-        const onKeyDown = (e) => {
-          if (e.code === 'Space' && !e.repeat && !isTypingTarget(e.target) && call.onHold) {
-            e.preventDefault();
-            store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
-          }
+        const release = e => {
+          const live = store.state.call;
+          if (live.callId !== call.callId || !live.pttActive || (e?.type === 'keyup' && e.code !== 'Space')) return;
+          if (e?.type === 'keyup') e.preventDefault();
+          // Only a deliberate Space release submits buffered speech. Blur and
+          // minimization discard unfinished audio and turn off capture.
+          pipelineRef.current?.setHold(live.onHold, { flush: e?.type === 'keyup' && !live.muted });
+          store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: false,
+            state: live.muted ? 'muted' : live.onHold ? 'hold' : 'listening' } }));
         };
-        const onKeyUp = (e) => {
-          if (e.code === 'Space' && !isTypingTarget(e.target) && call.onHold) {
-            e.preventDefault();
-            // Flush buffered Push-to-Talk speech BEFORE returning to hold so utterance is never dropped!
-            pipelineRef.current?.flushSegment?.();
-            store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: false, state: 'hold' } }));
-          }
-        };
-        window.addEventListener('keydown', onKeyDown);
-        window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('keydown', press);
+        window.addEventListener('keyup', release);
+        window.addEventListener('blur', release);
         return () => {
-          window.removeEventListener('keydown', onKeyDown);
-          window.removeEventListener('keyup', onKeyUp);
+          window.removeEventListener('keydown', press);
+          window.removeEventListener('keyup', release);
+          window.removeEventListener('blur', release);
+          release();
         };
-      }, [call.active, call.minimized, call.onHold]);
+      }, [call.active, call.callId, call.minimized, call.onHold, call.muted]);
 
       if (!call.active) return null;
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
-      const stateLabel = t(`call.state.${call.state || 'listening'}`);
+      const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
+      const stateLabel = inputOff && call.state === 'listening'
+        ? dotsText(t, 'Text only', 'Только текст')
+        : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
 
       // Minimized Floating Call Pill
@@ -562,8 +598,12 @@
         // High-DPI Retina Bioluminescent VoiceOrb
         h('div', { className: 'dots-call-orb-wrap' },
           h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
-          micUnavailable ? h('div', { className: 'dots-hint' }, t('call.micUnavailable')) : null,
-          call.onHold ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+          h(CallMicrophoneControl, {
+            t, mic,
+            onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
+            onRetry: () => void pipelineRef.current?.start({ restart: true }).catch(() => {}),
+          }),
+          call.onHold && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
 
         // Dual-Track Live Transcript
         h(CallTranscript, { call, store, t }),
@@ -679,7 +719,10 @@
               className: `dots-dock-btn${call.onHold ? ' is-active' : ''}`,
               title: t('call.hold'),
               'aria-pressed': call.onHold,
-              onClick: () => void store.sendCallControl('hold'),
+              onClick: event => {
+                if (event.detail) event.currentTarget.blur();
+                void store.sendCallControl('hold');
+              },
             }, h(SmallIcon, { kind: 'pause', size: 14 }), h('span', { style: { fontSize: 11 } }, 'PTT')),
 
             h('button', {

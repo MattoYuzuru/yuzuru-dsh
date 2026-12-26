@@ -1062,12 +1062,26 @@
         onSegment = () => {},
         onBargeIn = () => {},
         onMicLevel = () => {},
+        onMicrophoneChange = () => {},
+        deviceId = readCallMicrophone(env),
       } = {}) {
         this.env = env;
         this.playbackEngine = playbackEngine;
         this.onSegment = onSegment;
         this.onBargeIn = onBargeIn;
         this.onMicLevel = onMicLevel;
+        this.onMicrophoneChange = onMicrophoneChange;
+        this.deviceId = deviceId;
+        this.inputs = [];
+        this.status = 'idle';
+        this._scan = 0;
+        this._deviceChange = () => void this.refreshDevices(true);
+        this._ended = () => {
+          this._releaseInput();
+          this._notify('missing');
+          void this.refreshDevices(!this.deviceId);
+        };
+        this._trackState = () => this._notify(this.track?.muted ? 'interrupted' : 'ready');
 
         this.vad = new BargeInVadDetector();
         this.segmenter = new DualHorizonSegmenter();
@@ -1082,11 +1096,14 @@
         this._startToken = 0;
         this.rate = 16000;
         this.remainder = new Float32Array(0);
+        this._resampleWeight = 0;
+        this._resampleSum = 0;
       }
 
       setMuted(flag) {
+        if (this.muted === Boolean(flag)) return;
         this.muted = Boolean(flag);
-        if (this.muted) this.segmenter.reset();
+        this._syncInput();
       }
 
       flushSegment() {
@@ -1110,8 +1127,9 @@
         if (next && flush) {
           this.flushSegment();
         }
+        if (next === this.onHold) return;
         this.onHold = next;
-        if (this.onHold) this.segmenter.reset();
+        this._syncInput();
       }
 
       setBotSpeaking(flag, meta = {}) {
@@ -1133,129 +1151,241 @@
         this.isBotSpeaking = next;
       }
 
-      async start() {
-        if (this.active) return true;
-        const AudioCtx = this.env.AudioContext || this.env.webkitAudioContext;
-        if (!this.env.navigator?.mediaDevices?.getUserMedia || !AudioCtx) {
-          throw new Error('Microphone capture unavailable');
-        }
-        const token = ++this._startToken;
-        this._disposed = false;
-
-        const stream = await this.env.navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: false,
+      _notify(status = this.status) {
+        this.status = status;
+        if (this._disposed) return;
+        this.onMicrophoneChange({
+          inputs: this.inputs, selected: this.deviceId, activeLabel: this.track?.label || '',
+          status: this.muted || this.onHold ? 'paused' : status,
         });
+      }
 
-        if (this._disposed || token !== this._startToken) {
-          for (const track of stream?.getTracks?.() ?? []) {
-            try { track.stop(); } catch {}
-          }
+      async refreshDevices(changed = false) {
+        const scan = ++this._scan;
+        const inputs = await listCallMicrophones(this.env.navigator?.mediaDevices);
+        if (scan !== this._scan || this._disposed || !inputs) return;
+        const previouslyListed = this.inputs.some(input => input.id === this.deviceId);
+        this.inputs = inputs;
+        const found = inputs.some(input => input.id === this.deviceId);
+        // Only trust removal when the device was previously visible. Several
+        // browsers omit IDs and labels until permission has been granted.
+        if (changed && this.active && this.deviceId && previouslyListed && !found) {
+          this._releaseInput();
+          this._notify('missing');
+          return;
+        }
+        if (changed && this.status === 'missing' && (this.deviceId ? found : inputs.length > 0)) {
+          void this.start().catch(() => {});
+          return;
+        }
+        this._notify();
+      }
+
+      selectMicrophone(deviceId) {
+        this.deviceId = deviceId;
+        saveCallMicrophone(deviceId, this.env);
+        return this.start({ restart: true });
+      }
+
+      async start({ restart = false } = {}) {
+        if (this._disposed) return false;
+        if (this.active && !restart) return true;
+        this._releaseInput();
+        const token = this._startToken;
+        const current = () => !this._disposed && token === this._startToken;
+        const media = this.env.navigator?.mediaDevices;
+        media?.addEventListener?.('devicechange', this._deviceChange);
+        void this.refreshDevices();
+        if (this.muted || this.onHold) {
+          this._notify('deferred');
           return false;
         }
-
-        let ctx = null;
+        this._notify('pending');
         try {
-          this.stream = stream;
-          try { ctx = new AudioCtx({ sampleRate: 16000 }); } catch { ctx = new AudioCtx(); }
-          this.context = ctx;
-          this.rate = ctx.sampleRate || 16000;
-
-          // Share the exact same AudioContext with playback so Chromium AEC3 cancels bot output cleanly!
-          this.playbackEngine?.attachContext(ctx);
-
-          let source;
-          try {
-            source = ctx.createMediaStreamSource(stream);
-          } catch (err) {
-            if (ctx.sampleRate === 16000) {
-              await ctx.close?.().catch(() => {});
-              if (this._disposed || token !== this._startToken) {
-                for (const track of stream?.getTracks?.() ?? []) {
-                  try { track.stop(); } catch {}
-                }
-                return false;
-              }
-              ctx = new AudioCtx();
-              this.context = ctx;
-              this.rate = ctx.sampleRate || 48000;
-              this.playbackEngine?.attachContext(ctx);
-              source = ctx.createMediaStreamSource(stream);
-            } else {
-              throw err;
+          const AudioCtx = this.env.AudioContext || this.env.webkitAudioContext;
+          if (!media?.getUserMedia || !AudioCtx) throw new Error('Microphone capture unavailable');
+          const stream = await media.getUserMedia({
+            audio: {
+              channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+              ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
+            },
+            video: false,
+          });
+          if (!current()) {
+            for (const track of stream.getTracks()) {
+              try { track.stop(); } catch {}
             }
-          }
-          this.source = source;
-
-          const sink = ctx.createGain();
-          sink.gain.value = 0;
-          sink.connect(ctx.destination);
-          this.sink = sink;
-
-          await this._connectProcessor(ctx, source, sink);
-          if (this._disposed || token !== this._startToken) {
-            await this.dispose();
             return false;
           }
-          if (ctx.state === 'suspended') await ctx.resume?.().catch(() => {});
-          if (this._disposed || token !== this._startToken) {
-            await this.dispose();
-            return false;
+          this.stream = stream;
+          this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
+          const track = this.track;
+          const actualId = track?.getSettings?.().deviceId;
+          if (!track || track.readyState === 'ended' || (this.deviceId && actualId && actualId !== this.deviceId)) {
+            throw Object.assign(new Error('Selected microphone unavailable'), { name: 'NotFoundError' });
           }
+          track.enabled = false;
+          track.addEventListener?.('ended', this._ended);
+          track.addEventListener?.('mute', this._trackState);
+          track.addEventListener?.('unmute', this._trackState);
+
+          // Use the playback context at its native rate. Changing an input
+          // must never close a playing TTS stream or reset its playback clock.
+          if (!this.context) {
+            const shared = this.playbackEngine?.ensureContext?.();
+            this.context = shared || new AudioCtx();
+            this._ownsContext = !shared;
+          }
+          const ctx = this.context;
+          this.rate = ctx.sampleRate || 16000;
+          if (!Number.isFinite(this.rate) || this.rate < 8000 || this.rate > 384000) throw new Error('Invalid audio rate');
+          this.source = ctx.createMediaStreamSource(stream);
+          this.sink = ctx.createGain();
+          this.sink.gain.value = 0;
+          this.sink.connect(ctx.destination);
+          this._workletReady ??= this._loadWorklet(ctx);
+          this._useWorklet = await this._workletReady;
+          if (!current()) return false;
+          if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+            this._notify('interrupted');
+            await ctx.resume();
+          }
+          if (!current()) return false;
           this.active = true;
-          return true;
-        } catch (err) {
-          for (const track of stream?.getTracks?.() ?? []) {
-            try { track.stop(); } catch {}
-          }
-          this.stream = null;
-          this.source = null;
-          this.sink = null;
-          this.context = null;
-          if (ctx && ctx.state !== 'closed') {
-            await ctx.close?.().catch(() => {});
-          }
-          throw err;
+          this._syncInput();
+          void this.refreshDevices();
+          return this.active;
+        } catch (error) {
+          if (!current()) return false;
+          this._releaseInput();
+          const denied = ['NotAllowedError', 'SecurityError'].includes(error?.name);
+          const missing = ['NotFoundError', 'OverconstrainedError'].includes(error?.name);
+          this._notify(denied ? 'denied' : missing ? 'missing' : 'unavailable');
+          throw error;
         }
       }
 
-      async _connectProcessor(ctx, source, sink) {
+      async _loadWorklet(ctx) {
         const { AudioWorkletNode, Blob, URL } = this.env;
-        if (ctx.audioWorklet && AudioWorkletNode && Blob && URL?.createObjectURL) {
-          const url = URL.createObjectURL(new Blob([CALL_PCM_WORKLET], { type: 'application/javascript' }));
+        if (!ctx.audioWorklet || !AudioWorkletNode || !Blob || !URL?.createObjectURL) return false;
+        let url;
+        try {
+          url = URL.createObjectURL(new Blob([CALL_PCM_WORKLET], { type: 'application/javascript' }));
+          await ctx.audioWorklet.addModule(url);
+          return true;
+        } catch {
+          return false; // CSP can forbid inline modules.
+        } finally {
+          if (url) URL.revokeObjectURL?.(url);
+        }
+      }
+
+      _connectProcessor() {
+        const ctx = this.context;
+        let node;
+        if (this._useWorklet) {
           try {
-            await ctx.audioWorklet.addModule(url);
-            const node = new AudioWorkletNode(ctx, 'dots-call-pcm', {
-              numberOfInputs: 1,
-              numberOfOutputs: 1,
-              outputChannelCount: [1],
-              channelCount: 1,
-              channelCountMode: 'explicit',
+            node = new this.env.AudioWorkletNode(ctx, 'dots-call-pcm', {
+              numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+              channelCount: 1, channelCountMode: 'explicit',
             });
-            node.port.onmessage = ev => this.ingestSamples(ev.data);
-            source.connect(node);
-            node.connect(sink);
-            this.processor = node;
-            return;
+            node.port.onmessage = event => {
+              if (this.processor === node) this.ingestSamples(event.data);
+            };
           } catch {
-            // Fall back cleanly if CSP blocks inline Blob worklets
-          } finally {
-            URL.revokeObjectURL?.(url);
+            this._useWorklet = false;
           }
         }
-        if (typeof ctx.createScriptProcessor !== 'function') {
-          throw new Error('Audio processor unavailable');
+        if (!node) {
+          node = ctx.createScriptProcessor(512, 1, 1);
+          node.onaudioprocess = event => {
+            if (this.processor === node) this.ingestSamples(event.inputBuffer.getChannelData(0));
+          };
         }
-        const node = ctx.createScriptProcessor(1024, 1, 1);
-        node.onaudioprocess = ev => this.ingestSamples(new Float32Array(ev.inputBuffer.getChannelData(0)));
-        source.connect(node);
-        node.connect(sink);
         this.processor = node;
+        this.source.connect(node);
+        node.connect(this.sink);
+      }
+
+      _clearAudio() {
+        const node = this.processor;
+        this.processor = null;
+        if (node?.port) {
+          node.port.onmessage = null;
+          try { node.port.postMessage('stop'); } catch {}
+          try { node.port.close(); } catch {}
+        } else if (node) {
+          node.onaudioprocess = null;
+        }
+        try { this.source?.disconnect(); } catch {}
+        try { node?.disconnect(); } catch {}
+        this.segmenter.reset();
+        this.vad = new BargeInVadDetector();
+        this.bargeInActive = false;
+        this.remainder = new Float32Array(0);
+        this._resampleWeight = 0;
+        this._resampleSum = 0;
+        this.onMicLevel(0);
+      }
+
+      _syncInput() {
+        const paused = this.muted || this.onHold;
+        if (paused) {
+          if (this.track) this.track.enabled = false;
+          this._clearAudio();
+        } else if (this.status === 'deferred') {
+          void this.start().catch(() => {});
+          return;
+        } else if (this.active && this.track) {
+          try {
+            if (!this.processor) this._connectProcessor();
+            this.track.enabled = true;
+            this._trackState();
+          } catch {
+            this._releaseInput();
+            this._notify('unavailable');
+          }
+          return;
+        }
+        this._notify();
+      }
+
+      _releaseInput() {
+        this._startToken++;
+        this.active = false;
+        this.track?.removeEventListener?.('ended', this._ended);
+        this.track?.removeEventListener?.('mute', this._trackState);
+        this.track?.removeEventListener?.('unmute', this._trackState);
+        for (const track of this.stream?.getTracks?.() ?? []) {
+          try { track.stop(); } catch {}
+        }
+        this._clearAudio();
+        try { this.sink?.disconnect(); } catch {}
+        this.source = this.sink = this.track = this.stream = null;
+      }
+
+      // Each native sample spans 16,000 ticks, and each 16 kHz output
+      // sample spans "rate" ticks. Carry fractional samples across blocks,
+      // including common 44.1/48 kHz devices and Bluetooth headsets.
+      _resample(raw) {
+        if (this.rate === 16000) return raw;
+        const out = new Float32Array(Math.floor((this._resampleWeight + raw.length * 16000) / this.rate));
+        let index = 0;
+        for (const sample of raw) {
+          let remaining = 16000;
+          while (remaining > 0) {
+            const take = Math.min(remaining, this.rate - this._resampleWeight);
+            this._resampleSum += (Number.isFinite(sample) ? sample : 0) * take;
+            this._resampleWeight += take;
+            remaining -= take;
+            if (this._resampleWeight >= this.rate) {
+              out[index++] = this._resampleSum / this.rate;
+              this._resampleWeight = 0;
+              this._resampleSum = 0;
+            }
+          }
+        }
+        return out;
       }
 
       ingestSamples(rawSamples) {
@@ -1264,7 +1394,7 @@
           this.onMicLevel(0);
           return;
         }
-        const mono16k = this.rate === 16000 ? rawSamples : resampleTo16kMono([rawSamples], this.rate, 16000);
+        const mono16k = this._resample(rawSamples);
         const combined = new Float32Array(this.remainder.length + mono16k.length);
         combined.set(this.remainder, 0);
         combined.set(mono16k, this.remainder.length);
@@ -1316,29 +1446,13 @@
       }
 
       async dispose() {
-        this._startToken += 1;
         this._disposed = true;
-        this.active = false;
-        if (this.processor) {
-          try {
-            if (this.processor.port) this.processor.port.onmessage = null;
-            this.processor.onaudioprocess = null;
-            this.processor.disconnect();
-          } catch {}
-          this.processor = null;
-        }
-        try { this.source?.disconnect(); } catch {}
-        try { this.sink?.disconnect(); } catch {}
-        for (const track of this.stream?.getTracks?.() ?? []) {
-          try { track.stop(); } catch {}
-        }
-        this.stream = null;
-        this.source = null;
-        this.sink = null;
-        this.segmenter.reset();
+        this.env.navigator?.mediaDevices?.removeEventListener?.('devicechange', this._deviceChange);
+        this._releaseInput();
+        this.inputs = [];
         const ctx = this.context;
         this.context = null;
-        if (ctx && ctx.state !== 'closed') {
+        if (this._ownsContext && ctx && ctx.state !== 'closed') {
           await ctx.close?.().catch(() => {});
         }
       }
