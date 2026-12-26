@@ -9,6 +9,12 @@
         || labels.some(part => part.startsWith('xn--') || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
         || /\.(?:intranet|localhost|local|lan|internal|home|localdomain|arpa|onion|invalid|test|example|corp|private)$/.test(host)
         || /(?:^|\.)(?:nip\.io|sslip\.io|xip\.io|lvh\.me|localtest\.me|local\.gd)$/.test(host)) return null;
+      // Only accept short catalogue-style paths. Do this before parsing so
+      // encoded delimiters, dot segments and normalized traversal never vanish.
+      const path = raw.slice('https://'.length + host.length);
+      if (path && !/^\/(?:[a-z0-9][a-z0-9_-]{0,39}\/)*[a-z0-9][a-z0-9_-]{0,39}(?:\.(?:html?|pdf))?\/?$/i.test(path) && path !== '/') return null;
+      const sensitive = /(?:^|[\/._-])(?:tokens?|access|auth|oauth2?|login|logout|signin|password|passwd|pass|secrets?|api[_-]?keys?|keys?|credentials?|session(?:id)?|bearer|private|signature|signed|reset|invite|recovery|verify|confirm|magic|code|jwt|sk|ghp|github_pat)(?=$|[\/._-])/i;
+      if (sensitive.test(host + path) || /[a-z0-9]{24}|[a-f0-9]{16}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(host + path)) return null;
       try {
         const url = new URL(raw);
         return url.protocol === 'https:' && url.hostname === host && !url.port && !url.username && !url.password
@@ -23,7 +29,7 @@
         && Object.keys(obj).every(k => keys.includes(k));
       const id = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)
         && !['__proto__', 'prototype', 'constructor'].includes(value);
-      const text = (value, limit) => dotsSurfaceText(value, limit)
+      const text = (value, limit) => dotsSurfaceText(value, limit) && value === value.trim()
         && !/(?:[a-z][a-z0-9+.-]*:\/\/|\b(?:data|file|javascript|mailto|tel|blob):|(?:^|[\s(\[])(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?=$|[\s/:?#)\]]))/iu.test(value.normalize('NFKC'));
       if (!exact(block, ['kind', 'id', 'label', 'currency', 'options', 'initial'])
         || block.kind !== 'offers' || !id(block.id) || !text(block.label, 96)
@@ -32,11 +38,11 @@
         || !Array.isArray(block.options) || block.options.length < 2 || block.options.length > 8) return false;
       const values = new Set();
       const names = new Set();
-      for (const option of block.options) {
+      for (const [index, option] of block.options.entries()) {
         if (!exact(option, ['value', 'label', 'price', 'description', 'source'])
           || !id(option.value) || values.has(option.value) || !text(option.label, 96) || names.has(option.label)
           || (Object.hasOwn(option, 'description') && !text(option.description, 180))
-          || (Object.hasOwn(option, 'source') && (!Number.isInteger(option.source) || option.source < 1 || option.source > 8))
+          || (Object.hasOwn(option, 'source') && option.source !== index + 1)
           || !Number.isFinite(option.price) || option.price < 0 || option.price > 1e7
           || Math.round(option.price * 100) / 100 !== option.price) return false;
         values.add(option.value);
@@ -57,6 +63,7 @@
       const replies = messages.filter(row => row?.id === messageId);
       const reply = replies[0];
       if (replies.length !== 1 || !clean(reply) || reply.role !== 'assistant' || reply.metadata?.localSurface !== true
+        || reply.metadata.ownerOfferSources !== true
         || typeof reply.runId !== 'string' || !reply.runId.trim()) return null;
       const owners = messages.filter(row => row?.role === 'user' && row.botId === botId && row.runId === reply.runId);
       if (owners.length !== 1 || !clean(owners[0]) || owners[0].attachments?.length) return null;
@@ -74,7 +81,10 @@
         const row = block.options[i];
         if (!amount || row.label !== name || row.price !== Number(amount[1].replace(',', '.'))
           || block.currency !== amount[2].toUpperCase() || (row.description || '') !== description) return null;
-        if (i + 1 === option.source && row.value === option.value) url = dotsOfferSourceUrl(link);
+        if (link === undefined && row.source === undefined) continue;
+        const target = dotsOfferSourceUrl(link);
+        if (!target || row.source !== i + 1) return null;
+        if (row.value === option.value) url = target;
       }
       return url;
     }
@@ -85,7 +95,7 @@
       return h('div', { className: 'dots-offer-summary' },
         h('strong', null, option.label),
         h('strong', { className: 'dots-offer-price' }, dotsSurfaceMoney(option.price, block.currency, t)),
-        option.description && h('span', { className: 'dots-offer-terms' }, option.description));
+        h('span', { className: 'dots-offer-terms' }, option.description || dotsText(t, 'Terms not specified', 'Условия не указаны')));
     }
 
     function DotsSurfaceOffers(props) {
@@ -133,7 +143,7 @@
                 checked ? h(SmallIcon, { kind: 'check', size: 12 }) : null),
               h('span', { className: 'dots-offer-copy' },
                 h('strong', null, offer.label),
-                offer.description && h('span', { className: 'dots-offer-terms' }, offer.description)),
+                h('span', { className: 'dots-offer-terms' }, offer.description || say('Terms not specified', 'Условия не указаны'))),
               h('span', { className: 'dots-offer-quote' },
                 h('strong', { className: 'dots-offer-price' }, money(offer.price)),
                 difference && h('span', { className: 'dots-offer-difference', 'data-best': delta === 0,
