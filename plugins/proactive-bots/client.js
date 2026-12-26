@@ -315,7 +315,9 @@ window.__ModuleLoader__.load({
       { id: 'local-cosyvoice3-0.5b', label: 'CosyVoice 3 (0.5B MLX)', location: 'local', ttfaMs: 300, billing: 'LOCAL', languages: ['ru', 'en'] },
       { id: 'local-silero-v5', label: 'Silero v5 (RU CPU)', location: 'local', ttfaMs: 35, billing: 'LOCAL', languages: ['ru'] },
       // Cloud TTS Engines (matching core/voice-call/tts/tts-catalog.js)
-      { id: 'openai-gpt-4o-mini-tts', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
+      { id: 'openai-gpt-realtime-2.1-mini', label: 'OpenAI GPT-Realtime-2.1 mini', location: 'cloud', billing: 'CASH',
+        languages: ['ru', 'en'], voices: ['marin', 'cedar', 'coral', 'alloy', 'ash', 'ballad', 'echo', 'sage', 'shimmer', 'verse'], defaultVoice: 'marin' },
+      { id: 'openai-gpt-4o-mini-tts', legacy: true, shutdown: '2027-01-06', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
       { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', location: 'cloud', ttfaMs: 300, billing: 'SUB', languages: ['ru', 'en'] },
       { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS', location: 'cloud', ttfaMs: 250, billing: 'SUB', languages: ['ru', 'en'] },
       { id: 'fish-s3-pro', label: 'Fish S3 Pro', location: 'cloud', ttfaMs: 65, billing: 'CASH', languages: ['ru', 'en'] },
@@ -840,8 +842,8 @@ window.__ModuleLoader__.load({
       "auth.addSite": "Add a site",
       "auth.syncSession": "Check sign-in",
       "auth.logoutSite": "Sign out and clear data",
-      "auth.wipeVault": "Clear saved sign-ins",
-      "auth.wipeConfirm": "Delete all saved passwords?",
+      "auth.wipeVault": "Delete saved sign-ins and API tokens",
+      "auth.wipeConfirm": "Delete all saved passwords and API tokens?",
       "auth.statusConnected": "Signed in",
       "auth.statusSaved": "Password saved",
       "auth.statusExpired": "Sign in again",
@@ -863,7 +865,7 @@ window.__ModuleLoader__.load({
       "lanes.steered": "steered",
       "lanes.completed": "done",
       "lanes.failed": "failed",
-      "lanes.steerPrompt": "For task {n}, ",
+      "lanes.steerPrompt": "Steer lane {n} to check ",
       "reply.action": "Reply",
       "reply.quoteSelection": "Reply to selection",
       "reply.toYou": "Replying to you",
@@ -1001,7 +1003,7 @@ window.__ModuleLoader__.load({
       "settings.voiceLocal": "On device",
       "settings.voiceCloud": "Cloud",
       "settings.browserSpeech": "Browser voice",
-      "settings.resetWarning": "**This can’t be undone.** Dots will stop tasks and delete bots, chats, call records, memory, approval requests and activity logs. Saved site passwords will remain in the vault.",
+      "settings.resetWarning": "**This can’t be undone.** Dots will stop tasks and delete bots, chats, call records, memory, approval requests and activity logs. Saved site passwords and API tokens will remain in the vault.",
       "settings.browserHint": "Use a **dedicated Chrome profile for Dots**. Only enter a trusted, private CDP address. Never connect your personal profile or a public endpoint. If CDP is unavailable, you can specify a browser command for manual sign-in.",
       "settings.lmsExample": "University",
       "settings.catalogArray": "The model catalog must be a JSON array.",
@@ -1538,8 +1540,8 @@ window.__ModuleLoader__.load({
       "auth.addSite": "Добавить сайт",
       "auth.syncSession": "Проверить вход",
       "auth.logoutSite": "Выйти и удалить данные",
-      "auth.wipeVault": "Очистить хранилище",
-      "auth.wipeConfirm": "Удалить все сохранённые пароли?",
+      "auth.wipeVault": "Удалить сохранённые пароли и токены API",
+      "auth.wipeConfirm": "Удалить все сохранённые пароли и токены API?",
       "auth.statusConnected": "Вход выполнен",
       "auth.statusSaved": "Пароль сохранён",
       "auth.statusExpired": "Нужно войти снова",
@@ -1561,7 +1563,7 @@ window.__ModuleLoader__.load({
       "lanes.steered": "уточнено",
       "lanes.completed": "готово",
       "lanes.failed": "ошибка",
-      "lanes.steerPrompt": "Для задачи {n} уточни, ",
+      "lanes.steerPrompt": "В потоке {n} учти ",
       "reply.action": "Ответить",
       "reply.quoteSelection": "Ответить на цитату",
       "reply.toYou": "Ответ на ваше сообщение",
@@ -1699,7 +1701,7 @@ window.__ModuleLoader__.load({
       "settings.voiceLocal": "На устройстве",
       "settings.voiceCloud": "В облаке",
       "settings.browserSpeech": "Голос браузера",
-      "settings.resetWarning": "**Отменить сброс нельзя.** Dots остановит задачи и удалит ботов, чаты, историю звонков, память, запросы на подтверждение и журнал действий. Пароли сайтов останутся в хранилище.",
+      "settings.resetWarning": "**Отменить сброс нельзя.** Dots остановит задачи и удалит ботов, чаты, историю звонков, память, запросы на подтверждение и журнал действий. Пароли сайтов и токены API останутся в хранилище.",
       "settings.browserHint": "Используйте **отдельный профиль Chrome для Dots**. Указывайте только доверенный закрытый адрес CDP. Не подключайте личный профиль или публичный адрес. Если CDP недоступен, для ручного входа можно указать команду запуска браузера.",
       "settings.lmsExample": "Университет",
       "settings.catalogArray": "Каталог моделей должен быть массивом JSON.",
@@ -4410,6 +4412,26 @@ window.__ModuleLoader__.load({
   .dots-chat-topbar-left .dots-model-chip { padding-inline: 5px; }
 }
 
+.dots-today-link {
+  display: inline-flex; gap: 6px; align-items: center; flex: none; min-height: 30px;
+  padding: 4px 8px; border: 0; border-radius: 9px; color: var(--dsw-alias-label-secondary);
+  background: transparent; cursor: pointer; font: inherit; font-size: 12px; font-weight: 550;
+}
+.dots-today-link:hover { color: var(--dots-accent-text); background: var(--dsw-alias-interactive-bg-hover); }
+.dots-today-link:focus-visible { outline: 2px solid var(--dots-accent); outline-offset: 1px; }
+.dots-call-summary-wrap { display: flex; flex-direction: column; min-width: 0; gap: 6px; max-width: min(96%, 460px); }
+.dots-msg-wrap:has(.dots-surface-card) { width: min(100%, 560px); }
+.dots-msg-wrap:has(.dots-surface-card) .dots-msg-bubble { flex: 1 1 auto; }
+@container dots-main (max-width: 670px) {
+  .dots-today-link { padding-inline: 5px; }
+  .dots-today-link span { display: none; }
+}
+@container dots-main (max-width: 430px) {
+  .dots-msg-wrap:has(.dots-surface-card) { flex-direction: column; align-items: stretch; gap: 1px; }
+  .dots-msg-wrap:has(.dots-surface-card) .dots-msg-actions { align-self: flex-end; }
+  .dots-chat-topbar .dots-center-identity-name { max-width: 16cqw; }
+}
+
 /* More Dropdown Menu */
 .dots-menu-pop {
   right: 0;
@@ -4627,6 +4649,7 @@ window.__ModuleLoader__.load({
   gap: 6px;
   padding: 4px 2px;
 }
+.dots-card-example code { color: var(--dots-accent-text); margin-right: 5px; }
 .dots-composer-pill {
   display: flex;
   align-items: flex-end;
@@ -6214,8 +6237,10 @@ window.__ModuleLoader__.load({
   .dots-rpanel .dots-palette-row { justify-content: center; gap: 5px; }
 }
 @container dots-main (max-width: 550px) {
-  .dots-chat-topbar { grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; gap: 4px; padding-inline: 8px; }
+  .dots-chat-topbar { position: relative; grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; gap: 4px; padding-inline: 8px; }
   .dots-chat-topbar-left { gap: 3px; }
+  .dots-chat-topbar-left > .dots-popover-anchor { position: static; }
+  .dots-chat-topbar-left .dots-popover { left: 8px; top: 100%; width: min(360px, calc(100cqw - 16px)); }
   .dots-chat-topbar-right { gap: 0; }
   .dots-center-identity { padding: 4px; gap: 3px; }
   .dots-center-identity-name { max-width: 25cqw; }
@@ -6247,7 +6272,13 @@ window.__ModuleLoader__.load({
       if (document.getElementById(STYLE_ID)) return;
       const style = document.createElement('style');
       style.id = STYLE_ID;
-      style.textContent = CSS;
+      style.textContent = [
+        CSS,
+        typeof DOTS_SURFACE_CARD_CSS === 'string' ? DOTS_SURFACE_CARD_CSS : '',
+        typeof DOTS_TODAY_CSS === 'string' ? DOTS_TODAY_CSS : '',
+        typeof DOTS_SETTINGS_CSS === 'string' ? DOTS_SETTINGS_CSS : '',
+        typeof DOTS_PRESET_CSS === 'string' ? DOTS_PRESET_CSS : '',
+      ].join('\n');
       document.head.appendChild(style);
     }
 
@@ -6504,7 +6535,9 @@ window.__ModuleLoader__.load({
             integrations: {},
             revision: 0,
           },
-          activeView: 'bot', // 'bot' | 'inbox' | 'approvals' | 'life_graph' | 'cloud' | 'audit'
+          activeView: 'bot',
+          dotsSettingsSection: null,
+          dotsTodayFocus: null,
           selectedBotId: readStoredPref('dsh.dots.lastBotId', null) || null,
           botTab: 'chat', // legacy alias
           rightPanelOpen: readStoredPref('dsh.dots.rightPanelOpen', true) !== false,
@@ -6962,10 +6995,12 @@ window.__ModuleLoader__.load({
             id: l.id || l.laneId || `lane_${idx + 1}`,
             label: l.label || l.title || l.objective || l.query || `Lane ${idx + 1}`,
             status: l.status || l.state || 'running',
-            startedAtMs: l.startedAtMs ?? grpObj?.startedAtMs ?? nowMs,
+            startedAtMs: l.startedAtMs ?? (l.status === 'queued' ? null : grpObj?.startedAtMs ?? nowMs),
           }));
           const hasActive = normalized.some(l => this._isActiveLaneStatus(l.status));
-          if (!hasActive) {
+          // A lane can finish one frame before the group begins synthesis.
+          // Only a group terminal event closes a known running group.
+          if (!hasActive && grpObj?.status !== 'running' && !grpObj?.synthesizing) {
             if (resolvedGroupId) this._markLaneGroupCompleted(resolvedGroupId);
             const curGrp = nextLanes[botId];
             if (!curGrp || !resolvedGroupId || curGrp.groupId === resolvedGroupId) {
@@ -6980,6 +7015,8 @@ window.__ModuleLoader__.load({
           }
           nextLanes[botId] = {
             groupId: resolvedGroupId || `lg_${nowMs}`,
+            status: grpObj?.status,
+            synthesizing: grpObj?.synthesizing === true,
             startedAtMs: grpObj?.startedAtMs ?? nowMs,
             lanes: normalized,
           };
@@ -7125,9 +7162,10 @@ window.__ModuleLoader__.load({
 
       hasActiveLanes(botId) {
         if (!botId) return false;
-        const lanes = this.state.activeLanesByBot?.[botId]?.lanes;
+        const group = this.state.activeLanesByBot?.[botId];
+        const lanes = group?.lanes;
         if (!Array.isArray(lanes)) return false;
-        return lanes.some(l => this._isActiveLaneStatus(l?.status));
+        return group.synthesizing || lanes.some(l => this._isActiveLaneStatus(l?.status));
       }
 
       // -----------------------------------------------------------------------
@@ -7230,6 +7268,8 @@ window.__ModuleLoader__.load({
             deliveries: [],
             selectedBotId: null,
             activeView: 'bot',
+            dotsSettingsSection: null,
+            dotsTodayFocus: null,
             runningBotIds: {},
             botActivityByBot: {},
             activeRunsByBot: {},
@@ -8063,8 +8103,13 @@ window.__ModuleLoader__.load({
         this.setState(prev => ({ ...prev, chatFolder: folder }));
       }
 
-      setActiveView(view) {
-        this.setState(prev => ({ ...prev, activeView: view, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
+      openDotsSettings(section = 'general') {
+        this.setState({ dotsSettingsSection: section });
+        this.setActiveView('settings');
+      }
+
+      setActiveView(view, dotsTodayFocus = null) {
+        this.setState(prev => ({ ...prev, activeView: view, dotsTodayFocus, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
         if (view === 'approvals') void this.loadApprovals();
         if (view === 'life_graph') void this.queryMemory({ scope: 'life_graph', q: '' });
         if (view === 'cloud') void this.loadCloud();
@@ -8607,10 +8652,31 @@ window.__ModuleLoader__.load({
             method: 'POST',
             body: { action: 'abort_run', botId, ...(runIdToAbort ? { runId: runIdToAbort } : {}) },
           });
-        } catch {}
+        } catch {
+          this.showToast(dotsText(this.t, 'Could not confirm cancellation. Check activity.', 'Не удалось подтвердить остановку. Проверьте активность.'), 'error');
+          void this.loadBotDetail(botId);
+        }
       }
 
-      async triggerBot(botId, { promptOverride = null, dryRun = false, attachments = [], replyTo = null } = {}) {
+      async submitSurface({ botId, messageId, surfaceId, answers }) {
+        const generation = this._globalCancelEpoch;
+        const data = await this.api('/api/proactive-bots/surfaces', {
+          method: 'POST', body: { action: 'submit', botId, messageId, surfaceId, answers },
+        });
+        if (!data?.userMessage?.id || data.userMessage.botId !== botId) throw new Error('Invalid form receipt');
+        if (this.disposed || generation !== this._globalCancelEpoch) return;
+        this.setState(prev => {
+          const messages = prev.chatMessagesByBot[botId] ?? [];
+          if (!messages.some(m => m.id === messageId && m.botId === botId)) return prev;
+          let next = upsertById(messages, data.userMessage, false);
+          if (data.chatMessage?.id && data.chatMessage.botId === botId) next = upsertById(next, data.chatMessage, false);
+          return { ...prev, chatMessagesByBot: { ...prev.chatMessagesByBot, [botId]: this._sortMessagesChrono(next) } };
+        });
+        if (data.replay) void this.loadBotDetail(botId);
+        if (data.interrupted) this.showToast(dotsText(this.t, 'Answer saved. The bot could not finish its reply.', 'Ответ сохранён. Бот не смог закончить сообщение.'), 'error');
+      }
+
+      async triggerBot(botId, { promptOverride = null, dryRun = false, attachments = [], replyTo = null, contextSource = null, shareId = null } = {}) {
         const userText = promptOverride ? String(promptOverride).trim() : '';
         const cleanAtts = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
         const wireReplyTo = normalizeReplyToPayload(replyTo);
@@ -8687,6 +8753,7 @@ window.__ModuleLoader__.load({
               action: 'trigger',
               botId,
               promptOverride: userText || undefined,
+              ...(contextSource === 'deepdive' ? { contextSource, shareId } : {}),
               ...(cleanAtts.length > 0 ? { attachments: cleanAtts.map(({ id }) => ({ id })) } : {}),
               ...(wireReplyTo ? { replyTo: wireReplyTo } : {}),
               dryRun,
@@ -9238,6 +9305,8 @@ window.__ModuleLoader__.load({
           deliveries: [],
           selectedBotId: null,
           activeView: 'bot',
+          dotsSettingsSection: null,
+          dotsTodayFocus: null,
           rightPanelMode: 'chats',
           runningBotIds: {},
           botActivityByBot: {},
@@ -9467,6 +9536,14 @@ window.__ModuleLoader__.load({
         this.setState((prev) => {
           const curGrp = prev.activeLanesByBot[botId];
           if (!curGrp || (targetGroupId && curGrp.groupId !== targetGroupId)) return prev;
+          if (data?.group?.groupId === targetGroupId && Array.isArray(data.group.lanes)) {
+            // The follow stream can move into synthesis while the cancellation
+            // receipt for an earlier lane is still in flight.
+            if (curGrp.synthesizing && data.group.status === 'running' && !data.group.synthesizing) return prev;
+            const patch = this._applyLaneGroupUpdate(prev, botId, data.group);
+            return patch ? { ...prev, activeLanesByBot: patch.activeLanesByBot,
+              ...(patch.syncRunning ? this._syncRunningSnapshot(prev, botId) : {}) } : prev;
+          }
           const remaining = curGrp.lanes.filter(l => l.id !== laneId);
           const nextMap = { ...prev.activeLanesByBot };
           const hasActive = remaining.some(l => this._isActiveLaneStatus(l?.status));
@@ -10150,6 +10227,11 @@ window.__ModuleLoader__.load({
       const tone = /^[a-z-]+$/.test(block.tone || '') ? ` tone-${block.tone}` : '';
 
       switch (block.type) {
+        case 'vault_request':
+          return typeof DotsTrustVaultCard === 'function' && botId && store &&
+              typeof block.requestId === 'string' && /^vlt_[0-9a-hjkmnp-tv-z]{26}$/.test(block.requestId)
+            ? h(DotsTrustVaultCard, { block: { type: 'vault_request', requestId: block.requestId }, store, t, botId })
+            : h('div', { className: 'dots-hint' }, dotsText(t, 'Request unavailable', 'Запрос недоступен'));
         case 'auth_prompt':
           return typeof AuthPromptVisualBlock === 'function'
             ? h(AuthPromptVisualBlock, { block, store, t, botId })
@@ -10839,7 +10921,9 @@ window.__ModuleLoader__.load({
 
     function dotsEngineLabel(t, engine) {
       const browser = engine.location === 'browser' || engine.id === 'browser-webspeech';
-      const name = browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
+      const name = engine.id === 'openai-gpt-4o-mini-tts'
+        ? dotsText(t, 'OpenAI gpt-4o-mini-tts · legacy, retires Jan 6, 2027', 'OpenAI gpt-4o-mini-tts · устарел, отключение 6 января 2027')
+        : browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
         .replace('(Local ', '(').replace('Russian CPU', 'RU CPU');
       if (engine.configured === false && !browser) return `${name} · ${t('panel.ttsNotReady')}`;
       if (browser) return name;
@@ -11108,6 +11192,19 @@ window.__ModuleLoader__.load({
       return { store, t, view, run, info, button, busy };
     }
 
+    async function dotsBrowserProfile(owner, operation) {
+      const data = await owner.store.api('/api/proactive-bots/trust', {
+        method: 'POST', body: { action: 'browser_profile', operation },
+      });
+      return data?.result?.ok === true;
+    }
+
+    async function dotsEnsureProfile(owner) {
+      const chrome = owner.view?.configured?.chrome;
+      return !chrome?.persistent || !chrome.canPersist || (chrome.running && !chrome.background)
+        || dotsBrowserProfile(owner, 'open');
+    }
+
     function SiteSignIn({ owner, initial = '', fixedHost = '', onSaved }) {
       const { view, t, button, busy } = owner;
       const tr = (en, ru) => dotsText(t, en, ru);
@@ -11120,23 +11217,32 @@ window.__ModuleLoader__.load({
       const valid = Boolean(url && (!fixedHost || url.hostname === fixedHost));
       const domain = valid ? url.hostname : '';
       const existing = view?.sites?.find(site => site.domain === domain);
-      const ready = view?.configured?.local;
+      const chrome = view?.configured?.chrome;
+      const savedProfile = chrome?.persistent && chrome.canPersist;
+      const ready = view?.configured?.local || savedProfile;
+      const failed = tr('Cannot open Dots Chrome. Check the global pause and running tasks.', 'Не удалось открыть Chrome для Dots. Проверьте общую паузу и запущенные задачи.');
       const status = (result) => {
         if (result?.code === 'CAPTCHA_REQUIRED') return t('auth.captchaUseHitl');
         return result?.ok || result?.authenticated ? tr('Session detected. Choose a Dot and its access below.', 'Сессия найдена. Выберите бота и права ниже.')
           : tr('Sign-in is still required. Try signing in manually.', 'Вход не подтверждён. Попробуйте войти вручную.');
       };
       const launch = async post => {
+        if (savedProfile && !await dotsEnsureProfile(owner)) return failed;
         const data = await post({ action: 'hitl_login', domain, loginUrl: url.href });
         if (!data?.result?.launched) return tr('Cannot open a dedicated browser. Check the CDP endpoint.', 'Не удалось открыть отдельный браузер. Проверьте адрес CDP.');
         return t('auth.browserOpened');
       };
       const sync = async post => {
+        if (savedProfile && !await dotsEnsureProfile(owner)) return failed;
         const data = await post({ action: 'sync_session', domain });
         if (data?.status?.authenticated) onSaved?.(domain);
         return data?.status?.authenticated ? status(data.status) : t('auth.sessionNotDetected');
       };
       const save = async post => {
+        if (savedProfile && !await dotsEnsureProfile(owner)) {
+          if (pass.current) pass.current.value = '';
+          return failed;
+        }
         if (!user.current?.value.trim() || !pass.current?.value) return tr('Enter both fields.', 'Заполните оба поля.');
         const request = post({ action: 'save_secret', domain, loginUrl: url.href, label: label.trim() || domain,
           username: user.current.value.trim(), password: pass.current.value, autoLogin: Boolean(ready) });
@@ -11146,6 +11252,8 @@ window.__ModuleLoader__.load({
         onSaved?.(domain);
         return ready ? status(data?.loginResult) : t('auth.savedNeedsLogin');
       };
+      const stop = ev => ev.stopPropagation();
+      const loginField = { onPaste: stop, onInput: stop, onKeyDown: stop, onKeyUp: stop, onDrop: stop, spellCheck: false, autoCapitalize: 'none' };
       const input = (extra, title) => h('input', { className: 'dots-input', disabled: busy, placeholder: title, 'aria-label': title, ...extra });
       return h('div', { className: 'dots-auth-card' },
         h('label', { className: 'dots-label' }, t('auth.loginUrlLabel'),
@@ -11176,11 +11284,14 @@ window.__ModuleLoader__.load({
             existing?.hasSecret ? h('div', { className: 'dots-hint' },
               tr('Saving replaces the login and revokes existing grants.', 'Сохранение заменит данные входа и отзовёт выданные права.')) : null,
             input({ value: label, onChange: e => setLabel(e.target.value) }, t('auth.labelOptional')),
-            input({ ref: user, autoComplete: 'off', maxLength: 320 }, t('auth.usernameLabel')),
-            input({ ref: pass, type: 'password', autoComplete: 'new-password', maxLength: 4096 }, t('auth.passwordLabel')),
+            input({ ...loginField, ref: user, autoComplete: 'off', maxLength: 320 }, t('auth.usernameLabel')),
+            input({ ...loginField, ref: pass, type: 'password', autoComplete: 'new-password', maxLength: 4096 }, t('auth.passwordLabel')),
             button(ready ? t('auth.saveAndLogin') : tr('Save to vault', 'Сохранить в сейф'), save, !valid, 'dots-btn-primary')),
         existing?.hasSecret && ready ? button(tr('Use saved login', 'Войти с сохранённым паролем'),
-          async post => status((await post({ action: 'auto_login', domain }))?.result), !valid) : null);
+          async post => {
+            if (savedProfile && !await dotsEnsureProfile(owner)) return failed;
+            return status((await post({ action: 'auto_login', domain }))?.result);
+          }, !valid) : null);
     }
 
     function SiteDelegation({ owner, site, botId, inline = false }) {
@@ -11188,6 +11299,9 @@ window.__ModuleLoader__.load({
       const tr = (en, ru) => dotsText(t, en, ru);
       const [selected, setSelected] = useState(botId || '');
       const [scope, setScope] = useState('read');
+      const [renew, setRenew] = useState(false);
+      const permanent = site.sessionStatus?.method?.startsWith('persistent_') && view?.configured?.chrome?.canPersist;
+      const renewable = permanent && site.hasSecret && site.sessionStatus.method === 'persistent_form';
       const bots = (view?.browsers || []).filter(b => !inline || b.botId === botId);
       const bot = bots.find(b => b.botId === selected) || bots[0];
       const domain = site.domain;
@@ -11197,7 +11311,9 @@ window.__ModuleLoader__.load({
         && (!bot.allowedDomains?.length || bot.allowedDomains.includes(domain));
       const scopeLabel = v => v === 'actions' ? tr('Read and propose actions', 'Чтение и предложения действий') : tr('Read only', 'Только чтение');
       const set = (id, value) => async post => {
-        await post({ action: 'site_access', domain, botId: id, scope: value });
+        if (value !== 'none' && permanent && !await dotsEnsureProfile(owner)) return tr('Open Dots Chrome first.', 'Сначала откройте Chrome для Dots.');
+        await post({ action: 'site_access', domain, botId: id, scope: value, autoRenew: Boolean(value !== 'none' && renewable && renew) });
+        if (value !== 'none' && permanent) return tr('Access saved until revoked or the account changes.', 'Доступ сохранён до отзыва или смены аккаунта.');
         return value === 'none' ? tr('Access revoked. The login is still saved.', 'Доступ отозван. Вход сохранён.') : tr('Access saved for this session.', 'Доступ сохранён для этой сессии.');
       };
       const request = async () => {
@@ -11208,14 +11324,15 @@ window.__ModuleLoader__.load({
       };
       return h(Fragment, null,
         ...grants.map(g => h('div', { className: 'dots-vault-row', key: g.botId },
-          h('span', null, (bots.find(b => b.botId === g.botId)?.name || g.botId) + ' · ' + scopeLabel(g.scope)),
+          h('span', null, (bots.find(b => b.botId === g.botId)?.name || g.botId) + ' · ' + scopeLabel(g.scope)
+            + (g.renewable ? tr(' · Auto sign-in', ' · Автовход') : '')),
           button(tr('Revoke', 'Отозвать'), set(g.botId, 'none'), false, 'dots-btn-danger'))),
         site.sessionActive && bot ? h(Fragment, null,
           h('div', { className: 'dots-hint' }, tr(
             'The selected Dot can send page text to its model. You approve each proposed action in Approvals.',
             'Выбранный бот сможет передавать текст страниц своей модели. Каждую операцию нужно одобрить в разделе подтверждений.')),
           inline ? h('strong', null, bot.name) : h('select', { className: 'dots-select', value: bot.botId,
-            'aria-label': tr('Choose a Dot', 'Выберите бота'), onChange: e => { setSelected(e.target.value); setScope('read'); } },
+            'aria-label': tr('Choose a Dot', 'Выберите бота'), onChange: e => { setSelected(e.target.value); setScope('read'); setRenew(false); } },
             ...bots.map(b => h('option', { key: b.botId, value: b.botId }, b.name))),
           bot.status !== 'active' ? h('div', { className: 'dots-hint' }, tr('Activate this Dot first.', 'Сначала активируйте бота.'))
             : !canUse ? button(tr('Request browser permission', 'Запросить права браузера'), request)
@@ -11223,6 +11340,10 @@ window.__ModuleLoader__.load({
                 h('select', { className: 'dots-select', value: scope, 'aria-label': tr('Access', 'Права'),
                   onChange: e => setScope(e.target.value) },
                   ...['read', 'actions'].map(v => h('option', { key: v, value: v }, scopeLabel(v)))),
+                renewable ? h('label', { className: 'dots-hint' },
+                  h('input', { type: 'checkbox', checked: renew, onChange: e => setRenew(e.target.checked) }),
+                  tr(' Allow one automatic sign-in with the saved password when the session expires. Codes and CAPTCHA require you.',
+                    ' При истечении сессии разрешить одну попытку входа с паролем из сейфа. Код или CAPTCHA потребуют вашего участия.')) : null,
                 button(grant ? tr('Renew access', 'Обновить доступ') : tr('Grant access', 'Разрешить доступ'), set(bot.botId, scope), false, 'dots-btn-primary'),
                 inline && grant ? button(tr('Continue in chat', 'Продолжить в чате'), async () => {
                   await store.triggerBot(botId, { promptOverride: tpl(t('auth.followUpPrompt'), { domain }) });
@@ -11276,8 +11397,8 @@ window.__ModuleLoader__.load({
             { value: 'cloud', label: tr('Cloud', 'Облако') },
           ] }),
           h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } },
-            cloud ? tr('Public pages only. The same Dot and domains must be enabled in Dots Cloud.',
-              'Только публичные страницы. В Dots Cloud нужно разрешить того же бота и те же домены.')
+            cloud ? tr('For signed-in reads, configure a separate cloud profile in the Dot permissions.',
+              'Для чтения после входа настройте отдельный облачный профиль в разделе прав бота.')
             : tr('Without a browser connection Dots can read public page text without scripts or cookies.',
               'Без подключения к браузеру Dots может прочитать текст публичной страницы без скриптов и cookies.')),
           cloud && !canCloud ? h('div', { className: 'dots-hint' },
@@ -11304,12 +11425,45 @@ window.__ModuleLoader__.load({
 
     // Only the owner settings surface offers process controls. Chat blocks can
     // suggest a site but cannot initiate a launch or supply launch parameters.
-    function DedicatedChrome({ owner }) {
+    function DedicatedChrome({ owner, armed, setArmed }) {
       const { view, t, button } = owner;
       const chrome = view?.configured?.chrome;
-      if (!chrome?.available && !chrome?.running) return null;
+      if (!chrome?.available && !chrome?.running && !chrome?.persistent && !chrome?.profileUnavailable) return null;
       const tr = (en, ru) => dotsText(t, en, ru);
       const running = chrome.running;
+      if (chrome.profileUnavailable) return h('div', { className: 'dots-hint', role: 'alert' },
+        tr('Cannot verify the Dots profile. Check the data folder and its permissions.', 'Не удалось проверить профиль Dots. Проверьте каталог данных и права доступа.'));
+      if (chrome.persistent) return h('div', { className: 'dots-auth-card' },
+        h('strong', null, tr('Saved Dots profile', 'Постоянный профиль Dots'), ' · ',
+          !chrome.canPersist ? tr('External CDP in use', 'Выбран внешний CDP') :
+          !running ? tr('Asleep', 'Спит') : chrome.background ? tr('In the background', 'В фоне') : tr('Open', 'Открыт')),
+        h('div', { className: 'dots-hint' }, tr(
+          'Chrome keeps site data on this Mac. Granted Dots can start it for a task. Automatic launches close after 90 seconds of inactivity. Owner windows close after 10 minutes.',
+          'Chrome хранит данные сайтов на этом Mac. Боты с доступом могут запустить его для задачи. При автозапуске Chrome закроется через 90 секунд простоя, при ручном запуске через 10 минут.')),
+        chrome.canPersist && chrome.resources ? h('div', { className: 'dots-hint', role: 'status' },
+          tr('Background limits', 'Ограничения в фоне'), ' · ', chrome.resources.maxTasks,
+          tr(' tasks', ' задачи'), ' · ', chrome.resources.rssLimitMiB, tr(' MiB', ' МиБ'),
+          ' · CPU ', chrome.resources.cpuLimitPercent, '%',
+          chrome.resources.rssMiB != null ? h('div', null, tr('Latest estimate', 'Последняя оценка'),
+            ' · ', chrome.resources.rssMiB, tr(' MiB', ' МиБ'), chrome.resources.cpuPercent != null ? ' · CPU ' + chrome.resources.cpuPercent + '%' : null) : null,
+          chrome.resources.limitedBy ? h('div', null, tr('Chrome stopped after sustained load. Automatic launches resume within a minute.',
+            'Chrome закрыт из-за высокой нагрузки. Автозапуск возобновится в течение минуты.')) :
+            h('div', null, tr('Sustained excess closes background Chrome. 100% CPU equals one core.',
+              'При длительном превышении лимита фоновый Chrome закроется. 100% CPU соответствует одному ядру.'))) : null,
+        chrome.canPersist && (!running || chrome.background) ? button(tr('Open window', 'Открыть окно'), async () =>
+          await dotsBrowserProfile(owner, 'open') ? tr('Chrome opened.', 'Chrome открыт.') : tr('Cannot open Chrome. Check running tasks and pause.', 'Не удалось открыть Chrome. Проверьте задачи и паузу.')) : null,
+        running ? button(tr('Close Chrome now', 'Закрыть Chrome сейчас'), async () =>
+          await dotsBrowserProfile(owner, 'close') ? tr('Closed. Access is saved.', 'Закрыто. Доступ сохранён.') : tr('Cannot confirm shutdown.', 'Закрытие не подтверждено.')) : null,
+        button(armed === '@profile' ? tr('Confirm profile removal', 'Подтвердить удаление профиля') : tr('Remove profile', 'Удалить профиль'), async () => {
+          if (armed !== '@profile') {
+            setArmed('@profile');
+            return tr('Removes cookies, history and grants for this profile. Saved passwords remain in the vault.',
+              'Удалятся cookies, история и разрешения этого профиля. Пароли в сейфе останутся.');
+          }
+          setArmed('');
+          return await dotsBrowserProfile(owner, 'forget') ? tr('Profile removed.', 'Профиль удалён.') :
+            tr('Close Dots Chrome and try again.', 'Закройте Chrome для Dots и повторите.');
+        }, false, 'dots-btn-danger'));
       return h('div', { className: 'dots-auth-card' },
         h('div', { className: 'dots-hint' }, tr(
           'Chrome uses a temporary profile. Closing it or restarting Dots ends these sessions and grants. Saved logins stay in the vault.',
@@ -11322,7 +11476,13 @@ window.__ModuleLoader__.load({
               : tr('Could not start Chrome. Check the installation and the global pause.', 'Не удалось запустить Chrome. Проверьте установку и общую паузу.');
             return running ? tr('Chrome closed.', 'Chrome закрыт.')
               : tr('Chrome is ready. Choose or add a site.', 'Chrome открыт. Выберите или добавьте сайт.');
-          }, false, running ? '' : 'dots-btn-primary'));
+          }, false, running ? '' : 'dots-btn-primary'),
+        chrome.canPersist && !running ? h(Fragment, null,
+          h('div', { className: 'dots-hint' }, tr(
+            'To keep sessions after restarts, create a separate profile on this Mac. Chrome saves cookies, history and site data. Dots with access may start Chrome for a task.',
+            'Чтобы сохранить вход после перезапуска, создайте отдельный профиль на этом Mac. Chrome сохранит cookies, историю и данные сайтов. Боты с доступом смогут запустить Chrome для задачи.')),
+          button(tr('Create saved profile', 'Создать постоянный профиль'), async () => await dotsBrowserProfile(owner, 'enable')
+            ? tr('Ready. Add a site and sign in.', 'Готово. Добавьте сайт и войдите.') : tr('Cannot create the profile.', 'Не удалось создать профиль.'))) : null);
     }
 
     function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
@@ -11337,14 +11497,16 @@ window.__ModuleLoader__.load({
           hiddenHeading ? null : h('strong', null, t('auth.vaultTitle')),
           h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setAdding(v => !v) },
             adding ? t('auth.cancelBtn') : t('auth.addSite'))),
-        h(DedicatedChrome, { owner }),
+        h(DedicatedChrome, { owner, armed, setArmed }),
         adding ? h(SiteSignIn, { owner, onSaved: () => setAdding(false) }) : null,
         h(BrowserPermissions, { owner, botId: snap.selectedBotId }),
         info,
         !sites.length && view ? h('div', { className: 'dots-hint' }, t('auth.vaultEmpty')) : null,
         ...sites.map(site => h('details', { key: site.siteId, className: 'dots-auth-card' },
           h('summary', { style: { cursor: 'pointer', overflowWrap: 'anywhere' } }, site.domain, ' · ',
-            site.sessionActive ? tr('Session detected', 'Сессия найдена') : site.hasSecret ? t('auth.statusSaved') : t('auth.statusExpired'),
+            site.sessionActive && site.sessionStatus?.method?.startsWith('persistent_') && !view?.configured?.chrome?.running
+              ? tr('Saved · checked on use', 'Вход сохранён · проверим при запросе')
+              : site.sessionActive ? tr('Session detected', 'Сессия найдена') : site.hasSecret ? t('auth.statusSaved') : t('auth.statusExpired'),
             site.grants.length ? ' · ' + site.grants.length : ''),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 } },
             site.label !== site.domain ? h('strong', null, site.label) : null,
@@ -11359,11 +11521,13 @@ window.__ModuleLoader__.load({
                 const data = await post({ action: 'logout_site', domain: site.domain });
                 return data?.result?.ok === false ? tpl(t('auth.logoutIncomplete'), { msg: site.domain }) : t('toast.saved');
               }, false, 'dots-btn-danger')))),
-        sites.length ? button(armed === '*' ? t('auth.wipeConfirm') : t('auth.wipeVault'),
+        sites.length ? button(armed === '*' ? tr('Confirm removal of all site logins and API keys', 'Подтвердить удаление всех входов и API-ключей')
+          : tr('Clear site logins and API keys', 'Удалить входы на сайты и API-ключи'),
           async post => {
             if (armed !== '*') {
               setArmed('*');
-              return tr('This removes all saved logins and grants. Browser cookies remain.', 'Все данные входа и разрешения будут удалены из сейфа. Cookies браузера сохранятся.');
+              return tr('All saved site logins, API keys and grants will be removed. Chrome data remains until you remove its profile.',
+                'Из сейфа удалятся все данные входа на сайты, API-ключи и разрешения. Данные Chrome сохранятся до удаления профиля.');
             }
             setArmed('');
             await post({ action: 'wipe_vault' });
@@ -11462,6 +11626,3419 @@ window.__ModuleLoader__.load({
           ? h('p', { className: 'dots-hint' }, dotsText(t, 'Errors ', 'Ошибки ') + Number(stats.failed || 0)
               + dotsText(t, ' · Timed out ', ' · Вышло время ') + Number(stats.timedOut || 0))
           : null);
+    }
+
+    const assignmentCss = `
+      .dots-assignments, .dots-assignments .da-stack { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; overflow-wrap:anywhere; }
+      .dots-assignments .da-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)); gap:10px; }
+      .dots-assignments .da-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; min-width:0; }
+      .dots-assignments .da-row > .da-grow { flex:1 1 138px; min-width:0; }
+      .dots-assignments .da-title { display:block; font-size:13px; font-weight:600; color:var(--dsw-alias-label-primary); }
+      .dots-assignments .da-open { display:block; text-align:start; background:none; border:0; padding:0; margin:0; cursor:pointer; font:inherit; }
+      .dots-assignments .da-status { font-size:12px; color:var(--dots-accent-text); }
+      .dots-assignments .da-preview { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+      .dots-assignments .da-progress { width:100%; height:5px; border-radius:9px; background:var(--dsw-alias-border-l1); overflow:hidden; }
+      .dots-assignments .da-progress > div { height:100%; border-radius:9px; background:var(--dots-accent); }
+      .dots-assignments .da-step { padding-inline-start:10px; border-inline-start:2px solid var(--dsw-alias-border-l2); }
+      .dots-assignments .da-step[data-submitted=true] { border-color:var(--dots-accent); }
+      .dots-assignments .da-note { white-space:pre-wrap; font-size:12.5px; line-height:1.55; }
+      .dots-assignments .dots-textarea { min-height:58px; font:inherit; line-height:1.45; }
+      .dots-assignments .dots-btn { white-space:normal; }
+      .dots-assignments article { scroll-margin-block:20px; }
+      .dots-assignments details > summary { cursor:pointer; }
+      .dots-assignments .da-history { padding:0; margin:8px 0 0; list-style:none; max-height:310px; overflow:auto; }
+      .dots-assignments .da-history li { padding:6px 0; border-top:1px solid var(--dsw-alias-border-l1); }
+    `;
+
+    function dotsAssignmentLabel(outcome, t) {
+      const pairs = {
+        created: ['Scheduled', 'По расписанию'], proposed: ['Proposal for review', 'Проект поручения'],
+        started: ['Step in progress', 'Бот работает над шагом'], progress: ['Partial result', 'Промежуточный результат'],
+        submitted: ['Step submitted', 'Шаг на проверке'], review: ['Ready for review', 'Проверьте результат'],
+        blocked: ['Needs input', 'Нужны данные'], interrupted: ['Interrupted. Check the last run before resuming.', 'Работа прервалась. Проверьте последний запуск.'],
+        deadline: ['Deadline reached. Edit the date to continue.', 'Срок истёк. Чтобы продолжить, измените дату.'],
+        paused: ['Paused', 'На паузе'], resumed: ['Scheduled', 'По расписанию'], revised: ['Updated', 'Изменено'],
+        stalled: ['No change after three attempts', 'Три попытки без изменений'], failed: ['Step failed. Check tools and model access.', 'Шаг не выполнен. Проверьте доступ к модели и инструментам.'],
+        accepted: ['Accepted', 'Принято'], cancelled: ['Cancelled', 'Отменено'],
+        budget: ['Check model availability and budget', 'Проверьте доступность модели и бюджет'],
+        denied: ['Blocked by policy', 'Действие запрещено правилами'], approval: ['Approval required', 'Нужно подтверждение'],
+        deferred: ['Deferred by limits or pause', 'Отложено из-за лимитов или паузы'],
+        invalid: ['No usable evidence. Clarify the task and retry.', 'Нет пригодного отчёта. Уточните задачу и повторите шаг.'],
+        dry_run: ['Simulation only', 'Только симуляция'], draft: ['Draft', 'Черновик'],
+        active: ['Active', 'В работе'], waiting_external: ['Waiting for input', 'Ждёт ответа'],
+        waiting_approval: ['Awaiting permission', 'Ждёт разрешения'], completed: ['Accepted', 'Принято'],
+      };
+      return dotsText(t, ...(pairs[outcome] ?? ['Review status', 'Проверить состояние']));
+    }
+
+    function dotsLocalDate(iso) {
+      if (!iso) return '';
+      const date = new Date(iso);
+      return new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+
+    function dotsAssignmentButton(label, fn, disabled, style = '') {
+      return h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + style,
+        disabled: Boolean(disabled), onClick: fn }, label);
+    }
+
+    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const request = useRef(null);
+      const [form, set] = useState(() => ({
+        botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
+        title: original?.title ?? '', objective: original?.objective ?? '',
+        criteria: original?.successCriteria?.join('\n') ?? '',
+        start: dotsLocalDate(original?.assignment.startAt), deadline: dotsLocalDate(original?.deadlineAt),
+        cadence: String(original?.assignment.cadenceMinutes ?? 1440),
+        guidance: original?.assignment.guidance ?? '',
+      }));
+      const change = key => ev => {
+        const value = ev.target.value;
+        set(prev => ({ ...prev, [key]: value }));
+      };
+      const field = (label, key, props = {}, type = 'input', options = []) =>
+        h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, label),
+          h(type, { className: 'dots-' + type, 'aria-label': label, disabled: busy, value: form[key], onChange: change(key), ...props },
+            ...options.map(([value, name]) => h('option', { key: value, value }, name))));
+      const frozen = Boolean(original?.runIds.length);
+      const criteria = form.criteria.split('\n').map(s => s.trim()).filter(Boolean);
+      const dateError = [form.start, form.deadline].some(s => s && (!Number.isFinite(Date.parse(s)) || dotsLocalDate(s) !== s))
+        || (form.deadline && Date.parse(form.deadline) <= Math.max(Date.now(), Date.parse(form.start) || 0));
+      const criteriaError = criteria.length > 20 || new Set(criteria).size !== criteria.length || criteria.some(s => s.length > 240);
+      const valid = !busy && form.botId && form.title.trim() && form.objective.trim() && criteria.length
+        && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
+      const submit = activate => {
+        if (!original) {
+          const key = JSON.stringify([form, activate]);
+          if (request.current?.key !== key) request.current = {
+            key, id: globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2).padStart(12, '0'),
+          };
+        }
+        return save(original, original ? 'edit' : 'create', {
+          ...(!original ? { requestKey: request.current.id } : {}),
+          botId: form.botId, title: form.title.trim(), objective: form.objective.trim(), successCriteria: criteria,
+          cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
+          startAt: form.start && form.start === dotsLocalDate(original?.assignment.startAt) ? original.assignment.startAt
+            : form.start ? new Date(form.start).toISOString() : null,
+          deadlineAt: form.deadline && form.deadline === dotsLocalDate(original?.deadlineAt) ? original.deadlineAt
+            : form.deadline ? new Date(form.deadline).toISOString() : null,
+        });
+      };
+      const presets = [[60, tr('Hourly', 'Каждый час')], [360, tr('Every 6 h', 'Каждые 6 ч')],
+        [1440, tr('Daily', 'Раз в сутки')], [10080, tr('Weekly', 'Раз в неделю')]];
+      return h('section', { className: 'dots-card da-stack' },
+        h('strong', null, original ? tr('Edit assignment', 'Изменить поручение') : tr('New assignment', 'Новое поручение')),
+        field(tr('Dot', 'Исполнитель'), 'botId', { disabled: Boolean(busy || original || botId) }, 'select', bots.map(b => [b.id, b.name])),
+        field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true }),
+        field(tr('Goal and constraints', 'Цель и ограничения'), 'objective', { rows: 3, maxLength: 4000, disabled: busy || frozen,
+          placeholder: tr('What should be ready by the end?', 'Какой результат нужен в конце?') }, 'textarea'),
+        field(tr('Acceptance criteria · one per line', 'Критерии готовности · каждый с новой строки'), 'criteria',
+          { rows: 3, maxLength: 4820, disabled: busy || frozen, placeholder: tr('What can you check for each step?', 'Что можно проверить на каждом шаге?') }, 'textarea'),
+        criteriaError ? h('span', { role: 'alert' }, tr('Use up to 20 distinct criteria of up to 240 characters each.', 'До 20 разных критериев, не больше 240 знаков на каждый.')) : null,
+        frozen ? h('div', { className: 'dots-hint' }, tr('Original criteria are preserved once work starts. Use guidance to clarify.', 'После первого запуска исходные критерии сохранятся. Добавьте уточнение ниже.')) : null,
+        field(tr('Guidance for the next steps (optional)', 'Уточнение для следующих шагов (необязательно)'), 'guidance',
+          { rows: 2, maxLength: 1000 }, 'textarea'),
+        h('div', { className: 'da-fields' },
+          field(tr('Start · blank for now', 'Начало · можно сразу'), 'start', { type: 'datetime-local' }),
+          field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local' })),
+        dateError ? h('div', { role: 'alert' }, tr('Use valid dates. The deadline must follow the start and be in the future.', 'Проверьте даты. Срок должен быть позже начала и текущего времени.')) : null,
+        h('div', { className: 'dots-hint' }, tr('Local time on this device', 'Местное время устройства') + ' · ' + Intl.DateTimeFormat().resolvedOptions().timeZone),
+        h('div', { className: 'da-row' },
+          ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
+            className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
+            'aria-pressed': Number(form.cadence) === n, onClick: () => set(prev => ({ ...prev, cadence: String(n) })) }, label))),
+        field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
+          'cadence', { type: 'number', min: 15, max: 43200, step: 1 }),
+        h('div', { className: 'dots-hint' }, tr(
+          'While Dots is running, each check works on one criterion using allowed read access and the Dot’s budget. Review the evidence here. Keep passwords out of this form.',
+          'Пока Dots запущен, бот проверяет по одному критерию за раз в пределах бюджета и прав на чтение. Результаты появятся здесь. Не вводите пароли.')),
+        h('div', { className: 'dots-actions' },
+          dotsAssignmentButton(original ? tr('Save changes', 'Сохранить') : tr('Schedule', 'Запланировать'),
+            () => submit(!original), !valid || (!original && !bots.some(b => b.id === form.botId && b.status === 'active')), 'dots-btn-primary'),
+          !original ? dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid) : null,
+          dotsAssignmentButton(tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')));
+    }
+
+    function DotsAssignmentRow({ mission: m, bot, t, open, onToggle, onEdit, save, busy, suspended }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [action, setAction] = useState('');
+      const [until, setUntil] = useState('');
+      const [feedback, setFeedback] = useState('');
+      const [step, setStep] = useState(0);
+      const a = m.assignment;
+      const active = m.status === 'active';
+      const closed = ['completed', 'cancelled'].includes(m.status);
+      const finished = m.steps.filter(s => s.status === 'done').length;
+      const reviewing = !closed && finished === m.steps.length;
+      const paused = suspended || bot?.status !== 'active';
+      const expired = m.deadlineAt && Date.parse(m.deadlineAt) <= Date.now();
+      const incomplete = !active && !closed && !reviewing;
+      const label = key => dotsAssignmentLabel(key, t);
+      const when = iso => formatDateTime(iso, t);
+      const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
+      const btn = (name, fn, disabled, style) => dotsAssignmentButton(name, fn, busy || disabled, style);
+      const stateLabel = reviewing ? 'review' : m.status === 'draft' ? 'draft' : m.status === 'paused' && a.lastOutcome === 'revised'
+        ? 'paused' : a.lastOutcome === 'revised' ? m.status : a.lastOutcome;
+      const number = finished + '/' + m.steps.length;
+      const cadence = a.cadenceMinutes;
+      const interval = cadence % 1440 === 0 ? (cadence / 1440) + tr(' d', ' дн.')
+        : cadence % 60 === 0 ? (cadence / 60) + tr(' h', ' ч') : cadence + tr(' min', ' мин');
+      const actionLabel = action === 'cancel' ? tr('Cancel assignment and stop work?', 'Отменить поручение и остановить работу?')
+        : action === 'pause' ? tr('Resume on this device at (optional)', 'Возобновить по местному времени (необязательно)')
+        : tr('What needs revising?', 'Что нужно исправить?');
+      return h('article', { id: 'dots-assignment-' + m.id, tabIndex: -1, className: 'dots-card da-stack' },
+        h('div', { className: 'da-row' },
+          h('button', { type: 'button', className: 'da-open da-grow', 'aria-expanded': open, onClick: onToggle },
+            h('span', { className: 'da-title' }, m.title),
+            h('span', { className: 'dots-hint' }, [bot?.name || m.botId, number, a.source === 'proposal' && !a.activatedAt
+              ? tr('Proposed by Dot', 'Предложено ботом') : ''].filter(Boolean).join(' · '))),
+          h('span', { className: 'da-status', role: 'status' }, label(stateLabel)),
+          btn(open ? tr('Collapse', 'Свернуть') : tr('Details', 'Подробнее'), onToggle, false, 'dots-btn-ghost')),
+        h('div', { className: 'da-progress', role: 'progressbar', 'aria-label': tr('Submitted criteria', 'Критерии с результатом'),
+          'aria-valuemin': 0, 'aria-valuemax': m.steps.length, 'aria-valuenow': finished },
+          h('div', { style: { width: (100 * finished / m.steps.length) + '%' } })),
+        !open && a.latestNote ? h('div', { className: 'da-preview da-note' }, a.latestNote) : null,
+        !open && !a.latestNote ? h('div', { className: 'da-preview da-note' }, m.objective) : null,
+        !closed ? h('div', { className: 'da-row dots-hint' },
+          m.nextCheckAt ? h('span', null, tr('Next step · ', 'Следующий шаг · ') + when(m.nextCheckAt)) : null,
+          a.pauseUntil ? h('span', null, tr('Paused until ', 'На паузе до ') + when(a.pauseUntil)) : null,
+          m.deadlineAt ? h('span', null, tr('Due · ', 'Срок · ') + when(m.deadlineAt)) : null,
+          active && paused ? h('span', null, tr('Runs paused in Dots', 'Запуски приостановлены в Dots')) : null,
+          !reviewing && expired ? h('span', null, tr('Extend the deadline before resuming.', 'Перед продолжением продлите срок.')) : null) : null,
+        open ? h('div', { className: 'da-stack' },
+          h('div', { className: 'da-note' }, m.objective),
+          a.guidance ? h('div', { className: 'da-note' }, tr('Guidance · ', 'Уточнение · ') + a.guidance) : null,
+          h('div', { className: 'dots-hint' }, [
+            tr('Start · ', 'Начало · ') + when(a.startAt), tr('Interval · ', 'Интервал · ') + interval,
+            tr('Runs · ', 'Запуски · ') + (a.runCount ?? m.runIds.length), m.totalUsdSpent ? '$' + Number(m.totalUsdSpent).toFixed(4) : '',
+          ].filter(Boolean).join('   /   ')),
+          reviewing ? h('div', { className: 'dots-banner' }, tr(
+            'Review each result and its references. The Dot’s report has not been independently verified.',
+            'Проверьте результаты и ссылки. Бот подготовил отчёт, независимой проверки не было.')) : null,
+          ...m.steps.map((s, i) => h('div', { className: 'da-step', key: s.id, 'data-submitted': s.status === 'done' },
+            h('div', { className: 'da-row' },
+              h('strong', { className: 'da-grow' }, (i + 1) + '. ' + s.title),
+              h('span', { className: 'dots-hint' }, s.status === 'done' ? tr('Submitted', 'Есть результат')
+                : s.status === 'blocked' ? tr('Blocked', 'Нужно уточнение')
+                : s.status === 'in_progress' ? tr('In progress', 'В работе') : tr('Pending', 'В очереди'))),
+            s.checkpointNote ? h('div', { className: 'da-note' }, s.checkpointNote) : null,
+            ...s.artifactRefs.map(ref => h('div', { key: ref, className: 'dots-hint' }, ref)),
+            !closed && !a.inFlight && s.status === 'done' ? btn(tr('Request revision', 'Вернуть на доработку'), () => {
+              setStep(i); setAction('return'); setFeedback('');
+            }, false, 'dots-btn-ghost') : null)),
+          !closed && action ? h('div', { className: 'da-stack' },
+            h('label', { className: 'dots-field' }, actionLabel,
+              action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
+                onChange: ev => setFeedback(ev.target.value) }) : null,
+              action === 'pause' ? h('input', { className: 'dots-input', type: 'datetime-local', value: until, onChange: ev => setUntil(ev.target.value) }) : null),
+            h('div', { className: 'dots-actions' },
+              btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : action === 'return'
+                ? tr('Return and pause', 'Вернуть и приостановить') : tr('Pause', 'Приостановить'),
+              () => confirm(action, action === 'return' ? { stepIndex: step, guidance: feedback.trim() }
+                : action === 'pause' && until ? { pauseUntil: new Date(until).toISOString() } : {}),
+              (action === 'return' && !feedback.trim()) || (action === 'pause' && until && (
+                !Number.isFinite(Date.parse(until)) || Date.parse(until) <= Date.now()
+                || (m.deadlineAt && Date.parse(until) >= Date.parse(m.deadlineAt)) || dotsLocalDate(until) !== until)),
+              action === 'cancel' ? 'dots-btn-danger' : 'dots-btn-primary'),
+              btn(tr('Back', 'Назад'), () => setAction('')))) : null,
+          !closed && !action ? h('div', { className: 'dots-actions' },
+            reviewing ? btn(tr('Accept result', 'Принять результат'), () => confirm('accept'), false, 'dots-btn-primary') : null,
+            active && !a.inFlight ? btn(tr('Run one step', 'Выполнить шаг'), () => confirm('run'),
+              paused || expired || Date.parse(a.startAt) > Date.now(), 'dots-btn-primary') : null,
+            incomplete ? btn(m.status === 'draft' ? tr('Schedule', 'Запланировать') : tr('Resume', 'Продолжить'),
+              () => confirm(m.status === 'draft' ? 'activate' : 'resume'), paused || expired, 'dots-btn-primary') : null,
+            active ? btn(tr('Pause…', 'На паузу…'), () => setAction('pause')) : null,
+            !a.inFlight ? btn(tr('Edit', 'Изменить'), onEdit) : null,
+            btn(tr('Cancel assignment', 'Отменить поручение'), () => setAction('cancel'), false, 'dots-btn-danger')) : null,
+          h('details', null,
+            h('summary', { className: 'dots-hint' }, tr('Recent history', 'Последние изменения')),
+            h('ol', { className: 'da-history' }, ...a.history.slice().reverse().map((entry, i) =>
+              h('li', { key: i }, h('div', null, when(entry.at) + ' · ' + label(entry.outcome)),
+                entry.note ? h('div', { className: 'da-note' }, entry.note) : null,
+                entry.runId ? h('div', { className: 'dots-hint' }, entry.runId) : null))))) : null);
+    }
+
+    function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, createRequest = 0 }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [editor, setEditor] = useState(null);
+      const [selected, setSelected] = useState(focusMissionId);
+      const [archive, setArchive] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const pending = useRef(false);
+      const bots = (snap.bots || []).filter(b => b.status !== 'archived' && (!botId || b.id === botId));
+      const assignments = (snap.missions || []).filter(m => m.assignment && (!botId || m.botId === botId));
+      const closed = m => ['cancelled', 'completed'].includes(m.status);
+      const open = assignments.filter(m => !closed(m));
+      const previous = assignments.filter(closed);
+      useEffect(() => { setSelected(null); setEditor(null); setError(''); setArchive(false); }, [botId]);
+      useEffect(() => { if (createRequest) { setEditor({}); setError(''); } }, [createRequest]);
+      useEffect(() => {
+        if (!focusMissionId) return;
+        setSelected(focusMissionId);
+        setArchive(previous.some(m => m.id === focusMissionId));
+      }, [focusMissionId]);
+      useEffect(() => {
+        if (!selected || typeof document === 'undefined') return;
+        const row = document.getElementById?.('dots-assignment-' + selected);
+        row?.focus?.({ preventScroll: true });
+        row?.scrollIntoView?.({ block: 'nearest' });
+      }, [selected]);
+      const save = async (mission, action, changes = {}) => {
+        if (pending.current) return false;
+        pending.current = true;
+        setBusy(true);
+        setError('');
+        try {
+          const result = await store.api('/api/proactive-bots/autonomy', {
+            method: 'POST', body: { area: 'assignments', action, missionId: mission?.id, expectedRevision: mission?.revision, ...changes },
+          });
+          const item = result?.mission;
+          if (!item?.assignment) throw new Error();
+          store.setState(prev => {
+            const latest = prev.missions.find(m => m.id === item.id);
+            return latest?.revision > item.revision ? prev : { ...prev, missions: upsertById(prev.missions, item, true) };
+          });
+          setEditor(null);
+          setArchive(closed(item));
+          setSelected(item.id);
+          return true;
+        } catch (e) {
+          setError(e?.status === 409 ? tr('This assignment changed. Reopen it to see the latest version.', 'Поручение изменилось. Откройте его заново, чтобы увидеть новую версию.')
+            : e?.status === 403 ? tr('Check the Dot’s status and permissions.', 'Проверьте статус бота и разрешения.')
+            : e?.status === 400 ? tr('Check the dates, criteria and text. Remove any credentials.', 'Проверьте даты, критерии и текст. Уберите данные для входа.')
+            : tr('Could not confirm the change. Refresh before retrying.', 'Изменение не подтверждено. Обновите список перед повтором.'));
+          if (store?.loadMissions) await store.loadMissions().catch(() => {});
+          return false;
+        } finally { pending.current = false; setBusy(false); }
+      };
+      return h('section', { className: 'dots-assignments', 'aria-label': tr('Assignments', 'Поручения') },
+        h('style', null, assignmentCss),
+        h('div', { className: 'dots-card-head' },
+          h('strong', { className: 'dots-card-title' }, tr('Assignments', 'Поручения') + (open.length ? ' · ' + open.length : '')),
+          !editor && bots.length ? dotsAssignmentButton(tr('New assignment', 'Новое поручение'), () => {
+            setEditor({}); setError('');
+          }, busy, 'dots-btn-primary') : null),
+        bots.length === 0 ? h('span', { className: 'dots-hint' }, tr('Create a Dot to give it an assignment.', 'Создайте бота, чтобы дать ему поручение.')) : null,
+        !editor && !open.length && bots.length ? h('span', { className: 'dots-hint' }, tr(
+          'Give a Dot a goal and criteria. It can work in stages and keep the results here between restarts.',
+          'Укажите цель и критерии. Бот будет работать поэтапно, результаты сохранятся здесь даже после перезапуска.')) : null,
+        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId,
+          original: editor.id ? editor : null, save, busy, onClose: () => { setEditor(null); setError(''); } }) : null,
+        error ? h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error) : null,
+        ...[...open, ...(archive ? previous : [])].map(m => h(DotsAssignmentRow, {
+          key: m.id, mission: m, bot: bots.find(b => b.id === m.botId), t, open: selected === m.id,
+          onToggle: () => setSelected(selected === m.id ? null : m.id),
+          onEdit: () => { setError(''); setEditor(m); }, save, busy: busy || Boolean(editor),
+          suspended: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes?.(m.botId),
+        })),
+        previous.length ? dotsAssignmentButton((archive ? tr('Hide history', 'Скрыть историю') : tr('Past assignments', 'Прошлые поручения')) + ' · ' + previous.length,
+          () => setArchive(!archive), false, 'dots-btn-ghost') : null);
+    }
+
+    function DotsAutonomySettings({ store, snap, t }) {
+      return h(Fragment, null,
+        h('section', { className: 'dots-card' }, h(DotsInitiative, { store, snap, t })),
+        h(DotsDreams, { store, snap, t }));
+    }
+
+    function DotsDreams({ store, snap, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const bots = (snap?.bots || []).filter(b => b.status !== 'archived');
+      const [selected, setSelected] = useState('');
+      const botId = bots.find(b => b.id === selected)?.id || bots.find(b => b.role === 'chief_meta')?.id || bots[0]?.id;
+      if (!botId) return null;
+      return h('section', { className: 'dots-card dots-dreams' },
+        h('style', null, `
+          .dots-dreams .dream-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+          .dots-dreams .dream-line > :is(select,input,button) { width:auto; max-width:100%; }
+          .dots-dreams .dream-line > strong { flex:1 1 11rem; }
+          .dots-dreams .dream-line label { display:flex; align-items:center; gap:6px; }
+          .dots-dreams .dream-line input[type=time] { width:8em; }
+          .dots-dreams .dream-log { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+          .dots-dreams .dream-log > details { border-top:1px solid var(--dsw-alias-border-l1); padding-top:10px; }
+          .dots-dreams .dream-log summary { cursor:pointer; }
+          .dots-dreams .dream-log details[open] > * + * { margin-top:6px; }
+          .dots-dreams .dream-state { color:var(--dots-accent-text); font-weight:550; }
+        `),
+        h('div', { className: 'dream-line' },
+          h('strong', { className: 'dots-card-title' }, tr('Dreams · learning from requests', 'Сны · обучение на запросах')),
+          h('select', { className: 'dots-select', value: botId, 'aria-label': tr('Dot for learning', 'Бот для обучения'),
+            onChange: e => setSelected(e.target.value) },
+          ...bots.map(bot => h('option', { key: bot.id, value: bot.id }, bot.name)))),
+        h(DotsDreamPanel, { key: botId, botId, store, t }));
+    }
+
+    function DotsDreamPanel({ botId, store, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [view, setView] = useState(null);
+      const [time, setTime] = useState('');
+      const [local, setLocal] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [failed, setFailed] = useState(false);
+      const seq = useRef(0);
+      const request = async (input = null) => {
+        const path = '/api/proactive-bots/autonomy';
+        const generation = ++seq.current;
+        setBusy(input?.action || 'load');
+        setFailed(false);
+        try {
+          const result = input
+            ? await store.api(path, { method: 'POST', body: { area: 'dreams', botId, ...input } })
+            : await store.api(path + '?area=dreams&botId=' + encodeURIComponent(botId));
+          if (generation !== seq.current) return;
+          if (result?.botId !== botId) throw new Error();
+          setView(result);
+          setTime(result.dailyTime);
+          setLocal(result.localOnly);
+        } catch {
+          if (generation === seq.current) setFailed(true);
+        } finally {
+          if (generation === seq.current) setBusy('');
+        }
+      };
+      useEffect(() => {
+        void request();
+        return () => { seq.current++; };
+      }, [store, botId]);
+      useEffect(() => {
+        if (!view?.busy || busy || failed) return;
+        const timer = setTimeout(() => void request(), 3500);
+        return () => clearTimeout(timer);
+      }, [view, busy, failed]);
+      const button = (label, data, disabled = false) => h('button', { type: 'button',
+        className: 'dots-btn dots-btn-sm', disabled: disabled || (!!busy && !(busy === 'run' && data?.action === 'configure' && data.enabled === false)),
+        onClick: () => void request(data) }, label);
+      const refresh = button(tr('Refresh', 'Обновить'), null);
+      const loading = busy === 'run' || view?.busy;
+      const status = h('div', { className: 'dots-hint', role: 'status' },
+        failed ? tr('Could not update Dreams. Check the connection and refresh.', 'Не удалось обновить сны. Проверьте подключение и обновите данные.')
+          : loading ? tr('Reviewers are checking the evidence…', 'Рецензенты проверяют наблюдения…')
+            : busy ? tr('Updating…', 'Обновляю…') : null);
+      if (!view) return h('div', { className: 'dream-line' }, status, failed && refresh);
+      const configure = enabled => ({ action: 'configure', enabled, formatOnly: view.formatOnly,
+        dailyTime: enabled ? time : view.dailyTime, localOnly: enabled ? local : view.localOnly });
+      const dirty = time !== view.dailyTime || local !== view.localOnly;
+      const digest = view.digest;
+      const date = value => new Date(value).toLocaleString(tr('en-US', 'ru-RU'), {
+        timeZone: view.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+      });
+      const summary = {
+        interrupted: tr('Review interrupted. You can try again.', 'Проверка прервалась. Можно повторить.'),
+        empty: tr('No new patterns with enough evidence.', 'Новых закономерностей с достаточным числом примеров пока нет.'),
+        unavailable: tr('No eligible reviewer responded. No changes.', 'Доступный рецензент не ответил. Ничего не изменилось.'),
+        invalid: tr('Review failed validation. No changes.', 'Ответ рецензента не прошёл проверку. Ничего не изменилось.'),
+        changed: tr('Evidence changed during review. Run again.', 'Во время проверки появились изменения. Запустите её ещё раз.'),
+        reviewed: tr('Applied', 'Применено') + ' ' + digest?.applied + ' / ' + digest?.proposals,
+      };
+      const labels = {
+        weather: tr('Weather · place, period and uncertainty', 'Погода · место, период и неопределённость прогноза'),
+        agenda: tr('Calendar · date, time zone and overlaps', 'Календарь · дата, часовой пояс и пересечения'),
+        comparison: tr('Compare using the same criteria and mark gaps', 'Сравнивать по общим критериям и отмечать пробелы'),
+        table: tr('Show comparisons as tables', 'Показывать сравнения в таблице'),
+        concise: tr('Start summaries with a short conclusion', 'Начинать сводки с краткого вывода'),
+        steps: tr('Explain instructions step by step', 'Давать инструкции по шагам'),
+        sources: tr('Include links in research answers', 'Прикладывать ссылки к исследованиям'),
+      };
+      const kind = { skill: tr('Skill', 'Навык'), preset: tr('Format', 'Формат'), memory: tr('Memory', 'Память') };
+      const state = {
+        applied: view.enabled ? tr('Active', 'Действует') : tr('Paused', 'Приостановлено'),
+        rejected: tr('No consensus', 'Нет согласия'), corrected: tr('Corrected', 'Исправлено'),
+        retired: tr('Evidence withdrawn', 'Основание отозвано'), expired: tr('Expired', 'Срок истёк'),
+        undone: tr('Undone', 'Отменено'),
+      };
+      const why = {
+        distinct_requests: tr('repeated on separate days', 'повторялось в разные дни'),
+        bounded_reversible: tr('limited to this task and reversible', 'действует в рамках задачи, можно отменить'),
+        insufficient: tr('insufficient evidence', 'мало наблюдений'),
+        overgeneralization: tr('too broad a conclusion', 'слишком широкое обобщение'),
+        one_off_context: tr('may be specific to one situation', 'может относиться к одной ситуации'),
+        ambiguous_intent: tr('ambiguous intent', 'намерение неясно'),
+        narrow_sample: tr('limited sample', 'мало разных примеров'),
+        repeated_template: tr('possible repeated template', 'возможно, повторялся шаблон'),
+      };
+      const opinion = (label, vote) => h('div', { className: 'dots-hint' },
+        [label, why[vote.reason], why[vote.limitation]].join(' · '));
+      const entry = item => h('details', { key: item.id },
+        h('summary', null, h('span', { className: 'dream-state' }, item.scopePaused && item.state === 'applied' ? tr('Paused', 'Приостановлено') : state[item.state]),
+          ' · ', [kind[item.kind], labels[item.code], date(item.reviewedAt)].filter(Boolean).join(' · ')),
+        item.proof && h('div', null, tr('Distinct requests', 'Разных запросов'), ' ', item.proof.distinctRequests,
+          ' · ', tr('days', 'дней'), ' ', item.proof.days),
+        item.votes && opinion(tr('Analyst', 'Аналитик'), item.votes.analyst),
+        item.votes && opinion(tr('Skeptic', 'Критик'), item.votes.skeptic),
+        item.votes && h('div', { className: 'dots-hint' }, item.votes.sameModel
+          ? tr('Two isolated reviews using one model', 'Две отдельные проверки одной моделью')
+          : tr('Two different models', 'Две разные модели')),
+        item.state === 'applied' && h('div', { className: 'dream-line' },
+          h('span', { className: 'dots-hint' }, tr('Until ', 'До ') + date(item.expiresAt),
+            (item.localOnly || view.localOnly) && tr(' · local only', ' · только локально')),
+          button(tr('Undo and stop suggesting this', 'Отменить и больше не предлагать'), { action: 'undo', reviewId: item.id })),
+        item.undoneAt && h('div', { className: 'dots-hint' }, date(item.undoneAt)));
+      return h('div', { className: 'dream-log' },
+        h('div', { className: 'dots-hint' }, tr(
+          'After you enable Dreams, three different requests across two days can form a pattern. Two reviewers must agree before a temporary hint is applied. Your current request takes priority.',
+          'После включения нужны три разных запроса за два дня или дольше. Временная подсказка появится, если оба рецензента согласны. Текущий запрос важнее.')),
+        view.formatOnly && h('div', { className: 'dots-hint' }, tr(
+          'Format only. New requests can signal a table, steps, a short summary or sources. Reviews use counters without reading your private memory.',
+          'Только формат. В новых запросах учитываются просьбы о таблице, шагах, кратком выводе или ссылках. Проверка использует счётчики без чтения личной памяти.')),
+        h('div', { className: 'dream-line' },
+          h('label', null, tr('Daily at', 'Ежедневно в'),
+            h('input', { type: 'time', className: 'dots-input', value: time, disabled: !!busy, onChange: e => setTime(e.target.value) }),
+            view.timezone),
+          h('label', null, h('input', { type: 'checkbox', checked: local, disabled: !!busy || view.localBound,
+            onChange: e => setLocal(e.target.checked) }), tr('Local models only', 'Только локальные модели'))),
+        h('div', { className: 'dots-hint' }, !view.eligible
+          ? tr('Learning paused. Check the Dot’s status and memory settings.', 'Обучение недоступно. Проверьте состояние бота и настройки памяти.')
+          : local ? tr('Both reviews and hints stay on this device.', 'Проверки и подсказки останутся на этом устройстве.')
+            : tr('Allowed providers may receive pattern categories, counts and generic hints. No chat excerpts are sent for review.',
+              'Разрешённые провайдеры могут получить категории, счётчики и типовые подсказки. Цитаты из чата на проверку не передаются.')),
+        h('div', { className: 'dream-line' },
+          button(view.enabled ? tr('Turn off', 'Выключить') : view.formatOnly
+            ? tr('Learn formats only', 'Запоминать только формат') : tr('Enable Dreams', 'Включить сны'), configure(!view.enabled),
+            !view.enabled && (!view.eligible || !time)),
+          view.enabled && dirty && button(tr('Save', 'Сохранить'), configure(true), !time || !view.eligible),
+          view.enabled && button(tr('Review now', 'Проверить сейчас'), { action: 'run' },
+            dirty || view.busy || view.paused || !view.available),
+          refresh),
+        view.enabled && (!view.available || view.paused) && h('div', { className: 'dots-hint' },
+          !view.available ? tr('Review service unavailable.', 'Сервис рецензирования недоступен.')
+            : tr('Paused. Check this Dot and the global pause.', 'Пауза. Проверьте состояние бота и общую паузу.')),
+        (failed || busy || loading) && status,
+        digest && !loading && h('div', null, h('strong', null, summary[digest.state]),
+          h('div', { className: 'dots-hint' }, date(digest.at), ' · ', tr('Signals', 'Наблюдений'), ' ', digest.scanned,
+            ' · ', tr('duplicates', 'повторов'), ' ', digest.duplicates, ' · ', tr('contradictions', 'противоречий'), ' ', digest.blocked)),
+        view.history.length > 0 && h('details', { className: 'dream-log' },
+          h('summary', null, tr('Review history', 'История решений'), ' · ', view.history.length),
+          ...view.history.map(entry)));
+    }
+
+    const dotsInitiativeCss = `
+      .dots-initiative { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+      .dots-initiative .di-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+      .dots-initiative .di-row > strong { flex:1 1 98px; min-width:0; }
+      .dots-initiative .di-row > select { width:auto; max-width:100%; min-width:0; flex:0 1 auto; }
+      .dots-initiative .di-item { display:grid; gap:6px; min-width:0; }
+      .dots-initiative .di-item + .di-item { border-block-start:1px solid var(--dsw-alias-border-l1); padding-block-start:10px; }
+      .dots-initiative .di-title { display:flex; gap:6px; align-items:center; color:var(--dots-accent-text); }
+    `;
+
+    function useDotsInitiative({ store, snap, t, botId }, today) {
+      const [data, setData] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [refresh, setRefresh] = useState(0);
+      const generation = useRef(0);
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const url = '/api/proactive-bots/autonomy';
+      const suspended = snap.globalPaused || snap.settings?.dotsEnabled === false;
+      const assignments = today && !suspended ? (snap.missions || []).filter(m => m.assignment?.activatedAt
+        && ['active', 'waiting_external', 'waiting_approval', 'waiting_local_bridge', 'stalled'].includes(m.status)
+        && (!botId || m.botId === botId)) : [];
+      const stamp = JSON.stringify([botId, suspended, snap.pausedBots, snap.initiativeRevision,
+        (snap.bots || []).map(b => [b.id, b.status, b.revision]), assignments.map(m => [m.id, m.status, m.revision])]);
+      const enabled = today && data?.profiles?.some(p => p.style !== 'off' && !p.suspended);
+      useEffect(() => {
+        if (!enabled) return;
+        const timer = setInterval(() => {
+          if (typeof document === 'undefined' || !document.hidden) setRefresh(n => n + 1);
+        }, 60000);
+        return () => clearInterval(timer);
+      }, [enabled]);
+      useEffect(() => {
+        const id = ++generation.current;
+        if (!store?.api || (today && !assignments.length)) {
+          setData(null);
+          return;
+        }
+        const path = url + '?area=initiative' + (today ? '&view=today' : '')
+          + (botId ? '&botId=' + encodeURIComponent(botId) : '');
+        store.api(path).then(result => {
+          if (id !== generation.current) return;
+          setData(result?.available ? result : null);
+          setError(old => result?.available ? (old === 'read' ? '' : old) : 'read');
+        }).catch(() => {
+          if (id === generation.current) { setData(null); setError('read'); }
+        });
+        return () => { ++generation.current; };
+      }, [store, stamp, refresh]);
+      const save = async (profile, change) => {
+        if (busy) return;
+        setBusy(true);
+        setError('');
+        try {
+          const result = await store.api(url, { method: 'POST', body: {
+            area: 'initiative', botId: profile.botId, version: profile.version, ...change,
+          } });
+          if (!result?.saved) throw new Error();
+          if (store.setState) store.setState(prev => ({ ...prev, initiativeRevision: (prev.initiativeRevision || 0) + 1 }));
+          else setRefresh(n => n + 1);
+        } catch (e) {
+          setError(e?.status === 409 ? 'stale' : 'write');
+          setRefresh(n => n + 1);
+        } finally { setBusy(false); }
+      };
+      const status = error ? h('div', { role: 'status', className: 'di-row dots-hint' },
+        error === 'stale' ? tr('This changed. Check the latest version.', 'Данные изменились. Проверьте новую версию.')
+          : error === 'write' ? tr('Could not save your choice.', 'Не удалось сохранить выбор.')
+          : tr('Suggestions unavailable.', 'Подсказки недоступны.'),
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => { setError(''); setRefresh(n => n + 1); } },
+          tr('Refresh', 'Обновить'))) : null;
+      return { data, assignments, save, busy, tr, status };
+    }
+
+    function DotsInitiative({ store, snap, t }) {
+      const { data, save, busy, tr, status } = useDotsInitiative({ store, snap, t }, false);
+      const styles = {
+        off: tr('No suggestions', 'Без подсказок'),
+        reserved: tr('Remind · 24 h', 'Напомнить · 24 ч'),
+        balanced: tr('Flag risks · 3 days', 'Показать риски · 3 дня'),
+        assertive: tr('Anticipate · 7 days', 'Предвидеть · 7 дней'),
+        prepare: tr('Prepare a plan · 7 days', 'Подготовить план · 7 дней'),
+      };
+      return h('section', { className: 'dots-initiative' }, h('style', null, dotsInitiativeCss),
+        h('strong', null, tr('Assignment suggestions', 'Подсказки по поручениям')),
+        h('div', { className: 'dots-hint' }, tr(
+          'Choose how far ahead each Dot looks in Today. All enabled levels flag blocked work and schedules that cannot fit. No new permissions, runs or notifications.',
+          'Выберите, за сколько до срока показать подсказку в «Сегодня». На любом включённом уровне бот также отмечает препятствия и нехватку времени по расписанию. Права, запуски и уведомления не меняются.')),
+        status,
+        ...(data?.profiles || []).map(p => {
+          const name = snap.bots?.find(b => b.id === p.botId)?.name || p.botId;
+          return h('div', { key: p.botId, className: 'di-item' },
+            h('label', { className: 'di-row' }, h('strong', null, name),
+              h('select', { className: 'dots-select', value: p.style, disabled: busy,
+                onChange: ev => void save(p, { action: 'set_style', style: ev.target.value }) },
+                ...Object.entries(styles).map(([id, label]) => h('option', { key: id, value: id }, label)))),
+            p.suspended ? h('div', { className: 'dots-hint' }, tr('Suggestions paused', 'Подсказки на паузе')) : null,
+            p.style === 'off' && p.suggested ? h('div', { className: 'dots-hint' }, tr('Profile preference · ', 'Стиль в профиле · ') + styles[p.suggested])
+              : p.style === 'prepare' ? h('div', { className: 'dots-hint' }, tr(
+                'Also drafts a local timeline and review checklist on assignment updates. Nothing is sent or rescheduled.',
+                'При изменении поручения бот сам подготовит план и список для проверки на этом устройстве. Ничего не отправит и не перенесёт.'))
+              : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
+                ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
+                : tr('Also flags a tight schedule and coinciding deadlines.', 'Также показывает малый запас времени и совпадающие сроки.')) : null,
+            p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
+              type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
+              onClick: () => void save(p, { action: 'restore' }) },
+              tr('Restore hidden suggestions', 'Вернуть скрытые подсказки'))) : null);
+        }));
+    }
+
+    function dotsForecastText(card, tr, t) {
+      const when = iso => formatDateTime(iso, t);
+      switch (card.reason) {
+        case 'plan': return tr('A draft plan is ready. Check the order of steps.', 'План готов. Проверьте порядок шагов.');
+        case 'approval': return tr('Review the pending approval to unblock the next step.', 'Проверьте запрос на подтверждение. Следующий шаг ждёт вашего решения.');
+        case 'bridge': return tr('Check the local connection before the next step.', 'Для следующего шага проверьте подключение к компьютеру.');
+        case 'blocked': return tr('Review the last result before resuming the assignment.', 'Проверьте последний результат, прежде чем продолжать поручение.');
+        case 'review': return tr('All steps are ready for review. Check the result before closing.', 'Все шаги готовы к проверке. Сверьте результат перед завершением.');
+        case 'cadence': case 'tight': {
+          const last = when(card.earliestLastStepAt);
+          return tr(
+            `With ${card.remaining} steps left and ${card.cadenceMinutes} min between steps, the last can start no earlier than ${last}. `,
+            `Осталось шагов — ${card.remaining}. При интервале ${card.cadenceMinutes} мин последний начнётся не раньше ${last}. `)
+            + (card.reason === 'cadence'
+              ? tr('Check the schedule or start earlier.', 'Проверьте расписание или начните раньше.')
+              : tr('There is less than one interval to spare.', 'В запасе меньше одного интервала.'));
+        }
+        case 'overlap': return tr(`${card.concurrent} assignments share this deadline. Decide which goes first.`,
+          `Срок совпадает у ${card.concurrent} поручений. Решите, какое выполнить первым.`);
+        default: return tr(`Check the next step before the deadline. ${card.remaining} remaining.`,
+          `Проверьте следующий шаг до срока. Осталось шагов — ${card.remaining}.`);
+      }
+    }
+
+    function dotsInitiativeDraft(draft, mission, tr, t) {
+      if (!draft) return null;
+      const title = index => mission.steps?.[index]?.title || tr('Step ', 'Шаг ') + (index + 1);
+      return h('details', { className: 'dots-details' },
+        h('summary', null, tr('Draft plan and review', 'План и проверка')),
+        draft.plan.length && mission.deadlineAt ? h('div', { className: 'dots-hint' }, tr(
+          'Latest start limits at the current interval. Allow extra time for each step. The schedule has not changed.',
+          'Начать нужно раньше указанных дат при текущем интервале. Заложите время на сами шаги. Расписание не изменилось.')) : null,
+        draft.plan.length ? h('ol', null, ...draft.plan.map(row => h('li', { key: row.index },
+          title(row.index), row.beforeAt ? tr(' · before ', ' · до ') + formatDateTime(row.beforeAt, t) : null))) : null,
+        draft.review.length ? h('strong', null, tr('Check the results', 'Проверить результаты')) : null,
+        draft.review.length ? h('ul', null, ...draft.review.map(row => h('li', { key: row.index },
+          title(row.index), row.references ? tr(' · references ', ' · ссылок ') + row.references : tr(' · no links attached', ' · без ссылок')))) : null);
+    }
+
+    function DotsAnticipation(props) {
+      const { t, snap } = props;
+      const { data, assignments, save, busy, tr, status } = useDotsInitiative(props, true);
+      if (!assignments.length || (!data && !status)) return null;
+      const cards = (data?.items || []).flatMap(card => {
+        const mission = assignments.find(m => m.botId === card.botId && m.id === card.missionId && m.revision === card.revision);
+        const profile = data.profiles.find(p => p.botId === card.botId);
+        const bot = snap.bots?.find(b => b.id === card.botId);
+        if (!mission || !profile || profile.suspended || snap.pausedBots?.includes(card.botId)
+            || bot?.status !== 'active' || bot.initiative?.enabled === false || bot.channels?.desktopUi === false) return [];
+        return [h('article', { key: card.key, className: 'di-item' },
+          h('div', { className: 'di-row' }, h('strong', null, mission.title),
+            h('span', { className: 'dots-hint' }, bot.name),
+            card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t)) : null),
+          h('div', null, dotsForecastText(card, tr, t)),
+          dotsInitiativeDraft(card.draft, mission, tr, t),
+          h('div', { className: 'di-row' },
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
+              props.onOpenAssignment?.(card.missionId);
+              const row = document.getElementById('dots-assignment-' + card.missionId);
+              row?.scrollIntoView?.({ block: 'center' });
+              row?.focus?.({ preventScroll: true });
+            } }, tr('Go to assignment', 'К поручению')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
+              onClick: () => void save(profile, { action: 'hide', key: card.key }) },
+              tr('Hide until it changes', 'Скрыть до изменений'))))];
+      });
+      if (!cards.length && !status) return null;
+      return h('section', { className: 'dots-initiative dots-card' }, h('style', null, dotsInitiativeCss),
+        h('strong', { className: 'di-title' }, h(SmallIcon, { kind: 'sparkles' }), tr('Looking ahead', 'На что обратить внимание')),
+        status, ...cards);
+    }
+
+    // DeepDive drafts are local owner data. Do not copy them into the shared
+    // snapshot, chat history or localStorage. Remount all inputs on bot change.
+    function DotsDiveLearning({ store, t, botId, refreshKey }) {
+      if (!botId) return h('div', { className: 'dots-hint' },
+        dotsText(t, 'Choose a Dot to review skills.', 'Выберите бота для просмотра навыков.'));
+      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t });
+    }
+
+    function DotsDiveLibrary({ store, t, botId, refreshKey }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [skills, setSkills] = useState(null);
+      const [selected, setSelected] = useState(null);
+      const [error, setError] = useState('');
+      const seq = useRef(0);
+      const path = '/api/proactive-bots/dive';
+      const load = async () => {
+        const id = ++seq.current;
+        try {
+          const data = await store.api(path + '?skills=1&botId=' + encodeURIComponent(botId));
+          if (!Array.isArray(data?.skills)) throw new Error();
+          if (seq.current === id) { setSkills(data.skills); setError(''); }
+        } catch {
+          if (seq.current === id) setError(tr('Could not load skills.', 'Не удалось загрузить навыки.'));
+        }
+      };
+      useEffect(() => { void load(); return () => { seq.current++; }; }, [store, refreshKey]);
+      const post = async body => {
+        const data = await store.api(path, { method: 'POST', body: { ...body, botId } });
+        if (!data) throw new Error();
+        if (data.deleted || data.skill) {
+          seq.current++;
+          setSkills(all => all.filter(s => s.id !== body.id).concat(data.skill ? [data.skill] : []));
+          setSelected(data.skill?.id || null);
+          setError('');
+        }
+        return data;
+      };
+      const current = skills?.find(s => s.id === selected);
+      const status = s => !s.approved ? tr('Draft', 'Черновик') : s.cloud
+        ? tr('Approved · cloud allowed', 'Одобрен · облако разрешено')
+        : tr('Approved · local only', 'Одобрен · только локально');
+      return h('section', { className: 'dots-card', style: { overflowWrap: 'anywhere' } },
+        h('div', { className: 'dots-card-head' },
+          h('strong', { className: 'dots-card-title' }, tr('Learned skills', 'Навыки по примерам'), skills ? ' · ' + skills.length : ''),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: load }, tr('Refresh', 'Обновить'))),
+        error ? h('div', { role: 'alert', className: 'dots-hint' }, error) : null,
+        !skills ? (error ? null : h('div', { role: 'status' }, tr('Loading…', 'Загрузка…')))
+          : !skills.length ? h('div', { className: 'dots-hint' }, tr(
+            'Record a demonstration or add a step. Quoted examples become parameters. Drafts stay out of chat until approved.',
+            'Покажите задачу или добавьте шаг. Примеры в кавычках станут параметрами. Черновики не попадут в чат без одобрения.'))
+          : h('label', { className: 'dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
+            h('select', { className: 'dots-select', value: current?.id ?? '', onChange: e => setSelected(e.target.value) },
+              h('option', { value: '' }, tr('Select a skill…', 'Выберите навык…')),
+              ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · '
+                + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title)
+                + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
+        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post }) : null);
+    }
+
+    function DotsDiveSkill({ skill, status, post, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const v = skill.version;
+      const [mode, setMode] = useState('');
+      const [edit, setEdit] = useState(v);
+      const [params, setParams] = useState({});
+      const [trial, setTrial] = useState(null);
+      const [history, setHistory] = useState([]);
+      const [cloud, setCloud] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const run = async (action, extra = {}) => {
+        if (busy) return;
+        setBusy(true);
+        setError('');
+        try {
+          const response = await post({ action: 'skill.' + action, id: skill.id, revision: skill.revision, ...extra });
+          if (response.versions) { setHistory(response.versions); setMode('history'); }
+          if (response.trial) setTrial(response.trial);
+        } catch (e) {
+          setError(e?.status === 409 || e?.status === 404
+            ? tr('This skill changed. Refresh and review it again.', 'Навык изменился. Обновите список и проверьте его снова.')
+            : e?.status === 403 ? tr('Check the selected Dot and pause settings.', 'Проверьте выбранного бота и настройки паузы.')
+              : tr('Could not finish. Check the fields, parameter names and connection. Avoid sensitive data.',
+                'Не удалось завершить. Проверьте поля, имена параметров и подключение. Исключите личные данные.'));
+        } finally { setBusy(false); }
+      };
+      const btn = (label, onClick, style = '', disabled = false) => h('button',
+        { type: 'button', className: 'dots-btn dots-btn-sm ' + style, onClick, disabled: busy || disabled }, label);
+      const close = btn(tr('Cancel', 'Отмена'), () => { setError(''); setTrial(null); setParams({}); setCloud(false); setEdit(v); setMode(''); });
+      const hint = text => h('div', { className: 'dots-hint' }, text);
+      const row = (...items) => h('div', { className: 'dots-actions' }, ...items);
+      if (skill.withheld) return h(Fragment, null,
+        hint(tr('Privacy checks blocked this skill. Its contents cannot be shown or recalled.',
+          'Проверка приватности заблокировала этот навык. Просмотр и использование недоступны.')),
+        mode === 'delete' ? row(btn(tr('Delete all versions permanently', 'Удалить все версии навсегда'), () => run('delete'), 'dots-btn-danger'), close)
+          : row(skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
+            btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')),
+        error ? h('div', { role: 'alert' }, error) : null);
+      const input = (label, value, maxLength, change, key) => h('label', { className: 'dots-label', key },
+        label, h('input', { className: 'dots-input', value, maxLength, autoComplete: 'off', disabled: busy,
+          'aria-label': label, onChange: e => change(e.target.value) }));
+      const origin = {
+        mark: tr('Marked', 'Отметка'), frame: tr('Inferred', 'Гипотеза'),
+        note: tr('Note', 'Заметка'), edit: tr('Edited', 'Правка'),
+      };
+      const steps = plan => h('ol', { style: { margin: 0, paddingInlineStart: 22 } },
+        ...plan.steps.map((s, i) => h('li', { key: i, style: { marginBlock: 5 } },
+          s.app ? h('strong', null, s.app + ' · ') : null, s.text, s.origin ? hint(origin[s.origin]) : null)));
+      const plan = data => h(Fragment, null,
+        h('strong', null, data.title), hint(tr('Use when · ', 'Когда применять · ') + data.trigger), steps(data),
+        hint(tr('Expected result · ', 'Ожидаемый результат · ') + data.outcome));
+      const patchStep = (i, patch) => setEdit({ ...edit, steps: edit.steps.map((s, j) => i === j ? { ...s, ...patch } : s) });
+      const move = (i, by) => {
+        const copy = edit.steps.slice();
+        copy.splice(i + by, 0, ...copy.splice(i, 1));
+        setEdit({ ...edit, steps: copy });
+      };
+      const invalid = [edit.title, edit.trigger, edit.outcome, ...edit.steps.map(s => s.text)].some(s => !s.trim());
+      return h(Fragment, null,
+        hint([status, 'v' + v.number, skill.source === 'demo' ? tr('Demonstration', 'Демонстрация') : tr('Window', 'Окно'),
+          tr('Observations ', 'Наблюдений ') + skill.observations].join(' · ')),
+        mode === 'edit' ? h(Fragment, null,
+          hint(tr('Use {{name}} for a variable, up to 12 names. Saving creates a private draft and disables recall until approved again.',
+            'Подставляйте {{имя}} для переменных, до 12 имён. После сохранения бот сможет использовать навык только после нового одобрения.')),
+          input(tr('Title', 'Название'), edit.title, 100, title => setEdit({ ...edit, title })),
+          input(tr('Use when', 'Когда применять'), edit.trigger, 180, trigger => setEdit({ ...edit, trigger })),
+          ...edit.steps.map((s, i) => h('div', { key: i, className: 'dots-card' },
+            input(tr('App ', 'Приложение ') + (i + 1), s.app, 64, app => patchStep(i, { app })),
+            input(tr('Step ', 'Шаг ') + (i + 1), s.text, 300, text => patchStep(i, { text })),
+            row(btn(tr('Up', 'Выше'), () => move(i, -1), '', i === 0),
+              btn(tr('Down', 'Ниже'), () => move(i, 1), '', i === edit.steps.length - 1),
+              btn(tr('Remove', 'Убрать'), () => setEdit({ ...edit, steps: edit.steps.filter((_, j) => i !== j) }), '', edit.steps.length === 1)))),
+          row(btn(tr('Add step', 'Добавить шаг'), () => setEdit({ ...edit, steps: [...edit.steps, { app: '', text: '' }] }), '', edit.steps.length >= 24)),
+          input(tr('Expected result', 'Ожидаемый результат'), edit.outcome, 180, outcome => setEdit({ ...edit, outcome })),
+          row(btn(tr('Save draft', 'Сохранить черновик'), () => run('edit', { template: edit }), 'dots-btn-primary', invalid), close))
+        : mode === 'history' ? h(Fragment, null,
+          hint(tr('Up to six versions. Restoring creates an unapproved copy.', 'До шести версий. Восстановленная копия потребует одобрения.')),
+          ...history.map(prior => h('details', { key: prior.number },
+            h('summary', { style: { cursor: 'pointer' } }, 'v' + prior.number + ' · ' + prior.title),
+            plan(prior), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })))),
+          row(close))
+        : mode === 'trial' ? h(Fragment, null,
+          hint(tr('Local preview only. Use fictional inputs. Values are not saved and no actions run.',
+            'Локальный просмотр. Укажите вымышленные значения. Параметры не сохраняются, действия не выполняются.')),
+          ...v.params.map(key => input(key, Object.hasOwn(params, key) ? params[key] : '', 100,
+            value => { setTrial(null); setParams({ ...params, [key]: value }); }, key)),
+          row(btn(tr('Preview steps', 'Показать шаги'), () => run('trial', { params }), 'dots-btn-primary'), close),
+          trial ? h('div', { role: 'status' }, trial.missing.length ? hint(tr('Missing · ', 'Не заполнено · ') + trial.missing.join(', ')) : null, plan(trial)) : null)
+        : h(Fragment, null,
+          plan(v),
+          mode === 'delete' ? h(Fragment, null,
+            hint(tr('Delete this skill and all versions permanently?', 'Удалить навык и все его версии без возможности восстановления?')),
+            row(btn(tr('Delete permanently', 'Удалить навсегда'), () => run('delete'), 'dots-btn-danger'), close))
+          : mode === 'approve' ? h(Fragment, null,
+            hint(tr('Check every step. Dots can suggest this checklist in matching chats. No actions are authorized.',
+              'Проверьте каждый шаг. Бот сможет предложить инструкцию в подходящем чате. Навык не разрешает выполнять действия.')),
+            h('label', { className: 'dots-label' }, h('input', { type: 'checkbox', checked: cloud, disabled: busy, onChange: e => setCloud(e.target.checked) }),
+              tr(' Allow this version, including notes, in chats with cloud models', ' Разрешить передачу этой версии с заметками в чаты с облачными моделями')),
+            row(btn(cloud ? tr('Approve for cloud too', 'Одобрить и для облака') : tr('Approve locally', 'Одобрить локально'),
+              () => run('approve', { cloud }), 'dots-btn-primary'), close))
+          : h(Fragment, null,
+            hint(tr('Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
+              'Гипотезы основаны на видимых элементах. Отметка фиксирует момент и не подтверждает нажатие.')),
+            row(btn(tr('Dry run', 'Пробный прогон'), () => setMode('trial')),
+              btn(tr('Edit', 'Изменить'), () => setMode('edit')),
+              skill.versionCount > 1 ? btn(tr('History', 'История'), () => run('history')) : null,
+              skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke'))
+                : btn(tr('Review approval', 'К одобрению'), () => setMode('approve'), 'dots-btn-primary'),
+              btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')))),
+        error ? h('div', { role: 'alert', className: 'dots-hint' }, error) : null);
+    }
+
+    // DeepDive holds evidence in component state only. The shared store,
+    // general settings and event stream never receive a window title or frame.
+    const DIVE_API = '/api/proactive-bots/dive';
+    const diveRow = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' };
+    const diveStack = { display: 'flex', flexDirection: 'column', minWidth: 0, gap: 10 };
+    function diveOptions(bot, t) {
+      const cfg = resolveMascotConfig(bot);
+      return { language: dotsText(t, 'en', 'ru'), style: cfg.style, palette: cfg.palette.id };
+    }
+    function diveButton(label, fn, options = {}) {
+      return h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + (options.css || ''),
+        disabled: !!options.disabled, onClick: fn, title: options.title },
+        options.icon && h(SmallIcon, { kind: options.icon, size: 14 }), label);
+    }
+    function divePost(store, body) {
+      return store.api(DIVE_API, { method: 'POST', body }).then(data => {
+        if (!data) throw new Error('dive_missing');
+        return data;
+      });
+    }
+    function diveError(t, err) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      switch (err?.message || err) {
+        case 'dive_start': return tr('DeepDive could not open. Check macOS 15.2+ and Apple Command Line Tools, or try the demo.',
+          'Не удалось открыть DeepDive. Проверьте версию macOS (15.2+) и инструменты разработчика Apple или попробуйте пример.');
+        case 'dive_mac': return tr('Window sharing requires macOS 15.2 or newer.', 'Для показа окна нужна macOS 15.2 или новее.');
+        case 'private': return tr('Private information or an excluded app was detected. Recording discarded.', 'Найдены личные данные или исключённое приложение. Запись удалена.');
+        case 'capture': case 'picker': return tr('Could not read the selected window. Check sharing permissions and choose it again.',
+          'Не удалось прочитать окно. Проверьте разрешение на показ и выберите окно ещё раз.');
+        case 'cancelled': return tr('Selection cancelled.', 'Выбор отменён.');
+        case 'timeout': return tr('Session time limit reached.', 'Время сеанса истекло.');
+        case 'video': return tr('Choose a local MP4, M4V or MOV up to 15 minutes long.', 'Выберите локальный MP4, M4V или MOV длительностью до 15 минут.');
+        case 'empty': return tr('No steps captured. Mark a visible step before stopping.', 'Нет шагов. Отметьте видимый шаг перед остановкой.');
+        case 'dive_route': return tr('The model changed or is unavailable. Reopen review to verify the route.', 'Модель изменилась или недоступна. Откройте проверку заново.');
+        case 'dive_budget': return tr('The current spending limits do not allow this analysis.', 'Анализ превышает лимит расходов.');
+        case 'dive_selection': return tr('Select up to 24 short steps. Cloud vision needs a frame.', 'Выберите до 24 коротких шагов. Для облачного анализа нужен кадр.');
+        case 'dive_shorter': return tr('Select fewer steps for the on-device model.', 'Выберите меньше шагов для модели на Mac.');
+        case 'dive_analysis': return tr('The model returned no usable steps. Continue with local analysis.', 'Модель не вернула подходящие шаги. Доступен локальный разбор.');
+        case 'dive_input': return tr('Check the length and remove personal data, links and secrets.', 'Проверьте длину. Уберите личные данные, ссылки и секреты.');
+        default: return err?.status === 409
+          ? tr('Another session is open or this one expired. Check DeepDive settings.', 'Уже идёт другой сеанс или истекло время. Проверьте настройки DeepDive.')
+          : err?.status === 403 ? tr('The Dot is paused or access was denied.', 'Бот на паузе или доступ запрещён.')
+          : tr('DeepDive is unavailable. Check your connection and retry.', 'DeepDive недоступен. Проверьте подключение и повторите.');
+      }
+    }
+
+    function DotsDiveSettings({ store, snap, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const bots = (snap.bots || []).filter(b => b.status !== 'archived');
+      const [choice, setChoice] = useState(snap.selectedBotId || '');
+      const [state, setState] = useState(null);
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState('');
+      const [mode, setMode] = useState('local');
+      const [automatic, setAutomatic] = useState(false);
+      const [multiple, setMultiple] = useState(false);
+      const [exclude, setExclude] = useState('');
+      const [note, setNote] = useState('');
+      const [result, setResult] = useState(null);
+      const sequence = useRef(0);
+      const s = state?.session;
+      const bot = bots.find(b => b.id === (s?.botId || choice)) ?? bots.find(b => b.status === 'active') ?? bots[0];
+      const id = s?.botId || bot?.id;
+      const canStart = !!id && !busy && bot?.status === 'active' && !snap.settings?.globalPaused;
+      const live = s && ['picking', 'recording', 'paused', 'starting'].includes(s.phase);
+      const frozen = s?.phase === 'review';
+      const poll = async () => {
+        const n = ++sequence.current;
+        try {
+          const data = await store.api(DIVE_API);
+          if (!data) throw new Error();
+          if (n === sequence.current) setState(data);
+        } catch { if (n === sequence.current) setError(diveError(t)); }
+      };
+      useEffect(() => {
+        if (busy) return;
+        let timer, cancelled = false;
+        const next = async () => {
+          await poll();
+          if (!cancelled && s) timer = setTimeout(next, live ? 850 : 2000);
+        };
+        void next();
+        return () => { sequence.current++; cancelled = true; clearTimeout(timer); };
+      }, [store, busy, s?.id, live]);
+      const run = async (action, extra = {}) => {
+        if (busy) return;
+        sequence.current++;
+        setError('');
+        setBusy(action);
+        try {
+          const setup = ['demo', 'show', 'window', 'video'].includes(action) ? {
+            ...diveOptions(bot, t), mode, continuous: automatic, consent: automatic, multiple: mode === 'local' && multiple,
+            exclusions: exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean),
+          } : {};
+          const data = await divePost(store, { botId: id, id: s?.id, action, ...setup, ...extra });
+          if (Object.hasOwn(data, 'session')) setState(data);
+          if (action === 'note' || action === 'discard' || action === 'save') setNote('');
+          setResult(action === 'save' ? data : null);
+          if (action === 'window') setAutomatic(false);
+        } catch (e) { setError(diveError(t, e)); }
+        finally { setBusy(''); }
+      };
+      const label = {
+        idle: tr('Island open', 'Панель открыта'), starting: tr('Starting…', 'Запуск…'),
+        picking: tr('Choose a source on your Mac', 'Выберите источник на Mac'),
+        recording: tr('Recording', 'Идёт запись'), paused: tr('Paused', 'Пауза'), review: tr('Review', 'Проверка'),
+        failed: tr('Stopped', 'Остановлено'), blocked: tr('Blocked', 'Заблокировано'),
+      };
+      const btn = (title, action, icon, css = '') => diveButton(title, () => run(action), { icon, css, disabled: !!busy });
+      return h('div', { style: diveStack },
+        h('section', { className: 'dots-card' },
+          h('div', { className: 'dots-card-head' },
+            h('div', { style: diveRow }, h(BotMascotAvatar, { bot, size: 38 }),
+              h('div', null, h('strong', { className: 'dots-card-title' }, 'DeepDive'),
+                h('div', { className: 'dots-hint' }, tr('Teach a Dot by example', 'Обучение на вашем примере')))),
+            h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy,
+              'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => setChoice(e.target.value) },
+              ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id)))),
+          error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error' }, error,
+            diveButton(tr('Refresh', 'Обновить'), () => { setError(''); void poll(); })),
+          s && h('div', { role: 'status', className: 'dots-banner' },
+            h('div', { style: diveRow }, h(StatusDot, { status: s.phase === 'paused' ? 'paused' : 'active', pulse: s.phase === 'recording' }),
+              label[s.phase], s.source === 'demo' && tr(' · sample', ' · пример'),
+              s.count > 0 && tr(' · Steps ', ' · Шагов ') + s.count),
+            live && s.phase !== 'starting' && btn(tr('Stop', 'Стоп'), 'stop', 'stop', 'dots-btn-danger'),
+            !live && btn(frozen ? tr('Discard', 'Удалить запись') : tr('Hide', 'Скрыть'), 'discard', frozen ? 'trash' : 'close')),
+          s?.reason && !frozen && h('div', { className: 'dots-hint' }, diveError(t, s.reason === 'start' ? 'dive_start' : s.reason)),
+          busy && ['show','window','video'].includes(busy) && h('div', { role: 'status', className: 'dots-hint' },
+            tr('Preparing the native panel. First launch can take a minute.', 'Готовлю панель macOS. Первый запуск может занять минуту.')),
+          !state && !error && h('div', { role: 'status' }, tr('Checking availability…', 'Проверяю доступность…')),
+          state && !live && !frozen && h(Fragment, null,
+            state.supported ? h(Fragment, null,
+              h('div', { className: 'dots-card-head' },
+                h('span', { className: 'dots-label' }, tr('How to analyze', 'Где разбирать')),
+                h(Segmented, { label: tr('Processing', 'Обработка'), value: mode, onChange: setMode, options: [
+                  { value: 'local', label: tr('Mac', 'На Mac') }, { value: 'hybrid', label: tr('Hybrid', 'Гибрид') },
+                  { value: 'cloud', label: tr('Cloud', 'Облако') }] })),
+              h('div', { className: 'dots-hint' }, mode === 'local' ? tr(
+                'Apple Vision reads text on this Mac. No screenshots are saved. Only the reviewed checklist is kept.',
+                'Apple Vision читает текст на Mac. Кадры не сохраняются. Останется только проверенный список шагов.')
+                : mode === 'hybrid' ? tr('Apple Vision reads the window. Only text you select and confirm can go to the model.',
+                  'Apple Vision распознаёт окно. Модели можно отправить только выбранный и подтверждённый текст.')
+                : tr('Up to six frames stay in memory for review. Only selected images and text go to the named model after confirmation.',
+                  'До шести кадров остаются в памяти для проверки. Только выбранные кадры и текст уйдут указанной модели после подтверждения.')),
+              h('label', { className: 'dots-field dots-label' }, tr('Exclude apps and words, separated by commas', 'Исключить приложения и слова через запятую'),
+                h('input', { className: 'dots-input', value: exclude, maxLength: 300, autoComplete: 'off',
+                  placeholder: tr('For example, Calendar, Personnel', 'Например, Календарь, Кадры'), onChange: e => setExclude(e.target.value) })),
+              mode === 'local' && h('label', { style: diveRow, className: 'dots-label' },
+                h('input', { type:'checkbox', checked:multiple, disabled:!!busy, onChange:e => setMultiple(e.target.checked) }),
+                tr('Select up to six windows together. Local only.', 'Выбрать до шести окон одновременно. Только на Mac.')),
+              h('div', { className: 'dots-card-head' },
+                h('strong', { className: 'dots-card-title' }, tr('Observe changes continuously', 'Следить за изменениями непрерывно')),
+                h(Switch, { checked: automatic, onChange: setAutomatic, disabled: !!busy, label: tr('Continuous mode', 'Непрерывный режим') })),
+              h('div', { className: 'dots-hint' }, automatic
+                ? tr('Selected windows every two seconds for up to 15 min or 120 changes. Switching to another app pauses recording. Stop from the island.',
+                  'Выбранные окна каждые две секунды, до 15 минут или 120 изменений. В другом приложении включится пауза. Остановить можно с панели.')
+                : tr('Select a source and press Mark step on the island after each action. No audio or keystrokes.',
+                  'Выберите источник. После каждого действия нажимайте «Шаг» на панели. Звук и нажатия клавиш не записываются.')),
+              h('div', { style: diveRow },
+                diveButton(automatic ? tr('Record changes', 'Записать изменения') : multiple && mode === 'local' ? tr('Choose windows', 'Выбрать окна') : tr('Choose window', 'Выбрать окно'), () => run('window'),
+                  { icon: 'play', css: 'dots-btn-primary', disabled: !canStart }),
+                diveButton(tr('Video up to 15 min', 'Видео до 15 мин'), () => run('video'), { icon: 'file', disabled: !canStart }),
+                diveButton(s?.native ? tr('Update island', 'Обновить панель') : tr('Show island', 'Показать панель'), () => run('show'),
+                  { icon: 'sparkles', disabled: !canStart })))
+              : h('div', { className: 'dots-hint' }, diveError(t, 'dive_mac')),
+            h('div', { className: 'dots-card-head' },
+              h('span', { className: 'dots-hint' }, tr('Try a sample without screen access.', 'Можно попробовать без доступа к экрану.')),
+              diveButton(tr('Try sample', 'Открыть пример'), () => run('demo'), { disabled: !canStart }))),
+          live && s.source === 'window' && ['recording','paused'].includes(s.phase) && h(Fragment, null,
+            h('div', { style: diveRow },
+              s.phase === 'recording' ? btn(tr('Mark step', 'Отметить шаг'), 'mark', 'plus', 'dots-btn-primary') : null,
+              s.phase === 'recording' ? btn(tr('Pause', 'Пауза'), 'pause', 'pause') : btn(tr('Resume', 'Продолжить'), 'resume', 'play')),
+            h('label', { className: 'dots-field dots-label' }, tr('Explain a step', 'Поясните шаг'),
+              h('input', { className: 'dots-input', value: note, maxLength: 300, autoComplete: 'off',
+                onChange: e => setNote(e.target.value), placeholder: tr('Filter the “June” report', 'Отфильтровать отчёт за «июнь»') })),
+            diveButton(tr('Add note', 'Добавить пояснение'), () => run('note', { note }), { disabled: !!busy || !note.trim() })),
+          frozen && (s.source === 'snapshot'
+            ? h('div', { className: 'dots-hint' }, tr('Review in chat or call. No data has been sent yet.', 'Проверьте в чате или звонке. Данные ещё не отправлены.'))
+            : h(DotsDiveReview, { key: s.id, session: s, t, store, busy, onSave: args => run('save', args) })),
+          result && h('div', { role: 'status', className: 'dots-banner dots-banner-success' },
+            tr('Drafts created or matched', 'Добавлено или найдено черновиков') + ' · ' + (result.drafts + result.updated),
+            result.ignored > 0 ? tr('Skipped', 'Пропущено') + ' · ' + result.ignored : null)),
+        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: result }));
+    }
+
+    function DotsDiveReview({ store, t, session, busy, onSave }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [data, setData] = useState(null);
+      const [selected, setSelected] = useState([]);
+      const [error, setError] = useState('');
+      const [notes, setNotes] = useState('');
+      const [consent, setConsent] = useState(false);
+      const [analyzing, setAnalyzing] = useState(false);
+      const [attempt, setAttempt] = useState(0);
+      const [photo, setPhoto] = useState(null);
+      const viewer = useRef(null);
+      const expiresAt = session.expiresAt;
+      const expired = () => expiresAt && Date.now() >= expiresAt;
+      useEffect(() => {
+        if (photo !== null && !viewer.current?.open) viewer.current?.showModal?.();
+      }, [photo]);
+      useEffect(() => {
+        if (!expiresAt) return;
+        // An offline app can stop receiving owner-status updates. Drop cached
+        // text and frames on the same deadline even if polling fails.
+        const timer = setTimeout(() => {
+          setPhoto(null);
+          setData(null);
+          setNotes('');
+          setSelected([]);
+          setConsent(false);
+          setError(tr('Review expired. Start a new recording.', 'Время проверки истекло. Начните новую запись.'));
+        }, Math.max(0, expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [expiresAt]);
+      const post = (action, extra) => divePost(store, { action, botId: session.botId, id: session.id, ...extra });
+      useEffect(() => {
+        let open = true;
+        post('review').then(response => {
+          if (!open || expired()) return;
+          setPhoto(null);
+          setData(response);
+          setSelected(session.mode === 'local' ? response.events.map((_, i) => i) : []);
+          setConsent(false);
+          setError('');
+        }, e => { if (open) setError(diveError(t, e)); });
+        return () => { open = false; };
+      }, [store, session.id, attempt]);
+      const analyze = async () => {
+        if (analyzing || expired() || (!consent && !data.onDevice)) return;
+        setAnalyzing(true);
+        setError('');
+        try {
+          const result = await post('analyze', { route: data.route, consent: true, selected });
+          if (!expired()) setNotes(prev => [prev.trim(), ...result.notes].filter(Boolean).join('\n'));
+        } catch (e) { setError(diveError(t, e)); }
+        finally { setConsent(false); setAnalyzing(false); }
+      };
+      const extra = notes.split('\n').map(line => line.trim()).filter(Boolean);
+      const choose = next => { setSelected(next.sort((a, b) => a - b)); setConsent(false); };
+      const photos = selected.filter(i => data?.events[i].jpeg).length;
+      const isCloud = session.mode === 'cloud';
+      const clock = event => {
+        const sec = Math.max(0, Math.floor((event.atMs || 0) / 1000));
+        return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+      };
+      const selectionHint = selected.length > 24 ? tr('Select up to 24 short steps for the model.', 'Для модели выберите до 24 коротких шагов.')
+        : isCloud && !photos ? tr('Select at least one step with a frame, or create a local draft.',
+          'Отметьте хотя бы один шаг с кадром или создайте локальный черновик.')
+        : !selected.length ? tr('Select the steps you want to share.', 'Отметьте шаги, которые хотите отправить.') : '';
+      const image = photo !== null && data?.events[photo]?.jpeg;
+      const closeViewer = () => { viewer.current?.close?.(); setPhoto(null); };
+      const alt = tr('Selected window frame', 'Кадр выбранного окна');
+      return h('div', { style: diveStack },
+        error && h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error,
+          diveButton(tr('Reload', 'Обновить'), () => setAttempt(n => n + 1))),
+        !data && !error ? h('div', { role: 'status' }, tr('Loading steps…', 'Загружаю шаги…')) : null,
+        data && h(Fragment, null,
+          h('div', { className: 'dots-card-head' },
+            h('strong', { className: 'dots-card-title' }, tr('Review steps', 'Проверьте шаги'), ' · ', selected.length, '/', data.events.length),
+            diveButton(selected.length ? tr('Clear selection', 'Снять выбор') : tr('Select all', 'Выбрать всё'),
+              () => choose(selected.length ? [] : data.events.map((_, i) => i)), { disabled: analyzing })),
+          h('div', { className: 'dots-hint' }, tr(
+            'Remove private or irrelevant steps. The original evidence expires in 10 minutes and is discarded on save.',
+            'Исключите личное и лишнее. Исходные данные удалятся при сохранении или через 10 минут.')),
+          h('div', { style: { ...diveStack, maxHeight: 360, overflowY: 'auto', padding: 2 } },
+            ...data.events.map((event, i) => h('div', { key: i, className: 'dots-banner', style: { flex: 'none', alignItems: 'start' } },
+              h('div', { style: { ...diveStack, flex: 1, overflowWrap: 'anywhere' } },
+                h('label', { style: { ...diveRow, flexWrap: 'nowrap', alignItems: 'start', cursor: 'pointer' } },
+                  h('input', { type: 'checkbox', disabled: analyzing, checked: selected.includes(i),
+                    onChange: e => choose(e.target.checked ? [...selected, i] : selected.filter(j => j !== i)) }),
+                  h('span', { style: { flex:1, minWidth:0 } },
+                    h('strong', null, (i + 1) + '. ', event.app, ' ', event.kind === 'mark' ? tr('· marked', '· отметка') : ''),
+                    h('span', { className:'dots-hint', style:{ fontVariantNumeric:'tabular-nums' } }, ' · ', clock(event)),
+                    h('span', { style:{ display:'block' } }, event.note || event.labels.join(' · ') || tr('No readable text', 'Без текста')))),
+                event.jpeg && h('button', { type:'button', 'aria-haspopup':'dialog', onClick:() => setPhoto(i),
+                  style: { ...diveStack, cursor:'zoom-in', color:'inherit', border:0, background:'transparent', padding:0, alignItems:'center' } },
+                  h('img', { alt, src:'data:image/jpeg;base64,' + event.jpeg, draggable:false,
+                    style:{ display:'block', maxWidth:'100%', maxHeight:175, borderRadius:6 } }),
+                  tr('Inspect full frame', 'Посмотреть кадр целиком')))))),
+          image && h('dialog', { ref:viewer, className:'dots-card', 'aria-label':alt, onCancel:e => { e.preventDefault(); closeViewer(); },
+            style:{ margin:'auto', color:'var(--dsw-alias-label-primary)', background:'var(--dsw-alias-bg-base)',
+              maxWidth:'92vw', maxHeight:'90vh', boxShadow:'0 10px 60px #0004' } },
+            h('div', { className:'dots-card-head' },
+              h('strong', null, alt + ' · ' + clock(data.events[photo])),
+              diveButton(tr('Close preview', 'Закрыть просмотр'), closeViewer)),
+            h('div', { tabIndex:0, style:{ overflow:'auto', maxWidth:'85vw', maxHeight:'72vh' } },
+              h('img', { alt, src:'data:image/jpeg;base64,' + image, draggable:false, style:{ display:'block', maxWidth:'none', width:'auto' } }))),
+          data.onDevice && diveButton(analyzing ? tr('Analyzing…', 'Разбираю…') :
+            tr('Suggest steps on this Mac with Apple Intelligence', 'Предложить шаги на Mac с Apple Intelligence'), analyze,
+            { icon:'cpu', disabled: busy || analyzing || !selected.length }),
+          session.mode !== 'local' && (data.route ? h('div', { style: diveStack },
+            selectionHint && h('div', { className:'dots-hint', role:'status' }, selectionHint),
+            h('label', { style: { ...diveRow, flexWrap: 'nowrap', fontSize: 12, overflowWrap: 'anywhere' } },
+              h('input', { type: 'checkbox', checked: consent, disabled: analyzing || !!selectionHint, onChange: e => setConsent(e.target.checked) }),
+              tr('Send selected text', 'Отправить выбранный текст') + (isCloud ? tr(' and frames', ' и кадры') + ' (' + photos + ')' : '') +
+                tr(' once to ', ' один раз в ') + data.route + tr('. Model usage may be billed.', '. Возможны расходы.')),
+            diveButton(analyzing ? tr('Analyzing…', 'Разбираю…') : tr('Suggest steps with model', 'Предложить шаги с помощью модели'), analyze,
+              { icon: 'cloud', disabled: busy || analyzing || !consent || !!selectionHint }))
+            : h('div', { className: 'dots-hint' }, tr('No compatible direct model. Local review is still available.',
+              'Нет подходящей модели с прямым доступом. Шаги можно разобрать на Mac.'))),
+          h('label', { className: 'dots-field dots-label' },
+            tr('Extra steps or model suggestions. Edit before saving, one step per line.', 'Пояснения и подсказки модели. Исправьте до сохранения, по шагу на строку.'),
+            h('textarea', { className: 'dots-textarea', rows: 3, value: notes, maxLength: 7200, autoComplete: 'off',
+              placeholder: tr('Check the “June” total', 'Проверить итог за «июнь»'), onChange: e => setNotes(e.target.value) })),
+          diveButton(tr('Create local draft', 'Создать локальный черновик'), () => onSave({ selected, notes: extra }),
+            { disabled: busy || analyzing || !(selected.length + extra.length), icon: 'check', css: 'dots-btn-primary' })));
+    }
+
+    function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const voice = destination === 'voice';
+      const [open, setOpen] = useState(voice);
+      const [step, setStep] = useState('idle');
+      const [excerpt, setExcerpt] = useState('');
+      const [cloud, setCloud] = useState(false);
+      const [error, setError] = useState('');
+      const dialog = useRef(null);
+      const active = useRef(null);
+      const epoch = useRef(0);
+      const title = tr('Share one window', 'Показать одно окно');
+      const discard = () => {
+        epoch.current++;
+        const session = active.current;
+        active.current = null;
+        if (session) void divePost(store, { action:'discard', id:session.id, botId:session.botId }).catch(() => {});
+      };
+      const reset = () => {
+        discard();
+        setExcerpt(''); setCloud(false); setStep('idle'); setError('');
+        if (!voice) setOpen(false);
+      };
+      useEffect(() => {
+        if (open && !voice && !dialog.current?.open) dialog.current?.showModal?.();
+        return discard;
+      }, [open, botId, destination]);
+      useEffect(() => {
+        setExcerpt(''); setCloud(false); setStep('idle'); setError('');
+      }, [botId]);
+      useEffect(() => {
+        if (step !== 'review' || !active.current?.expiresAt) return;
+        const timer = setTimeout(() => {
+          discard();
+          setExcerpt('');
+          setCloud(false);
+          setStep('idle');
+          setError(diveError(t, 'timeout'));
+        }, Math.max(0, active.current.expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [step, botId]);
+      const start = async () => {
+        const generation = ++epoch.current;
+        setError('');
+        setStep('waiting');
+        try {
+          const bot = snap.bots?.find(b => b.id === botId) || { id: botId };
+          const data = await divePost(store, { action:'snapshot', botId, ...diveOptions(bot, t) });
+          const session = data.session;
+          if (!session?.id || generation !== epoch.current) {
+            if (session?.id) void divePost(store, { action:'discard', botId, id:session.id }).catch(() => {});
+            return;
+          }
+          active.current = session;
+          let view = session;
+          while (generation === epoch.current && ['starting', 'picking', 'recording'].includes(view?.phase) && view.id === session.id) {
+            await new Promise(resolve => setTimeout(resolve, 600));
+            if (generation !== epoch.current) return;
+            view = (await store.api(DIVE_API))?.session;
+          }
+          if (generation !== epoch.current) return;
+          if (!view || view.id !== session.id || view.phase !== 'review') throw new Error(view?.reason || 'capture');
+          const result = await divePost(store, { action:'review', id:session.id, botId });
+          if (generation !== epoch.current) return;
+          active.current = result.session;
+          const text = result.events.flatMap(e => e.labels).join('\n').slice(0, 1500);
+          if (!text.trim()) throw new Error('empty');
+          setExcerpt(text);
+          setStep('review');
+        } catch (e) {
+          if (epoch.current !== generation) return;
+          discard();
+          setError(diveError(t, e));
+          setStep('idle');
+        }
+      };
+      const send = async () => {
+        const session = active.current;
+        if (!session || !excerpt.trim() || (voice && !cloud)) return;
+        const generation = epoch.current;
+        setError('');
+        setStep('sending');
+        try {
+          const prompt = excerpt.trim();
+          const response = await divePost(store, { action:'share', destination, prompt, botId, id:session.id, localOnly:!cloud, cloudConsent:cloud });
+          if (epoch.current !== generation || !response.shareId) return;
+          active.current = null;
+          const result = await onShare(prompt, { shareId:response.shareId, localOnly:!cloud });
+          if (result === false || result?.ok === false) throw new Error();
+          if (epoch.current === generation) reset();
+        } catch (e) {
+          if (epoch.current !== generation) return;
+          setStep(active.current ? 'review' : 'idle');
+          setError(active.current ? diveError(t, e) : tr('Delivery failed. Check the selected model and retry.', 'Не удалось отправить. Проверьте модель и повторите.'));
+        }
+      };
+      const content = h('div', { style: diveStack },
+        h('div', { className: 'dots-card-head' },
+          h('strong', { className: 'dots-card-title' }, title),
+          (!voice || step !== 'idle') && diveButton(tr('Cancel', 'Отмена'), reset, { disabled: step === 'sending' })),
+        h('div', { className: 'dots-hint' }, tr('One frame is read on this Mac. Review the text before sending. No image is shared.',
+          'Один кадр распознаётся на Mac. Проверьте текст перед отправкой. Картинка не отправляется.')),
+        error && h('div', { role:'alert', className:'dots-banner dots-banner-error' }, error),
+        step === 'idle' ? diveButton(tr('Choose window', 'Выбрать окно'), start, { css:'dots-btn-primary', disabled: !botId }) :
+        step === 'waiting' || step === 'sending' ? h('div', { role:'status' }, step === 'waiting'
+          ? tr('Choose the window on your Mac and wait for recognition…', 'Выберите окно на Mac и дождитесь распознавания…')
+          : tr('Sending…', 'Отправляю…')) : h(Fragment, null,
+          h('label', { className:'dots-field dots-label' }, tr('Review text · ', 'Проверьте текст · ') + excerpt.length + '/1500',
+            h('textarea', { className:'dots-textarea', value:excerpt, maxLength:1500, rows:6,
+              autoComplete:'off', onChange:e => { setExcerpt(e.target.value); setCloud(false); } })),
+          h('label', { style:{ ...diveRow, flexWrap:'nowrap', fontSize:12 } },
+            h('input', { type:'checkbox', checked:cloud, onChange:e => setCloud(e.target.checked) }),
+            voice ? tr('Allow this text in call history and cloud processing, including speech.', 'Разрешаю добавить текст в историю звонка и обработать в облаке, в том числе для озвучки.')
+              : tr('Allow cloud model for this text. Otherwise use a local model only.', 'Разрешаю облачную модель для этого текста. Без согласия доступна только локальная модель.')),
+          diveButton(voice ? tr('Send to call', 'Отправить в звонок') : tr('Send to chat', 'Отправить в чат'), send,
+            { css:'dots-btn-primary', disabled: !excerpt.trim() || (voice && !cloud) })));
+      if (voice) return content;
+      return h(Fragment, null,
+        h('button', { type:'button', className:'dots-bare-icon', title, 'aria-label':title, 'aria-haspopup':'dialog', onClick:() => setOpen(true) },
+          h('svg', { width:17, height:17, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:1.75, strokeLinecap:'round', strokeLinejoin:'round', 'aria-hidden':true },
+            h('rect', { x:2, y:3, width:20, height:15, rx:3 }), h('path', { d:'M7 21h10M12 18v3M12 14V7m-3 3 3-3 3 3' }))),
+        open && h('dialog', { ref:dialog, className:'dots-card', 'aria-label':title, onCancel:e => { e.preventDefault(); reset(); },
+          style:{ margin:'auto', color:'var(--dsw-alias-label-primary)', background:'var(--dsw-alias-bg-base)', width:'min(440px,92vw)', maxHeight:'85vh', boxShadow:'0 10px 60px #0004' } }, content));
+    }
+
+function DotsPerformanceSettings({ store, t }) {
+      const [data, setData] = useState(null);
+      const [state, setState] = useState('loading');
+      const [tick, setTick] = useState(0);
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const locale = detectLocaleLang(t);
+      const fmt = n => Number(n).toLocaleString(locale);
+      const ms = n => n == null ? '—' : n < 1000 ? fmt(Math.round(n)) + tr(' ms', ' мс')
+        : (n / 1000).toLocaleString(locale, { maximumFractionDigits: 2 }) + tr(' s', ' с');
+      useEffect(() => {
+        let alive = true;
+        setState('loading');
+        store.api('/api/proactive-bots/performance').then(result => {
+          if (!alive) return;
+          setData(result);
+          setState('ready');
+        }, () => { if (alive) setState('error'); });
+        return () => { alive = false; };
+      }, [store, tick]);
+      const rows = [
+        [tr('First update', 'Первый отклик'), data?.chat?.feedback],
+        [tr('Short answer', 'Короткий ответ'), data?.chat?.direct],
+        [tr('Full answer', 'Развёрнутый ответ'), data?.chat?.worker],
+        [tr('Local card', 'Карточка без модели'), data?.timings?.local],
+        [tr('Generated card', 'Карточка от модели'), data?.timings?.form],
+        [tr('First model text', 'Первый текст от модели'), data?.timings?.firstText],
+        [tr('Longest quiet interval', 'Пауза между обновлениями'), data?.timings?.silence],
+      ];
+      const parallel = [
+        [tr('Planner to launch', 'План и запуск'), data?.timings?.handoff],
+        [tr('Waiting for a slot', 'Ожидание исполнителя'), data?.timings?.queue],
+        [tr('Work on one subtask', 'Выполнение подзадачи'), data?.timings?.lane],
+        [tr('Combining findings', 'Сборка ответа'), data?.timings?.synthesis],
+        [tr('Parallel job, end to end', 'Вся задача целиком'), data?.timings?.research],
+      ];
+      const titles = {
+        reflex: tr('Quick reply', 'Быстрый ответ'), worker: tr('Main request', 'Основной запрос'),
+        form: tr('Card', 'Генерация карточки'), cardReply: tr('Selection', 'Ответ на выбор'),
+        lane: tr('Subtask', 'Подзадача'), synthesis: tr('Synthesis', 'Общий ответ'),
+        verification: tr('Verification', 'Проверка'), triage: tr('Triage', 'Оценка события'),
+        review: tr('Learning review', 'Проверка памяти'),
+      };
+      const cols = data?.byRole ?? [];
+      const sum = key => cols.reduce((n, r) => n + (r[key] ?? 0), 0);
+      const headline = (label, value, note) => h('div', { className: 'dp-value' },
+        h('span', null, label), h('strong', null, value), h('small', null, note));
+      const section = (name, children) => h('section', { className: 'dots-card dp-sheet' },
+        h('h3', { className: 'dots-card-title' }, name), ...children);
+      const stage = ([label, entry]) => {
+        if (!entry) return null;
+        const total = (entry.count || 0) + (entry.failed || 0);
+        const ratio = total ? Math.round(entry.withinTarget / total * 100) : null;
+        return h('div', { key: label, className: 'dp-row' },
+          h('div', { className: 'dp-name' }, label, h('small', null, tr('Goal ', 'Цель ') + ms(entry.targetMs))),
+          total ? h('div', { className: 'dp-chart' },
+            h('div', { className: 'dp-track', 'aria-hidden': true },
+              h('i', { style: { width: ratio + '%', background: ratio < 90 ? 'var(--dsw-alias-label-secondary)' : 'var(--dots-accent-text)' } })),
+            h('small', null, tr('Within target ', 'В срок ') + entry.withinTarget + '/' + total))
+            : h('small', null, tr('No samples', 'Нет замеров')),
+          h('div', { className: 'dp-end' }, ms(entry.p50Ms), h('small', null, 'P95 ' + ms(entry.p95Ms))));
+      };
+      const feedback = data?.chat?.feedback;
+      const heading = h('div', { className: 'dp-head' },
+        h('strong', { className: 'dots-card-title' }, tr('This session', 'Текущий сеанс')),
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: state === 'loading',
+          onClick: () => setTick(n => n + 1) }, h(SmallIcon, { kind: 'refresh' }), tr('Refresh', 'Обновить')));
+      return h('div', { className: 'dots-perf' },
+        h('style', null, `
+          .dots-perf {display:grid;min-width:0;gap:12px;line-height:1.45;font-variant-numeric:tabular-nums;container-type:inline-size}
+          .dots-perf .dp-head {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px}
+          .dots-perf .dp-sheet {display:grid;gap:10px;min-width:0}
+          .dots-perf .dp-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+          .dots-perf .dp-value {display:grid;gap:3px;align-content:start;overflow-wrap:anywhere;font-size:12px}
+          .dots-perf .dp-value strong {font-size:clamp(17px,4.7cqi,23px);line-height:1.22;letter-spacing:-.03em}
+          .dots-perf small {display:block;color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:400}
+          .dots-perf .dp-row {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(65px,.65fr);align-items:center;gap:9px;font-size:12.5px;font-weight:550;min-width:0;overflow-wrap:anywhere}
+          .dots-perf .dp-row + .dp-row {border-block-start:1px solid var(--dsw-alias-border-l1);padding-block-start:10px}
+          .dots-perf .dp-chart {display:grid;gap:4px;min-width:0}
+          .dots-perf .dp-track {height:4px;border-radius:4px;background:var(--dsw-alias-border-l1);overflow:hidden}
+          .dots-perf .dp-track i {display:block;border-radius:4px;height:4px}
+          .dots-perf .dp-end {text-align:end}
+          .dots-perf .dp-end small {white-space:nowrap}
+          .dots-perf .dp-copy {font-size:12px;color:var(--dsw-alias-label-secondary)}
+          @container (max-width:370px) {
+            .dots-perf .dp-row {grid-template-columns:minmax(0,1fr) auto;gap:5px 9px}
+            .dots-perf .dp-chart {grid-area:2/1/3/3;display:flex;align-items:center;gap:8px}
+            .dots-perf .dp-track {flex:1}
+            .dots-perf .dp-end {grid-column:2;grid-row:1}
+            .dots-perf .dp-grid {grid-template-columns:1fr}
+            .dots-perf .dp-value {grid-template-columns:1fr auto;align-items:center}
+            .dots-perf .dp-value small {grid-column:1/-1}
+          }
+        `),
+        heading,
+        state === 'error' && h('div', { role: 'alert', className: 'dots-hint' },
+          tr('Could not refresh the measurements.', 'Не получилось обновить замеры.')),
+        state === 'loading' && !data && h('div', { role: 'status' }, tr('Reading timings…', 'Загружаю замеры…')),
+        data && h('div', { className: 'dots-card dp-sheet' },
+          h('div', { className: 'dp-grid' },
+            headline(tr('First update', 'Первый отклик'), ms(feedback?.p50Ms),
+              tr('median of ', 'медиана по замерам · ') + fmt(feedback?.count ?? 0)),
+            headline(tr('Local cards', 'Локальные карточки'), fmt(data.timings.local?.count ?? 0),
+              tr('without a model call', 'без вызова модели')),
+            headline(tr('Cache reads', 'Из кэша'), sum('reported') ? fmt(sum('cached')) : '—',
+              sum('reported') ? tr('tokens, reported calls · ', 'токены, замеров · ') + fmt(sum('reported')) : tr('no provider data', 'нет данных провайдера'))),
+          h('div', { className: 'dp-copy' }, !feedback?.count && !cols.length && !data.timings.local?.count
+            ? tr('Send a message or try /poll to start measuring.', 'Отправьте сообщение или попробуйте /опрос, чтобы получить первые замеры.')
+            : tr('Chat errors · ', 'Ошибки в чате · ') + data.chat.failed + tr('   Fast path timeouts · ', '   Таймауты быстрого ответа · ') + data.chat.timedOut)),
+        data && section(tr('Chat & cards', 'Чат и карточки'), rows.map(stage)),
+        data && section(tr('Parallel work', 'Параллельная работа'), parallel.map(stage)),
+        data?.browser?.maxTasks > 0 && section(tr('Background browser', 'Фоновый браузер'), [
+          h('div', { className: 'dp-grid' },
+            headline('CPU', data.browser.cpuPercent == null ? '—' : data.browser.cpuPercent + '%',
+              tr('threshold ', 'порог ') + data.browser.cpuLimitPercent + '%'),
+            headline(tr('Memory', 'Память'), data.browser.rssMiB == null ? '—' : fmt(data.browser.rssMiB) + tr(' MiB', ' МиБ'),
+              tr('threshold ', 'порог ') + fmt(data.browser.rssLimitMiB) + tr(' MiB', ' МиБ')),
+            headline(tr('Task limit', 'Лимит задач'), data.browser.maxTasks, tr('in parallel', 'одновременно'))),
+          h('small', null, data.browser.cooldownSeconds > 0
+            ? tr('Paused after sustained load for ', 'Пауза после длительной нагрузки · ') + ms(data.browser.cooldownSeconds * 1000)
+            : tr('Only the Dots background browser is sampled while active. Persistent excess pauses it.',
+              'Замеры идут во время работы фонового браузера Dots. Если нагрузка долго превышает порог, он приостанавливается.')),
+        ]),
+        cols.length > 0 && section(tr('Where tokens went', 'Расход токенов'), [
+          h('div', { className: 'dp-copy' }, tr('Token usage from the model provider. A dash means it was not reported.',
+            'Показаны данные провайдера. Прочерк означает, что он не передал значение.')),
+          ...cols.map(r => h('div', { key: r.role, className: 'dp-row' },
+            h('div', { className: 'dp-name' }, titles[r.role],
+              h('small', null, tr('Calls ', 'Вызовов ') + r.count + (r.failed ? tr(' · errors ', ' · ошибок ') + r.failed : ''))),
+            h('div', null, r.measured ? fmt(r.input) + ' / ' + fmt(r.output) : '—',
+              h('small', null, tr('input / output', 'вход / выход'))),
+            h('div', { className: 'dp-end' }, r.reported ? fmt(r.cached) : '—',
+              h('small', null, tr('cached', 'из кэша'))))),
+          h('small', null, tr('Shortened optional context · ', 'Запросы с сокращённым контекстом · ') + sum('clipped')),
+        ]),
+        data && h('div', { className: 'dp-copy' }, tr(
+          'Local goals cover the last 128 samples per track until restart. The median is the typical successful time. P95 covers 95% of successes. Small samples vary. The first update can be a status, the first model text is measured separately. No message content is recorded here.',
+          'Цели заданы в Dots. Храним до 128 замеров на группу до перезапуска, без текста сообщений. Справа указаны медиана и время, за которое завершились 95% успешных запросов. При малом числе замеров значения нестабильны. Первым откликом может быть статус. Текст от модели замеряется отдельно.')));
+    }
+
+    function dotsPresetSchedule(item, t) {
+      const first = item.triggers?.[0];
+      if (!first) return '';
+      const tr = (en, ru) => dotsText(t, en, ru);
+      if (first.kind === 'heartbeat' && first.heartbeat?.baseIntervalMs) {
+        return tr('Adaptive checks, every ', 'Плавающий интервал, от ') +
+          Math.round(first.heartbeat.baseIntervalMs / 60000) + tr(' min initially', ' мин в начале');
+      }
+      const [, minute, hour, day] = /^(\d{1,2}) (\d{1,2}) \* \* (\*|0)$/.exec(first.cron?.expression || '') || [];
+      return day ? (day === '*' ? tr('Daily', 'Ежедневно') : tr('Sundays', 'По воскресеньям')) +
+        ' · ' + hour.padStart(2, '0') + ':' + minute.padStart(2, '0') : '';
+    }
+
+    function DotsPresetPicker({ store, snap, t, busy, onCreate }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [selected, setSelected] = useState(null);
+      const [brief, setBrief] = useState('');
+      const [format, setFormat] = useState('concise');
+      const [language, setLanguage] = useState(tr('en', 'ru'));
+      const [schedule, setSchedule] = useState('manual');
+      const [localTime, setTime] = useState('09:00');
+      const [name, setName] = useState('');
+      const [query, setQuery] = useState('');
+      const title = useRef(null);
+      const filter = useRef(null);
+      const template = snap.templates.find(item => item.id === selected);
+      const localized = (item, key) => tr(item[key] || '', item[key + 'Ru'] || item[key] || '');
+      const zone = snap.settings?.defaultTimezone || 'UTC';
+      useEffect(() => {
+        if (selected) title.current?.focus?.();
+        else filter.current?.focus?.();
+      }, [selected]);
+      const open = item => {
+        setSelected(item.id);
+        setName(localized(item, 'name'));
+        setBrief('');
+        setSchedule('manual');
+        setFormat('concise');
+        setLanguage(tr('en', 'ru'));
+        setTime('09:00');
+      };
+      if (!template) {
+        const words = query.toLowerCase().trim().split(/\s+/);
+        const matching = snap.templates.filter(item => {
+          const content = [item.name, item.nameRu, item.outcome, item.outcomeRu, item.description, item.descriptionRu].join(' ').toLowerCase();
+          return words.every(word => content.includes(word));
+        });
+        return h('div', { className: 'dots-presets' },
+          h('input', { type: 'search', ref: filter, className: 'dots-input', value: query,
+            placeholder: tr('Find a bot by task', 'Найти бота по задаче'), 'aria-label': tr('Search presets', 'Поиск по шаблонам'),
+            onChange: e => setQuery(e.target.value) }),
+          !snap.templates.length && h('button', { type: 'button', className: 'dots-btn',
+            disabled: snap.loading, onClick: () => void store.loadTemplates().catch(() => store.showToast(
+              tr('Could not load presets.', 'Не удалось загрузить шаблоны.'), 'error')) },
+            snap.loading ? tr('Loading…', 'Загрузка…') : tr('Reload presets', 'Обновить шаблоны')),
+          !matching.length && Boolean(snap.templates.length) && h('span', { className: 'dots-hint', role: 'status' },
+            tr('No matches. Try a shorter search or create your own bot.', 'Ничего не нашлось. Сократите запрос или создайте своего бота.')),
+          h('div', { className: 'dots-presets-grid' }, ...matching.map(item => h('button', {
+            key: item.id, type: 'button', className: 'dots-preset-card', 'data-preset': item.id,
+            onClick: () => open(item), disabled: busy,
+          }, h(BotMascotAvatar, { seed: item.id, size: 36 }),
+          h('span', null, h('strong', null, localized(item, 'name')),
+            h('span', null, localized(item, 'outcome') || localized(item, 'description'))),
+          h(SmallIcon, { kind: 'chevron-right' })))));
+      }
+      const scheduleLabel = dotsPresetSchedule(template, t);
+      const timed = ['weekly', 'daily', 'weekdays'].includes(schedule);
+      const field = (label, child) => h('label', { className: 'dots-field' }, h('span', null, label), child);
+      const example = localized(template, 'example');
+      const setup = localized(template, 'setup');
+      const valid = name.trim() && (!timed || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(localTime));
+      const launch = () => {
+        if (!valid || busy) return;
+        const slugs = new Set(snap.bots.filter(b => b.status !== 'archived').map(b => b.slug));
+        let slug = template.slug || template.id;
+        for (let i = 2; slugs.has(slug); i++) slug = template.id.slice(0, 40) + '-' + i;
+        onCreate(template.id, { name: name.trim(), slug, brief: brief.trim(), format, language,
+          schedule, ...(timed ? { localTime } : {}) });
+      };
+      return h('div', { className: 'dots-preset-detail' },
+        h('button', { type: 'button', className: 'dots-rpanel-back', disabled: busy, ref: title, onClick: () => setSelected(null) },
+          h(SmallIcon, { kind: 'back' }), tr('All presets', 'Все шаблоны')),
+        h('div', { className: 'dots-preset-hero' },
+          h(BotMascotAvatar, { seed: template.id, size: 52 }),
+          h('div', null, h('strong', null, localized(template, 'name')),
+            h('div', null, localized(template, 'description')),
+            setup && h('div', { className: 'dots-hint' }, setup))),
+        field(tr('Bot name', 'Имя бота'), h('input', { type: 'text', className: 'dots-input', maxLength: 80, value: name,
+          onChange: e => setName(e.target.value), disabled: busy })),
+        field(tr('What should it keep in mind?', 'Что важно учитывать?'), h('textarea', {
+          className: 'dots-textarea', rows: 3, maxLength: 450, value: brief, disabled: busy,
+          onChange: e => setBrief(e.target.value), placeholder: tr('Optional details, sources or limits', 'Необязательные детали, источники или ограничения'),
+        })),
+        example && h('div', { className: 'dots-preset-example' },
+          h('span', { className: 'dots-hint' }, tr('Example', 'Пример')), h('span', null, example),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy || brief === example || (brief.length + example.length + 1 > 450),
+            onClick: () => setBrief(prev => prev ? prev + '\n' + example : example) }, tr('Use example', 'Подставить пример'))),
+        h('div', { className: 'dots-preset-controls' },
+          field(tr('Answer format', 'Формат ответа'), h('select', {
+            className: 'dots-select', value: format, disabled: busy, onChange: e => setFormat(e.target.value),
+          }, h('option', { value: 'concise' }, tr('Short answer', 'Кратко')),
+          h('option', { value: 'steps' }, tr('Step by step', 'По шагам')), h('option', { value: 'table' }, tr('Table', 'В таблице')))),
+          field(tr('Schedule', 'Расписание'), h('select', {
+            className: 'dots-select', value: schedule, disabled: busy, onChange: e => setSchedule(e.target.value),
+          }, h('option', { value: 'manual' }, tr('Only when I ask', 'Только по запросу')),
+          scheduleLabel && h('option', { value: 'preset' }, scheduleLabel),
+          h('option', { value: 'daily' }, tr('Every day', 'Каждый день')),
+          h('option', { value: 'weekdays' }, tr('Weekdays', 'По будням')),
+          h('option', { value: 'weekly' }, tr('On Mondays', 'По понедельникам')))),
+          field(tr('Reply language', 'Язык ответа'), h('select', {
+            className: 'dots-select dots-preset-language', value: language, disabled: busy, onChange: e => setLanguage(e.target.value),
+          }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский'))),
+          timed && field(tr('Start time', 'Время запуска'), h('input', {
+            type: 'time', className: 'dots-input', value: localTime, disabled: busy, onChange: e => setTime(e.target.value),
+          }))),
+        h('div', { className: 'dots-preset-actions' },
+          h('span', { className: 'dots-hint' }, schedule === 'manual'
+            ? tr('No automatic runs. Send the first message in chat.', 'Без автозапуска. Напишите первое сообщение в чате.')
+            : tr('Automatic runs enabled · ', 'Автозапуск включён · ') + zone),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-primary dots-preset-create', onClick: launch, disabled: busy || !valid },
+            busy ? tr('Creating…', 'Создаю…') : tr('Create and open chat', 'Создать и открыть чат'))));
+    }
+
+    function dotsSurfaceExamples(t) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      return [
+        { title: tr('Choose an answer', 'Выбор ответа'), code: tr('/poll How much detail? | Brief | Step by step', '/опрос Как ответить? | Кратко | По шагам') },
+        { title: tr('Demo seating plan', 'Пример схемы зала'), code: tr('/seats', '/места') },
+      ];
+    }
+
+    function DotsSurfacesSettings({ t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      return h('div', { className: 'dots-card dots-surface-help' },
+        h('h3', { className: 'dots-card-title' }, tr('Interactive cards', 'Интерактивные карточки')),
+        h('div', null, tr('Ask for clickable options or type / in a Dots chat to insert a local example. You can edit the question and answers before sending.',
+          'Попросите бота показать варианты с кнопками или введите / в чате Dots, чтобы вставить пример. Перед отправкой можно изменить вопрос и ответы.')),
+        ...dotsSurfaceExamples(t).map(({ title, code }) => h(MarkdownCodeBlock, { key: code, lang: title, code, t })),
+        h('div', { className: 'dots-hint' }, tr('Review and edit your selection before sending it. The bot receives your answer as a message. This does not reserve seats or authorize a payment.',
+          'Проверьте выбор перед отправкой. Бот получит ответ в чате. Билеты не бронируются, деньги не списываются.')));
+    }
+
+    const DOTS_PRESET_CSS = `
+.dots-modal:has(.dots-presets, .dots-preset-detail) { container: dots-preset / inline-size; }
+.dots-modal .dots-modal-head > div { flex-wrap: wrap; }
+.dots-presets, .dots-preset-detail { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.dots-presets-grid, .dots-preset-controls {
+  display: grid; gap: 10px; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+}
+.dots-preset-card, .dots-preset-hero {
+  display: flex; align-items: center; gap: 12px; min-width: 0; border-radius: 14px; font: inherit;
+  color: var(--dsw-alias-label-primary); background: var(--dots-surface-layer); border: 1px solid var(--dsw-alias-border-l1);
+  padding: 14px 12px; text-align: start; overflow-wrap: anywhere;
+}
+.dots-preset-card { cursor: pointer; }
+.dots-preset-card:hover, .dots-preset-hero {
+  background: color-mix(in srgb, var(--dots-accent) 6%, var(--dots-surface));
+  border-color: color-mix(in srgb, var(--dots-accent) 32%, var(--dsw-alias-border-l1));
+}
+.dots-preset-card > svg, .dots-preset-hero > svg { flex: none; }
+.dots-preset-card > span { display: grid; flex: 1; gap: 4px; min-width: 0; }
+.dots-preset-card > span > span { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.45; }
+.dots-preset-card strong, .dots-preset-hero strong { font-weight: 600; }
+.dots-preset-hero strong { font-size: 16px; }
+.dots-preset-detail > button { justify-self: start; }
+.dots-preset-detail .dots-textarea { min-height: 68px; resize: vertical; font: inherit; }
+.dots-preset-detail label, .dots-preset-detail select { min-width: 0; }
+.dots-preset-actions, .dots-preset-example { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.dots-preset-actions { justify-content: flex-end; border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 12px; }
+.dots-preset-actions > span, .dots-preset-example > span:nth-child(2) { flex: 1 1 185px; }
+.dots-preset-example { font-size: 12px; }
+.dots-preset-controls { grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr)); }
+.dots-preset-controls:has(input[type=time]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dots-surface-help .dots-md-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@container dots-preset (max-width: 425px) {
+  .dots-preset-controls, .dots-preset-controls:has(input[type=time]) { grid-template-columns: minmax(0, 1fr); }
+  .dots-preset-actions > button { width: 100%; }
+}
+`;
+
+    // The form is owner-only. Never put tokens, pairing codes or API errors in
+    // the Dots store, a settings draft, the clipboard or persistent browser state.
+    function DotsRemoteSettings({ store, snap, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const endpoint = '/api/proactive-bots/remote';
+      const [status, setStatus] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [warning, setWarning] = useState('');
+      const [confirming, setConfirming] = useState(false);
+      const [code, setCode] = useState('');
+      const secret = useRef(null);
+      const owner = useRef(null);
+      const bot = useRef(null);
+      const version = useRef(0);
+      const bots = (snap.bots || []).filter(item => item.status !== 'archived');
+      const issue = warning || status?.error;
+      const errors = {
+        token: tr('Check the token in BotFather.', 'Проверьте токен в BotFather.'),
+        owner: tr('Use your numeric Telegram user ID or leave it blank.', 'Укажите числовой ID своего аккаунта в Telegram или оставьте поле пустым.'),
+        pair: tr('The code expired or the account changed. Start over.', 'Код истёк или изменился аккаунт. Начните заново.'),
+        bot: tr('Choose an existing Dot.', 'Выберите доступного бота.'),
+        busy: tr('Wait for the current reply or send /cancel.', 'Дождитесь ответа или отправьте /cancel.'),
+        expired: tr('The code expired. Connect again for a new one.', 'Код истёк. Подключитесь ещё раз, чтобы получить новый.'),
+        webhook: tr('This bot already has an active webhook. Use a separate bot.', 'У этого бота активен вебхук. Создайте отдельного бота.'),
+        conflict: tr('Another service or Dots Cloud is using this bot. Disconnect it there first.', 'Этот бот уже подключён к другому сервису или Dots Cloud. Сначала отключите его там.'),
+        menu: tr('This bot already has a command menu. Use a dedicated bot.', 'У бота уже настроено меню команд. Подключите отдельного бота.'),
+        blocked: tr('Unblock the bot in Telegram and send /start.', 'Разблокируйте бота в Telegram и отправьте /start.'),
+        rate: tr('Telegram requested a pause. Dots will retry.', 'Telegram запросил паузу. Dots повторит попытку.'),
+        storage: tr('Cannot open private storage. Check permissions and other Dots instances.', 'Не удалось открыть хранилище. Проверьте права и другие запущенные копии Dots.'),
+        cleanup: tr('Access revoked. Telegram could not remove the menu. Rotate the token in BotFather.', 'Доступ отозван. Меню в Telegram осталось. Обновите токен в BotFather.'),
+      };
+      const fallback = tr('Check the connection to Dots and Telegram, then try again.', 'Проверьте связь с Dots и Telegram и повторите попытку.');
+      const refresh = async () => {
+        const revision = ++version.current;
+        try {
+          const data = await store.api(endpoint);
+          if (revision !== version.current || !data?.status) return;
+          setStatus(data.status);
+          if (data.status.ownerId || data.status.pendingOwnerId || !data.status.enabled) setCode('');
+          setWarning(current => current === 'network' ? '' : current);
+        } catch { if (revision === version.current) setWarning('network'); }
+      };
+      useEffect(() => {
+        void refresh();
+        return () => { version.current++; };
+      }, [store]);
+      useEffect(() => {
+        if (busy || !status?.enabled) return;
+        const timer = setInterval(() => { void refresh(); }, status.ownerId && status.connected ? 12000 : 2200);
+        return () => clearInterval(timer);
+      }, [busy, status?.enabled, status?.ownerId, status?.connected]);
+      const run = async action => {
+        if (busy) return;
+        const body = { action };
+        if (action === 'connect') {
+          body.token = secret.current?.value.trim();
+          if (!body.token) { setWarning('token'); secret.current?.focus(); return; }
+          body.ownerId = owner.current?.value.trim();
+          body.botId = bot.current?.value;
+          secret.current.value = '';
+        }
+        if (action === 'confirm') body.ownerId = status.pendingOwnerId;
+        if (action === 'frames') body.enabled = !status.videoFrames;
+        setBusy(true);
+        setWarning('');
+        const revision = ++version.current;
+        try {
+          const result = await store.api(endpoint, { method: 'POST', body });
+          if (revision !== version.current || !result?.status) return;
+          setCode(result.pairingCode || '');
+          setStatus(result.status);
+          setConfirming(false);
+          if (result.released === false) setWarning('cleanup');
+        } catch (error) {
+          const key = String(error?.message || '').replace(/^telegram_/, '');
+          if (revision === version.current) setWarning(Object.hasOwn(errors, key) ? key : 'request');
+        } finally { setBusy(false); }
+      };
+      const heading = (icon, text) => h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: icon }), text);
+      const hint = (...children) => h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } }, ...children);
+      const button = (label, action, kind = '') => h('button', {
+        type: 'button', className: 'dots-btn ' + kind, disabled: busy,
+        onClick: () => { if (typeof action === 'function') action(); else void run(action); },
+      }, label);
+      const link = (name, label) => h('a', { href: 'https://t.me/' + name,
+        target: '_blank', rel: 'noreferrer noopener', className: 'dots-btn dots-btn-sm' }, label, h(SmallIcon, { kind: 'external', size: 12 }));
+      const row = (...children) => h('div', { className: 'dots-actions' }, ...children);
+      const fields = { disabled: busy, className: 'dots-input', spellCheck: false, autoCapitalize: 'none', autoCorrect: 'off' };
+      const statusText = !status ? tr('Checking…', 'Проверка…')
+        : !status.enabled ? tr('Off', 'Выключен') : !status.connected ? tr('Connecting', 'Подключение')
+          : !status.ownerId ? tr('Pairing', 'Привязка') : status.running ? tr('Replying', 'Отвечает') : tr('Connected', 'Подключён');
+      const stage = status?.enabled && !status.ownerId;
+      const efforts = { off: tr('Off', 'Выключено'), none: tr('None', 'Без рассуждения'), low: tr('Low', 'Низкая'),
+        medium: tr('Medium', 'Средняя'), high: tr('High', 'Высокая'), xhigh: tr('Very high', 'Очень высокая'),
+        minimal: tr('Minimal', 'Минимальная'), max: tr('Maximum', 'Максимальная') };
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
+        h('div', { className: 'dots-card' },
+          h('div', { className: 'dots-card-head' },
+            heading('send', tr('Telegram on this computer', 'Telegram на этом компьютере')),
+            h('span', { className: 'dots-badge dots-tone-' + (issue ? 'warn' : status?.connected && !stage ? 'success' : 'neutral') },
+              issue && status?.enabled ? tr('Check connection', 'Проверьте связь') : statusText)),
+          issue ? h('div', { role: 'alert', className: 'dots-hint' }, Object.hasOwn(errors, issue) ? errors[issue] : fallback) : null,
+          !status ? button(tr('Refresh', 'Обновить'), refresh) : null,
+          status && !status.enabled ? h('div', { style: { display: 'grid', gap: 12, minWidth: 0 } },
+            hint(tr('Use a dedicated bot with an empty command menu. Dots replies in your private chat while Harness is running.',
+              'Создайте отдельного бота с пустым меню команд. Dots отвечает в личном чате, пока работает Harness.')),
+            row(link('BotFather', tr('Create a bot in BotFather', 'Создать бота в BotFather'))),
+            h('label', { className: 'dots-label' }, tr('Bot token', 'Токен бота'),
+              h('input', { ...fields, type: 'password', autoComplete: 'new-password', ref: secret, maxLength: 145,
+                placeholder: tr('Paste the token from BotFather', 'Вставьте токен от BotFather') })),
+            bots.length > 0 ? h('label', { className: 'dots-label' }, tr('First Dot', 'Первый собеседник'),
+              h('select', { className: 'dots-select', ref: bot, disabled: busy,
+                defaultValue: bots.find(item => item.id === snap.selectedBotId)?.id || bots[0].id },
+                ...bots.map(item => h('option', { key: item.id, value: item.id }, item.name || item.id)))) :
+              hint(tr('Create a Dot to receive answers.', 'Создайте бота в Dots, чтобы получать ответы.')),
+            h('details', { onToggle: event => { if (!event.currentTarget.open && owner.current) owner.current.value = ''; } },
+              h('summary', { style: { cursor: 'pointer' } }, tr('I know my Telegram user ID', 'Я знаю свой ID в Telegram')),
+              h('label', { className: 'dots-label', style: { marginTop: 8 } }, tr('Trusted user ID', 'ID доверенного аккаунта'),
+                h('input', { ...fields, autoComplete: 'off', ref: owner, inputMode: 'numeric', maxLength: 16,
+                  placeholder: tr('Optional', 'Необязательно') })),
+              hint(tr('This account gets access immediately. Leave blank to verify with a code.', 'Этот аккаунт получит доступ сразу. Оставьте поле пустым для проверки по коду.'))),
+            hint(tr('Messages and media pass through Telegram and the model services you select. Dots encrypts the token locally. Remote chat cannot execute tools.',
+              'Сообщения и вложения проходят через Telegram и выбранные сервисы моделей. Dots шифрует токен на компьютере. Вызов инструментов из этого чата отключён.')),
+            row(button(busy ? tr('Checking…', 'Проверяю…') : tr('Connect Telegram', 'Подключить Telegram'), 'connect', 'dots-btn-primary'))) : null,
+          status?.enabled ? row(status.username ? link(status.username, '@' + status.username) : null,
+            status.ownerId ? h('span', { className: 'dots-hint' }, 'ID ' + status.ownerId) : null,
+            button(tr('Refresh', 'Обновить'), refresh, 'dots-btn-ghost')) : null,
+          stage && !status.pendingOwnerId ? h('div', { role: 'status' },
+            code ? hint(tr('Send this command in your private chat with the bot within 10 minutes. Keep it private.',
+              'Отправьте команду своему боту в личном чате в течение 10 минут. Никому её не пересылайте.')) : null,
+            code ? h('code', { style: { display: 'block', marginTop: 8, userSelect: 'all', overflowWrap: 'anywhere' } }, '/start ' + code)
+              : button(tr('Get a new code', 'Получить новый код'), 'renew')) : null,
+          stage && status.pendingOwnerId ? h('div', { role: 'status' },
+            h('strong', null, tr('Confirm Telegram ID ', 'Подтвердите ID в Telegram ') + status.pendingOwnerId),
+            hint(tr('Confirm only if you just sent the code from your account.', 'Подтверждайте, только если вы сами только что отправили код.')),
+            row(button(tr('Allow this account', 'Разрешить доступ'), 'confirm', 'dots-btn-primary'))) : null,
+          status?.ownerId ? hint(tr('Send /start. Choose a Dot with /bots, a model with /model and reasoning depth with /effort. Stop a reply with /cancel.',
+            'Отправьте /start. Выберите бота через /bots, модель через /model и глубину рассуждения через /effort. Команда /cancel остановит ответ.')) : null,
+          status?.modelId ? hint([bots.find(item => item.id === status.botId)?.name,
+            status.modelId === 'auto' ? tr('Automatic', 'Авто') : status.modelId,
+            status.effort === 'auto' ? null : efforts[status.effort] || status.effort,
+            status.queued ? tr('Queued ', 'В очереди ') + status.queued : null].filter(Boolean).join(' · ')) : null,
+          status?.ownerId ? row(h(Switch, {
+            checked: status.videoFrames, disabled: busy || status.running,
+            label: tr('Include video frames', 'Анализировать кадры кружков'), onChange: () => void run('frames'),
+          }), hint(tr('Share up to two still frames per video note with the selected vision model.',
+            'Передавать до двух кадров из кружка выбранной модели с поддержкой изображений.'))) : null,
+          status?.enabled && !status.persistent ? hint(tr('This connection lasts only until Harness restarts.', 'Это подключение действует только до перезапуска Harness.')) : null,
+          status?.enabled ? (confirming ? h('div', null,
+            hint(tr('This stops replies and removes the local token. Your chat history stays.', 'Ответы остановятся. Dots удалит локальный токен. История чата сохранится.')),
+            row(button(tr('Keep connected', 'Оставить'), () => setConfirming(false)),
+              button(tr('Revoke access', 'Отозвать доступ'), 'revoke', 'dots-btn-danger-solid'))) :
+            row(status.error && status.ownerId ? button(tr('Reconnect', 'Подключить заново'), 'retry') : null,
+              button(tr('Disconnect', 'Отключить'), () => setConfirming(true), 'dots-btn-danger'))) : null),
+        h('div', { className: 'dots-card' },
+          heading('cloud', 'Dots Cloud'),
+          hint(tr('To keep chatting while the computer sleeps, run Dots Cloud on your own always-on server. It has separate models, history and billing.',
+            'Чтобы получать ответы при выключенном компьютере, запустите Dots Cloud на своём сервере. Там отдельные модели, история и расходы.')),
+          h('details', null, h('summary', { style: { cursor: 'pointer' } }, tr('How to move the bot', 'Как перенести бота')),
+            h('ol', { className: 'dots-hint', style: { paddingInlineStart: 18, display: 'grid', gap: 8 } },
+              h('li', null, tr('Save your verified numeric ID, then disconnect this bot locally. Only one service can use it at a time.',
+                'Сохраните проверенный числовой ID и отключите бота на компьютере. У одного бота может быть только один получатель обновлений.')),
+              h('li', null, tr('Store a new token in the server vault as telegram_bot_token. Set ownerId and the allowed routeIds in telegramRemote.',
+                'Сохраните новый токен в хранилище сервера как telegram_bot_token. В разделе telegramRemote укажите ownerId и разрешённые модели routeIds.')),
+              h('li', null, tr('Enable telegramRemote, start the server and send /status. The heading should say Dots Cloud.',
+                'Включите telegramRemote, запустите сервер и отправьте /status. В заголовке появится Dots Cloud.'))),
+            hint(tr('Step-by-step guide in the Dots Cloud package', 'Инструкция в пакете Dots Cloud'), ' · ', h('code', null, 'docs/telegram-remote.ru.md')))));
+    }
+
+    const DOTS_SETTINGS_CSS = `
+.dots-root .dots-preferences-scroll { padding: clamp(12px, 3cqw, 28px); padding-bottom: 0; }
+.dots-settings:has(.dots-settings-layout) {
+  max-width: 1000px;
+  margin-inline: auto;
+  gap: 12px;
+  flex: none;
+  align-self: stretch;
+}
+.dots-settings .dots-settings-layout {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(164px, 22%) minmax(0, 1fr);
+  gap: 18px;
+}
+.dots-settings .dots-settings-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  container: dots-form / inline-size;
+}
+.dots-settings .dots-settings-group > [hidden],
+.dots-settings .dots-settings-foot[hidden] { display: none; }
+.dots-settings .dots-settings-nav { display: grid; gap: 3px; position: sticky; top: 0; }
+.dots-settings .dots-settings-nav button, .dots-settings .dots-settings-start button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: start;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.dots-settings .dots-settings-nav button[data-dots-section='reset'] {
+  margin-top: 8px;
+  color: var(--dsw-alias-state-error-primary);
+}
+.dots-settings .dots-settings-nav button:hover, .dots-settings .dots-settings-start button:hover {
+  background: var(--dsw-alias-interactive-bg-hover, var(--dots-surface-layer));
+  color: var(--dsw-alias-label-primary);
+}
+.dots-settings .dots-settings-nav button[aria-current] {
+  background: color-mix(in srgb, var(--dots-accent) 10%, transparent);
+  color: var(--dots-accent-text);
+  font-weight: 600;
+}
+.dots-settings .dots-settings-nav svg, .dots-settings .dots-settings-start svg { flex: none; }
+.dots-settings .dots-settings-select { display: none; }
+.dots-settings .dots-settings-start {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--dsw-alias-border-l1);
+  padding: 5px;
+  gap: 2px;
+  background: color-mix(in srgb, var(--dots-accent) 4%, var(--dots-surface));
+  border-radius: 15px;
+}
+.dots-settings .dots-settings-start button > span {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 400;
+}
+.dots-settings .dots-settings-start button svg:first-child { color: var(--dots-accent-text); }
+.dots-settings .dots-settings-start strong { color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; }
+.dots-settings .dots-settings-extension {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.dots-settings .dots-settings-group :is(.dots-field, .dots-card, .dots-toggle-row, .dots-details, .dots-grid-2, .dots-grid-3),
+.dots-settings .dots-settings-extension > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.dots-settings .dots-settings-group .dots-card { border-radius: 15px; }
+.dots-settings .dots-settings-foot { z-index: 3; }
+@container dots-settings (max-width: 710px) {
+  .dots-settings .dots-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .dots-settings .dots-settings-nav button { display: none; }
+  .dots-settings .dots-settings-nav {
+    z-index: 2;
+    padding-block: 4px;
+    background: var(--dsw-alias-bg-base);
+  }
+  .dots-settings .dots-settings-select { display: block; width: 100%; font-weight: 550; }
+}
+@container dots-form (max-width: 525px) {
+  .dots-settings .dots-grid-2, .dots-settings .dots-grid-3, .dots-settings .dots-settings-start {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dots-settings .dots-settings-group .dots-card { padding-inline: 12px; }
+  .dots-settings .dots-settings-group :is(.dots-btn, .dots-seg-btn, .dots-theme-pill) {
+    max-width: 100%; height: auto; min-height: 28px; white-space: normal;
+  }
+}
+`;
+
+    const DOTS_SURFACE_CARD_CSS = `
+.dots-surface-card {
+  --pick-line: var(--dsw-alias-border-l1);
+  --pick-muted: var(--dsw-alias-label-secondary);
+  --pick-tint: color-mix(in srgb, var(--dots-accent) 9%, var(--dots-surface));
+  --pick-border: color-mix(in srgb, var(--dots-accent) 52%, var(--pick-line));
+  --pick-on: var(--dsw-alias-label-on-color, white);
+  width: 540px; max-width: 100%; min-width: 0; container: dots-pick / inline-size;
+  background: var(--dots-surface-layer); border: 1px solid var(--pick-line); border-radius: 17px;
+  color: var(--dsw-alias-label-primary); font-size: .94em; line-height: 1.45;
+  overflow-wrap: anywhere; word-break: normal;
+}
+.dots-surface-head, .dots-surface-actions, .dots-surface-label, .dots-surface-selected,
+.dots-surface-pills, .dots-surface-legend {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0;
+}
+.dots-surface-head {
+  color: var(--dots-accent-text); font-size: .89em; font-weight: 600;
+  padding: 14px 16px 0; border-radius: 16px 16px 0 0;
+}
+.dots-surface-body, .dots-surface-field, .dots-surface-summary, .dots-surface-foot, .dots-surface-seats {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0;
+}
+.dots-surface-body { padding: 12px 16px 16px; gap: 14px; }
+.dots-surface-body hr { width: 100%; border: 0; border-top: 1px solid var(--pick-line); margin: 0; }
+.dots-surface-body .dots-surface-text, .dots-surface-answer { margin: 0; white-space: pre-wrap; }
+.dots-surface-body h3 { font-size: 1.22em; line-height: 1.24; letter-spacing: -.02em; }
+.dots-surface-body h4 { font-size: 1.1em; }
+.dots-surface-body h5 { font-size: 1em; }
+.dots-surface-label, .dots-surface-selected { justify-content: space-between; }
+.dots-surface-label strong, .dots-surface-selected strong { font-weight: 600; }
+.dots-surface-label > span, .dots-surface-card small, .dots-surface-legend, .dots-surface-seats [role=status] {
+  font-size: .88em; color: var(--pick-muted); font-variant-numeric: tabular-nums;
+}
+.dots-surface-options {
+  display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+.dots-surface-option, .dots-surface-input, .dots-surface-seat {
+  appearance: none; background: var(--dots-surface); color: inherit; border: 1px solid var(--dsw-alias-border-l2);
+  font: inherit; line-height: inherit; padding: 9px 11px; border-radius: 10px;
+  width: 100%; min-width: 0; overflow-wrap: anywhere; white-space: normal;
+}
+.dots-surface-input { resize: vertical; white-space: pre-wrap; }
+.dots-surface-option, .dots-surface-seat {
+  cursor: pointer; transition: background-color 120ms, border-color 120ms;
+  display: flex; align-items: center; gap: 9px; text-align: start;
+}
+.dots-surface-option > span {
+  display: grid; place-items: center; flex: none; width: 17px; height: 17px;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 50%;
+}
+.dots-surface-option > span.is-multi { border-radius: 5px; }
+.dots-surface-option[aria-pressed=true], .dots-surface-option:enabled:hover,
+.dots-surface-seat[aria-disabled=false]:hover {
+  background: var(--pick-tint); border-color: var(--pick-border);
+}
+.dots-surface-option[aria-pressed=true] > span, .dots-surface-seat[aria-pressed=true],
+.dots-surface-seat[aria-pressed=true]:hover, .dots-surface-legend span:nth-child(2)::before {
+  background: var(--dots-accent); color: var(--pick-on); border-color: transparent;
+}
+.dots-surface-option:disabled, .dots-surface-seat[aria-disabled=true]:enabled {
+  opacity: .58; cursor: default;
+}
+.dots-surface-theatre {
+  display: flex; align-items: stretch; gap: 10px; padding: 10px; background: var(--dots-surface);
+  border: 1px solid var(--pick-line); border-radius: 13px;
+}
+.dots-surface-theatre[data-screen=top] { flex-direction: column; }
+.dots-surface-theatre[data-screen=bottom] { flex-direction: column-reverse; }
+.dots-surface-theatre[data-screen=right] { flex-direction: row-reverse; }
+.dots-surface-screen {
+  display: grid; place-items: center; gap: 3px; margin-inline: 8%; text-transform: uppercase;
+  font-size: .73em; letter-spacing: .14em; color: var(--pick-muted); font-weight: 600;
+}
+.dots-surface-screen::before {
+  content: ''; width: 100%; height: 6px; border-top: 3px solid var(--pick-border); border-radius: 50% 50% 0 0;
+  background: linear-gradient(180deg, var(--pick-tint), transparent);
+}
+.dots-surface-theatre[data-screen=bottom] .dots-surface-screen::before { order: 1; transform: rotate(180deg); }
+.dots-surface-theatre:is([data-screen=left], [data-screen=right]) .dots-surface-screen {
+  writing-mode: vertical-rl; margin-inline: 8px;
+}
+.dots-surface-theatre[data-screen=left] .dots-surface-screen { transform: rotate(180deg); }
+.dots-surface-theatre:is([data-screen=left], [data-screen=right]) .dots-surface-screen::before {
+  width: 6px; height: 100%; border: 0; border-right: 3px solid var(--pick-border); border-radius: 0 50% 50% 0;
+  background: linear-gradient(-90deg, var(--pick-tint), transparent);
+}
+.dots-surface-viewport {
+  overflow: auto; min-width: 0; max-height: 350px; flex: 1 1 auto; scroll-padding: 7px 7px 7px 46px;
+}
+.dots-surface-plan { width: max-content; margin-inline: auto; padding: 5px; display: grid; gap: 6px; }
+.dots-surface-row {
+  display: grid; grid-template-columns: 2.4em repeat(var(--seat-cols), 34px);
+  align-items: stretch; gap: 6px; font-size: .88em; font-variant-numeric: tabular-nums;
+}
+.dots-surface-axis {
+  position: sticky; left: 0; z-index: 1; display: grid; place-items: center;
+  font-weight: 600; color: var(--pick-muted); background: var(--dots-surface);
+}
+.dots-surface-seat {
+  min-height: 32px; justify-content: center; font-weight: 600; text-align: center;
+  background: var(--dots-surface-layer); border-radius: 8px 8px 5px 5px; padding: 3px 1px;
+  position: relative; flex-direction: column; gap: 1px; border-bottom-width: 3px;
+}
+.dots-surface-theatre[data-screen=bottom] .dots-surface-seat { border-width: 3px 1px 1px; border-radius: 5px 5px 8px 8px; }
+.dots-surface-theatre[data-screen=left] .dots-surface-seat { border-width: 1px 3px 1px 1px; border-radius: 5px 8px 8px 5px; }
+.dots-surface-theatre[data-screen=right] .dots-surface-seat { border-width: 1px 1px 1px 3px; border-radius: 8px 5px 5px 8px; }
+.dots-surface-seat svg[data-type] { width: 10px; height: 10px; }
+.dots-surface-seat[aria-pressed=true] svg[data-type] { color: inherit; }
+.dots-surface-card svg[data-type=standard] { color: var(--pick-muted); }
+.dots-surface-card svg[data-type=comfort] { color: var(--dots-accent-text); }
+.dots-surface-card svg[data-type=vip] { color: var(--dsw-alias-state-warning-primary, var(--pick-muted)); }
+.dots-surface-card svg[data-type=accessible] { color: var(--dsw-alias-state-success-primary, var(--pick-muted)); }
+.dots-surface-tick {
+  position: absolute; top: -5px; right: -5px; display: grid; place-items: center;
+  width: 14px; height: 14px; background: var(--dots-surface); color: var(--dots-accent-text);
+  border: 1px solid var(--pick-border); border-radius: 50%;
+}
+.dots-surface-types {
+  display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 12px; font-size: .88em;
+}
+.dots-surface-types > span { display: inline-flex; gap: 5px; align-items: center; }
+.dots-surface-types svg { flex: none; }
+.dots-surface-seat:disabled {
+  cursor: default; color: var(--pick-muted); background: transparent; border: 1px dashed var(--pick-line);
+}
+.dots-surface-seat[aria-pressed=true] { box-shadow: inset 0 -2px 0 color-mix(in srgb, currentColor 50%, transparent); }
+.dots-surface-legend { justify-content: center; gap: 6px 14px; }
+.dots-surface-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.dots-surface-legend span:not(:last-child)::before {
+  content: ''; width: 11px; height: 11px; border-radius: 4px 4px 2px 2px; border: 1px solid var(--dsw-alias-border-l2);
+}
+.dots-surface-seats [role=status]:empty { display: none; }
+.dots-surface-summary { gap: 4px; }
+.dots-surface-selected { padding-block: 4px; color: var(--dsw-alias-label-primary); }
+.dots-surface-pills span {
+  background: var(--pick-tint); border: 1px solid var(--pick-border); border-radius: 8px; padding: 4px 8px;
+}
+.dots-surface-foot { border-top: 1px solid var(--pick-line); padding: 12px 16px; }
+.dots-surface-foot [role=alert] { color: var(--dsw-alias-state-error-primary); }
+.dots-surface-actions { justify-content: flex-end; }
+.dots-surface-actions .dots-btn { min-height: 34px; height: auto; white-space: normal; padding-block: 6px; max-width: 100%; }
+@container dots-pick (max-width: 380px) {
+  .dots-surface-actions .dots-btn { flex: 1 1 100%; }
+  .dots-surface-head, .dots-surface-body, .dots-surface-foot { padding-inline: 10px; }
+  .dots-surface-theatre { gap: 5px; padding: 4px; }
+  .dots-surface-row { grid-template-columns: 2em repeat(var(--seat-cols), 30px); gap: 5px; }
+}
+@media (forced-colors: active) {
+  .dots-surface-seat[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -4px; }
+}
+`;
+
+    // The host passes only normalized surfaces from completed assistant messages.
+    // No model-supplied component names, DOM attributes, URLs or action handlers.
+    function dotsSurfaceText(value, limit, multiline = false) {
+      return typeof value === 'string' && value.length <= limit && Boolean(value.trim())
+        && (value.isWellFormed?.() ?? true) && (multiline || !value.includes('\n'))
+        && !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
+    }
+
+    function dotsSurfaceValues(block) {
+      return block.kind === 'seats'
+        ? block.rows.flatMap(row => row.seats.filter(seat => seat && !seat.taken))
+        : block.options;
+    }
+
+    function dotsSurfaceAnswerValid(block, answer, allowEmpty = false) {
+      if (block.kind === 'question') {
+        return (allowEmpty && answer === '') || dotsSurfaceText(answer, 280, block.multiline);
+      }
+      const limit = block.kind === 'seats' ? block.max : block.multiple ? 8 : 1;
+      return Array.isArray(answer) && (allowEmpty || answer.length > 0) && answer.length <= limit
+        && new Set(answer).size === answer.length
+        && answer.every(value => dotsSurfaceValues(block).some(item => item.value === value));
+    }
+
+    function dotsSurfaceShapeValid(surface) {
+      const text = dotsSurfaceText;
+      const id = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value)
+        && !['__proto__', 'prototype', 'constructor'].includes(value);
+      const list = (items, max) => Array.isArray(items) && items.length > 0 && items.length <= max;
+      if (!id(surface?.surfaceId) || !['1.0', 'v0.9.1', 'v0.9'].includes(surface.version)
+        || !list(surface.blocks, 20)) return false;
+      const fields = new Set();
+      let map = false;
+      for (const block of surface.blocks) {
+        if (block?.kind === 'divider') continue;
+        if (block?.kind === 'text' && text(block.text, 512, true)
+          && ['h1', 'h2', 'h3', 'body', 'caption'].includes(block.variant)) continue;
+        if (!id(block?.id) || fields.has(block.id) || !text(block.label, 96)) return false;
+        fields.add(block.id);
+        const values = new Set();
+        const unique = value => id(value) && !values.has(value) && values.add(value);
+        if (block.kind === 'choice') {
+          if (typeof block.multiple !== 'boolean' || !list(block.options, 24)
+            || !block.options.every(option => text(option?.label, 96) && unique(option.value))
+            || new Set(block.options.map(option => option.label)).size !== block.options.length) return false;
+        } else if (block.kind === 'question') {
+          if (typeof block.multiline !== 'boolean') return false;
+        } else if (block.kind === 'seats') {
+          if (map || !['top', 'bottom', 'left', 'right'].includes(block.screen)
+            || !Number.isInteger(block.max) || block.max < 1 || block.max > 8
+            || (block.currency != null && !['RUB', 'USD', 'EUR', 'GBP'].includes(block.currency))
+            || !list(block.rows, 16)) return false;
+          map = true;
+          const names = new Set();
+          for (const row of block.rows) {
+            if (!text(row?.label, 8) || names.has(row.label) || !list(row.seats, 24)) return false;
+            names.add(row.label);
+            const labels = new Set();
+            for (const seat of row.seats) {
+              if (seat === null) continue;
+              if (!text(seat?.label, 8) || !unique(seat.value) || typeof seat.taken !== 'boolean'
+                || labels.has(seat.label) || (seat.type != null && !['standard', 'comfort', 'vip', 'accessible'].includes(seat.type))
+                || (block.currency ? !Number.isSafeInteger(seat.price) || seat.price < 0 || seat.price > 1e7
+                  : seat.price != null)) return false;
+              labels.add(seat.label);
+            }
+          }
+          if (!dotsSurfaceValues(block).length || values.size > 180) return false;
+        } else return false;
+        if (!dotsSurfaceAnswerValid(block, block.initial, true)) return false;
+        if (surface.submitted != null && (!Object.hasOwn(surface.submitted, block.id)
+          || !dotsSurfaceAnswerValid(block, surface.submitted[block.id]))) return false;
+      }
+      return fields.size > 0 && fields.size <= 6;
+    }
+
+    function dotsSurfaceType(type, t) {
+      return {
+        standard: dotsText(t, 'Standard', 'Стандарт'), comfort: dotsText(t, 'Comfort', 'Комфорт'),
+        vip: 'VIP', accessible: dotsText(t, 'Accessible', 'Доступное место'),
+      }[type];
+    }
+
+    function DotsSeatMark({ type }) {
+      const shape = {
+        standard: 'M3 3h10v10H3z', comfort: 'M8 1.5 14.5 8 8 14.5 1.5 8z',
+        vip: 'M8 1l2.1 4.5L15 6l-3.6 3.5.9 5L8 12l-4.3 2.5.9-5L1 6l4.9-.5Z',
+        accessible: 'M6 4v5h5l2 4h1M6 6h4M4 7a4 4 0 1 0 5 4M6 1.4a1 1 0 1 0 .1 0Z',
+      }[type];
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', 'aria-hidden': true, 'data-type': type },
+        h('path', { d: shape, fill: type === 'accessible' ? 'none' : 'currentColor', stroke: 'currentColor',
+          strokeWidth: type === 'accessible' ? 1.9 : 1, strokeLinejoin: 'round', strokeLinecap: 'round' }));
+    }
+
+    function dotsSurfaceSeatName(row, seat, t) {
+      return dotsText(t, 'Row ', 'Ряд ') + row.label + dotsText(t, ' · Seat ', ' · Место ') + seat.label
+        + (seat.type ? ' · ' + dotsSurfaceType(seat.type, t) : '');
+    }
+
+    function dotsSurfaceMoney(amount, currency, t) {
+      return amount.toLocaleString(detectLocaleLang(t), {
+        ...(currency ? { style: 'currency', currency } : {}),
+        minimumFractionDigits: 0, maximumFractionDigits: 2,
+      });
+    }
+
+    // Only show a total if every selected seat has a quote.
+    function DotsSurfaceSelection({ block, answer, t }) {
+      if (block.kind === 'question') return h('span', { className: 'dots-surface-answer' }, answer.trim());
+      if (block.kind === 'choice') return h('div', { className: 'dots-surface-pills' },
+        ...block.options.filter(option => answer.includes(option.value))
+          .map(option => h('span', { key: option.value }, option.label)));
+      const selected = block.rows.flatMap(row => row.seats.filter(seat => seat && answer.includes(seat.value))
+        .map(seat => ({ row, seat })));
+      const priced = selected.length && selected.every(({ seat }) => seat.price != null);
+      return h('div', { className: 'dots-surface-selected' },
+        h('div', { className: 'dots-surface-pills' },
+          ...selected.map(({ row, seat }) => h('span', { key: seat.value }, dotsSurfaceSeatName(row, seat, t),
+            selected.length > 1 && seat.price != null ? ' · ' + dotsSurfaceMoney(seat.price, block.currency, t) : null))),
+        priced ? h('strong', null, dotsText(t, 'Total ', 'Итого '),
+          dotsSurfaceMoney(selected.reduce((sum, { seat }) => sum + seat.price, 0), block.currency, t)) : null);
+    }
+
+    // The map occupies a single tab stop. Arrow keys cross aisles, skip taken
+    // seats and find the nearest column in a shorter row.
+    function dotsSurfaceNavigate(rows, row, col, key) {
+      const open = i => rows[i].seats.flatMap((seat, j) => seat && !seat.taken ? [j] : []);
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        const step = key === 'ArrowDown' ? 1 : -1;
+        for (let i = row + step; i >= 0 && i < rows.length; i += step) {
+          const columns = open(i);
+          if (columns.length) return [i, columns.sort((a, b) => Math.abs(a - col) - Math.abs(b - col))[0]];
+        }
+      } else {
+        const columns = open(row);
+        const index = columns.indexOf(col);
+        const next = { Home: 0, End: columns.length - 1, ArrowLeft: index - 1, ArrowRight: index + 1 };
+        if (Object.hasOwn(next, key) && columns[next[key]] != null) return [row, columns[next[key]]];
+      }
+      return [row, col];
+    }
+
+    function DotsSurfaceSeats({ block, answer, change, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const first = dotsSurfaceValues(block)[0];
+      const groups = new Map();
+      for (const row of block.rows) {
+        for (const seat of row.seats) {
+          if (!seat?.type) continue;
+          if (!groups.has(seat.type)) groups.set(seat.type, []);
+          if (!seat.taken && seat.price != null) groups.get(seat.type).push(seat.price);
+        }
+      }
+      const [cursor, setCursor] = useState(answer[0] || first?.value);
+      const buttons = useRef(new Map());
+      const atLimit = answer.length >= block.max;
+      const move = (event, i, j) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+          || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const [r, c] = dotsSurfaceNavigate(block.rows, i, j, event.key);
+        buttons.current.get(block.rows[r].seats[c].value)?.focus();
+      };
+      const screen = { top: tr('Screen above', 'Экран сверху'), bottom: tr('Screen below', 'Экран снизу'),
+        left: tr('Screen on the left', 'Экран слева'), right: tr('Screen on the right', 'Экран справа') };
+      return h('div', { className: 'dots-surface-seats' },
+        h('div', { className: 'dots-surface-theatre', 'data-screen': block.screen },
+          h('div', { className: 'dots-surface-screen', 'aria-hidden': true }, tr('Screen', 'Экран')),
+          h('div', { className: 'dots-surface-viewport', role: 'group', 'aria-label': screen[block.screen] },
+            h('div', { className: 'dots-surface-plan', dir: 'ltr',
+              style: { '--seat-cols': Math.max(...block.rows.map(row => row.seats.length)) } },
+              ...block.rows.map((row, i) => h('div', { key: i, className: 'dots-surface-row' },
+                h('span', { className: 'dots-surface-axis', 'aria-hidden': true }, row.label),
+                ...row.seats.map((seat, j) => {
+                  if (!seat) return h('span', { key: j, 'aria-hidden': true });
+                  const selected = answer.includes(seat.value);
+                  const locked = !selected && atLimit && block.max > 1;
+                  const name = dotsSurfaceSeatName(row, seat, t)
+                    + (seat.taken ? ' · ' + tr('Taken', 'Занято')
+                      : seat.price == null ? '' : ' · ' + dotsSurfaceMoney(seat.price, block.currency, t));
+                  return h('button', {
+                    type: 'button', key: j, className: 'dots-surface-seat', 'data-type': seat.type,
+                    ref: el => { if (el) buttons.current.set(seat.value, el); else buttons.current.delete(seat.value); },
+                    tabIndex: cursor === seat.value ? 0 : -1, disabled: seat.taken,
+                    title: name, 'aria-label': name, 'aria-pressed': selected, 'aria-disabled': seat.taken || locked,
+                    onKeyDown: e => move(e, i, j), onFocus: () => setCursor(seat.value),
+                    onClick: () => {
+                      if (seat.taken || locked) return;
+                      change(selected ? answer.filter(v => v !== seat.value)
+                        : block.max === 1 ? [seat.value] : [...answer, seat.value]);
+                    },
+                  }, seat.type ? h(DotsSeatMark, { type: seat.type }) : null,
+                  seat.taken ? h(SmallIcon, { kind: 'close', size: 12 }) : seat.label,
+                  selected ? h('span', { className: 'dots-surface-tick' }, h(SmallIcon, { kind: 'check', size: 10 })) : null);
+                })))))),
+        h('div', { className: 'dots-surface-legend' },
+          h('span', null, tr('Available', 'Свободно')),
+          h('span', null, tr('Selected', 'Выбрано')),
+          h('span', null, h(SmallIcon, { kind: 'close', size: 12 }), tr('Taken', 'Занято'))),
+        groups.size > 0 ? h('div', { className: 'dots-surface-types' },
+          ...Array.from(groups, ([type, prices]) => {
+            const price = prices.length ? Array.from(new Set([Math.min(...prices), Math.max(...prices)]))
+              .map(n => dotsSurfaceMoney(n, block.currency, t)).join('–') : '';
+            return h('span', { key: type }, h(DotsSeatMark, { type }), dotsSurfaceType(type, t),
+              price ? ' · ' + price : null);
+          })) : null,
+        h('div', { role: 'status' },
+          answer.length ? h(DotsSurfaceSelection, { block, answer, t }) : null,
+          !first ? tr('No seats available', 'Свободных мест нет')
+            : atLimit && block.max > 1 ? tr('Deselect a seat to choose another.', 'Чтобы выбрать другое место, снимите одно из выделений.') : null));
+    }
+
+    function DotsSurfaceField({ block, answer, change, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const isChoice = block.kind === 'choice';
+      const isQuestion = block.kind === 'question';
+      const max = isQuestion ? 280 : isChoice ? (block.multiple ? Math.min(block.options.length, 8) : 1) : block.max;
+      const hint = isQuestion ? tr('Your answer', 'Ваш ответ') : max === 1 ? tr('Pick one', 'Один вариант')
+        : tr('Up to ', 'До ') + max;
+      return h('div', { className: 'dots-surface-field', role: 'group', 'aria-label': block.label },
+        h('div', { className: 'dots-surface-label' },
+          h('strong', null, block.label),
+          h('span', null, !isQuestion && !answer.length ? hint : answer.length + ' / ' + max)),
+        isQuestion ? h(block.multiline ? 'textarea' : 'input', {
+          className: 'dots-surface-input', 'aria-label': block.label, value: answer, placeholder: hint,
+          rows: block.multiline ? 3 : undefined, autoComplete: 'off', spellCheck: false, maxLength: max,
+          onChange: event => change(event.target.value.slice(0, max)),
+        }) : isChoice ? h('div', { className: 'dots-surface-options' },
+          ...block.options.map(option => {
+            const selected = answer.includes(option.value);
+            const locked = !selected && block.multiple && answer.length >= max;
+            return h('button', {
+              type: 'button', key: option.value, className: 'dots-surface-option',
+              disabled: locked, 'aria-pressed': selected,
+              onClick: () => {
+                if (locked) return;
+                change(selected ? answer.filter(v => v !== option.value) : block.multiple ? [...answer, option.value] : [option.value]);
+              },
+            }, h('span', { className: block.multiple ? 'is-multi' : undefined, 'aria-hidden': true },
+              selected ? h(SmallIcon, { kind: 'check', size: 13 }) : null), option.label);
+          })) : h(DotsSurfaceSeats, { block, answer, change, t }),
+        isQuestion && answer.trim() && !dotsSurfaceAnswerValid(block, answer)
+          ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
+    }
+
+    function DotsSurfaceForm({ surface, store, t, botId, messageId }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const fields = surface.blocks.filter(block => ['choice', 'question', 'seats'].includes(block.kind));
+      const [draft, setDraft] = useState(() => Object.fromEntries(fields.map(block => [block.id, block.initial])));
+      const [phase, setPhase] = useState('edit');
+      const [failureStatus, setFailureStatus] = useState(null);
+      const sending = useRef(false);
+      const heading = useRef(null);
+      const focusAfterTransition = useRef(false);
+      const sent = Boolean(surface.submitted) || phase === 'sent';
+      const editing = phase === 'edit' && !sent;
+      const busy = phase === 'sending' && !sent;
+      const failed = phase === 'failed' && !sent;
+      const hasSeats = fields.some(block => block.kind === 'seats');
+      const answers = surface.submitted ?? draft;
+      const ready = fields.every(block => dotsSurfaceAnswerValid(block, answers[block.id]));
+      const transition = next => {
+        focusAfterTransition.current = true;
+        setPhase(next);
+      };
+      useEffect(() => {
+        if (focusAfterTransition.current) heading.current?.focus();
+        focusAfterTransition.current = false;
+      }, [phase]);
+      const submit = async () => {
+        if (sent || sending.current || !ready || !['review', 'failed'].includes(phase)) return;
+        sending.current = true;
+        setPhase('sending');
+        try {
+          const clean = Object.fromEntries(fields.map(({ id, kind }) => [id, kind === 'question' ? draft[id].trim() : draft[id]]));
+          await store.submitSurface({ botId, messageId, surfaceId: surface.surfaceId, answers: clean });
+          transition('sent');
+        } catch (error) {
+          sending.current = false;
+          setFailureStatus(error?.status ?? null);
+          transition('failed');
+          if (error?.status === 409) void store.loadBotDetail?.(botId);
+        }
+      };
+      const title = sent ? tr('Sent to chat', 'Ответ отправлен в чат') : editing
+        ? (hasSeats ? tr('Seat selection', 'Выбор мест') : tr('Your reply', 'Ваш ответ'))
+        : tr('Review your reply', 'Проверьте ответ');
+      return h('section', { className: 'dots-surface-card', 'aria-label': title, 'aria-busy': busy },
+        h('div', { className: 'dots-surface-head', ref: heading, tabIndex: -1 },
+          h(SmallIcon, { kind: sent ? 'check' : 'message', size: 15 }), title),
+        h('div', { className: 'dots-surface-body' },
+          ...surface.blocks.map((block, key) => {
+            if (block.kind === 'divider') return h('hr', { key });
+            if (block.kind === 'text') {
+              const tag = { h1: 'h3', h2: 'h4', h3: 'h5', caption: 'small', body: 'p' }[block.variant];
+              return h(tag, { key, className: 'dots-surface-text' }, block.text);
+            }
+            const answer = answers[block.id];
+            return editing ? h(DotsSurfaceField, { key, block, answer, t,
+              change: value => setDraft(prev => ({ ...prev, [block.id]: value })) })
+              : h('div', { key, className: 'dots-surface-summary' },
+                h('small', null, block.label), h(DotsSurfaceSelection, { block, answer, t }));
+          })),
+        !sent ? h('div', { className: 'dots-surface-foot' },
+          editing && fields.some(block => block.kind === 'question')
+            ? h('small', null, tr('Keep passwords, login codes and payment details out of chat.',
+                'Не указывайте пароли, коды входа и платёжные данные.')) : null,
+          hasSeats ? h('small', null, tr('This only sends a chat reply. No booking or payment.',
+            'Ответ уйдёт в чат. Бронирования и оплаты не будет.')) : null,
+          failed ? h('div', { role: 'alert' }, failureStatus === 409
+            ? tr('This card has another reply. Check the chat.', 'На карточку уже отвечают или ответили. Проверьте чат.')
+            : failureStatus === 403
+              ? tr('Reply blocked. Check that the bot is active and remove any private keys or login codes.',
+                'Отправка заблокирована. Проверьте, что бот активен, и уберите из ответа ключи и коды входа.')
+              : [400, 404, 422].includes(failureStatus)
+                ? tr('This answer or card is no longer valid. Edit your reply or ask for a new card.',
+                  'Ответ не подходит или карточка устарела. Измените ответ или попросите новую карточку.')
+                : tr('Could not confirm delivery. Check the chat before retrying.',
+                  'Не удалось подтвердить отправку. Перед повтором проверьте чат.')) : null,
+          h('div', { className: 'dots-surface-actions' },
+            editing ? h('button', {
+              type: 'button', className: 'dots-btn dots-btn-primary dots-surface-review', disabled: !ready,
+              onClick: () => { if (ready) transition('review'); },
+            }, tr('Review reply', 'Проверить ответ'), h(SmallIcon, { kind: 'chevron-right' }))
+              : h(Fragment, null,
+                h('button', { type: 'button', className: 'dots-btn dots-surface-edit', disabled: busy,
+                  onClick: () => { if (!sending.current) transition('edit'); } }, tr('Edit', 'Изменить')),
+                h('button', {
+                  type: 'button', className: 'dots-btn dots-btn-primary dots-surface-submit',
+                  disabled: busy || !ready, onClick: submit,
+                }, h(SmallIcon, { kind: busy || failed ? 'refresh' : 'send' }),
+                busy ? tr('Sending…', 'Отправляем…') : failed ? tr('Retry in chat', 'Повторить отправку в чат')
+                  : tr('Send to chat', 'Отправить в чат'))))) : null);
+    }
+
+    function DotsSurfaceCard({ surface, store, t, botId, messageId }) {
+      if (!dotsSurfaceShapeValid(surface) || typeof botId !== 'string' || !botId.trim()
+        || typeof messageId !== 'string' || !messageId.trim() || (!surface.submitted && typeof store?.submitSurface !== 'function')) {
+        return h('div', { className: 'dots-hint' }, dotsText(t,
+          'This card is unavailable. You can reply in chat.', 'Карточка недоступна. Можно ответить в чате.'));
+      }
+      // Never reuse a previous message's draft, or submit it against updated choices.
+      const key = JSON.stringify([botId, messageId, surface.surfaceId, surface.version, surface.blocks]);
+      return h(DotsSurfaceForm, { key, surface, store, t, botId, messageId });
+    }
+
+    // Day boundaries follow the same timezone as the schedule. The view derives
+    // everything from the current snapshot and keeps no separate activity log.
+    function useDotsTodayClock(enabled = true) {
+      const [, setNow] = useState(Date.now);
+      useEffect(() => {
+        if (!enabled) return;
+        const timer = setInterval(() => setNow(Date.now()), 15000);
+        return () => clearInterval(timer);
+      }, [enabled]);
+      return Date.now();
+    }
+
+    function dotsTodayData(snap, t, now) {
+      const lang = detectLocaleLang(t);
+      const say = (a, b) => dotsText(t, a, b);
+      let zone = snap.settings?.defaultTimezone;
+      let day;
+      try {
+        day = new Intl.DateTimeFormat(lang, { timeZone: zone });
+      } catch {
+        day = new Intl.DateTimeFormat(lang);
+      }
+      zone = day.resolvedOptions().timeZone;
+      const date = day.format(now);
+      const title = new Intl.DateTimeFormat(lang, {
+        weekday: 'long', month: 'long', day: 'numeric', timeZone: zone,
+      }).format(now);
+      const clock = new Intl.DateTimeFormat(lang, {
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone,
+      });
+      const time = stamp => {
+        const ms = Date.parse(stamp);
+        if (!Number.isFinite(ms)) return '';
+        return (day.format(ms) === date ? '' : day.format(ms) + ' · ') + clock.format(ms);
+      };
+      const bots = new Map(snap.bots.filter(b => b.status !== 'archived').map(b => [b.id, b]));
+      const paused = id => snap.globalPaused || snap.settings?.dotsEnabled === false
+        || snap.pausedBots.includes(id) || bots.get(id)?.status === 'paused';
+      const running = [...bots.values()].filter(b => !paused(b.id)
+        && (snap.botActivityByBot[b.id] || snap.runningBotIds[b.id]));
+      const pending = snap.approvals.filter(ap => dotsNeedsDecision(ap, now))
+        .sort((a, b) => (Date.parse(a.expiresAt) || Infinity) - (Date.parse(b.expiresAt) || Infinity));
+      const missions = snap.missions.filter(m => m.assignment && bots.has(m.botId));
+      const active = missions.filter(m => !['cancelled', 'failed', 'completed', 'draft', 'paused'].includes(m.status));
+      const next = active.flatMap(m => [
+        { mission: m, stamp: m.deadlineAt, label: Date.parse(m.deadlineAt) < now ? say('Overdue', 'Срок истёк') : say('Due', 'Срок') },
+        ...(!paused(m.botId) && m.status === 'active' && !m.assignment.inFlight && Date.parse(m.nextCheckAt) > now
+          ? [{ mission: m, stamp: m.nextCheckAt, label: say('Next check', 'Следующая проверка') }] : []),
+      ]).filter(item => Number.isFinite(Date.parse(item.stamp)))
+        .sort((a, b) => Date.parse(a.stamp) - Date.parse(b.stamp))[0];
+      const review = active.find(m => ['review', 'submitted', 'blocked', 'deadline'].includes(m.assignment.lastOutcome)
+        || ['stalled', 'waiting_external', 'waiting_local_bridge'].includes(m.status));
+
+      const changes = [];
+      const record = (view, item, stamp, label, headline, note = '') => {
+        const ms = Date.parse(stamp);
+        if (!Number.isFinite(ms) || day.format(ms) !== date || ms > now) return;
+        changes.push({ view, id: item.id, ms, time: clock.format(ms), label, headline,
+          note: typeof note === 'string' ? note.trim() : '', bot: bots.get(item.botId) });
+      };
+      for (const delivery of snap.deliveries) {
+        if (['dismissed', 'muted', 'snoozed'].includes(delivery.userReaction)) continue;
+        record('inbox', delivery, delivery.createdAt, t('workspace.inbox'), delivery.title);
+      }
+      for (const ap of snap.approvals) {
+        if (ap.status === 'pending') continue;
+        const label = ap.applicationStatus === 'apply_failed' ? say('Could not apply', 'Не удалось применить')
+          : dotsValueLabel(t, 'approvalStatus', ap.status);
+        record('approvals', ap, ap.decidedAt, label, dotsDecisionTitle(ap, t));
+      }
+      const outcomes = {
+        created: ['Assigned', 'Поручение создано'], proposed: ['Proposed', 'Предложение'],
+        started: ['Started', 'Начато'], progress: ['Progress', 'Есть прогресс'],
+        submitted: ['Ready for review', 'На проверке'], review: ['Review needed', 'Нужна проверка'],
+        blocked: ['Blocked', 'Есть препятствие'], interrupted: ['Interrupted', 'Прервано'],
+        deadline: ['Deadline reached', 'Срок истёк'], paused: ['Paused', 'На паузе'],
+        resumed: ['Resumed', 'Возобновлено'], revised: ['Revised', 'Обновлено'],
+        stalled: ['Stalled', 'Нет прогресса'], failed: ['Failed', 'Ошибка'],
+        accepted: ['Accepted', 'Принято'], cancelled: ['Cancelled', 'Отменено'],
+        budget: ['Budget reached', 'Лимит расходов'], denied: ['Denied', 'Отклонено'],
+        approval: ['Needs approval', 'Ждёт решения'], deferred: ['Deferred', 'Отложено'],
+      };
+      for (const mission of missions) {
+        const outcome = mission.assignment.lastOutcome;
+        record('assignment', mission, mission.updatedAt || mission.createdAt,
+          Object.hasOwn(outcomes, outcome) ? say(...outcomes[outcome]) : say('Assignment updated', 'Поручение обновлено'),
+          mission.title, mission.assignment.latestNote);
+      }
+      changes.sort((a, b) => b.ms - a.ms);
+      return { title, zone, time, bots, pending, running, active, review, next, changes };
+    }
+
+    function DotsTodayView({ store, snap, t }) {
+      const say = (a, b) => dotsText(t, a, b);
+      const now = useDotsTodayClock();
+      const { title, zone, time, bots, pending, running, active, review, next, changes } = dotsTodayData(snap, t, now);
+      const [shown, setShown] = useState(4);
+      const [createRequest, setCreateRequest] = useState(0);
+      const [focusMissionId, setFocus] = useState(null);
+      const assignments = useRef(null);
+      const chat = bots.get(snap.selectedBotId) || bots.values().next().value;
+      const go = (view, id) => {
+        if (view === 'assignment') {
+          if (!assignments.current) return;
+          setFocus(id || null);
+          if (!id) setCreateRequest(n => n + 1);
+          assignments.current.focus({ preventScroll: true });
+          assignments.current.scrollIntoView?.({ block: 'start' });
+        } else {
+          store.setActiveView(view, { view, id });
+        }
+      };
+      const openSettings = (section = 'general') => store.openDotsSettings(section);
+      const hasAssignments = typeof DotsAssignments === 'function';
+      const brief = pending.length
+        ? say('Waiting for your decision', 'Нужно ваше решение')
+        : review ? say('Check the assignment', 'Проверьте поручение')
+        : next ? next.label + ' · ' + time(next.stamp)
+        : running.length ? say('Work in progress', 'Работа идёт')
+        : active.length ? say('Your assignments', 'Ваши поручения')
+        : changes.length ? say('No decisions pending', 'Запросов на подтверждение нет')
+        : say('What can I take care of?', 'Что мне поручить?');
+      const focus = pending[0] || review || next?.mission || running[0] || active[0] || chat;
+      let headline, action, open;
+      if (pending.length) {
+        headline = say('Review the details before allowing an action.', 'Проверьте детали запроса, прежде чем разрешить действие.');
+        action = pending.length === 1 ? say('Review request', 'Проверить запрос') : say('All requests', 'Все запросы');
+        open = () => go('approvals', pending.length === 1 ? focus.id : undefined);
+      } else if (hasAssignments && (review || next || (active.length && !running.length))) {
+        headline = focus.title;
+        action = say('View assignment', 'К поручению');
+        open = () => go('assignment', focus.id);
+      } else if (running.length) {
+        headline = dotsProgressLabel(snap.botActivityByBot[running[0].id], running[0].name, t);
+        action = say('Open chat', 'В чат');
+        open = () => store.selectBot(running[0].id);
+      } else if (hasAssignments) {
+        headline = say('Set a goal and decide how to check the result.', 'Задайте цель и укажите, как проверить результат.');
+        action = say('New assignment', 'Дать поручение');
+        open = () => go('assignment');
+      } else {
+        headline = chat?.name;
+        action = say('Open chat', 'В чат');
+        open = () => store.selectBot(chat.id);
+      }
+      const mascot = bots.get(focus?.botId) || bots.get(focus?.id) || chat;
+      const heading = (name, count, extra) => h('div', { className: 'dots-today-heading' },
+        h('h3', null, name), count > 0 && h('span', { className: 'dots-today-count' }, String(count)), extra);
+      const shortcut = (icon, label, onClick) => h('button', {
+        type: 'button', className: 'dots-today-shortcut', onClick,
+      }, h(SmallIcon, { kind: icon }), label);
+      return h(Fragment, null,
+        h(GlobalViewTopbar, {
+          store, snap, t, title: t('panel.activityToday'),
+          actions: h('button', {
+            type: 'button', className: 'dots-bare-icon', title: t('settings.title'),
+            'aria-label': t('settings.title'), onClick: () => openSettings(),
+          }, h(SmallIcon, { kind: 'sliders', size: 17 })),
+        }),
+        h('div', { className: 'dots-main-scroll dots-day-scroll' },
+          h('div', { className: 'dots-today' },
+            h('div', { className: 'dots-today-date' },
+              h('span', null, title),
+              h('button', { type: 'button', title: t('settings.timezone'), onClick: () => openSettings('alerts') },
+                h(SmallIcon, { kind: 'clock', size: 12 }), zone)),
+            h('section', { className: 'dots-today-lead' },
+              h(BotMascotAvatar, { bot: snap.botDetailsById[mascot?.id]?.manifest || mascot, size: 54 }),
+              h('div', { className: 'dots-today-copy' },
+                h('h2', null, brief),
+                h('span', null, headline)),
+              h('button', { type: 'button', className: 'dots-btn dots-btn-primary', onClick: open }, action,
+                h(SmallIcon, { kind: 'chevron-right', size: 13 }))),
+            pending.length > 0 && h('section', { className: 'dots-today-decisions' },
+              heading(say('Decisions', 'Решения'), pending.length),
+              ...pending.slice(0, 3).map(ap => h('button', {
+                type: 'button', className: 'dots-today-row', key: ap.id, onClick: () => go('approvals', ap.id),
+              },
+                h(SmallIcon, { kind: ap.tainted || ap.taintBanner ? 'alert' : 'shield', size: 16 }),
+                h('span', { className: 'dots-today-copy' },
+                  h('strong', null, dotsDecisionTitle(ap, t)),
+                  h('span', null, [bots.get(ap.botId)?.name,
+                    ap.tainted || ap.taintBanner ? t('memory.tainted') : '',
+                    ap.stepUpRequired || ap.riskTier === 'L4' ? t('approvals.stepUp') : '',
+                    ap.expiresAt && say('Until ', 'До ') + time(ap.expiresAt)].filter(Boolean).join(' · '))),
+                h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, dotsValueLabel(t, 'risk', ap.riskTier || 'L3')),
+                h(SmallIcon, { kind: 'chevron-right' })))),
+            running.length > 0 && h('section', { className: 'dots-today-running' },
+              heading(say('Working now', 'Сейчас в работе'), running.length),
+              ...running.map(bot => h('div', { key: bot.id, className: 'dots-today-live' },
+                h('button', { type: 'button', className: 'dots-today-row', onClick: () => store.selectBot(bot.id) },
+                  h(BotMascotAvatar, { bot: snap.botDetailsById[bot.id]?.manifest || bot, size: 32 }),
+                  h('span', { className: 'dots-today-copy' }, h('strong', null, bot.name),
+                    h('span', null, dotsProgressLabel(snap.botActivityByBot[bot.id], bot.name, t)))),
+                h('button', {
+                  type: 'button', className: 'dots-btn dots-btn-danger dots-btn-sm',
+                  'aria-label': say('Stop current work for ', 'Остановить работу бота ') + bot.name,
+                  onClick: () => void store.abortBotRun(bot.id),
+                }, h(SmallIcon, { kind: 'stop', size: 13 }), t('actions.stop'))))),
+            h('section', { className: 'dots-today-changes' },
+              heading(say('What changed', 'Что изменилось'), changes.length,
+                shortcut('inbox', t('workspace.inbox'), () => go('inbox'))),
+              !changes.length && h('div', { className: 'dots-hint' },
+                say('Updates, decisions and assignment results will appear here.', 'Здесь появятся обновления, ваши решения и результаты поручений.')),
+              ...changes.slice(0, shown).map(change => h('button', {
+                key: change.view + '-' + change.id, type: 'button', className: 'dots-today-row',
+                onClick: () => go(change.view, change.id),
+              },
+                h('time', { dateTime: new Date(change.ms).toISOString() }, change.time),
+                h('span', { className: 'dots-today-copy' },
+                  h('span', null, [change.label, change.bot?.name].filter(Boolean).join(' · ')),
+                  h('strong', null, change.headline),
+                  change.note && h('span', null, change.note)),
+                h(SmallIcon, { kind: 'chevron-right' }))),
+              changes.length > shown && shortcut('chevron', say('Show more', 'Показать ещё'), () => setShown(n => n + 8))),
+            typeof DotsAnticipation === 'function' && h(DotsAnticipation, {
+              store, snap, t, botId: null, onOpenAssignment: id => go('assignment', id),
+            }),
+            hasAssignments && h('div', { ref: assignments, tabIndex: -1, className: 'dots-today-assignments' },
+              h(DotsAssignments, { store, snap, t, botId: null, createRequest, focusMissionId })),
+            h('nav', { className: 'dots-today-links', 'aria-label': t('panel.folderFleet') },
+              shortcut('shield', t('workspace.approvals'), () => go('approvals')),
+              shortcut('brain', t('workspace.lifeGraph'), () => go('life_graph')),
+              shortcut('cpu', t('workspace.audit'), () => go('audit')),
+              shortcut('cloud', t('workspace.cloud'), () => go('cloud')),
+              shortcut('sliders', t('settings.title'), () => openSettings())))));
+    }
+
+    const DOTS_TODAY_CSS = `
+.dots-root .dots-global-bar + .dots-gview-toolbar + .dots-main-scroll :is(.dots-card, .dots-feed-item) {
+  overflow-wrap: anywhere;
+}
+.dots-root .dots-global-bar + .dots-gview-toolbar + .dots-main-scroll .dots-card-head > div {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.dots-root .dots-quick-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin: 8px 12px 0;
+}
+.dots-root .dots-quick-nav button,
+.dots-today .dots-today-shortcut,
+.dots-today-date button,
+.dots-today .dots-today-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  border: 0;
+  border-radius: 9px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.dots-root .dots-quick-nav button { justify-content: center; padding-inline: 3px; font-weight: 500; }
+.dots-root .dots-quick-nav button[aria-current],
+.dots-today .dots-today-shortcut:hover,
+.dots-today-date button:hover,
+.dots-root .dots-quick-nav button:hover {
+  background: color-mix(in srgb, var(--dots-accent) 10%, transparent);
+  color: var(--dots-accent-text);
+}
+.dots-root .dots-first-settings { display: flex; padding: 8px 12px 0; justify-content: end; }
+.dots-root .dots-day-scroll { padding: clamp(14px, 3cqw, 32px); }
+.dots-today {
+  width: min(100%, 820px);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 21px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dots-today > *, .dots-today-assignments > * { min-width: 0; max-width: 100%; }
+.dots-today .dots-today-date, .dots-today .dots-today-heading,
+.dots-today .dots-today-live, .dots-today .dots-today-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dots-today .dots-today-date {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: -12px;
+}
+.dots-today .dots-today-date > span::first-letter { text-transform: uppercase; }
+.dots-today .dots-today-date button { padding: 3px 4px; font-size: 12px; }
+.dots-today .dots-today-lead {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: clamp(14px, 3cqw, 23px);
+  border: 1px solid color-mix(in srgb, var(--dots-accent) 21%, var(--dsw-alias-border-l1));
+  border-radius: 18px;
+  background: radial-gradient(ellipse at 2% 20%, color-mix(in srgb, var(--dots-accent) 12%, transparent), transparent 70%),
+    var(--dots-surface-layer);
+}
+.dots-today .dots-today-lead h2, .dots-today .dots-today-heading h3 {
+  margin: 0;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  line-height: 1.3;
+}
+.dots-today .dots-today-lead h2 { font-size: clamp(17px, 3.2cqw, 22px); letter-spacing: -.025em; }
+.dots-today .dots-today-lead .dots-btn { max-width: 100%; height: auto; min-height: 34px; white-space: normal; }
+.dots-today .dots-today-heading { flex-wrap: wrap; margin-bottom: 6px; min-height: 27px; }
+.dots-today .dots-today-count { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
+.dots-today .dots-today-heading button { margin-inline-start: auto; color: var(--dots-accent-text); }
+.dots-today .dots-today-row {
+  text-align: start;
+  width: 100%;
+  gap: 12px;
+  padding: 10px 8px;
+  font-size: 13.5px;
+}
+.dots-today .dots-today-row:hover { background: var(--dsw-alias-interactive-bg-hover, var(--dots-surface-layer)); }
+.dots-today .dots-today-row > svg, .dots-today .dots-today-live > button:last-child { flex: none; }
+.dots-today .dots-today-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.dots-today .dots-today-copy > span, .dots-today .dots-today-copy > strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.dots-today .dots-today-copy > strong { color: var(--dsw-alias-label-primary); font-weight: 550; }
+.dots-today .dots-today-copy > span { font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
+.dots-today .dots-today-lead .dots-today-copy { gap: 4px; }
+.dots-today .dots-today-lead .dots-today-copy > span { font-size: 13.5px; }
+.dots-today .dots-today-row time {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  font-size: 12px;
+  color: var(--dots-accent-text);
+}
+.dots-today .dots-today-assignments { scroll-margin-block: 16px; }
+.dots-today .dots-today-links {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  flex-wrap: wrap;
+  padding-block: 12px;
+}
+@container dots-main (max-width: 580px) {
+  .dots-today .dots-today-lead { grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+  .dots-today .dots-today-lead .dots-btn { grid-column: 1 / -1; }
+  .dots-today .dots-today-row { gap: 7px; padding-inline: 3px; }
+  .dots-today .dots-today-row .dots-badge { max-width: 35%; white-space: normal; }
+  .dots-root .dots-global-bar .dots-rpanel-back > span { display: none; }
+  .dots-root .dots-global-bar:has(.dots-chat-topbar-right .dots-btn) {
+    grid-template-columns: auto minmax(0, 1fr);
+    height: auto; padding-block: 4px;
+  }
+  .dots-root .dots-global-bar:has(.dots-chat-topbar-right .dots-btn) .dots-chat-topbar-right {
+    grid-column: 1 / -1; flex-wrap: wrap; gap: 4px; justify-content: start;
+  }
+  .dots-root .dots-global-bar:has(.dots-chat-topbar-right .dots-btn) .dots-chat-topbar-right .dots-bare-icon {
+    margin-inline-start: auto;
+  }
+  .dots-root .dots-global-bar .dots-gview-title-wrap { white-space: normal; text-align: center; font-size: 13px; }
+}
+@container dots-panel (max-width: 280px) {
+  .dots-root .dots-quick-nav button { font-size: 12px; gap: 4px; }
+  .dots-root .dots-quick-nav button > svg { display: none; }
+}
+`;
+
+    // The model supplies one opaque request ID. The trusted route supplies every displayed permission.
+    function DotsTrustVaultCard({ store, t, botId, block }) {
+      if (!store || !botId || !/^vlt_[a-z0-9]{26}$/.test(block?.requestId || '')) return null;
+      return h(DotsTrustVault, { key: botId + block.requestId, store, t, botId, requestId: block.requestId });
+    }
+
+    function dotsApiNames(tr) {
+      return {
+        bearer: tr('Bearer token', 'Токен Bearer'), api_key: tr('API key · X-API-Key', 'Ключ API · X-API-Key'),
+        basic: tr('Login and password · Basic', 'Логин и пароль · Basic'),
+      };
+    }
+
+    function dotsApiOutputs(tr) {
+      return {
+        status: tr('HTTP status only', 'Только статус HTTP'), number: tr('One number', 'Одно число'),
+        boolean: tr('Yes or no', 'Да или нет'), count: tr('List length', 'Размер списка'),
+      };
+    }
+
+    function dotsApiOutcome(tr, result) {
+      const labels = {
+        success: tr('Request succeeded', 'Запрос выполнен'),
+        denied: tr('Access denied. Check the key and its permissions.', 'Доступ запрещён. Проверьте ключ и его права.'),
+        redirect: tr('Redirect blocked. Check the address.', 'Переадресация заблокирована. Проверьте адрес.'),
+        http_error: tr('Check the API response status', 'Проверьте код ответа API'),
+        unexpected_data: tr('Check the JSON field and its type.', 'Проверьте поле JSON и его тип.'),
+        dns_failed: tr('No public address found. No key sent.', 'Публичный адрес не найден. Ключ не отправлен.'),
+        timeout: tr('Request timed out', 'Время ожидания истекло'),
+        network_error: tr('Could not establish a secure connection', 'Не удалось установить защищённое соединение'),
+        started: tr('Sent, no confirmed response', 'Отправлено, ответ не подтверждён'),
+      };
+      return [result.status ? 'HTTP ' + result.status : '', labels[result.code],
+        typeof result.value === 'boolean' ? (result.value ? tr('Yes', 'Да') : tr('No', 'Нет')) : result.value]
+        .filter(x => x !== '' && x != null).join(' · ');
+    }
+
+    function DotsApiGrant({ entry, mode, owner, onCancel }) {
+      const { tr, button, busy, run } = owner;
+      const [limit, setLimit] = useState('1');
+      const [ttl, setTtl] = useState('1');
+      const [output, setOutput] = useState(entry.output);
+      const [field, setField] = useState(entry.field || '');
+      const [verified, setVerified] = useState(false);
+      const [invalid, setInvalid] = useState(false);
+      const secret = useRef(null);
+      const login = useRef(null);
+      const renew = mode === 'renew';
+      const basic = entry.kind === 'basic';
+      const submit = () => {
+        if (!verified || busy) return;
+        const body = {
+          action: renew ? 'vault.renew' : 'vault.grant', id: entry.id, revision: entry.revision,
+          limit: Number(limit), ttlDays: Number(ttl), output, field: output === 'status' ? '' : field.trim(),
+        };
+        if (!renew) {
+          const typed = secret.current?.value || '';
+          const value = basic ? typed : entry.kind === 'bearer' ? typed.trim().replace(/^Bearer +/i, '') : typed.trim();
+          if (value.length < 4 || value.length > 4096 || (basic ? !login.current?.value.trim() : !/^[!-~]+$/.test(value))) {
+            setInvalid(true);
+            return;
+          }
+          body.value = value;
+          secret.current.value = '';
+          if (basic) {
+            body.username = login.current.value;
+            login.current.value = '';
+          }
+        }
+        setInvalid(false);
+        void run(body, tr('Access saved. This Dot can use the approved address.', 'Доступ выдан. Бот может обратиться по разрешённому адресу.'));
+      };
+      const keepLocal = event => event.stopPropagation();
+      const privateInput = (ref, title, size) => h('label', { className: 'dots-label' }, title,
+        h('input', { type: 'password', autoComplete: 'new-password', autoCapitalize: 'none', spellCheck: false,
+          onPaste: keepLocal, onInput: keepLocal, onKeyDown: keepLocal, onKeyUp: keepLocal, onDrop: keepLocal,
+          ref, className: 'dots-input', maxLength: size, disabled: busy, 'aria-label': title }));
+      const select = (title, value, set, options) => h('label', { className: 'dots-label', style: { flex: '1 1 124px' } },
+        title, h('select', { className: 'dots-select', value, disabled: busy, onChange: e => set(e.target.value) },
+          ...Object.entries(options).map(([v, label]) => h('option', { key: v, value: v }, label))));
+      return h(Fragment, null,
+        h('div', { className: 'dots-hint' }, tr(
+          'Check the address against the service documentation. Use a read-only key. The server at this address will receive it.',
+          'Сверьте адрес с документацией сервиса. Используйте ключ только для чтения. Сервер по этому адресу получит ключ.')),
+        h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
+          select(tr('Request limit', 'Лимит запросов'), limit, setLimit, { 1: '1', 5: '5', 10: '10', 30: '30', 100: '100' }),
+          select(tr('Days', 'Срок в днях'), ttl, setTtl, { 1: '1', 7: '7', 30: '30', 90: '90' })),
+        select(tr('What the Dot sees', 'Что увидит бот'), output, setOutput, dotsApiOutputs(tr)),
+        output !== 'status' ? h('label', { className: 'dots-label' },
+          tr('JSON field · leave blank for the whole value', 'Поле JSON · оставьте пустым для корневого значения'),
+          h('input', { className: 'dots-input', placeholder: 'data.remaining', value: field, maxLength: 96, dir: 'ltr',
+            disabled: busy, onChange: e => setField(e.target.value) })) : null,
+        h('label', { className: 'dots-hint' },
+          h('input', { type: 'checkbox', checked: verified, disabled: busy, onChange: e => setVerified(e.target.checked) }),
+          ' ', tr('I trust this address and allow this Dot to use it.', 'Я доверяю этому адресу и разрешаю боту доступ.')),
+        verified && !renew ? h(Fragment, null,
+          basic ? privateInput(login, tr('Login', 'Логин'), 320) : null,
+          privateInput(secret, basic ? tr('Password', 'Пароль') : entry.kind === 'bearer'
+            ? tr('Token with or without Bearer', 'Токен с префиксом Bearer или без него')
+            : tr('API key without a prefix', 'Ключ API без префикса'), entry.kind === 'bearer' ? 4104 : 4096),
+          h('div', { className: 'dots-hint' }, tr('Enter credentials here only. They stay out of chat.',
+            'Вводите данные только здесь. В переписку они не попадут.'))) : null,
+        invalid ? h('div', { role: 'alert', className: 'dots-hint' }, tr('Fill in every required field. Use 4–4096 characters. Tokens cannot contain spaces.',
+          'Заполните обязательные поля. Допустимо от 4 до 4096 символов. В самом токене не должно быть пробелов.')) : null,
+        h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
+          button(renew ? tr('Renew access', 'Продлить доступ') : tr('Save and allow', 'Сохранить и разрешить'), submit, !verified, 'dots-btn-primary'),
+          button(tr('Cancel', 'Отмена'), onCancel)));
+    }
+
+    function DotsApiEntry({ entry, owner }) {
+      const { tr, view, run, button } = owner;
+      const [mode, setMode] = useState('');
+      const bot = view.bots.find(b => b.id === entry.botId);
+      const status = {
+        pending: tr('Your approval needed', 'Ждёт решения'), ready: tr('Ready', 'Доступ выдан'),
+        paused: tr('Activate the Dot and disable dry run', 'Активируйте бота и отключите пробный режим'),
+        unbound: tr('Dot no longer exists', 'Бот больше не существует'), expired: tr('Expired', 'Срок истёк'),
+        exhausted: tr('Limit reached', 'Лимит исчерпан'),
+      }[entry.status];
+      const url = new URL(entry.endpoint);
+      const saved = entry.hasCredential;
+      const editable = entry.status === 'pending' || (saved && ['ready', 'expired', 'exhausted'].includes(entry.status));
+      const send = (action, message) => () => void run({ action, id: entry.id, revision: entry.revision }, message);
+      const date = value => new Date(value).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+      return h('div', { className: 'dots-auth-card', style: { overflowWrap: 'anywhere' } },
+        h('div', { className: 'dots-actions', style: { flexWrap: 'wrap', justifyContent: 'space-between' } },
+          h('strong', null, bot?.name || entry.botId),
+          h('span', { className: 'dots-hint' }, status)),
+        h('div', { dir: 'ltr' }, 'GET ', h('strong', null, url.origin), url.pathname),
+        h('div', { className: 'dots-hint' }, [dotsApiNames(tr)[entry.kind], dotsApiOutputs(tr)[entry.output], entry.field]
+          .filter(Boolean).join(' · ')),
+        h('div', { className: 'dots-hint' },
+          saved ? tr('Requests left', 'Осталось запросов') + ' ' + entry.remaining + ' · ' : '',
+          tr('Until ', 'До ') + date(entry.expiresAt)),
+        entry.last ? h('div', { className: 'dots-hint' }, date(entry.last.at) + ' · ' + dotsApiOutcome(tr, entry.last)) : null,
+        mode === 'last' && entry.status === 'ready' ? h(Fragment, null,
+          h('div', { className: 'dots-hint', role: 'alert' }, tr('This test will use the last request. The Dot will need renewed access.',
+            'Проверка израсходует последний запрос. Чтобы бот смог обратиться к API, придётся продлить доступ.')),
+          h('div', { className: 'dots-actions' },
+            button(tr('Use the last request', 'Потратить последний запрос'), () => {
+              setMode('');
+              send('vault.check')();
+            }, entry.busy),
+            button(tr('Cancel', 'Отмена'), () => setMode(''))))
+        : mode === 'revoke' ? h(Fragment, null,
+          h('div', { className: 'dots-hint' }, tr('This removes the saved credential from Dots. Revoke the key itself at the provider.',
+            'Данные будут удалены из Dots. Сам ключ можно отозвать у провайдера.')),
+          h('div', { className: 'dots-actions' },
+            button(tr('Revoke and delete', 'Отозвать и удалить'), send('vault.revoke', tr('Access revoked.', 'Доступ отозван.')), false, 'dots-btn-danger'),
+            button(tr('Cancel', 'Отмена'), () => setMode(''))))
+        : mode && editable ? h(DotsApiGrant, { entry, owner, mode, onCancel: () => setMode('') })
+        : h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
+          editable && !saved ? button(tr('Review request', 'Рассмотреть запрос'), () => setMode('grant'), false, 'dots-btn-primary') : null,
+          entry.status === 'ready' ? button(tr('Test · uses 1 request', 'Проверить · 1 запрос'), entry.remaining === 1 ? () => setMode('last') : send('vault.check'), entry.busy) : null,
+          editable && saved ? button(tr('Renew', 'Продлить'), () => setMode('renew')) : null,
+          editable && saved ? button(tr('Replace', 'Заменить'), () => setMode('grant')) : null,
+          button(saved ? tr('Revoke', 'Отозвать') : tr('Decline', 'Отклонить'),
+            saved ? () => setMode('revoke') : send('vault.revoke', tr('Request removed.', 'Запрос удалён.')), false, 'dots-btn-danger')));
+    }
+
+    function DotsApiRequest({ owner }) {
+      const { tr, view, busy, button, run } = owner;
+      const [open, setOpen] = useState(false);
+      const [id, setId] = useState('');
+      const [kind, setKind] = useState('bearer');
+      const [endpoint, setEndpoint] = useState('');
+      const bots = view.bots.filter(b => b.active && (!owner.selectedBotId || owner.selectedBotId === b.id));
+      const botId = bots.find(b => b.id === id)?.id || bots[0]?.id;
+      if (!bots.length) return h('div', { className: 'dots-hint' }, tr('Activate a Dot to add access.', 'Для выдачи доступа активируйте бота.'));
+      if (!open) return h('div', null, button(tr('Add API access', 'Добавить доступ к API'), () => setOpen(true)));
+      const create = async () => {
+        if (await run({ action: 'vault.request', botId, endpoint: endpoint.trim(), kind },
+          tr('Check the request below.', 'Проверьте запрос ниже.'))) {
+          setOpen(false);
+          setEndpoint('');
+        }
+      };
+      return h('div', { className: 'dots-auth-card' },
+        h('select', { className: 'dots-select', value: botId, disabled: busy, 'aria-label': tr('Dot', 'Бот'), onChange: e => setId(e.target.value) },
+          ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name))),
+        h('select', { className: 'dots-select', value: kind, disabled: busy, 'aria-label': tr('Type', 'Тип'), onChange: e => setKind(e.target.value) },
+          ...Object.entries(dotsApiNames(tr)).map(([v, label]) => h('option', { key: v, value: v }, label))),
+        h('label', { className: 'dots-label' }, tr('Exact HTTPS address for GET', 'Точный HTTPS-адрес для GET'),
+          h('input', { className: 'dots-input', dir: 'ltr', maxLength: 500, autoComplete: 'off', placeholder: 'https://api.example.com/v1/quota',
+            value: endpoint, disabled: busy, onChange: e => setEndpoint(e.target.value) })),
+        h('div', { className: 'dots-hint' }, tr('No query or secrets in the address. The Dot sees the address.',
+          'Укажите адрес без параметров и секретов. Бот увидит адрес.')),
+        h('div', { className: 'dots-actions' },
+          button(tr('Continue', 'Далее'), create, !endpoint.trim(), 'dots-btn-primary'),
+          button(tr('Cancel', 'Отмена'), () => { setOpen(false); setEndpoint(''); })));
+    }
+
+    function DotsTrustVault({ store, snap, t, requestId, botId, selectedBotId, initialVault }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [view, setView] = useState(initialVault || null);
+      const [showAll, setShowAll] = useState(false);
+      const locked = useRef(false);
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState('');
+      const seq = useRef(0);
+      const path = '/api/proactive-bots/trust';
+      const refresh = async () => {
+        const version = ++seq.current;
+        try {
+          const data = await store.api(path, requestId ? { method: 'POST', body: { action: 'vault.card', id: requestId, botId } } : {});
+          if (seq.current === version) setView(data?.vault || { available: false });
+        } catch { if (seq.current === version) setView({ available: false }); }
+      };
+      useEffect(() => {
+        // Settings already fetched a complete owner snapshot. Inline cards still
+        // require their own request-to-Dot binding check on the server.
+        if (initialVault && !requestId) {
+          if (!locked.current) setView(initialVault);
+        } else void refresh();
+        return () => { seq.current++; };
+      }, [store, requestId, botId, initialVault, snap?.vaultSites]);
+      const run = async (body, message) => {
+        if (busy || locked.current) return false;
+        locked.current = true;
+        setBusy(true);
+        setNote('');
+        seq.current++;
+        try {
+          const data = await store.api(path, { method: 'POST', body });
+          if (!data?.vault?.available) throw new Error();
+          if (requestId) await refresh();
+          else setView(data.vault);
+          setNote(data.result ? dotsApiOutcome(tr, data.result) : message || '');
+          return true;
+        } catch (error) {
+          const errors = {
+            VAULT_INVALID_SCOPE: tr('Check the HTTPS address or JSON field.', 'Проверьте HTTPS-адрес или поле JSON.'),
+            VAULT_INVALID_CREDENTIAL: tr('Check the login and key format.', 'Проверьте логин и формат ключа.'),
+            VAULT_REQUEST_LIMIT: tr('Remove an old request first.', 'Сначала удалите старый запрос.'),
+            VAULT_BUSY: tr('This request is already in progress.', 'Запрос уже выполняется.'),
+          };
+          setNote(Object.hasOwn(errors, error?.message) ? errors[error.message]
+            : tr('Check the latest access status and try again.', 'Проверьте текущий статус доступа и повторите попытку.'));
+          await refresh();
+          return false;
+        } finally { locked.current = false; setBusy(false); }
+      };
+      const button = (label, onClick, disabled, style = '') =>
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + style, disabled: busy || disabled, onClick }, label);
+      const owner = { tr, view, run, button, busy, selectedBotId };
+      const rows = view?.entries || [];
+      const entries = rows.filter(r => requestId ? (r.id === requestId && r.botId === botId && r.status !== 'unbound')
+        : !selectedBotId || showAll || r.botId === selectedBotId)
+        .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
+      const pending = entries.filter(row => row.status === 'pending').length;
+      const others = !requestId && selectedBotId && rows.some(r => r.botId !== selectedBotId);
+      const reload = button(tr('Refresh', 'Обновить'), () => { setNote(''); void refresh(); });
+      if (!view) return h('div', { className: 'dots-hint' }, tr('Checking access…', 'Проверяю доступ…'));
+      if (!view.available) return h('div', { className: 'dots-hint' },
+        tr('Cannot open API vault. Check the Dots connection and local storage.', 'Не удалось открыть сейф API. Проверьте подключение к Dots и локальное хранилище.'), ' ', reload);
+      return h('section', { style: { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } },
+        h('div', { className: 'dots-actions', style: { justifyContent: 'space-between', flexWrap: 'wrap' } },
+          h('strong', null, h(SmallIcon, { kind: 'lock', size: 14 }), ' ', tr('API access', 'Доступ к API')), reload),
+        !requestId ? h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
+          h('span', { className: 'dots-hint' }, showAll || !selectedBotId ? tr('All Dots', 'Все боты') :
+            view.bots.find(b => b.id === selectedBotId)?.name || selectedBotId, ' · ',
+            tr('Pending', 'Ждут решения'), ' ', pending),
+          others ? button(showAll ? tr('Only selected Dot', 'Только выбранный бот') : tr('Show all Dots', 'Показать всех ботов'),
+            () => setShowAll(!showAll)) : null) : null,
+        !view.persistent && entries.length ? h('div', { className: 'dots-hint' }, tr(
+          'Temporary storage. Keys will be lost on restart.', 'Временное хранилище. После перезапуска ключи исчезнут.')) : null,
+        !requestId ? h(DotsApiRequest, { owner }) : null,
+        note || busy ? h('div', { className: 'dots-hint', role: 'status' }, busy ? tr('Working…', 'Выполняю…') : note) : null,
+        entries.length ? entries.map(entry => h(DotsApiEntry, { key: entry.id + entry.revision, owner, entry }))
+          : h('div', { className: 'dots-hint' }, requestId
+            ? tr('No current request for this Dot.', 'У этого бота нет такого запроса.')
+            : tr('Requests for read-only access appear here. Keys are entered separately from chat.',
+              'Здесь появятся запросы на чтение данных. Для ключей есть отдельная форма.')));
+    }
+
+    // Access editing is local until the owner reviews the exact changes and confirms.
+    function dotsTrustFields(caps) {
+      return {
+        files: caps.filesystem.mode, roots: caps.filesystem.allowedRoots.join('\n'),
+        shell: caps.shell.enabled ? caps.shell.mode : 'none', commands: caps.shell.commandAllowlist.join(', '),
+        browser: caps.browser.mode, domains: caps.browser.allowedDomains.join(', '), tabs: caps.browser.maxConcurrentTabs,
+        mac: caps.computerUse.enabled, apps: caps.computerUse.allowedBundleIds.join(', '),
+        mcp: caps.mcpServers.join(', '),
+      };
+    }
+
+    function dotsTrustList(value, folders = false) {
+      return [...new Set(String(value).split(folders ? /\n/ : /[,\s]+/).map(x => x.trim()).filter(Boolean))];
+    }
+
+    function dotsTrustPatch(before, fields) {
+      const starts = dotsTrustFields(before);
+      const changed = (...names) => names.some(key => starts[key] !== fields[key]);
+      const patch = {};
+      if (changed('files','roots')) patch.filesystem = { mode: fields.files,
+        allowedRoots: ['read_only','workspace_write'].includes(fields.files) ? dotsTrustList(fields.roots, true) : [] };
+      if (changed('shell','commands')) patch.shell = { enabled: fields.shell !== 'none',
+        mode: fields.shell === 'none' ? 'read_only' : fields.shell,
+        commandAllowlist: ['none','unrestricted'].includes(fields.shell) ? [] : dotsTrustList(fields.commands) };
+      if (changed('browser','domains','tabs')) patch.browser = { mode: fields.browser,
+        allowedDomains: fields.browser === 'none' ? [] : dotsTrustList(fields.domains.toLowerCase()), maxConcurrentTabs: Number(fields.tabs) };
+      if (changed('mac','apps')) patch.computerUse = { enabled: fields.mac, allowedBundleIds: fields.mac ? dotsTrustList(fields.apps) : [] };
+      if (changed('mcp')) patch.mcpServers = dotsTrustList(fields.mcp);
+      return patch;
+    }
+
+    function DotsTrustEditor({ bot, host, tr, busy, perform, inspect, apps, cloudRequest }) {
+      const initial = dotsTrustFields(bot.capabilities);
+      const [fields, setFields] = useState(initial);
+      const [review, setReview] = useState(null);
+      const [ack, setAck] = useState(false);
+      const [page, setPage] = useState('');
+      const [catalog, setCatalog] = useState(null);
+      const discover = () => {
+        setCatalog(null);
+        void cloudRequest({ action: 'cloud.discover' }, data => setCatalog(data.pages));
+      };
+      const patch = dotsTrustPatch(bot.capabilities, fields);
+      const keys = Object.keys(patch);
+      const effective = bot.effective;
+      const none = tr('Off', 'Нет доступа');
+      const open = tr('Allowed', 'Разрешено');
+      const files = { none, read_only: tr('Read folders', 'Чтение папок'), workspace_write: tr('Read and edit folders', 'Чтение и запись в папках'),
+        full_home: tr('Read and edit home folder', 'Вся домашняя папка') };
+      const shell = { none, read_only: tr('Read commands', 'Команды чтения'), workspace_write: tr('Selected commands', 'Выбранные команды'),
+        unrestricted: tr('All commands', 'Любые команды') };
+      const modes = { none, local_agent_chrome: tr('On this device', 'На устройстве'),
+        ...(bot.locality === 'LocalBound' ? {} : { cloud_browser: tr('Cloud', 'Облако'), hybrid: tr('Device and cloud', 'Устройство и облако') }) };
+      const titles = {
+        filesystem: tr('Files', 'Файлы'), shell: tr('Terminal', 'Терминал'), computerUse: tr('Mac apps', 'Приложения Mac'),
+        browser: tr('Browser', 'Браузер'), mcpServers: tr('MCP and Telegram', 'MCP и Telegram'), cloud: tr('Cloud sign-in', 'Вход в облаке'),
+        all: tr('All access for this Dot', 'Все права этого бота'),
+      };
+      const change = updates => { setFields(prev => ({ ...prev, ...updates })); setReview(null); setAck(false); };
+      const hint = (...children) => h('div', { className: 'dots-hint', style: { lineHeight: 1.5, overflowWrap: 'anywhere' } }, ...children);
+      const button = (label, onClick, locked = false, style = '') =>
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + style, disabled: busy || locked, onClick }, label);
+      const line = (...children) => h('div', { className: 'dots-actions', style: { flexWrap: 'wrap', gap: 6 } }, ...children);
+      const set = key => ev => change({ [key]: ev.target.value });
+      const select = (name, title, opts) => h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, title),
+        h('select', { className: 'dots-select', value: fields[name], disabled: busy, onChange: set(name) },
+          ...Object.entries(opts).map(([v, text]) => h('option', { key: v, value: v }, text))));
+      const input = (name, title, example, area = false) => h('label', { className: 'dots-field' },
+        h('span', { className: 'dots-label' }, title),
+        h(area ? 'textarea' : 'input', { className: area ? 'dots-textarea' : 'dots-input', dir: 'ltr', maxLength: 1900, disabled: busy,
+          spellCheck: false, autoComplete: 'off', value: fields[name], onChange: set(name), placeholder: example }));
+      const startReview = operation => { setAck(false); setReview(operation); };
+      const toggle = (name, values) => line(...values.map(v => {
+        const picked = dotsTrustList(fields[name]);
+        const checked = picked.includes(v);
+        return h('label', { key: v, className: 'dots-trust-option', style: { overflowWrap: 'anywhere' } },
+          h('input', { type: 'checkbox', disabled: busy, checked, onChange: () => change({
+            [name]: (checked ? picked.filter(x => x !== v) : [...picked, v]).join(', '),
+          }) }), h('span', null, v));
+      }));
+      const reviewLabel = tr('Review changes', 'Проверить изменения');
+      const revoke = (scope, url) => button(tr('Revoke', 'Отозвать'),
+        () => startReview({ action: 'revoke', scope, ...(url ? { url } : {}) }), false, 'dots-btn-danger');
+      const details = (key, icon, value, enabled, content) => h('details', { className: 'dots-trust-line', key },
+        h('summary', null, h(SmallIcon, { kind: icon }), h('strong', null, titles[key]),
+          h('span', { className: 'dots-trust-value', 'data-enabled': enabled ? 'yes' : 'no' }, value),
+          h(SmallIcon, { kind: 'chevron' })),
+        h('div', { className: 'dots-trust-stack' }, content, key !== 'cloud' ? line(
+          button(reviewLabel, () => startReview({ action: 'permissions', patch }), !keys.length || effective.paused, 'dots-btn-primary'),
+          enabled ? revoke(key) : null) : null));
+      const planned = (key, scope) => {
+        if (key === 'filesystem') return [files[scope.mode], ...scope.allowedRoots].join(' · ');
+        if (key === 'shell') return scope.enabled ? [shell[scope.mode], ...scope.commandAllowlist].join(' · ') : none;
+        if (key === 'browser') return scope.mode === 'none' ? none : [modes[scope.mode], scope.allowedDomains.join(', ') ||
+          tr('All public sites', 'Все публичные сайты'), tr('Tabs', 'Вкладки') + ' × ' + scope.maxConcurrentTabs].join(' · ');
+        if (key === 'computerUse') return scope.enabled ? scope.allowedBundleIds.join(', ') : none;
+        return scope.join(', ') || none;
+      };
+      const confirm = async () => {
+        if (!ack || !review || busy) return;
+        const success = await perform(review);
+        setAck(false);
+        setReview(null);
+        if (success) setPage('');
+      };
+      if (review) {
+        const removing = review.action === 'revoke';
+        return h('div', { className: 'dots-card', role: 'group', 'aria-label': reviewLabel },
+          h('strong', null, bot.name, ' · ', removing ? tr('Revoke access', 'Отозвать доступ') : tr('Check the new permissions', 'Проверьте новые права')),
+          removing ? h('strong', null, titles[review.scope]) : null,
+          review.url ? h('div', { dir: 'ltr', style: { overflowWrap: 'anywhere' } }, review.url) : null,
+          ...Object.entries(review.patch || {}).map(([key, before]) => h('div', { key, className: 'dots-field' },
+            h('span', { className: 'dots-label' }, titles[key]),
+            hint(planned(key, bot.capabilities[key])), h('div', { style: { overflowWrap: 'anywhere' } }, '→ ', planned(key, before)))),
+          review.patch?.shell?.mode === 'unrestricted' ? h('div', { className: 'dots-banner dots-banner-warn' },
+            tr('All commands run as your OS user. They can read private data, change files outside permitted folders and use the network.',
+              'Команды выполняются от вашего имени. Они могут читать личные данные, менять файлы вне указанных папок и выходить в сеть.')) : null,
+          review.scope === 'all' ? hint(tr('Stops current work, removes these permissions, site grants, API keys for this Dot and pending API requests. Saved site logins remain.',
+            'Остановятся текущие задачи. Удалятся права, привязки сайтов, ключи API этого бота и запросы на них. Сохранённые пароли сайтов останутся.')) : null,
+          review.scope === 'cloud' ? hint(tr('This stops this Dot’s current jobs and discards any pending filter results.',
+            'Текущие задачи бота остановятся. Dots удалит ещё не полученные результаты фильтров.')) : null,
+          review.scope === 'browser' ? hint(tr('This also revokes delegated logins and cloud pages.', 'Доступ к аккаунтам и облачным страницам тоже будет отозван.')) : null,
+          !removing && review.url ? hint(tr('The cloud host will check this page. The Dot will be allowed to read it using the separate cloud account.',
+            'Облачный сервер проверит страницу. Бот сможет читать её от имени аккаунта в отдельном облачном браузере.')) : null,
+          review.patch ? hint(tr('Saving stops this Dot’s current jobs. New jobs use the reviewed permissions.',
+            'Текущие задачи бота остановятся. Новые задачи будут использовать выбранные права.')) : null,
+          h('label', { className: 'dots-trust-option' }, h('input', { type: 'checkbox', checked: ack, disabled: busy,
+            onChange: ev => setAck(ev.target.checked) }), tr('I confirm these changes for this Dot', 'Подтверждаю изменения для этого бота')),
+          line(button(removing ? tr('Revoke now', 'Отозвать сейчас') : tr('Confirm and apply', 'Подтвердить и применить'),
+            () => void confirm(), !ack, removing ? 'dots-btn-danger' : 'dots-btn-primary'),
+            button(tr('Back', 'Назад'), () => { setReview(null); setAck(false); })));
+      }
+
+      const configured = [...new Set([...host.mcp.candidates, ...dotsTrustList(fields.mcp)])];
+      const cloudChosen = ['hybrid', 'cloud_browser'].includes(fields.browser);
+      const publicWeb = effective.browser.local || effective.browser.cloud;
+      const expanded = () => {
+        const permittedApps = fields.mac ? dotsTrustList(fields.apps) : [];
+        change({ files: 'full_home', shell: 'unrestricted', commands: '', browser: 'local_agent_chrome', domains: '',
+          mcp: configured.filter(x => !host.excluded.includes(x)).join(', '),
+          mac: Boolean(permittedApps.length), apps: permittedApps.join(', ') });
+      };
+      const project = () => change({ files: 'workspace_write', roots: host.workspace.join('\n') || fields.roots,
+        shell: host.commands.length ? 'read_only' : 'none', commands: host.commands.join(', '),
+        mac: false, apps: '', browser: 'local_agent_chrome', domains: '', mcp: '' });
+      const issue = {
+        paused: tr('The Dot is inactive or paused. Revocation is still available.', 'Бот выключен или на паузе. Права можно отозвать.'),
+        dry_run: tr('Dry run limits actions to reads.', 'В режиме прогона доступны только чтения.'),
+        mcp_scope_missing: tr('The MCP access service is unavailable.', 'Служба прав MCP недоступна.'),
+        excluded_servers: tr('Some MCP servers are excluded by host settings.', 'Часть серверов MCP отключена на хосте.'),
+        command_list_missing: tr('Set a list of terminal commands.', 'Укажите разрешённые команды терминала.'),
+        browser_cooling: tr('Automatic browser starts are paused for up to a minute.', 'Автозапуск Chrome приостановлен на минуту.'),
+        cloud_missing: tr('The cloud browser is not configured.', 'Облачный браузер не настроен.'),
+        cloud_domains_missing: tr('Specify exact cloud domains.', 'Укажите точные домены для облака.'),
+        mac_helper_missing: tr('Mac control requires macOS and Swift.', 'Управление Mac требует macOS и Swift.'),
+        apps_missing: tr('Select allowed Mac apps.', 'Выберите приложения Mac.'),
+        accessibility_missing: tr('Mac Accessibility is off.', 'Не выдано разрешение «Универсальный доступ».'),
+        api_unavailable: tr('The API vault is unavailable.', 'Хранилище ключей API недоступно.'),
+        lms_profile_missing: tr('Open the dedicated Chrome for your LMS account.', 'Для входа в LMS откройте отдельный Chrome.'),
+        actions_simulated: tr('Approval-only actions are disabled in this simulation.', 'Для действий с обязательным подтверждением включён пробный режим.'),
+        lms_grant_unverified: tr('Check your LMS sign-in below.', 'Проверьте вход в LMS в разделе сайтов ниже.'),
+      };
+      const sessionLabels = {
+        unchecked: tr('Not checked recently', 'Давно не проверяли'),
+        ready: tr('Sign-in confirmed', 'Вход подтверждён'),
+        sign_in: tr('Sign in again on the cloud host', 'Войдите снова на облачном сервере'),
+        changed: tr('Profile or settings changed. Review access again.', 'Изменился профиль или настройки. Проверьте доступ заново.'),
+        unavailable: tr('Check the server or permissions', 'Проверьте сервер и права'),
+        suspended: tr('Access suspended', 'Доступ приостановлен'),
+      };
+      const cloudEntry = url => {
+        const session = effective.browser.cloudSessions?.find(s => s.url === url);
+        return h('div', { key: url, className: 'dots-trust-stack' },
+          h('strong', { dir: 'ltr', style: { overflowWrap: 'anywhere', fontSize: 12 } }, url),
+          hint(sessionLabels[session?.state || 'suspended'],
+            session?.checkedAt ? ' · ' + new Date(session.checkedAt).toLocaleTimeString() : ''),
+          line(session ? button(tr('Check sign-in', 'Проверить вход'), () => void cloudRequest({ action: 'cloud.check', url })) : null,
+            effective.browser.cloud && !effective.restricted && (!session || session.state === 'changed')
+              ? button(tr('Review again', 'Проверить заново'), () => startReview({ action: 'cloud.verify', url })) : null,
+            revoke('cloud', url)));
+      };
+      const activityLabel = {
+        'trust.permissions': tr('Permissions', 'Изменение прав'), 'trust.computer': tr('Mac action', 'Действие на Mac'),
+        'trust.cloud': tr('Cloud sign-in', 'Вход в облаке'), 'trust.revoke': tr('Revocation', 'Отзыв прав'),
+        'trust.cloud_read': tr('Cloud read', 'Чтение в облаке'), 'trust.controls': tr('Mac buttons', 'Кнопки на Mac'),
+        'trust.cloud_control': tr('Cloud filter', 'Фильтр в облаке'), 'browser.read': tr('Page read', 'Чтение страницы'),
+        'browser.actions': tr('Page actions', 'Действия на странице'), 'browser.access': tr('Site access', 'Доступ к сайту'),
+        'vault.request': tr('API request', 'Запрос доступа к API'), 'vault.grant': tr('API grant', 'Доступ к API'),
+        'vault.use': tr('API call', 'Обращение к API'), 'vault.revoke': tr('API revocation', 'Отзыв доступа к API'),
+        'vault.check': tr('API check', 'Проверка API'),
+      };
+      return h('div', { className: 'dots-trust-stack' },
+        effective.issues.length ? h('div', { className: 'dots-hint', role: 'status' }, effective.issues.map(k => issue[k]).filter(Boolean).join(' ')) : null,
+        h('details', { className: 'dots-trust-presets' },
+          h('summary', null, tr('Choose a starting point', 'Быстрая настройка')),
+          h('div', { className: 'dots-trust-stack' },
+            hint(tr('Project uses your workspace and configured read commands. Expanded adds home-folder access, all shell commands, configured MCP servers and selected Mac apps. Both use local public browsing. Sign-ins and API keys require separate grants.',
+              '«Проект» использует рабочие папки и настроенные команды чтения. «Расширенный» добавит всю домашнюю папку, любые команды, настроенные MCP и выбранные приложения Mac. Оба режима включают локальный браузер для публичных сайтов. Аккаунты и ключи выдаются отдельно.')),
+            line(button(tr('Project', 'Проект'), project, effective.paused || (!host.workspace.length && !fields.roots)),
+              button(tr('Expanded', 'Расширенный'), expanded, effective.paused)))),
+        h('div', { className: 'dots-trust-list' },
+          details('filesystem', 'file', files[effective.filesystem], initial.files !== 'none', h(Fragment, null,
+            select('files', titles.filesystem, files),
+            ['read_only','workspace_write'].includes(fields.files) ? input('roots', tr('Absolute folders, one per line', 'Абсолютные пути, по одному на строку'), '~/Projects', true) : null,
+            fields.files === 'full_home' ? hint(tr('Includes personal files. Protected folders remain excluded from file tools.',
+              'Включает личные файлы. Инструменты работы с файлами исключают защищённые папки.')) : null)),
+          details('shell', 'wrench', shell[effective.shell], initial.shell !== 'none', h(Fragment, null,
+            select('shell', titles.shell, shell),
+            ['read_only','workspace_write'].includes(fields.shell) ? input('commands', tr('Allowed command names', 'Имена разрешённых команд'), 'pwd, ls') : null,
+            hint(tr('Commands run with your OS permissions. A list of names cannot restrict every argument. Only allow commands you trust.',
+              'Команды выполняются с вашими правами в ОС. Список имён не ограничивает все аргументы. Разрешайте только доверенные команды.')))),
+          details('computerUse', 'cpu', effective.computer.apps.length ? String(effective.computer.apps.length) : none, initial.mac, h(Fragment, null,
+            line(h(Switch, { checked: fields.mac, onChange: mac => change({ mac }), disabled: busy || (!host.computer.available && !fields.mac), label: titles.computerUse }),
+              tr('Work in selected apps', 'Работать в выбранных приложениях')),
+            host.computer.available ? line(button(tr('Check Mac permissions and apps', 'Проверить права и приложения Mac'), () => void inspect(), effective.paused),
+              host.computer.accessibility !== null ? hint(tr('Accessibility', 'Универсальный доступ'), ' · ', host.computer.accessibility ? open : none) : null)
+              : hint(tr('Available with Swift on macOS.', 'Нужны macOS и Swift.')),
+            fields.mac ? input('apps', tr('App identifiers', 'Идентификаторы приложений'), 'com.apple.TextEdit') : null,
+            fields.mac && apps.length ? toggle('apps', apps) : null,
+            hint(tr('Checks running app IDs without capturing the screen. Dots can read native button titles. Switching apps and pressing a button require separate confirmation. Grant Accessibility in System Settings → Privacy & Security.',
+              'Проверка получает идентификаторы открытых приложений без снимков экрана. Бот может прочитать названия системных кнопок. Переключение приложений и нажатие кнопки требуют отдельного подтверждения. Разрешение выдаётся в настройках macOS → Конфиденциальность и безопасность → Универсальный доступ.')))),
+          details('mcpServers', 'send', effective.mcp.allowed.length ? effective.mcp.allowed.length + (effective.mcp.telegram ? ' · Telegram' : '') : none,
+            initial.mcp.length > 0, h(Fragment, null,
+              input('mcp', tr('Allowed server IDs', 'Разрешённые серверы'), 'telegram'),
+              toggle('mcp', configured.filter(x => !host.excluded.includes(x))),
+              hint(host.mcp.bound ? tr('MCP policy service is active. The Dot will check the connection when needed.',
+                'Служба прав MCP активна. Подключение бот проверит при обращении.') : tr('Enable MCP scope in Harness before using this grant.', 'Включите службу прав MCP в Harness.')),
+              hint(tr('Telegram MCP uses your connected account. The separate remote bot is configured under Remote.',
+                'Telegram MCP использует подключённый аккаунт. Удалённый бот настраивается отдельно.')))),
+          details('browser', 'globe', publicWeb ? modes[initial.browser] : none, initial.browser !== 'none', h(Fragment, null,
+            select('browser', titles.browser, modes),
+            fields.browser !== 'none' ? h(Fragment, null,
+              input('domains', cloudChosen ? tr('Exact domains required', 'Укажите точные домены') :
+                tr('Domains · empty allows all public sites', 'Домены · пустой список разрешит все публичные сайты'), 'example.org'),
+              select('tabs', tr('Simultaneous tabs', 'Вкладок одновременно'), [1,2,3,4,5,6,7,8].reduce((o, n) => ({ ...o, [n]: String(n) }), {}))) : null,
+            hint(tr('Log in separately in Site access. Turning off browsing suspends saved grants. Revoke removes them.',
+              'Войдите в аккаунт ниже в доступе к сайтам. Отключение браузера приостановит выданные права. Отзыв удалит их.')),
+            ...effective.browser.sites.map(s => h('div', { className: 'dots-hint', key: s.domain }, s.domain, ' · ',
+              s.state === 'renew' ? tr('Sign in again', 'Войдите снова') : s.state === 'sleeping' ? tr('Asleep', 'Спит') : tr('Available', 'Доступно'),
+              s.autoRenew ? tr(' · automatic sign-in', ' · автовход') : '')))),
+          details('cloud', 'cloud', String(bot.cloudPages.length), bot.cloudPages.length > 0, h(Fragment, null,
+            hint(tr('Use a separate profile on your Dots Cloud host. Sign in there and add the exact page to the server list. Local cookies and passwords stay here.',
+              'Используйте отдельный профиль на сервере Dots Cloud. Войдите там в аккаунт и добавьте точный адрес страницы в список на сервере. Локальные cookies и пароли останутся на этом устройстве.')),
+            hint(tr('Each click or search filter requires a separate approval and an allowed control on the cloud host.',
+              'Каждое нажатие или заполнение фильтра нужно разрешить на облачном сервере и отдельно подтвердить в Dots.')),
+            ...bot.cloudPages.map(cloudEntry),
+            effective.browser.cloud ? h(Fragment, null,
+              line(button(tr('Find pages on server', 'Найти страницы на сервере'), discover, effective.restricted)),
+              catalog ? h('div', { className: 'dots-trust-stack' },
+                hint(catalog.length ? tr('Select a page. Finding it does not grant access or verify sign-in.',
+                  'Выберите страницу. Поиск не подтверждает вход и не выдаёт доступ.')
+                  : tr('No matching pages. Check the server list, browser profile and domain permissions.',
+                    'Страниц нет. Проверьте список на сервере, профиль браузера и разрешённые домены.')),
+                ...catalog.map(url => h('button', { type: 'button', key: url, className: 'dots-btn dots-btn-sm',
+                  dir: 'ltr', style: { whiteSpace: 'normal', textAlign: 'start', height: 'auto', overflowWrap: 'anywhere' },
+                  disabled: busy, onClick: () => setPage(url) }, url))
+              ) : null,
+              h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, tr('HTTPS page without query or fragment', 'HTTPS-страница без параметров и якоря')),
+                h('input', { className: 'dots-input', type: 'url', dir: 'ltr', value: page, autoComplete: 'off', disabled: busy, maxLength: 1024,
+                  onChange: e => setPage(e.target.value), placeholder: 'https://example.org/home' })),
+              line(button(tr('Review cloud access', 'Проверить облачный доступ'), () => startReview({ action: 'cloud.verify', url: page.trim() }), !page.trim() || effective.restricted)))
+              : hint(tr('Configure Dots Cloud, then allow cloud browsing for the exact domain.', 'Настройте Dots Cloud и включите облачный браузер для нужного домена.'))))),
+        keys.length ? h('div', { className: 'dots-banner' }, hint(tr('Draft', 'Черновик'), ' · ', keys.map(k => titles[k]).join(', ')),
+          line(button(tr('Discard', 'Сбросить'), () => change(initial)), button(reviewLabel,
+            () => startReview({ action: 'permissions', patch }), effective.paused, 'dots-btn-primary'))) : null,
+        h('div', { className: 'dots-card-head' },
+          h('details', null, h('summary', null, tr('Recent activity', 'История доступа')),
+            bot.activity.length ? bot.activity.map((a, i) => h('div', { className: 'dots-hint', key: i },
+              new Date(a.timestamp).toLocaleString(), ' · ', activityLabel[a.actionType] || a.actionType, ' · ', a.policyDecision === 'denied' ? tr('Denied', 'Отказано') : tr('Allowed', 'Разрешено')))
+              : hint(tr('No access events yet.', 'Записей пока нет.'))),
+          button(tr('Revoke all', 'Отозвать всё'), () => startReview({ action: 'revoke', scope: 'all' }), false, 'dots-btn-danger')));
+    }
+
+    function DotsTrustSettings({ store, snap, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [view, setView] = useState(null);
+      const [selected, setSelected] = useState(snap?.selectedBotId || '');
+      const [busy, setBusy] = useState(false);
+      const [apps, setApps] = useState([]);
+      const [note, setNote] = useState('');
+      const [failed, setFailed] = useState(false);
+      const seq = useRef(0);
+      const lock = useRef(false);
+      const path = '/api/proactive-bots/trust';
+      const load = async () => {
+        const version = ++seq.current;
+        try {
+          const value = await store.api(path);
+          if (!Array.isArray(value?.bots) || !value.host) throw new Error();
+          if (version === seq.current) { setView(value); setFailed(false); }
+        } catch { if (version === seq.current) setFailed(true); }
+      };
+      useEffect(() => {
+        void load();
+        return () => { seq.current++; };
+      }, [store, snap?.bots, snap?.vaultSites, snap?.killSwitch?.globalPaused]);
+      const bot = view?.bots.find(b => b.id === selected) || view?.bots[0];
+      const operation = async fn => {
+        if (lock.current) return false;
+        lock.current = true;
+        setBusy(true);
+        setNote('');
+        try {
+          const text = await fn();
+          setNote(text);
+          return true;
+        } catch (error) {
+          const messages = {
+            ACCESS_CHANGED: tr('Permissions changed in another window. Check them again.', 'Права уже изменились. Проверьте их ещё раз.'),
+            ACCESS_INVALID_SCOPE: tr('Check the folders, server IDs, allowed apps and commands.', 'Проверьте папки, имена серверов, приложения и команды.'),
+            ACCESS_PENDING_LIMIT: tr('Resolve outstanding approvals first.', 'Сначала разберите предыдущие запросы в подтверждениях.'),
+            COMPUTER_UNAVAILABLE: tr('Check that Swift is installed on this Mac.', 'Проверьте, установлен ли Swift на этом Mac.'),
+            CLOUD_SIGN_IN_REQUIRED: tr('Sign in to the separate browser on the cloud host.', 'Войдите на сайт в отдельном браузере на облачном сервере.'),
+            CLOUD_EXACT_PUBLIC_URL_REQUIRED: tr('Use an exact HTTPS address without parameters.', 'Введите точный HTTPS-адрес без параметров.'),
+            CLOUD_GRANT_LIMIT: tr('Remove a cloud page before adding another one.', 'Удалите одну из облачных страниц, чтобы добавить новую.'),
+            BROWSER_BUSY: tr('A browser task is running. Try again shortly.', 'Браузер занят. Повторите попытку позже.'),
+            CLOUD_ACCESS_UNAVAILABLE: tr('Check the cloud service, exact page and dedicated profile.', 'Проверьте облачный сервис, полный адрес страницы и отдельный профиль.'),
+            BROWSER_DOMAIN_NOT_GRANTED: tr('First allow this domain for the Dot.', 'Сначала разрешите этот домен для бота.'),
+          };
+          setNote(Object.hasOwn(messages, error?.message) ? messages[error.message]
+            : tr('Could not confirm the change. Check the current permissions and approval status.',
+              'Изменение не подтверждено. Проверьте текущие права и статус запроса в подтверждениях.'));
+          return false;
+        } finally {
+          await load();
+          setBusy(false);
+          lock.current = false;
+        }
+      };
+      const inspect = () => operation(async () => {
+        const result = await store.api(path, { method: 'POST', body: { action: 'computer.inspect' } });
+        setApps(result.apps);
+        return tr('Available Mac apps', 'Доступные приложения Mac') + ' · ' + result.apps.length;
+      });
+      const cloudRequest = (data, done) => operation(async () => {
+        const value = await store.api(path, { method: 'POST', body: { ...data, botId: bot.id, revision: bot.revision } });
+        if (data.action === 'cloud.discover' ? !Array.isArray(value.pages) : !value.session?.state) throw new Error();
+        done?.(value);
+        return data.action === 'cloud.discover'
+          ? tr('Pages found', 'Найдено страниц') + ' · ' + value.pages.length
+          : tr('Check complete. See the page status.', 'Проверка завершена. Посмотрите статус страницы.');
+      });
+      const perform = data => operation(async () => {
+        const request = await store.api(path, { method: 'POST', body: { ...data, botId: bot.id, revision: bot.revision } });
+        if (data.action === 'revoke') {
+          if (!request?.revoked) throw new Error();
+        } else {
+          if (!request?.approvalId || request.status !== 'awaiting_approval') throw new Error();
+          const step = await store.requestStepUp(request.approvalId);
+          if (!step?.stepUpToken || step.approvalId !== request.approvalId) throw new Error();
+          const applied = await store.decideApproval(request.approvalId, 'approved', '', { stepUpToken: step.stepUpToken });
+          if (applied?.applied !== true) throw new Error();
+        }
+        await Promise.allSettled([store.loadBotDetail?.(bot.id), store.loadApprovals?.(), store.loadVaultSites?.()]);
+        return data.action === 'revoke' ? tr('Access revoked.', 'Доступ отозван.') : tr('Access updated.', 'Права обновлены.');
+      });
+      return h('section', { className: 'dots-trust-stack' },
+        h('style', null, `
+          .dots-trust-stack { display:flex; flex-direction:column; gap:10px; min-width:0; }
+          .dots-trust-stack summary { cursor:pointer; font-size:12.5px; }
+          .dots-trust-list { border:1px solid var(--dsw-alias-border-l1); border-radius:12px; min-width:0; }
+          .dots-trust-line + .dots-trust-line { border-top:1px solid var(--dsw-alias-border-l1); }
+          .dots-trust-line > summary { display:grid; grid-template-columns:16px minmax(0,1fr) minmax(0,auto) 14px; align-items:center; gap:8px; padding:12px; overflow-wrap:anywhere; }
+          .dots-trust-line > summary::-webkit-details-marker { display:none; }
+          .dots-trust-line > summary strong { font-weight:550; }
+          .dots-trust-line[open] > summary svg:last-child { transform:rotate(180deg); }
+          .dots-trust-line > .dots-trust-stack, .dots-trust-presets > .dots-trust-stack { padding:4px 12px 12px; }
+          .dots-trust-line:hover { background:color-mix(in srgb,var(--dots-accent) 3%,transparent); }
+          .dots-trust-value { color:var(--dsw-alias-label-secondary); font-size:11.5px; text-align:end; max-width:15ch; }
+          .dots-trust-value[data-enabled=yes] { color:var(--dots-accent-text); }
+          .dots-trust-option { display:flex; align-items:center; gap:6px; font-size:12px; min-width:0; cursor:pointer; }
+          .dots-trust-option input { flex:none; margin:0; accent-color:var(--dots-accent); }
+        `),
+        h('div', { className: 'dots-card-head' },
+          h('strong', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'shield' }), tr('Dot permissions', 'Права бота')),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy, onClick: () => { setNote(''); void load(); } },
+            h(SmallIcon, { kind: 'refresh' }), tr('Refresh', 'Обновить'))),
+        failed ? h('div', { className: 'dots-banner dots-banner-error', role: 'alert' },
+          tr('Could not refresh permissions. Reconnect to Dots.', 'Не удалось обновить права. Проверьте подключение к Dots.')) : null,
+        !view && !failed ? h('div', { className: 'dots-hint', role: 'status' }, tr('Loading permissions…', 'Загружаю права…')) : null,
+        view && !bot ? h('div', { className: 'dots-hint' }, tr('Create a Dot to manage access.', 'Создайте бота, чтобы настроить доступ.')) : null,
+        bot ? h('select', { className: 'dots-select', value: bot.id, disabled: busy, 'aria-label': tr('Choose a Dot', 'Выберите бота'),
+          onChange: ev => { setSelected(ev.target.value); setNote(''); } },
+          ...view.bots.map(row => h('option', { key: row.id, value: row.id }, row.name))) : null,
+        busy || note ? h('div', { className: 'dots-hint', role: 'status' }, busy ? tr('Checking…', 'Проверяю…') : note) : null,
+        bot ? h(DotsTrustEditor, { key: bot.id + ':' + bot.revision, bot, host: view.host, tr, busy: busy || failed, perform, inspect, apps, cloudRequest }) : null,
+        view && typeof DotsTrustVault === 'function' ? h(DotsTrustVault, {
+          key: 'api:' + (bot?.id || ''), store, snap, t, selectedBotId: bot?.id, initialVault: view.vault,
+        }) : null);
     }
 
     // -------------------------------------------------------------------------
@@ -11900,7 +15477,8 @@ window.__ModuleLoader__.load({
       const [nowMs, setNowMs] = useState(() => Date.now());
       const lanes = Array.isArray(group?.lanes) ? group.lanes : [];
       const isTerminal = !group || ['completed', 'cancelled', 'failed'].includes(group.status);
-      const hasRunning = !isTerminal && lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued');
+      const synthesizing = !isTerminal && group.synthesizing === true;
+      const hasRunning = !isTerminal && (synthesizing || lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'));
 
       useEffect(() => {
         if (!hasRunning) return;
@@ -11918,23 +15496,29 @@ window.__ModuleLoader__.load({
             'aria-expanded': !collapsed, onClick: () => setCollapsed(v => !v),
           },
             h('span', { className: 'dots-dot is-active' }),
-            h('span', null, tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
+            h('span', { role: 'status' }, synthesizing
+              ? dotsText(t, 'Combining findings', 'Собираю общий ответ')
+              : tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
             h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
         !collapsed
           ? lanes.map((lane, idx) => {
               const isTerminalLane = lane.status === 'completed' || lane.status === 'failed' || lane.status === 'cancelled';
               const isQueuedLane = lane.status === 'queued';
               const endMs = isTerminalLane ? Number(lane.finishedAtMs || nowMs) : nowMs;
-              const elapsed = isQueuedLane && !lane.startedAtMs
+              const elapsed = Number.isFinite(lane.elapsedMs) ? Math.max(0, Math.floor(lane.elapsedMs / 1000)) : isQueuedLane && !lane.startedAtMs
                 ? 0
                 : Math.max(0, Number(lane.elapsedSec) || Math.floor((endMs - Number(lane.startedAtMs || endMs)) / 1000));
+              const timing = Number.isFinite(lane.queueMs)
+                ? dotsText(t, 'In queue', 'В очереди') + ' ' + formatDurationSec(Math.floor(lane.queueMs / 1000)) +
+                  ' · ' + dotsText(t, 'Working', 'В работе') + ' ' + formatDurationSec(elapsed)
+                : undefined;
               const statusKey = lane.status === 'completed'
                 ? 'completed'
                 : (lane.status === 'steered' ? 'steered' : (lane.status === 'failed' || lane.status === 'cancelled' ? 'failed' : 'running'));
               const tone = statusKey === 'completed' ? 'success' : (statusKey === 'failed' ? 'error' : (statusKey === 'steered' ? 'accent' : (isQueuedLane ? 'neutral' : 'warn')));
-              return h('div', { key: lane.id || idx, className: 'dots-lane-row' },
+              return h('div', { key: lane.id || idx, className: 'dots-lane-row', title: timing },
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
-                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${idx + 1}.`),
+                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${lane.index ?? idx + 1}.`),
                   h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
                   h(Badge, { tone }, (isQueuedLane || lane.status === 'cancelled' ? dotsActivityName(t, lane.status) : t(`lanes.${statusKey}`)) + ' · ' + formatDurationSec(elapsed))),
                 !isTerminalLane
@@ -11943,7 +15527,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'dots-btn dots-btn-sm',
                         style: { height: 22, padding: '0 7px', fontSize: 11 },
-                        onClick: () => onSteer?.(lane, idx + 1),
+                        onClick: () => onSteer?.(lane, lane.index ?? idx + 1),
                       }, t('lanes.steer')),
                       h('button', {
                         type: 'button',
@@ -11988,8 +15572,10 @@ window.__ModuleLoader__.load({
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
 
-      // Per-bot draft persistence & strict isolation so Bot A files/menus never leak to Bot B
-      useEffect(() => {
+      // Restore before the first paint. A passive effect could clear a menu
+      // just opened by the owner, or briefly show another chat's draft.
+      const useDraftEffect = React.useLayoutEffect ?? useEffect;
+      useDraftEffect(() => {
         const currentBotId = bot.id;
         activeBotIdRef.current = currentBotId;
         const savedDraft = store.state.draftByBot?.[currentBotId] ?? null;
@@ -12039,7 +15625,7 @@ window.__ModuleLoader__.load({
         activeLaneGroup
         && !['completed', 'cancelled', 'failed'].includes(activeLaneGroup.status)
         && Array.isArray(activeLaneGroup.lanes)
-        && activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'),
+        && (activeLaneGroup.synthesizing || activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued')),
       );
       const replyTarget = snap.replyTargetByBot?.[bot.id] ?? null;
       const pinnedMessageId = snap.pinnedMessageIdByBot?.[bot.id] ?? null;
@@ -12291,6 +15877,17 @@ window.__ModuleLoader__.load({
         }
         return map;
       }, [snap.chatMessagesByBot, bot.id]);
+      const submittedSurfaces = useMemo(() => {
+        const map = new Map();
+        for (const msg of messagesById.values()) {
+          const receipt = msg.metadata?.surfaceReply;
+          const targetId = msg.metadata?.replyTo?.messageId;
+          if (msg.role !== 'user' || msg.botId !== bot.id || msg.metadata?.source !== 'surface' ||
+              !receipt?.answers || messagesById.get(targetId)?.metadata?.surface?.surfaceId !== receipt.surfaceId) continue;
+          map.set(targetId, receipt.answers);
+        }
+        return map;
+      }, [messagesById, bot.id]);
       const messagesByIdRef = useRef(messagesById);
       messagesByIdRef.current = messagesById;
 
@@ -12538,6 +16135,14 @@ window.__ModuleLoader__.load({
         // Slim Minimalist 52px Chat Top Bar
         h('header', { className: 'dots-chat-topbar' },
           h('div', { className: 'dots-chat-topbar-left' },
+            h('button', { type: 'button', className: 'dots-today-link',
+              title: dotsText(t, 'Today', 'Сегодня'), 'aria-label': dotsText(t, 'Today', 'Сегодня'),
+              onClick: () => store.setActiveView('today') },
+              h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+                strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
+                h('rect', { x: 3, y: 5, width: 18, height: 16, rx: 4 }),
+                h('path', { d: 'M8 3v4m8-4v4M3 10h18m-13 5h4' })),
+              h('span', null, dotsText(t, 'Today', 'Сегодня'))),
             isPaused && !snap.globalPaused
               ? h('button', { type: 'button', className: 'dots-resume', title: t('actions.resume'),
                   onClick: () => void store.toggleKillSwitch('resume_bot', bot.id) },
@@ -12590,6 +16195,10 @@ window.__ModuleLoader__.load({
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
                 ? h('div', { className: 'dots-popover dots-menu-pop' },
+                    h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
+                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
                     !isPaused ? h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
@@ -12687,6 +16296,7 @@ window.__ModuleLoader__.load({
                     const meta = m.callMeta ?? {};
                     const dur = formatDurationSec(meta.durationSec ?? 0);
                     bodyEl = h('div', { className: 'dots-msg-row is-right' },
+                      h('div', { className: 'dots-call-summary-wrap' },
                       h('button', {
                         type: 'button',
                         className: 'dots-call-summary-card',
@@ -12697,11 +16307,21 @@ window.__ModuleLoader__.load({
                             h(SmallIcon, { kind: 'phone', size: 13 }),
                             h('span', null, `${dur} · ${t('panel.callLabel')}`)),
                           h(SmallIcon, { kind: 'chevron-right', size: 13 })),
-                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)));
+                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)),
+                      typeof DotsVoiceFollowup === 'function' && h(DotsVoiceFollowup, {
+                        store, t, message: m, onDraft: text => {
+                          if (activeBotIdRef.current !== bot.id) return;
+                          setPromptText(prev => prev.trim() ? prev + '\n' + text : text);
+                          inputRef.current?.focus?.();
+                        },
+                      })));
                   } else if (item.kind === 'chat') {
                     const m = item.data;
                     const isUser = m.role === 'user';
                     const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
+                    const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
+                      !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
+                      m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
                     const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
                     const storedReply = normalizeStoredReplyTo(m);
                     const canReply = !m.optimistic
@@ -12768,11 +16388,14 @@ window.__ModuleLoader__.load({
                                 att.name || dotsText(t, 'File', 'Файл'));
                             }))
                         : null,
-                      m.text
+                      m.text && !surface?.summaryOnly
                         ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                            m.metadata?.source === 'voice_note' ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                            ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
                               : isUser ? h(SettingsMarkdown, { text: m.text, t }) : h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
                         : null,
+                      surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
+                        surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
+                      }) : null,
                       h('div', { className: 'dots-msg-foot' },
                         m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
@@ -12853,13 +16476,41 @@ window.__ModuleLoader__.load({
                   botId: bot.id,
                   store,
                   t,
-                  onSteer: (_lane, num) => {
-                    setPromptText(prev => (prev.trim() ? prev : tpl(t('lanes.steerPrompt'), { n: num })));
+                  onSteer: (lane, num) => {
+                    if (promptText.trim() || replyTarget || uploadingCount || stagedAttachments.length) {
+                      store.showToast(dotsText(t, 'Finish your draft before steering a task.',
+                        'Сначала завершите черновик, затем уточните задачу.'));
+                      return;
+                    }
+                    const target = (snap.chatMessagesByBot[bot.id] ?? []).findLast(m =>
+                      m.metadata?.groupId === activeLaneGroup.groupId && m.metadata?.beat === 'multi_lane_ack');
+                    if (!target?.id || !target.text) {
+                      store.showToast(dotsText(t, 'The original task message is unavailable.',
+                        'Сообщение о запуске исследования недоступно.'), 'error');
+                      return;
+                    }
+                    store.setReplyTarget(bot.id, { messageId: target.id, role: target.role,
+                      quote: lane.title && target.text.includes(lane.title) ? lane.title :
+                        buildFullMessageReplyQuote(target.text, REPLY_QUOTE_MAX_UNITS) });
+                    setPromptText(tpl(t('lanes.steerPrompt'), { n: num }));
                     setTimeout(() => inputRef.current?.focus?.(), 0);
                   },
                 })
               : null,
 
+            // Inserting an example only edits the composer. Never replace an existing draft.
+            !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
+              (promptText === '/' || (startersOpen && !promptText)) && typeof dotsSurfaceExamples === 'function'
+              ? h('div', { className: 'dots-starters-pop', role: 'group', 'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки') },
+                  ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
+                    type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
+                    title: code, onClick: () => {
+                      setPromptText(previous => !previous || previous === '/' ? code : previous);
+                      setStartersOpen(false);
+                      inputRef.current?.focus?.();
+                    },
+                  }, h('code', null, code.split(' ')[0]), ' ', title)))
+              : null,
             startersOpen
               ? h('div', { className: 'dots-starters-pop' },
                   ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
@@ -12914,6 +16565,15 @@ window.__ModuleLoader__.load({
                 'aria-label': t('composer.uploadFile'), onClick: () => fileInputRef.current?.click?.(),
               }, h(SmallIcon, { kind: 'paperclip', size: 17 })),
 
+              typeof DotsDiveShare === 'function' && h(DotsDiveShare, {
+                key: bot.id, store, snap, t, botId: bot.id,
+                onShare: (text, { shareId } = {}) => {
+                  if (!shareId || isPaused || activeBotIdRef.current !== bot.id || !String(text || '').trim()) {
+                    throw new Error(dotsText(t, 'Return to the active chat to share.', 'Вернитесь в активный чат, чтобы отправить фрагмент.'));
+                  }
+                  return store.triggerBot(bot.id, { promptOverride: text, contextSource: 'deepdive', shareId });
+                },
+              }),
               h('textarea', {
                 ref: inputRef,
                 rows: 1,
@@ -13524,6 +17184,7 @@ window.__ModuleLoader__.load({
             runtime?.stt?.modelId && h('code', {
               className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
             }, runtime.stt.modelId)),
+          typeof DotsVoiceDisclosure === 'function' && h(DotsVoiceDisclosure, { t, engineId: ttsEngineId }),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
             ...engines.map((eng) => {
               const ready = eng.configured !== false || eng.location === 'browser';
@@ -13667,6 +17328,7 @@ window.__ModuleLoader__.load({
             }, tab.label)))),
 
         h('div', { className: 'dots-rpanel-scroll' },
+          snap.profileTab === 'activity' && typeof DotsAssignments === 'function' ? h(DotsAssignments, { store, snap, t, botId: bot.id }) : null,
           snap.profileTab === 'activity' ? h(RightProfileActivityTab, { bot, detail, store, snap, t }) : null,
           snap.profileTab === 'memory' ? h(RightProfileMemoryTab, { bot, detail, manifest, store, snap, t }) : null,
           snap.profileTab === 'customize' ? h(RightProfileCustomizeTab, { bot, detail, manifest, store, snap, t }) : null),
@@ -13734,7 +17396,7 @@ window.__ModuleLoader__.load({
       const [activateNow, setActivateNow] = useState(true);
       const [busy, setBusy] = useState(false);
 
-      const isRu = detectLocaleLang(t) === 'ru';
+      const creating = useRef(false);
 
       useEffect(() => {
         if (typeof document === 'undefined') return;
@@ -13745,13 +17407,16 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKey, true);
       }, [store]);
 
-      const launchTemplate = async (tplId) => {
+      const launchTemplate = async (tplId, overrides) => {
+        if (creating.current) return;
+        creating.current = true;
         setBusy(true);
         try {
-          await store.createFromTemplate(tplId, { status: 'active' });
+          await store.createFromTemplate(tplId, { ...overrides, status: 'active' });
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
+          creating.current = false;
           setBusy(false);
         }
       };
@@ -13765,6 +17430,7 @@ window.__ModuleLoader__.load({
             : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
             name: name.trim(),
+            ...(!/[a-z0-9]/i.test(name) ? { slug: avatarSeed } : {}),
             avatarSeed,
             avatarStyle,
             accentColor,
@@ -13803,22 +17469,7 @@ window.__ModuleLoader__.load({
 
           h('div', { className: 'dots-modal-body' },
             tab === 'templates'
-              ? h('div', { className: 'dots-grid-2' },
-                  ...snap.templates.map(item => h('div', { key: item.id, className: 'dots-card' },
-                    h('div', { className: 'dots-card-head' },
-                      h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 } },
-                        h(BotMascotAvatar, { seed: item.id, size: 32 }),
-                        h('span', null, isRu ? (item.nameRu || item.name) : item.name)),
-                      h(Badge, { tone: 'accent' }, t(`horizon.short.${item.horizon || 'H1_watcher'}`))),
-                    h('div', { className: 'dots-hint', style: { flex: 1 } }, h(SettingsMarkdown, { text: isRu ? (item.descriptionRu || item.description) : item.description, t })),
-                    h('div', { className: 'dots-card-head' },
-                      h(Badge, { tone: 'success' }, tpl(t('creator.estDaily'), { usd: formatUsd(item.estimatedDailyUsd ?? 0) })),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-btn dots-btn-primary dots-btn-sm',
-                        disabled: busy,
-                        onClick: () => void launchTemplate(item.id),
-                      }, t('actions.launch'))))))
+              ? h(DotsPresetPicker, { store, snap, t, busy, onCreate: launchTemplate })
               : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
                     h(BotMascotAvatar, { seed: avatarSeed, style: avatarStyle, palette: accentColor, size: 58 }),
@@ -13896,18 +17547,31 @@ window.__ModuleLoader__.load({
       return Object.hasOwn(en, key) ? t(key) : String(value ?? '');
     }
 
+    function dotsNeedsDecision(request, now = Date.now()) {
+      return request.status === 'pending' && !(Date.parse(request.expiresAt) <= now);
+    }
+
+    function dotsDecisionTitle(ap, t) {
+      return !ap.title || ap.title === ap.actionType || ap.title === ap.riskTier + ': ' + ap.actionType
+        ? dotsValueLabel(t, 'audit.action', ap.actionType) : ap.title;
+    }
+
     function GlobalViewTopbar({ title, store, snap, t, actions = null }) {
-      return h('header', { className: 'dots-chat-topbar' },
+      const fromToday = snap.dotsTodayFocus?.view === snap.activeView && Boolean(snap.activeView);
+      const hasChat = snap.bots.some(bot => bot.status !== 'archived');
+      const back = fromToday ? t('panel.activityToday') : hasChat ? t('panel.backToChat') : dotsText(t, 'Set up', 'К началу');
+      return h('header', { className: 'dots-chat-topbar dots-global-bar' },
         h('div', { className: 'dots-chat-topbar-left' },
           h('button', {
             type: 'button',
             className: 'dots-rpanel-back',
-            onClick: () => store.setActiveView('bot'),
-          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, t('panel.backToChat')))),
+            'aria-label': back, title: back,
+            onClick: () => store.setActiveView(fromToday ? 'today' : 'bot'),
+          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, back))),
         h('div', { className: 'dots-gview-title-wrap' }, title),
         h('div', { className: 'dots-chat-topbar-right' },
           actions,
-          h('button', {
+          hasChat && h('button', {
             type: 'button',
             className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
             title: t('panel.toggleRight'),
@@ -13918,16 +17582,20 @@ window.__ModuleLoader__.load({
 
     function InboxFeedView({ store, snap, t }) {
       const [levelFilter, setLevelFilter] = useState('ALL');
+      const focus = snap.dotsTodayFocus?.view === 'inbox' ? snap.dotsTodayFocus.id : null;
       const items = useMemo(() => {
+        if (focus) return snap.deliveries.filter(item => item.id === focus);
         if (levelFilter === 'ALL') return snap.deliveries;
         return snap.deliveries.filter(d => d.level === levelFilter);
-      }, [snap.deliveries, levelFilter]);
+      }, [snap.deliveries, levelFilter, focus]);
 
       return h(Fragment, null,
         h(GlobalViewTopbar, { title: t('workspace.inbox'), store, snap, t }),
         h('div', { className: 'dots-gview-toolbar' },
           h('span', { className: 'dots-hint' }, t('inbox.sub')),
-          h(Segmented, {
+          focus ? h('button', {
+            type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => store.setActiveView('inbox'),
+          }, t('inbox.filterAll')) : h(Segmented, {
             value: levelFilter,
             options: [
               { value: 'ALL', label: t('inbox.filterAll') },
@@ -13958,14 +17626,20 @@ window.__ModuleLoader__.load({
     }
 
     function ApprovalsView({ store, snap, t }) {
+      const focus = snap.dotsTodayFocus?.view === 'approvals' ? snap.dotsTodayFocus.id : null;
       const [tab, setTab] = useState('pending');
+      const [busy, setBusy] = useState(null);
+      const now = useDotsTodayClock();
       const [notes, setNotes] = useState({});
       const [stepUpChecks, setStepUpChecks] = useState({});
-      const pending = useMemo(() => snap.approvals.filter(a => a.status === 'pending'), [snap.approvals]);
-      const history = useMemo(() => snap.approvals.filter(a => a.status !== 'pending'), [snap.approvals]);
-      const list = tab === 'pending' ? pending : history;
+      const pending = snap.approvals.filter(a => dotsNeedsDecision(a, now));
+      const history = snap.approvals.filter(a => !dotsNeedsDecision(a, now));
+      // Never replace a resolved request under the pointer with the next decision.
+      const list = focus ? snap.approvals.filter(a => a.id === focus) : tab === 'pending' ? pending : history;
 
       const decide = async (id, decision, { needsStepUp = false } = {}) => {
+        if (busy || !snap.approvals.some(ap => ap.id === id && dotsNeedsDecision(ap))) return;
+        setBusy(id);
         try {
           let stepUpToken = null;
           if (decision === 'approved' && needsStepUp) {
@@ -13973,9 +17647,15 @@ window.__ModuleLoader__.load({
             stepUpToken = challenge?.stepUpToken ?? null;
             if (!stepUpToken) throw new Error(t('approvals.stepUpUnavailable'));
           }
+          // A request can expire or be resolved elsewhere during step-up.
+          if (!store.state.approvals.some(ap => ap.id === id && dotsNeedsDecision(ap))) return;
           await store.decideApproval(id, decision, notes[id] || '', { stepUpToken });
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          // A decision can succeed even if applying the operation failed.
+          await store.loadApprovals().catch(() => {});
+        } finally {
+          setBusy(null);
         }
       };
 
@@ -13983,7 +17663,9 @@ window.__ModuleLoader__.load({
         h(GlobalViewTopbar, { title: t('workspace.approvals'), store, snap, t }),
         h('div', { className: 'dots-gview-toolbar' },
           h('span', { className: 'dots-hint' }, t('approvals.sub')),
-          h(Segmented, {
+          focus ? h('button', {
+            type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => store.setActiveView('approvals'),
+          }, dotsText(t, 'All requests', 'Все запросы')) : h(Segmented, {
             value: tab,
             options: [
               { value: 'pending', label: tpl(t('approvals.pendingTab'), { n: pending.length }) },
@@ -14010,12 +17692,13 @@ window.__ModuleLoader__.load({
                       h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, dotsValueLabel(t, 'risk', ap.riskTier || 'L3')),
                       ap.stepUpRequired ? h(Badge, { tone: 'error' }, h(SmallIcon, { kind: 'lock', size: 11 }), t('approvals.stepUp')) : null,
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
-                      h('strong', null, !ap.title || ap.title === ap.actionType || ap.title === ap.riskTier + ': ' + ap.actionType
-                        ? dotsValueLabel(t, 'audit.action', ap.actionType) : ap.title)),
+                      h('strong', null, dotsDecisionTitle(ap, t))),
                     h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
-                  ap.status === 'pending'
+                  ap.applicationStatus === 'apply_failed' && h('div', { className: 'dots-banner dots-banner-error' },
+                    dotsText(t, 'The decision was saved but the action failed.', 'Решение сохранено, но действие выполнить не удалось.')),
+                  dotsNeedsDecision(ap, now)
                     ? (() => {
                         const needsStepUp = Boolean(ap.riskTier === 'L4' || ap.stepUpRequired);
                         const stepUpAcked = Boolean(stepUpChecks[ap.id]);
@@ -14041,17 +17724,17 @@ window.__ModuleLoader__.load({
                             h('button', {
                               type: 'button',
                               className: 'dots-btn dots-btn-primary',
-                              disabled: needsStepUp && !stepUpAcked,
+                              disabled: Boolean(busy) || (needsStepUp && !stepUpAcked),
                               onClick: () => void decide(ap.id, 'approved', { needsStepUp }),
                             }, h(SmallIcon, { kind: 'check', size: 13 }), t('actions.approveOnce')),
                             h('button', {
                               type: 'button',
                               className: 'dots-btn dots-btn-danger',
-                              onClick: () => void decide(ap.id, 'rejected'),
+                              disabled: Boolean(busy), onClick: () => void decide(ap.id, 'rejected'),
                             }, h(SmallIcon, { kind: 'close', size: 13 }), t('actions.reject'))));
                       })()
                     : h('div', { className: 'dots-actions' },
-                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, dotsValueLabel(t, 'approvalStatus', ap.status)),
+                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, dotsValueLabel(t, 'approvalStatus', ap.status === 'pending' ? 'expired' : ap.status)),
                         ap.decisionNote ? h('span', { className: 'dots-hint' }, ap.decisionNote) : null));
               })),
       );
@@ -14616,6 +18299,7 @@ window.__ModuleLoader__.load({
 
       resetTurn() {
         this.bargeInFiredForTurn = false;
+        this.speechActive = false;
         this.voicedStreak = 0;
       }
 
@@ -14626,12 +18310,15 @@ window.__ModuleLoader__.load({
 
         if (db < -90) {
           this.voicedStreak = 0;
+          this.speechActive = false;
+          if (!isBotSpeaking) this.bargeInFiredForTurn = false;
           return { db, rms, level, voiced: false, speechOnset: false, bargeIn: false, thresholdDb: this.getThreshold(isBotSpeaking) };
         }
 
         const clamped = Math.max(-72, db);
         if (!this.calibrated && !isBotSpeaking) {
-          if (clamped <= -30) {
+          // Opening words can arrive before calibration. Never learn them as the room floor.
+          if (clamped < this.normalMinDb) {
             this.noiseFloorDb = this.calibCount === 0
               ? clamped
               : Math.min(-28, this.noiseFloorDb * 0.72 + clamped * 0.28);
@@ -14698,6 +18385,7 @@ window.__ModuleLoader__.load({
         shortPhraseEouMs = 450,
         shortPhraseLimitMs = 1500,
         preRollFrames = 4,
+        probePauses = false,
         minVoicedFrames = 7,
         minPeakRms = 0.018,
         maxUtteranceMs = 30000,
@@ -14727,6 +18415,21 @@ window.__ModuleLoader__.load({
         this.seq = 0;
         this.turnCounter = 0;
         this.currentTurnId = null;
+        this.extraPauseFrames = 0;
+        this.longPauses = false;
+        this.manualEndpoint = false;
+        this.probePauses = probePauses;
+        this.lastVoicedFrame = 0;
+      }
+
+      // Late partials from a previous turn or rolling window must not delay a new endpoint.
+      acceptPartial(turnId, seq, text) {
+        if (!this.inUtterance || !turnId || this.currentTurnId !== turnId || this.seq !== seq) return;
+        // A pause probe can return after speech has already resumed.
+        if (this.activeFrames.length - this.framesSinceLastPartial < this.lastVoicedFrame) return;
+        const tail = String(text || '').trim().slice(-96);
+        const incomplete = /(?:[,—…]|\.{2,}|(?:^|\s)(?:и|или|но|чтобы|потому что|если|что|то есть|значит|ну|э+|and|or|but|because|so|if|to|um+|uh+)[.!?]?)$/iu.test(tail);
+        this.extraPauseFrames = incomplete ? Math.ceil(1300 / this.frameMs) : 0;
       }
 
       _concatFrames(frames) {
@@ -14749,7 +18452,7 @@ window.__ModuleLoader__.load({
         return this.currentTurnId;
       }
 
-      pushFrame(samples16k, voiced) {
+      pushFrame(samples16k, voiced, confirmedPair = false) {
         const events = [];
         const copy = new Float32Array(samples16k);
 
@@ -14758,7 +18461,9 @@ window.__ModuleLoader__.load({
             this.inUtterance = true;
             this.currentTurnId = null; // Defer turnCounter increment until real speech passes thresholds!
             this.seq = 0;
-            this.voicedFrames = 1;
+            // The live detector waits for two consecutive frames. The first
+            // was already buffered and should count for a short response.
+            this.voicedFrames = confirmedPair && this.preRoll.length ? 2 : 1;
             this.silentFrames = 0;
             this.peakFrameRms = computeRms(copy);
             this.framesSinceLastPartial = 1;
@@ -14775,6 +18480,10 @@ window.__ModuleLoader__.load({
         this.framesSinceLastPartial += 1;
 
         if (voiced) {
+          if (this.silentFrames >= 6) {
+            this.lastVoicedFrame = this.activeFrames.length;
+            this.extraPauseFrames = 0;
+          }
           this.voicedFrames += 1;
           this.silentFrames = 0;
           const r = computeRms(copy);
@@ -14799,12 +18508,15 @@ window.__ModuleLoader__.load({
           return events;
         }
 
-        // Emit speculative 1.8s partial chunk while still speaking (capped to last 12s window)
+        // A rolling transcript can be seconds old by the time the speaker
+        // pauses. Request a fresh tail while the endpoint timer is running,
+        // once per pause and only if enough new audio has accumulated.
+        const checkPause = this.probePauses && !this.manualEndpoint && !this.longPauses
+          && this.silentFrames === 5 && this.activeFrames.length >= 32 && this.framesSinceLastPartial >= 12;
         if (
-          this.framesSinceLastPartial >= this.partialHorizonFrames
+          (checkPause || (this.framesSinceLastPartial >= this.partialHorizonFrames && this.silentFrames < 3))
           && this.voicedFrames >= this.minVoicedFrames
           && this.peakFrameRms >= this.minPeakRms
-          && this.silentFrames < 3
         ) {
           this.framesSinceLastPartial = 0;
           const turnId = this._ensureTurnId();
@@ -14821,12 +18533,18 @@ window.__ModuleLoader__.load({
           });
         }
 
-        // Dual EOU threshold: 450 ms for short phrases (<1.5s), 650 ms for longer utterances
-        const requiredSilence = this.voicedFrames <= this.shortPhraseLimitFrames
-          ? this.shortEouFrames
-          : this.eouFrames;
+        // A speaker who has just resumed after hesitating gets extra room.
+        // PTT release is the endpoint in manual mode (the hard cap still applies).
+        const recentPause = this.lastVoicedFrame && this.activeFrames.length - this.lastVoicedFrame < 65;
+        const requiredSilence = Math.max(
+          this.activeFrames.length - this.silentFrames <= this.shortPhraseLimitFrames
+            ? this.shortEouFrames : this.eouFrames,
+          this.framesSinceLastPartial < Math.ceil(1800 / this.frameMs) ? this.extraPauseFrames : 0,
+          recentPause ? Math.ceil(850 / this.frameMs) : 0,
+          this.longPauses ? Math.ceil(1500 / this.frameMs) : 0,
+        );
 
-        if (this.silentFrames >= requiredSilence) {
+        if (!this.manualEndpoint && this.silentFrames >= requiredSilence) {
           const hadSpeech = this.voicedFrames >= this.minVoicedFrames && this.peakFrameRms >= this.minPeakRms;
           const finalSamples = hadSpeech ? this._concatFrames(this.activeFrames) : null;
           const turnId = hadSpeech ? this._ensureTurnId() : null;
@@ -14862,6 +18580,8 @@ window.__ModuleLoader__.load({
       }
 
       reset() {
+        this.extraPauseFrames = 0;
+        this.lastVoicedFrame = 0;
         this.inUtterance = false;
         this.preRoll = [];
         this.activeFrames = [];
@@ -15070,6 +18790,78 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Match residual PCM playback after browser echo cancellation. This is a
+    // conservative veto, not an acoustic echo canceller. Keep Web Speech on
+    // the amplitude + transcript path because it exposes no reference PCM.
+    class CallPlaybackReference {
+      constructor() {
+        this.segments = [];
+        this.history = new Float32Array(5120); // 320 ms at 16 kHz
+      }
+
+      schedule(samples, rate, start, now = 0) {
+        const from = now - this.history.length / 16000;
+        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
+        // Muted calls can schedule a lot of audio without a single mic callback.
+        if (this.segments.length >= 256 || start > now + 30) return;
+        this.segments.push({ samples, rate, start, end: start + samples.length / rate });
+      }
+
+      clear() {
+        this.segments.length = 0;
+        this.history.fill(0);
+      }
+
+      matches(frame, now) {
+        if (!this.segments.length || !Number.isFinite(now)) return false;
+        const window = this.history;
+        const from = now - window.length / 16000;
+        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
+        if (!this.segments.length || computeRms(frame) < 0.009) return false;
+        window.fill(0);
+        // Recreate only the small, currently audible part of the output.
+        for (const { samples, rate, start, end } of this.segments) {
+          if (start >= now) break;
+          const begin = Math.max(0, Math.ceil((start - from) * 16000));
+          const finish = Math.min(window.length, Math.ceil((end - from) * 16000));
+          for (let i = begin; i < finish; i++) {
+            const at = Math.max(0, (from - start + i / 16000) * rate);
+            const left = Math.floor(at), x = samples[left] || 0;
+            window[i] = x + ((samples[left + 1] ?? x) - x) * (at - left);
+          }
+        }
+        // Screen candidate delays cheaply, then check the full frame. Even
+        // a strong match must leave little residual energy. Independent
+        // simultaneous speech should still interrupt the bot.
+        let energy = 0, sparse = 0;
+        for (let i = 0; i < frame.length; i++) {
+          const e = frame[i] * frame[i];
+          energy += e;
+          if (i % 16 === 0) sparse += e;
+        }
+        if (!sparse) return false;
+        for (let lag = window.length - frame.length; lag >= 0; lag--) {
+          let dot = 0, ref = 0;
+          for (let i = 0; i < frame.length; i += 16) {
+            const y = window[i + lag];
+            dot += frame[i] * y;
+            ref += y * y;
+          }
+          if (dot * dot <= 0.55 * ref * sparse) continue;
+          dot = 0;
+          ref = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const y = window[i + lag];
+            dot += frame[i] * y;
+            ref += y * y;
+          }
+          if (ref > 0 && dot * dot > 0.65 * ref * energy &&
+            energy - dot * dot / ref < frame.length * 0.016 ** 2) return true;
+        }
+        return false;
+      }
+    }
+
     // Inline AudioWorklet emitting 512-sample (32ms @ 16kHz) mono PCM frames off the main thread.
     const CALL_PCM_WORKLET = "class DotsCallPcm extends AudioWorkletProcessor{constructor(){super();this.port.onmessage=e=>{if(e.data==='stop')this.stopped=true};this.size=512;this.buf=new Float32Array(this.size);this.used=0}process(inputs){if(this.stopped)return false;const inp=inputs[0];if(inp&&inp.length){const ch=inp.length,len=inp[0].length;for(let i=0;i<len;i++){let s=0;for(let c=0;c<ch;c++)s+=inp[c][i];this.buf[this.used++]=s/ch;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0}}}return true}}registerProcessor('dots-call-pcm',DotsCallPcm);";
 
@@ -15095,6 +18887,7 @@ window.__ModuleLoader__.load({
         this.analyser = null;
         this.levelBuf = null;
         this.activeSources = new Set();
+        this.echo = new CallPlaybackReference();
         this._pendingUtterances = new Set();
         this._playbackGen = 0;
         this._pendingStopFn = null;
@@ -15312,6 +19105,7 @@ window.__ModuleLoader__.load({
               this._utteranceTimers.delete(utt);
               if (this._pendingUtterances.size === 0 && this.activeSources.size === 0) {
                 const finished = turnId ?? this.clock.turnId ?? this._lastPlayedTurnId;
+                this.lastDrain = this.clock.computeSpokenAt(Infinity);
                 this.clock.reset();
                 this.nextPlayTime = 0;
                 this._setSpeaking(false, finished, { interrupted: false });
@@ -15369,6 +19163,7 @@ window.__ModuleLoader__.load({
 
         const startAt = Math.max(now + 0.015, this.nextPlayTime);
         this.nextPlayTime = startAt + audioBuf.duration;
+        this.echo.schedule(samples, rate, startAt, now);
         this._lastPlayedTurnId = turnId ?? this._lastPlayedTurnId;
 
         this.clock.scheduleSegment({
@@ -15396,6 +19191,7 @@ window.__ModuleLoader__.load({
           if (gen !== this._playbackGen) return;
           if (this.activeSources.size === 0 && this._pendingUtterances.size === 0) {
             const finished = this.clock.turnId ?? this._lastPlayedTurnId;
+            this.lastDrain = this.clock.computeSpokenAt(Infinity);
             this.nextPlayTime = 0;
             this.clock.reset();
             this._setSpeaking(false, finished, { interrupted: false });
@@ -15410,8 +19206,12 @@ window.__ModuleLoader__.load({
        */
       stopImmediate() {
         const now = this._nowSec();
-        const position = this.clock.computeSpokenAt(now);
+        const waitingId = this._waitingForVoices[0]?.turnId;
+        const position = this.clock.turnId ? this.clock.computeSpokenAt(now)
+          : this.lastDrain && (!waitingId || waitingId === this.lastDrain.turnId) ? this.lastDrain
+          : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
+        this.echo.clear();
         // Bump generation immediately to neutralize all stale callbacks
         this._playbackGen += 1;
 
@@ -15421,6 +19221,7 @@ window.__ModuleLoader__.load({
         for (const utt of this._pendingUtterances) {
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
+        const wasUsingSpeech = this.isSpeaking || this._pendingUtterances.size > 0;
         this._pendingUtterances.clear();
         for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
         this._utteranceTimers.clear();
@@ -15462,10 +19263,13 @@ window.__ModuleLoader__.load({
           stopAll();
         }
 
-        try { this.env.speechSynthesis?.cancel?.(); } catch {}
+        if (wasUsingSpeech) {
+          try { this.env.speechSynthesis?.cancel?.(); } catch {}
+        }
         const interruptedTurn = position?.turnId ?? this._lastPlayedTurnId;
         this.nextPlayTime = 0;
         this.clock.reset();
+        this.lastDrain = null;
         this._setSpeaking(false, interruptedTurn, { interrupted: true });
         return position;
       }
@@ -15534,6 +19338,7 @@ window.__ModuleLoader__.load({
         playbackEngine = null,
         onSegment = () => {},
         onBargeIn = () => {},
+        onSpeechChange = () => {},
         onMicLevel = () => {},
         onMicrophoneChange = () => {},
         deviceId = readCallMicrophone(env),
@@ -15542,6 +19347,8 @@ window.__ModuleLoader__.load({
         this.playbackEngine = playbackEngine;
         this.onSegment = onSegment;
         this.onBargeIn = onBargeIn;
+        this.onSpeechChange = onSpeechChange;
+        this.hasFloor = false;
         this.onMicLevel = onMicLevel;
         this.onMicrophoneChange = onMicrophoneChange;
         this.deviceId = deviceId;
@@ -15566,8 +19373,11 @@ window.__ModuleLoader__.load({
           }
         };
 
-        this.vad = new BargeInVadDetector();
-        this.segmenter = new DualHorizonSegmenter();
+        this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
+        this.segmenter = new DualHorizonSegmenter({
+          // Accept a short "stop" or a quiet headset without accepting a 2-frame click.
+          minVoicedFrames: 4, minPeakRms: 0.011, partialHorizonMs: 1200, preRollFrames: 8, probePauses: true,
+        });
         this.muted = false;
         this.onHold = false;
         this.isBotSpeaking = false;
@@ -15589,8 +19399,15 @@ window.__ModuleLoader__.load({
         this._syncInput();
       }
 
+      _setFloor(active) {
+        if (active === this.hasFloor) return;
+        this.hasFloor = active;
+        try { this.onSpeechChange(active); } catch {}
+      }
+
       flushSegment() {
         const seg = this.segmenter.flush();
+        this._setFloor(false);
         if (!seg) return null;
         const wavBytes = encodeWave16k(seg.samples, 16000);
         const audioBase64 = bytesToBase64(wavBytes, this.env);
@@ -15628,8 +19445,10 @@ window.__ModuleLoader__.load({
             this.vad.resetTurn();
           }
         } else if (!this.isBotSpeaking && next) {
+          // Playback can arrive in the middle of input (e.g. a delayed clause).
+          // Keep the entire utterance, including its initial consonants.
           this.bargeInActive = false;
-          this.segmenter.reset();
+          this.vad.resetTurn();
         }
         this.isBotSpeaking = next;
       }
@@ -15812,7 +19631,8 @@ window.__ModuleLoader__.load({
         try { this.source?.disconnect(); } catch {}
         try { node?.disconnect(); } catch {}
         this.segmenter.reset();
-        this.vad = new BargeInVadDetector();
+        this._setFloor(false);
+        this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
         this.bargeInActive = false;
         this.remainder = new Float32Array(0);
         this._resampleWeight = 0;
@@ -15896,8 +19716,11 @@ window.__ModuleLoader__.load({
 
         let offset = 0;
         while (offset + 512 <= combined.length) {
-          const frame = combined.subarray(offset, offset + 512);
+          let frame = combined.subarray(offset, offset + 512);
           offset += 512;
+          if ((this.isBotSpeaking || inEchoTail) && this.playbackEngine?.echo?.matches(
+            frame, this.playbackEngine.audioContext?.currentTime,
+          )) frame = new Float32Array(512);
           // NEVER pass isBotSpeaking=true during echo tail so bargeIn only fires during actual live playback!
           const res = this.vad.processFrame(frame, { isBotSpeaking: this.isBotSpeaking });
           this.onMicLevel(inEchoTail ? res.level * 0.45 : res.level);
@@ -15915,11 +19738,15 @@ window.__ModuleLoader__.load({
                 ? (res.voiced && res.confirmed && res.rms >= 0.025)
                 : (this.segmenter.inUtterance ? res.voiced : res.confirmed));
 
-          if (this.isBotSpeaking && !this.bargeInActive) {
+          // Preserve up to 256 ms of weak consonants before onset. Matched
+          // playback is already replaced with silence above.
+          if (this.isBotSpeaking && !this.bargeInActive && !this.segmenter.inUtterance) {
+            this.segmenter.pushFrame(frame, false);
             continue;
           }
 
-          const segments = this.segmenter.pushFrame(frame, allowForSegmenter);
+          const segments = this.segmenter.pushFrame(frame, allowForSegmenter, res.speechOnset);
+          this._setFloor(this.segmenter.inUtterance && this.segmenter.voicedFrames >= this.segmenter.minVoicedFrames);
           for (const seg of segments) {
             const wavBytes = encodeWave16k(seg.samples, 16000);
             const audioBase64 = bytesToBase64(wavBytes, this.env);
@@ -16417,7 +20244,7 @@ window.__ModuleLoader__.load({
 
       return h('canvas', {
         ref: canvasRef,
-        style: { width: LOGICAL_W, height: LOGICAL_H, display: 'block' },
+        style: { width: 'auto', height: 'clamp(54px, 13vh, 118px)', display: 'block' },
         'aria-hidden': 'true',
       });
     }
@@ -16500,7 +20327,12 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dots-deep-pill' },
               h('span', { className: 'dots-dot is-paused dots-pulse-dot' }),
               h('span', null, tpl(t('call.deepLanesPill'), { count: runningLanes.length, sec: Math.round(maxElapsed) })),
-              primaryLaneLabel ? h('span', { className: 'dots-hint' }, `· ${primaryLaneLabel}`) : null)
+              primaryLaneLabel ? h('span', { className: 'dots-hint', style:{ overflowWrap:'anywhere' } }, `· ${primaryLaneLabel}`) : null,
+              h('button', { type:'button', className:'dots-btn dots-btn-sm',
+                onClick:async () => {
+                  const receipt = await store.sendCallControl('cancel_work');
+                  if (!receipt?.ok) store.showToast(dotsText(t, 'Cancellation failed', 'Не удалось остановить задачу'), 'error');
+                } }, dotsText(t, 'Stop tasks', 'Остановить задачи')))
           : null,
 
         ...(call.queuedAmendments ?? []).filter((qa) => !call.transcript.some(
@@ -16548,6 +20380,26 @@ window.__ModuleLoader__.load({
           name === 'system-default' ? dotsText(t, 'Automatic', 'Автоматически') : name))));
     }
 
+    // Call summaries are references. A click sets an editable reply in this
+    // Dot's composer, never an automatic task or an external message.
+    function DotsVoiceFollowup({ store, t, message, onDraft }) {
+      if (!message?.id || !message.botId || !message.text?.trim()) return null;
+      const reply = text => {
+        if (store.state.selectedBotId && store.state.selectedBotId !== message.botId) return;
+        const quote = message.text.slice(0, 480).replace(/[\uD800-\uDBFF]$/u, '');
+        store.setReplyTarget(message.botId, { messageId: message.id, quote, role: 'call_summary', isSelection: false });
+        onDraft?.(text);
+      };
+      return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, justifyContent: 'flex-end' } },
+        h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick: () => reply('') },
+          dotsText(t, 'Reply to call', 'Ответить на итог')),
+        onDraft ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+          onClick: () => reply(dotsText(t,
+            'Turn the call decisions into next steps. Separate open questions and flag missing owners or dates.',
+            'Составь план по итогам звонка. Выдели открытые вопросы и отметь, где мы не договорились об ответственных или сроках.')) },
+          dotsText(t, 'Draft next steps', 'Наметить шаги')) : null);
+    }
+
     function VoiceCallOverlay({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
@@ -16558,6 +20410,12 @@ window.__ModuleLoader__.load({
       const [brainMenuOpen, setBrainMenuOpen] = useState(false);
       const [stackInfoOpen, setStackInfoOpen] = useState(false);
       const [fallbackText, setFallbackText] = useState('');
+      const [longPauses, setLongPauses] = useState(false);
+      const [hasFloor, setHasFloor] = useState(false);
+      const [sharing, setSharing] = useState(false);
+      const interruptRef = useRef(null);
+      const voiceIdentity = useRef(null);
+      const [awaitingStt, setAwaitingStt] = useState([]);
       const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
       const playbackRef = useRef(null);
@@ -16573,6 +20431,10 @@ window.__ModuleLoader__.load({
         lastPlayedTurnIdRef.current = null;
         setMic({ inputs: [], selected: '', status: 'pending' });
         setFallbackText('');
+        setHasFloor(false);
+        setSharing(false);
+        setAwaitingStt([]);
+        voiceIdentity.current = null;
         setVoiceMenuOpen(false);
         setBrainMenuOpen(false);
         setStackInfoOpen(false);
@@ -16598,19 +20460,20 @@ window.__ModuleLoader__.load({
 
       // Audio pipeline + playback engine lifecycle tied to call.active
       useEffect(() => {
-        if (!call.active || !call.callId) return;
+        if (!call.active || !call.callId || call.voiceInChat) return;
 
         let disposed = false;
-        const isCurrent = () => !disposed && store.state.call.active && call.callId === store.state.call.callId;
+        const isCurrent = () => !disposed && store.state.call.active && !store.state.call.voiceInChat && call.callId === store.state.call.callId;
         partialInFlightRef.current = false;
         lastPlayedTurnIdRef.current = null;
         abortedTurnIdsRef.current.clear();
+        let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
           onVoiceResult: result => {
             if (!isCurrent()) return;
             if (result.ok && result.voice) {
               store.setState(prev => ({ ...prev, call: { ...prev.call, actualVoice:result.voice,
-                mappedVoice:result.mapped, ttsUnavailable:false } }));
+                mappedVoice:result.mapped, voiceLocked:true, ttsUnavailable:false } }));
             } else if (!result.ok) {
               store.applyFrame({id:0,type:'call.tts.unavailable',payload:{callId:call.callId}});
             }
@@ -16625,11 +20488,17 @@ window.__ModuleLoader__.load({
               }
               const tid = endedTurnId || lastPlayedTurnIdRef.current;
               if (tid && !meta?.interrupted) {
-                void store.sendCallControl('playback_ended', { turnId: tid });
+                void store.sendCallControl('playback_ended', { turnId: tid, playbackSeq });
               }
             }
           },
         });
+        // A round trip through chat recreates Web Audio, but must not pick a
+        // new system voice when the OS changes its enumeration order.
+        if (voiceIdentity.current) {
+          playback._speechVoice = voiceIdentity.current.voice;
+          playback._speechLang = voiceIdentity.current.lang;
+        }
         playbackRef.current = playback;
 
         let errorToastId = null;
@@ -16641,6 +20510,25 @@ window.__ModuleLoader__.load({
             'Не удалось обработать речь. Повторите или напишите сообщение.'), 'error');
           errorToastId = store.state.toast?.id;
         };
+        // A clause can arrive after the previous playback queue drained. Keep
+        // the heard offset for that gap, never borrow one from another turn.
+        const interrupt = incomingId => {
+          if (!isCurrent()) return;
+          const pos = playback.stopImmediate();
+          const turnId = incomingId || pos.turnId || lastPlayedTurnIdRef.current;
+          if (!turnId || abortedTurnIdsRef.current.has(turnId)) return;
+          abortedTurnIdsRef.current.add(turnId);
+          if (abortedTurnIdsRef.current.size > 64) {
+            abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
+          }
+          void store.sendCallControl('barge_in', {
+            turnId,
+            spokenCharOffset: pos.turnId === turnId ? pos.spokenCharOffset : 0,
+            ...(pos.turnId === turnId ? { spokenText: pos.spokenText, unspokenTail: pos.unspokenTail } : {}),
+          });
+        };
+        interruptRef.current = interrupt;
+        let speechSeq = call.lastSpeechSeq || 0;
         const pipeline = new CallAudioPipeline({
           playbackEngine: playback,
           onMicrophoneChange: next => {
@@ -16656,22 +20544,14 @@ window.__ModuleLoader__.load({
             lastLevels = now;
             store.setCallLevels(lvl, bot);
           },
-          onBargeIn: () => {
+          onBargeIn: () => interrupt(),
+          onSpeechChange: active => {
             if (!isCurrent()) return;
-            const pos = playback.stopImmediate();
-            const interruptedTurnId = pos.turnId || lastPlayedTurnIdRef.current;
-            if (interruptedTurnId) {
-              abortedTurnIdsRef.current.add(interruptedTurnId);
-              if (abortedTurnIdsRef.current.size > 64) {
-                abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
-              }
+            setHasFloor(active);
+            if (active && playback._waitingForVoices.length) interrupt();
+            if (!store.state.call.onHold) {
+              void store.sendCallControl?.('speech_activity', { active, seq: ++speechSeq });
             }
-            void store.sendCallControl('barge_in', {
-              turnId: interruptedTurnId,
-              spokenCharOffset: pos.spokenCharOffset,
-              spokenText: pos.spokenText,
-              unspokenTail: pos.unspokenTail,
-            });
           },
           onSegment: (seg) => {
             if (!isCurrent()) return;
@@ -16687,11 +20567,15 @@ window.__ModuleLoader__.load({
                 isPartial: true,
                 pushToTalk,
                 audioBase64: seg.audioBase64,
+              }).then(result => {
+                if (isCurrent() && result?.text) pipeline.segmenter.acceptPartial(seg.turnId, seg.seq, result.text);
               }).catch(() => {}).finally(() => {
                 if (isCurrent()) partialInFlightRef.current = false;
               });
               return;
             }
+            recognizing = seg.turnId;
+            setAwaitingStt(ids => [...ids, seg.turnId]);
             void store.sendCallAudioChunk({
               turnId: seg.turnId,
               seq: seg.seq,
@@ -16700,9 +20584,23 @@ window.__ModuleLoader__.load({
               audioBase64: seg.audioBase64,
             }).then(result => {
               if (result?.ok === false || result?.error) showAudioError();
-            }).catch(showAudioError);
+              if (isCurrent()) handleUiRequest(result);
+              if (isCurrent() && (result?.filtered || result?.text === '' || result?.ignored)) {
+                // Remove only this turn's stale partial, never a later final.
+                store.setState(prev => ({ ...prev, call: { ...prev.call,
+                  transcript: prev.call.transcript.filter(item => !(item.isPartial && item.turnId === seg.turnId)),
+                  state: prev.call.state === 'prewarming' ? 'listening' : prev.call.state,
+                } }));
+              }
+            }).catch(showAudioError).finally(() => {
+              if (recognizing === seg.turnId) recognizing = null;
+              if (isCurrent()) setAwaitingStt(ids => ids.filter(id => id !== seg.turnId));
+            });
           },
         });
+        pipeline.segmenter.turnCounter = call.lastVoiceTurn || 0;
+        pipeline.segmenter.longPauses = longPauses;
+        pipeline.segmenter.manualEndpoint = Boolean(call.onHold);
         pipelineRef.current = pipeline;
 
         const offTts = store.onTtsChunk((chunk) => {
@@ -16710,12 +20608,24 @@ window.__ModuleLoader__.load({
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
           if (store.state.call.onHold && !store.state.call.pttActive) return;
+          if ((chunk?.voiceEpoch ?? 0) < (store.state.call.resumeVoiceEpoch ?? 0)) return;
+          if (recognizing === chunk?.turnId || (recognizing && store.state.call.transcript?.some(
+            row => row.turnId === recognizing && row.role === 'user' && !row.isPartial,
+          ))) recognizing = null;
+          if (pipeline.hasFloor || recognizing) {
+            interrupt(chunk?.turnId);
+            return;
+          }
+          if (!store.state.call.voiceLocked && chunk?.engineId !== 'browser-webspeech') {
+            store.setState(prev => ({ ...prev, call: { ...prev.call, voiceLocked: true } }));
+          }
+          playbackSeq = chunk?.playbackSeq;
           if (chunk?.turnId) lastPlayedTurnIdRef.current = chunk.turnId;
           playback.enqueueChunk({ ...chunk, engineId: chunk?.engineId || store.state.call.ttsEngineId });
         });
-        const offCard = store.onDeepCard(() => {
+        const offCard = store.onDeepCard(card => {
           if (!isCurrent()) return;
-          if (!store.state.call.onHold) playback.playAmendmentChime();
+          if (!store.state.call.onHold && !pipeline.hasFloor && card?.action === 'speak_now') playback.playAmendmentChime();
         });
 
         pipeline.setMuted(call.muted);
@@ -16728,27 +20638,37 @@ window.__ModuleLoader__.load({
           abortedTurnIdsRef.current.clear();
           offTts();
           offCard();
+          interruptRef.current = null;
           playbackRef.current = null;
           pipelineRef.current = null;
+          if (store.state.call.callId === call.callId && store.state.call.voiceInChat) {
+            voiceIdentity.current = { voice: playback._speechVoice, lang: playback._speechLang };
+            store.setState(prev => ({ ...prev, call: { ...prev.call, lastVoiceTurn: pipeline.segmenter.turnCounter,
+              lastSpeechSeq: speechSeq } }));
+          }
           void pipeline.dispose();
           playback.dispose();
           if (errorToastId && store.state.toast?.id === errorToastId) store.dismissToast();
         };
-      }, [call.active, call.callId]);
+      }, [call.active, call.callId, call.voiceInChat]);
 
       // Sync mute & hold state to audio pipeline (and stop playback immediately on Hold!)
       useEffect(() => {
+        if (pipelineRef.current) {
+          pipelineRef.current.segmenter.manualEndpoint = Boolean(call.onHold);
+          pipelineRef.current.segmenter.longPauses = longPauses;
+        }
         pipelineRef.current?.setMuted(call.muted);
         const holdEffective = Boolean(call.onHold && !call.pttActive);
         if (holdEffective) {
           playbackRef.current?.stopImmediate();
         }
         pipelineRef.current?.setHold(holdEffective);
-      }, [call.callId, call.muted, call.onHold, call.pttActive]);
+      }, [call.callId, call.muted, call.onHold, call.pttActive, longPauses]);
 
       // Release PTT even when focus moves to an input or leaves the window.
       useEffect(() => {
-        if (!call.active || !call.callId || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
+        if (!call.active || !call.callId || call.voiceInChat || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
         const press = e => {
           const live = store.state.call;
           const tag = e.target?.tagName?.toLowerCase();
@@ -16778,16 +20698,79 @@ window.__ModuleLoader__.load({
           window.removeEventListener('blur', release);
           release();
         };
-      }, [call.active, call.callId, call.minimized, call.onHold, call.muted]);
+      }, [call.active, call.callId, call.minimized, call.onHold, call.muted, call.voiceInChat]);
 
       if (!call.active) return null;
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
       const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
-      const stateLabel = inputOff && call.state === 'listening'
+      const stateLabel = hasFloor && !call.muted ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
         ? dotsText(t, 'Text only', 'Только текст')
         : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
+
+      const transcribing = awaitingStt.some(id => !call.transcript?.some(row =>
+        row.turnId === id && row.role === 'user' && !row.isPartial));
+      const changeChannel = async toChat => {
+        if (!call.callId || store.state.call.callId !== call.callId || store.state.call.changingChannel) return;
+        // Close capture synchronously, including a pending permission request.
+        // A failed handoff must never reopen the microphone by itself.
+        store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: true,
+          minimized: true, changingChannel: true, pttActive: false } }));
+        setHasFloor(false);
+        setSharing(false);
+        if (toChat) {
+          void pipelineRef.current?.dispose();
+          playbackRef.current?.stopImmediate();
+        }
+        const res = await store.sendCallControl(toChat ? 'chat_handoff' : 'resume_voice');
+        if (store.state.call.callId !== call.callId) return;
+        const failed = !res?.ok || (toChat && !res.delivered);
+        const parked = toChat || failed;
+        store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: parked,
+          minimized: parked, changingChannel: false, handoffFailed: failed && toChat,
+          resumeVoiceEpoch: res?.voiceEpoch ?? prev.call.resumeVoiceEpoch } }));
+        if (failed) store.showToast(dotsText(t,
+          'Could not switch. The microphone stays off. Try again.',
+          'Не удалось переключиться. Микрофон выключен. Попробуйте ещё раз.'), 'error');
+        if (toChat && !failed) store.selectBot(call.botId);
+      };
+
+      const handleUiRequest = result => {
+        if (result?.failed && result.turnId) {
+          // A provider can terminate after audio has already reached the client.
+          // Cancel only that turn, without reporting a user interruption.
+          if (lastPlayedTurnIdRef.current === result.turnId) playbackRef.current?.stopImmediate();
+          const stale = abortedTurnIdsRef.current;
+          stale.add(result.turnId);
+          if (stale.size > 64) stale.delete(stale.values().next().value);
+          return;
+        }
+        if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
+        if (result?.uiRequest === 'review_window') {
+          if (typeof DotsDiveShare !== 'function') {
+            store.showToast(dotsText(t, 'Window sharing is unavailable.', 'Не удалось открыть выбор окна.'), 'error');
+            return;
+          }
+          store.setCallMinimized(false);
+          setSharing(true);
+        }
+      };
+      if (call.voiceInChat) {
+        return h('div', { className:'dots-overlay dots-call-pill', 'data-dots-theme':theme, role:'region',
+          'aria-label':dotsText(t, 'Call in chat', 'Звонок в чате'), style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 24px)' } },
+          h('span', { className:'dots-hint', role:'status' }, call.botName, ' · ',
+            dotsText(t, 'Mic off', 'Микрофон выкл.')),
+          call.handoffFailed ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:call.changingChannel, onClick:() => void changeChannel(true) },
+            dotsText(t, 'Retry chat', 'В чат ещё раз')) : null,
+          h('button', { type:'button', className:'dots-btn dots-btn-sm dots-btn-primary',
+            disabled:call.changingChannel, onClick:() => void changeChannel(false) },
+            dotsText(t, 'Resume call', 'Вернуться в звонок')),
+          h('button', { type:'button', className:'dots-icon-btn dots-icon-btn-xs is-danger',
+            title:t('call.hangup'), 'aria-label':t('call.hangup'), onClick:() => void store.endCall() },
+            h(SmallIcon, { kind:'phone-off', size:13 })));
+      }
 
       // Minimized Floating Call Pill
       if (call.minimized) {
@@ -16831,14 +20814,32 @@ window.__ModuleLoader__.load({
         const result = await store.sendCallControl('switch_voice', { engineId, ...(voice ? { voice } : {}) });
         if (!result?.ok || call.callId !== store.state.call.callId) return;
         // Changes are scoped to this Dot. Fleet defaults live in Settings.
+        store.setState(prev => ({ ...prev, call:{ ...prev.call, actualVoice:result.tts?.voice || voice,
+          voiceLocked:false, mappedVoice:false } }));
         setVoiceMenuOpen(false);
       };
 
-      const sendTyped = () => {
-        if (!fallbackText.trim()) return;
+      const sendTyped = async () => {
+        if (!fallbackText.trim() || !call.callId || call.onHold) return;
+        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
         const msg = fallbackText;
         setFallbackText('');
-        void store.sendCallText(msg);
+        const result = await store.sendCallText(msg);
+        if (call.callId === store.state.call.callId) handleUiRequest(result);
+        if ((!result || result.ignored) && call.callId === store.state.call.callId) {
+          setFallbackText(current => current || msg);
+        }
+      };
+      const shareCallId = call.callId;
+      const onShare = async (text, { shareId } = {}) => {
+        const failed = dotsText(t, 'Could not use that excerpt. Try again.', 'Не удалось использовать фрагмент. Попробуйте ещё раз.');
+        const live = store.state.call;
+        if (!shareId || !live.active || live.callId !== shareCallId || live.voiceInChat || live.onHold) throw new Error(failed);
+        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
+        const res = await store.sendCallControl('share_context', { text, shareId });
+        if (!res?.ok || store.state.call.callId !== shareCallId) throw new Error(failed);
+        setSharing(false);
+        return true;
       };
 
       // Full Call Drawer
@@ -16907,9 +20908,34 @@ window.__ModuleLoader__.load({
             onClick:()=>void store.sendCallControl('retry_local_voice') }, t('call.retryLocal'))) :
           (call.ttsFallbackFrom || call.mappedVoice) ? h('div', {role:'status',className:'dots-hint',style:{paddingInline:16}},
             t('call.voiceFallback'), ' · ', call.actualVoice || call.ttsActualEngineId) : null,
-        // High-DPI Retina Bioluminescent VoiceOrb
-        h('div', { className: 'dots-call-orb-wrap' },
+        h('div', { style: { display:'flex', alignItems:'center', flexWrap:'wrap', gap:6, padding:'8px 12px' } },
+          h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:!call.callId || hasFloor || transcribing, onClick:() => void changeChannel(true),
+            title:dotsText(t, 'Send recent turns to this chat and turn the microphone off',
+              'Перенести последние реплики в чат и выключить микрофон') },
+            transcribing ? dotsText(t, 'Transcribing…', 'Распознаю…') : dotsText(t, 'To chat', 'В чат')),
+          typeof DotsDiveShare === 'function' ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            disabled:!call.callId || call.onHold, 'aria-expanded':sharing, onClick:() => setSharing(v => !v) },
+            dotsText(t, 'Window', 'Окно')) : null,
+          h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:call.onHold,
+            'aria-pressed':longPauses, onClick:() => setLongPauses(v => !v),
+            title:dotsText(t, 'Wait 1.5 seconds before answering', 'Ждать 1,5 секунды тишины перед ответом') },
+            longPauses ? dotsText(t, 'Pause 1.5 s', 'Пауза 1,5 с') : dotsText(t, 'Auto pause', 'Пауза авто')),
+          hasFloor && !call.onHold ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-btn-primary',
+            onClick:() => pipelineRef.current?.flushSegment() }, dotsText(t, 'Send now', 'Договорил')) : null,
+          !hasFloor && call.state === 'speaking' ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+            onClick:() => interruptRef.current?.(playbackRef.current?.isSpeaking ? undefined :
+              call.transcript.findLast(row => row.role === 'bot')?.turnId) },
+            dotsText(t, 'Interrupt', 'Перебить')) : null),
+        sharing && typeof DotsDiveShare === 'function'
+          ? h('div', { style:{ overflowY:'auto', maxHeight:'45%', padding:'0 12px 8px' } },
+              h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
+          : h('div', { className: 'dots-call-orb-wrap' },
           h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
+          h('div', { className:'dots-hint', style:{ textAlign:'center', overflowWrap:'anywhere' } },
+            dotsText(t, 'AI-generated voice', 'Голос синтезирован ИИ'),
+            call.voiceLocked && !call.ttsUnavailable ? ' · ' + dotsText(t, 'Voice locked', 'Голос закреплён') : '',
+            call.actualVoice && call.actualVoice !== 'system-default' ? ' · ' + call.actualVoice : ''),
           h(CallMicrophoneControl, {
             t, mic,
             onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
@@ -16925,15 +20951,17 @@ window.__ModuleLoader__.load({
           h('input', {
             type: 'text',
             className: 'dots-input',
-            placeholder: t('call.textFallbackPlaceholder'),
+            placeholder: call.onHold ? dotsText(t, 'Resume to type', 'Снимите с паузы для ввода') : t('call.textFallbackPlaceholder'),
+            'aria-label': t('call.textFallbackPlaceholder'),
             value: fallbackText,
             onChange: e => setFallbackText(e.target.value),
-            onKeyDown: e => { if (e.key === 'Enter') sendTyped(); },
+            onKeyDown: e => { if (e.key === 'Enter' && !e.isComposing) void sendTyped(); },
           }),
           h('button', {
             type: 'button',
             className: 'dots-btn dots-btn-sm',
-            disabled: !fallbackText.trim(),
+            'aria-label': dotsText(t, 'Send', 'Отправить'),
+            disabled: !fallbackText.trim() || call.onHold || !call.callId,
             onClick: sendTyped,
           }, h(SmallIcon, { kind: 'send', size: 13 }))),
 
@@ -16944,6 +20972,12 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dots-card-head' },
                   h('span', { className: 'dots-card-title' }, t('call.voiceEngine')),
                   h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setVoiceMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                typeof DotsVoiceDisclosure === 'function'
+                  ? h(DotsVoiceDisclosure, { t, engineId: call.ttsActualEngineId || call.ttsEngineId })
+                  : h('div', { className:'dots-hint' }, dotsText(t, 'AI-generated audio.', 'Это синтезированная речь.')),
+                h('div', { className:'dots-hint' }, dotsText(t,
+                  'The voice stays fixed after playback starts until you choose another one.',
+                  'После начала озвучки голос меняется только по вашему выбору.')),
                 h(CallVoicePicker, { t, call, engine: ttsActiveMeta, onSelect: selectVoice }),
                 ...[
                   { label: t('call.groupBrowser'), list: browserEngines },
@@ -17077,10 +21111,8 @@ window.__ModuleLoader__.load({
         });
       }, [allBots, query, snap.chatFolder, snap.globalPaused, snap.pausedBots]);
 
-      const pendingApprovalsCount = useMemo(
-        () => snap.approvals.filter(a => a.status === 'pending').length,
-        [snap.approvals],
-      );
+      const now = useDotsTodayClock(snap.approvals.some(a => a.expiresAt && dotsNeedsDecision(a)));
+      const pendingApprovalsCount = snap.approvals.filter(a => dotsNeedsDecision(a, now)).length;
 
       const fleetCapsules = [
         { id: 'inbox', label: t('workspace.inbox'), icon: 'inbox', badge: snap.deliveries.filter(d => !d.userReaction).length },
@@ -17130,6 +21162,17 @@ window.__ModuleLoader__.load({
               'aria-label': t('actions.close'),
               onClick: () => store.setRightPanelOpen(false),
             }, h(SmallIcon, { kind: 'close', size: 15 })))),
+
+        h('nav', { className: 'dots-quick-nav', 'aria-label': t('panel.chatsTitle') },
+          h('button', {
+            type: 'button', 'aria-current': snap.activeView === 'today' ? 'page' : undefined,
+            onClick: () => store.setActiveView('today'),
+          }, h(SmallIcon, { kind: 'compass', size: 15 }), t('panel.activityToday'),
+            pendingApprovalsCount > 0 && h('span', { className: 'dots-folder-badge' }, String(pendingApprovalsCount))),
+          h('button', {
+            type: 'button', 'aria-current': snap.activeView === 'settings' ? 'page' : undefined,
+            onClick: () => store.openDotsSettings(),
+          }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize'))),
 
         // Telegram-style compact folder pills in native DSH tokens
         h('div', { className: 'dots-folder-bar', role: 'tablist' },
@@ -17297,19 +21340,23 @@ window.__ModuleLoader__.load({
       }
 
       // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
-      if (liveBots.length === 0 && (snap.loaded || !snap.loading)) {
+      if (liveBots.length === 0 && snap.activeView !== 'settings' && (snap.loaded || !snap.loading)) {
         return h('div', {
           ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
           h('main', { className: 'dots-main' },
+            h('div', { className: 'dots-first-settings' },
+              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+                onClick: () => store.openDotsSettings() },
+                h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
             h(FirstMeetOnboarding, { store, snap, t })),
           snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null);
       }
 
       return h('div', {
-        ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
+        ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen && activeBot ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
         'data-dots-theme': theme, lang: detectLocaleLang(t),
         style: rootStyle,
       },
@@ -17328,6 +21375,17 @@ window.__ModuleLoader__.load({
             : null,
 
           snap.activeView === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          snap.activeView === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
+          snap.activeView === 'settings' ? h(Fragment, null,
+            h(GlobalViewTopbar, {
+              store, snap, t, title: t('settings.title'),
+              actions: activeBot && h('button', {
+                type: 'button', className: 'dots-bare-icon', title: t('panel.activityToday'),
+                'aria-label': t('panel.activityToday'), onClick: () => store.setActiveView('today'),
+              }, h(SmallIcon, { kind: 'compass', size: 17 })),
+            }),
+            h('div', { className: 'dots-main-scroll dots-preferences-scroll' },
+              h(DotsSettingsPage, { store, t, view: 'studio' }))) : null,
           snap.activeView === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
           snap.activeView === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
           snap.activeView === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
@@ -17335,10 +21393,10 @@ window.__ModuleLoader__.load({
           snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
-        snap.rightPanelOpen && snap.compactStudio
+        activeBot && snap.rightPanelOpen && snap.compactStudio
           ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'),
               onClick: () => store.setRightPanelOpen(false) }) : null,
-        snap.rightPanelOpen
+        activeBot && snap.rightPanelOpen
           ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
               h('div', {
                 className: 'dots-rpanel-resizer',
@@ -17365,6 +21423,58 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // Keep host preferences and in-Studio preferences on the same form. Optional
+    // features own their actions; opening Preferences never starts a setup flow.
+    function dotsSettingsCategories(t) {
+      const say = (a, b) => dotsText(t, a, b);
+      return [
+        ['general', 'sliders', t('settings.appearanceSection')],
+        typeof DotsAutonomySettings === 'function' && ['autonomy', 'compass',
+          say('Assignments & learning', 'Поручения и обучение'), DotsAutonomySettings],
+        typeof DotsDiveSettings === 'function' && ['dive', 'brain', 'DeepDive', DotsDiveSettings],
+        typeof DotsTrustSettings === 'function' && ['trust', 'shield',
+          say('Access & privacy', 'Доступ и защита'), DotsTrustSettings],
+        typeof DotsRemoteSettings === 'function' && ['remote', 'cloud',
+          say('Telegram & cloud', 'Telegram и облако'), DotsRemoteSettings],
+        ['models', 'cpu', t('settings.modelsSection')],
+        typeof DotsPerformanceSettings === 'function' && ['performance', 'activity',
+          say('Performance', 'Быстродействие'), DotsPerformanceSettings],
+        ['voice', 'phone', t('settings.voiceSection')],
+        ['alerts', 'clock', t('settings.quietSection')],
+        typeof DotsSurfacesSettings === 'function' && ['surfaces', 'sparkles',
+          say('Interactive cards', 'Интерактивные карточки'), DotsSurfacesSettings],
+        ['integrations', 'wrench', t('settings.integrationsSection')],
+        ['reset', 'rollback', t('settings.dangerZone')],
+      ].filter(Boolean);
+    }
+
+    function DotsVoiceDisclosure({ t, engineId }) {
+      return h('div', { className: 'dots-hint' }, dotsText(t,
+        'Your bot speaks using AI-generated audio. Cloud voices send the text to the provider.',
+        'Голос бота создаёт ИИ. При выборе облачного голоса текст отправляется провайдеру.'),
+        engineId === 'openai-gpt-realtime-2.1-mini' ? dotsText(t,
+          ' Realtime may rephrase the text. Check the original for exact wording.',
+          ' Realtime может перефразировать текст. Если важна точность, сверьтесь с оригиналом.') : null);
+    }
+
+    function DotsPreferencesStart({ t, categories, choose }) {
+      const say = (a, b) => dotsText(t, a, b);
+      const guides = {
+        trust: say('Choose what bots can access', 'Выберите, к чему у ботов будет доступ'),
+        autonomy: say('Set how often bots can act', 'Укажите, когда боты могут действовать сами'),
+        dive: say('See how DeepDive learns', 'Узнайте, как учится DeepDive'),
+        remote: say('Connect Telegram or another device', 'Подключите Telegram или другое устройство'),
+      };
+      const links = categories.filter(([id]) => Object.hasOwn(guides, id));
+      if (!links.length) return null;
+      return h('nav', { className: 'dots-settings-start', 'aria-label': t('settings.title') },
+        ...links.map(([id, icon, name]) => h('button', {
+          type: 'button', key: id, onClick: event => choose(id, event),
+        }, h(SmallIcon, { kind: icon, size: 16 }),
+          h('span', null, h('strong', null, name), h('span', null, guides[id])),
+          h(SmallIcon, { kind: 'chevron-right' }))));
+    }
+
     // Native plugin preferences. Keep edits separate from live settings. A refresh
     // (including a background spending update) must not overwrite unfinished input.
     function DotsSettingsPage({ store, t, view }) {
@@ -17379,6 +21489,21 @@ window.__ModuleLoader__.load({
       const [resetting, setResetting] = useState(false);
       const [changingVisibility, setChangingVisibility] = useState(false);
       const [sitesOpen, setSitesOpen] = useState(false);
+      const categories = dotsSettingsCategories(t);
+      const target = view === 'studio' ? snap.dotsSettingsSection : null;
+      const [selection, setSelection] = useState('general');
+      const selected = target || selection;
+      const current = categories.find(([id]) => id === selected) || categories[0];
+      const [active, , sectionName, Extension] = current;
+      const choose = (id, event) => {
+        if (view === 'studio') store.openDotsSettings(id);
+        else setSelection(id);
+        setResetArmed(false);
+        const panel = event.currentTarget.closest?.('.dots-settings');
+        if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView?.({ block: 'start' });
+        const scroll = panel?.closest?.('.dots-preferences-scroll');
+        if (scroll) scroll.scrollTop = 0;
+      };
       useEffect(() => () => store.setPreviewAppearance(null), [store]);
       useEffect(() => {
         if (view !== 'summary') void store.loadRouting().catch(() => {});
@@ -17498,8 +21623,9 @@ window.__ModuleLoader__.load({
       const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
       const field = (label, ...children) => h('div', { className: 'dots-field' },
         h('span', { className: 'dots-label' }, t(label)), ...children);
-      const section = (title, ...children) => h('section', { className: 'dots-card' },
-        h('h3', { className: 'dots-card-title' }, t(title)), ...children);
+      const section = (id, title, ...children) => h('section', {
+        key: id, className: 'dots-card', hidden: id !== active, 'data-dots-pane': id,
+      }, h('h3', { className: 'dots-card-title' }, t(title)), ...children);
       const details = (title, ...children) => h('details', { className: 'dots-details' },
         h('summary', null, t(title)), h('div', { className: 'dots-details-body' }, ...children));
       const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row' },
@@ -17528,9 +21654,26 @@ window.__ModuleLoader__.load({
       const tts = draft.defaultTtsEngineId || 'browser-webspeech';
 
       return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
-        h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group',
-          style: { display: 'flex', flexDirection: 'column', minWidth: 0, padding: 0, margin: 0, border: 0, gap: 12 } },
-          section('settings.appearanceSection',
+        h('div', { className: 'dots-settings-layout' },
+          h('nav', { className: 'dots-settings-nav', 'aria-label': t('settings.title') },
+            ...categories.map(([id, icon, name]) => h('button', {
+              type: 'button', key: id, 'data-dots-section': id,
+              'aria-current': active === id ? 'page' : undefined,
+              onClick: event => choose(id, event),
+            }, h(SmallIcon, { kind: icon, size: 15 }), name)),
+            h('select', {
+              className: 'dots-select dots-settings-select', value: active, 'aria-label': t('settings.title'),
+              onChange: event => choose(event.target.value, event),
+            }, ...categories.map(([id, , name]) => h('option', { key: id, value: id }, name)))),
+          h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group' },
+          active === 'general' && h(DotsPreferencesStart, { t, categories, choose }),
+          // Only the active integration owns live controls. Never retain hidden
+          // credential inputs, permission prompts or feature polling loops.
+          Extension && h('section', {
+            key: active, 'aria-label': sectionName,
+            className: 'dots-settings-extension', 'data-dots-pane': active,
+          }, h(Extension, { store, snap, t, active: true })),
+          section('general', 'settings.appearanceSection',
             toggle('settings.dotsEnabled', draft.dotsEnabled !== false, changeVisibility, 'settings.dotsEnabledHint', changingVisibility),
             h(DotsLanguagePicker, { store, t }),
             field('settings.ambientTheme', h(AmbientThemePicker, {
@@ -17558,7 +21701,7 @@ window.__ModuleLoader__.load({
               options: TONE_MODES.map(mode => ({ value: mode, label: t(`onboard.tone${mode.charAt(0).toUpperCase()}${mode.slice(1)}`) })),
               onChange: responseTone => change({ responseTone }),
             }))),
-          section('settings.modelsSection',
+          section('models', 'settings.modelsSection',
             row(
               select('settings.defaultChatModel', currentChatModel, applyChatModel, [
                 h('option', { key: 'auto', value: 'auto' }, t('config.autoRoute')),
@@ -17574,7 +21717,8 @@ window.__ModuleLoader__.load({
             details('settings.billingSection',
               row(limit('settings.softCapUsd', 'globalSoftCapDailyUsd', 1), limit('settings.hardCapUsd', 'globalMaxUsdPerDay', 5)),
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
-          section('settings.voiceSection',
+          section('voice', 'settings.voiceSection',
+            h(DotsVoiceDisclosure, { t, engineId: tts }),
             select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
               engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
               ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
@@ -17586,7 +21730,7 @@ window.__ModuleLoader__.load({
               h('datalist', { id: 'dots-voice-routes' },
                 ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) }, o.label || o.model))),
               hint('settings.modelRoutesHint'))),
-          section('settings.quietSection',
+          section('alerts', 'settings.quietSection',
             toggle('config.quietHours', quiet, quietHoursEnabled => change({ quietHoursEnabled })),
             quiet && row(
               input('config.quietStart', draft.quietHoursStart || '23:00', quietHoursStart => change({ quietHoursStart }), { type: 'time' }),
@@ -17597,11 +21741,11 @@ window.__ModuleLoader__.load({
                 hint('settings.timezoneHint'),
                 systemTimezone && h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost',
                   onClick: () => change({ defaultTimezone: systemTimezone }) }, t('settings.useSystemTimezone'), ' · ', systemTimezone)))),
-          section('settings.integrationsSection',
+          section('integrations', 'settings.integrationsSection',
             hint('settings.integrationsHint'),
             h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
               h('summary', null, t('auth.vaultTitle')),
-              sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
+              active === 'integrations' && sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
             details('settings.integrationBrowser',
               hint('settings.browserHint'),
               row(integration('browser', 'cdpUrl', 'settings.cdpUrl', t('settings.cdpUrlPlaceholder')),
@@ -17642,15 +21786,19 @@ window.__ModuleLoader__.load({
                 }),
                 catalogError && h('div', { role: 'alert', className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError),
                 hint('settings.modelCatalogHint')))),
-          details('settings.dangerZone',
+          section('reset', 'settings.dangerZone',
             hint('settings.resetWarning'),
             h('button', {
               type: 'button',
               className: 'dots-btn dots-btn-sm ' + (resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'),
               disabled: busy, onBlur: () => setResetArmed(false), onClick: handleReset,
-            }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding')))),
-        h('div', { className: 'dots-settings-foot' },
-          h('span', { className: 'dots-hint', role: 'status' }, catalogError || (isDirty ? t('settings.unsaved') : '')),
+            }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding'))))),
+        h('div', { className: 'dots-settings-foot', hidden: !isDirty && (Boolean(Extension) || active === 'reset') },
+          h('span', { className: 'dots-hint', role: 'status' },
+            catalogError && active !== 'integrations'
+              ? h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+                  onClick: event => choose('integrations', event) }, catalogError)
+              : catalogError || (isDirty ? t('settings.unsaved') : '')),
           h('div', { className: 'dots-actions' },
             isDirty && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: busy, onClick: discard }, t('actions.discard')),
             h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: busy || !isDirty || Boolean(catalogError), onClick: save }, t('actions.save')))));
@@ -17883,6 +22031,10 @@ window.__ModuleLoader__.load({
       RightProfileCustomizeTab,
       RightCallDetailPane,
       DotsStudioPage,
+      DotsTodayView,
+      dotsTodayData,
+      ApprovalsView,
+      InboxFeedView,
       VoiceCallOverlay,
       DotsSettingsPage,
       LOCALES: { en, ru },
