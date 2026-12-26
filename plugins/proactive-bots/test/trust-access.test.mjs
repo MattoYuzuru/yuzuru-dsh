@@ -126,6 +126,8 @@ test('computer inspection is explicit, actual press requires exact live grant an
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   assert.deepEqual(f.calls, ['inspect','controls','press']);
   assert.equal(f.actuationGateway.computerUse.activeHolder, null);
+  await assert.rejects(() => f.invoke(action), /APP_READ_CONTROLS_FIRST/);
+  await f.invoke({ action: 'computer', bundleId: app, operation: 'controls' });
   const pending = await f.invoke(action);
   await f.owner({ action: 'revoke', scope: 'computerUse', botId, revision: 2 });
   await assert.rejects(() => f.approve(pending), /ACCESS_CHANGED/);
@@ -292,4 +294,24 @@ test('authorized cloud interaction binds one exact read to one approval and one 
   const status = await f.invoke({ action: 'status' });
   assert.deepEqual(status.access.commands, ['pwd']);
   assert.deepEqual(status.access.roots, ['~/Projects']);
+});
+
+test('status distinguishes optional host services, explicit L4 simulation and current Dot permissions', async t => {
+  const repository = new MemoryProactiveRepository();
+  const original = buildPrimeManifest();
+  original.capabilities.mcpServers = ['telegram'];
+  original.governance.riskOverrides.L4 = 'dry_run';
+  await repository.saveBot(original);
+  const feature = createFeature({ repository, redactor: new RedactionEngine(),
+    lmsConnector: { enabled: true, isConfigured: () => false, domain: 'school.example.org' } });
+  t.after(() => feature.dispose());
+  const state = await feature.agent({ botId, args: { action: 'status' } });
+  assert.deepEqual(state.api, []);
+  assert.equal(state.access.mcp.telegram, false);
+  assert.equal(state.access.lms, 'school.example.org');
+  for (const issue of ['mcp_scope_missing', 'api_unavailable', 'lms_profile_missing', 'actions_simulated']) {
+    assert.ok(state.access.issues.includes(issue));
+  }
+  await assert.rejects(() => feature.agent({ botId, args: { action: 'computer', bundleId: app, operation: 'focus' } }), /ACCESS_READ_ONLY/);
+  assert.equal((await feature.handle({ method: 'GET' })).vault.available, false);
 });

@@ -313,7 +313,7 @@ export class SiteAccess {
       if (args.steps !== undefined) throw new ValidationError('Read requests cannot include steps');
       return this._visit({ bot, u, channel, grant, signal: ctx.signal });
     }
-    if (ctx.readOnly || bot.governance?.defaultMode === 'dry_run' || grant?.scope !== 'actions') {
+    if (ctx.readOnly || bot.governance?.defaultMode === 'dry_run' || bot.governance?.riskOverrides?.L4 === 'dry_run' || grant?.scope !== 'actions') {
       throw new PolicyDeniedError('SITE_ACTIONS_NOT_GRANTED');
     }
     const steps = browserSteps(args.steps);
@@ -344,7 +344,7 @@ export class SiteAccess {
     const steps = browserSteps(op.steps);
     assertBrowserScope(bot, u.hostname, 'local');
     const grant = this._grant(bot, u.hostname);
-    if (bot.governance?.defaultMode === 'dry_run' || grant?.scope !== 'actions' || grant.id !== op.grantId
+    if (bot.governance?.defaultMode === 'dry_run' || bot.governance?.riskOverrides?.L4 === 'dry_run' || grant?.scope !== 'actions' || grant.id !== op.grantId
       || approval.preview !== JSON.stringify({ url: u.href, steps }, null, 2)) {
       throw new PolicyDeniedError('SITE_ACCESS_CHANGED');
     }

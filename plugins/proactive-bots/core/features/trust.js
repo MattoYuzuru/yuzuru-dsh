@@ -27,7 +27,9 @@ export function createFeature(services, overrides = {}) {
   const claims = new Map();
   const now = () => (overrides.clock ?? policyGate?.clock ?? (() => new Date()))().getTime();
   const host = force => hostAccess(services, computer, force);
-  const sites = async bot => (await siteAccess(services).grantedSites?.(bot.id)) ?? [];
+  const sites = async bot => services.browserAuth && services.sealedVault?.listSites
+    ? siteAccess(services).grantedSites(bot.id) : [];
+  const restricted = bot => bot?.governance?.defaultMode === 'dry_run' || bot?.governance?.riskOverrides?.L4 === 'dry_run';
   const report = async (bot, context = host()) => effectiveAccess(services, bot, context, await sites(bot), cloud.allowed(bot));
   let disposed = false;
   const live = () => { if (disposed) throw new DisposedError(); };
@@ -38,6 +40,7 @@ export function createFeature(services, overrides = {}) {
   };
   const cancel = id => {
     cloud.clear(id);
+    computer.clear(id);
     for (const job of active) if (!id || id === job.botId) job.controller.abort();
   };
   const unsubscribe = eventBus?.subscribe?.(({ type, payload }) => {
@@ -131,7 +134,7 @@ export function createFeature(services, overrides = {}) {
       cloud.grant(bot, op.data);
       result = { granted: true };
     } else {
-      if (bot.governance?.defaultMode === 'dry_run' || !['focus','press'].includes(op.data.operation)) deny();
+      if (restricted(bot) || !['focus','press'].includes(op.data.operation)) deny();
       result = await guarded(bot.id, null, signal => computer.perform(bot, op.data, signal));
     }
     await audit(bot.id, op.type, true, record.id);
@@ -220,10 +223,13 @@ export function createFeature(services, overrides = {}) {
     if (args.action === 'status') {
       onlyKeys(args, ['action']);
       const access = await report(bot);
-      const api = await vault.agent({ botId, action: 'status' });
-      return { access, api: api.entries };
+      const api = await vault.agent({ botId, action: 'status', signal }).catch(() => null);
+      signal?.throwIfAborted();
+      requireActive(bot);
+      if (!api && !access.issues.includes('api_unavailable')) access.issues.push('api_unavailable');
+      return { access, api: api?.entries ?? [] };
     }
-    if (readOnly || bot.governance?.defaultMode === 'dry_run') deny('ACCESS_READ_ONLY');
+    if (readOnly || restricted(bot)) deny('ACCESS_READ_ONLY');
     return guarded(botId, signal, async bounded => {
       if (args.action === 'request' || args.action === 'use') {
         onlyKeys(args, args.action === 'request' ? ['action','kind','endpoint'] : ['action','id']);
@@ -275,7 +281,7 @@ export function createFeature(services, overrides = {}) {
   }
   return {
     handle, prompt, agent, applyApproved,
-    async reset() { cancel(); computer.clear(); claims.clear(); cloud.reset(); await vault.reset(); },
+    async reset() { cancel(); claims.clear(); cloud.reset(); await vault.reset(); },
     async dispose() { disposed = true; cancel(); cloud.clear(); unsubscribe?.(); await vault.dispose(); },
   };
 }

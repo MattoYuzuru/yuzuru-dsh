@@ -112,6 +112,8 @@
               'Команды выполняются от вашего имени. Они могут читать личные данные, менять файлы вне указанных папок и выходить в сеть.')) : null,
           review.scope === 'all' ? hint(tr('Stops current work, removes these permissions, site grants, API keys for this Dot and pending API requests. Saved site logins remain.',
             'Остановятся текущие задачи. Удалятся права, привязки сайтов, ключи API этого бота и запросы на них. Сохранённые пароли сайтов останутся.')) : null,
+          review.scope === 'cloud' ? hint(tr('This stops this Dot’s current jobs and discards any pending filter results.',
+            'Текущие задачи бота остановятся. Dots удалит ещё не полученные результаты фильтров.')) : null,
           review.scope === 'browser' ? hint(tr('This also revokes delegated logins and cloud pages.', 'Доступ к аккаунтам и облачным страницам тоже будет отозван.')) : null,
           !removing && review.url ? hint(tr('The cloud host will check this page. The Dot will be allowed to read it using the separate cloud account.',
             'Облачный сервер проверит страницу. Бот сможет читать её от имени аккаунта в отдельном облачном браузере.')) : null,
@@ -147,7 +149,20 @@
         mac_helper_missing: tr('Mac control requires macOS and Swift.', 'Управление Mac требует macOS и Swift.'),
         apps_missing: tr('Select allowed Mac apps.', 'Выберите приложения Mac.'),
         accessibility_missing: tr('Mac Accessibility is off.', 'Не выдано разрешение «Универсальный доступ».'),
+        api_unavailable: tr('The API vault is unavailable.', 'Хранилище ключей API недоступно.'),
+        lms_profile_missing: tr('Open the dedicated Chrome for your LMS account.', 'Для входа в LMS откройте отдельный Chrome.'),
+        actions_simulated: tr('Approval-only actions are disabled in this simulation.', 'Для действий с обязательным подтверждением включён пробный режим.'),
         lms_grant_unverified: tr('Check your LMS sign-in below.', 'Проверьте вход в LMS в разделе сайтов ниже.'),
+      };
+      const activityLabel = {
+        'trust.permissions': tr('Permissions', 'Изменение прав'), 'trust.computer': tr('Mac action', 'Действие на Mac'),
+        'trust.cloud': tr('Cloud sign-in', 'Вход в облаке'), 'trust.revoke': tr('Revocation', 'Отзыв прав'),
+        'trust.cloud_read': tr('Cloud read', 'Чтение в облаке'), 'trust.controls': tr('Mac buttons', 'Кнопки на Mac'),
+        'trust.cloud_control': tr('Cloud filter', 'Фильтр в облаке'), 'browser.read': tr('Page read', 'Чтение страницы'),
+        'browser.actions': tr('Page actions', 'Действия на странице'), 'browser.access': tr('Site access', 'Доступ к сайту'),
+        'vault.request': tr('API request', 'Запрос доступа к API'), 'vault.grant': tr('API grant', 'Доступ к API'),
+        'vault.use': tr('API call', 'Обращение к API'), 'vault.revoke': tr('API revocation', 'Отзыв доступа к API'),
+        'vault.check': tr('API check', 'Проверка API'),
       };
       return h('div', { className: 'dots-trust-stack' },
         effective.issues.length ? h('div', { className: 'dots-hint', role: 'status' }, effective.issues.map(k => issue[k]).filter(Boolean).join(' ')) : null,
@@ -201,13 +216,15 @@
           details('cloud', 'cloud', String(bot.cloudPages.length), bot.cloudPages.length > 0, h(Fragment, null,
             hint(tr('Use a separate profile on your Dots Cloud host. Sign in there and add the exact page to the server list. Local cookies and passwords stay here.',
               'Используйте отдельный профиль на сервере Dots Cloud. Войдите там в аккаунт и добавьте точный адрес страницы в список на сервере. Локальные cookies и пароли останутся на этом устройстве.')),
+            hint(tr('Each click or search filter requires a separate approval and an allowed control on the cloud host.',
+              'Каждое нажатие или заполнение фильтра нужно разрешить на облачном сервере и отдельно подтвердить в Dots.')),
             ...bot.cloudPages.map(url => h('div', { key: url, className: 'dots-card-head' },
               h('span', { dir: 'ltr', style: { overflowWrap: 'anywhere' } }, url), revoke('cloud', url))),
             effective.browser.cloud ? h(Fragment, null,
               h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, tr('HTTPS page without query or fragment', 'HTTPS-страница без параметров и якоря')),
                 h('input', { className: 'dots-input', type: 'url', dir: 'ltr', value: page, autoComplete: 'off', disabled: busy, maxLength: 1024,
                   onChange: e => setPage(e.target.value), placeholder: 'https://example.org/home' })),
-              line(button(tr('Review cloud access', 'Проверить облачный доступ'), () => startReview({ action: 'cloud.verify', url: page.trim() }), !page.trim() || effective.dryRun)))
+              line(button(tr('Review cloud access', 'Проверить облачный доступ'), () => startReview({ action: 'cloud.verify', url: page.trim() }), !page.trim() || effective.restricted)))
               : hint(tr('Configure Dots Cloud, then allow cloud browsing for the exact domain.', 'Настройте Dots Cloud и включите облачный браузер для нужного домена.'))))),
         keys.length ? h('div', { className: 'dots-banner' }, hint(tr('Draft', 'Черновик'), ' · ', keys.map(k => titles[k]).join(', ')),
           line(button(tr('Discard', 'Сбросить'), () => change(initial)), button(reviewLabel,
@@ -215,7 +232,7 @@
         h('div', { className: 'dots-card-head' },
           h('details', null, h('summary', null, tr('Recent activity', 'История доступа')),
             bot.activity.length ? bot.activity.map((a, i) => h('div', { className: 'dots-hint', key: i },
-              new Date(a.timestamp).toLocaleString(), ' · ', a.actionType, ' · ', a.policyDecision === 'denied' ? tr('Denied', 'Отказано') : tr('Allowed', 'Разрешено')))
+              new Date(a.timestamp).toLocaleString(), ' · ', activityLabel[a.actionType] || a.actionType, ' · ', a.policyDecision === 'denied' ? tr('Denied', 'Отказано') : tr('Allowed', 'Разрешено')))
               : hint(tr('No access events yet.', 'Записей пока нет.'))),
           button(tr('Revoke all', 'Отозвать всё'), () => startReview({ action: 'revoke', scope: 'all' }), false, 'dots-btn-danger')));
     }
@@ -260,6 +277,9 @@
             ACCESS_PENDING_LIMIT: tr('Resolve outstanding approvals first.', 'Сначала разберите предыдущие запросы в подтверждениях.'),
             COMPUTER_UNAVAILABLE: tr('Check that Swift is installed on this Mac.', 'Проверьте, установлен ли Swift на этом Mac.'),
             CLOUD_SIGN_IN_REQUIRED: tr('Sign in to the separate browser on the cloud host.', 'Войдите на сайт в отдельном браузере на облачном сервере.'),
+            CLOUD_EXACT_PUBLIC_URL_REQUIRED: tr('Use an exact HTTPS address without parameters.', 'Введите точный HTTPS-адрес без параметров.'),
+            CLOUD_GRANT_LIMIT: tr('Remove a cloud page before adding another one.', 'Удалите одну из облачных страниц, чтобы добавить новую.'),
+            BROWSER_BUSY: tr('A browser task is running. Try again shortly.', 'Браузер занят. Повторите попытку позже.'),
             CLOUD_ACCESS_UNAVAILABLE: tr('Check the cloud service, exact page and dedicated profile.', 'Проверьте облачный сервис, полный адрес страницы и отдельный профиль.'),
             BROWSER_DOMAIN_NOT_GRANTED: tr('First allow this domain for the Dot.', 'Сначала разрешите этот домен для бота.'),
           };

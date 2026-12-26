@@ -130,7 +130,7 @@ export function hostAccess(services, computer, force = false) {
   const mcp = integrations.mcp || {};
   const excluded = serverNames(mcp.excludedServers);
   const scope = getOptionalService(services.ctx, mcp.scopeServiceName || 'localMcpScope');
-  const bound = Boolean(scope?.setAgentPolicy || scope?.runWithPolicy);
+  const bound = typeof scope?.setAgentPolicy === 'function' || typeof scope?.runWithPolicy === 'function';
   const configured = serverNames(discoverConnectedMcpServers({ integrations, force }));
   const candidates = serverNames([...configured, ...(mcp.defaultServers ?? [])]).filter(v => !excluded.includes(v));
   return {
@@ -141,7 +141,10 @@ export function hostAccess(services, computer, force = false) {
     browser: { cloudConfigured: Boolean(env.DSH_DOTS_BROWSER_CLOUD_URL && env.DSH_DOTS_AUTH_FILE),
       localConfigured: Boolean(services.browserAuth?.activeEndpoint || services.browserAuth?.cdpUrl),
       managed: Boolean(services.browserAuth?.managedStatus?.()?.available) },
-    lms: { configured: Boolean(services.lmsConnector?.isConfigured?.()), domain: integrations.lms?.domain || '' },
+    lms: { configured: Boolean(services.lmsConnector?.isConfigured?.()),
+      domain: services.lmsConnector?.domain || integrations.lms?.domain || '',
+      enabled: services.lmsConnector?.enabled === true, helper: Boolean(services.lmsConnector?.scriptPath),
+      persistent: Boolean(services.browserAuth?.managedStatus?.()?.persistent) },
   };
 }
 
@@ -149,6 +152,7 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   const caps = capabilitiesForOwner(bot);
   const paused = bot.status !== 'active' || Boolean(services.killSwitch?.isBotPaused?.(bot.id));
   const dryRun = bot.governance?.defaultMode === 'dry_run';
+  const restricted = dryRun || bot.governance?.riskOverrides?.L4 === 'dry_run';
   const servers = caps.mcpServers.filter(v => !host.excluded.includes(v));
   const activeMcp = !paused && host.mcp.bound ? servers : [];
   const local = ['local_agent_chrome','hybrid'].includes(caps.browser.mode);
@@ -156,10 +160,12 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   const hasApp = caps.computerUse.enabled && host.computer.available;
   const shell = caps.shell.enabled && (caps.shell.mode !== 'read_only' || caps.shell.commandAllowlist.length > 0);
   const allowedApps = hasApp ? caps.computerUse.allowedBundleIds.filter(b => eligibleBundle(b, bot.capabilities?.computerUse?.deniedBundleIds)) : [];
-  const lms = host.lms.configured && local && (!caps.browser.allowedDomains.length || caps.browser.allowedDomains.includes(host.lms.domain));
+  const lms = host.lms.enabled && host.lms.domain && local && (!caps.browser.allowedDomains.length || caps.browser.allowedDomains.includes(host.lms.domain));
   const alert = [];
   if (paused) alert.push('paused');
   if (dryRun) alert.push('dry_run');
+  else if (restricted) alert.push('actions_simulated');
+  if (!services.sealedVault?.listApiEntries) alert.push('api_unavailable');
   if (servers.length && !host.mcp.bound) alert.push('mcp_scope_missing');
   if (servers.length !== caps.mcpServers.length) alert.push('excluded_servers');
   if (caps.shell.enabled && !shell) alert.push('command_list_missing');
@@ -168,22 +174,24 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   if (caps.computerUse.enabled && !hasApp) alert.push('mac_helper_missing');
   if (hasApp && !allowedApps.length) alert.push('apps_missing');
   if (hasApp && host.computer.accessibility === false) alert.push('accessibility_missing');
-  if (lms && !sites.some(s => s.domain === host.lms.domain && s.state !== 'renew')) alert.push('lms_grant_unverified');
+  const helper = host.lms.helper && !host.lms.persistent && (bot.role === 'chief_meta' || bot.id === 'bot_prime');
+  if (lms && !host.lms.configured) alert.push('lms_profile_missing');
+  else if (lms && !helper && !sites.some(s => s.domain === host.lms.domain && s.state !== 'renew')) alert.push('lms_grant_unverified');
   return {
-    paused, dryRun, issues: alert,
+    paused, dryRun, restricted, issues: alert,
     filesystem: paused ? 'none' : dryRun && caps.filesystem.mode !== 'none' ? 'read_only' : caps.filesystem.mode,
     roots: !paused && ['read_only', 'workspace_write'].includes(caps.filesystem.mode)
       ? caps.filesystem.allowedRoots.filter(v => typeof v === 'string' && services.redactor?.scrubString?.(v) === v) : [],
     shell: shell && !paused && !dryRun ? caps.shell.mode : 'none',
     commands: shell && !paused && !dryRun && caps.shell.mode !== 'unrestricted'
       ? caps.shell.commandAllowlist.filter(v => /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v)) : [],
-    computer: { apps: paused || dryRun ? [] : allowedApps, accessibility: host.computer.accessibility },
+    computer: { apps: paused || restricted ? [] : allowedApps, accessibility: host.computer.accessibility },
     mcp: { allowed: activeMcp, configured: activeMcp.filter(v => host.mcp.configured.includes(v)),
       telegram: activeMcp.some(v => /telegram/i.test(v)) },
     browser: {
       local: local && !paused, cloud: cloud && host.browser.cloudConfigured && caps.browser.allowedDomains.length > 0 && !paused,
       domains: caps.browser.allowedDomains, dedicated: host.browser.localConfigured || host.browser.managed,
-      sites: local && !paused ? sites : [], cloudPages: cloud && !paused && host.browser.cloudConfigured ? cloudPages : [],
+      sites: local && !paused ? sites : [], cloudPages: cloud && !paused && !restricted && host.browser.cloudConfigured ? cloudPages : [],
     },
     lms: lms && !paused ? host.lms.domain : null,
   };

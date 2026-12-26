@@ -83,7 +83,8 @@ export function createBrowserSessions({ store, runner, redactor, env, dnsLookup,
       if (disposed || runner.atc.isStopped() || !bot?.enabled || store.isTombstoned(botId)
         || !['CloudAutonomous', 'HybridPreferLocal'].includes(bot.locality)
         || (config?.status !== undefined && config.status !== 'active')
-        || config?.governance?.defaultMode === 'dry_run' || isMacOnlyCompartment(config?.compartment, config)
+        || config?.governance?.defaultMode === 'dry_run' || config?.governance?.riskOverrides?.L4 === 'dry_run'
+        || isMacOnlyCompartment(config?.compartment, config)
         || !['cloud_browser', 'hybrid'].includes(caps?.mode) || !Array.isArray(caps.allowedDomains)
         || (caps.maxConcurrentTabs !== undefined && (!Number.isInteger(caps.maxConcurrentTabs) || caps.maxConcurrentTabs < 1))) denied()
       const target = scopedUrl(url, caps.allowedDomains, redactor)

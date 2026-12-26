@@ -53,7 +53,7 @@ export function createCloudAccess(services, overrides = {}) {
   const scope = (bot, url) => {
     const target = address(url, services.redactor);
     assertBrowserScope(bot, target.hostname, 'cloud');
-    if (!db || !bot.createdAt || bot.governance?.defaultMode === 'dry_run') deny('CLOUD_ACCESS_UNAVAILABLE');
+    if (!db || !bot.createdAt || bot.governance?.defaultMode === 'dry_run' || bot.governance?.riskOverrides?.L4 === 'dry_run') deny('CLOUD_ACCESS_UNAVAILABLE');
     return target;
   };
   const fetchPage = async (bot, target, signal, binding, interaction) => {
