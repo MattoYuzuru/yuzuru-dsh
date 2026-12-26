@@ -23,6 +23,7 @@ import { DomainProactiveRepository } from './core/storage/domain-repository.js';
 import { SqliteDendremStore } from './core/storage/sqlite-dendrem-store.js';
 import { DendremService } from './core/memory/dendrem-service.js';
 import { BotMemoryService } from './core/memory/bot-memory-service.js';
+import { createEvidenceReviewer } from './core/execution/review-worker.js';
 import { featureRegistry } from './core/features/index.js';
 import { NightlyDreamer } from './core/memory/dreamer.js';
 import { CrossBotMemoryProtocol } from './core/memory/cross-bot-protocol.js';
@@ -538,6 +539,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   services.clock = clock;
   const features = featureRegistry(services, overrides);
   services.featureRegistry = features;
+  services.reviewEvidence = overrides.reviewEvidence ?? createEvidenceReviewer(services);
 
   const disposers = [];
   let disposed = false;

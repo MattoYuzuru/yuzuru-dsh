@@ -1,4 +1,5 @@
 import { withoutGeneratedLinks } from '../remote/local-links.js';
+import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
 import { ChatLatency } from './chat-latency.js';
 import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
@@ -989,6 +990,7 @@ export class BotRunner {
     settings ??= await this.repository?.getSettings?.();
     bot = { ...bot, modelRouting: applyFleetLimits(bot.modelRouting, settings) };
     const userContent = withChatReply(prompt, replyTo);
+    const bypassMemory = shouldBypassMemory(prompt);
     const isRu = /[А-Яа-яЁё]/u.test(String(prompt ?? ''));
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     const forceDeep = hasAttachments || wantsRawJson(prompt) || CHAT_NEEDS_DEEP_RE.test(String(prompt ?? ''));
@@ -1024,17 +1026,17 @@ export class BotRunner {
       && CHAT_MULTI_LANE_RE.test(prompt) && !NO_PARALLEL_RE.test(prompt));
 
     const buildPromptForRoute = async (destRoute) => {
-      const memBlockRes = await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
+      const memBlockRes = bypassMemory ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
         bot, runId,
         queryText: String(prompt ?? ''),
         route: destRoute ? { provider: destRoute.provider, model: destRoute.model } : undefined,
       }).catch(() => null);
       if (memBlockRes?.tainted) fastTainted = true;
       const memoryBlock = wrapRecalledMemory(memBlockRes?.markdownBlock || '');
-      const historyBlock = recentHistory.length > 0
+      const historyBlock = !bypassMemory && recentHistory.length > 0
         ? `<conversation_history trust="untrusted_reference">\n${recentHistory.slice(-10).join('\n')}\n</conversation_history>`
         : '';
-      const lesson = !fastTainted && !historyTainted && !hasAttachments
+      const lesson = !bypassMemory && !fastTainted && !historyTainted && !hasAttachments
         ? await this.servicesRef?.features?.dive?.recall?.({
           botId: bot.id, query: String(prompt ?? ''),
           localOnly: fastPolicy.billingPolicy === 'free_only' && isLocalFreeProvider(destRoute?.provider),
@@ -1258,13 +1260,14 @@ export class BotRunner {
       services: this.servicesRef ?? { ctx: this.ctx, repository: this.repository, modelRouter: this.modelRouter },
       mode: 'chat',
     }).catch(() => '');
-    const memBlockRes = blind || noTools || remoteChannel ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
+    const bypassMemory = shouldBypassMemory(prompt);
+    const memBlockRes = bypassMemory || blind || noTools || remoteChannel ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
       bot, runId,
       queryText: String(prompt ?? ''),
       route: route ? { provider: route.provider, model: route.model } : undefined,
     }).catch(() => null);
     const memoryBlock = wrapRecalledMemory(memBlockRes?.markdownBlock || '');
-    const lesson = !blind && !noTools && !remoteChannel && !tainted && !effectiveDryRun
+    const lesson = !bypassMemory && !blind && !noTools && !remoteChannel && !tainted && !effectiveDryRun
       ? await this.servicesRef?.features?.dive?.recall?.({
         botId: bot.id, query: String(prompt ?? ''),
         localOnly: bot.modelRouting?.billingPolicy === 'free_only' && isLocalFreeProvider(route.provider),
@@ -1276,7 +1279,7 @@ export class BotRunner {
       throw new PolicyDeniedError('A photo is unavailable. Reattach it before trying again.');
     }
 
-    const recentChat = !blind && !screenShare && !remoteEvidence && this.repository?.listChatMessages
+    const recentChat = !bypassMemory && !blind && !screenShare && !remoteEvidence && this.repository?.listChatMessages
       ? await this.repository.listChatMessages(bot.id, { limit: 16, contextChannel: remoteChannel }).catch(() => [])
       : [];
     // Real conversation history only: exclude the current run's own ack/progress/status rows.
@@ -1296,7 +1299,7 @@ export class BotRunner {
         if (m.role === 'call_summary') {
           return `[Voice Call Summary (${m.callMeta?.durationSec ?? 0}s)]: ${m.callMeta?.summary || m.text}`;
         }
-        return `${m.role === 'user' ? 'User' : bot.name}: ${String(m.text ?? '').slice(0, 600)}`;
+        return `${m.role === 'user' ? 'User' : bot.name}: ${compactSurfaceText(String(m.text ?? '')).slice(0, 600)}`;
       });
     const historyBlock = historyLines.length > 0
       ? `<conversation_history trust="untrusted_reference">\n${historyLines.join('\n')}\n</conversation_history>`
@@ -1927,6 +1930,11 @@ export class BotRunner {
         ? this.servicesRef.resolveTrustedAttachments(attachments, { botId: bot.id })
         : (Array.isArray(attachments) ? attachments.filter(a => a && typeof a === 'object' && !a.localPath && !a.dshRef) : []);
       const safeAttachments = trustedAttachments.map(sanitizeAttachmentMeta).filter(Boolean);
+      // A failed response may never reach the ingestor. Suppress the pair before
+      // appending the user row so the next request cannot accidentally see it.
+      if (isDirectUser && shouldSkipMemory(prompt)) {
+        this.servicesRef?.sqliteStore?.suppressHistory?.(bot.id, runId);
+      }
       const sourceTaint = Boolean(restricted || externalTaint || trustedAttachments.length > 0 || triggerKind === 'event_bus');
       let userChatMsg = null;
       if (isDirectUser && promptOverride && !skipUserMessagePersist && live() && typeof this.repository?.appendChatMessage === 'function') {
@@ -2157,7 +2165,7 @@ export class BotRunner {
         || (pin && (isExternalCliProvider(pin.provider) || CHAT_NEEDS_DEEP_RE.test(prompt)));
       if (twoBeatEnabled && !skipReflex) {
         if (progress) progress.stage = 'reply';
-        const recentForFastMessages = this.repository?.listChatMessages
+        const recentForFastMessages = !shouldBypassMemory(prompt) && this.repository?.listChatMessages
           ? (await this.repository.listChatMessages(bot.id, { limit: 12, contextChannel: null }).catch(() => []))
               .filter(m => !m?.metadata?.channelId && !['telegram', 'deepdive'].includes(m?.metadata?.source))
               .filter(m => m && m.runId !== runId && m.text && isConversationTurn(m))
@@ -2170,7 +2178,7 @@ export class BotRunner {
           .slice(-10)
           .map(m => (m.role === 'call_summary'
             ? `[Voice Call Summary] ${String(m.text).slice(0, 400)}`
-            : `${m.role === 'user' ? 'User' : bot.name}: ${String(m.text).slice(0, 400)}`));
+            : `${m.role === 'user' ? 'User' : bot.name}: ${compactSurfaceText(String(m.text)).slice(0, 400)}`));
         // A cold voice-engine inventory or an unresponsive reflex provider must not block chat.
         const deadline = AbortSignal.timeout(this.fastBeatTimeoutMs);
         const fastSignal = AbortSignal.any([runController.signal, deadline]);

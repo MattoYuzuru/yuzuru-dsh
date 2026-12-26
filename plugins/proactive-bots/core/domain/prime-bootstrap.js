@@ -77,7 +77,8 @@ export function buildPrimeManifest({ now = new Date(), integrations = DEFAULT_IN
     createdBy: 'system',
     parentBotId: null,
     modelRouting: {
-      tier: 'T3_ARCHITECT_PLANNER',
+      // New companions adapt to the task. Existing manifests and explicit pins are preserved.
+      tier: 'auto',
       billingPolicy: 'subscription_first',
       maxParallelWorkers: 4,
       allowFactoryHandoff: true,
