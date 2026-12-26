@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createProactiveBotsRuntime } from '../index.js';
+import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
 
 const botId = 'bot_prime';
 
@@ -49,3 +50,58 @@ test('desktop status uses the last visible run even if private channel turns arr
   assert.match(stale.chatMessage.text, /Не могу подтвердить/);
   assert.doesNotMatch(stale.chatMessage.text, /secret/);
 });
+
+for (const stage of ['create', 'start', 'worker', 'wait', 'dispose']) {
+  test('a stalled ' + stage + ' cannot starve the next research lane or deliver a late result', { timeout: 3000 }, async t => {
+    const gate = Promise.withResolvers();
+    let blocked = false, attached = 0, disposed = 0, created = 0;
+    async function pause(phase) {
+      if (stage !== phase || blocked) return;
+      blocked = true;
+      await gate.promise;
+    }
+    const jobsAnchor = new ProactiveJobsAnchor({ agents: { async create({ setup, sessionId }) {
+      created++;
+      await pause('create');
+      setup({ jobs: { attachController() { attached++; return () => attached--; } } });
+      return { agent: { id: sessionId }, async dispose() { await pause('dispose'); disposed++; } };
+    } } }, {
+      async start(job) { await pause('start'); job.run(); return job.owner; },
+      async wait() { await pause('wait'); },
+    });
+    const calls = [];
+    const { runtime, bot } = await setup(t, {
+      jobsAnchor, workerInvoker: async ({ runId, signal }) => {
+        calls.push({ runId, signal });
+        await pause('worker');
+        return { text: runId.includes('_L1_') ? 'Первый результат' : 'Проверено' };
+      },
+    });
+    t.after(() => gate.resolve());
+    // Narrow only the in-memory bot's budget. A single slot makes a leaked
+    // parent, stalled registration or hung cleanup block the next real worker.
+    bot.governance.budgets.maxWallClockMs = 50;
+    const { donePromise } = await runtime.laneManager.launchGroup({
+      bot, maxParallel: 1, originalPrompt: 'Сравни варианты', lanes: ['План', 'Сроки'],
+    });
+    const done = await donePromise;
+    assert.ok(blocked);
+    assert.equal(done.lanes[1].status, 'completed');
+    assert.equal(done.status, 'completed');
+    assert.equal(jobsAnchor.active.size, 0);
+    assert.equal(runtime.laneManager._workerPools.size, 0);
+    const before = await runtime.repository.listChatMessages(botId);
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attached, 0);
+    assert.equal(disposed, created);
+    assert.deepEqual(await runtime.repository.listChatMessages(botId), before);
+    const first = calls.filter(c => c.runId.includes('_L1_'));
+    if (stage === 'create' || stage === 'start') assert.equal(first.length, 0);
+    if (stage === 'worker') assert.ok(first[0].signal.aborted);
+    if (['create', 'start', 'worker'].includes(stage)) {
+      assert.equal(done.lanes[0].status, 'failed');
+      assert.doesNotMatch(JSON.stringify(before), /Первый результат/);
+    }
+  });
+}

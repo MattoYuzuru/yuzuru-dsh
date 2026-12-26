@@ -527,7 +527,7 @@ export class LaneManager {
       const out = isolated && typeof this.jobsAnchor?.admit === 'function'
         ? await this.jobsAnchor.admit(runId, {
             botId: bot.id, label: lane ? `Lane ${lane.index} (${lane.title.slice(0, 40)})` : `Synthesize lanes (${group.groupId})`,
-            signal, runFn,
+            signal, runFn, maxWallClockMs: bot.governance?.budgets?.maxWallClockMs,
           })
         : await runFn({ parent: null, signal });
       if (out?.simulated) throw new Error('No research provider available for simulation');
