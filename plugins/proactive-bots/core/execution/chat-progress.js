@@ -197,8 +197,9 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
   const current = replyTo ? active.get(targetRunId) : active.values().next().value;
   if (current) return { text: current.describe(ru), targetRunId: current.runId };
 
+  const visibleRunIds = new Set(messages.map(m => m.runId).filter(Boolean));
   const run = replyTo ? await repository.getRun(targetRunId)
-    : (await repository.listRuns({ botId, limit: 100 })).find(r => r.botId === botId && r.triggerKind === 'user_chat');
+    : (await repository.listRuns({ botId, limit: 100 })).find(r => r.botId === botId && r.triggerKind === 'user_chat' && visibleRunIds.has(r.id));
   // A group started directly by bot_lanes_manage has no BotRunner record.
   const final = messages.findLast(m => m.metadata?.beat === 'multi_lane_synthesis' &&
     (replyTo ? m.runId === targetRunId : m.createdAt > (run?.startedAt ?? '')));
@@ -218,7 +219,8 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
 
 async function inspectStatus(runner, botId, replyTo, ru) {
   const { repository, servicesRef } = runner;
-  const messages = (await repository.listChatMessages(botId, { limit: 400 })).filter(m => m.botId === botId);
+  const messages = (await repository.listChatMessages(botId, { limit: 400, contextChannel: null }))
+    .filter(m => m.botId === botId && !m.metadata?.channelId && !['telegram', 'deepdive'].includes(m.metadata?.source));
   const target = replyTo && messages.find(m => m.id === replyTo.messageId);
   const factoryId = target?.metadata?.factoryMessageId ?? (target?.metadata?.factory && target.id);
   if (replyTo && !factoryId) return inspectChat(runner, botId, replyTo, ru, messages, target);

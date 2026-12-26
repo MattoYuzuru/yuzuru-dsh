@@ -1,3 +1,4 @@
+import { recentTurns } from '../shared/chat-reply.js';
 import { prepareSurfaceMessage } from '../surfaces/protocol.js';
 /**
  * Repository interface + fast `MemoryProactiveRepository` with FIFO write
@@ -637,9 +638,9 @@ export class MemoryProactiveRepository extends ProactiveRepository {
     });
   }
 
-  async listChatMessages(botId, { limit = 120 } = {}) {
+  async listChatMessages(botId, { limit = 120, contextChannel } = {}) {
     const list = this.chatMessages.get(botId) ?? [];
-    return structuredClone(list.slice(-Math.max(1, Math.min(400, Number(limit) || 120))));
+    return recentTurns(list, limit, contextChannel);
   }
 
   async saveCallRecord(record) {

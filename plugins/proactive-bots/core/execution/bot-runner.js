@@ -3,6 +3,7 @@ import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
 import { chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
+import { compactSurfaceText, surfacePrompt } from '../surfaces/protocol.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
 /**
  * Proactive Bot Runner (`BotRunner`).
@@ -759,6 +760,20 @@ export function buildMcpScopePolicy(bot, { readOnly = false, excludedServers = [
   };
 }
 
+// DSH, agent activations and provider adapters expose different terminal
+// fields. A failed finish overrides a generic "completed" status and text.
+const REJECTED_STOPS = new Set([
+  'error', 'failed', 'abort', 'aborted', 'cancelled', 'canceled', 'interrupted', 'incomplete',
+  'timeout', 'timed_out', 'max_steps', 'max_tokens', 'max_output_tokens', 'length',
+  'content_filter', 'safety', 'refusal', 'tool_calls', 'tool_use', 'truncated',
+]);
+function interrupted(result) {
+  if (result?.isError || result?.ok === false || result?.success === false || result?.error
+    || result?.aborted || result?.cancelled || result?.canceled || result?.timedOut || result?.interrupted) return true;
+  return [result?.type, result?.status, result?.stopReason, result?.finishReason, result?.reason].some(tag =>
+    REJECTED_STOPS.has(String(tag?.kind ?? tag ?? '').toLowerCase().replace(/[- ]/g, '_')));
+}
+
 export class BotRunner {
   /**
    * @param {object} deps
@@ -882,6 +897,7 @@ export class BotRunner {
     if (extraContentBlocks.some(block => block.type === 'image') && prepared?.inputModalities &&
         !prepared.inputModalities.includes('image')) throw new PolicyDeniedError('Selected model cannot see images. Choose a vision model.');
     if (typeof prepared?.stream !== 'function') {
+      if (interrupted(prepared)) throw new Error('LLM stream failed');
       const fallbackText = typeof prepared?.text === 'string' ? prepared.text : (await prepared?.collectText?.() ?? '');
       return { text: fallbackText, tokensIn: 0, tokensOut: 0 };
     }
@@ -897,7 +913,7 @@ export class BotRunner {
       signal,
     })) {
       signal?.throwIfAborted?.();
-      if (chunk?.type === 'error' || ['error', 'aborted', 'cancelled', 'canceled', 'timeout', 'max_tokens', 'length'].includes(chunk?.stopReason ?? chunk?.finishReason)) throw new Error('LLM stream failed');
+      if (interrupted(chunk)) throw new Error('LLM stream failed');
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
         text += chunk.text;
       } else if (chunk?.type === 'usage' && chunk.usage) {
@@ -1072,7 +1088,7 @@ export class BotRunner {
         : this._streamDirectLlm({ route: fastRoute, system, userText: userMessage, maxTokens, signal });
       const res = await awaitWithSignal(invocation, signal);
       signal?.throwIfAborted();
-      if (res?.error || res?.ok === false || res?.success === false || res?.isError || res?.aborted || res?.cancelled) return null;
+      if (interrupted(res)) return null;
       rawOutput = typeof res === 'string' ? res : String(res?.text ?? '');
       usedTokensIn = Number(res?.tokensIn) || estimatedInput;
       usedTokensOut = Number(res?.tokensOut) || estimateTokensFromText(rawOutput);
@@ -1259,7 +1275,7 @@ export class BotRunner {
     }
 
     const recentChat = !blind && !screenShare && this.repository?.listChatMessages
-      ? await this.repository.listChatMessages(bot.id, { limit: 16 }).catch(() => [])
+      ? await this.repository.listChatMessages(bot.id, { limit: 16, contextChannel: remoteChannel }).catch(() => [])
       : [];
     // Real conversation history only: exclude the current run's own ack/progress/status rows.
     const conversationHistory = recentChat
@@ -1389,6 +1405,7 @@ export class BotRunner {
         },
       });
       signal?.throwIfAborted();
+      if (interrupted(res)) throw new Error('Worker returned an incomplete response');
       return { ...res, webRequested, tainted: Boolean(res?.tainted || runtimeTainted), toolCallCount: res?.toolCallCount ?? toolCallCount };
     }
 
@@ -1572,10 +1589,8 @@ export class BotRunner {
           if (wallAc.signal.aborted && !(effectiveDryRun && wallAc.signal.reason instanceof PolicyDeniedError)) {
             throw wallAc.signal.reason;
           }
-          if (result?.isError || result?.ok === false || result?.success === false || result?.aborted || result?.cancelled || result?.error
-            || (result?.status && !['ok', 'completed', 'success', 'succeeded', 'done'].includes(result.status))
-            || ['error', 'aborted', 'cancelled', 'canceled', 'max_steps', 'max_tokens'].includes(result?.stopReason)) {
-            throw new Error(String(result?.error ?? result?.diagnostic ?? result?.summary ?? 'Subagent activation failed'));
+          if (interrupted(result) || (result?.status && !['ok', 'completed', 'success', 'succeeded', 'done'].includes(result.status))) {
+            throw new Error('Subagent activation failed');
           }
           const rawText = extractTextFromContentBlocks(result?.output)
             || String(result?.text ?? result?.summary ?? '').trim();
@@ -2133,7 +2148,7 @@ export class BotRunner {
       if (twoBeatEnabled && !skipReflex) {
         if (progress) progress.stage = 'reply';
         const recentForFastMessages = this.repository?.listChatMessages
-          ? (await this.repository.listChatMessages(bot.id, { limit: 12 }).catch(() => []))
+          ? (await this.repository.listChatMessages(bot.id, { limit: 12, contextChannel: null }).catch(() => []))
               .filter(m => !m?.metadata?.channelId && !['telegram', 'deepdive'].includes(m?.metadata?.source))
               .filter(m => m && m.runId !== runId && m.text && isConversationTurn(m))
               .filter(m => !this.servicesRef?.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId))
@@ -2246,7 +2261,7 @@ export class BotRunner {
             dryRun: false,
             status: 'completed',
             taintedByExternalInput: directTainted,
-            summary: scrubbedDirect.slice(0, 280),
+            summary: compactSurfaceText(scrubbedDirect).slice(0, 280),
             metrics: {
               totalTokensIn: beat1.tokensIn ?? 0,
               totalTokensOut: beat1.tokensOut ?? 0,
@@ -2279,7 +2294,7 @@ export class BotRunner {
               bot,
               runId,
               userText: prompt,
-              assistantText: scrubbedDirect,
+              assistantText: compactSurfaceText(scrubbedDirect),
               trustedUserText: trustedUserText && !sourceTaint,
               route: beat1.route,
               source: 'user_chat',
@@ -2488,8 +2503,11 @@ export class BotRunner {
         ? checkedJson(execResult.bodyMarkdown ?? execResult.summary)
         : stripLeakedControlJson(execResult.bodyMarkdown ?? rawSummary);
       if (!rawSummary && !rawBody) throw new Error('Worker returned empty output');
-      const scrubbedSummary = screenShare ? 'DeepDive' : remoteChannel ? 'Telegram' : assignmentStep ? 'Assignment step processed' : (this.redactor ? this.redactor.scrubString(rawSummary) : rawSummary);
       const scrubbedBody = this.redactor ? this.redactor.scrubString(rawBody) : rawBody;
+      const briefBody = compactSurfaceText(scrubbedBody);
+      const scrubbedSummary = screenShare ? 'DeepDive' : remoteChannel ? 'Telegram' : assignmentStep ? 'Assignment step processed'
+        : briefBody !== scrubbedBody ? briefBody.slice(0, 280)
+          : (this.redactor ? this.redactor.scrubString(rawSummary) : rawSummary);
       if (isDirectUser && !screenShare && wantsRawJson(prompt)) checkedJson(scrubbedBody);
       const tainted = Boolean(triageSignal?.tainted || execResult.tainted);
 
@@ -2595,7 +2613,7 @@ export class BotRunner {
           runId,
           level: decision.level,
           title: `${bot.name}: ${scrubbedSummary.slice(0, 100)}`,
-          bodyMarkdown: scrubbedBody,
+          bodyMarkdown: briefBody,
           plainTextFallback: scrubbedSummary,
         }, { now: this.clock() });
 
@@ -2673,7 +2691,7 @@ export class BotRunner {
           bot,
           runId,
           userText: prompt,
-          assistantText: scrubbedBody || scrubbedSummary,
+          assistantText: briefBody || scrubbedSummary,
           trustedUserText: isDirectUser && trustedUserText && !sourceTaint && !effectiveDryRun,
           route: executionRoute,
           source: isDirectUser ? 'user_chat' : 'proactive_tick',

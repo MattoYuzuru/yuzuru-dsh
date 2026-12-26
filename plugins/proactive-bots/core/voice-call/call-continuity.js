@@ -3,7 +3,7 @@ import { isConversationTurn } from '../execution/chat-progress.js';
 // Fetch again on each accepted final. The owner may have changed chats or
 // suppressed a run while the call was minimized. Never replay a chat as a turn.
 export async function voiceChatContext({ repository, servicesRef, redactor }, { botId, callId }) {
-  const rows = await repository?.listChatMessages?.(botId, { limit: 16 });
+  const rows = await repository?.listChatMessages?.(botId, { limit: 16, contextChannel: null });
   if (!Array.isArray(rows)) return [];
   return rows.filter(row => row?.botId === botId && row.callId !== callId && !row.dryRun
     && !row.metadata?.channelId && !['voice_note', 'telegram', 'deepdive'].includes(row.metadata?.source)

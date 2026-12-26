@@ -62,3 +62,19 @@ export function normalizeChatPrompt(args, trusted) {
   }
   return null; // An explicit manual tick can run a configured trigger.
 }
+
+// Filter before slicing. The last turns in a private pairing must still be
+// reachable after a busy desktop conversation. Omitted channel = owner view.
+export function recentTurns(list, limit, channel) {
+  const size = Math.max(1, Math.min(400, Number(limit) || 120));
+  if (channel === undefined) return structuredClone(list.slice(-size));
+  const result = [];
+  for (let i = list.length - 1; i >= 0 && result.length < size; i--) {
+    const row = list[i];
+    const meta = row?.metadata;
+    if (channel ? meta?.source !== 'telegram' || meta.channelId !== channel
+      : meta?.channelId || meta?.localOnly || ['telegram', 'deepdive'].includes(meta?.source)) continue;
+    result.push(row);
+  }
+  return structuredClone(result.reverse());
+}

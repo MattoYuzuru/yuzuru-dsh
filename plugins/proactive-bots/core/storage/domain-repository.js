@@ -1,3 +1,4 @@
+import { recentTurns } from '../shared/chat-reply.js';
 import { prepareSurfaceMessage } from '../surfaces/protocol.js';
 /**
  * Official `@deepseek-ai/dsh-storage-domain` repository implementation for
@@ -777,10 +778,10 @@ export class DomainProactiveRepository extends ProactiveRepository {
     });
   }
 
-  async listChatMessages(botId, { limit = 120 } = {}) {
+  async listChatMessages(botId, { limit = 120, contextChannel } = {}) {
     const bucket = this.chatMessagesTable.get(toSafeStorageKey(botId));
     const list = Array.isArray(bucket?.items) ? bucket.items : [];
-    return structuredClone(list.slice(-Math.max(1, Math.min(400, Number(limit) || 120))));
+    return recentTurns(list, limit, contextChannel);
   }
 
   async saveCallRecord(record) {
