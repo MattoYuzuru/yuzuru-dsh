@@ -617,7 +617,12 @@
     return {
       inject: ['slots', 'locale', 'remote'],
       DotsClientStore,
+      SettingsMarkdown,
       DotsLanguagePicker,
+      ChatPhoto,
+      prepareDotsAttachment,
+      scopedPhotoUrl,
+      loadDotsPhoto,
       resolveDotsTranslator,
       dotsText,
       requestFactoryPlan,

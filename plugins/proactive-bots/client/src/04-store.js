@@ -142,17 +142,6 @@
       return prepend ? [item, ...list] : [...list, item];
     }
 
-    function withAttachmentBotId(rawUrl, botId) {
-      const url = String(rawUrl ?? '').trim();
-      const bid = String(botId ?? '').trim();
-      if (!url) return null;
-      if (!bid || /^data:/i.test(url) || /[?&]botId=/.test(url)) return url;
-      if (url.startsWith('/api/proactive-bots/attachments')) {
-        return `${url}${url.includes('?') ? '&' : '?'}botId=${encodeURIComponent(bid)}`;
-      }
-      return url;
-    }
-
     class DotsClientStore {
       constructor({ fetchImpl, t } = {}) {
         this.fetchImpl = fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
@@ -164,7 +153,7 @@
         this.stopEvents = null;
         this.toastTimer = null;
         this._dictationRetryTimers = [];
-        this.pendingAttachments = [];
+        this._attachmentQueues = new Map();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
         this._completedLaneGroupIds = new Set();
@@ -193,7 +182,7 @@
           vaultSites: [],
           vaultLoaded: false,
           activeLanesByBot: {},
-          pendingAttachments: [],
+          uploadsByBot: {},
           previewAppearance: null,
           memory: {
             lifeGraphHits: [],
@@ -203,7 +192,7 @@
           },
           audit: {
             events: [],
-            chainVerification: { valid: true, count: 0 },
+            chainVerification: { valid: null, count: 0 },
             runExplanation: null,
           },
           routing: {
@@ -1420,6 +1409,8 @@
                 botEmoji: payload.botEmoji ?? bot?.emojiOrIcon ?? prev.call.botEmoji ?? '★',
                 state: normalizeCallState(payload.state, 'listening'),
                 startedAtMs: prev.call.startedAtMs ?? Date.now(),
+                language: payload.language ?? prev.call.language,
+                actualVoice: payload.tts?.voice ?? prev.call.actualVoice,
                 sttModelId: payload.sttModelId ?? payload.sttModel ?? prev.call.sttModelId,
                 ttsEngineId: payload.tts?.engineId ?? payload.ttsEngineId ?? prev.call.ttsEngineId,
                 ttsActualEngineId: payload.tts?.lastActual?.actualEngineId ?? payload.ttsActualEngineId ?? payload.tts?.engineId ?? payload.ttsEngineId ?? prev.call.ttsActualEngineId,
@@ -1510,7 +1501,7 @@
               ...prev,
               call: {
                 ...prev.call,
-                state: done ? 'listening' : 'speaking',
+                state: prev.call.onHold ? 'hold' : (done && !payload.playbackPending ? 'listening' : 'speaking'),
                 ttfaMs: typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs,
                 transcript: list.slice(-80),
               },
@@ -1719,18 +1710,12 @@
 
       selectBot(botId) {
         if (!botId) return;
-        const prevBotId = this.state.selectedBotId;
-        const switched = prevBotId !== botId;
-        if (switched) {
-          this.pendingAttachments = [];
-        }
         writeStoredPref('dsh.dots.lastBotId', botId);
         this.setState(prev => ({
           ...prev,
           activeView: 'bot',
           selectedBotId: botId,
           rightPanelMode: prev.rightPanelMode === 'call_detail' ? 'chats' : prev.rightPanelMode,
-          ...(switched ? { pendingAttachments: [] } : {}),
         }));
         void this.loadBotDetail(botId);
         void this.loadBotRuntime(botId);
@@ -1879,6 +1864,7 @@
               : prev.deliveries;
             const routing = routingRes.status === 'fulfilled' && routingRes.value
               ? {
+                  responsiveness: routingRes.value.responsiveness ?? prev.routing.responsiveness,
                   matrix: routingRes.value.matrix ?? prev.routing.matrix,
                   dailyCashUsd: routingRes.value.dailyCashUsd ?? prev.routing.dailyCashUsd,
                   routes: Array.isArray(routingRes.value.routes) ? routingRes.value.routes : prev.routing.routes,
@@ -3076,6 +3062,44 @@
         return data;
       }
 
+      // Serialize per conversation so simultaneous drop/paste cannot bypass the
+      // count or byte budget. A late upload belongs to its original draft.
+      queueAttachments(botId, fileList) {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (!files.length) return;
+        const changeCount = delta => this.setState(prev => {
+          const counts = { ...prev.uploadsByBot };
+          counts[botId] = (counts[botId] || 0) + delta;
+          if (counts[botId] <= 0) delete counts[botId];
+          return { ...prev, uploadsByBot: counts };
+        });
+        changeCount(files.length);
+        const isCurrent = () => !this.disposed && this.state.bots.some(b => b.id === botId && b.status !== 'archived');
+        const previous = this._attachmentQueues.get(botId) || Promise.resolve();
+        const queue = previous.then(async () => {
+          for (const file of files) {
+            try {
+              if (!isCurrent()) continue;
+              const staged = this.state.draftByBot[botId]?.attachments ?? [];
+              const prepared = await prepareDotsAttachment(file, staged, this.t);
+              if (!isCurrent()) continue;
+              const attachment = await this.uploadAttachment(prepared, botId);
+              if (!isCurrent()) continue;
+              const draft = this.state.draftByBot[botId] ?? {};
+              this.setBotDraft(botId, { ...draft, attachments: [...(draft.attachments || []), attachment] });
+            } catch (error) {
+              if (isCurrent()) this.showToast(tpl(this.t('composer.uploadFailed'), { msg: error.message }), 'error');
+            } finally {
+              changeCount(-1);
+            }
+          }
+        });
+        this._attachmentQueues.set(botId, queue);
+        return queue.finally(() => {
+          if (this._attachmentQueues.get(botId) === queue) this._attachmentQueues.delete(botId);
+        });
+      }
+
       async uploadAttachment(file, botId = this.state.selectedBotId) {
         if (!file) throw new Error(dotsText(this.t, 'Select a file', 'Выберите файл'));
         const targetBotId = String(botId ?? this.state.selectedBotId ?? '').trim() || undefined;
@@ -3113,21 +3137,16 @@
             dataBase64,
           },
         });
-        const rawAtt = data?.attachment ?? {
-          id: data?.id || `att_${Date.now()}`,
-          name,
-          mediaType: mimeType,
-          mimeType,
-          size,
-          url: data?.url || (data?.id ? `${API.ATTACHMENTS}?id=${encodeURIComponent(data.id)}` : null),
-          previewDataUrl: mimeType.startsWith('image/') ? `data:${mimeType};base64,${dataBase64}` : null,
-        };
-        const resolvedBotId = rawAtt.botId || targetBotId || null;
+        const rawAtt = data?.attachment ?? data;
+        if (!rawAtt?.id || (rawAtt.botId && rawAtt.botId !== targetBotId)) {
+          throw new Error(dotsText(this.t, 'Upload was not confirmed', 'Сервер не подтвердил загрузку'));
+        }
+        if (PHOTO_TYPES.includes(mimeType) && !PHOTO_TYPES.includes(attachmentType(rawAtt))) {
+          throw new Error(dotsText(this.t, 'Invalid photo format', 'Не удалось распознать формат фото'));
+        }
         return {
-          ...rawAtt,
-          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
-          url: withAttachmentBotId(rawAtt.url || (rawAtt.id ? `${API.ATTACHMENTS}?id=${encodeURIComponent(rawAtt.id)}` : null), resolvedBotId),
-          previewDataUrl: withAttachmentBotId(rawAtt.previewDataUrl, resolvedBotId),
+          id: rawAtt.id, botId: targetBotId, name: rawAtt.name || name,
+          mediaType: attachmentType(rawAtt) || mimeType, sizeBytes: rawAtt.sizeBytes ?? size,
         };
       }
 
@@ -3239,6 +3258,7 @@
           this.setState(prev => ({
             ...prev,
             routing: {
+              responsiveness: data.responsiveness ?? prev.routing.responsiveness,
               matrix: data.matrix ?? prev.routing.matrix,
               dailyCashUsd: typeof data.dailyCashUsd === 'number' ? data.dailyCashUsd : prev.routing.dailyCashUsd,
               routes: Array.isArray(data.routes) ? data.routes : prev.routing.routes,
@@ -3255,7 +3275,7 @@
           this.setState(prev => ({
             ...prev,
             bots: prev.bots.map(b => b.id === body.botId
-              ? { ...b, billingPolicy: data.policy.billingPolicy, ...(primaryRoute ? { primaryRoute } : {}) }
+              ? { ...b, modelRouting: data.policy, billingPolicy: data.policy.billingPolicy, ...(primaryRoute ? { primaryRoute } : {}) }
               : b),
             botDetailsById: prev.botDetailsById[body.botId]
               ? {
@@ -3269,7 +3289,7 @@
           }));
         }
         this.showToast(this.t('toast.routeUpdated'), 'success');
-        void this.loadRouting();
+        void this.loadRouting().catch(() => {});
         return data;
       }
 
@@ -3439,7 +3459,7 @@
             botId,
             botName,
             botEmoji,
-            state: 'connecting',
+            state: 'connecting', language,
             mappedVoice:false, actualVoice:null, ttsFallbackFrom:null, ttsUnavailable:false,
             startedAtMs: Date.now(),
             ttsEngineId,
@@ -3479,6 +3499,8 @@
               callId,
               state: normalizeCallState(data?.state ?? callObj?.state, 'listening'),
               ttsUnavailable: Boolean(callObj?.ttsUnavailable),
+              language: callObj?.language ?? prev.call.language,
+              actualVoice: callObj?.tts?.voice ?? prev.call.actualVoice,
               sttModelId: callObj?.sttModelId ?? prev.call.sttModelId,
               ttsEngineId: callObj?.tts?.engineId ?? prev.call.ttsEngineId,
               ttsActualEngineId: callObj?.tts?.lastActual?.actualEngineId ?? callObj?.tts?.engineId ?? prev.call.ttsEngineId,

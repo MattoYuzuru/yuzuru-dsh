@@ -33,6 +33,7 @@
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy ?? bot.billingPolicy ?? 'subscription_first');
       const [tier, setTier] = useState(routing.tier ?? 'auto');
       const [phrase, setPhrase] = useState('');
+      const [query, setQuery] = useState('');
       const [busy, setBusy] = useState(false);
 
       const applyAction = async (body) => {
@@ -47,22 +48,15 @@
         }
       };
 
-      const currentRoute = routing.pinnedRoute
-        ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}`
-        : (routing.primary ? `${routing.primary.provider}/${routing.primary.model}` : bot.primaryRoute || '—');
-
+      const currentRoute = routing.pinnedRoute ? routing.pinnedRoute.provider + '/' + routing.pinnedRoute.model : '';
+      const models = routeOptions.filter(o => [o.label, o.model, o.provider].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+      const tiers = dotsText(t, ['Auto', 'Quick', 'General', 'Deep', 'Planning'],
+        ['Авто', 'Быстро', 'Обычно', 'Глубоко', 'План']);
       const groupedModels = [
-        { label: t('switcher.groupSub'), items: routeOptions.filter(o => o.billing === 'SUB') },
-        { label: t('switcher.groupLocal'), items: routeOptions.filter(o => o.billing === 'LOCAL') },
-        { label: t('switcher.groupCash'), items: routeOptions.filter(o => o.billing === 'CASH') },
+        { label: t('switcher.groupSub'), items: models.filter(o => o.billing === 'SUB') },
+        { label: t('switcher.groupLocal'), items: models.filter(o => o.billing === 'LOCAL') },
+        { label: t('switcher.groupCash'), items: models.filter(o => o.billing === 'CASH') },
       ].filter(g => g.items.length > 0);
-
-      const billingShort = {
-        subscription_first: 'SUB',
-        free_only: 'Local',
-        budget_cash_allowed: 'Budget',
-        unrestricted: 'All',
-      };
 
       return h('div', { className: 'dots-popover', role: 'dialog', 'aria-label': t('switcher.title') },
         h('div', { className: 'dots-card-head' },
@@ -70,32 +64,18 @@
             h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'cpu', size: 14 }), t('switcher.title')),
             h('div', { className: 'dots-hint' }, t('switcher.sub'))),
           h('button', { type: 'button', className: 'dots-bare-icon', onClick: onClose, 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 14 }))),
-        h('div', { className: 'dots-hint' }, `${t('switcher.current')}: `, h('code', { className: 'dots-inline-code' }, currentRoute)),
-        h('div', { className: 'dots-field' },
-          h('span', { className: 'dots-label' }, t('config.billingPolicy')),
-          h(Segmented, {
-            value: billingPolicy,
-            options: BILLING_POLICIES.map(p => ({ value: p, label: billingShort[p] || p })),
-            onChange: (next) => {
-              if (busy) return;
-              setBillingPolicy(next);
-              void applyAction({ action: 'set_policy', policy: next });
-            },
-          })),
-        h('div', { className: 'dots-field' },
-          h('span', { className: 'dots-label' }, t('config.capabilityTier')),
-          h(Segmented, {
-            value: tier,
-            options: CAPABILITY_TIERS.map(ct => ({ value: ct, label: ct === 'auto' ? 'Auto' : ct.split('_')[0] })),
-            onChange: (next) => {
-              if (busy) return;
-              setTier(next);
-              void applyAction({ action: 'set_tier', tier: next });
-            },
-          })),
-        h('div', { className: 'dots-field' },
-          h('span', { className: 'dots-label' }, t('config.pinnedRoute')),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' } },
+        routeOptions.length > 6
+          ? h('input', { type: 'search', className: 'dots-input', value: query,
+              placeholder: dotsText(t, 'Find a model', 'Найти модель'), onChange: e => setQuery(e.target.value) })
+          : null,
+        h('button', {
+          type: 'button', className: 'dots-auto-model', 'aria-pressed': !currentRoute, disabled: busy || !currentRoute,
+          onClick: () => void applyAction({ action: 'set_policy', policy: billingPolicy }),
+        }, t('config.autoRoute'), !currentRoute ? h(SmallIcon, { kind: 'check' }) : null),
+        !models.length ? h('span', { className: 'dots-hint' }, query
+          ? dotsText(t, 'No matching models', 'Модели не найдены')
+          : dotsText(t, 'No models available', 'Нет доступных моделей')) : null,
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 244, overflowY: 'auto' } },
             ...groupedModels.map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
               h('div', { className: 'dots-hint', style: { fontSize: 10.5, fontWeight: 600, padding: '2px 4px' } }, group.label),
               ...group.items.map((opt) => {
@@ -105,27 +85,55 @@
                   key: full,
                   type: 'button',
                   className: `dots-engine-opt${isSel ? ' is-selected' : ''}`,
-                  disabled: busy,
-                  onClick: () => void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model, reasoningEffort: 'high' } }),
+                  disabled: busy, 'aria-pressed': isSel,
+                  onClick: () => void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model } }),
                 },
-                  h('span', null, opt.label),
-                  h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, opt.billing));
-              }))))),
-        h('div', { style: { display: 'flex', gap: 6 } },
-          h('input', {
-            type: 'text',
-            className: 'dots-input',
-            placeholder: t('config.quickSwitch'),
-            value: phrase,
-            onChange: e => setPhrase(e.target.value),
-            onKeyDown: e => { if (e.key === 'Enter' && phrase.trim()) void applyAction({ action: 'parse_intent', phrase }); },
-          }),
-          h('button', {
-            type: 'button',
-            className: 'dots-btn dots-btn-primary dots-btn-sm',
-            disabled: busy || !phrase.trim(),
-            onClick: () => void applyAction({ action: 'parse_intent', phrase }),
-          }, t('config.applySwitch'))),
+                  h('span', null, opt.label || opt.model),
+                  h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, opt.billing)));
+              })))),
+        h('details', { className: 'dots-model-advanced' },
+          h('summary', null, dotsText(t, 'Billing and model selection', 'Оплата и подбор модели')),
+          h('div', { className: 'dots-details-body' },
+            h('span', { className: 'dots-hint' }, dotsText(t,
+              'A new billing rule or task type returns the model to automatic selection.',
+              'Смена способа оплаты или типа задачи вернёт автоматический выбор модели.')),
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('config.billingPolicy')),
+              h(Segmented, {
+                value: billingPolicy,
+                options: dotsBillingOptions(t),
+                onChange: (next) => {
+                  if (busy) return;
+                  setBillingPolicy(next);
+                  void applyAction({ action: 'set_policy', policy: next });
+                },
+              })),
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('config.capabilityTier')),
+              h(Segmented, {
+                value: tier,
+                options: CAPABILITY_TIERS.map((ct, i) => ({ value: ct, label: tiers[i] })),
+                onChange: (next) => {
+                  if (busy) return;
+                  setTier(next);
+                  void applyAction({ action: 'set_tier', tier: next });
+                },
+              })),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h('input', {
+                type: 'text',
+                className: 'dots-input',
+                placeholder: t('config.quickSwitch'),
+                value: phrase,
+                onChange: e => setPhrase(e.target.value),
+                onKeyDown: e => { if (e.key === 'Enter' && phrase.trim()) void applyAction({ action: 'parse_intent', phrase }); },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'dots-btn dots-btn-primary dots-btn-sm',
+                disabled: busy || !phrase.trim(),
+                onClick: () => void applyAction({ action: 'parse_intent', phrase }),
+              }, t('config.applySwitch'))))),
       );
     }
 
@@ -139,7 +147,7 @@
       const yest = new Date(now.getTime() - 86_400_000);
       if (sameDay(d, yest)) return t('panel.activityYesterday');
       try {
-        return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        return d.toLocaleDateString(detectLocaleLang(t), { month: 'short', day: 'numeric' });
       } catch {
         return t('panel.activityEarlier');
       }
@@ -157,15 +165,19 @@
       }, [startedAt]);
 
       const routeShort = activity?.route ? String(activity.route).split('/').pop() : '';
-      const statusText = activity?.label || tpl(t('panel.thinking'), { name: botName });
+      const statusText = dotsProgressLabel(activity, botName, t);
+      const effort = activity?.effort;
+      const routeInfo = [routeShort, effort].filter(Boolean).join(' · ');
+      const duration = elapsed >= 60 ? formatDurationSec(elapsed) : elapsed + dotsText(t, 's', ' с');
 
       return h('div', { className: 'dots-msg-row is-left' },
-        h('div', { className: 'dots-typing-bubble', role: 'status', 'aria-live': 'polite' },
+        h('div', { className: 'dots-typing-bubble' },
           h('span', { className: 'dots-typing-dots', 'aria-hidden': 'true' },
             h('i', null), h('i', null), h('i', null)),
-          h('span', { className: 'dots-typing-label' }, statusText),
-          routeShort ? h('span', { className: 'dots-typing-meta' }, routeShort) : null,
-          elapsed >= 2 ? h('span', { className: 'dots-typing-meta' }, `${elapsed}s`) : null));
+          h('span', { className: 'dots-typing-label', role: 'status', title: statusText }, statusText),
+          routeInfo ? h('span', { className: 'dots-typing-meta dots-typing-model', title: routeInfo }, routeInfo) : null,
+          elapsed >= 2 && !/\d+\s*(?:s|с|мин|min)[.…]*$/.test(statusText)
+            ? h('span', { className: 'dots-typing-meta' }, duration) : null));
     }
 
     // -------------------------------------------------------------------------
@@ -437,10 +449,10 @@
           h('button', {
             type: 'button',
             style: { border: 0, background: 'transparent', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12, color: 'var(--dsw-alias-label-primary)' },
-            onClick: () => setCollapsed(v => !v),
+            'aria-expanded': !collapsed, onClick: () => setCollapsed(v => !v),
           },
-            h('span', { className: 'dots-dot is-paused dots-pulse-dot' }),
-            h('span', null, tpl(t('lanes.title'), { count: lanes.length })),
+            h('span', { className: 'dots-dot is-active' }),
+            h('span', null, tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
             h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
         !collapsed
           ? lanes.map((lane, idx) => {
@@ -458,7 +470,7 @@
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
                   h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${idx + 1}.`),
                   h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
-                  h(Badge, { tone }, `${t(`lanes.${statusKey}`)} · ${elapsed}s`)),
+                  h(Badge, { tone }, (isQueuedLane || lane.status === 'cancelled' ? dotsActivityName(t, lane.status) : t(`lanes.${statusKey}`)) + ' · ' + formatDurationSec(elapsed))),
                 !isTerminalLane
                   ? h('div', { className: 'dots-lane-actions' },
                       h('button', {
@@ -481,12 +493,11 @@
 
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
-      const [stagedAttachments, setStagedAttachments] = useState([]);
-      const [uploadingCount, setUploadingCount] = useState(0);
+      const stagedAttachments = snap.draftByBot?.[bot.id]?.attachments ?? [];
+      const uploadingCount = snap.uploadsByBot?.[bot.id] ?? 0;
       const [dragActive, setDragActive] = useState(false);
       const [moreOpen, setMoreOpen] = useState(false);
       const [switcherOpen, setSwitcherOpen] = useState(false);
-      const [plusMenuOpen, setPlusMenuOpen] = useState(false);
       const [startersOpen, setStartersOpen] = useState(false);
       const [dictState, setDictState] = useState({ phase: 'idle', seconds: 0, level: 0 });
       const [selectionReply, setSelectionReply] = useState(null);
@@ -497,7 +508,6 @@
       const fileInputRef = useRef(null);
       const switcherRef = useRef(null);
       const moreRef = useRef(null);
-      const plusMenuRef = useRef(null);
       const selectionPopRef = useRef(null);
       const highlightTimerRef = useRef(null);
       const skipAutoScrollRef = useRef(false);
@@ -510,46 +520,34 @@
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
-      const stagedAttachmentsRef = useRef(stagedAttachments);
-      stagedAttachmentsRef.current = stagedAttachments;
 
       // Per-bot draft persistence & strict isolation so Bot A files/menus never leak to Bot B
       useEffect(() => {
         const currentBotId = bot.id;
+        activeBotIdRef.current = currentBotId;
         const savedDraft = store.state.draftByBot?.[currentBotId] ?? null;
         const nextText = typeof savedDraft?.text === 'string' ? savedDraft.text : '';
         const nextAtts = Array.isArray(savedDraft?.attachments)
           ? savedDraft.attachments.filter(a => !a?.botId || a.botId === currentBotId)
           : [];
         promptTextRef.current = nextText;
-        stagedAttachmentsRef.current = nextAtts;
         setPromptText(nextText);
-        setStagedAttachments(nextAtts);
-        setUploadingCount(0);
         setMoreOpen(false);
         setSwitcherOpen(false);
-        setPlusMenuOpen(false);
         setStartersOpen(false);
         setSelectionReply(null);
         setHighlightedMsgId(null);
         clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = null;
         skipAutoScrollRef.current = false;
-        store.pendingAttachments = nextAtts;
-        store.setState(prev => (
-          (prev.pendingAttachments?.length || 0) === nextAtts.length
-          && nextAtts.every((a, i) => prev.pendingAttachments?.[i] === a)
-            ? prev
-            : { ...prev, pendingAttachments: nextAtts }
-        ));
-        if (savedDraft) {
-          store.clearBotDraft?.(currentBotId);
-        }
+        if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
         return () => {
-          const unsentText = promptTextRef.current;
-          const unsentAtts = (stagedAttachmentsRef.current || []).filter(a => !a?.botId || a.botId === currentBotId);
-          if (unsentText.trim() || unsentAtts.length > 0) {
-            store.setBotDraft?.(currentBotId, { text: unsentText, attachments: unsentAtts });
+          if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
+          if (promptTextRef.current.trim() && store.state.bots.some(b => b.id === currentBotId)) {
+            store.setBotDraft(currentBotId, {
+              text: promptTextRef.current,
+              attachments: store.state.draftByBot?.[currentBotId]?.attachments ?? [],
+            });
           }
         };
       }, [bot.id, store]);
@@ -560,7 +558,6 @@
 
       useDismissibleLayer(switcherOpen, switcherRef, () => setSwitcherOpen(false));
       useDismissibleLayer(moreOpen, moreRef, () => setMoreOpen(false));
-      useDismissibleLayer(plusMenuOpen, plusMenuRef, () => setPlusMenuOpen(false));
 
       const detail = snap.botDetailsById[bot.id] ?? null;
       const manifest = detail?.manifest ?? bot;
@@ -582,7 +579,7 @@
       const routing = manifest.modelRouting ?? {};
       const activeModelShort = routing.pinnedRoute?.model
         ? String(routing.pinnedRoute.model)
-        : (routing.primary?.model ? `${routing.primary.model}` : 'Auto');
+        : dotsText(t, 'Auto', 'Авто');
 
       const customDictationHook = typeof window !== 'undefined' && typeof window.__dshDotsDictationProvider === 'function'
         ? window.__dshDotsDictationProvider
@@ -778,40 +775,16 @@
       // Always keep latest closure reference for ComposerDictationCapture onLimit!
       stopDictationRef.current = toggleDictation;
 
-      const handleFilesSelected = async (fileList) => {
-        const files = Array.from(fileList || []).filter(Boolean);
-        if (files.length === 0) return;
-        const uploadBotId = bot.id;
-        setUploadingCount(c => c + files.length);
-        for (const f of files) {
-          try {
-            const uploaded = await store.uploadAttachment(f, uploadBotId);
-            if (activeBotIdRef.current === uploadBotId) {
-              setStagedAttachments((prev) => {
-                const next = [...prev, uploaded];
-                store.pendingAttachments = next;
-                store.setState(s => ({ ...s, pendingAttachments: next }));
-                return next;
-              });
-            } else {
-              const existingDraft = store.state.draftByBot?.[uploadBotId];
-              store.setBotDraft?.(uploadBotId, {
-                text: existingDraft?.text ?? '',
-                attachments: [...(existingDraft?.attachments ?? []), uploaded],
-              });
-            }
-          } catch (err) {
-            store.showToast(tpl(t('composer.uploadFailed'), { msg: err?.message || String(err) }), 'error');
-          } finally {
-            if (activeBotIdRef.current === uploadBotId) {
-              setUploadingCount(c => Math.max(0, c - 1));
-            }
-          }
-        }
-      };
+      const handleFilesSelected = files => store.queueAttachments(bot.id, files);
 
       const handlePaste = (e) => {
         const files = Array.from(e.clipboardData?.files || []).filter(Boolean);
+        if (!files.length) {
+          for (const item of Array.from(e.clipboardData?.items || [])) {
+            const file = item.kind === 'file' && item.getAsFile?.();
+            if (file) files.push(file);
+          }
+        }
         if (files.length > 0) {
           e.preventDefault();
           void handleFilesSelected(files);
@@ -989,7 +962,7 @@
       }, [timelineItems.length, isRunning, bot.id]);
 
       const sendPrompt = async (overrideText = null, dryRun = false) => {
-        if (overrideText === null && (uploadingCount > 0 || dictState.phase !== 'idle')) return;
+        if (overrideText === null && (store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
         const atts = overrideText === null
@@ -1001,18 +974,13 @@
           : null;
         if (overrideText === null) {
           promptTextRef.current = '';
-          stagedAttachmentsRef.current = [];
           setPromptText('');
-          setStagedAttachments([]);
           store.clearReplyTarget?.(sendBotId);
           store.clearBotDraft?.(sendBotId);
-          store.pendingAttachments = [];
-          store.setState(s => (s.pendingAttachments?.length ? { ...s, pendingAttachments: [] } : s));
         }
         skipAutoScrollRef.current = false;
         setSelectionReply(null);
         setStartersOpen(false);
-        setPlusMenuOpen(false);
         try {
           await store.triggerBot(sendBotId, {
             promptOverride: text,
@@ -1024,17 +992,12 @@
           if (overrideText === null) {
             if (activeBotIdRef.current === sendBotId) {
               const composerUntouched = !promptTextRef.current
-                && !(stagedAttachmentsRef.current?.length > 0)
+                && !(store.state.draftByBot?.[sendBotId]?.attachments?.length > 0)
                 && !store.state.replyTargetByBot?.[sendBotId];
               if (composerUntouched) {
                 promptTextRef.current = text;
                 setPromptText(text);
-                if (atts.length > 0) {
-                  stagedAttachmentsRef.current = atts;
-                  setStagedAttachments(atts);
-                  store.pendingAttachments = atts;
-                  store.setState(s => ({ ...s, pendingAttachments: atts }));
-                }
+                if (atts.length > 0) store.setBotDraft(sendBotId, { attachments: atts });
                 if (sendReply) {
                   store.setReplyTarget?.(sendBotId, sendReply);
                 }
@@ -1087,7 +1050,7 @@
           ref: fileInputRef,
           type: 'file',
           multiple: true,
-          accept: 'image/*,.pdf,.txt,.md,.json,.csv,.js,.ts,.py,.rs,.html,.css,.yaml,.yml',
+          accept: 'image/png,image/jpeg,image/webp,image/gif,.pdf,.txt,.md,.json,.csv,.js,.ts,.py,.rs,.html,.css,.yaml,.yml',
           style: { display: 'none' },
           onChange: (e) => {
             const list = e.target.files;
@@ -1099,15 +1062,17 @@
         // Slim Minimalist 52px Chat Top Bar
         h('header', { className: 'dots-chat-topbar' },
           h('div', { className: 'dots-chat-topbar-left' },
-            h(StatusDot, { status: isPaused ? 'paused' : (snap.streamConnected ? 'active' : 'paused'), pulse: !isPaused && snap.streamConnected }),
-            isPaused ? h('span', { className: 'dots-hint' }, t('status.paused')) : null,
-            // Direct 1-click Model Selector Chip right in topbar!
+            isPaused && !snap.globalPaused
+              ? h('button', { type: 'button', className: 'dots-resume', title: t('actions.resume'),
+                  onClick: () => void store.toggleKillSwitch('resume_bot', bot.id) },
+                  h(SmallIcon, { kind: 'play', size: 12 }), t('status.paused'))
+              : null,
             h('div', { ref: switcherRef, className: 'dots-popover-anchor' },
               h('button', {
                 type: 'button',
                 className: 'dots-model-chip',
-                title: t('switcher.title'),
-                onClick: () => { setSwitcherOpen(v => !v); setMoreOpen(false); setPlusMenuOpen(false); },
+                title: t('switcher.title'), 'aria-label': t('switcher.title'), 'aria-expanded': switcherOpen, 'aria-haspopup': 'dialog',
+                onClick: () => { setSwitcherOpen(v => !v); setMoreOpen(false); },
               },
                 h('span', { className: 'dots-model-chip-name' }, activeModelShort),
                 h(SmallIcon, { kind: 'chevron', size: 12 })),
@@ -1123,13 +1088,13 @@
             type: 'button',
             className: `dots-center-identity${snap.rightPanelOpen && snap.rightPanelMode === 'profile' ? ' is-open' : ''}`,
             onClick: () => store.openBotProfile(bot.id),
-            title: displayName,
+            title: dotsText(t, 'Open profile · ', 'Открыть профиль · ') + displayName,
           },
             h(BotMascotAvatar, { bot: manifest, size: 30 }),
             h('span', { className: 'dots-center-identity-name' }, displayName),
             h(SmallIcon, { kind: 'chevron-right', size: 13 })),
 
-          // Right: Minimal Icon-Only Controls (Phone, Pause/Play, More, Right Panel Toggle)
+          // Keep the main actions within reach. Infrequent actions live in the menu.
           h('div', { className: 'dots-chat-topbar-right' },
             h('button', {
               type: 'button',
@@ -1139,24 +1104,20 @@
               onClick: startCall,
             }, h(SmallIcon, { kind: 'phone', size: 16 })),
 
-            h('button', {
-              type: 'button',
-              className: `dots-bare-icon${isPaused ? ' is-warn' : ''}`,
-              title: isPaused ? t('actions.resume') : t('actions.pause'),
-              'aria-label': isPaused ? t('actions.resume') : t('actions.pause'),
-              onClick: () => void store.toggleKillSwitch(isPaused ? 'resume_bot' : 'pause_bot', bot.id),
-            }, h(SmallIcon, { kind: isPaused ? 'play' : 'pause', size: 15 })),
-
             h('div', { ref: moreRef, className: 'dots-popover-anchor' },
               h('button', {
                 type: 'button',
                 className: 'dots-bare-icon',
                 title: t('panel.moreActions'),
-                'aria-label': t('panel.moreActions'),
-                onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); setPlusMenuOpen(false); },
+                'aria-label': t('panel.moreActions'), 'aria-expanded': moreOpen,
+                onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); },
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
-                ? h('div', { className: 'dots-popover dots-menu-pop', role: 'menu' },
+                ? h('div', { className: 'dots-popover dots-menu-pop' },
+                    !isPaused ? h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
+                    }, h(SmallIcon, { kind: 'pause', size: 14 }), dotsText(t, 'Pause this bot', 'Приостановить бота')) : null,
                     h('button', {
                       type: 'button',
                       className: 'dots-menu-item',
@@ -1173,6 +1134,10 @@
                       className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
+                    isPrime && timelineItems.length > 0 ? h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); setStartersOpen(v => !v); },
+                    }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')) : null,
                     h('div', { className: 'dots-menu-sep' }),
                     h('button', {
                       type: 'button',
@@ -1214,8 +1179,8 @@
               ? h('div', { className: 'dots-chat-hero-empty' },
                   h(BotMascotAvatar, { bot: manifest, size: 76 }),
                   h('div', { className: 'dots-chat-hero-name' }, displayName),
-                  h('p', { className: 'dots-hint', style: { maxWidth: 420, margin: 0, textAlign: 'center' } },
-                    manifest.description || t('chat.emptyHint')),
+                  h('div', { className: 'dots-chat-intro' },
+                    h(SettingsMarkdown, { text: dotsEmptyChatDescription(bot, manifest, snap.templates, t), t })),
                   isPrime
                     ? h('div', { className: 'dots-suggestion-row', style: { justifyContent: 'center', marginTop: 8 } },
                         ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
@@ -1223,7 +1188,7 @@
                             key: i,
                             type: 'button',
                             className: 'dots-suggestion-chip',
-                            onClick: () => void sendPrompt(sug, false),
+                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
                           }, sug)))
                     : null)
               : timelineItems.map((item) => {
@@ -1254,7 +1219,7 @@
                   } else if (item.kind === 'chat') {
                     const m = item.data;
                     const isUser = m.role === 'user';
-                    const isAck = !isUser && m.metadata?.beat === 'ack';
+                    const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
                     const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
                     const storedReply = normalizeStoredReplyTo(m);
                     const canReply = !m.optimistic
@@ -1313,23 +1278,21 @@
                       msgAtts.length > 0
                         ? h('div', { className: 'dots-bubble-attachments' },
                             ...msgAtts.map((att, ai) => {
-                              const mime = att.mediaType || att.mimeType || '';
-                              const isImg = String(mime).startsWith('image/');
-                              const rawSrc = att.previewDataUrl || att.url || null;
-                              const src = withAttachmentBotId(rawSrc, att.botId || bot.id);
-                              if (isImg && src) {
-                                return h('img', { key: att.id || ai, src, alt: att.name || 'image', className: 'dots-bubble-img' });
+                              if (PHOTO_TYPES.includes(attachmentType(att))) {
+                                return h(ChatPhoto, { key: att.id || ai, attachment: att, botId: bot.id, store, t });
                               }
                               return h(Badge, { key: att.id || ai, tone: 'neutral' },
                                 h(SmallIcon, { kind: 'paperclip', size: 11 }),
-                                att.name || 'file');
+                                att.name || dotsText(t, 'File', 'Файл'));
                             }))
                         : null,
                       m.text
                         ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                            h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
+                            m.metadata?.source === 'voice_note' ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                              : isUser ? h(SettingsMarkdown, { text: m.text, t }) : h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
                         : null,
                       h('div', { className: 'dots-msg-foot' },
+                        m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
                         m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
                         !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
@@ -1356,13 +1319,9 @@
                   }
 
                   return h(Fragment, { key: item.id },
-                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, `${dayLabel} · ${formatShortTime(item.ts)}`)) : null,
+                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, dayLabel)) : null,
                     bodyEl);
-                }),
-
-            isRunning && !(hasActiveLanes && activity?.phase === 'lanes')
-              ? h(TypingIndicatorBubble, { botName: displayName, activity, t })
-              : null)),
+                }))),
 
         selectionReply
           ? h('div', {
@@ -1395,6 +1354,9 @@
         // Clean Native DSH-Style Bottom Composer (NEVER locked out while running!)
         h('div', { className: 'dots-composer-dock' },
           h('div', { className: 'dots-composer-inner' },
+            isRunning && !(hasActiveLanes && activity?.phase === 'lanes')
+              ? h(TypingIndicatorBubble, { botName: displayName, activity, t })
+              : null,
             hasActiveLanes
               ? h(ActiveResearchLanesBar, {
                   group: activeLaneGroup,
@@ -1415,29 +1377,26 @@
                       key: i,
                       type: 'button',
                       className: 'dots-suggestion-chip',
-                      onClick: () => void sendPrompt(sug, false),
+                      onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
                     }, sug)))
               : null,
 
             (stagedAttachments.length > 0 || uploadingCount > 0)
               ? h('div', { className: 'dots-attach-strip' },
                   ...stagedAttachments.map(att => h('div', { key: att.id, className: 'dots-attach-chip' },
-                    String(att.mediaType || att.mimeType || '').startsWith('image/') && (att.previewDataUrl || att.url)
-                      ? h('img', { src: withAttachmentBotId(att.previewDataUrl || att.url, att.botId || bot.id), alt: att.name, className: 'dots-attach-thumb' })
+                    PHOTO_TYPES.includes(attachmentType(att))
+                      ? h(ChatPhoto, { attachment: att, botId: bot.id, store, t, compact: true })
                       : h(SmallIcon, { kind: 'file', size: 16 }),
                     h('div', { className: 'dots-attach-meta' },
                       h('span', { className: 'dots-attach-name' }, att.name),
-                      h('span', { className: 'dots-hint', style: { fontSize: 10 } }, formatBytes(att.size))),
+                      h('span', { className: 'dots-hint', style: { fontSize: 10 } }, formatBytes(att.sizeBytes ?? att.size, t))),
                     h('button', {
                       type: 'button',
                       className: 'dots-icon-btn dots-icon-btn-xs',
                       title: t('composer.removeAttachment'),
                       'aria-label': t('composer.removeAttachment'),
-                      onClick: () => setStagedAttachments((prev) => {
-                        const next = prev.filter(x => x.id !== att.id);
-                        store.pendingAttachments = next;
-                        store.setState(s => ({ ...s, pendingAttachments: next }));
-                        return next;
+                      onClick: () => store.setBotDraft(bot.id, {
+                        attachments: stagedAttachments.filter(x => x.id !== att.id),
                       }),
                     }, h(SmallIcon, { kind: 'close', size: 11 })))),
                   uploadingCount > 0
@@ -1460,37 +1419,16 @@
               : null,
 
             h('div', { className: `dots-composer-pill${dictState.phase === 'recording' ? ' is-recording' : ''}` },
-              h('div', { ref: plusMenuRef, className: 'dots-popover-anchor' },
-                h('button', {
-                  type: 'button',
-                  className: 'dots-bare-icon',
-                  title: t('composer.plusTitle'),
-                  'aria-label': t('composer.plusTitle'),
-                  onClick: () => { setPlusMenuOpen(v => !v); setMoreOpen(false); setSwitcherOpen(false); },
-                }, h(SmallIcon, { kind: 'plus', size: 16 })),
-                plusMenuOpen
-                  ? h('div', { className: 'dots-popover dots-plus-menu', role: 'menu' },
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-menu-item',
-                        onClick: () => { setPlusMenuOpen(false); fileInputRef.current?.click?.(); },
-                      }, h(SmallIcon, { kind: 'paperclip', size: 14 }), t('composer.uploadFile')),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-menu-item',
-                        onClick: () => { setPlusMenuOpen(false); setStartersOpen(v => !v); },
-                      }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-menu-item',
-                        onClick: () => { setPlusMenuOpen(false); store.openBotProfile(bot.id, 'memory'); },
-                      }, h(SmallIcon, { kind: 'key', size: 14 }), t('composer.addVaultSite')))
-                  : null),
+              h('button', {
+                type: 'button', className: 'dots-bare-icon', title: t('composer.uploadFile'),
+                'aria-label': t('composer.uploadFile'), onClick: () => fileInputRef.current?.click?.(),
+              }, h(SmallIcon, { kind: 'paperclip', size: 17 })),
 
               h('textarea', {
                 ref: inputRef,
                 rows: 1,
                 className: 'dots-composer-input',
+                'aria-label': tpl(t('panel.sendPlaceholder'), { name: displayName }),
                 placeholder: dictState.phase === 'recording'
                   ? t('dictation.listening')
                   : (dictState.phase === 'transcribing' ? t('dictation.transcribing') : tpl(t('panel.sendPlaceholder'), { name: displayName })),
@@ -1511,7 +1449,7 @@
                       return;
                     }
                   }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
                     e.preventDefault();
                     void sendPrompt(null, false);
                   }
@@ -1558,7 +1496,7 @@
                     }, h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
                         h('rect', { x: 3.5, y: 3.5, width: 9, height: 9, rx: 2.5, fill: 'currentColor' })))
                   : null,
-                h('button', {
+                (!isRunning || canSend) && h('button', {
                   type: 'button',
                   className: 'dots-send-dsh',
                   disabled: !canSend,
@@ -1605,7 +1543,7 @@
             icon: 'sparkles',
             title: m.title,
             status: m.status,
-            statusLabel: m.status === 'waiting_local_bridge' ? t('missions.waitingBridge') : m.status,
+            statusLabel: dotsActivityName(t, m.status),
             snippet: m.objective,
             raw: m,
           });
@@ -1616,9 +1554,9 @@
             ts: r.finishedAt || r.startedAt,
             kind: 'run',
             icon: r.status === 'failed' ? 'alert' : 'activity',
-            title: r.triggerKind === 'user_chat' ? t('tabs.chatFeed') : `${r.triggerKind || 'tick'}`,
+            title: dotsActivityName(t, r.triggerKind || 'tick'),
             status: r.status,
-            statusLabel: r.status,
+            statusLabel: dotsActivityName(t, r.status),
             snippet: r.error || r.summary || '',
           });
         }
@@ -1651,6 +1589,7 @@
                 role: it.onClick ? 'button' : undefined,
                 tabIndex: it.onClick ? 0 : undefined,
                 onClick: it.onClick,
+                onKeyDown: it.onClick ? e => { if (['Enter', ' '].includes(e.key)) { e.preventDefault(); it.onClick(); } } : undefined,
               },
                 h('span', { className: `dots-activity-icon${isWarn ? ' is-warn' : (isActive ? ' is-accent' : '')}` },
                   h(SmallIcon, { kind: it.icon, size: 15 })),
@@ -1665,6 +1604,7 @@
     function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t }) {
       const [layer, setLayer] = useState('working_core');
       const [soulText, setSoulText] = useState(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+      const [previewSoul, setPreviewSoul] = useState(true);
       const [savingSoul, setSavingSoul] = useState(false);
       const [addingNote, setAddingNote] = useState(false);
       const [noteTitle, setNoteTitle] = useState('');
@@ -1673,6 +1613,7 @@
 
       useEffect(() => {
         setSoulText(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+        setPreviewSoul(true);
       }, [bot.id, detail?.soul?.version]);
 
       useEffect(() => {
@@ -1687,6 +1628,7 @@
         setSavingSoul(true);
         try {
           await store.updateBot(bot.id, { soul: { identity: soulText.slice(0, 320), rawMarkdown: soulText } }, manifest.revision);
+          setPreviewSoul(true);
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
@@ -1696,8 +1638,12 @@
 
       const saveNote = async () => {
         if (!noteContent.trim()) return;
-        await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent }).catch(err =>
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
+        try {
+          await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent });
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          return;
+        }
         setNoteTitle('');
         setNoteContent('');
         setAddingNote(false);
@@ -1713,19 +1659,19 @@
       return h('div', { className: 'dots-profile-stack' },
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
-            h('span', { className: 'dots-label' }, 'SOUL.md'),
-            h('button', {
-              type: 'button',
-              className: 'dots-btn dots-btn-sm',
-              disabled: savingSoul,
-              onClick: saveSoul,
-            }, t('actions.save'))),
-          h('textarea', {
-            className: 'dots-textarea',
-            style: { minHeight: 96, fontFamily: 'inherit' },
-            value: soulText,
-            onChange: e => setSoulText(e.target.value),
-          })),
+            h('span', { className: 'dots-label' }, t('config.soulTitle')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setPreviewSoul(v => !v) },
+              previewSoul ? dotsText(t, 'Edit', 'Изменить') : dotsText(t, 'Preview', 'Просмотр'))),
+          previewSoul
+            ? h('div', { className: 'dots-soul-preview' }, h(SettingsMarkdown, { text: soulText || t('config.soulHint'), t }))
+            : h('textarea', {
+                className: 'dots-textarea', 'aria-label': t('config.soulTitle'),
+                style: { minHeight: 156, fontFamily: 'inherit' },
+                value: soulText, onChange: e => setSoulText(e.target.value),
+              }),
+          soulText !== (detail?.soul?.rawMarkdown || detail?.soul?.identity || '')
+            ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+                disabled: savingSoul, onClick: saveSoul }, t('actions.save')) : null),
 
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
@@ -1796,7 +1742,7 @@
                       title: t('botMem.forget'),
                       onClick: () => void store.forgetMemory(rec.id, 'ui_forget', bot.id).catch(() => {}),
                     }, h(SmallIcon, { kind: 'trash', size: 12 })))),
-                h('div', { className: 'dots-hint' }, rec.content)))),
+                h(SettingsMarkdown, { text: rec.content, t })))),
 
         h(AuthVaultPanel, { store, snap, t }),
       );
@@ -1873,7 +1819,7 @@
             await store.switchRouting({ botId: bot.id, action: 'set_policy', policy: billingPolicy });
           } else {
             const parsed = parseRouteString(nextRoute);
-            await store.switchRouting({ botId: bot.id, action: 'pin', target: { provider: parsed.provider, model: parsed.model, reasoningEffort: 'high' } });
+            await store.switchRouting({ botId: bot.id, action: 'pin', target: { provider: parsed.provider, model: parsed.model } });
           }
           await store.loadBotRuntime(bot.id);
         } catch (err) {
@@ -1887,7 +1833,7 @@
         setTtsEngineId(nextEngineId);
         try {
           await store.selfConfigureBot(bot.id, { ttsEngineId: nextEngineId });
-          if (snap.call.active) {
+          if (snap.call.active && snap.call.botId === bot.id) {
             await store.sendCallControl('switch_voice', { engineId: nextEngineId });
           }
         } catch (err) {
@@ -1930,13 +1876,13 @@
         }
         const triggerPatch = {
           ...(targetTriggerId ? { id: targetTriggerId, triggerId: targetTriggerId } : {}),
-          name: selectedTrigger?.name || 'Primary Rhythm',
+          name: selectedTrigger?.name || dotsText(t, 'Main schedule', 'Основное расписание'),
           kind: rhythm.triggerKind || 'cron',
           horizon: selectedTrigger?.horizon || manifest.horizon || 'H2_daily',
           ...(rhythm.triggerKind === 'heartbeat'
             ? { heartbeat: { baseIntervalMs: (rhythm.intervalHours || 2) * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: 12 * 3_600_000 } }
             : { cron: { expression: rhythm.cronExpr, timezone: snap.settings?.defaultTimezone || 'UTC' } }),
-          promptTemplate: selectedTrigger?.promptTemplate || `Run scheduled check for ${manifest.name || bot.name}`,
+          promptTemplate: selectedTrigger?.promptTemplate || dotsText(t, 'Run scheduled check for ', 'Проверить по расписанию · ') + (manifest.name || bot.name),
         };
         try {
           const res = await store.updateBot(
@@ -1956,15 +1902,8 @@
       };
 
       const activeModelDisplay = pinnedRoute === 'auto'
-        ? (routing.primary ? `Auto · ${routing.primary.model}` : 'Auto')
+        ? dotsText(t, 'Auto', 'Авто')
         : pinnedRoute.split('/').pop();
-
-      const billingShort = {
-        subscription_first: 'SUB',
-        free_only: 'Local',
-        budget_cash_allowed: 'Budget',
-        unrestricted: 'All',
-      };
 
       return h('div', { className: 'dots-profile-stack' },
         // 1. Identity & Marine Mascot Picker (zero raw <select>!)
@@ -1981,7 +1920,7 @@
           }),
           h(MarineSpeciesPicker, {
             styleValue: avatarStyle,
-            paletteValue: accentColor,
+            paletteValue: resolveMascotConfig(manifest, null, avatarStyle, accentColor).palette.id,
             seedValue: manifest.avatarSeed || bot.id,
             iconSize: 30,
             onStyleChange: (st) => {
@@ -2040,7 +1979,7 @@
               className: `dots-engine-opt${pinnedRoute === 'auto' ? ' is-selected' : ''}`,
               disabled: busy,
               onClick: () => void applyModel('auto'),
-            }, h('span', null, t('config.autoRoute')), h(Badge, { tone: 'accent' }, 'AUTO')),
+            }, h('span', null, t('config.autoRoute')), h(SmallIcon, { kind: 'check', size: 13 })),
             ...modelOptionsFor(snap).map((o) => {
               const full = `${o.provider}/${o.model}`;
               return h('button', {
@@ -2051,7 +1990,7 @@
                 onClick: () => void applyModel(full),
               },
                 h('span', null, o.label),
-                h(Badge, { tone: o.billing === 'CASH' ? 'warn' : (o.billing === 'LOCAL' ? 'accent' : 'success') }, o.billing));
+                h(Badge, { tone: o.billing === 'CASH' ? 'warn' : (o.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, o.billing)));
             })),
           h('div', { className: 'dots-toggle-row' },
             h('span', { style: { fontSize: 12 } }, t('panel.twoBeatToggle')),
@@ -2065,7 +2004,7 @@
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
             ...engines.map((eng) => {
               const ready = eng.configured !== false || eng.location === 'browser';
-              const tag = ready ? (eng.location === 'local' ? 'Local' : (eng.location === 'browser' ? 'OS' : 'Cloud')) : t('panel.ttsNotReady');
+              const tag = ready ? (eng.location === 'local' ? dotsText(t, 'On device', 'На устройстве') : (eng.location === 'browser' ? dotsText(t, 'System', 'Система') : dotsText(t, 'Cloud', 'Облако'))) : t('panel.ttsNotReady');
               return h('button', {
                 key: eng.id,
                 type: 'button',
@@ -2073,7 +2012,7 @@
                 disabled: !ready,
                 onClick: () => void applyTts(eng.id),
               },
-                h('span', null, eng.label || eng.id),
+                h('span', null, typeof dotsEngineLabel === 'function' ? dotsEngineLabel(t, eng) : (eng.label || eng.id)),
                 h(Badge, { tone: !ready ? 'neutral' : (eng.location === 'local' ? 'accent' : 'success') }, tag));
             })),
           runtime?.tts?.fallbackFrom
@@ -2109,7 +2048,7 @@
               h('span', { className: 'dots-label' }, t('config.billingPolicy')),
               h(Segmented, {
                 value: billingPolicy,
-                options: BILLING_POLICIES.map(p => ({ value: p, label: billingShort[p] || p })),
+                options: dotsBillingOptions(t),
                 onChange: (p) => {
                   if (busy) return;
                   setBillingPolicy(p);
@@ -2193,10 +2132,6 @@
         h('div', { className: 'dots-profile-hero' },
           h(BotMascotAvatar, { bot: manifest, size: 74 }),
           h('h3', { className: 'dots-profile-name' }, displayName),
-          runtime
-            ? h('div', { className: 'dots-hint', style: { textAlign: 'center' } },
-                `${String(runtime.chatModel || '').split(' ')[0].split('/').pop()} · ${runtime.stt?.modelId || 'gigaam-dev'}`)
-            : null,
           h('div', { className: 'dots-profile-pills', role: 'tablist' },
             ...[
               { id: 'activity', label: t('panel.profileTabActivity') },
@@ -2241,7 +2176,7 @@
             : h('div', { className: 'dots-profile-stack' },
                 h('div', { className: 'dots-profile-block' },
                   h('div', { style: { fontWeight: 600, fontSize: 14 } }, `${formatDurationSec(rec.durationSec ?? 0)} · ${t('panel.callLabel')}`),
-                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt)),
+                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt, t)),
                   h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 } },
                     rec.sttModelId ? h(Badge, { tone: 'neutral' }, `STT: ${rec.sttModelId}`) : null,
                     (rec.ttsActualEngineId || rec.ttsEngineId) ? h(Badge, { tone: 'accent' }, `TTS: ${rec.ttsActualEngineId || rec.ttsEngineId}`) : null,
@@ -2249,7 +2184,7 @@
                 rec.summary
                   ? h('div', { className: 'dots-profile-block' },
                       h('span', { className: 'dots-label' }, t('panel.callSummaryTitle')),
-                      h('div', { style: { fontSize: 12.5 } }, rec.summary))
+                      h(SettingsMarkdown, { text: rec.summary, t }))
                   : null,
                 h('div', { className: 'dots-profile-block' },
                   h('span', { className: 'dots-label' }, t('panel.callTranscriptTitle')),
@@ -2257,7 +2192,7 @@
                     ? rec.transcript.map((turn, idx) => h('div', {
                         key: `${turn.turnId || idx}_${idx}`,
                         className: `dots-bubble ${turn.role === 'user' ? 'dots-bubble-user' : (turn.role === 'amendment' ? 'dots-bubble-amendment' : 'dots-bubble-bot')}`,
-                      }, turn.text))
+                      }, h(SettingsMarkdown, { text: turn.text, t })))
                     : [h('div', { key: 'empty', className: 'dots-hint' }, t('chat.empty'))])))),
       );
     }
@@ -2306,8 +2241,8 @@
         setBusy(true);
         try {
           const triggers = triggerKind === 'cron'
-            ? [{ name: 'Primary Schedule', kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || `Execute ${name.trim()}` }]
-            : [{ name: 'Primary Heartbeat', kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || `Check updates for ${name.trim()}` }];
+            ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
+            : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
             name: name.trim(),
             avatarSeed,
@@ -2317,7 +2252,7 @@
             locality,
             description: description.trim(),
             activateImmediately: activateNow,
-            soul: { identity: identity.trim() || description.trim() || `${name.trim()} proactive specialist` },
+            soul: { identity: identity.trim() || description.trim() || name.trim() + dotsText(t, ' assistant', ' — помощник') },
             modelRouting: { billingPolicy },
             triggers,
           });
@@ -2326,13 +2261,6 @@
         } finally {
           setBusy(false);
         }
-      };
-
-      const billingShort = {
-        subscription_first: 'SUB',
-        free_only: 'Local',
-        budget_cash_allowed: 'Budget',
-        unrestricted: 'All',
       };
 
       return h('div', {
@@ -2362,7 +2290,7 @@
                         h(BotMascotAvatar, { seed: item.id, size: 32 }),
                         h('span', null, isRu ? (item.nameRu || item.name) : item.name)),
                       h(Badge, { tone: 'accent' }, t(`horizon.short.${item.horizon || 'H1_watcher'}`))),
-                    h('div', { className: 'dots-hint', style: { flex: 1 } }, isRu ? (item.descriptionRu || item.description) : item.description),
+                    h('div', { className: 'dots-hint', style: { flex: 1 } }, h(SettingsMarkdown, { text: isRu ? (item.descriptionRu || item.description) : item.description, t })),
                     h('div', { className: 'dots-card-head' },
                       h(Badge, { tone: 'success' }, tpl(t('creator.estDaily'), { usd: formatUsd(item.estimatedDailyUsd ?? 0) })),
                       h('button', {
@@ -2402,16 +2330,16 @@
                       h('span', { className: 'dots-label' }, t('creator.horizon')),
                       h(Segmented, {
                         value: horizon,
-                        options: HORIZON_LIST.map(hz => ({ value: hz, label: t(`horizon.short.${hz}`) })),
+                        options: HORIZON_LIST.map(hz => ({ value: hz, label: t(`horizon.short.${hz}`), title: t(`horizon.${hz}`) })),
                         onChange: setHorizon,
-                      })),
+                      }), h('div', { className: 'dots-hint' }, t('horizon.' + horizon))),
                     h('div', { className: 'dots-field' },
                       h('span', { className: 'dots-label' }, t('config.billingPolicy')),
                       h(Segmented, {
                         value: billingPolicy,
-                        options: BILLING_POLICIES.map(bp => ({ value: bp, label: billingShort[bp] || bp })),
+                        options: dotsBillingOptions(t),
                         onChange: setBillingPolicy,
-                      }))),
+                      }), h('div', { className: 'dots-hint' }, t('billing.' + billingPolicy)))),
                   h('div', { className: 'dots-field' },
                     h('span', { className: 'dots-label' }, t('creator.description')),
                     h('input', { className: 'dots-input', value: description, onChange: e => setDescription(e.target.value) })),

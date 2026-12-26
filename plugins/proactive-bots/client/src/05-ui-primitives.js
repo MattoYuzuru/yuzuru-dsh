@@ -212,7 +212,7 @@
 
     function DshVisualBlock({ block, depth = 0, store = null, t = null, botId = null }) {
       if (!block || typeof block !== 'object' || depth > 5) return null;
-      const tone = block.tone ? ` tone-${block.tone}` : '';
+      const tone = /^[a-z-]+$/.test(block.tone || '') ? ` tone-${block.tone}` : '';
 
       switch (block.type) {
         case 'auth_prompt':
@@ -322,24 +322,35 @@
       );
     }
 
-    function MarkdownCodeBlock({ lang, code }) {
-      const [copied, setCopied] = useState(false);
-      const copyCode = () => {
+    function MarkdownCodeBlock({ lang, code, t }) {
+      const [copyState, setCopyState] = useState('idle');
+      const timer = useRef(null);
+      useEffect(() => () => clearTimeout(timer.current), []);
+      const copyCode = async () => {
         try {
-          navigator?.clipboard?.writeText?.(code);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
-        } catch {}
+          await navigator.clipboard.writeText(code);
+          setCopyState('copied');
+        } catch {
+          setCopyState('failed');
+        }
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopyState('idle'), 1800);
       };
       return h('div', { className: 'dots-md-codewrap' },
         h('div', { className: 'dots-md-codehead' },
-          h('span', { className: 'dots-md-codelang' }, lang || 'code'),
-          h('button', {
-            type: 'button',
-            className: 'dots-md-copybtn',
-            onClick: copyCode,
-          }, copied ? '✓' : 'Copy')),
+          h('span', { className: 'dots-md-codelang' }, lang || dotsText(t, 'Code', 'Код')),
+          h('button', { type: 'button', className: 'dots-md-copybtn', 'aria-live': 'polite', onClick: copyCode },
+            copyState === 'copied' ? dotsText(t, 'Copied', 'Скопировано')
+              : (copyState === 'failed' ? dotsText(t, 'Copy failed', 'Не удалось скопировать') : dotsText(t, 'Copy', 'Скопировать')))),
         h('pre', { className: 'dots-md-pre' }, h('code', null, code)));
+    }
+
+    // Settings, saved instructions and notes are pure Markdown. They never
+    // activate model-only cards, embedded actions or authentication prompts.
+    function SettingsMarkdown({ text, t, inline = false }) {
+      if (!text) return null;
+      if (inline) return h('span', { className: 'dots-settings-markdown' }, renderSafeInlineMarkdown(text));
+      return h('div', { className: 'dots-settings-markdown' }, renderMarkdownBlockTree(text, 'setting', t));
     }
 
     /**
@@ -347,7 +358,7 @@
      * Supports GFM tables with alignment, fenced code blocks with copy, headings,
      * blockquotes, horizontal rules, unordered/ordered/task lists, and inline styles/links.
      */
-    function renderMarkdownBlockTree(markdown, keyPrefix = 'md') {
+    function renderMarkdownBlockTree(markdown, keyPrefix = 'md', t = null) {
       const raw = String(markdown ?? '').replace(/\r\n?/g, '\n');
       if (!raw.trim()) return null;
 
@@ -365,16 +376,17 @@
         }
 
         // Fenced code block (```lang ... ```)
-        if (trimmed.startsWith('```')) {
-          const lang = trimmed.slice(3).trim().split(/\s+/)[0] || '';
+        const fence = markdownFence(trimmed);
+        if (fence) {
+          const lang = fence[2].trim().split(/\s+/)[0] || '';
           const codeLines = [];
           i += 1;
-          while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          while (i < lines.length && !closesMarkdownFence(lines[i], fence[1])) {
             codeLines.push(lines[i]);
             i += 1;
           }
           if (i < lines.length) i += 1;
-          blocks.push(h(MarkdownCodeBlock, { key: `${keyPrefix}-code-${blockIdx++}`, lang, code: codeLines.join('\n') }));
+          blocks.push(h(MarkdownCodeBlock, { key: `${keyPrefix}-code-${blockIdx++}`, lang, t, code: codeLines.join('\n') }));
           continue;
         }
 
@@ -396,7 +408,12 @@
             bodyRows.push(splitMdTableRow(lines[i]));
             i += 1;
           }
-          const colCount = Math.max(headerCells.length, ...bodyRows.map(r => r.length));
+          const colCount = headerCells.length;
+          if (colCount !== aligns.length || colCount * (bodyRows.length + 1) > 5000) {
+            blocks.push(h('pre', { key: keyPrefix + '-raw-' + curIdx, className: 'dots-md-pre' },
+              lines.slice(i - bodyRows.length - 2, i).join('\n')));
+            continue;
+          }
           blocks.push(
             h('div', { key: `${keyPrefix}-tbl-${curIdx}`, className: 'dots-md-table-wrap' },
               h('table', { className: 'dots-md-table' },
@@ -434,13 +451,13 @@
           continue;
         }
 
-        // Headings (`#`..`####`)
-        const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+        // Headings (`#`..`######`)
+        const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
         if (headingMatch) {
           const lvl = headingMatch[1].length;
           const cls = lvl <= 2 ? 'dots-md-h2' : 'dots-md-h3';
           blocks.push(
-            h('div', { key: `${keyPrefix}-h-${blockIdx++}`, className: cls },
+            h('div', { key: `${keyPrefix}-h-${blockIdx++}`, className: cls, role: 'heading', 'aria-level': lvl },
               renderSafeInlineMarkdown(headingMatch[2].trim(), `${keyPrefix}-hi-${blockIdx}`)),
           );
           i += 1;
@@ -480,7 +497,7 @@
               renderSafeInlineMarkdown(rawItem, `${keyPrefix}-ol-${curIdx}-${items.length}`)));
             i += 1;
           }
-          blocks.push(h('ol', { key: `${keyPrefix}-ol-${curIdx}`, className: 'dots-md-list' }, ...items));
+          blocks.push(h('ol', { key: `${keyPrefix}-ol-${curIdx}`, className: 'dots-md-list', start: Number.parseInt(trimmed, 10) }, ...items));
           continue;
         }
 
@@ -490,11 +507,11 @@
         while (
           i < lines.length
           && lines[i].trim()
-          && !lines[i].trim().startsWith('```')
+          && !markdownFence(lines[i])
           && !lines[i].trim().startsWith('>')
           && !/^(?:---+|\*\*\*+|___+)$/.test(lines[i].trim())
           && !isMdTableStart(lines, i)
-          && !/^(#{1,4})\s+/.test(lines[i].trim())
+          && !/^(#{1,6})\s+/.test(lines[i].trim())
           && !/^[-*•]\s+/.test(lines[i].trim())
           && !/^\d+[.)]\s+/.test(lines[i].trim())
         ) {
@@ -518,7 +535,7 @@
           if (seg.kind === 'visual') {
             return h(DshVisualRenderer, { key: idx, spec: seg.spec, store, t, botId });
           }
-          return h(Fragment, { key: idx }, renderMarkdownBlockTree(seg.text, `seg-${idx}`));
+          return h(Fragment, { key: idx }, renderMarkdownBlockTree(seg.text, `seg-${idx}`, t));
         }),
       );
     }

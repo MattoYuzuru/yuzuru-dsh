@@ -195,74 +195,94 @@
     function extractDshVisualBlocks(markdown) {
       const text = String(markdown ?? '');
       if (!text) return [];
-      const re = /```dsh-visual\s*\n([\s\S]*?)```/g;
+      const lines = text.replace(/\r\n?/g, '\n').split('\n');
       const segments = [];
-      let lastIndex = 0;
-      let match;
-      while ((match = re.exec(text)) !== null) {
-        const before = text.slice(lastIndex, match.index).trim();
-        if (before) segments.push({ kind: 'markdown', text: before });
-        const rawJson = String(match[1] ?? '').trim();
+      let start = 0;
+      const addText = end => {
+        const prose = lines.slice(start, end).join('\n').trim();
+        if (prose) segments.push({ kind: 'markdown', text: prose });
+      };
+      // Only a top-level, closed fence can become an interactive visual. A
+      // dsh-visual example inside a larger code sample must remain inert.
+      for (let i = 0; i < lines.length; i++) {
+        const opening = markdownFence(lines[i]);
+        if (!opening) continue;
+        const first = i++;
+        while (i < lines.length && !closesMarkdownFence(lines[i], opening[1])) i++;
+        if (i === lines.length || opening[2].trim() !== 'dsh-visual') continue;
         try {
-          const parsed = JSON.parse(rawJson);
-          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.blocks)) {
-            segments.push({ kind: 'visual', spec: parsed });
-          } else {
-            segments.push({ kind: 'markdown', text: match[0] });
-          }
-        } catch {
-          segments.push({ kind: 'markdown', text: match[0] });
-        }
-        lastIndex = re.lastIndex;
+          const spec = JSON.parse(lines.slice(first + 1, i).join('\n'));
+          if (!Array.isArray(spec?.blocks) || !validVisualData(spec)) continue;
+          addText(first);
+          segments.push({ kind: 'visual', spec });
+          start = i + 1;
+        } catch { /* Leave malformed blocks as code. */ }
       }
-      const tail = text.slice(lastIndex).trim();
-      if (tail) segments.push({ kind: 'markdown', text: tail });
+      addText(lines.length);
       return segments;
     }
 
-    /**
-     * Safe inline markdown renderer (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[label](https://...)`)
-     * returning pure XSS-safe React nodes (never raw HTML, never `javascript:` URLs).
-     */
-    function renderSafeInlineMarkdown(text, keyPrefix = 'in', allowNested = true) {
+    function markdownFence(line) {
+      return /^(```+|~~~+)(.*)$/.exec(line.trim());
+    }
+
+    function closesMarkdownFence(line, fence) {
+      const match = markdownFence(line);
+      return Boolean(match && match[1][0] === fence[0] && match[1].length >= fence.length && !match[2].trim());
+    }
+
+    // Reject malformed React children and pathological visual trees before
+    // rendering. The Markdown fallback preserves the complete original input.
+    function validVisualData(value, level = 0) {
+      if (level > 12) return false;
+      if (!value || typeof value !== 'object') return true;
+      if (Array.isArray(value)) return value.length <= 256 && value.every(item => item != null && validVisualData(item, level + 1));
+      return Object.entries(value).every(([key, item]) => {
+        if (['title', 'text', 'caption', 'label', 'subtitle', 'display', 'domain', 'tone'].includes(key)
+            && item != null && typeof item === 'object') return false;
+        return validVisualData(item, level + 1);
+      });
+    }
+
+    function safeMarkdownLink(raw) {
+      if (!/^(?:https?:\/\/|mailto:)/i.test(raw) || /[\s\u0000-\u001f\u007f<>\\]/.test(raw)) return false;
+      try {
+        const url = new URL(raw);
+        return !url.password && !url.username && (url.protocol === 'mailto:' || Boolean(url.hostname));
+      } catch {
+        return false;
+      }
+    }
+
+    // Render React nodes, never HTML. Remote image syntax is deliberately
+    // passive: no request is sent to a tracking URL when a message opens.
+    function renderSafeInlineMarkdown(text, keyPrefix = 'in', depth = 0) {
       const src = String(text ?? '');
-      if (!src) return null;
+      if (!src || depth > 3 || src.length > 32768) return [src];
+      const re = /\\[\\*_~`\[\]()]|`[^`\n]+`|!?\[[^\]\n]{1,2048}\]\((?:[^()\s]|\([^()\s]*\))+\)|<(?:https?:\/\/|mailto:)[^<>\s]+>|\*\*(?=\S)(?:[^*\n]|\*(?!\*))+?\*\*|~~[^~\n]+~~|(?<![\p{L}\p{N}_])__[^_\n]+__(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])_(?!\s)[^_\n]+?(?<!\s)_(?![\p{L}\p{N}_])|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)/gu;
       const tokens = [];
-      const re = allowNested
-        ? /(\*\*(?:[^*`]|`[^`]+`|\*(?!\*))+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|mailto:)[^)\s]+\)|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*))/g
-        : /(`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|mailto:)[^)\s]+\))/g;
       let last = 0;
-      let idx = 0;
-      let m;
-      while ((m = re.exec(src)) !== null) {
-        if (m.index > last) tokens.push(src.slice(last, m.index));
-        const tok = m[0];
-        const k = `${keyPrefix}-${idx++}`;
-        if (allowNested && tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-          tokens.push(h('strong', { key: k }, renderSafeInlineMarkdown(tok.slice(2, -2), `${k}-b`, false)));
-        } else if (allowNested && tok.startsWith('~~') && tok.endsWith('~~') && tok.length > 4) {
-          tokens.push(h('del', { key: k }, renderSafeInlineMarkdown(tok.slice(2, -2), `${k}-s`, false)));
-        } else if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
-          tokens.push(h('code', { key: k, className: 'dots-inline-code' }, tok.slice(1, -1)));
-        } else if (tok.startsWith('[')) {
-          const lm = /^\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^)\s]+)\)$/.exec(tok);
-          if (lm) {
-            tokens.push(h('a', {
-              key: k,
-              href: lm[2],
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              className: 'dots-md-link',
-            }, lm[1]));
-          } else {
-            tokens.push(tok);
-          }
-        } else if (allowNested && tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
-          tokens.push(h('em', { key: k }, renderSafeInlineMarkdown(tok.slice(1, -1), `${k}-i`, false)));
+      for (const match of src.matchAll(re)) {
+        const tok = match[0];
+        if (match.index > last) tokens.push(src.slice(last, match.index));
+        const key = keyPrefix + '-' + match.index;
+        if (tok.startsWith('\\')) {
+          tokens.push(tok.slice(1));
+        } else if (tok.startsWith('`')) {
+          tokens.push(h('code', { key, className: 'dots-inline-code' }, tok.slice(1, -1)));
+        } else if (tok.startsWith('[') || tok.startsWith('<') || tok.startsWith('!')) {
+          const split = tok.indexOf('](');
+          const href = tok.slice(split < 0 ? 1 : split + 2, -1);
+          const label = split < 0 ? href : tok.slice(1, split);
+          tokens.push(!tok.startsWith('!') && safeMarkdownLink(href)
+            ? h('a', { key, href, target: '_blank', rel: 'noopener noreferrer', className: 'dots-md-link' }, label)
+            : tok);
         } else {
-          tokens.push(tok);
+          const width = tok[0] === tok[1] ? 2 : 1;
+          const tag = tok.startsWith('~~') ? 'del' : (width === 2 ? 'strong' : 'em');
+          tokens.push(h(tag, { key }, renderSafeInlineMarkdown(tok.slice(width, -width), key, depth + 1)));
         }
-        last = re.lastIndex;
+        last = match.index + tok.length;
       }
       if (last < src.length) tokens.push(src.slice(last));
       return tokens;
