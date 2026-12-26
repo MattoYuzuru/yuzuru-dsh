@@ -30,6 +30,11 @@ func send(_ message: [String: Any]) {
     private var workingSince: Date?
     private var pendingMark = false
     private let standalone: Bool
+    private var voice = false
+    private var target: VoiceWindow?
+    private var focusCheck = Date()
+    private var activeRead: String?
+    private var lastRead: TimeInterval = -100
 
     private let exercise: Exercise?
 
@@ -71,7 +76,7 @@ func send(_ message: [String: Any]) {
         }
     }
 
-    @objc func reflow() { if configured && exercise == nil { island.present(state) } }
+    @objc func reflow() { if configured && exercise == nil && (!voice || state.busy) { island.present(state) } }
     @objc func sleep() {
         if standalone { NSApp.terminate(nil) }
         else if state.busy { finish("idle", "sleep") }
@@ -92,6 +97,8 @@ func send(_ message: [String: Any]) {
         pendingMark = false
         job?.cancel()
         job = nil
+        activeRead = nil
+        target = nil
         workingSince = nil
         selection?.close()
         selection = nil
@@ -133,6 +140,17 @@ func send(_ message: [String: Any]) {
             }
             lastTimer = elapsed
             reflow()
+        }
+        if voice && state.live {
+            if exercise == nil && Date() >= focusCheck {
+                focusCheck = Date().addingTimeInterval(0.45)
+                if visibleTarget() {
+                    if !screenWasActive { state.message = ""; reflow() }
+                    screenWasActive = true
+                } else if screenWasActive || Date() >= graceUntil { finish("idle", "changed") }
+                else { state.message = state.t("Focus the chosen window", "Перейдите в выбранное окно"); reflow() }
+            }
+            return
         }
         guard state.live, state.source == "window" else { return }
         if exercise != nil {
@@ -177,12 +195,34 @@ func send(_ message: [String: Any]) {
             state.style = data["style"] as? String ?? "whale"
             state.mode = (data["mode"] as? String) ?? "local"
             exclusions = Array(((data["exclusions"] as? [String]) ?? []).prefix(16))
+            voice = data["voice"] as? Bool == true
             configured = true
             island.expanded = true
             finish("idle")
             return
         }
         guard configured else { return }
+        if voice {
+            switch cmd {
+            case "toggle": island.expanded.toggle(); reflow()
+            case "call": if state.phase == "idle" { start("call", manual: true) }
+            case "read":
+                if state.live, let request = data["request"] as? String, UUID(uuidString: request) != nil { readWindow(request) }
+            case "cancel":
+                if let request = data["request"] as? String, request == activeRead {
+                    generation += 1
+                    job?.cancel()
+                    job = nil
+                    activeRead = nil
+                    workingSince = nil
+                    state.message = ""
+                    reflow()
+                }
+            case "stop", "discard": finish("idle", "stopped")
+            default: break
+            }
+            return
+        }
         switch cmd {
         case "toggle": island.expanded.toggle(); reflow()
         case "discard":
@@ -251,7 +291,7 @@ func send(_ message: [String: Any]) {
         push()
         let token = generation
         if exercise != nil {
-            guard source == "window" || source == "snapshot" else { finish("failed", "video"); return }
+            guard source == "window" || source == "snapshot" || source == "call" else { finish("failed", "video"); return }
             state.phase = "recording"
             push()
             if source == "snapshot" { sample(mark: true) }
@@ -282,10 +322,63 @@ func send(_ message: [String: Any]) {
             result.includeMenuBar = false
             self.graceUntil = Date().addingTimeInterval(6)
             self.filter = result
+            if self.voice {
+                guard let target = VoiceWindow(result) else { self.finish("blocked", "changed"); return }
+                self.target = target
+                self.focusCheck = Date()
+                self.screenWasActive = self.visibleTarget()
+                if !self.screenWasActive {
+                    self.state.message = self.state.t("Focus the chosen window", "Перейдите в выбранное окно")
+                }
+            }
             self.started = Date()
             self.state.phase = "recording"
             self.push()
             if source == "snapshot" { self.sample(mark: true) }
+        }
+    }
+
+    private func visibleTarget() -> Bool {
+        if exercise != nil { return true }
+        guard island.panel.isVisible, let filter else { return false }
+        return target?.current(filter, exclusions: exclusions) == true
+    }
+
+    private func readWindow(_ request: String) {
+        guard voice && state.live && state.source == "call" && job == nil else { return }
+        guard state.count < 60 else { finish("idle", "limit"); return }
+        let current = ProcessInfo.processInfo.systemUptime
+        guard current - lastRead >= 0.95 else { send(["kind":"slow","request":request]); return }
+        guard visibleTarget() else { finish("idle", "changed"); return }
+        lastRead = current
+        screenWasActive = true
+        state.count += 1
+        state.message = state.t("Reading this window…", "Читаю это окно…")
+        activeRead = request
+        workingSince = Date()
+        reflow()
+        let token = generation
+        job = Task {
+            do {
+                let frame: Sample
+                if let exercise {
+                    frame = try await VisionAnalysis.inspect(exercise.image(), exclusions: exclusions, picture: false, voice: true)
+                } else if let filter {
+                    frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: false, multiple: false, voice: true)
+                } else { throw AnalysisError.sensitive }
+                guard token == generation, activeRead == request else { return }
+                guard visibleTarget() else { finish("idle", "changed"); return }
+                guard frame.jpeg == nil, let audit = frame.audit else { throw AnalysisError.sensitive }
+                let rows = frame.rows.map { ["text": $0.text, "x": $0.x, "y": $0.y] as [String:Any] }
+                send(["kind":"reading", "request":request, "audit":audit, "rows":rows])
+                activeRead = nil
+                state.message = ""
+                job = nil
+                workingSince = nil
+                reflow()
+            } catch {
+                if token == generation { failure(error) }
+            }
         }
     }
 
@@ -375,7 +468,7 @@ if arguments.count >= 3 && arguments[1] == "--preview" {
     let phase = ["idle", "paused", "picking", "review", "blocked", "failed"].first { arguments.contains("--" + $0) } ?? "recording"
     try preview(URL(fileURLWithPath: arguments[2]), compact: arguments.contains("--compact"),
                 language: arguments.contains("--en") ? "en" : "ru", style: "whale", palette: "sapphire",
-                phase: phase, flat: arguments.contains("--flat"))
+                phase: phase, flat: arguments.contains("--flat"), voice: arguments.contains("--call"))
     exit(0)
 }
 if arguments.contains("--self-test") {

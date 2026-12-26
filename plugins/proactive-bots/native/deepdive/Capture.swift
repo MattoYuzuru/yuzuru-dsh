@@ -42,11 +42,17 @@ struct Sample {
     let labels: [String]
     let jpeg: String?
     let audit: String?
+    let rows: [VoiceRow]
+}
+struct VoiceRow {
+    let text: String
+    let x: Double
+    let y: Double
 }
 enum AnalysisError: Error { case sensitive, video }
 
 enum VisionAnalysis {
-    static func scan(_ image: CGImage, exclusions: [String], picture: Bool) throws -> Sample {
+    static func scan(_ image: CGImage, exclusions: [String], picture: Bool, voice: Bool = false) throws -> Sample {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -57,6 +63,15 @@ enum VisionAnalysis {
         let results = (request.results ?? []).compactMap { $0.topCandidates(1).first }
         let text = results.map(\.string).joined(separator: "\n")
         guard !Guardrail.sensitive(text, exclusions: exclusions) else { throw AnalysisError.sensitive }
+        if voice {
+            guard !picture, text.utf8.count <= 16000, results.count <= 256 else { throw AnalysisError.sensitive }
+            let rows = results.filter { $0.confidence >= 0.6 && !$0.string.isEmpty && $0.string.count <= 180 }
+                .prefix(96).map { candidate -> VoiceRow in
+                    let box = (try? candidate.boundingBox(for: candidate.string.startIndex..<candidate.string.endIndex))?.boundingBox
+                    return VoiceRow(text: candidate.string, x: Double(box?.midX ?? -1), y: 1 - Double(box?.midY ?? 2))
+                }.filter { (0...1).contains($0.x) && (0...1).contains($0.y) }
+            return Sample(labels: [], jpeg: nil, audit: text, rows: rows)
+        }
         var seen = Set<String>()
         var labels = [String]()
         for candidate in results where candidate.confidence >= 0.45 {
@@ -73,12 +88,12 @@ enum VisionAnalysis {
         }
         // The host checks registered secrets across the entire picture, even
         // text omitted from the short step summary. Keep this on the local pipe.
-        return Sample(labels: labels, jpeg: jpeg, audit: jpeg == nil ? nil : text)
+        return Sample(labels: labels, jpeg: jpeg, audit: jpeg == nil ? nil : text, rows: [])
     }
 
-    static func inspect(_ image: CGImage, exclusions: [String], picture: Bool) async throws -> Sample {
+    static func inspect(_ image: CGImage, exclusions: [String], picture: Bool, voice: Bool = false) async throws -> Sample {
         try Task.checkCancellation()
-        return try autoreleasepool { try scan(image, exclusions: exclusions, picture: picture) }
+        return try autoreleasepool { try scan(image, exclusions: exclusions, picture: picture, voice: voice) }
     }
 
     static func video(_ url: URL, exclusions: [String], picture: Bool,
@@ -105,7 +120,7 @@ enum VisionAnalysis {
         }
     }
 
-    static func capture(_ filter: SCContentFilter, exclusions: [String], picture: Bool, multiple: Bool) async throws -> Sample {
+    static func capture(_ filter: SCContentFilter, exclusions: [String], picture: Bool, multiple: Bool, voice: Bool = false) async throws -> Sample {
         guard Guardrail.allows(filter, exclusions: exclusions, multiple: multiple), !multiple || !picture else { throw AnalysisError.sensitive }
         let config = SCStreamConfiguration()
         let size = filter.contentRect.size
@@ -119,7 +134,7 @@ enum VisionAnalysis {
         config.captureMicrophone = false
         config.ignoreShadowsSingleWindow = true
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        return try await inspect(image, exclusions: exclusions, picture: picture)
+        return try await inspect(image, exclusions: exclusions, picture: picture, voice: voice)
     }
 }
 

@@ -38,6 +38,7 @@ import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
 import { TtsRouter } from './tts/tts-router.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
+import { answerWindow, stopWindow, windowControl } from './window-session.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
 import { handoffText, matchesPlayback, voiceChatContext } from './call-continuity.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
@@ -82,6 +83,7 @@ async function transcribeAudio(localVoice, request, session) {
 }
 
 function pauseCapture(session) {
+  stopWindow(session, 'paused');
   session.inputEpoch++;
   session.speechUntil = 0;
   session.captureAbort.abort();
@@ -841,6 +843,7 @@ export class CallSessionManager {
         isAmendment,
         ...(amendmentId ? { amendmentId } : {}),
         ...chunk, voiceEpoch: epoch, playbackSeq: ++session.playbackSeq,
+        ...(session.visualTurn === turnId ? { visual:true } : {}),
         ...(session.ttsRouter.localOnly ? { localOnly: true } : {}),
         ...(session.turnStartMs != null && session.activeTurnId === turnId && !session.audioStarted
           ? { ttfaMs: Math.max(0, this.clock().getTime() - session.turnStartMs) } : {}),
@@ -1122,6 +1125,7 @@ export class CallSessionManager {
     }
 
     const inputEpoch = session.inputEpoch;
+    const inputWindow = session.liveWindow;
     const inputAtMs = this.clock().getTime();
     const finalSeq = isPartial ? null : ++session.nextFinalSeq;
     const effectiveTurnId = turnId || `turn_${session.turnIndex + 1}`;
@@ -1242,13 +1246,14 @@ export class CallSessionManager {
       }
     }
 
+    if (inputWindow !== session.liveWindow) return { callId, turnId:effectiveTurnId, ignored:true, reason:'window_changed' };
     // 2. Rolling partial path: publish transcript + Speculative Pre-Warm (zero LLM call!)
     if (isPartial) {
       if (!this._isCallActive(session) || session.finalizedTurns.has(effectiveTurnId)) {
         return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
       }
       this._emit('call.transcript.partial', {
-        callId,
+        callId, ...(inputWindow ? { visual:true } : {}),
         turnId: effectiveTurnId,
         seq,
         text: transcript,
@@ -1256,6 +1261,7 @@ export class CallSessionManager {
         latencyMs: sttMeta.latencyMs,
       });
 
+      if (inputWindow) return { callId, turnId:effectiveTurnId, isPartial:true, seq, text:transcript, prewarmTriggered:false };
       const prewarmRes = await this.prewarmer.onPartialTranscript({
         callId,
         turnId: effectiveTurnId,
@@ -1297,9 +1303,10 @@ export class CallSessionManager {
       session.finalizedTurns.delete(session.finalizedTurns.values().next().value);
     }
     session.activeTurnId = finalTurnId;
+    session.visualTurn = null;
 
     this._emit('call.transcript.final', {
-      callId,
+      callId, ...(inputWindow ? { visual:true } : {}),
       turnId: finalTurnId,
       turnIndex: currentTurnIndex,
       text: transcript,
@@ -1309,7 +1316,13 @@ export class CallSessionManager {
 
     // Interpret only the final utterance, before tools, model routing and prewarm.
     const command = parseCallCommand(transcript, session.bot?.name);
+    if (inputWindow && !['hangup','chat_handoff'].includes(command?.kind) &&
+        !(isExplicitCancelIntent(transcript) && session.activeDeepControllers.size > 0)) {
+      const stop = /^(?:(?:останови|заверши|прекрати|выключи) (?:показ|трансляцию|демонстрацию)(?: окна| экрана)?|stop (?:sharing|showing)(?: (?:the |my )?(?:window|screen))?)[.!?]*$/iu.test(transcript.trim());
+      return await answerWindow(this, session, finalTurnId, transcript, { stop });
+    }
     if (command) {
+      if (inputWindow) stopWindow(session, 'paused');
       session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, callCommand: true, ts: this.clock().toISOString() });
       if (command.kind === 'review_window' || command.kind === 'chat_handoff') {
         session.activeTurnId = null;
@@ -1670,7 +1683,7 @@ export class CallSessionManager {
     return { callId, turnId, spokenText: response, noteSaved: Boolean(saved?.id && saved.botId === botId), messageId: saved?.id ?? null };
   }
 
-  async _speakQuickSystemConfirmation(session, turnId, text, { recordInTranscript = true } = {}) {
+  async _speakQuickSystemConfirmation(session, turnId, text, { recordInTranscript = true, visual = false } = {}) {
     if (session.held || !this._isCallActive(session)) return;
     const ac = new AbortController();
     session.activeFastController?.abort();
@@ -1679,7 +1692,7 @@ export class CallSessionManager {
     session.activeTurnSpokenText = text;
     this._clearPlaybackSafetyTimer(session);
     session.synthesisFinished = false;
-    this.bargeInLedger.registerTurn({ callId: session.callId, turnId, fullText: text });
+    if (!visual) this.bargeInLedger.registerTurn({ callId: session.callId, turnId, fullText: text });
     this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId });
     let aborted = false;
     try {
@@ -1960,6 +1973,10 @@ export class CallSessionManager {
     if (action !== 'hangup' && !this._isCallActive(session)) {
       throw new ValidationError('Call has ended');
     }
+    if (['window_options','window_start','window_status','window_stop'].includes(action)) {
+      return windowControl(this, session, action, params);
+    }
+    if (['switch_brain','switch_voice','share_context','retry_local_voice'].includes(action)) stopWindow(session, 'paused');
     if (action === 'speech_activity') {
       // The client is already recording but STT may be seconds away. Give
       // speech precedence over automatic deep amendments, even on a lost end.
@@ -2096,6 +2113,14 @@ export class CallSessionManager {
 
       const targetTurnId = params.turnId || session.activeTurnId;
       session.ttsRouter.discardTurn?.(callId, targetTurnId);
+      if (session.visualTurn === targetTurnId) {
+        session.browserReceipt = null;
+        this._finishPlayback(session, targetTurnId);
+        session.lastBotPlaybackEndedAtMs = this.clock().getTime();
+        const deepKeptRunning = session.activeDeepControllers.size > 0;
+        this._emit('call.barge_in_ack', { callId, turnId:targetTurnId, spokenText:'', unspokenText:'', deepKeptRunning, visual:true });
+        return { ok:true, action, deepKeptRunning };
+      }
       const record = this.bargeInLedger.recordBargeIn({
         callId,
         turnId: targetTurnId,

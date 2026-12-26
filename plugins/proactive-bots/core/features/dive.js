@@ -3,6 +3,7 @@ import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from
 import { createLearning } from '../dive/learning.js';
 import { safeText } from '../dive/learning-patterns.js';
 import { analyze, analysisRoute } from '../dive/analysis.js';
+import { createCallWindows } from '../dive/call-window.js';
 import { available, launchNative } from '../dive/native.js';
 
 const MODES = ['local', 'hybrid', 'cloud'];
@@ -47,6 +48,7 @@ export function createFeature(services = {}, overrides = {}) {
   const now = overrides.now ?? Date.now;
   const grants = new Map();
   let current = null, disposed = false;
+  const windows = createCallWindows({ services, native, supported, now, active, config, privateText, local:overrides.localModel });
 
   function paused(id) {
     return disposed || !!(services.killSwitch?.isGlobalPaused?.() || services.killSwitch?.isBotPaused?.(id) ||
@@ -96,11 +98,12 @@ export function createFeature(services = {}, overrides = {}) {
     grants.delete(key);
   }
   function clear() {
+    windows.stop();
     stop(current);
     for (const key of grants.keys()) revoke(key);
   }
   function register(s) {
-    if (current) throw conflict();
+    if (current || windows.busy()) throw conflict();
     current = s;
     s.release = services.killSwitch?.registerActuatorRelease?.('deepdive:' + s.id, () => stop(s), { botId: s.botId });
     expire(s, s.source === 'demo' ? 600000 : 3600000);
@@ -280,6 +283,14 @@ export function createFeature(services = {}, overrides = {}) {
     return { shareId, localOnly };
   }
   return {
+    callWindowOptions(args) { return windows.options(args); },
+    startCallWindow(args) {
+      if (disposed || paused(args.botId)) throw denied();
+      if (current && (current.botId !== args.botId || current.phase !== 'idle')) throw conflict();
+      const lease = windows.start(args);
+      stop(current);
+      return lease;
+    },
     authorizeShare({ botId, body, destination = 'chat' }) {
       const match = grants.get(body?.shareId);
       if (!match) throw denied();

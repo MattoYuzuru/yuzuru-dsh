@@ -54,7 +54,8 @@ struct IslandState {
         if demo && live { return t("Demo", "Пример") }
         switch phase {
         case "picking": return t("Choose a source", "Выберите источник")
-        case "recording": return source == "video" ? t("Video analysis", "Разбор видео") :
+        case "recording": return source == "call" ? t("Call · one window", "Звонок · окно") :
+            source == "video" ? t("Video analysis", "Разбор видео") :
             source == "snapshot" ? t("One frame", "Один кадр") :
             manual ? t("Step by step", "По шагам") : t("Recording", "Идёт запись")
         case "paused": return t("Paused", "На паузе")
@@ -69,6 +70,11 @@ struct IslandState {
         switch phase {
         case "picking": return t("Only the selected source is used", "Только выбранные окна или видео")
         case "recording", "paused":
+            if source == "call" {
+                let scope = mode == "cloud" ? t("Cloud · controls", "Облако · кнопки") :
+                    mode == "local" ? t("Mac · text", "Mac · текст") : t("Mac · controls", "Mac · кнопки")
+                return scope + "  ·  " + String(count) + "/60"
+            }
             let caption = source == "video" ? t("Video", "Видео") :
                 source == "snapshot" ? t("Window", "Окно") : manual ? t("Mark each step", "Отмечайте шаги") : t("Window changes", "Изменения окна")
             let scope = mode == "cloud" ? t("Frames on Mac", "Кадры на Mac") :
@@ -226,7 +232,8 @@ final class IslandView: NSView {
                 add(state.live ? "pause" : "resume", state.live ? t("Pause", "Пауза") : t("Resume", "Продолжить"),
                     state.live ? "pause.fill" : "play.fill", row(canMark ? 18 + rest - 105 : 18, canMark ? 105 : rest))
             }
-            add("stop", t("Stop", "Стоп"), "stop.fill", row(width - 18 - stopWidth, stopWidth), pink)
+            let stop = state.source == "call" ? t("Stop sharing", "Завершить показ") : t("Stop", "Стоп")
+            add("stop", stop, "stop.fill", row(width - 18 - stopWidth, stopWidth), pink)
         } else {
             if state.phase == "review" {
                 add("toggle", t("Collapse", "Свернуть"), "chevron.up", row(18, width - 218), mint, solid: true)
@@ -316,13 +323,13 @@ final class Island {
 
 // Render the exact views used by the panel onto a synthetic backdrop. This
 // path neither orders a window on screen nor touches any capture API.
-func preview(_ url: URL, compact: Bool, language: String, style: String, palette: String, phase: String, flat: Bool) throws {
+func preview(_ url: URL, compact: Bool, language: String, style: String, palette: String, phase: String, flat: Bool, voice: Bool = false) throws {
     let view = IslandView()
     var geometry = IslandGeometry()
     geometry.expanded = !compact
     if flat { geometry.gap = 0; geometry.cutout = false }
     view.update(IslandState(language: language, style: style, palette: palette, phase: phase,
-                            source: "window", manual: false, count: 7, seconds: 42), geometry)
+                            source: voice ? "call" : "window", manual: false, count: 7, seconds: 42, mode: voice ? "cloud" : "local"), geometry)
     let scale = 3
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(geometry.width)*scale, pixelsHigh: Int(geometry.height)*scale,
                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
