@@ -497,6 +497,7 @@ function extractRecordApiKey(v) {
 export function extractAllowlistedSecrets(parsedYaml, {
   env = {},
   extraAllowedKeys = [],
+  includeTelegramBot = false,
   generateAuthIfMissing = false,
   bridgeAuth = null,
 } = {}) {
@@ -615,6 +616,10 @@ export function extractAllowlistedSecrets(parsedYaml, {
   const blocked = []
 
   for (const [key, value] of Object.entries(candidates)) {
+    if (key === 'telegram_bot_token' && !includeTelegramBot) {
+      blocked.push({ key, tier: 'C1', reason: 'needs_explicit_telegram_bot_opt_in' })
+      continue
+    }
     const verdict = classifySecret(key, value, { extraAllowedKeys })
     if (verdict.allowed) {
       allowed[key] = value
@@ -701,6 +706,7 @@ async function main() {
   const { allowed, blocked } = extractAllowlistedSecrets(parsed, {
     env: process.env,
     bridgeAuth: authResolution,
+    includeTelegramBot: hasFlag('--include-telegram-bot'),
     generateAuthIfMissing: false,
   })
 

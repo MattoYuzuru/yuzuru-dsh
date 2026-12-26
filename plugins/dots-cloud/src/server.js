@@ -14,6 +14,7 @@ import http from 'node:http'
 import { RequestAuthenticator } from './auth.js'
 import { BridgeHub } from './bridge-hub.js'
 import { createBrowserReader } from './browser-read.js'
+import { createCloudAdapter } from './cloud-adapter.js'
 import { CloudRunner } from './cloud-runner.js'
 import { CloudLlmClient } from './llm-client.js'
 import { SteelBrowserClient } from './steel-client.js'
@@ -90,9 +91,10 @@ export function createDotsCloudServer(opts = {}) {
     redactor: vault.redactor,
   })
 
+  const remoteEnabled = config.telegramRemote?.enabled === true
   const telegramClient = opts.telegramClient !== undefined
     ? opts.telegramClient
-    : (config?.telegram?.mcpUrl || config?.telegram?.mode === 'mac_bridge'
+    : (!remoteEnabled && (config?.telegram?.mcpUrl || config?.telegram?.mode === 'mac_bridge')
         ? new TelegramMcpClient({
             mode: config?.telegram?.mode || 'auto',
             mcpUrl: config?.telegram?.mcpUrl || null,
@@ -138,6 +140,46 @@ export function createDotsCloudServer(opts = {}) {
     activeMissionIds,
     nowFn,
   })
+
+  let telegramRemote = null
+  const remoteStatus = { enabled: remoteEnabled, running: false }
+  async function startRemote() {
+    if (!remoteEnabled || closed || telegramRemote) return
+    const ownerId = String(config.telegramRemote.ownerId ?? '')
+    const token = vault.get('telegram_bot_token')
+    if (!/^[1-9]\d{0,15}$/.test(ownerId) || !Number.isSafeInteger(Number(ownerId))) {
+      remoteStatus.error = 'owner_id_required'
+      return
+    }
+    if (typeof token !== 'string' || !/^[1-9]\d{0,15}:[A-Za-z0-9_-]{20,128}$/.test(token)) {
+      remoteStatus.error = 'bot_token_required'
+      return
+    }
+    if (!Array.isArray(config.telegramRemote.routeIds) || !config.telegramRemote.routeIds.length) {
+      remoteStatus.error = 'route_ids_required'
+      return
+    }
+    const key = `telegram_remote:${ownerId}:${token.split(':')[0]}`
+    try {
+      const { TelegramRemote } = await import('./remote-shared/telegram.js')
+      if (closed) return
+      telegramRemote = new TelegramRemote({
+        ...opts.telegramRemoteOverrides,
+        token, ownerId, mode: 'cloud',
+        scrub: text => vault.redactor.redactString(text),
+        adapter: createCloudAdapter({ store, runner, llmClient, vault, config }),
+        state: {
+          read: () => store.getKv(key),
+          write: value => store.setKv(key, value, nowFn()),
+        },
+      })
+      await telegramRemote.start()
+    } catch {
+      await telegramRemote?.dispose().catch(() => {})
+      telegramRemote = null
+      remoteStatus.error = 'remote_start_failed'
+    }
+  }
 
   const authenticator = opts.authenticator || new RequestAuthenticator({
     getBearerToken: () => opts.authToken ?? vault.get('dsh_dots_auth_token'),
@@ -270,6 +312,7 @@ export function createDotsCloudServer(opts = {}) {
           fencingEpoch: bridgeHub.getCurrentFencingEpoch(),
           bridgeNodes: bridgeHub.getNodeSnapshot(),
           vault: vault.summary(),
+          telegramRemote: telegramRemote?.status() ?? remoteStatus,
           steelActiveSessions: steelClient?.activeSessionCount ?? 0,
           parkedMissions: store.listMissions({ status: 'waiting_local_bridge', limit: 50 }).length,
           pendingApprovals: store.listApprovals({ status: 'pending', limit: 50 }).length,
@@ -533,6 +576,7 @@ export function createDotsCloudServer(opts = {}) {
         resolve()
       })
     })
+    await startRemote()
     const addr = server.address()
     return {
       host: typeof addr === 'object' && addr ? addr.address : host,
@@ -548,6 +592,8 @@ export function createDotsCloudServer(opts = {}) {
     closed = true
 
     runner.stop()
+    await telegramRemote?.dispose().catch(() => {})
+    telegramRemote = null
     bridgeHub.closeAll('server_shutdown')
     if (browserSessions) {
       await browserSessions.then(handler => handler.dispose()).catch(() => {})
@@ -585,6 +631,7 @@ export function createDotsCloudServer(opts = {}) {
 
   return {
     server,
+    get telegramRemote() { return telegramRemote },
     vault,
     store,
     syncEngine,

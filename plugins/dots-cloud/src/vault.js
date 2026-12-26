@@ -33,6 +33,7 @@ export const TIER_C1_ALLOWED_KEYS = new Set([
   'dsh_dots_hmac_secret',
   'dsh_dots_bridge_pubkey',
   'telegram_mcp_auth_token',
+  'telegram_bot_token',
 ])
 
 export const TIER_C2_ALLOWED_KEYS = new Set([

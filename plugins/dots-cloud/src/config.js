@@ -34,6 +34,11 @@ export const DEFAULT_CONFIG = Object.freeze({
     commandPrefix: '/',
     allowedSenderIds: [],
   },
+  telegramRemote: {
+    enabled: false,
+    ownerId: '',
+    routeIds: [],
+  },
   llm: {
     routingPolicy: 'subscription_first',
     allowCashFallback: false,

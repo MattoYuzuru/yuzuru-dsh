@@ -121,6 +121,15 @@ export function buildKvCacheSafeInjectPlan({
   return messages
 }
 
+const remoteFailure = code => Object.assign(new Error(code), { code })
+
+function normalizedUsage(text, tokensIn, tokensOut) {
+  const valid = value => Number.isSafeInteger(value) && value >= 0
+  return valid(tokensIn) && valid(tokensOut) && tokensIn + tokensOut > 0
+    ? { text, tokensIn, tokensOut, usagePresent: true }
+    : { text, tokensIn: 0, tokensOut: 0, usagePresent: false }
+}
+
 export class CloudLlmClient {
   /**
    * @param {{
@@ -229,9 +238,12 @@ export class CloudLlmClient {
   /**
    * Select ordered eligible routes honoring `subscription_first` and the cash API gate.
    */
-  selectRoutes({ preferredRouteId = null, allowCash = this.allowCashFallback } = {}) {
+  selectRoutes({ preferredRouteId = null, allowCash = this.allowCashFallback, remote = false, transcription = false } = {}) {
     this._rolloverCashBudget()
     const available = this.routes.filter((r) => {
+      if ((r.task === 'transcription') !== transcription) return false
+      if (!remote && r.telegramOnly === true) return false
+      if (remote && !this._safeRemoteRoute(r)) return false
       const key = this._resolveRouteKey(r)
       if (!key) return false
       if (r.tier !== 'subscription' && r.tier !== 'cash') return false
@@ -260,13 +272,114 @@ export class CloudLlmClient {
     return available
   }
 
-  async complete(args) {
-    // Serialize completions per client so concurrent calls cannot all pass the cash budget
-    // check before the first metered response is accounted for.
-    const run = () => this._completeInner(args)
+  complete(args) {
+    return this._serialize(() => this._completeInner(args))
+  }
+
+  _serialize(run) {
+    // Jobs, Telegram turns and transcriptions share the same daily budget and queue.
     const next = this._completionChain.then(run, run)
     this._completionChain = next.then(() => {}, () => {})
     return next
+  }
+
+  _safeRemoteRoute(route) {
+    if (!['openai', 'gemini'].includes(route.protocol) || !route.model) return false
+    if (route.task === 'transcription' && route.protocol !== 'openai') return false
+    if (this.routes.filter(r => r.id === route.id).length !== 1) return false
+    const keys = [route.vaultKey, ...(Array.isArray(route.fallbackVaultKeys) ? route.fallbackVaultKeys : [])]
+    if (keys.some(key => !/^[a-z0-9_]+_api_key$/.test(key))) return false
+    if (typeof this._resolveRouteKey(route) !== 'string') return false
+    try {
+      const url = new URL(this._validateRouteEndpoint(route))
+      if (url.protocol !== 'https:' && !['127.0.0.1', '[::1]'].includes(url.hostname)) return false
+      if (url.search || url.hash) return false
+      // General API endpoints are metered even when the owner has a separate subscription.
+      if (route.tier === 'subscription' && /^(?:api\.openai\.com|dashscope(?:-[a-z0-9-]+)?\.aliyuncs\.com)\.?$/i.test(url.hostname)) return false
+    } catch { return false }
+    if (route.tier === 'cash') {
+      if (![route.costPer1kIn, route.costPer1kOut].every(v => Number.isFinite(v) && v > 0)) return false
+      if (route.task === 'transcription' && !(Number.isFinite(route.reserveUsd) && route.reserveUsd > 0)) return false
+    }
+    return true
+  }
+
+  // A selected remote route is pinned. An error must never silently forward the same
+  // private message to a different provider or downgrade to another paid model.
+  completeRemote({ routeId, messages, effort, photo, audio, signal, authorize }) {
+    return this._serialize(async () => {
+      signal.throwIfAborted()
+      authorize()
+      const eligible = this.selectRoutes({ remote: true, transcription: Boolean(audio) })
+      const route = eligible.find(r => r.id === routeId)
+      if (!route) {
+        const paid = this.routes.some(r => r.id === routeId && r.tier === 'cash')
+        throw remoteFailure(paid ? 'budget' : 'unavailable')
+      }
+      const apiKey = this._resolveRouteKey(route)
+      const safe = this._redactMessages(messages)
+      const maxTokens = Number.isInteger(route.maxTokens) && route.maxTokens > 0 && route.maxTokens <= 16384
+        ? route.maxTokens : 2048
+      const spent = this.spentCashTodayUsd
+      const day = this.spentCashDay
+      const persist = amount => {
+        if (this.spentCashDay === day) this.spentCashTodayUsd = amount
+        this.persistSpent?.(day, amount)
+      }
+      if (route.tier === 'cash') {
+        // Reserve before network access. Keep the reservation on cancellation,
+        // ambiguous failures or a crash. Audio has no portable client-side tokenizer.
+        const inputBound = Buffer.byteLength(JSON.stringify(safe)) + 32 * safe.length + (photo ? 8192 : 0)
+        const reserve = audio ? route.reserveUsd
+          : (inputBound * route.costPer1kIn + maxTokens * route.costPer1kOut) / 1000
+        if (spent + reserve > this.dailyCashBudgetUsd) throw remoteFailure('budget')
+        persist(spent + reserve)
+      }
+
+      const timeout = AbortSignal.timeout(this.timeoutMs)
+      const options = { temperature: 0.2, maxTokens, effort, photo, signal: AbortSignal.any([signal, timeout]) }
+      const target = { ...route, baseUrl: this._validateRouteEndpoint(route) }
+      let result
+      try {
+        if (audio) result = await this._transcribe(target, apiKey, audio, options.signal)
+        else if (route.protocol === 'gemini') result = await this._callGemini(target, apiKey, safe, options)
+        else result = await this._callOpenAiCompatible(target, apiKey, safe, options)
+      } catch {
+        signal.throwIfAborted()
+        if (timeout.aborted) throw remoteFailure('timeout')
+        throw remoteFailure(audio ? 'transcription' : photo ? 'vision' : 'unavailable')
+      }
+      if (route.tier === 'cash') {
+        if (!result.usagePresent) {
+          persist(this.dailyCashBudgetUsd)
+          throw remoteFailure('budget')
+        }
+        const cost = (result.tokensIn * route.costPer1kIn + result.tokensOut * route.costPer1kOut) / 1000
+        persist(Number.isFinite(cost) ? spent + cost : this.dailyCashBudgetUsd)
+      }
+      signal.throwIfAborted()
+      authorize()
+      if (typeof result.text !== 'string' || !result.text.trim()) {
+        throw remoteFailure(audio ? 'transcription' : 'unavailable')
+      }
+      return this._redactText(result.text.trim())
+    })
+  }
+
+  async _transcribe(route, apiKey, audio, signal) {
+    const body = new FormData()
+    body.set('model', route.model)
+    body.set('file', new Blob([audio.bytes], { type: audio.mime }), audio.kind === 'voice' ? 'voice.ogg' : 'video.mp4')
+    const response = await this.fetchFn(`${route.baseUrl}/audio/transcriptions`, {
+      method: 'POST', redirect: 'error', body, signal,
+      headers: { authorization: `Bearer ${apiKey}` },
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw remoteFailure('transcription')
+    }
+    const data = await readResponseJsonBounded(response, 256 * 1024)
+    return normalizedUsage(data?.text, data?.usage?.input_tokens, data?.usage?.output_tokens)
   }
 
   async _completeInner({
@@ -339,47 +452,44 @@ export class CloudLlmClient {
     throw agg
   }
 
-  async _callOpenAiCompatible(route, apiKey, messages, { temperature, maxTokens }) {
+  async _callOpenAiCompatible(route, apiKey, messages, { temperature, maxTokens, effort, photo, signal }) {
     const endpoint = `${route.baseUrl.replace(/\/+$/, '')}/chat/completions`
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-    try {
-      const res = await this.fetchFn(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: route.model,
-          messages,
-          temperature,
-          max_tokens: maxTokens,
-        }),
-        signal: controller.signal,
-      })
-
-      if (!res.ok) {
-        const body = await readResponseTextBounded(res, 4096).catch(() => '')
-        throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`)
-      }
-
-      const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
-      const text = data?.choices?.[0]?.message?.content ?? ''
-      const rawIn = data?.usage?.prompt_tokens
-      const rawOut = data?.usage?.completion_tokens
-      const tokensIn = Number(rawIn)
-      const tokensOut = Number(rawOut)
-      const usagePresent = rawIn !== undefined && rawIn !== null && rawOut !== undefined && rawOut !== null
-        && Number.isFinite(tokensIn) && Number.isFinite(tokensOut) && tokensIn >= 0 && tokensOut >= 0
-      return { text, tokensIn: usagePresent ? tokensIn : 0, tokensOut: usagePresent ? tokensOut : 0, usagePresent }
-    } finally {
-      clearTimeout(timer)
+    if (photo) {
+      const last = messages.at(-1)
+      last.content = [
+        { type: 'text', text: last.content },
+        { type: 'image_url', image_url: { url: `data:${photo.mime};base64,${photo.bytes.toString('base64')}` } },
+      ]
     }
+    const requestSignal = signal ?? AbortSignal.timeout(this.timeoutMs)
+    const res = await this.fetchFn(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: route.model,
+        messages,
+        ...(effort || route.completionTokens === true
+          ? { max_completion_tokens: maxTokens, ...(effort ? { reasoning_effort: effort } : {}) }
+          : { temperature, max_tokens: maxTokens }),
+      }),
+      signal: requestSignal,
+    })
+
+    if (!res.ok) {
+      const body = await readResponseTextBounded(res, 4096).catch(() => '')
+      throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`)
+    }
+
+    const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
+    const text = data?.choices?.[0]?.message?.content ?? ''
+    return normalizedUsage(text, data?.usage?.prompt_tokens, data?.usage?.completion_tokens)
   }
 
-  async _callGemini(route, apiKey, messages, { temperature, maxTokens }) {
+  async _callGemini(route, apiKey, messages, { temperature, maxTokens, photo, signal }) {
     const endpoint = `${route.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(route.model)}:generateContent`
     const systemParts = messages.filter(m => m.role === 'system').map(m => ({ text: String(m.content) }))
     const contents = messages
@@ -389,40 +499,31 @@ export class CloudLlmClient {
         parts: [{ text: String(m.content) }],
       }))
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-    try {
-      const res = await this.fetchFn(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          ...(systemParts.length > 0 ? { systemInstruction: { parts: systemParts } } : {}),
-          contents,
-          generationConfig: { temperature, maxOutputTokens: maxTokens },
-        }),
-        signal: controller.signal,
-      })
+    if (photo) contents.at(-1).parts.push({ inlineData: { mimeType: photo.mime, data: photo.bytes.toString('base64') } })
+    const requestSignal = signal ?? AbortSignal.timeout(this.timeoutMs)
+    const res = await this.fetchFn(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        ...(systemParts.length > 0 ? { systemInstruction: { parts: systemParts } } : {}),
+        contents,
+        generationConfig: { temperature, maxOutputTokens: maxTokens },
+      }),
+      signal: requestSignal,
+    })
 
-      if (!res.ok) {
-        const body = await readResponseTextBounded(res, 4096).catch(() => '')
-        throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`)
-      }
-
-      const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
-      const text = (data?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('')
-      const rawIn = data?.usageMetadata?.promptTokenCount
-      const rawOut = data?.usageMetadata?.candidatesTokenCount
-      const tokensIn = Number(rawIn)
-      const tokensOut = Number(rawOut)
-      const usagePresent = rawIn !== undefined && rawIn !== null && rawOut !== undefined && rawOut !== null
-        && Number.isFinite(tokensIn) && Number.isFinite(tokensOut) && tokensIn >= 0 && tokensOut >= 0
-      return { text, tokensIn: usagePresent ? tokensIn : 0, tokensOut: usagePresent ? tokensOut : 0, usagePresent }
-    } finally {
-      clearTimeout(timer)
+    if (!res.ok) {
+      const body = await readResponseTextBounded(res, 4096).catch(() => '')
+      throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`)
     }
+
+    const data = await readResponseJsonBounded(res, 2 * 1024 * 1024)
+    const text = (data?.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('')
+    const usage = data?.usageMetadata
+    return normalizedUsage(text, usage?.promptTokenCount, usage?.candidatesTokenCount + (usage?.thoughtsTokenCount ?? 0))
   }
 }
