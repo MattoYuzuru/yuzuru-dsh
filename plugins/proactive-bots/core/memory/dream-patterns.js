@@ -161,10 +161,10 @@ export function dreamHints(store, bot, route, query, now) {
   const { counters } = detectDreamSignals(query);
   const rows = db.prepare(`SELECT r.id,r.rule,d.mode FROM dream_reviews r JOIN dream_schedules s ON s.bot_id=r.bot_id
     JOIN dream_modes d ON d.bot_id=s.bot_id
-    WHERE s.enabled=1 AND r.bot_id=? AND r.status='applied' AND r.expires_at>?
+    WHERE s.enabled=1 AND r.bot_id=? AND r.status='applied' AND r.reviewed_at<=? AND r.expires_at>?
     AND EXISTS (SELECT 1 FROM dream_links l JOIN dream_observations o USING(record_id)
       WHERE l.review_id=r.id AND o.mode=d.mode)
-    AND ((s.local_only=0 AND r.local_only=0) OR ?=1) ORDER BY r.reviewed_at DESC, r.id`).all(bot.id, now.toISOString(), Number(local));
+    AND ((s.local_only=0 AND r.local_only=0) OR ?=1) ORDER BY r.reviewed_at DESC, r.id`).all(bot.id, now.toISOString(), now.toISOString(), Number(local));
   const hints = [];
   for (const row of rows) {
     if (!canLearn(bot, row.mode) || (row.mode === 'format' && !FORMAT_RULES.has(row.rule))) continue;

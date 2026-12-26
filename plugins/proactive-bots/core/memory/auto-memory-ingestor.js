@@ -161,6 +161,12 @@ export class AutoMemoryIngestor {
         });
         edges.push(edge);
       } catch (error) {
+        if (error?.details?.staleObservation === true) {
+          // Also fence the obsolete transcript and its potential dream input.
+          const episode = episodicId && this.sqliteStore.getBotMemoryRaw(episodicId, { botId });
+          if (episode) retireMemory(this.sqliteStore, { memories: [episode] });
+          else this.sqliteStore.suppressHistory(botId, runId);
+        }
         // A forgotten record or unsupported proposed fact cannot block other facts.
         if (!['PolicyDeniedError', 'ValidationError', 'SecurityInvariantError'].includes(error?.name)) throw error;
       }
@@ -321,6 +327,9 @@ export class AutoMemoryIngestor {
       ...origin, source: 'model_proposal', facts: extractedFacts, tainted: true,
     }) : [];
     const extractedCount = edges.length + proposals.length;
+    if (this.isHistorySuppressed(botId, runId)) {
+      return { skipped: 'superseded_turn', episodicId, extractedCount, digestUpdated: false };
+    }
     if (isUserOrigin) {
       trackCommitments({
         store: this.sqliteStore, dendrem: this.dendrem, bot, edges,

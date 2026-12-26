@@ -3,7 +3,7 @@
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
 import { dreamHints } from './dream-patterns.js';
-import { shouldBypassMemory } from './fact-extractor.js';
+import { requestedDeadline, shouldBypassMemory } from './fact-extractor.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
@@ -95,6 +95,13 @@ function timeWindow(query, now, zone) {
 }
 
 function analyze(query, now, zone) {
+  const deadlineKey = requestedDeadline(query);
+  if (deadlineKey) {
+    // Product names often differ by just one digit. Match the complete label
+    // before top-k truncation instead of guessing from shared words.
+    return { deadlineKey, topics: new Set(), attributes: new Set(['academic_event']),
+      terms: ['deadline', 'дедлайн'], pins: false, history: false };
+  }
   if (GREETING.test(query)) {
     return { topics: new Set(), attributes: new Set(), terms: [], pins: true };
   }
@@ -137,6 +144,7 @@ function analyze(query, now, zone) {
 
 function permitted(item, requester, local, now) {
   if (!visibleInPrompt(item) || item.status === 'disputed' || item.expiredAt) return false;
+  if (item.createdAt && Date.parse(item.createdAt) > now.getTime()) return false;
   if (item.expiresAt && Date.parse(item.expiresAt) <= now.getTime()) return false;
   if (item.validFrom && Date.parse(item.validFrom) > now.getTime()) return false;
   if (!requester.allowedCompartments.includes(item.compartment)) return false;
@@ -247,7 +255,7 @@ function candidates(ingestor, requester, local, intent, now) {
     }
   }
   if (intent.pins) load({ layer: 'working_core', pinnedOnly: true, limit: 12 });
-  if (intent.terms.length || intent.history) {
+  if (!intent.deadlineKey && (intent.terms.length || intent.history)) {
     load({ recallTerms: intent.terms, ...intent.window, limit: 128,
       ...(!intent.terms.length ? { layer: 'episodic_run' } : {}) });
   }
@@ -259,7 +267,7 @@ function candidates(ingestor, requester, local, intent, now) {
     let hits = [];
     try {
       hits = ingestor.dendrem.search(requester, graphQuery.join(' '), {
-        limit: 32, promptOnly: true, isLocalRoute: local, now,
+        limit: 32, promptOnly: true, isLocalRoute: local, now, exclusivityKey: intent.deadlineKey,
       });
     } catch (error) {
       // Keep separately authorized bot records if the graph index is unavailable.

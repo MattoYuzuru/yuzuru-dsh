@@ -933,7 +933,7 @@ export class SqliteDendremStore {
 
   searchEdgesFts(query, {
     limit = 30, includeRevoked = false, allowedCompartments = null, readSlices = null,
-    isLocalRoute = true, promptOnly = false, recentIfEmpty = false,
+    isLocalRoute = true, promptOnly = false, recentIfEmpty = false, asOf = null, exclusivityKey = null,
   } = {}) {
     const ftsQuery = escapeFtsQuery(query);
     if (!ftsQuery && !recentIfEmpty) return [];
@@ -941,9 +941,15 @@ export class SqliteDendremStore {
       ? 'SELECT e.*, bm25(life_edges_fts) AS fts_rank FROM life_edges_fts f JOIN life_edges e ON e.id=f.edge_id WHERE life_edges_fts MATCH ?'
       : 'SELECT e.* FROM life_edges e WHERE 1=1';
     const params = ftsQuery ? [ftsQuery] : [];
+    if (exclusivityKey) {
+      sql += ' AND e.exclusivity_key = ?';
+      params.push(exclusivityKey);
+    }
     if (!includeRevoked) sql += " AND e.revoked_by IS NULL AND e.valid_to IS NULL AND e.status != 'retracted'";
     if (promptOnly) {
       sql += " AND e.status NOT IN ('disputed','proposed') AND e.trust_tier != 'T2_PROPOSED' AND e.compartment != 'SECRET_NO_MEMORY' AND e.expired_at IS NULL";
+      sql += ' AND e.valid_from <= ?';
+      params.push(asOf ?? this.clock().toISOString());
     }
     if (!isLocalRoute) sql += " AND e.sync_policy != 'mac_only' AND e.compartment NOT IN ('CONFIDENTIAL_NDA','SECRET_NO_MEMORY')";
     if (Array.isArray(allowedCompartments)) {
@@ -1322,7 +1328,9 @@ export class SqliteDendremStore {
     if (!isLocalRoute) sql += " AND m.sync_policy != 'mac_only' AND m.compartment NOT IN ('CONFIDENTIAL_NDA','SECRET_NO_MEMORY')";
     if (promptOnly) {
       sql += " AND m.trust_tier != 'T2_PROPOSED' AND m.compartment != 'SECRET_NO_MEMORY' AND (m.expires_at IS NULL OR m.expires_at > ?)";
-      params.push(this.clock().toISOString());
+      const current = this.clock().toISOString();
+      sql += ' AND m.created_at <= ?';
+      params.push(current, current);
     }
     sql += ' ORDER BY ' + (match ? 'bm25(bot_memory_fts, 2.0, 1.0, 0.3), ' : '')
       + (Array.isArray(recallTerms) ? '' : 'm.pinned DESC, ') + 'm.updated_at DESC, m.id';

@@ -380,3 +380,103 @@ test('asking about active reminders cannot revive a cancelled reminder from its 
   assert.equal(f.store.listArmedProspectiveTriggers().length, 0);
   assert.doesNotMatch((await f.recall('after', question)).markdown, /паспорт/);
 });
+
+test('named deadline changes supersede only that task across graph restore, reversion and expiry', async t => {
+  const f = setup(t, true);
+  await f.say('alpha', 'My deadline for Altair: 2026-05-07.');
+  await f.say('beta', 'Дедлайн по Сириусу — 11 мая.');
+  await f.say('other', 'У меня экзамен по Сириусу 14 июня.');
+  const first = f.store.createSnapshot('other tasks');
+  f.advance(60_000);
+  await f.say('new-alpha', 'Correction: my deadline for Altair: 2026-06-22.');
+  await f.say('new-beta', 'Поправка: дедлайн по Сириусу — 25 мая.');
+  const middle = f.store.createSnapshot('after change');
+  const current = async () => {
+    const alpha = (await f.recall('qa', 'When is my deadline for Altair?')).markdown;
+    assert.match(alpha, /2026-06-22/);
+    assert.doesNotMatch(alpha, /2026-05-07|Сириус/);
+    const beta = (await f.recall('qb', 'Когда у меня дедлайн по Сириусу?')).markdown;
+    assert.match(beta, /25 мая/);
+    assert.doesNotMatch(beta, /11 мая|Altair|экзамен/);
+    assert.equal(f.edges().filter(e => e.relation === 'academic_event').length, 3);
+    assert.ok(f.edges().some(e => e.summaryText.includes('экзамен')));
+  };
+  await current();
+  f.advance(3 * 86_400_000);
+  f.reopen();
+  f.store.restoreSnapshot(first.snapshotId);
+  await current();
+  // Explicitly returning to the first value requires a fresh edge, not resurrection.
+  await f.say('alpha-again', 'My deadline for Altair: 2026-05-07.');
+  f.reopen();
+  for (const snapshot of [first, middle]) {
+    f.store.restoreSnapshot(snapshot.snapshotId);
+    const result = await f.recall('qa', 'When is my deadline for Altair?');
+    assert.match(result.markdown, /2026-05-07/);
+    assert.doesNotMatch(result.markdown, /2026-06-22/);
+    assert.equal(f.store.getEdgeRaw(result.evidenceIds[0]).provenance.runId, 'alpha-again');
+  }
+  f.dendrem.hardForget(f.edges().find(e => e.summaryText.includes('Altair')).id);
+  f.reopen();
+  for (const snapshot of [middle, first]) {
+    f.store.restoreSnapshot(snapshot.snapshotId);
+    assert.equal((await f.recall('again', 'When is my deadline for Altair?')).markdown, '');
+    assert.match((await f.recall('beta', 'Когда у меня дедлайн по Сириусу?')).markdown, /25 мая/);
+  }
+});
+
+test('named task lookup is exact before top-k and still respects access boundaries', async t => {
+  const f = setup(t, true);
+  for (let i = 1; i <= 45; i++) await f.say('task-' + i, 'My deadline for Orion-' + i + ': 2026-07-12.');
+  await f.say('change', 'My deadline for Orion-2: 2026-08-03.');
+  f.reopen();
+  for (let i = 1; i <= 46; i++) {
+    const result = await f.recall('q', 'When is my deadline for Orion-' + i + '?');
+    assert.equal(result.lifeGraphCount, i === 46 ? 0 : 1);
+    if (i <= 45) assert.ok(result.markdown.includes('Orion-' + i + ': ' + (i === 2 ? '2026-08-03' : '2026-07-12')));
+    else assert.equal(result.markdown, '');
+  }
+  f.bot.memoryScope.lifeGraphReadSlices = [];
+  assert.equal((await f.recall('restricted', 'When is my deadline for Orion-2?')).markdown, '');
+});
+
+test('older asynchronous correction cannot replace an owner reaffirmation or re-enter through an episode', async t => {
+  const f = setup(t, true);
+  await f.say('now', 'I live in Perth.');
+  f.advance(180_000);
+  await f.say('again', 'I live in Perth.');
+  const snapshot = f.store.createSnapshot('latest');
+  const result = await f.say('late', 'I live in Sydney.', { now: new Date(+f.clock() - 60_000) });
+  assert.equal(result.skipped, 'superseded_turn');
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'late'), true);
+  assert.equal(f.store.listEntitiesRaw().some(e => e.canonicalName === 'Sydney'), false);
+  assert.equal((await f.recall('late-history', 'What did we discuss about Sydney?')).markdown, '');
+  f.reopen();
+  f.store.restoreSnapshot(snapshot.snapshotId);
+  assert.match((await f.recall('current', 'Where do I live?')).markdown, /Perth/);
+  await f.say('correct', 'I live in Rome. I live in Perth. I live in Rome.');
+  assert.match((await f.recall('after', 'Where do I live?')).markdown, /Rome/);
+  assert.equal(f.edges().filter(e => e.relation === 'lives_in').length, 1);
+});
+
+test('clock rollback excludes future episodes and facts before the bounded search window', async t => {
+  const f = setup(t, true);
+  const title = 'Orion';
+  f.botMemory.upsert({ botId: f.bot.id, layer: 'episodic_run', title, content: 'Orion present' });
+  f.advance(60_000);
+  for (let i = 0; i < 132; i++) {
+    f.botMemory.upsert({ botId: f.bot.id, layer: 'episodic_run', title, content: 'Orion Orion future ' + i });
+    f.dendrem.upsertEdge({ fromEntityId: 'owner', toEntityId: 'future-' + i, relation: 'tracks',
+      summaryText: 'Orion future ' + i, compartment: 'PERSONAL_PRIVATE' }, { caller: 'user' });
+  }
+  f.advance(-60_000);
+  f.reopen();
+  f.dendrem.upsertEdge({ fromEntityId: 'owner', toEntityId: 'existing', relation: 'tracks',
+    summaryText: 'Orion present graph', compartment: 'PERSONAL_PRIVATE' }, { caller: 'user' });
+  const result = await f.recall('current', 'What about Orion?');
+  assert.equal(result.episodicCount, 1);
+  assert.equal(result.lifeGraphCount, 1);
+  assert.doesNotMatch(result.markdown, /future/);
+  f.advance(60_000);
+  assert.match((await f.recall('next', 'What about Orion?')).markdown, /future/);
+});

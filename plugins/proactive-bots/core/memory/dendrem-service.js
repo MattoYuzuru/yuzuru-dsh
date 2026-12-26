@@ -365,6 +365,14 @@ export class DendremService {
     }
 
     if (contradicted.length > 0) {
+      // A late completed run can arrive after a more recent owner correction.
+      // Keep that correction and roll back the stale candidate's entity too.
+      if (caller === 'user' && candidate.provenance.sourceKind === 'user_chat'
+          && contradicted.some(old => old.trustTier === 'T0_USER_EXPLICIT'
+            && old.provenance.sourceKind === 'user_chat'
+            && [old.validFrom, old.provenance.lastSeenAt].some(at => Date.parse(at) > Date.parse(candidate.validFrom)))) {
+        throw new PolicyDeniedError('A newer owner observation supersedes this turn', { staleObservation: true });
+      }
       // Agent proposals must not retract trusted records; keep them pending for owner confirmation.
       if (caller !== 'user' || candidate.status === 'proposed' || candidate.trustTier === 'T2_PROPOSED' || candidate.tainted) {
         const trustedContradictions = contradicted.filter(e => e.trustTier !== 'T2_PROPOSED' || e.status === 'confirmed');
@@ -465,7 +473,8 @@ export class DendremService {
         && candidate.summaryText.trim().toLowerCase() === existing.summaryText.trim().toLowerCase())) {
         const reinforced = {
           ...existing,
-          provenance: { ...existing.provenance, lastSeenAt: nowIso },
+          provenance: { ...existing.provenance, lastSeenAt: candidate.provenance.sourceKind === 'user_chat'
+            ? [existing.provenance.lastSeenAt, existing.validFrom, candidate.validFrom].filter(Boolean).sort().at(-1) : nowIso },
           proofCount: existing.proofCount + 1,
           accessCount: existing.accessCount + 1,
           confidence: Math.min(1, Math.max(existing.confidence, candidate.confidence) + 0.03),
@@ -643,6 +652,7 @@ export class DendremService {
     includeRevokedHistory = false,
     now = this.clock(),
     isLocalRoute = true,
+    exclusivityKey = null,
   } = {}) {
     const cap = Math.max(0, Math.min(100, Math.trunc(Number(limit) || 0)));
     if (!cap) return [];
@@ -656,7 +666,7 @@ export class DendremService {
       limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,
       allowedCompartments: owner || requester?.maxCompartment ? null : [...allowed],
       readSlices: !owner && slices ? [...slices] : null,
-      isLocalRoute, promptOnly, recentIfEmpty: !String(query ?? '').trim(),
+      isLocalRoute, promptOnly, exclusivityKey, asOf: new Date(now).toISOString(), recentIfEmpty: !String(query ?? '').trim(),
     });
     const vecHits = this.store.searchEdgeVectorsTwoTable(query, {
       limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,

@@ -435,3 +435,17 @@ test('Bilingual owner panel routes format consent, live review and undo to the s
   await press('Turn off', 'en');
   assert.equal((await f.get()).enabled, false);
 });
+
+test('clock rollback cannot apply a review before the recorded decision', async t => {
+  const f = harness(t);
+  await f.enable();
+  await f.learn();
+  await f.post('run');
+  const query = 'Сравни пеший и велосипедный маршрут';
+  assert.match((await f.recall(query)).markdown, /Tentative pattern/);
+  f.advance(-1000);
+  f.open();
+  assert.doesNotMatch((await f.recall(query)).markdown, /Tentative pattern/);
+  f.advance(1000);
+  assert.match((await f.recall(query)).markdown, /Tentative pattern/);
+});

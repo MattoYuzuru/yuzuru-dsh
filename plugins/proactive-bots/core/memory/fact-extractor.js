@@ -33,9 +33,27 @@ function normalized(text) {
   return text.toLowerCase().normalize('NFKC').replaceAll('ё', 'е').replace(/\s+/g, ' ').trim();
 }
 
+// Only an explicitly named deadline with a separated date/time can close the
+// previous slot. Exams, unrelated events and prose retain independent records.
+function deadlineSlot(value) {
+  const match = /^(?:дедлайн|deadline)\s+(?:(?:по|для|for)\s+)?([\p{L}\p{N}][\p{L}\p{N} _.-]{0,80}?)(?:\s*:\s+|\s+[—–-]\s+)(.+)$/u.exec(normalized(value));
+  if (!match || !/\d/u.test(match[2])) return null;
+  return deadlineKey(match[1]);
+}
+
+function deadlineKey(name) {
+  return name && /\p{L}/u.test(name) ? 'deadline:' + sha256Hex(name.trim()) : null;
+}
+
+export function requestedDeadline(query) {
+  const match = /^(?:(?:when is|what is|what['’]s|remind me(?: of)?) (?:my |the )?deadline for|(?:когда|какой|напомни) (?:у меня |мне |мой )?дедлайн (?:по|для)) ([\p{L}\p{N}][\p{L}\p{N} _.-]{0,80}?)\s*[?.!]*$/u.exec(normalized(query));
+  return deadlineKey(match?.[1]);
+}
+
 function fact(relation, kind, value, summaryText, domainSlice = 'personal') {
   const polarity = relation === 'dislikes' ? 'negative' : 'positive';
-  const exclusivityKey = kind === 'preference' ? 'preference:' + sha256Hex(normalized(value)) : null;
+  const exclusivityKey = kind === 'preference' ? 'preference:' + sha256Hex(normalized(value))
+    : relation === 'academic_event' ? deadlineSlot(value) : null;
   return {
     relation, kind, value, domainSlice, polarity, exclusivityKey, summaryText,
     canonicalName: value.slice(0, 120), decayClass: PINNED.has(relation) ? 'PinnedHard' : 'Semantic',
@@ -46,7 +64,11 @@ export function extractUserFacts(text) {
   if (shouldSkipMemory(text) || /[\x60<>]|(?:^|\n)\s*>/u.test(text)) return [];
   const facts = new Map();
   function add(record) {
-    facts.set(record.relation + ':' + normalized(record.value ?? record.summaryText), record);
+    // Repeating the first value after a correction is still the latest
+    // statement. Map.set alone retains the first insertion position.
+    const key = record.relation + ':' + normalized(record.value ?? record.summaryText);
+    facts.delete(key);
+    facts.set(key, record);
   }
   for (const raw of String(text ?? '').slice(0, 8000).split(/(?<=[.!?])\s+|[\n;]+/u)) {
     if (facts.size >= 12) break;
