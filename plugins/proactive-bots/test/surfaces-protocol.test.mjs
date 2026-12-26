@@ -278,3 +278,41 @@ test('real runner receives a compact answer, has no tools and emits exactly one 
   assert.deepEqual((await runtime.repository.listChatMessages(botId)).map(m => m.role), ['assistant', 'user', 'assistant']);
 });
 
+test('a streamed provider form becomes one card and the next inference only receives the visible choice', async t => {
+  const requests = [];
+  const runtime = await createProactiveBotsRuntime({
+    llm: {
+      listProviders: () => ['zai'],
+      listModels: () => [{ id: 'glm-5.3-flash' }],
+      prepareCall: config => ({ config, async *stream(input) {
+        requests.push(input);
+        if (requests.length === 1) {
+          yield { type: 'text-delta', text: '{"mode":"direct"}\n~~~dots-form\n{"label":"Study now?","options":[' };
+          yield { type: 'text-delta', text: '"Yes","Unselected fixture 314159"]}\n~~~' };
+        } else {
+          yield { type: 'text-delta', text: 'Ready.' };
+        }
+      } }),
+    },
+  }, {}, { env: {}, dbPath: ':memory:', forensicJsonlPath: null });
+  t.after(() => runtime.dispose());
+  const first = await runtime.botRunner.executeTick({
+    bot: await runtime.repository.getBot(botId), promptOverride: 'Ask me a question with clickable options.',
+    triggerKind: 'user_chat', directUserRequest: true, trustedUserText: true,
+  });
+  const card = first.chatMessage;
+  assert.equal(card.text, 'Study now?');
+  assert.equal(card.metadata.surface.blocks[0].options[1].label, 'Unselected fixture 314159');
+  assert.equal(requests.length, 1);
+  const result = await runtime.features.surfaces.handle({ method: 'POST', body: {
+    action: 'submit', botId, messageId: card.id, surfaceId: card.metadata.surface.surfaceId, answers: { root: ['o1'] },
+  } });
+  assert.equal(result.interrupted, false);
+  assert.equal(result.userMessage.text, 'Study now? — Yes');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].tools, undefined);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /Unselected fixture 314159|createSurface/);
+  assert.match(JSON.stringify(requests[1]), /Study now\? — Yes/);
+  assert.deepEqual((await runtime.repository.listChatMessages(botId)).map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+});
+
