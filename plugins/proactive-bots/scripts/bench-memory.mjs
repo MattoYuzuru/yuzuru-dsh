@@ -43,11 +43,11 @@ function exchanges(item) {
 }
 
 const totals = { questions: data.length, futureQuestions: 0, pairs: 0, futurePairs: 0,
-  abstention: 0, abstentionWithEvidence: 0, noPastGold: 0 };
+  abstention: 0, abstentionWithEvidence: 0, abstentionReturned: 0, abstentionTokens: 0, noPastGold: 0 };
 const byType = {};
 const all = counters();
 function counters() {
-  return { questions: 0, gold: 0, returned: 0, hits: 0, excerpt: 0, whole: 0, hitAt1: 0, any: 0, complete: 0,
+  return { questions: 0, gold: 0, returned: 0, unmarked: 0, tokens: 0, hits: 0, excerpt: 0, whole: 0, hitAt1: 0, any: 0, complete: 0,
     recentHits: 0, recentAny: 0, recentComplete: 0, recentAt1: 0, latestGold: 0, latestRecent: 0 };
 }
 
@@ -103,6 +103,8 @@ async function measure(item) {
     if (item.question_id.endsWith('_abs')) {
       totals.abstention++;
       totals.abstentionWithEvidence += Number(returned.length > 0);
+      totals.abstentionReturned += returned.length;
+      totals.abstentionTokens += block.stats.tokenEstimate;
       return;
     }
     if (!gold.size) { totals.noPastGold++; return; }
@@ -124,6 +126,8 @@ async function measure(item) {
       stats.questions++;
       stats.gold += gold.size;
       stats.returned += returned.length;
+      stats.unmarked += returned.length - hits;
+      stats.tokens += block.stats.tokenEstimate;
       stats.hits += hits;
       stats.whole += whole;
       stats.excerpt += excerpt;
