@@ -591,6 +591,11 @@ export class ProactiveBotsHttpController {
       const pendingOp = decided?.pendingOperation ?? decided?.spec?.pendingOperation ?? null;
       if (decided?.status === 'approved' && pendingOp?.kind) {
         try {
+          if (pendingOp.kind === 'trust_access') {
+            const result = await this.services.features.trust.applyApproved(decided);
+            const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
+            return jsonOk({ approval, applied: true, result });
+          }
           if (pendingOp.kind === 'browser_actions') {
             const result = await siteAccess(this.services).applyApproved(decided);
             const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
@@ -1908,7 +1913,7 @@ export class ProactiveBotsHttpController {
           ...(body.taskId !== undefined ? { taskId: String(body.taskId) } : {}),
           ...(body.limit !== undefined ? { limit: Number(body.limit) } : {}),
         };
-        const status = lms?.matchesDomain?.(domain) && lms?.query
+        const status = !browserAuth?.managed?.endpoint && lms?.isConfigured?.() && lms?.matchesDomain?.(domain) && lms?.query
           ? await lms.query('session-check', safeArgs)
           : (browserAuth?.syncHitlSession ? await browserAuth.syncHitlSession({ domain }) : { synced: false });
         this.services.eventBus?.publish?.('vault/updated', { domain });

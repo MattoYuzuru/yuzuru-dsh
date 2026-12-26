@@ -222,6 +222,17 @@ export const DEFAULT_DENIED_PATHS = Object.freeze([
   '~/.gnupg',
   '~/Library/Keychains',
   '~/.dsh/credentials',
+  '~/.dsh/.credentials.yaml',
+  '~/.dsh/mcp-router.json',
+  '~/.dsh/proactive-bots',
+  '~/.dsh/dots-bridge-auth.json',
+  '~/.codex',
+  '~/.config/credentials',
+  '~/.local/share/keyrings',
+  '~/Library/Application Support/Google/Chrome',
+  '~/Library/Application Support/Chromium',
+  '~/Library/Application Support/Firefox/Profiles',
+  '~/Library/Safari',
   '~/.config/gh',
 ]);
 

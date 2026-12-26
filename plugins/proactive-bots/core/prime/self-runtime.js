@@ -173,7 +173,7 @@ export async function collectBotRuntimeSnapshot({ bot, services = {}, callSessio
   const allMcpServers = discoverConnectedMcpServers({ integrations }).filter(s => !excludedMcp.has(s));
   const botAllowedMcp = Array.isArray(bot?.capabilities?.mcpServers) && bot.capabilities.mcpServers.length > 0
     ? bot.capabilities.mcpServers.filter(s => !excludedMcp.has(s))
-    : (bot?.role === 'chief_meta' ? allMcpServers : []);
+    : [];
 
   return {
     botId: bot?.id ?? 'bot_prime',
