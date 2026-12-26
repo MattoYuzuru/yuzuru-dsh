@@ -522,8 +522,10 @@
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
 
-      // Per-bot draft persistence & strict isolation so Bot A files/menus never leak to Bot B
-      useEffect(() => {
+      // Restore before the first paint. A passive effect could clear a menu
+      // just opened by the owner, or briefly show another chat's draft.
+      const useDraftEffect = React.useLayoutEffect ?? useEffect;
+      useDraftEffect(() => {
         const currentBotId = bot.id;
         activeBotIdRef.current = currentBotId;
         const savedDraft = store.state.draftByBot?.[currentBotId] ?? null;
@@ -1431,6 +1433,19 @@
                 })
               : null,
 
+            // Inserting an example only edits the composer. Never replace an existing draft.
+            !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
+              (promptText === '/' || (startersOpen && !promptText)) && typeof dotsSurfaceExamples === 'function'
+              ? h('div', { className: 'dots-starters-pop', role: 'group', 'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки') },
+                  ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
+                    type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
+                    title: code, onClick: () => {
+                      setPromptText(previous => !previous || previous === '/' ? code : previous);
+                      setStartersOpen(false);
+                      inputRef.current?.focus?.();
+                    },
+                  }, h('code', null, code.split(' ')[0]), ' ', title)))
+              : null,
             startersOpen
               ? h('div', { className: 'dots-starters-pop' },
                   ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>

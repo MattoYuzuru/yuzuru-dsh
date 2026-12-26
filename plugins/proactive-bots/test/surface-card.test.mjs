@@ -168,6 +168,23 @@ test('input limits, reversible multi-choice, safe retry and message identity', a
   assert.notEqual(render().key, key);
 });
 
+test('a blocked submission shows safe guidance in either language and keeps the draft', async () => {
+  const surface = example();
+  surface.blocks = [surface.blocks[4]];
+  const { render, props } = harness(surface, async () => {
+    throw Object.assign(new Error('private backend detail'), { status: 403 });
+  });
+  render().get('input').onChange({ target: { value: 'Notes' } });
+  render().get('review').onClick();
+  await render().get('submit').onClick();
+  assert.match(render().text, /Reply blocked/);
+  props.t = 'ru';
+  assert.match(render().text, /Отправка заблокирована/);
+  assert.doesNotMatch(render().text, /private backend detail/);
+  render().get('edit').onClick();
+  assert.equal(render().get('input').value, 'Notes');
+});
+
 test('unsupported shapes and missing message or delivery bindings produce no active controls', () => {
   for (const mutate of [
     p => { p.surface.version = 'future'; },

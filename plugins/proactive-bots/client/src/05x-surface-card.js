@@ -106,9 +106,10 @@
 
     // Only show a total if every selected seat has a quote.
     function DotsSurfaceSelection({ block, answer, t }) {
-      if (block.kind === 'question') return h('span', { className: 'dots-surface-answer' }, answer);
+      if (block.kind === 'question') return h('span', { className: 'dots-surface-answer' }, answer.trim());
       if (block.kind === 'choice') return h('div', { className: 'dots-surface-pills' },
-        ...answer.map(value => h('span', { key: value }, block.options.find(o => o.value === value).label)));
+        ...block.options.filter(option => answer.includes(option.value))
+          .map(option => h('span', { key: option.value }, option.label)));
       const selected = block.rows.flatMap(row => row.seats.filter(seat => seat && answer.includes(seat.value))
         .map(seat => ({ row, seat })));
       const priced = selected.length && selected.every(({ seat }) => seat.price != null);
@@ -248,6 +249,7 @@
       const fields = surface.blocks.filter(block => ['choice', 'question', 'seats'].includes(block.kind));
       const [draft, setDraft] = useState(() => Object.fromEntries(fields.map(block => [block.id, block.initial])));
       const [phase, setPhase] = useState('edit');
+      const [failureStatus, setFailureStatus] = useState(null);
       const sending = useRef(false);
       const heading = useRef(null);
       const focusAfterTransition = useRef(false);
@@ -274,9 +276,11 @@
           const clean = Object.fromEntries(fields.map(({ id, kind }) => [id, kind === 'question' ? draft[id].trim() : draft[id]]));
           await store.submitSurface({ botId, messageId, surfaceId: surface.surfaceId, answers: clean });
           transition('sent');
-        } catch {
+        } catch (error) {
           sending.current = false;
+          setFailureStatus(error?.status ?? null);
           transition('failed');
+          if (error?.status === 409) void store.loadBotDetail?.(botId);
         }
       };
       const title = sent ? tr('Sent to chat', 'Ответ отправлен в чат') : editing
@@ -304,8 +308,16 @@
                 'Не указывайте пароли, коды входа и платёжные данные.')) : null,
           hasSeats ? h('small', null, tr('This only sends a chat reply. No booking or payment.',
             'Ответ уйдёт в чат. Бронирования и оплаты не будет.')) : null,
-          failed ? h('div', { role: 'alert' }, tr('Could not confirm delivery. Check the chat before retrying.',
-            'Не удалось подтвердить отправку. Перед повтором проверьте чат.')) : null,
+          failed ? h('div', { role: 'alert' }, failureStatus === 409
+            ? tr('This card has another reply. Check the chat.', 'На карточку уже отвечают или ответили. Проверьте чат.')
+            : failureStatus === 403
+              ? tr('Reply blocked. Check that the bot is active and remove any private keys or login codes.',
+                'Отправка заблокирована. Проверьте, что бот активен, и уберите из ответа ключи и коды входа.')
+              : [400, 404, 422].includes(failureStatus)
+                ? tr('This answer or card is no longer valid. Edit your reply or ask for a new card.',
+                  'Ответ не подходит или карточка устарела. Измените ответ или попросите новую карточку.')
+                : tr('Could not confirm delivery. Check the chat before retrying.',
+                  'Не удалось подтвердить отправку. Перед повтором проверьте чат.')) : null,
           h('div', { className: 'dots-surface-actions' },
             editing ? h('button', {
               type: 'button', className: 'dots-btn dots-btn-primary dots-surface-review', disabled: !ready,

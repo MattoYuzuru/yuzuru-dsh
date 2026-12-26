@@ -116,14 +116,21 @@
             busy ? tr('Creating…', 'Создаю…') : tr('Create and open chat', 'Создать и открыть чат'))));
     }
 
+    function dotsSurfaceExamples(t) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      return [
+        { title: tr('Choose an answer', 'Выбор ответа'), code: tr('/poll How much detail? | Brief | Step by step', '/опрос Как ответить? | Кратко | По шагам') },
+        { title: tr('Demo seating plan', 'Пример схемы зала'), code: tr('/seats', '/места') },
+      ];
+    }
+
     function DotsSurfacesSettings({ t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       return h('div', { className: 'dots-card dots-surface-help' },
         h('h3', { className: 'dots-card-title' }, tr('Interactive cards', 'Интерактивные карточки')),
-        h('div', null, tr('Ask a bot for clickable options, or paste a command into a Dots chat to try a local example.',
-          'Попросите бота показать варианты с кнопками или вставьте команду в чат Dots, чтобы попробовать локальный пример.')),
-        h(MarkdownCodeBlock, { lang: tr('Choose an answer', 'Выбор ответа'), code: tr('/poll How much detail? | Brief | Step by step', '/опрос Как ответить? | Кратко | По шагам'), t }),
-        h(MarkdownCodeBlock, { lang: tr('Demo seating plan', 'Демонстрационная схема зала'), code: tr('/seats', '/места'), t }),
+        h('div', null, tr('Ask for clickable options or type / in a Dots chat to insert a local example. You can edit the question and answers before sending.',
+          'Попросите бота показать варианты с кнопками или введите / в чате Dots, чтобы вставить пример. Перед отправкой можно изменить вопрос и ответы.')),
+        ...dotsSurfaceExamples(t).map(({ title, code }) => h(MarkdownCodeBlock, { key: code, lang: title, code, t })),
         h('div', { className: 'dots-hint' }, tr('Review and edit your selection before sending it. The bot receives your answer as a message. This does not reserve seats or authorize a payment.',
           'Проверьте выбор перед отправкой. Бот получит ответ в чате. Билеты не бронируются, деньги не списываются.')));
     }

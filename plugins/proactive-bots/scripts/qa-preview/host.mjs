@@ -27,6 +27,8 @@ for (const key of Object.keys(process.env)) if (key.startsWith('DSH_')) delete p
 const { createProactiveBotsRuntime, buildFollowBaseline } = await import(new URL('index.js', plugin));
 const { frames } = await import(new URL('core/transport/follow.js', plugin));
 const routes = new Map();
+let providerCalls = 0;
+export const countProviderCalls = () => providerCalls;
 const models = {
   'deepseek-official': ['deepseek-flash'],
   'qwen-token-plan-individual': ['qwen3.8-flash', 'qwen4-max'],
@@ -45,6 +47,7 @@ const ctx = {
     listModels: name => models[name].map(id => ({ id, supportsImages: true })),
     prepareCall: async () => ({
       async *stream() {
+        providerCalls++;
         await delay(800);
         yield { type: 'text-delta', text: '{"mode":"direct"}\n**Проверка связи** прошла успешно.\n\n' };
         await delay(250);

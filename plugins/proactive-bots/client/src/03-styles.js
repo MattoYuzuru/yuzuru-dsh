@@ -1807,6 +1807,7 @@
   gap: 6px;
   padding: 4px 2px;
 }
+.dots-card-example code { color: var(--dots-accent-text); margin-right: 5px; }
 .dots-composer-pill {
   display: flex;
   align-items: flex-end;
@@ -3394,8 +3395,10 @@
   .dots-rpanel .dots-palette-row { justify-content: center; gap: 5px; }
 }
 @container dots-main (max-width: 550px) {
-  .dots-chat-topbar { grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; gap: 4px; padding-inline: 8px; }
+  .dots-chat-topbar { position: relative; grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; gap: 4px; padding-inline: 8px; }
   .dots-chat-topbar-left { gap: 3px; }
+  .dots-chat-topbar-left > .dots-popover-anchor { position: static; }
+  .dots-chat-topbar-left .dots-popover { left: 8px; top: 100%; width: min(360px, calc(100cqw - 16px)); }
   .dots-chat-topbar-right { gap: 0; }
   .dots-center-identity { padding: 4px; gap: 3px; }
   .dots-center-identity-name { max-width: 25cqw; }

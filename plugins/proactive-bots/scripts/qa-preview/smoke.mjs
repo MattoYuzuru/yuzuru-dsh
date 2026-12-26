@@ -5,13 +5,15 @@
  * frames. Requires esbuild, react, react-dom and jsdom in argv[2]/node_modules.
  * No browser, profile, port, credential or external model needed.
  * node scripts/qa-preview/smoke.mjs /path/to/temporary/dependency-directory
+ * Append --surfaces for forms, Today and presets, or --all-tracks for an
+ * integrated checkout. Add --commands to exercise the local command route.
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Script } from 'node:vm';
-import { deps, plugin, routes, client, shellBundle, follow, dispose, runtime } from './host.mjs';
+import { deps, plugin, routes, client, shellBundle, follow, dispose, runtime, countProviderCalls } from './host.mjs';
 
 const { JSDOM } = createRequire(join(deps, 'package.json'))('jsdom');
 const fatal = [];
@@ -211,9 +213,10 @@ try {
   await exerciseChat();
   await exerciseRefresh();
   await exerciseReminder();
-  if (process.argv.includes('--surfaces') || process.argv.includes('--all-tracks')) {
+  if (process.argv.includes('--surfaces') || process.argv.includes('--all-tracks') || process.argv.includes('--commands')) {
     const { exerciseInteractive } = await import('./interactive.mjs');
-    await exerciseInteractive({ plugin, runtime, stats, requests, mount, until, full: process.argv.includes('--all-tracks') });
+    await exerciseInteractive({ plugin, runtime, stats, requests, mount, until, countProviderCalls,
+      full: process.argv.includes('--all-tracks'), commands: process.argv.includes('--commands') });
   }
   assert.deepEqual(fatal, []);
   assert.deepEqual(requests.filter(r => r.status >= 400), []);

@@ -10,7 +10,36 @@ function enter(page, el, value) {
   el.dispatchEvent(new w.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
 }
 
-export async function exerciseInteractive({ plugin, runtime, stats, requests, mount, until, full }) {
+async function exerciseCommands({ stats, mount, until, countProviderCalls, commands, requests }) {
+  const page = mount('?lang=ru&compact');
+  try {
+    const composer = await until(() => page.find('.dots-composer-input'), 'the composer');
+    const previousCalls = countProviderCalls();
+    const posts = () => requests.filter(req => req.method === 'POST' && req.path.endsWith('/bots')).length;
+    for (const [command, label] of [['/опрос', 'Как ответить?'], ['/места', 'Северный ветер']]) {
+      const before = posts();
+      enter(page, composer, '/');
+      const button = await until(() => [...page.d.querySelectorAll('.dots-card-example')]
+        .find(node => node.textContent.startsWith(command)), 'hint for ' + command);
+      button.click();
+      await until(() => composer.value === button.title, 'command draft');
+      assert.equal(posts(), before);
+      if (!commands) continue;
+      const seen = new Set([...page.d.querySelectorAll('.dots-surface-card')]);
+      const send = await until(() => page.find('.dots-send-dsh:not(.is-stop):enabled'), 'ready to send command');
+      send.click();
+      await until(() => [...page.d.querySelectorAll('.dots-surface-card')]
+        .some(node => !seen.has(node) && node.textContent.includes(label)), 'local response to ' + command);
+      await until(() => !page.find('.dots-send-dsh.is-stop') && !composer.value, 'local command finished');
+      assert.equal(posts(), before + 1);
+    }
+    stats.commandDrafts = true;
+    assert.equal(countProviderCalls(), previousCalls);
+    if (commands) stats.localCommands = { commands: 2, providerCalls: 0 };
+  } finally { page.close(); }
+}
+
+export async function exerciseInteractive({ plugin, runtime, stats, requests, mount, until, full, commands, countProviderCalls }) {
   const { message, delivery } = await seedGallery(runtime, plugin);
   const post = () => requests.filter(req => req.method === 'POST' && req.path.endsWith('/surfaces'));
   const chat = mount();
@@ -126,10 +155,12 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
     stats.questions = true;
   } finally { quiz.close(); }
 
+  await exerciseCommands({ stats, mount, until, countProviderCalls, commands, requests });
+
   const presets = mount('?lang=ru&view=presets');
   try {
     const first = await until(() => presets.find('button[data-preset="morning-chief"]'), 'preset gallery');
-    assert.ok(presets.d.querySelectorAll('.dots-preset-card').length >= 6);
+    assert.ok(presets.d.querySelectorAll('.dots-preset-card').length >= (full ? 10 : 6));
     first.click();
     const name = await until(() => presets.find('.dots-preset-detail input[type=text]'), 'configure a preset');
     const schedule = presets.d.querySelectorAll('.dots-preset-controls select')[1];
