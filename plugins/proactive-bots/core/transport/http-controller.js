@@ -431,8 +431,8 @@ export class ProactiveBotsHttpController {
           if (typeof share?.localOnly !== 'boolean') throw new PolicyDeniedError('Invalid DeepDive share');
         }
         const localCommand = isLocalSurfaceCommand(body.promptOverride);
+        const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
         if (!share && !localCommand && !trustedAttachments.length && isTaskStatus(body.promptOverride)) {
-          const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
           // Return a synchronous chat pair even for async clients. No typing or idle event
           // from this exchange should replace an unrelated task's running indicator.
           return jsonOk(await answerTaskStatus(this.services.botRunner, {
@@ -442,11 +442,9 @@ export class ProactiveBotsHttpController {
         if (body.dryRun !== true && bot.status !== 'active') {
           throw new PolicyDeniedError(`Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered.`);
         }
-        const steering = !share && !localCommand && !trustedAttachments.length && body.dryRun !== true && !body.replyTo && body.promptOverride &&
-          this.services.laneManager?.hasActiveGroup?.(bot.id) &&
-          this.services.laneManager.classifyIncomingWhileActive(bot.id, body.promptOverride) !== 'independent';
+        const steering = !share && !localCommand && !trustedAttachments.length && body.dryRun !== true && body.promptOverride &&
+          await this.services.laneManager?.resolveChatSteering?.(bot.id, body.promptOverride, replyTo);
         if (share || body.async === true || steering) {
-          const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
           this.services.killSwitch?.assertCanRun?.(bot.id);
           const runId = createRunId();
           const now = new Date();
@@ -454,6 +452,8 @@ export class ProactiveBotsHttpController {
 
           let userChatMsg = null;
           if (promptOverride && typeof this.services.repository?.appendChatMessage === 'function') {
+            const extras = chatExtras(safeAttachments, replyTo);
+            if (steering) extras.metadata = { ...extras.metadata, beat: 'lane_steer', groupId: steering.groupId };
             userChatMsg = await this.services.repository.appendChatMessage({
               botId: bot.id,
               role: 'user',
@@ -461,7 +461,7 @@ export class ProactiveBotsHttpController {
                 ? 'DeepDive · локальный фрагмент' : 'DeepDive · local excerpt') : promptOverride,
               runId,
               dryRun: body.dryRun === true,
-              ...chatExtras(safeAttachments, replyTo),
+              ...extras,
               ...(share ? { metadata: { source: 'deepdive', tainted: true, localOnly: share.localOnly } } : {}),
               createdAt: now.toISOString(),
             });
@@ -472,6 +472,7 @@ export class ProactiveBotsHttpController {
           if (steering) {
             const steerAttempt = await this.services.laneManager.tryHandleMidFlightSteering({
               bot,
+              groupId: steering.groupId,
               text: promptOverride,
               attachments: trustedAttachments,
             });

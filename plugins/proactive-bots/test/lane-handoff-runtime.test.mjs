@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createProactiveBotsRuntime } from '../index.js';
 import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
+import { isConversationTurn } from '../core/execution/chat-progress.js';
 
 const botId = 'bot_prime';
 
@@ -62,6 +63,44 @@ test('cancelling the final lane reports that no active lanes remain', { timeout:
   assert.match(last.replyMessage.text, /Активных потоков больше нет/);
   assert.equal((await donePromise).status, 'cancelled');
   assert.equal(runtime.jobsAnchor.active.size, 0);
+});
+
+test('a reply steers only the quoted group, even after another starts, and cannot revive a stopped group', { timeout: 3000 }, async t => {
+  const calls = [];
+  const { runtime, bot, send } = await setup(t, {
+    workerInvoker: ({ runId }) => { calls.push(runId); return new Promise(() => {}); },
+  });
+  const launch = originalPrompt => runtime.laneManager.launchGroup({
+    bot, maxParallel: 1, originalPrompt, lanes: ['Безопасность', 'Качество'],
+  });
+  const first = await launch('Сравни редакторы');
+  const other = await launch('Сравни телефоны');
+  const groupId = first.group.groupId;
+  const replyTo = {
+    messageId: first.ackMessage.id, quote: 'Безопасность', groupId: other.group.groupId,
+  };
+  const note = await send('В потоке 2 учти удобство', { replyTo, async: true });
+  assert.equal(note.steered, true);
+  assert.equal(note.laneResult.group.groupId, groupId);
+  assert.equal(note.laneResult.note.laneId, 'lane_2');
+  assert.equal(isConversationTurn(note.userMessage), false);
+  assert.equal(isConversationTurn(note.replyMessage), false);
+  const stop = await send('Останови поток 1', { replyTo });
+  assert.equal(stop.kind, 'cancel_lane');
+  assert.equal(stop.laneResult.group.groupId, groupId);
+  assert.equal(isConversationTurn(stop.replyMessage), false);
+  assert.equal((await send('Останови все потоки', { replyTo })).kind, 'cancel');
+  assert.equal((await first.donePromise).status, 'cancelled');
+  const messages = await runtime.repository.listChatMessages(botId);
+  assert.equal((await send('Останови поток 2', { replyTo })).ok, false);
+  assert.deepEqual(await runtime.repository.listChatMessages(botId), messages);
+  const active = runtime.laneManager.getActiveGroup(botId);
+  assert.equal(active.groupId, other.group.groupId);
+  assert.equal(active.steeringNotes.length, 0);
+  assert.ok(active.lanes.every(lane => ['queued', 'running'].includes(lane.status)));
+  assert.ok(calls.every(id => id.includes('_L')));
+  await runtime.laneManager.cancelAll();
+  await other.donePromise;
 });
 
 for (const stage of ['create', 'start', 'worker', 'wait', 'dispose']) {

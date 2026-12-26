@@ -168,7 +168,8 @@ export class ChatProgress {
 }
 
 export function isConversationTurn(message) {
-  return !message?.metadata?.error && !['ack', 'multi_lane_ack', 'progress', 'status', 'status_query'].includes(message.metadata?.beat);
+  return !message?.metadata?.error && !['ack', 'multi_lane_ack', 'lane_steer', 'lane_steer_ack', 'lane_cancel',
+    'progress', 'status', 'status_query'].includes(message.metadata?.beat);
 }
 
 function shortText(runner, value, limit) {

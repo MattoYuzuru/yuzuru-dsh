@@ -15,7 +15,7 @@ import { requiresLiveSearch } from './chat-intent.js';
 import { ChatProgress } from './chat-progress.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../domain/defaults.js';
 import { createPrefixedId } from '../shared/ids.js';
-import { PolicyDeniedError } from '../shared/errors.js';
+import { PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import {
   applyFleetLimits,
   estimateStepUsd,
@@ -33,9 +33,9 @@ const INDEPENDENT_TASK_RE = /(?:какая\s+(?:сейчас\s+)?погода|п
 
 function extractTargetLaneNumber(text) {
   const s = String(text ?? '');
-  const m1 = /(?:(\d+)[\s-]*(?:й|ой|ий|ый)?\s*(?:лейн|поток|lane))/iu.exec(s);
+  const m1 = /(?:(\d+)[\s-]*(?:й|ой|ий|ый|м|ом|му|ому|ым)?\s*(?:лейн|поток|направлени|lane|stream))/iu.exec(s);
   if (m1?.[1]) return Number.parseInt(m1[1], 10);
-  const m2 = /(?:лейн|поток|lane)\s*#?\s*(\d+)/iu.exec(s);
+  const m2 = /(?<!\p{L})(?:лейн[аеу]?|поток[аеу]?|направлени[еиюя]|lane|stream)\s*#?\s*(\d+)/iu.exec(s);
   if (m2?.[1]) return Number.parseInt(m2[1], 10);
   return null;
 }
@@ -268,6 +268,10 @@ export class LaneManager {
    */
   classifyIncomingWhileActive(botId, text) {
     if (!this.hasActiveGroup(botId)) return 'independent';
+    return this._classifyInstruction(text);
+  }
+
+  _classifyInstruction(text) {
     const clean = String(text ?? '').trim();
     if (!clean) return 'independent';
     // M7: Match targeted single-lane cancellation BEFORE whole-group cancellation!
@@ -276,6 +280,27 @@ export class LaneManager {
     if (INDEPENDENT_TASK_RE.test(clean) && extractTargetLaneNumber(clean) === null) return 'independent';
     if (STEER_RE.test(clean)) return 'steer';
     return 'independent';
+  }
+
+  async resolveChatSteering(botId, text, replyTo) {
+    if (!replyTo) {
+      if (this.classifyIncomingWhileActive(botId, text) === 'independent') return null;
+      return { groupId: this._findTargetGroupInternal({ botId })?.groupId };
+    }
+    if (this._classifyInstruction(text) === 'independent') return null;
+    // The quote is untrusted context. Select a group only from the saved
+    // desktop message, never from client metadata or the newest active task.
+    const messages = await this.repository.listChatMessages(botId, { limit: 400, contextChannel: null });
+    const target = messages.find(row => row.botId === botId && row.id === replyTo.messageId);
+    if (!target || target.metadata?.channelId || target.metadata?.localOnly ||
+        ['deepdive', 'telegram'].includes(target.metadata?.source)) throw new ValidationError('Reply target unavailable');
+    const groupId = target.metadata?.groupId;
+    const runId = target.metadata?.targetRunId ?? target.runId;
+    const group = groupId ? this._findTargetGroupInternal({ botId, groupId })
+      : [...this._groups.values()].find(item => item.botId === botId && item.parentRunId === runId);
+    if (!group && !groupId) return null;
+    if (!this._canEdit(group)) throw new ValidationError('Research is no longer active');
+    return { groupId: group.groupId };
   }
 
   _pickLaneRoute(bot, index, promptText = '') {
@@ -947,7 +972,7 @@ export class LaneManager {
       attachments,
       skipChatPersist: false,
     });
-    return { handled: true, kind: 'steer', result: steered };
+    return { handled: true, kind: 'steer', result: steered, replyMessage: steered.replyMessage };
   }
 
   /**
