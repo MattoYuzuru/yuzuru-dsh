@@ -37,6 +37,7 @@
     "bridge/mac-bridge.js",
     "scripts",
     "deploy",
+    "docs",
     "config",
     "test",
     "Dockerfile",

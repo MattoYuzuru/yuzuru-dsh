@@ -6,6 +6,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { createCloudAdapter } from '../src/cloud-adapter.js'
+import { parseConfigYaml } from '../src/config.js'
 import { createDotsCloudServer } from '../src/server.js'
 import { VaultBroker } from '../src/vault.js'
 import { extractAllowlistedSecrets } from '../scripts/sync-vault-to-cloud.mjs'
@@ -370,4 +371,19 @@ test('Missing cash reserve blocks a request and ambiguous paid failure retains t
   await app.close()
   assert.equal(open().app.llmClient.spentCashTodayUsd, reserve)
   assert.equal(calls.length, 1)
+})
+
+test('Documented Telegram YAML is valid after substituting owner, model and numeric pricing', () => {
+  const doc = fs.readFileSync(new URL('../docs/telegram-remote.ru.md', import.meta.url), 'utf8')
+  const blocks = [...doc.matchAll(/```yaml\n([\s\S]*?)\n```/g)]
+    .map(match => match[1].replace('<ваш числовой ID>', '110').replace('<ID модели>', 'test-model')
+      .replace(/<цена (?:входа|выхода)>/g, '0.001').replace('<резерв на запись>', '0.2'))
+  const routes = blocks.slice(1).join('\n').replace(/^/gm, '    ')
+  const config = parseConfigYaml(blocks[0] + '\n  transcriptionRouteId: "speech"\nllm:\n  routes:\n' + routes)
+  assert.equal(config.telegramRemote.ownerId, '110')
+  assert.equal(config.telegramRemote.bots.length, 2)
+  assert.deepEqual(config.telegramRemote.routeIds, [config.llm.routes[0].id])
+  assert.equal(config.telegramRemote.transcriptionRouteId, config.llm.routes[1].id)
+  assert.equal(config.llm.routes[1].reserveUsd, 0.2)
+  assert.equal(config.llm.routes[0].vision, true)
 })
