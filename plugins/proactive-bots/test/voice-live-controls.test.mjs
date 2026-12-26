@@ -261,3 +261,71 @@ test('reset between microphones drops all pre-roll audio and preserves unique tu
   segmenter.pushFrame(new Float32Array(512).fill(0.2), true);
   assert.notEqual(segmenter.flush().turnId, first.turnId);
 });
+
+test('final speech preempts speculative STT and hangup aborts both stalled STT and model warmup', { timeout: 2000 }, async t => {
+  const started = Promise.withResolvers(), final = Promise.withResolvers();
+  let prepareSignal;
+  const { manager, post, callId } = await fixture(t, {
+    local: { prepareModel: async (_id, signal) => { prepareSignal = signal; } },
+    transcribe: async ({ isPartial }, signal) => {
+      (isPartial ? started : final).resolve(signal);
+      return pending();
+    },
+  });
+  const a = post({ turnId: 'ping', audioBase64: 'AA==', isPartial: true });
+  const partialSignal = await started.promise;
+  const b = post({ turnId: 'ping', audioBase64: 'AAAA' });
+  const finalSignal = await final.promise;
+  assert.equal(partialSignal.aborted, true);
+  assert.equal((await a).ignored, true);
+  await manager.endCall(callId);
+  assert.equal(prepareSignal.aborted, true);
+  assert.equal(finalSignal.aborted, true);
+  assert.equal((await b).reason, 'call_ended');
+});
+
+test('queue drain in a synthesis gap does not end the turn or block further interruption', { timeout: 2000 }, async t => {
+  const next = Promise.withResolvers();
+  const { manager, callId, post, frames } = await fixture(t, {
+    fastInvoker: async function* () {
+      yield 'Первая длинная фраза закончилась. ';
+      await next.promise;
+      yield 'Вот вторая фраза.';
+    },
+  });
+  const sent = Promise.withResolvers();
+  manager.eventBus.subscribeTopic('call.tts.chunk', () => sent.resolve());
+  const turn = post({ turnId: 'gap', text: 'Какой маршрут?' });
+  await sent.promise;
+  await manager.handleControl({ callId, action: 'playback_ended', turnId: 'gap' });
+  assert.equal(manager.getState(callId).activeTurnId, 'gap');
+  next.resolve();
+  await turn;
+  assert.ok(frames('call.tts.chunk').length > 1);
+  assert.equal(frames('call.fast.delta').at(-1).playbackPending, true);
+  assert.equal(manager.getState(callId).state, 'FAST_SPEAKING');
+  await manager.handleControl({ callId, action: 'playback_ended', turnId: 'gap' });
+  assert.equal(manager.getState(callId).state, 'LISTENING');
+});
+
+test('switching into local-only mode also restricts speech, including manual cloud selection', async t => {
+  const { manager, callId, post, frames } = await fixture(t);
+  await manager.handleControl({ callId, action: 'switch_brain', policy: { billingPolicy: 'free_only' } });
+  await post({ turnId: 'local', text: 'Запиши в чат: Карта' });
+  assert.equal(frames('call.tts.chunk').at(-1).localOnly, true);
+  await assert.rejects(manager.handleControl({ callId, action: 'switch_voice', engineId: 'yandex-speechkit-v3' }), /local-only/);
+  assert.equal(manager.getState(callId).tts.engineId, 'browser-webspeech');
+});
+
+test('a late manual voice check cannot override the latest selection', async t => {
+  const { manager, callId } = await fixture(t);
+  const old = Promise.withResolvers();
+  let attempts = 0;
+  manager.ramGuard.check = async () => ++attempts === 1 ? old.promise : { allowed: true };
+  const change = voice => manager.handleControl({ callId, action: 'switch_voice', engineId: 'browser-webspeech', voice });
+  const first = change('Milena');
+  await change('Yuri');
+  old.resolve({ allowed: true });
+  assert.equal((await first).stale, true);
+  assert.equal(manager.getState(callId).tts.voice, 'Yuri');
+});

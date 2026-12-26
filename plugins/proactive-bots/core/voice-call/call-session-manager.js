@@ -37,6 +37,7 @@ import { RamGuard } from './ram-guard.js';
 import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
 import { TtsRouter } from './tts/tts-router.js';
+import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
@@ -52,6 +53,37 @@ async function optionalWithin(task, timeoutMs, fallback) {
       new Promise(resolve => { timer = setTimeout(() => resolve(fallback), timeoutMs); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+// localVoice takes its cancellation signal as a second argument. Also release
+// the HTTP request if an older adapter does not observe cancellation.
+async function transcribeAudio(localVoice, request, session) {
+  const { isPartial } = request;
+  session.partialStt?.abort();
+  session.partialStt = isPartial ? new AbortController() : null;
+  const signal = AbortSignal.any([
+    session.abortController.signal, session.captureAbort.signal,
+    ...(isPartial ? [session.partialStt.signal] : []),
+    AbortSignal.timeout(isPartial ? 2200 : 20_000),
+  ]);
+  const cancelled = Promise.withResolvers();
+  const onAbort = () => cancelled.resolve(null);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([
+      localVoice.transcribeCallChunk(request, signal),
+      cancelled.promise,
+    ]);
+  } catch (error) {
+    if (signal.aborted) return null;
+    throw error;
+  } finally { signal.removeEventListener('abort', onAbort); }
+}
+
+function pauseCapture(session) {
+  session.inputEpoch++;
+  session.captureAbort.abort();
+  session.captureAbort = new AbortController();
 }
 const FORCE_TOOL_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|посмотри\s+(?:мои|свои)\s+сесси|сесси[ийяю]|почини\s+(?:себя|это|баг|ошибку)|исправь\s+(?:себя|баг|ошибку)|создай\s+бота|self.?repair|напомн|таймер|погод|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз)/iu;
 
@@ -318,19 +350,31 @@ export class CallSessionManager {
   _armPlaybackSafetyTimer(session, turnId, delayMs = 15_000) {
     this._clearPlaybackSafetyTimer(session);
     session.synthesisFinished = true;
+    // An early queue drain between clauses is not an end-of-turn receipt.
+    // Conversely, fast playback can finish while the provider closes a stream.
+    if (session.playbackDrained === turnId) {
+      this._finishPlayback(session, turnId);
+      return;
+    }
+    const speed = session.ttsConfig?.preferredSpeed || 1;
+    const speechMs = Math.ceil(115 * session.activeTurnSpokenText.length / speed);
     const timer = setTimeout(() => {
       if (session.playbackSafetyTimer === timer) session.playbackSafetyTimer = null;
-      if (session.activeTurnId === turnId && session.synthesisFinished) {
-        session.activeTurnId = null;
-        session.activeTurnSpokenText = '';
-        session.synthesisFinished = false;
-        if (this._isCallActive(session) && session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
-          this._setState(session, CALL_STATES.LISTENING);
-        }
-      }
-    }, delayMs);
+      if (session.synthesisFinished) this._finishPlayback(session, turnId);
+    }, Math.min(180_000, Math.max(delayMs, speechMs + 5000)));
     timer.unref?.();
     session.playbackSafetyTimer = timer;
+  }
+
+  _finishPlayback(session, turnId) {
+    if (!turnId || session.activeTurnId !== turnId) return;
+    this._clearPlaybackSafetyTimer(session);
+    session.activeTurnId = null;
+    session.activeTurnSpokenText = '';
+    session.synthesisFinished = false;
+    if (this._isCallActive(session) && session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
+      this._setState(session, CALL_STATES.LISTENING);
+    }
   }
 
   _scrubForEvent(value, key = '', depth = 0) {
@@ -541,9 +585,9 @@ export class CallSessionManager {
         language: initialLanguage,
       });
     } else if (typeof ttsRouter.resolveBestAvailableEngine === 'function') {
-      const bestId = await ttsRouter.resolveBestAvailableEngine(routerPref?.engineId ?? ttsRouter.activeEngineId, {
+      const bestId = await optionalWithin(() => ttsRouter.resolveBestAvailableEngine(routerPref?.engineId ?? ttsRouter.activeEngineId, {
         sttModelId: resolvedSttModelId,
-      }).catch(() => ttsRouter.activeEngineId);
+      }), 500, 'browser-webspeech');
       if (bestId) {
         ttsRouter.setEngine(bestId, {
           voice: voice ?? bot?.voiceConfig?.voice,
@@ -582,6 +626,7 @@ export class CallSessionManager {
     const session = {
       voiceEpoch: 0,
       inputEpoch: 0,
+      captureAbort: new AbortController(),
       nextFinalSeq: 0,
       acceptedFinalSeq: 0,
       callId,
@@ -648,7 +693,7 @@ export class CallSessionManager {
       optionalWithin(() => this.ramGuard.check({ ttsEngineId: activeTts.engineId, sttModelId: session.sttModelId }), 850, { allowed: false }),
       optionalWithin(() => ttsRouter.prewarm(activeTts.engineId, { sttModelId: session.sttModelId }), 700, { pending: true }),
       typeof localVoice?.prepareModel === 'function'
-        ? optionalWithin(() => localVoice.prepareModel(session.sttModelId), 450, null)
+        ? optionalWithin(() => localVoice.prepareModel(session.sttModelId, session.abortController.signal), 450, null)
         : Promise.resolve(null),
     ]);
 
@@ -746,6 +791,7 @@ export class CallSessionManager {
         });
       }
 
+      session.playbackDrained = null;
       this._emit('call.tts.chunk', {
         callId: session.callId,
         turnId,
@@ -756,6 +802,7 @@ export class CallSessionManager {
         isAmendment,
         ...(amendmentId ? { amendmentId } : {}),
         ...chunk, voiceEpoch: epoch,
+        ...(session.ttsRouter.localOnly ? { localOnly: true } : {}),
         ...(session.turnStartMs != null && session.activeTurnId === turnId && !session.audioStarted
           ? { ttfaMs: Math.max(0, this.clock().getTime() - session.turnStartMs) } : {}),
       });
@@ -999,7 +1046,7 @@ export class CallSessionManager {
     if (!this._isCallActive(session)) {
       throw new ValidationError(`Call ${callId} has already ended`);
     }
-    if (session.held && !pushToTalk) {
+    if (session.held && !(pushToTalk && audioBase64 && !text)) {
       return { callId, ignored: true, reason: 'on_hold' };
     }
     if (session.muted && !text) {
@@ -1051,7 +1098,7 @@ export class CallSessionManager {
     } else if (audioBase64) {
       const localVoice = this._getLocalVoice();
       if (localVoice && typeof localVoice.transcribeCallChunk === 'function') {
-        const sttRes = await localVoice.transcribeCallChunk({
+        const sttRes = await transcribeAudio(localVoice, {
           audio: audioBase64,
           language: effectiveLang,
           projectId: session.projectId ?? undefined,
@@ -1060,7 +1107,7 @@ export class CallSessionManager {
           isPartial: Boolean(isPartial),
           modelId: modelId || session.sttModelId,
           coalesceKey: isPartial ? `call:${callId}:partial` : undefined,
-        });
+        }, session);
         if (!this._isCallActive(session) || (isPartial && session.finalizedTurns.has(effectiveTurnId))) {
           return { callId, turnId: effectiveTurnId, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
         }
@@ -1069,6 +1116,10 @@ export class CallSessionManager {
         }
         if (isPartial && (session.inFlightFinalTurns.has(effectiveTurnId) || session.maxSeqByTurn.get(effectiveTurnId) > seq)) {
           return { callId, turnId: effectiveTurnId, ignored: true, reason: 'stale_seq' };
+        }
+        if (!sttRes) {
+          if (isPartial) return { callId, turnId: effectiveTurnId, ignored: true, reason: 'partial_cancelled' };
+          throw new ValidationError('Speech recognition did not complete');
         }
         transcript = String(sttRes?.text ?? '').trim();
         sttMeta = {
@@ -1103,6 +1154,9 @@ export class CallSessionManager {
       return { callId, turnId: effectiveTurnId, isPartial: Boolean(isPartial), text: '', filtered: true, filteredReason: 'call_phantom_filler' };
     }
 
+    if (!isPartial && finalSeq < session.acceptedFinalSeq) {
+      return { callId, turnId: effectiveTurnId, ignored: true, reason: 'superseded_final' };
+    }
     // Dynamically adapt session language conservatively: NEVER flip 'ru' -> 'en' on short 1-2 word ASCII artifacts!
     if (/[А-Яа-яЁё]/u.test(transcript)) {
       session.language = 'ru';
@@ -1152,15 +1206,14 @@ export class CallSessionManager {
     }
 
     // 3. Final EOU utterance path
-    if (finalSeq < session.acceptedFinalSeq) {
-      return { callId, turnId: effectiveTurnId, ignored: true, reason: 'superseded_final' };
-    }
     session.acceptedFinalSeq = finalSeq;
     if (session.activeTurnId) session.ttsRouter.discardTurn?.(callId, session.activeTurnId);
     session.activeFastController?.abort();
     this._clearPlaybackSafetyTimer(session);
     session.turnStartMs = inputAtMs;
     session.audioStarted = false;
+    session.synthesisFinished = false;
+    session.activeTurnSpokenText = '';
     session.turnIndex += 1;
     const currentTurnIndex = session.turnIndex;
     const finalTurnId = turnId || `turn_${currentTurnIndex}`;
@@ -1407,9 +1460,13 @@ export class CallSessionManager {
     }
     const cleanSpoken = String(fastResult?.spokenText ?? '').trim();
     if (!fastResult.aborted && cleanSpoken && !session.bargeInCommittedTurns?.has(finalTurnId)) {
-      this._emit('call.fast.delta', { callId, turnId: finalTurnId, fullText: cleanSpoken, done: true });
-      session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: cleanSpoken });
-      session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: cleanSpoken, ts: this.clock().toISOString() });
+      const safeAnswer = this.redactor?.scrubString?.(cleanSpoken) ?? cleanSpoken;
+      this._emit('call.fast.delta', {
+        callId, turnId: finalTurnId, fullText: safeAnswer, done: true,
+        playbackPending: session.audioStarted && !ttsError && session.playbackDrained !== finalTurnId,
+      });
+      session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
+      session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString() });
     }
     if (session.conversationHistory.length > 24) {
       session.conversationHistory.splice(0, session.conversationHistory.length - 24);
@@ -1439,7 +1496,7 @@ export class CallSessionManager {
       turnId: finalTurnId,
       turnIndex: currentTurnIndex,
       text: transcript,
-      spokenText: fastResult.spokenText,
+      spokenText: this.redactor?.scrubString?.(fastResult.spokenText) ?? fastResult.spokenText,
       route: fastResult.route,
       control: fastResult.control,
       clausesCount: fastResult.clauses.length,
@@ -1704,6 +1761,7 @@ export class CallSessionManager {
     });
     if (sw.ok && sw.policy) {
       session.routingPolicy = applyFleetLimits(sw.policy, session.fleetLimits);
+      if (session.routingPolicy.billingPolicy === 'free_only') session.ttsRouter.localOnly = true;
     }
     const rawFastTarget = parsedIntent.target ?? parsedIntent.preferredTarget ?? null;
     if (rawFastTarget) {
@@ -1804,14 +1862,10 @@ export class CallSessionManager {
 
     if (action === 'playback_ended') {
       session.lastBotPlaybackEndedAtMs = this.clock().getTime();
-      if (!params.turnId || params.turnId === session.activeTurnId) {
-        this._clearPlaybackSafetyTimer(session);
-        session.activeTurnId = null;
-        session.activeTurnSpokenText = '';
-        session.synthesisFinished = false;
-        if (this._isCallActive(session) && session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
-          this._setState(session, CALL_STATES.LISTENING);
-        }
+      const turnId = params.turnId || session.activeTurnId;
+      if (turnId && turnId === session.activeTurnId) {
+        session.playbackDrained = turnId;
+        if (session.synthesisFinished) this._finishPlayback(session, turnId);
       }
       return { ok: true, action, playbackEndedAtMs: session.lastBotPlaybackEndedAtMs };
     }
@@ -1910,7 +1964,7 @@ export class CallSessionManager {
 
     if (action === 'mute') {
       session.muted = params.muted !== undefined ? Boolean(params.muted) : !session.muted;
-      if (session.muted) session.inputEpoch++;
+      if (session.muted) pauseCapture(session);
       this._emit('call.config.updated', { callId, muted: session.muted });
       return { ok: true, action, muted: session.muted };
     }
@@ -1918,7 +1972,7 @@ export class CallSessionManager {
     if (action === 'hold') {
       session.held = params.held !== undefined ? Boolean(params.held) : !session.held;
       if (session.held) {
-        session.inputEpoch++;
+        pauseCapture(session);
         if (session.activeTurnId) session.ttsRouter.discardTurn?.(callId, session.activeTurnId);
         this._clearPlaybackSafetyTimer(session);
         session.activeTurnId = null;
@@ -1933,12 +1987,18 @@ export class CallSessionManager {
 
     if (action === 'switch_voice') {
       const requestedEngineId = params.engineId || params.ttsEngineId;
-      if (!requestedEngineId) throw new ValidationError('switch_voice requires engineId');
+      const meta = getTtsEngineMeta(requestedEngineId);
+      if (!meta) throw new ValidationError('switch_voice requires a known engineId');
+      if (session.routingPolicy.billingPolicy === 'free_only' && meta.location === 'cloud') {
+        throw new ValidationError('Cloud speech is unavailable under local-only policy');
+      }
+      const selection = (session.voiceSelection ?? 0) + 1;
+      session.voiceSelection = selection;
       const ramCheck = await this.ramGuard.check({
         ttsEngineId: requestedEngineId,
         sttModelId: session.sttModelId,
       });
-      if (!this._isCallActive(session)) return { ok: false, stale: true };
+      if (!this._isCallActive(session) || session.voiceSelection !== selection) return { ok: false, stale: true };
       session.lastRamCheck = ramCheck;
       if (!ramCheck.allowed) throw new ValidationError('Selected voice exceeds the available memory budget');
 
@@ -2015,6 +2075,7 @@ export class CallSessionManager {
       if (params.policy && typeof params.policy === 'object') {
         session.routingPolicy = applyFleetLimits({ ...session.routingPolicy, ...params.policy }, session.fleetLimits);
       }
+      if (session.routingPolicy.billingPolicy === 'free_only') session.ttsRouter.localOnly = true;
       if (params.fastBrain !== undefined) {
         const normFast = this._normalizeRouteInput(params.fastBrain);
         if (normFast) {
@@ -2124,7 +2185,8 @@ export class CallSessionManager {
     session.state = CALL_STATES.ENDED;
     session.stateChangedAtMs = this.clock().getTime();
 
-    await Promise.allSettled([...session.deepPromises]);
+    // A worker that fails to acknowledge abort must not keep call state alive.
+    await optionalWithin(() => Promise.allSettled([...session.deepPromises]), 800, null);
 
     session.inFlightFinalTurns?.clear();
     this.prewarmer.clearCall(callId);

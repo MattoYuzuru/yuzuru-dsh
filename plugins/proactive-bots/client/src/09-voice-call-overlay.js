@@ -187,7 +187,9 @@
       return h('div', { ref: listRef, className: 'dots-call-transcript' },
         call.transcript.length === 0 && runningLanes.length === 0
           ? h('div', { className: 'dots-empty', style: { margin: 'auto 0' } },
-              h('div', { className: 'dots-hint' }, t('call.transcriptEmpty')))
+              h('div', { className: 'dots-hint' }, t('call.transcriptEmpty')),
+              h('div', { className: 'dots-hint', style: { maxWidth: 270, textAlign: 'center' } },
+                dotsText(t, 'Try “Save this in chat” or “End the call”.', 'Скажите «Сохрани это в чат» или «Заверши звонок».')))
           : null,
 
         ...call.transcript.map((item) => {
@@ -248,6 +250,37 @@
       );
     }
 
+    function CallVoicePicker({ t, call, engine, onSelect }) {
+      const browser = engine?.id === 'browser-webspeech';
+      const [installed, setInstalled] = useState([]);
+      useEffect(() => {
+        if (!browser) return;
+        const speech = globalThis.speechSynthesis;
+        const refresh = () => {
+          try {
+            const language = call.language || detectLocaleLang(t);
+            const names = (speech?.getVoices?.() ?? [])
+              .filter(v => v.localService && String(v.lang).toLowerCase().startsWith(language))
+              .map(v => String(v.name ?? '').trim()).filter(name => name && name.length <= 120);
+            setInstalled([...new Set(names)].sort());
+          } catch { setInstalled([]); }
+        };
+        refresh();
+        speech?.addEventListener?.('voiceschanged', refresh);
+        return () => speech?.removeEventListener?.('voiceschanged', refresh);
+      }, [browser, call.language, t]);
+      const choices = browser ? ['system-default', ...installed] : (engine?.voices ?? []);
+      if (!engine || choices.length < 2) return null;
+      const value = choices.includes(call.actualVoice) ? call.actualVoice : (engine.defaultVoice ?? choices[0]);
+      return h('label', { className: 'dots-field' },
+        h('span', { className: 'dots-label' }, dotsText(t, 'Voice for this Dot', 'Голос этого бота')),
+        h('select', {
+          className: 'dots-select', value, disabled: !call.callId,
+          onChange: event => onSelect(engine.id, event.target.value),
+        }, ...choices.map(name => h('option', { key: name, value: name },
+          name === 'system-default' ? dotsText(t, 'Automatic', 'Автоматически') : name))));
+    }
+
     function VoiceCallOverlay({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
@@ -273,6 +306,9 @@
         lastPlayedTurnIdRef.current = null;
         setMic({ inputs: [], selected: '', status: 'pending' });
         setFallbackText('');
+        setVoiceMenuOpen(false);
+        setBrainMenuOpen(false);
+        setStackInfoOpen(false);
       }, [call.callId]);
 
       useDismissibleLayer(voiceMenuOpen || brainMenuOpen, dockRef, () => {
@@ -514,7 +550,9 @@
 
       const engines = (call.engines?.length ? call.engines : DEFAULT_TTS_ENGINES).map(e => ({
         ...e,
-        displayName: e.label || e.name || e.id,
+        displayName: e.id === 'browser-webspeech'
+          ? dotsText(t, 'System speech', 'Системная озвучка')
+          : (e.label || e.name || e.id),
         groupKey: e.location || e.group || 'cloud',
         ttfa: e.ttfaMs ?? e.latencyMs ?? null,
         billingTag: e.billing || ((e.location || e.group) === 'local' || (e.location || e.group) === 'browser' ? 'LOCAL' : (String(e.id).startsWith('gemini') ? 'SUB' : 'CASH')),
@@ -522,6 +560,12 @@
       const cloudEngines = engines.filter(e => e.groupKey === 'cloud');
       const localEngines = engines.filter(e => e.groupKey === 'local');
       const browserEngines = engines.filter(e => e.groupKey === 'browser');
+      const selectVoice = async (engineId, voice) => {
+        const result = await store.sendCallControl('switch_voice', { engineId, ...(voice ? { voice } : {}) });
+        if (!result?.ok || call.callId !== store.state.call.callId) return;
+        // Changes are scoped to this Dot. Fleet defaults live in Settings.
+        setVoiceMenuOpen(false);
+      };
 
       const sendTyped = () => {
         if (!fallbackText.trim()) return;
@@ -566,7 +610,8 @@
                       h('span', { className: 'dots-hint' }, t('call.stackStt')),
                       h('code', { className: 'dots-inline-code' }, sttLabel),
                       h('span', { className: 'dots-hint' }, t('call.stackTts')),
-                      h('span', { style: { fontSize: 11.5, fontWeight: 500 } }, ttsShortLabel),
+                      h('span', { style: { fontSize: 11.5, fontWeight: 500, overflowWrap: 'anywhere' } },
+                        [ttsShortLabel, call.actualVoice !== 'system-default' && call.actualVoice].filter(Boolean).join(' · ')),
                       call.ttsFallbackFrom
                         ? h(Fragment, null,
                             h('span', { className: 'dots-hint' }, t('call.stackFallback')),
@@ -632,26 +677,19 @@
                 h('div', { className: 'dots-card-head' },
                   h('span', { className: 'dots-card-title' }, t('call.voiceEngine')),
                   h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setVoiceMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                h(CallVoicePicker, { t, call, engine: ttsActiveMeta, onSelect: selectVoice }),
                 ...[
-                  { label: t('call.groupCloud'), list: cloudEngines },
-                  { label: t('call.groupLocal'), list: localEngines },
                   { label: t('call.groupBrowser'), list: browserEngines },
+                  { label: t('call.groupLocal'), list: localEngines },
+                  { label: t('call.groupCloud'), list: cloudEngines },
                 ].filter(g => g.list.length > 0).map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 3 } },
                   h('div', { className: 'dots-label' }, group.label),
                   ...group.list.map(eng => h('button', {
                     key: eng.id,
                     type: 'button',
                     className: `dots-engine-opt${call.ttsEngineId === eng.id ? ' is-selected' : ''}`,
-                    disabled: eng.configured === false && eng.groupKey !== 'browser',
-                    onClick: () => {
-                      // Keep client settings.defaultTtsEngineId synced with explicit user choice so next call preserves it!
-                      store.setState(prev => ({
-                        ...prev,
-                        settings: prev.settings ? { ...prev.settings, defaultTtsEngineId: eng.id } : prev.settings,
-                      }));
-                      void store.sendCallControl('switch_voice', { engineId: eng.id, ttsEngineId: eng.id });
-                      setVoiceMenuOpen(false);
-                    },
+                    disabled: !call.callId || (eng.configured === false && eng.groupKey !== 'browser'),
+                    onClick: () => void selectVoice(eng.id),
                   },
                     h('span', null, eng.displayName),
                     eng.configured === false && eng.groupKey !== 'browser'
