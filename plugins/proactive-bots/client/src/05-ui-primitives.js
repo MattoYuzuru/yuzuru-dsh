@@ -215,6 +215,11 @@
       const tone = /^[a-z-]+$/.test(block.tone || '') ? ` tone-${block.tone}` : '';
 
       switch (block.type) {
+        case 'vault_request':
+          return typeof DotsTrustVaultCard === 'function' && botId && store &&
+              typeof block.requestId === 'string' && /^vlt_[0-9a-hjkmnp-tv-z]{26}$/.test(block.requestId)
+            ? h(DotsTrustVaultCard, { block: { type: 'vault_request', requestId: block.requestId }, store, t, botId })
+            : h('div', { className: 'dots-hint' }, dotsText(t, 'Request unavailable', 'Запрос недоступен'));
         case 'auth_prompt':
           return typeof AuthPromptVisualBlock === 'function'
             ? h(AuthPromptVisualBlock, { block, store, t, botId })

@@ -825,6 +825,17 @@
         }
         return map;
       }, [snap.chatMessagesByBot, bot.id]);
+      const submittedSurfaces = useMemo(() => {
+        const map = new Map();
+        for (const msg of messagesById.values()) {
+          const receipt = msg.metadata?.surfaceReply;
+          const targetId = msg.metadata?.replyTo?.messageId;
+          if (msg.role !== 'user' || msg.botId !== bot.id || msg.metadata?.source !== 'surface' ||
+              !receipt?.answers || messagesById.get(targetId)?.metadata?.surface?.surfaceId !== receipt.surfaceId) continue;
+          map.set(targetId, receipt.answers);
+        }
+        return map;
+      }, [messagesById, bot.id]);
       const messagesByIdRef = useRef(messagesById);
       messagesByIdRef.current = messagesById;
 
@@ -1072,6 +1083,14 @@
         // Slim Minimalist 52px Chat Top Bar
         h('header', { className: 'dots-chat-topbar' },
           h('div', { className: 'dots-chat-topbar-left' },
+            h('button', { type: 'button', className: 'dots-today-link',
+              title: dotsText(t, 'Today', 'Сегодня'), 'aria-label': dotsText(t, 'Today', 'Сегодня'),
+              onClick: () => store.setActiveView('today') },
+              h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+                strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
+                h('rect', { x: 3, y: 5, width: 18, height: 16, rx: 4 }),
+                h('path', { d: 'M8 3v4m8-4v4M3 10h18m-13 5h4' })),
+              h('span', null, dotsText(t, 'Today', 'Сегодня'))),
             isPaused && !snap.globalPaused
               ? h('button', { type: 'button', className: 'dots-resume', title: t('actions.resume'),
                   onClick: () => void store.toggleKillSwitch('resume_bot', bot.id) },
@@ -1124,6 +1143,10 @@
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
                 ? h('div', { className: 'dots-popover dots-menu-pop' },
+                    h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
+                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
                     !isPaused ? h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
@@ -1221,6 +1244,7 @@
                     const meta = m.callMeta ?? {};
                     const dur = formatDurationSec(meta.durationSec ?? 0);
                     bodyEl = h('div', { className: 'dots-msg-row is-right' },
+                      h('div', { className: 'dots-call-summary-wrap' },
                       h('button', {
                         type: 'button',
                         className: 'dots-call-summary-card',
@@ -1231,11 +1255,21 @@
                             h(SmallIcon, { kind: 'phone', size: 13 }),
                             h('span', null, `${dur} · ${t('panel.callLabel')}`)),
                           h(SmallIcon, { kind: 'chevron-right', size: 13 })),
-                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)));
+                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)),
+                      typeof DotsVoiceFollowup === 'function' && h(DotsVoiceFollowup, {
+                        store, t, message: m, onDraft: text => {
+                          if (activeBotIdRef.current !== bot.id) return;
+                          setPromptText(prev => prev.trim() ? prev + '\n' + text : text);
+                          inputRef.current?.focus?.();
+                        },
+                      })));
                   } else if (item.kind === 'chat') {
                     const m = item.data;
                     const isUser = m.role === 'user';
                     const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
+                    const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
+                      !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
+                      m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
                     const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
                     const storedReply = normalizeStoredReplyTo(m);
                     const canReply = !m.optimistic
@@ -1302,11 +1336,14 @@
                                 att.name || dotsText(t, 'File', 'Файл'));
                             }))
                         : null,
-                      m.text
+                      m.text && !surface?.summaryOnly
                         ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                            m.metadata?.source === 'voice_note' ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                            ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
                               : isUser ? h(SettingsMarkdown, { text: m.text, t }) : h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
                         : null,
+                      surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
+                        surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
+                      }) : null,
                       h('div', { className: 'dots-msg-foot' },
                         m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
@@ -1448,6 +1485,15 @@
                 'aria-label': t('composer.uploadFile'), onClick: () => fileInputRef.current?.click?.(),
               }, h(SmallIcon, { kind: 'paperclip', size: 17 })),
 
+              typeof DotsDiveShare === 'function' && h(DotsDiveShare, {
+                key: bot.id, store, snap, t, botId: bot.id,
+                onShare: (text, { shareId } = {}) => {
+                  if (!shareId || isPaused || activeBotIdRef.current !== bot.id || !String(text || '').trim()) {
+                    throw new Error(dotsText(t, 'Return to the active chat to share.', 'Вернитесь в активный чат, чтобы отправить фрагмент.'));
+                  }
+                  return store.triggerBot(bot.id, { promptOverride: text, contextSource: 'deepdive', shareId });
+                },
+              }),
               h('textarea', {
                 ref: inputRef,
                 rows: 1,
@@ -2201,6 +2247,7 @@
             }, tab.label)))),
 
         h('div', { className: 'dots-rpanel-scroll' },
+          snap.profileTab === 'activity' && typeof DotsAssignments === 'function' ? h(DotsAssignments, { store, snap, t, botId: bot.id }) : null,
           snap.profileTab === 'activity' ? h(RightProfileActivityTab, { bot, detail, store, snap, t }) : null,
           snap.profileTab === 'memory' ? h(RightProfileMemoryTab, { bot, detail, manifest, store, snap, t }) : null,
           snap.profileTab === 'customize' ? h(RightProfileCustomizeTab, { bot, detail, manifest, store, snap, t }) : null),

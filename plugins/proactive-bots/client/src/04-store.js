@@ -246,7 +246,9 @@
             integrations: {},
             revision: 0,
           },
-          activeView: 'bot', // 'bot' | 'inbox' | 'approvals' | 'life_graph' | 'cloud' | 'audit'
+          activeView: 'bot',
+          dotsSettingsSection: null,
+          dotsTodayFocus: null,
           selectedBotId: readStoredPref('dsh.dots.lastBotId', null) || null,
           botTab: 'chat', // legacy alias
           rightPanelOpen: readStoredPref('dsh.dots.rightPanelOpen', true) !== false,
@@ -972,6 +974,8 @@
             deliveries: [],
             selectedBotId: null,
             activeView: 'bot',
+            dotsSettingsSection: null,
+            dotsTodayFocus: null,
             runningBotIds: {},
             botActivityByBot: {},
             activeRunsByBot: {},
@@ -1805,8 +1809,13 @@
         this.setState(prev => ({ ...prev, chatFolder: folder }));
       }
 
-      setActiveView(view) {
-        this.setState(prev => ({ ...prev, activeView: view, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
+      openDotsSettings(section = 'general') {
+        this.setState({ dotsSettingsSection: section });
+        this.setActiveView('settings');
+      }
+
+      setActiveView(view, dotsTodayFocus = null) {
+        this.setState(prev => ({ ...prev, activeView: view, dotsTodayFocus, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
         if (view === 'approvals') void this.loadApprovals();
         if (view === 'life_graph') void this.queryMemory({ scope: 'life_graph', q: '' });
         if (view === 'cloud') void this.loadCloud();
@@ -2349,10 +2358,31 @@
             method: 'POST',
             body: { action: 'abort_run', botId, ...(runIdToAbort ? { runId: runIdToAbort } : {}) },
           });
-        } catch {}
+        } catch {
+          this.showToast(dotsText(this.t, 'Could not confirm cancellation. Check activity.', 'Не удалось подтвердить остановку. Проверьте активность.'), 'error');
+          void this.loadBotDetail(botId);
+        }
       }
 
-      async triggerBot(botId, { promptOverride = null, dryRun = false, attachments = [], replyTo = null } = {}) {
+      async submitSurface({ botId, messageId, surfaceId, answers }) {
+        const generation = this._globalCancelEpoch;
+        const data = await this.api('/api/proactive-bots/surfaces', {
+          method: 'POST', body: { action: 'submit', botId, messageId, surfaceId, answers },
+        });
+        if (!data?.userMessage?.id || data.userMessage.botId !== botId) throw new Error('Invalid form receipt');
+        if (this.disposed || generation !== this._globalCancelEpoch) return;
+        this.setState(prev => {
+          const messages = prev.chatMessagesByBot[botId] ?? [];
+          if (!messages.some(m => m.id === messageId && m.botId === botId)) return prev;
+          let next = upsertById(messages, data.userMessage, false);
+          if (data.chatMessage?.id && data.chatMessage.botId === botId) next = upsertById(next, data.chatMessage, false);
+          return { ...prev, chatMessagesByBot: { ...prev.chatMessagesByBot, [botId]: this._sortMessagesChrono(next) } };
+        });
+        if (data.replay) void this.loadBotDetail(botId);
+        if (data.interrupted) this.showToast(dotsText(this.t, 'Answer saved. The bot could not finish its reply.', 'Ответ сохранён. Бот не смог закончить сообщение.'), 'error');
+      }
+
+      async triggerBot(botId, { promptOverride = null, dryRun = false, attachments = [], replyTo = null, contextSource = null, shareId = null } = {}) {
         const userText = promptOverride ? String(promptOverride).trim() : '';
         const cleanAtts = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
         const wireReplyTo = normalizeReplyToPayload(replyTo);
@@ -2429,6 +2459,7 @@
               action: 'trigger',
               botId,
               promptOverride: userText || undefined,
+              ...(contextSource === 'deepdive' ? { contextSource, shareId } : {}),
               ...(cleanAtts.length > 0 ? { attachments: cleanAtts.map(({ id }) => ({ id })) } : {}),
               ...(wireReplyTo ? { replyTo: wireReplyTo } : {}),
               dryRun,
@@ -2980,6 +3011,8 @@
           deliveries: [],
           selectedBotId: null,
           activeView: 'bot',
+          dotsSettingsSection: null,
+          dotsTodayFocus: null,
           rightPanelMode: 'chats',
           runningBotIds: {},
           botActivityByBot: {},
