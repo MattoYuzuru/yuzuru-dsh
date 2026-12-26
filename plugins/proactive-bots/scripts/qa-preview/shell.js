@@ -31,7 +31,7 @@ window.__ModuleLoader__ = {
         bind() { return key => plugin.LOCALES[lang][key] ?? key; },
       },
     };
-    plugin.mountDots(ctx, (_, sinks) => {
+    const store = plugin.mountDots(ctx, (_, sinks) => {
       const stream = new EventSource('/events');
       stream.onmessage = event => {
         const frame = JSON.parse(event.data);
@@ -41,6 +41,9 @@ window.__ModuleLoader__ = {
       stream.onerror = () => sinks.failed();
       return () => stream.close();
     });
+    if (params.get('view') === 'today') store.setActiveView('today');
+    if (params.get('view') === 'presets') store.setNewBotModalOpen(true);
+    if (params.has('section') && /^[a-z]+$/.test(params.get('section'))) store.openDotsSettings(params.get('section'));
     const name = params.has('settings') ? 'settings.section' : 'main';
     const root = createRoot(document.querySelector('#app'));
     root.render(h(React.Fragment, null, ...slots

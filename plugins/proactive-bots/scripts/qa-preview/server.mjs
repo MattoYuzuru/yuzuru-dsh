@@ -8,12 +8,15 @@
  * Simulated model and DSH shell. No model credentials, devices or live tools.
  * ?settings opens the settings slot; ?lang=en, ?dark, ?compact change the shell.
  * ?photo adds a demo PNG picker. ?devices enables two silent virtual microphones.
- * --empty starts at onboarding. Stop with Ctrl+C.
+ * --empty starts at onboarding. --gallery seeds a seat map and Today.
+ * Add --questions for a questionnaire, --english for English fixture data.
+ * ?view=today, ?view=presets and ?section=surfaces open the named screen.
+ * Stop with Ctrl+C.
  */
 import { createServer } from 'node:http';
 import { routes, readClient, shellBundle, style, follow, dispose } from './host.mjs';
 
-const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control']);
+const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates']);
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dots · QA</title><link rel="stylesheet" href="/shell.css"><div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>';
 const files = new Map([
   ['/', ['text/html', html]], ['/shell.css', ['text/css', style]],
@@ -67,6 +70,7 @@ const server = createServer(async (req, res) => {
         body = JSON.stringify({ botId, requestId, language, ttsEngineId: 'browser-webspeech' });
       }
       if (endpoint === 'call/control' && !['hangup', 'mute', 'unmute', 'hold', 'resume'].includes(JSON.parse(body).action)) return error(403);
+      if (endpoint === 'surfaces' && JSON.parse(body).action !== 'submit') return error(403);
       if (endpoint === 'bots' && JSON.parse(body).action !== 'trigger') return error(403);
       if (endpoint === 'onboarding' && JSON.parse(body).action !== 'complete') return error(403);
     }

@@ -61,10 +61,16 @@ const runtime = await createProactiveBotsRuntime(ctx, {
   fetchImpl: async () => { throw new Error('Offline preview'); },
 });
 
+if (process.argv.includes('--gallery')) {
+  const { seedGallery } = await import('./scenario.mjs');
+  await seedGallery(runtime, plugin, {
+    english: process.argv.includes('--english'), questions: process.argv.includes('--questions'),
+  });
+}
 const shellBundle = bundle.outputFiles[0].text;
 const follow = signal => frames(runtime.eventBus, () => buildFollowBaseline(runtime), signal);
 async function dispose() {
   try { await runtime.dispose(); }
   finally { await rm(dataDir, { recursive: true, force: true }); }
 }
-export { deps, routes, client, readClient, shellBundle, style, follow, runtime, dispose };
+export { deps, plugin, routes, client, readClient, shellBundle, style, follow, runtime, dispose };
