@@ -102,3 +102,41 @@ test('interrupted assistant text does not enter chat or memory and a later Russi
   for (const row of assistantErrors) assert.ok(!calls.at(-1).messages.at(-1).content[0].text.includes(row.text));
   assert.equal(rows.filter(row => row.role === 'assistant' && !row.metadata?.error).length, 1);
 });
+
+for (const stage of ['provider', 'child', 'worker']) {
+  test(stage + ' terminal failure takes precedence over partial text and a success-like status', async t => {
+    let terminal, starts = 0;
+    const partial = 'unfinished-answer-marker';
+    const result = () => {
+      starts++;
+      return { status: 'completed', text: partial, summary: partial, ...terminal };
+    };
+    const ctx = {
+      llm: {
+        listProviders: () => ['zai'],
+        listModels: () => [{ id: 'glm-5.3-flash' }],
+        prepareCall: config => ({ config, async *stream() {
+          assert.equal(stage, 'provider');
+          starts++;
+          yield { type: 'text-delta', text: partial };
+          yield { type: 'finish', ...terminal };
+        } }),
+      },
+      localMcpScope: { setAgentPolicy() {}, clearAgentPolicy() {} },
+    };
+    if (stage === 'child') ctx.subagents = { startActivation: () => ({ result: Promise.resolve(result()) }) };
+    const { runtime, bot } = await setup(t, stage === 'worker' ? { workerInvoker: result } : {}, ctx);
+    const cases = [
+      { finishReason: 'content_filter' }, { stopReason: 'timeout' }, { stopReason: 'length' },
+      { finishReason: 'length' }, { stopReason: 'max_tokens' }, { stopReason: 'error' },
+    ];
+    for (const reason of cases) {
+      terminal = reason;
+      const res = await runtime.botRunner.executeTick(turn({ ...bot, chatConfig: { twoBeat: false } }));
+      assert.equal(res.run.status, 'failed', JSON.stringify(reason));
+      assert.equal(res.envelope, null);
+    }
+    assert.equal(starts, cases.length);
+    assert.doesNotMatch(JSON.stringify(await runtime.repository.listChatMessages(botId)), /unfinished-answer-marker/);
+  });
+}
