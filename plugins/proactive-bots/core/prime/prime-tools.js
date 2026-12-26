@@ -1639,7 +1639,7 @@ export function registerPrimeTools(ctx, services, { boundBotId = null } = {}) {
         presentCall: (args = {}) => ({
           card: 'generic',
           title: `${spec.name}${args?.botId ? ` (${args.botId})` : (args?.slug ? ` (${args.slug})` : '')}`,
-          kind: readOnlyTools.has(spec.name) ? 'read' : 'write',
+          kind: isReadOnlyToolCall(spec.name, args) ? 'read' : 'write',
           rawInput: ['bot_browser', 'bot_site_auth'].includes(spec.name) ? { action: args.action } : args,
         }),
         isConcurrencySafe: () => readOnlyTools.has(spec.name),

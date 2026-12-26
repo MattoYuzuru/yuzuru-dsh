@@ -73,7 +73,7 @@ async function fixture(t, { fetchImpl, env = {} } = {}) {
   const proposal = () => browser({ action: 'propose_actions', authenticated: true, steps: [
     { action: 'fill', label: 'Project title', value: 'Plan' }, { action: 'click', label: 'Save' },
   ] });
-  return { runtime, owner, post, browser, auth, set, saved, calls, holder, vault, approve, proposal };
+  return { runtime, owner, post, browser, auth, set, saved, calls, holder, vault, approve, proposal, tools };
 }
 
 test('owner login, caller-bound read, step-up approval and atomic single-use execution', async t => {
@@ -395,4 +395,17 @@ test('owner sign-in card fixes origin, ignores untrusted label and URL, clears b
   waiting.resolve({ loginResult: { ok: true } });
   await save;
   assert.equal(ui.siteInputUrl('https://user@other.example.test/'), null);
+});
+
+test('plain browser reads inherit the granted channel and display a read card without the URL', async t => {
+  const { browser, tools, calls } = await fixture(t);
+  const tool = tools.get('bot_browser');
+  assert.equal(tool.presentCall({ url }).kind, 'read');
+  assert.equal(tool.presentCall({ url, action: 'propose_actions' }).kind, 'write');
+  assert.equal(JSON.stringify(tool.presentCall({ url })).includes(domain), false);
+  assert.deepEqual(tool.parameters.required, ['url']);
+  assert.equal((await browser({})).ok, true);
+  assert.equal(calls[0].authenticated, false);
+  await assert.rejects(() => browser({ channel: 'cloud' }), /DENIED|GRANTED/);
+  assert.equal(calls.length, 1);
 });
