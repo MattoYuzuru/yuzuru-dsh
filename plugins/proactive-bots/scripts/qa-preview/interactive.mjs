@@ -91,6 +91,13 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
     assert.match(source.textContent, /Sent to chat/);
     assert.equal(source.querySelector('button'), null);
     stats.receiptRemounted = true;
+    await until(() => next.find('.dots-studio-v2.is-compact'), 'narrow DSH workspace');
+    assert.equal(next.find('.dots-panel-scrim'), null);
+    next.find('.dots-chat-topbar-right > button:last-child').click();
+    await until(() => next.find('.dots-panel-scrim'), 'navigation drawer');
+    next.d.dispatchEvent(new next.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await until(() => !next.find('.dots-panel-scrim'), 'drawer dismissal');
+    stats.compactDrawer = true;
     next.find('.dots-today-link').click();
     const req = await until(() => next.find('.dots-today-decisions .dots-today-row'), 'pending decision');
     assert.match(req.textContent, /Добавить в план/);

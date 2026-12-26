@@ -44,4 +44,20 @@
 body { margin: 0; background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-family); }
 #app { height: 100dvh; }
 .settings #app { max-width: 860px; padding: 20px; box-sizing: border-box; margin: auto; }
-.compact #app { max-width: 390px; margin: auto; outline: 1px solid var(--dsw-alias-border-l2); }
+.compact #app {
+  max-width: 390px;
+  margin: auto;
+  outline: 1px solid var(--dsw-alias-border-l2);
+  /* Include fixed overlays in the narrow preview. */
+  transform: translateZ(0);
+}
+.qa-measure {
+  position: fixed;
+  z-index: 9999;
+  bottom: 1px;
+  left: 1px;
+  pointer-events: none;
+  font: 11px var(--dsw-font-mono);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+}

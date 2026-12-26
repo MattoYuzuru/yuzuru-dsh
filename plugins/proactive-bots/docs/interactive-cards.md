@@ -59,9 +59,9 @@ Run from the plugin directory. The optional DOM check needs a disposable depende
 
 ```sh
 npm run build:client
-node --test test/surfaces-protocol.test.mjs test/surface-card.test.mjs
+node --test test/surfaces-protocol.test.mjs test/surface-card.test.mjs test/local-surface-commands.test.mjs
 node scripts/qa-preview/smoke.mjs "$qa" --all-tracks --commands
 node scripts/qa-preview/server.mjs "$qa" --gallery
 ```
 
-For the optional loopback gallery use `?view=today`, `?view=presets`, `?section=surfaces` or `?lang=en&compact&dark`. To start with multiple questions, add `--questions`. Add `--english` to use English test content. Stop the preview with Ctrl+C. The loopback gallery deliberately restricts POST operations and hardware access.
+For the optional loopback gallery use `?view=today`, `?view=presets`, `?section=surfaces` or `?lang=en&compact&dark`. Use `?compact=320&measure` to measure the main panels for horizontal overflow in a browser. The DOM check only simulates the pane resize signal. For multiple questions add `--questions`. Add `--english` to use English test content. Stop the preview with Ctrl+C. The loopback gallery deliberately restricts POST operations and hardware access.

@@ -41,6 +41,18 @@ function mount(query = '') {
   // Link cancellation callbacks across the jsdom and native fetch realms.
   w.AbortController = AbortController;
   w.Element.prototype.scrollIntoView = () => {};
+  // jsdom has no layout engine. Exercise the pane-width state transitions
+  // separately from the browser preview's actual CSS and measured dimensions.
+  if (new URLSearchParams(query).has('compact')) {
+    w.ResizeObserver = class TestPaneObserver {
+      observe(target) {
+        if (!target.matches('.dots-studio-v2')) return;
+        this.pending = w.setTimeout(() => this.callback([{ target, contentRect: { width: 390 } }]), 0);
+      }
+      constructor(callback) { this.callback = callback; }
+      disconnect() { w.clearTimeout(this.pending); }
+    };
+  }
   w.addEventListener('error', e => fatal.push(e.error));
   w.EventSource = class TestStream {
     controller = new AbortController();

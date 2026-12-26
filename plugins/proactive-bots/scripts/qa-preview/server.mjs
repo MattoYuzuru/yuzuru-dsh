@@ -11,6 +11,8 @@
  * --empty starts at onboarding. --gallery seeds a seat map and Today.
  * Add --questions for a questionnaire, --english for English fixture data.
  * ?view=today, ?view=presets and ?section=surfaces open the named screen.
+ * ?compact=320&measure reports actual panel width and horizontal overflow
+ * in a browser. Use any integer pane width from 280 to 740.
  * Stop with Ctrl+C.
  */
 import { createServer } from 'node:http';
