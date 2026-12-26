@@ -482,7 +482,7 @@ if arguments.contains("--self-test") {
     let sample = try VisionAnalysis.scan(cg, exclusions: [], picture: false)
     let privateTerms = ["Private Window", "Incognito", "Ввести пароль", "Confidential", "1Password", "Two-factor"]
     let privacy = privateTerms.allSatisfy { Guardrail.sensitive($0, exclusions: ["Confidential"]) }
-    let artwork = species.count == 8 && swatches.count == 8 && species.keys.allSatisfy { avatarImage(style: $0, palette: "sapphire") != nil }
+    let artwork = species.count == 11 && swatches.count == 8 && species.keys.allSatisfy { avatarImage(style: $0, palette: "sapphire") != nil }
     let ocr = sample.labels.joined(separator: " ").lowercased().contains("export") && sample.jpeg == nil
     send(["kind":"test","artwork":artwork,"ocr":ocr,"privacy":privacy])
     exit(artwork && ocr && privacy ? 0 : 1)
