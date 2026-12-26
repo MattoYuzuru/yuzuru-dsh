@@ -20,22 +20,28 @@ enum Guardrail {
             exclusions.contains { !$0.isEmpty && text.localizedCaseInsensitiveContains($0) }
     }
     static func allows(_ filter: SCContentFilter, exclusions: [String], multiple: Bool) -> Bool {
-        guard multiple ? (1...6).contains(filter.includedWindows.count) :
-                (filter.style == .window && filter.includedWindows.count == 1) else { return false }
-        return filter.includedWindows.allSatisfy { allows($0, exclusions: exclusions) }
+        guard allowsScope(singleWindow: filter.style == .window, count: filter.includedWindows.count, multiple: multiple) else { return false }
+        return filter.includedWindows.allSatisfy { window in
+            guard let app = window.owningApplication else { return false }
+            return allowsApp(bundle: app.bundleIdentifier, name: app.applicationName, title: window.title, exclusions: exclusions)
+        }
     }
-    private static func allows(_ window: SCWindow, exclusions: [String]) -> Bool {
-        guard let app = window.owningApplication,
-              !app.bundleIdentifier.isEmpty, !blockedBundles.contains(app.bundleIdentifier) else { return false }
-        let title = window.title ?? ""
-        if title.isEmpty && app.bundleIdentifier.range(of: "safari|chrome|arc\\.|browser|firefox|edge|brave|opera", options: [.regularExpression, .caseInsensitive]) != nil { return false }
-        return !sensitive([app.bundleIdentifier, app.applicationName, title].joined(separator: "\n"), exclusions: exclusions)
+    static func allowsScope(singleWindow: Bool, count: Int, multiple: Bool) -> Bool {
+        multiple ? (1...6).contains(count) : (singleWindow && count == 1)
+    }
+    static func allowsApp(bundle: String, name: String, title: String?, exclusions: [String]) -> Bool {
+        guard !bundle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !blockedBundles.contains(where: { $0.caseInsensitiveCompare(bundle) == .orderedSame }) else { return false }
+        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if title.isEmpty && bundle.range(of: "safari|chrome|arc\\.|browser|firefox|edge|brave|opera", options: [.regularExpression, .caseInsensitive]) != nil { return false }
+        return !sensitive([bundle, name, title].joined(separator: "\n"), exclusions: exclusions)
     }
 }
 
 struct Sample {
     let labels: [String]
     let jpeg: String?
+    let audit: String?
 }
 enum AnalysisError: Error { case sensitive, video }
 
@@ -61,11 +67,18 @@ enum VisionAnalysis {
         // Only cloud-mode samples may carry a preview. Do not retain a frame
         // locally when OCR returned no text for the privacy check.
         var jpeg: String?
-        if picture && !labels.isEmpty {
+        if picture && !labels.isEmpty && text.utf8.count <= 16000 {
             let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.76])
             if let data, data.count < 430_000 { jpeg = data.base64EncodedString() }
         }
-        return Sample(labels: labels, jpeg: jpeg)
+        // The host checks registered secrets across the entire picture, even
+        // text omitted from the short step summary. Keep this on the local pipe.
+        return Sample(labels: labels, jpeg: jpeg, audit: jpeg == nil ? nil : text)
+    }
+
+    static func inspect(_ image: CGImage, exclusions: [String], picture: Bool) async throws -> Sample {
+        try Task.checkCancellation()
+        return try autoreleasepool { try scan(image, exclusions: exclusions, picture: picture) }
     }
 
     static func video(_ url: URL, exclusions: [String], picture: Bool,
@@ -106,8 +119,7 @@ enum VisionAnalysis {
         config.captureMicrophone = false
         config.ignoreShadowsSingleWindow = true
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        try Task.checkCancellation()
-        return try scan(image, exclusions: exclusions, picture: picture)
+        return try await inspect(image, exclusions: exclusions, picture: picture)
     }
 }
 

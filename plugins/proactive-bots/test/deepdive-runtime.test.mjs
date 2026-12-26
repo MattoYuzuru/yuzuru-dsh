@@ -17,7 +17,7 @@ function harness(t, opts = {}) {
   let time = Date.now(), pinned = { ...route };
   const bot = { id: botId, status: 'active', modelRouting: { billingPolicy: 'subscription_first' } };
   const services = {
-    killSwitch, redactor, dataDir: ':memory:',
+    killSwitch, redactor, dataDir: ':memory:', getEffectiveSettings: opts.getEffectiveSettings,
     repository: { getBot: async id => id === botId ? bot : null },
     botRunner: { async _streamDirectLlm(args) {
       calls.push(args);
@@ -123,7 +123,7 @@ test('privacy controls block whole sessions and cancel retained previews', async
   redactor.registerSecret('fixture','SYNTHETIC_PROTECTED');
   for (const text of ['Private Window','Инкогнито','ExcludedProject','SYNTHETIC_PROTECTED']) {
     const { handle, id } = await start('window', { mode:'cloud', exclusions:['excludedproject'] });
-    handle.frame(['Old evidence'], { jpeg:'/9j/AAAA' });
+    handle.frame(['Old evidence'], { jpeg:'/9j/AAAA', audit:'Old evidence' });
     handle.frame([text]);
     assert.equal(handle.closed, true);
     assert.equal((await state()).phase, 'blocked');
@@ -136,12 +136,13 @@ test('privacy controls block whole sessions and cancel retained previews', async
 test('cloud consent binds a named model, selected frames only, and a bounded cash reservation', async t => {
   const { start, state, post, calls, reservations, settlements, select } = harness(t);
   const { handle, id } = await start('video', { mode:'cloud' });
-  for (let i=0; i<10; i++) handle.frame(['Report ' + i], { jpeg:'/9j/AAA' + i });
+  for (let i=0; i<10; i++) handle.frame(['Report ' + i], { jpeg:'/9j/AAA' + i, audit:'Report ' + i + '\nFooter line' });
   handle.phase('review','video');
   assert.equal((await state()).pictureCount, 6);
   assert.doesNotMatch(JSON.stringify(await state()), /9j|Report|labels/);
   const { events, route: name } = await post('review', { id });
   assert.equal(events.filter(e => e.jpeg).length, 6);
+  assert.doesNotMatch(JSON.stringify(events), /audit|Footer line/);
   const send = { id, route:name, selected:[9], consent:true };
   await assert.rejects(post('analyze', { ...send, consent:false }), /denied/);
   await assert.rejects(post('analyze', { ...send, selected:[0,0] }), /input/);
@@ -155,7 +156,7 @@ test('cloud consent binds a named model, selected frames only, and a bounded cas
   assert.equal(settlements.length, 1);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].extraContentBlocks.map(b => b.data), ['/9j/AAA9']);
-  assert.doesNotMatch(calls[0].userText, /Report [0-8]/);
+  assert.doesNotMatch(calls[0].userText, /Report [0-8]|audit|Footer line/);
   assert.match(calls[0].userText, /Report 9/);
   assert.match(calls[0].system, /untrusted/);
   assert.equal((await state()).phase, 'review');
@@ -269,4 +270,82 @@ test('on-device model gets only selected steps after a click and ignores stale o
   handle.emit({kind:'suggestions',request,notes:['Check result','Password','Private window']});
   assert.deepEqual((await pending).notes,['Check result']);
   assert.equal(calls.length,0);
+});
+
+test('full OCR beyond displayed rows is checked, missing audits and late frames fail closed', async t => {
+  const { start, post, state, redactor, calls } = harness(t);
+  redactor.registerSecret('fixture', 'Amber Marble');
+  for (const audit of [undefined, '', 'x'.repeat(16001), 'Report\nAmber Marble',
+    'Report\nAmber\nMarble', 'Report\nhttps://fixture.invalid', 'Header\nSensitive Project']) {
+    const { handle, id } = await start('window', { mode:'cloud', exclusions:['sensitive project'] });
+    handle.frame(['Export PDF'], { jpeg:'/9j/AAAA', audit });
+    handle.phase('review');
+    assert.equal((await state()).phase, 'blocked');
+    assert.equal((await state()).count, 0);
+    assert.equal((await state()).pictureCount, 0);
+    assert.equal(handle.closed, true);
+    await assert.rejects(post('review', { id }), /changed/);
+    await post('discard', { id });
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('registration during route lookup prevents any upload, reservation or retained evidence', async t => {
+  for (const mode of ['hybrid', 'cloud']) {
+    let count = 0;
+    const { start, post, state, redactor, calls, reservations } = harness(t, {
+      getEffectiveSettings: async () => {
+        if (++count === 2) redactor.registerSecret('fixture', 'Amber Marble');
+        return {};
+      },
+    });
+    const { handle, id } = await start('window', { mode });
+    if (mode === 'cloud') handle.frame(['Export PDF'], { jpeg:'/9j/AAAA', audit:'Export PDF\nAmber Marble' });
+    else handle.frame(['Amber Marble']);
+    handle.phase('review');
+    const review = await post('review', { id });
+    await assert.rejects(post('analyze', { id, selected:[0], consent:true, route:review.route }), /denied/);
+    assert.equal(calls.length, 0);
+    assert.equal(reservations.length, 0);
+    assert.equal((await state()).phase, 'blocked');
+    assert.equal((await state()).count, 0);
+    assert.equal((await state()).pictureCount, 0);
+  }
+});
+
+test('window context and edited notes honor exclusions and credentials added after approval', async t => {
+  const { start, post, redactor, f } = harness(t);
+  const win = await start('window', { exclusions:['private lab'] });
+  await assert.rejects(post('note', { id:win.id, note:'Use Private Lab' }), /input/);
+  await post('discard', { id:win.id });
+  const { handle, id } = await start('snapshot', { exclusions:['private lab'] });
+  handle.frame(['Search']); handle.phase('review', 'snapshot');
+  const input = { id, destination:'chat', localOnly:false, cloudConsent:true };
+  await assert.rejects(post('share', { ...input, prompt:'Use Private Lab' }), /input/);
+  const prompt = 'Search for Amber Marble';
+  const { shareId } = await post('share', { ...input, prompt });
+  redactor.registerSecret('fixture', 'Amber Marble');
+  assert.throws(() => f.authorizeShare({ botId, body:{ shareId, prompt } }), /denied/);
+  redactor.unregisterSecret('fixture');
+  assert.throws(() => f.authorizeShare({ botId, body:{ shareId, prompt } }), /denied/);
+});
+
+test('discard from the native review cancels a running analysis and releases all previews', async t => {
+  const started = Promise.withResolvers(), answer = Promise.withResolvers();
+  const { start, post, state, calls } = harness(t, { answer:async () => {
+    started.resolve();
+    return answer.promise;
+  } });
+  const { handle, id } = await start('window', { mode:'cloud' });
+  handle.frame(['Export PDF'], { jpeg:'/9j/AAAA', audit:'Export PDF' });
+  handle.phase('review');
+  const pending = post('analyze', { id, route:'fixture/review', selected:[0], consent:true });
+  await started.promise;
+  handle.emit({ kind:'discard' });
+  assert.equal(handle.closed, true);
+  assert.equal(await state(), null);
+  assert.equal(calls[0].signal.aborted, true);
+  answer.resolve({ text:'["Spurious note"]' });
+  await assert.rejects(pending);
+  await assert.rejects(post('review', { id }), /changed/);
 });

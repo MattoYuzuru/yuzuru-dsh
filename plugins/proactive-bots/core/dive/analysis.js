@@ -20,8 +20,10 @@ export async function analysisRoute(services, bot, mode) {
 
 // All inputs are snapshots of a frozen review. No jobs, chat history, memory,
 // browser actions, fallback route, assistant tools or hidden screenshots.
-export async function analyze(services, bot, session, selected, confirmation, signal) {
+export async function analyze(services, bot, session, selected, confirmation, signal, reviewable) {
   const details = await analysisRoute(services, bot, session.mode);
+  signal.throwIfAborted();
+  reviewable(session);
   if (!details || confirmation !== details.label) throw new PolicyDeniedError('dive_route');
   const { policy, route } = details;
   const evidence = selected.map(index => {
@@ -29,7 +31,7 @@ export async function analyze(services, bot, session, selected, confirmation, si
     return { kind: event.kind, app: event.app, labels: event.labels, note: event.note, picture: session.pictures.has(index) };
   });
   const pictures = session.mode === 'cloud' ? selected.filter(i => session.pictures.has(i)).map(i => ({
-    type: 'image', data: session.pictures.get(i), mediaType: 'image/jpeg', mimeType: 'image/jpeg',
+    type: 'image', data: session.pictures.get(i).jpeg, mediaType: 'image/jpeg', mimeType: 'image/jpeg',
   })) : [];
   const userText = JSON.stringify(evidence);
   if (selected.length > 24 || userText.length > 18000 || (session.mode === 'cloud' && !pictures.length)) {

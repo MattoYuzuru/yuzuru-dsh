@@ -57,6 +57,24 @@ enum FixtureFailure: Error { case writer, buffer, privacy, missing }
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        // Fixture metadata only. Never enumerate running applications.
+        let allowed = Guardrail.allowsScope(singleWindow: true, count: 1, multiple: false) &&
+            Guardrail.allowsScope(singleWindow: false, count: 6, multiple: true) &&
+            Guardrail.allowsApp(bundle: "test.reports", name: "Reports", title: "Inventory", exclusions: [])
+        let forbidden = [
+            Guardrail.allowsScope(singleWindow: false, count: 1, multiple: false),
+            Guardrail.allowsScope(singleWindow: true, count: 2, multiple: false),
+            Guardrail.allowsScope(singleWindow: false, count: 0, multiple: true),
+            Guardrail.allowsScope(singleWindow: false, count: 7, multiple: true),
+            Guardrail.allowsApp(bundle: " ", name: "Reports", title: "Inventory", exclusions: []),
+            Guardrail.allowsApp(bundle: "com.apple.MAIL", name: "Inbox", title: nil, exclusions: []),
+            Guardrail.allowsApp(bundle: "com.apple.Safari", name: "Safari", title: nil, exclusions: []),
+            Guardrail.allowsApp(bundle: "com.google.Chrome", name: "Browser", title: " ", exclusions: []),
+            Guardrail.allowsApp(bundle: "com.apple.Safari", name: "Safari", title: "Private Window", exclusions: []),
+            Guardrail.allowsApp(bundle: "test.reports", name: "Reports", title: "Inventory", exclusions: ["reports"]),
+            Guardrail.allowsApp(bundle: "test.reports", name: "Reports", title: "Payroll", exclusions: ["payroll"]),
+        ]
+        guard allowed && !forbidden.contains(true) else { throw FixtureFailure.privacy }
         let dir = URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:dir) }
@@ -79,7 +97,7 @@ enum FixtureFailure: Error { case writer, buffer, privacy, missing }
         } catch AnalysisError.sensitive { blocked = true }
         guard !leaked && blocked else { throw FixtureFailure.privacy }
         guard samples.count == captions.count else { throw FixtureFailure.missing }
-        let output:[String:Any] = ["frames":samples, "privateScreenBlocked":blocked, "samplingMs":Int(last.timeIntervalSince(start) * 1000)]
+        let output:[String:Any] = ["frames":samples, "privateScreenBlocked":blocked, "forbiddenCases":forbidden.count, "samplingMs":Int(last.timeIntervalSince(start) * 1000)]
         let result = try JSONSerialization.data(withJSONObject:output)
         FileHandle.standardOutput.write(result)
     }

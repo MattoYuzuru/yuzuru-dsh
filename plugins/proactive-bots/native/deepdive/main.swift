@@ -21,7 +21,7 @@ func send(_ message: [String: Any]) {
     private var previous: [String] = []
     private var exclusions: [String] = []
     private var configured = false
-    private var mode = "local"
+    private var mode: String { state.mode }
     private var lastTimer = -1
     private var screenWasActive = false
     private var multiple = false
@@ -31,13 +31,20 @@ func send(_ message: [String: Any]) {
     private var pendingMark = false
     private let standalone: Bool
 
-    init(standalone: Bool) { self.standalone = standalone }
+    private let exercise: Exercise?
+
+    init(standalone: Bool, exercise: Exercise.Document?) {
+        self.standalone = standalone
+        self.exercise = exercise.map { Exercise($0) }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         island.view.action = { [weak self] cmd in self?.command(["cmd":cmd]) }
-        NotificationCenter.default.addObserver(self, selector: #selector(reflow), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleep), name: event, object: nil)
+        if exercise == nil {
+            NotificationCenter.default.addObserver(self, selector: #selector(reflow), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+                NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleep), name: event, object: nil)
+            }
         }
         let timer = Timer(timeInterval: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.5 : 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -64,7 +71,7 @@ func send(_ message: [String: Any]) {
         }
     }
 
-    @objc func reflow() { if configured { island.present(state) } }
+    @objc func reflow() { if configured && exercise == nil { island.present(state) } }
     @objc func sleep() {
         if standalone { NSApp.terminate(nil) }
         else if state.busy { finish("idle", "sleep") }
@@ -73,7 +80,7 @@ func send(_ message: [String: Any]) {
 
     private func push(_ reason: String = "") {
         if !standalone {
-            let suggestions = state.phase == "review" && mode == "local" && state.source != "snapshot" && LocalSuggestion.supported(state.language)
+            let suggestions = exercise == nil && state.phase == "review" && mode == "local" && state.source != "snapshot" && LocalSuggestion.supported(state.language)
             send(["kind":"state", "phase":state.phase, "source":state.source, "count":state.count,
                   "manual":state.manual, "reason":reason, "seconds":state.seconds, "onDevice":suggestions])
         }
@@ -118,7 +125,7 @@ func send(_ message: [String: Any]) {
             finish(state.count > 0 ? "review" : "idle", "timeout")
             return
         }
-        if state.phase != "picking" && !island.panel.isVisible { finish("idle", "hidden"); return }
+        if exercise == nil && state.phase != "picking" && !island.panel.isVisible { finish("idle", "hidden"); return }
         if elapsed != lastTimer {
             state.seconds = elapsed
             if let workingSince, Date().timeIntervalSince(workingSince) >= 1.5 {
@@ -127,7 +134,12 @@ func send(_ message: [String: Any]) {
             lastTimer = elapsed
             reflow()
         }
-        guard state.live, state.source == "window", let filter else { return }
+        guard state.live, state.source == "window" else { return }
+        if exercise != nil {
+            if !state.manual && job == nil && Date() >= nextSample { sample(mark: false) }
+            return
+        }
+        guard let filter else { return }
         // Suspend automatic observations as soon as the user switches applications.
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if !state.manual && !filter.includedWindows.contains(where: { $0.owningApplication?.processID == foreground }) {
@@ -163,7 +175,7 @@ func send(_ message: [String: Any]) {
             state.language = data["language"] as? String == "en" ? "en" : "ru"
             state.palette = data["palette"] as? String ?? "sapphire"
             state.style = data["style"] as? String ?? "whale"
-            mode = (data["mode"] as? String) ?? "local"
+            state.mode = (data["mode"] as? String) ?? "local"
             exclusions = Array(((data["exclusions"] as? [String]) ?? []).prefix(16))
             configured = true
             island.expanded = true
@@ -173,7 +185,10 @@ func send(_ message: [String: Any]) {
         guard configured else { return }
         switch cmd {
         case "toggle": island.expanded.toggle(); reflow()
-        case "discard": finish("idle")
+        case "discard":
+            guard state.phase == "review" else { return }
+            send(["kind":"discard"])
+            finish("idle")
         case "mark":
             guard state.live, state.source == "window" else { return }
             if job == nil { sample(mark: true) } else { pendingMark = true }
@@ -182,7 +197,7 @@ func send(_ message: [String: Any]) {
             state.count += 1
             if state.count >= 120 { finish("review", "limit") } else { reflow() }
         case "suggest":
-            guard state.phase == "review", mode == "local", state.source != "snapshot",
+            guard exercise == nil, state.phase == "review", mode == "local", state.source != "snapshot",
                   let request = data["request"] as? String, let text = data["evidence"] as? String,
                   text.utf8.count <= 5600 else { return }
             job?.cancel()
@@ -194,7 +209,7 @@ func send(_ message: [String: Any]) {
             }
         case "pause": pause()
         case "resume":
-            guard state.phase == "paused", filter != nil else { return }
+            guard state.phase == "paused", filter != nil || exercise != nil else { return }
             state.phase = "recording"
             screenWasActive = false
             graceUntil = Date().addingTimeInterval(6)
@@ -235,6 +250,13 @@ func send(_ message: [String: Any]) {
         island.expanded = true
         push()
         let token = generation
+        if exercise != nil {
+            guard source == "window" || source == "snapshot" else { finish("failed", "video"); return }
+            state.phase = "recording"
+            push()
+            if source == "snapshot" { sample(mark: true) }
+            return
+        }
         if source == "video" {
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.quickTimeMovie, .mpeg4Movie, .movie]
@@ -268,20 +290,31 @@ func send(_ message: [String: Any]) {
     }
 
     private func sample(mark: Bool) {
-        guard let filter, job == nil, state.live else { return }
+        guard job == nil, state.live else { return }
         let token = generation
-        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let owner = filter.includedWindows.first { $0.owningApplication?.processID == foreground }
-        let app = (owner ?? filter.includedWindows.first)?.owningApplication?.applicationName ?? "App"
+        let filter = self.filter
+        let app: String
+        if let filter, exercise == nil {
+            let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let owner = filter.includedWindows.first { $0.owningApplication?.processID == foreground }
+            app = (owner ?? filter.includedWindows.first)?.owningApplication?.applicationName ?? "App"
+        } else if exercise != nil { app = "Reports" }
+        else { return }
         let time = Int(Date().timeIntervalSince(started) * 1000)
         nextSample = Date().addingTimeInterval(2)
         workingSince = Date()
         job = Task {
             do {
-                let frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: mode == "cloud" && state.source != "snapshot", multiple: multiple)
+                let picture = mode == "cloud" && state.source != "snapshot"
+                let frame: Sample
+                if let exercise {
+                    frame = try await VisionAnalysis.inspect(exercise.image(), exclusions: exclusions, picture: picture)
+                } else if let filter {
+                    frame = try await VisionAnalysis.capture(filter, exclusions: exclusions, picture: picture, multiple: multiple)
+                } else { return }
                 guard token == generation else { return }
                 job = nil
-                guard Guardrail.allows(filter, exclusions: exclusions, multiple: multiple) else { finish("blocked", "private"); return }
+                if let filter, !Guardrail.allows(filter, exclusions: exclusions, multiple: multiple) { finish("blocked", "private"); return }
                 accept(frame, app: app, atMs: time, mark: mark)
                 if state.source == "snapshot" { finish(state.count > 0 ? "review" : "idle", state.count > 0 ? "" : "empty") }
                 else if pendingMark { pendingMark = false; sample(mark: true) }
@@ -325,7 +358,10 @@ func send(_ message: [String: Any]) {
         let labels = Array((mark ? frame.labels : fresh).prefix(state.source == "snapshot" ? 36 : 14))
         if labels.isEmpty && state.source == "snapshot" { return }
         var event: [String:Any] = ["kind":"frame", "marked":mark, "atMs":atMs, "app":String(app.prefix(56)), "labels":labels]
-        if let jpeg = frame.jpeg { event["jpeg"] = jpeg }
+        if let jpeg = frame.jpeg, let audit = frame.audit {
+            event["jpeg"] = jpeg
+            event["audit"] = audit
+        }
         send(event)
         state.count += 1
         if state.count >= 120 { finish("review", "limit") } else { reflow() }
@@ -358,6 +394,13 @@ if arguments.contains("--self-test") {
     send(["kind":"test","artwork":artwork,"ocr":ocr,"privacy":privacy])
     exit(artwork && ocr && privacy ? 0 : 1)
 }
-let coordinator = MainActor.assumeIsolated { Coordinator(standalone: !arguments.contains("--bridge")) }
+let exercise: Exercise.Document?
+if arguments.contains("--exercise") {
+    guard arguments.count == 3, arguments[1] == "--exercise", let choice = Exercise.Document(rawValue: arguments[2]) else { exit(64) }
+    exercise = choice
+} else { exercise = nil }
+let coordinator = MainActor.assumeIsolated {
+    Coordinator(standalone: exercise == nil && !arguments.contains("--bridge"), exercise: exercise)
+}
 app.delegate = coordinator
 app.run()

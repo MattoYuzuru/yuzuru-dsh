@@ -105,36 +105,57 @@ export function createFeature(services = {}, overrides = {}) {
     s.release = services.killSwitch?.registerActuatorRelease?.('deepdive:' + s.id, () => stop(s), { botId: s.botId });
     expire(s, s.source === 'demo' ? 600000 : 3600000);
   }
+  function privateText(text, exclusions) {
+    if (typeof text !== 'string') return true;
+    const clean = text.normalize('NFKC').replace(/\s+/gu, ' ');
+    return sensitive.test(clean) || exclusions.some(word => clean.toLowerCase().includes(word.normalize('NFKC').toLowerCase())) ||
+      !!(services.redactor && (services.redactor.scrubString(text) !== text || services.redactor.scrubString(clean) !== clean));
+  }
+  function block(s) {
+    s.phase = 'blocked';
+    s.reason = 'private';
+    erase(s);
+    s.bridge?.close();
+    s.bridge = null;
+  }
+  function privatePicture(s, audit) {
+    // All OCR candidates travel on the private pipe, only for images. Summary
+    // labels alone omit repeated rows, low-confidence text and clipped lines.
+    if (typeof audit !== 'string' || Buffer.byteLength(audit) > 16000 || !audit.trim()) return true;
+    return privateText(audit, s.exclusions) || !safeText(audit.replace(/[\r\n]+/g, ' '), 16000, services.redactor);
+  }
+  function reviewable(s) {
+    check(s);
+    if (s.phase !== 'review') throw conflict();
+    // Credentials can rotate between the capture, route lookup and consent.
+    for (const [index, event] of s.events.entries()) {
+      if ([event.app, event.note ?? '', ...event.labels].some(text => privateText(text, s.exclusions)) ||
+          (s.pictures.has(index) && privatePicture(s, s.pictures.get(index).audit))) {
+        block(s);
+        throw denied();
+      }
+    }
+  }
   function frame(s, msg) {
     if (s.phase !== 'recording' || s.events.length >= 120 || !Array.isArray(msg.labels) || msg.labels.length > 48) return;
     const values = [msg.app, ...msg.labels];
-    // Fail closed on sensitive evidence, including previews whose OCR had to
-    // be redacted. Never forward a partially scrubbed picture.
+    const picture = s.mode === 'cloud' && s.source !== 'snapshot' && msg.jpeg != null;
     const blocked = values.some(value => typeof value !== 'string' || value.length > 96 ||
-      sensitive.test(value) || s.exclusions.some(word => value.toLowerCase().includes(word.toLowerCase())) ||
-      (services.redactor && services.redactor.scrubString(value) !== value) ||
-      (s.mode === 'cloud' && !safeText(value, 96, services.redactor)));
-    if (blocked) {
-      s.phase = 'blocked';
-      s.reason = 'private';
-      erase(s);
-      s.bridge?.close();
-      s.bridge = null;
-      return;
-    }
+      privateText(value, s.exclusions) || (s.mode === 'cloud' && !safeText(value, 96, services.redactor)));
+    if (blocked || (picture && privatePicture(s, msg.audit))) return block(s);
     const app = safeText(msg.app, 64, services.redactor);
     if (!app) return;
     const labels = msg.labels.map(value => safeText(value, 96, services.redactor)).filter(Boolean);
     const index = s.events.length;
     s.events.push({ kind: msg.marked === true ? 'mark' : 'frame', atMs: Math.max(0, Math.min(900000, Number(msg.atMs) || 0)), app, labels });
-    if (s.mode === 'cloud' && s.source !== 'snapshot' && labels.length && typeof msg.jpeg === 'string' &&
+    if (picture && labels.length && typeof msg.jpeg === 'string' &&
         msg.jpeg.length < 580000 && /^\/9j\/[a-zA-Z0-9+/]+=*$/.test(msg.jpeg)) {
       if (s.pictures.size === 6) {
         const keys = [...s.pictures.keys()];
         const drop = keys.slice(1).find(i => s.events[i].kind !== 'mark') ?? keys[1];
         s.pictures.delete(drop);
       }
-      s.pictures.set(index, msg.jpeg);
+      s.pictures.set(index, { jpeg: msg.jpeg, audit: msg.audit });
     }
     if (s.events.length >= 120) s.bridge?.send({ cmd: 'stop' });
   }
@@ -164,8 +185,9 @@ export function createFeature(services = {}, overrides = {}) {
     });
   }
   function receive(s, msg) {
-    if (!isCurrent(s)) return;
+    if (!isCurrent(s) || (s.phase === 'blocked' && !s.bridge)) return;
     if (s.phase === 'review') {
+      if (msg?.kind === 'discard') return stop(s);
       if (msg?.kind === 'suggestions' && s.pending && msg.request === s.pending.request) s.pending.finish(msg.notes);
       return;
     }
@@ -245,7 +267,7 @@ export function createFeature(services = {}, overrides = {}) {
     const { destination, localOnly } = body;
     if (typeof localOnly !== 'boolean' || (destination === 'voice' && localOnly) || (!localOnly && body.cloudConsent !== true)) throw denied();
     const prompt = body.prompt;
-    if (typeof prompt !== 'string' || prompt.length > 1500 || !prompt.trim() || sensitive.test(prompt) ||
+    if (typeof prompt !== 'string' || prompt.length > 1500 || !prompt.trim() || privateText(prompt, s.exclusions) ||
       !safeText(prompt.replace(/[\r\n]/g, ' '), 1500, services.redactor)) throw invalid();
     const shareId = randomUUID();
     const botId = s.botId;
@@ -263,7 +285,7 @@ export function createFeature(services = {}, overrides = {}) {
       if (!match) throw denied();
       revoke(body.shareId);
       if (paused(botId) || match.botId !== botId || match.destination !== destination ||
-          match.expiresAt <= now() || match.prompt !== body.prompt) throw denied();
+          match.expiresAt <= now() || match.prompt !== body.prompt || privateText(match.prompt, [])) throw denied();
       return { localOnly: match.localOnly };
     },
     async recall(args) { return !paused(args?.botId) ? learning.recall(args) : ''; },
@@ -292,19 +314,19 @@ export function createFeature(services = {}, overrides = {}) {
       check(s);
       if (action === 'note' && (s.phase === 'recording' || s.phase === 'paused') && s.source === 'window') {
         const note = safeText(body.note, 300, services.redactor);
-        if (!note || sensitive.test(note) || s.events.length >= 120) throw invalid();
+        if (!note || privateText(note, s.exclusions) || s.events.length >= 120) throw invalid();
         s.events.push({ kind: 'note', atMs: now() - s.startedAt, note, labels: [], app: '' });
         s.bridge?.send({ cmd: 'note' });
         if (s.events.length >= 120) s.bridge?.send({ cmd: 'stop' });
         return metadata();
       }
-      if (s.phase !== 'review') throw conflict();
+      reviewable(s);
       if (action === 'review') {
         const details = await analysisRoute(services, bot, s.mode);
-        check(s);
+        reviewable(s);
         return {
           ...metadata(), route: details?.label ?? null, onDevice: !!s.onDevice && !!s.bridge,
-          events: s.events.map((e, i) => ({ ...e, labels: [...e.labels], ...(s.pictures.has(i) ? { jpeg: s.pictures.get(i) } : {}) })),
+          events: s.events.map((e, i) => ({ ...e, labels: [...e.labels], ...(s.pictures.has(i) ? { jpeg: s.pictures.get(i).jpeg } : {}) })),
         };
       }
       if (action === 'share') return grantShare(s, body);
@@ -317,8 +339,8 @@ export function createFeature(services = {}, overrides = {}) {
         try {
           const deadline = AbortSignal.any([bound, AbortSignal.timeout(90000)]);
           const result = s.mode === 'local' ? await suggest(s, selected, deadline)
-            : await analyze(services, bot, s, selected, body.route, deadline);
-          check(s);
+            : await analyze(services, bot, s, selected, body.route, deadline, reviewable);
+          reviewable(s);
           return result;
         } finally { s.analyzing = false; }
       }
@@ -328,7 +350,7 @@ export function createFeature(services = {}, overrides = {}) {
         const events = selected.map(i => s.events[i]);
         for (const raw of notes) {
           const note = safeText(raw, 300, services.redactor);
-          if (!note || sensitive.test(note)) throw invalid();
+          if (!note || privateText(note, s.exclusions)) throw invalid();
           events.push({ kind: 'note', app: '', labels: [], note, atMs: now() - s.startedAt });
         }
         s.saving = true;

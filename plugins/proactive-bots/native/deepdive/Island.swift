@@ -38,6 +38,7 @@ struct IslandState {
     var seconds = 0
     var message = ""
     var demo = false
+    var mode = "local"
     var busy: Bool { ["recording", "paused", "picking"].contains(phase) }
     var live: Bool { phase == "recording" }
     func t(_ en: String, _ ru: String) -> String { language == "ru" ? ru : en }
@@ -70,7 +71,9 @@ struct IslandState {
         case "recording", "paused":
             let caption = source == "video" ? t("Video", "Видео") :
                 source == "snapshot" ? t("Window", "Окно") : manual ? t("Mark each step", "Отмечайте шаги") : t("Window changes", "Изменения окна")
-            return caption + "  ·  " + t("Steps", "Шагов") + "  \(count)"
+            let scope = mode == "cloud" ? t("Frames on Mac", "Кадры на Mac") :
+                mode == "hybrid" ? t("Text only", "Только текст") : caption
+            return scope + "  ·  " + t("Steps", "Шагов") + "  \(count)"
         case "review": return t("Open DeepDive in Dots settings", "Настройки → DeepDive")
         case "blocked": return t("Excluded by privacy rules", "Сработал фильтр приватности")
         case "failed": return t("Check sharing access and try again", "Проверьте доступ и повторите")
@@ -226,7 +229,9 @@ final class IslandView: NSView {
             add("stop", t("Stop", "Стоп"), "stop.fill", row(width - 18 - stopWidth, stopWidth), pink)
         } else {
             if state.phase == "review" {
-                add("toggle", t("Collapse", "Свернуть"), "chevron.up", row(18, width - 80), mint, solid: true)
+                add("toggle", t("Collapse", "Свернуть"), "chevron.up", row(18, width - 218), mint, solid: true)
+                add("discard", t("Discard", "Удалить"), "trash", row(width - 192, 130), pink,
+                    hint: t("Discard this recording", "Удалить эту запись"))
             } else {
                 add("window", t("Show steps", "Показать шаги"), "macwindow", row(18, width - 194), sky, solid: true)
                 add("video", t("Video", "Видео"), "film", row(width - 168, 106))
