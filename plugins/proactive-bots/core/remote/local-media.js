@@ -1,7 +1,5 @@
-import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { mkdtemp, open, rm, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { decodeNoteAudio } from './shared/video-frames.js';
 import path from 'node:path';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { API_ROUTES, sniffRasterImageMime } from '../transport/http-controller.js';
@@ -42,55 +40,13 @@ function audioFormat({ kind, bytes, mime, duration }) {
   throw new LocalFailure('media');
 }
 
-// A seekable descriptor works for regular MP4 files with the index at the end.
-// Unlink before writing private data. No filename, protocol or option from chat
-// reaches the decoder; in particular, it cannot fetch playlists or MOV drefs.
 async function decodeAudio(bytes, format, signal) {
-  const binary = decoderPath();
-  if (!binary) throw new LocalFailure('transcription');
-  const dir = await mkdtemp(path.join(tmpdir(), 'dots-note-'));
-  let writer, reader;
+  const ffmpegPath = decoderPath();
+  if (!ffmpegPath) throw new LocalFailure('transcription');
   try {
-    const file = path.join(dir, 'input');
-    writer = await open(file, 'wx', 0o600);
-    reader = await open(file, 'r');
-    await unlink(file);
-    await writer.writeFile(bytes, { signal });
-    signal.throwIfAborted();
-    const timeout = AbortSignal.timeout(20_000);
-    const opts = format === 'mov'
-      ? ['-enable_drefs', '0', '-use_absolute_path', '0', '-codec_whitelist', 'aac,opus,libopus']
-      : ['-codec_whitelist', 'opus,libopus'];
-    return await new Promise((resolve, reject) => {
-      const child = spawn(binary, [
-        '-nostdin', '-hide_banner', '-v', 'error', '-xerror', '-max_alloc', '33554432',
-        '-threads', '1', '-max_streams', '8', '-protocol_whitelist', 'fd', '-f', format, ...opts, '-i', 'fd:',
-        '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1',
-      ], {
-        cwd: dir, env: {}, stdio: [reader.fd, 'pipe', 'ignore'], windowsHide: true,
-        signal: AbortSignal.any([signal, timeout]), killSignal: 'SIGKILL',
-      });
-      const chunks = [];
-      let size = 0;
-      let failed = false;
-      child.once('error', () => { failed = true; });
-      child.stdout.once('error', () => { failed = true; child.kill('SIGKILL'); });
-      child.stdout.on('data', chunk => {
-        size += chunk.length;
-        if (size > PCM_RATE * MAX_SECONDS) {
-          failed = true;
-          child.kill('SIGKILL');
-        } else chunks.push(chunk);
-      });
-      child.once('close', code => {
-        if (timeout.aborted) return reject(new LocalFailure('timeout'));
-        if (failed || code !== 0 || !size || size % 2) return reject(new LocalFailure('media'));
-        resolve(Buffer.concat(chunks, size));
-      });
-    });
-  } finally {
-    await Promise.allSettled([reader?.close(), writer?.close()]);
-    await rm(dir, { recursive: true, force: true });
+    return await decodeNoteAudio({ bytes, format, signal, ffmpegPath });
+  } catch (error) {
+    throw new LocalFailure(error?.code === 'timeout' ? 'timeout' : 'media');
   }
 }
 

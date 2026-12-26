@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProactiveBotsRuntime } from '../index.js';
 import { createLocalAdapter } from '../core/remote/local.js';
+import { extractFrames } from '../core/remote/shared/video-frames.js';
 import { decoderPath } from '../core/remote/local-media.js';
 
 const botId = 'bot_prime';
@@ -52,7 +53,7 @@ async function note(t, video = false, seconds = 1) {
   const output = join(dir, video ? 'test.mp4' : 'test.ogg');
   execFileSync(ffmpeg, [
     '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=250:d=' + seconds,
-    ...(video ? ['-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=' + seconds, '-c:v', 'mpeg4', '-c:a', 'aac']
+    ...(video ? ['-f', 'lavfi', '-i', 'testsrc=size=720x720:d=' + seconds, '-c:v', 'mpeg4', '-c:a', 'aac']
       : ['-c:a', 'libopus']), output,
   ], { env: {}, timeout: 15000 });
   return { kind: video ? 'video_note' : 'voice', duration: seconds, mime: video ? 'video/mp4' : 'audio/ogg', bytes: await readFile(output) };
@@ -330,4 +331,22 @@ test('a missing DSH LLM service does not advertise an offline reference catalog'
   const { adapter } = await fixture(t, { ctx: { llm: null } });
   assert.equal((await adapter.describe()).modelId, '');
   await assert.rejects(adapter.ask({ ...selected, text: 'Привет' }), { code: 'unavailable' });
+});
+
+test('shared frame extractor emits only two small, distinct JPEGs from a real MP4', withDecoder, async t => {
+  const { bytes, duration } = await note(t, true);
+  const frames = await extractFrames({ bytes, duration, ffmpegPath: ffmpeg });
+  assert.equal(frames.length, 2);
+  assert.notDeepEqual(frames[0], frames[1]);
+  for (const frame of frames) {
+    assert.equal(frame.readUInt16BE(0), 0xffd8);
+    assert.equal(frame.readUInt16BE(frame.length - 2), 0xffd9);
+    assert.ok(frame.length <= 512 * 1024);
+    const start = frame.indexOf(Buffer.from([0xff, 0xc0]));
+    assert.ok(start > 0);
+    assert.equal(frame.readUInt16BE(start + 5), 640);
+    assert.equal(frame.readUInt16BE(start + 7), 640);
+  }
+  await assert.rejects(extractFrames({ bytes, ffmpegPath: ffmpeg, signal: AbortSignal.abort() }), { code: 'timeout' });
+  await assert.rejects(extractFrames({ bytes: Buffer.from('#EXTM3U\nfile:///invalid'), ffmpegPath: ffmpeg }), { code: 'media' });
 });
