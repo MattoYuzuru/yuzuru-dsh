@@ -305,7 +305,6 @@ window.__ModuleLoader__.load({
     const BREVITY_MODES = Object.freeze(['concise', 'balanced', 'detailed']);
     const TONE_MODES = Object.freeze(['warm', 'direct', 'playful', 'calm']);
     const FONT_SIZE_PRESETS = Object.freeze(['auto', '13', '15', '16', '18']);
-    const ONBOARDING_NAME_CHIPS = Object.freeze(['Nautilus', 'Kaito', 'Orca', 'Mira', 'Fin', 'Луна', 'Кит']);
 
     const DEFAULT_TTS_ENGINES = Object.freeze([
       // Display fallback catalog; the host `/call/engines` response overrides it (zero-cost browser fallback first).
@@ -346,39 +345,39 @@ window.__ModuleLoader__.load({
     const en = {
       "_lang": "en",
       "plugin.title": "Dots",
-      "plugin.subtitle": "Proactive Agents",
+      "plugin.subtitle": "Personal assistants",
       "sidebar.label": "Dots",
-      "sidebar.pauseAll": "Pause All (Kill)",
-      "sidebar.resumeAll": "Resume Fleet",
-      "sidebar.newBot": "New Bot",
-      "sidebar.prime": "Prime · Orchestrator",
-      "sidebar.primeHint": "Ask to create or tune bots",
-      "sidebar.specialists": "Specialist Bots",
-      "sidebar.workspaces": "Fleet Views",
-      "sidebar.noSpecialists": "No specialist bots yet — launch one from templates or create your first companion.",
-      "sidebar.live": "Live",
+      "sidebar.pauseAll": "Pause all bots",
+      "sidebar.resumeAll": "Resume all bots",
+      "sidebar.newBot": "New bot",
+      "sidebar.prime": "Prime · Main assistant",
+      "sidebar.primeHint": "Create or edit bots",
+      "sidebar.specialists": "Other bots",
+      "sidebar.workspaces": "Overview",
+      "sidebar.noSpecialists": "Create a bot from scratch or choose a template.",
+      "sidebar.live": "Online",
       "sidebar.offline": "Offline",
-      "shortcut.label": "Open Dots Studio",
-      "workspace.inbox": "Inbox & Feed",
+      "shortcut.label": "Open Dots",
+      "workspace.inbox": "Inbox",
       "workspace.approvals": "Approvals",
-      "workspace.lifeGraph": "Life Graph",
-      "workspace.cloud": "Cloud Bridge & Sync",
-      "workspace.audit": "Audit & CashGuard",
-      "workspace.templates": "Templates Gallery",
-      "tabs.chatFeed": "Chat & Feed",
-      "tabs.missionsRuns": "Missions & Runs",
-      "tabs.memory": "Bot Memory",
-      "tabs.configPerms": "Config & Perms",
+      "workspace.lifeGraph": "Shared memory",
+      "workspace.cloud": "Cloud sync",
+      "workspace.audit": "Activity and costs",
+      "workspace.templates": "Templates",
+      "tabs.chatFeed": "Chat",
+      "tabs.missionsRuns": "Tasks and runs",
+      "tabs.memory": "Memory",
+      "tabs.configPerms": "Settings and permissions",
       "actions.call": "Call",
-      "actions.runNow": "Run Now",
-      "actions.dryRun": "Dry-Run",
+      "actions.runNow": "Run now",
+      "actions.dryRun": "Test run",
       "actions.pause": "Pause",
-      "actions.resume": "Start",
-      "actions.clone": "Clone",
+      "actions.resume": "Resume",
+      "actions.clone": "Duplicate",
       "actions.archive": "Archive",
       "actions.delete": "Delete",
       "actions.save": "Save",
-      "actions.discard": "Discard",
+      "actions.discard": "Discard changes",
       "actions.cancel": "Cancel",
       "actions.close": "Close",
       "actions.create": "Create",
@@ -386,369 +385,371 @@ window.__ModuleLoader__.load({
       "actions.refresh": "Refresh",
       "actions.send": "Send",
       "actions.stop": "Stop",
-      "actions.approveOnce": "Approve Once",
+      "actions.approveOnce": "Allow once",
       "actions.reject": "Reject",
       "actions.snooze": "Snooze",
-      "actions.acted": "Acted",
+      "actions.acted": "Done",
       "actions.dismiss": "Dismiss",
-      "actions.never": "Never like this",
-      "actions.confirmMemory": "Confirm Fact",
-      "actions.forgetMemory": "Forget (HardForget)",
+      "actions.never": "Stop these updates",
+      "actions.confirmMemory": "Confirm",
+      "actions.forgetMemory": "Forget",
       "actions.retractMemory": "Retract",
-      "actions.rollbackDream": "Rollback Snapshot",
-      "actions.syncNow": "Sync Now",
+      "actions.rollbackDream": "Restore this version",
+      "actions.syncNow": "Sync now",
       "actions.openStudio": "Open Dots",
       "status.active": "Active",
       "status.paused": "Paused",
       "status.draft": "Draft",
-      "status.error_backoff": "Backoff",
+      "status.error_backoff": "Waiting to retry",
       "status.archived": "Archived",
-      "horizon.H0_reactive": "H0 · Reactive",
-      "horizon.H1_watcher": "H1 · Tactical Watcher",
-      "horizon.H2_daily": "H2 · Daily Cadence",
-      "horizon.H3_mission": "H3 · Long-Running Mission",
-      "horizon.H4_evergreen": "H4 · Evergreen Goal",
-      "horizon.short.H0_reactive": "H0",
-      "horizon.short.H1_watcher": "H1",
-      "horizon.short.H2_daily": "H2",
-      "horizon.short.H3_mission": "H3",
-      "horizon.short.H4_evergreen": "H4",
-      "initiative.I0": "I0 · Silent",
-      "initiative.I1": "I1 · Ambient Feed",
-      "initiative.I2": "I2 · Digest Queue",
-      "initiative.I3": "I3 · Active Ping",
-      "initiative.I4": "I4 · Urgent Interrupt",
-      "risk.L0": "L0 · Observe",
-      "risk.L1": "L1 · Internal State",
-      "risk.L2": "L2 · Reversible External",
-      "risk.L3": "L3 · Broad External / Actuation",
-      "risk.L4": "L4 · Irreversible / Security (Always Ask)",
-      "autonomy.autonomous": "Autonomous",
-      "autonomy.ask_first": "Ask First",
-      "autonomy.dry_run": "Dry-Run",
-      "autonomy.l4Locked": "Locked to Ask First (Hard Security Invariant)",
-      "memory.T0_USER_EXPLICIT": "T0 · User Explicit",
-      "memory.T1_VERIFIED_LOCAL": "T1 · Verified Local",
-      "memory.T2_PROPOSED": "T2 · Proposed (Quarantined)",
-      "memory.T2_CONFIRMED": "T2 · Confirmed",
-      "memory.T3_EXTERNAL_UNTRUSTED": "T3 · External Untrusted",
-      "memory.tainted": "External Taint (T3)",
-      "billing.free_only": "Local Free Only",
-      "billing.subscription_first": "Subscription First ($0 Marginal)",
-      "billing.budget_cash_allowed": "Budget Cash Fallback Allowed",
+      "horizon.H0_reactive": "On request",
+      "horizon.H1_watcher": "Watch for changes",
+      "horizon.H2_daily": "Every day",
+      "horizon.H3_mission": "Multi-step task",
+      "horizon.H4_evergreen": "Ongoing goal",
+      "horizon.short.H0_reactive": "On demand",
+      "horizon.short.H1_watcher": "Watching",
+      "horizon.short.H2_daily": "Daily",
+      "horizon.short.H3_mission": "Task",
+      "horizon.short.H4_evergreen": "Goal",
+      "initiative.I0": "Silent",
+      "initiative.I1": "Feed",
+      "initiative.I2": "Digest",
+      "initiative.I3": "Alert",
+      "initiative.I4": "Urgent",
+      "risk.L0": "L0 · View",
+      "risk.L1": "L1 · Internal changes",
+      "risk.L2": "L2 · Reversible changes",
+      "risk.L3": "L3 · External actions",
+      "risk.L4": "L4 · Critical actions",
+      "autonomy.autonomous": "Allow",
+      "autonomy.ask_first": "Ask first",
+      "autonomy.dry_run": "Simulate only",
+      "autonomy.l4Locked": "Critical actions always need your approval.",
+      "memory.T0_USER_EXPLICIT": "Added by you",
+      "memory.T1_VERIFIED_LOCAL": "Verified locally",
+      "memory.T2_PROPOSED": "Needs review",
+      "memory.T2_CONFIRMED": "Confirmed",
+      "memory.T3_EXTERNAL_UNTRUSTED": "Unverified source",
+      "memory.tainted": "Untrusted input",
+      "billing.free_only": "Local models only",
+      "billing.subscription_first": "Prefer subscriptions",
+      "billing.budget_cash_allowed": "Allow paid API within budget",
       "billing.unrestricted": "Unrestricted",
-      "billing.badge.SUB": "SUB",
-      "billing.badge.LOCAL": "LOCAL",
-      "billing.badge.CASH": "CASH",
-      "security.taintBanner": "Triggered after reading external untrusted content",
-      "security.killSwitchActive": "Global Kill Switch Active — All proactive bots paused",
-      "security.chainVerified": "Audit hash chain verified",
-      "security.chainBroken": "Audit hash chain integrity error",
-      "security.immutablePrime": "Primary companion bot is protected and cannot be archived or deleted.",
-      "security.elevatedApprovalNotice": "Elevated L3/L4 capability changes create an Approval Request and require explicit confirmation.",
-      "cashGuard.softCapWarn": "Daily cash spend reached soft warning threshold",
-      "cashGuard.hardCapBlocked": "Blocked by CashGuard daily USD hard cap",
-      "cashGuard.cliffBlocked": "Blocked: exceeds 272k OpenAI 2x price cliff",
-      "cashGuard.noSilentCash": "Blocked: subscription_first prohibits silent cash API spillover",
-      "cashGuard.dailyGauge": "Daily Cash API Spend",
-      "cashGuard.softCap": "Soft cap",
-      "cashGuard.hardCap": "Hard cap",
-      "chat.primePlaceholder": "Ask to create a bot, tune a schedule, switch models, or audit fleet runs…",
-      "chat.botPlaceholder": "Send an immediate directive or question to {name}…",
-      "chat.primeSuggestion1": "Create a morning briefing bot for 08:30",
-      "chat.primeSuggestion2": "Audit today's fleet runs and cash spend",
-      "chat.primeSuggestion3": "Switch watchers to subscription-first routing",
-      "chat.empty": "No deliveries or messages for this bot yet.",
-      "chat.emptyHint": "Write a message below or tap the phone icon above — your Dot can inspect its runtime, memory, and MCP tools.",
+      "billing.badge.SUB": "Subscription",
+      "billing.badge.LOCAL": "Local",
+      "billing.badge.CASH": "Paid API",
+      "security.taintBanner": "The bot read unverified external content. Check the action carefully.",
+      "security.killSwitchActive": "All bots are paused.",
+      "security.chainVerified": "Log integrity verified",
+      "security.chainBroken": "Log integrity check failed",
+      "security.immutablePrime": "You can’t archive or delete the main assistant.",
+      "security.elevatedApprovalNotice": "You’ll need to approve new L3 and L4 permissions before they take effect.",
+      "cashGuard.softCapWarn": "API spending reached the daily warning threshold.",
+      "cashGuard.hardCapBlocked": "The daily spending limit blocked this request.",
+      "cashGuard.cliffBlocked": "Request blocked. OpenAI doubles the rate above 272,000 tokens.",
+      "cashGuard.noSilentCash": "Switching to a paid API requires approval.",
+      "cashGuard.dailyGauge": "API spending today",
+      "cashGuard.softCap": "Warning threshold",
+      "cashGuard.hardCap": "Daily limit",
+      "chat.primePlaceholder": "Ask a question or describe a task…",
+      "chat.botPlaceholder": "Message {name}…",
+      "chat.primeSuggestion1": "What’s on my schedule today?",
+      "chat.primeSuggestion2": "Give me a morning briefing",
+      "chat.primeSuggestion3": "What can you do?",
+      "chat.empty": "Start a conversation",
+      "chat.emptyHint": "Send a message or start a call.",
       "chat.userLabel": "You",
-      "chat.dryRunTag": "Dry-Run",
-      "chat.reacted": "Marked: {reaction}",
-      "chat.running": "Executing…",
-      "chat.startersHint": "Quick prompts",
+      "chat.dryRunTag": "Test run",
+      "chat.reacted": "Your response · {reaction}",
+      "chat.running": "Working…",
+      "chat.startersHint": "Try asking",
       "dictation.start": "Voice dictation",
       "dictation.stop": "Stop dictation",
-      "dictation.listening": "Listening… tap ✓ to insert",
+      "dictation.listening": "Listening… Press ✓ to insert.",
       "dictation.transcribing": "Transcribing speech…",
-      "dictation.unavailable": "Host speech-to-text is unavailable right now.",
-      "missions.title": "H3/H4 Missions",
-      "missions.newBtn": "New Mission",
-      "missions.empty": "No active missions for this bot.",
-      "missions.titlePlaceholder": "Mission title…",
-      "missions.objectivePlaceholder": "Mission objective and success criteria…",
-      "missions.stepProgress": "{done}/{total} steps",
-      "missions.waitingBridge": "Waiting for the local bridge",
-      "missions.runsTitle": "Recent Runs",
+      "dictation.unavailable": "Speech recognition is unavailable.",
+      "missions.title": "Tasks",
+      "missions.newBtn": "New task",
+      "missions.empty": "No tasks yet.",
+      "missions.titlePlaceholder": "Task name",
+      "missions.objectivePlaceholder": "What should the bot do? What counts as done?",
+      "missions.stepProgress": "Steps completed · {done}/{total}",
+      "missions.waitingBridge": "Waiting for this device",
+      "missions.runsTitle": "Run history",
       "missions.runsEmpty": "No runs recorded yet.",
-      "missions.tokens": "{inTok} in · {outTok} out",
+      "missions.tokens": "Tokens · {inTok} in, {outTok} out",
       "missions.pause": "Pause",
       "missions.resume": "Resume",
       "missions.complete": "Complete",
-      "botMem.layer.working_core": "Working Core",
-      "botMem.layer.episodic_run": "Episodic",
-      "botMem.layer.procedural_skill": "Procedural",
-      "botMem.layer.semantic_note": "Semantic",
-      "botMem.empty": "No memory records in this layer yet.",
-      "botMem.searchPlaceholder": "Filter memory records…",
-      "botMem.crossBotTitle": "Cross-Bot Read Grants",
-      "botMem.crossBotEmpty": "Strictly isolated — zero cross-bot read grants.",
-      "botMem.requestGrant": "Request Read Grant (L3)",
-      "botMem.grantTarget": "Target bot",
-      "botMem.dreamerTitle": "Nightly Dreamer (03:00)",
-      "botMem.dreamerSub": "NREM Working Core compaction with Two-Part MDL Guard & REM Morning Dream Postcards.",
-      "botMem.postcardsEmpty": "No Morning Dream Postcards yet.",
-      "botMem.snapshotsTitle": "Pre-Dream Rollback Snapshots",
-      "botMem.snapshotsEmpty": "Snapshots appear automatically before each 03:00 NREM compaction.",
+      "botMem.layer.working_core": "Working memory",
+      "botMem.layer.episodic_run": "History",
+      "botMem.layer.procedural_skill": "Skills",
+      "botMem.layer.semantic_note": "Notes",
+      "botMem.empty": "Nothing saved here yet.",
+      "botMem.searchPlaceholder": "Search memory…",
+      "botMem.crossBotTitle": "Read access between bots",
+      "botMem.crossBotEmpty": "Each bot can only read its own memory.",
+      "botMem.requestGrant": "Request access",
+      "botMem.grantTarget": "Choose a bot",
+      "botMem.dreamerTitle": "Overnight review",
+      "botMem.dreamerSub": "The bot condenses older notes overnight and shares ideas in the morning.",
+      "botMem.postcardsEmpty": "No morning notes yet.",
+      "botMem.snapshotsTitle": "Previous versions",
+      "botMem.snapshotsEmpty": "A copy is saved before each overnight review.",
       "botMem.pinned": "Pinned",
-      "botMem.addNote": "Add Note",
+      "botMem.addNote": "Add note",
       "botMem.noteTitle": "Short title",
       "botMem.noteContent": "Fact or note to remember…",
       "botMem.pin": "Pin",
       "botMem.unpin": "Unpin",
       "botMem.forget": "Forget",
-      "botMem.clearLayer": "Clear Layer",
-      "botMem.clearLayerConfirm": "Confirm clear?",
-      "config.soulTitle": "SOUL.md · Identity & Directives",
-      "config.soulHint": "Defines bot persona, core directives, anti-goals, and user contract.",
-      "config.triggersTitle": "Schedule & Triggers",
-      "config.triggersEmpty": "No triggers configured (manual / reactive only).",
-      "config.addTrigger": "Add Trigger",
-      "config.triggerKind": "Kind",
-      "config.triggerSchedule": "Schedule / Expression",
-      "config.triggerPrompt": "Prompt template",
-      "config.autonomyTitle": "Autonomy & Risk Matrix (L0–L4)",
-      "config.defaultMode": "Default Mode",
-      "config.taintEscalate": "Escalate to ask-first when external T3 taint is present",
-      "config.capabilitiesTitle": "Capabilities & Sandboxed Tools",
-      "config.capFs": "Filesystem Access",
-      "config.capShell": "Shell Execution (L4)",
-      "config.capBrowser": "Browser Automation",
-      "config.capCua": "Computer Use / HUD (L4)",
-      "config.capMcp": "Allowed MCP Servers (comma-separated)",
-      "config.initiativeTitle": "Initiative Governor (Anti-Spam)",
-      "config.quietHours": "Respect Quiet Hours",
-      "config.quietStart": "Quiet Start",
-      "config.quietEnd": "Quiet End",
-      "config.maxPingsHr": "Max Active Pings / Hour",
-      "config.maxPingsDay": "Max Active Pings / Day",
-      "config.minSpacingMin": "Min Spacing (minutes)",
-      "config.routingTitle": "Model Routing & Billing Policy",
-      "config.billingPolicy": "Billing Policy",
-      "config.capabilityTier": "Capability Tier",
-      "config.pinnedRoute": "Pinned Model Route",
-      "config.autoRoute": "Auto (Quota & Benchmark Aware)",
-      "config.quickSwitch": "Natural-language / quick route switch…",
+      "botMem.clearLayer": "Clear this section",
+      "botMem.clearLayerConfirm": "Delete all entries in this section?",
+      "config.soulTitle": "Instructions · SOUL.md",
+      "config.soulHint": "Describe the bot’s role, how it should respond and what to avoid.",
+      "config.triggersTitle": "When to run",
+      "config.triggersEmpty": "The bot only runs when asked.",
+      "config.addTrigger": "Add a rule",
+      "config.triggerKind": "Run when",
+      "config.triggerSchedule": "Schedule or condition",
+      "config.triggerPrompt": "Instructions for each run",
+      "config.autonomyTitle": "When to ask permission",
+      "config.defaultMode": "Default",
+      "config.taintEscalate": "Ask before acting on unverified data",
+      "config.capabilitiesTitle": "Tools and permissions",
+      "config.capFs": "File access",
+      "config.capShell": "Run commands (L4)",
+      "config.capBrowser": "Browser access",
+      "config.capCua": "Control the computer (L4)",
+      "config.capMcp": "Allowed MCP servers, separated by commas",
+      "config.initiativeTitle": "Notification limits",
+      "config.quietHours": "Mute notifications on a schedule",
+      "config.quietStart": "From",
+      "config.quietEnd": "Until",
+      "config.maxPingsHr": "Max per hour",
+      "config.maxPingsDay": "Max per day",
+      "config.minSpacingMin": "Minimum gap (min)",
+      "config.routingTitle": "Models and costs",
+      "config.billingPolicy": "Payment preference",
+      "config.capabilityTier": "Task complexity",
+      "config.pinnedRoute": "Pinned model",
+      "config.autoRoute": "Choose automatically",
+      "config.quickSwitch": "Describe the model you want…",
       "config.applySwitch": "Apply",
-      "switcher.title": "Model & Billing Switcher",
-      "switcher.sub": "Pin a model, switch tier, or enforce zero-cash subscription-first routing.",
-      "switcher.current": "Current primary",
-      "switcher.groupSub": "Subscription ($0 marginal)",
-      "switcher.groupLocal": "Local (Offline / Free)",
-      "switcher.groupCash": "Cash API",
-      "creator.title": "Create Proactive Bot",
-      "creator.tabTemplates": "Template Gallery",
-      "creator.tabCustom": "Custom Manifest",
-      "creator.name": "Bot Name",
-      "creator.namePlaceholder": "e.g. ArXiv Scout or Morning Chief",
-      "creator.emoji": "Icon / Emoji",
-      "creator.species": "Sea Companion",
-      "creator.horizon": "Time Horizon",
-      "creator.locality": "Execution Locality",
-      "creator.description": "Short Description",
-      "creator.identity": "SOUL Identity",
-      "creator.triggerKind": "Initial Trigger",
-      "creator.cronExpr": "Cron Expression (5 fields)",
-      "creator.schedule": "Proactive Rhythm",
-      "creator.activateNow": "Activate immediately after creation",
-      "creator.estDaily": "Est. {usd}/day",
-      "inbox.title": "Inbox & Fleet Feed",
-      "inbox.sub": "Chronological deliveries across all Dots with 2-Speed EMA feedback reactions.",
+      "switcher.title": "Models and costs",
+      "switcher.sub": "Choose a specific model or let Dots pick one based on the task and your budget.",
+      "switcher.current": "Current model",
+      "switcher.groupSub": "Included in your subscription",
+      "switcher.groupLocal": "On this device",
+      "switcher.groupCash": "Paid API",
+      "creator.title": "New bot",
+      "creator.tabTemplates": "Templates",
+      "creator.tabCustom": "From scratch",
+      "creator.name": "Bot name",
+      "creator.namePlaceholder": "Morning news or Research assistant",
+      "creator.emoji": "Icon or emoji",
+      "creator.species": "Avatar",
+      "creator.horizon": "How the bot works",
+      "creator.locality": "Where to run",
+      "creator.description": "Short description",
+      "creator.identity": "Instructions",
+      "creator.triggerKind": "First run rule",
+      "creator.cronExpr": "Cron expression (5 fields)",
+      "creator.schedule": "Schedule",
+      "creator.activateNow": "Start after creation",
+      "creator.estDaily": "About {usd} per day",
+      "inbox.title": "Inbox",
+      "inbox.sub": "Updates from all your bots",
       "inbox.filterAll": "All",
-      "inbox.empty": "Inbox is calm — no deliveries matching this filter.",
-      "approvals.title": "Pending Approvals",
-      "approvals.sub": "Explicit human authorization required for L3/L4 mutations, elevated scopes, and T3-tainted actions.",
+      "inbox.empty": "No updates here yet.",
+      "approvals.title": "Waiting for approval",
+      "approvals.sub": "Review what each bot wants to do before you allow it.",
       "approvals.pendingTab": "Pending ({n})",
       "approvals.historyTab": "History ({n})",
-      "approvals.empty": "No pending approval requests.",
-      "approvals.notePlaceholder": "Optional decision note…",
-      "approvals.stepUp": "L4 Step-Up Confirmation",
-      "approvals.stepUpAck": "I explicitly confirm this L4 irreversible/security action",
-      "lifeGraph.title": "Personal Life Graph (DendrEM)",
-      "lifeGraph.sub": "Bi-temporal memory with ACT-R retrieval decay, Compartment ACLs, and T2 Epistemic Quarantine.",
-      "lifeGraph.searchPlaceholder": "Search entities, goals, habits, commitments…",
-      "lifeGraph.allCompartments": "All Compartments",
-      "lifeGraph.quarantineBanner": "{n} proposed fact(s) in T2 Quarantine — invisible to bots until you confirm",
-      "lifeGraph.graphTitle": "Entity & Relation Mini-Graph",
-      "lifeGraph.graphEmpty": "No entities to plot yet — facts appear as Dots observe and you confirm them.",
-      "lifeGraph.listTitle": "Memory Facts & Entities",
-      "lifeGraph.selectedNode": "Selected Node",
+      "approvals.empty": "No requests here.",
+      "approvals.notePlaceholder": "Optional comment",
+      "approvals.stepUp": "Extra confirmation",
+      "approvals.stepUpAck": "I understand the risks. This action may be irreversible.",
+      "lifeGraph.title": "Shared memory",
+      "lifeGraph.sub": "See what your bots remember, review suggestions and remove outdated details.",
+      "lifeGraph.searchPlaceholder": "Search facts and connections…",
+      "lifeGraph.allCompartments": "All categories",
+      "lifeGraph.quarantineBanner": "Awaiting your review · {n}. Bots can’t use these entries yet.",
+      "lifeGraph.graphTitle": "Connections",
+      "lifeGraph.graphEmpty": "No matching records.",
+      "lifeGraph.listTitle": "Saved facts",
+      "lifeGraph.selectedNode": "Details",
       "lifeGraph.confidence": "Confidence",
-      "lifeGraph.compartment": "Compartment",
-      "lifeGraph.decay": "Decay",
-      "lifeGraph.addFact": "Add Fact",
-      "lifeGraph.factName": "Entity or fact name…",
-      "lifeGraph.factSummary": "Context or details…",
-      "lifeGraph.clearAll": "Clear All Memory",
-      "lifeGraph.clearAllConfirm": "Erase all memory?",
-      "lifeGraph.relationsTitle": "Connected Relations",
-      "cloud.title": "Cloud Bridge & Sync",
-      "cloud.sub": "Optional remote cloud runtime connected through your own VPN or tunnel to a local bridge with bidirectional sync. Configure endpoints in Dots Settings.",
-      "cloud.brainStatus": "Cloud Brain",
-      "cloud.bridgeStatus": "Local Bridge",
-      "cloud.syncSchedule": "Sync Schedule",
-      "cloud.transport": "Active Transport",
-      "cloud.endpoint": "Endpoint",
+      "lifeGraph.compartment": "Category",
+      "lifeGraph.decay": "Relevance over time",
+      "lifeGraph.addFact": "Add fact",
+      "lifeGraph.factName": "Name or topic",
+      "lifeGraph.factSummary": "What should the bot remember?",
+      "lifeGraph.clearAll": "Clear all memory",
+      "lifeGraph.clearAllConfirm": "Delete all memory, including hidden entries?",
+      "lifeGraph.relationsTitle": "Connected facts",
+      "cloud.title": "Cloud sync",
+      "cloud.sub": "Connect a server in Dots settings to sync with this device.",
+      "cloud.brainStatus": "Cloud server",
+      "cloud.bridgeStatus": "This device",
+      "cloud.syncSchedule": "Sync",
+      "cloud.transport": "Connection",
+      "cloud.endpoint": "Address",
       "cloud.online": "Online",
       "cloud.offline": "Offline",
-      "cloud.scheduleBadge": "Bridge-managed",
-      "cloud.lastSync": "Last Sync",
+      "cloud.scheduleBadge": "Automatic",
+      "cloud.lastSync": "Last sync",
       "cloud.never": "Never",
-      "cloud.outboxPending": "Pending Outbox",
-      "cloud.queueTitle": "Local Bridge Queue",
-      "cloud.queueEmpty": "No missions waiting for the local bridge — all cloud-autonomous steps are clear.",
-      "cloud.capabilities": "Bridge RPC Capabilities",
+      "cloud.outboxPending": "Waiting to send",
+      "cloud.queueTitle": "Tasks waiting for this device",
+      "cloud.queueEmpty": "No tasks waiting.",
+      "cloud.capabilities": "Available tools",
       "cloud.syncing": "Syncing…",
-      "cloud.syncDone": "Cloud sync completed.",
-      "audit.title": "Audit Ledger & CashGuard",
-      "audit.sub": "SHA-256 hash-chained tamper-evident log, daily cash API meter, and live multi-model routing matrix.",
-      "audit.routingMatrix": "Orchestrator Routing Matrix",
-      "audit.filterAllBots": "All Bots",
-      "audit.filterAllTiers": "All Risk Tiers",
-      "audit.taintedOnly": "Tainted (T3) only",
-      "audit.empty": "No audit events match the current filter.",
-      "header.aria": "Dots Proactive Agents ({active} active, {approvals} pending approvals)",
-      "header.callPrime": "Voice Call Dot",
-      "settings.title": "Dots Preferences",
-      "settings.sub": "Appearance, models, voice (TTS), quiet hours, CashGuard & integrations.",
-      "settings.appearanceSection": "Appearance & Behavior",
-      "settings.dotsEnabled": "Show Dots in sidebar & run background engine",
-      "settings.dotsEnabledHint": "Toggle off to hide Dots immediately without restarting DSH.",
-      "settings.fontSize": "Chat text size",
-      "settings.fontSizeAuto": "Auto (DSH)",
-      "settings.defaultBrevity": "Default response brevity",
-      "settings.ambientTheme": "Ambient marine theme",
-      "settings.modelsSection": "Models",
-      "settings.defaultChatModel": "Chat model",
-      "settings.quietAndLimitsSection": "Quiet Hours & CashGuard",
-      "settings.quietSection": "Quiet Hours",
-      "settings.billingSection": "CashGuard Limits",
-      "settings.voiceSection": "Voice (TTS)",
-      "settings.timezone": "Timezone",
-      "settings.allowUrgent": "Urgent I4 in quiet hours",
-      "settings.softCapUsd": "Daily soft cap ($)",
-      "settings.hardCapUsd": "Daily hard cap ($)",
-      "settings.monthlyCapUsd": "Monthly cap ($)",
-      "settings.perTurnConfirmUsd": "Per-turn confirm ($)",
-      "settings.defaultTts": "Voice engine (TTS)",
-      "settings.defaultFastBrain": "Fast voice model",
-      "settings.defaultDeepBrain": "Deep research model",
-      "settings.autoDeepDefault": "Auto-deep research in calls",
+      "cloud.syncDone": "Cloud sync complete.",
+      "audit.title": "Activity and costs",
+      "audit.sub": "Review actions, check log integrity and track today’s API costs.",
+      "audit.routingMatrix": "Model selection details",
+      "audit.filterAllBots": "All bots",
+      "audit.filterAllTiers": "All risk levels",
+      "audit.taintedOnly": "Untrusted input only",
+      "audit.empty": "No matching events.",
+      "header.aria": "Dots · {active} active, {approvals} awaiting approval",
+      "header.callPrime": "Call the main assistant",
+      "settings.title": "Dots settings",
+      "settings.sub": "Language, appearance, models, calls, notifications and connections.",
+      "settings.appearanceSection": "General",
+      "settings.dotsEnabled": "Show Dots and run scheduled tasks",
+      "settings.dotsEnabledHint": "Takes effect immediately.",
+      "settings.fontSize": "Chat text size (px)",
+      "settings.fontSizeAuto": "Auto",
+      "settings.defaultBrevity": "Default reply length",
+      "settings.defaultTone": "Default tone",
+      "panel.useDefault": "Use default",
+      "settings.ambientTheme": "Theme",
+      "settings.modelsSection": "Models and spending",
+      "settings.defaultChatModel": "Main chat model",
+      "settings.quietAndLimitsSection": "Notifications and limits",
+      "settings.quietSection": "Notifications",
+      "settings.billingSection": "API spending limits · CashGuard",
+      "settings.voiceSection": "Calls",
+      "settings.timezone": "Time zone",
+      "settings.allowUrgent": "Allow urgent alerts during quiet hours",
+      "settings.softCapUsd": "Daily warning threshold ($)",
+      "settings.hardCapUsd": "Daily limit ($)",
+      "settings.monthlyCapUsd": "Monthly limit ($)",
+      "settings.perTurnConfirmUsd": "Ask before a request costs more than ($)",
+      "settings.defaultTts": "Voice",
+      "settings.defaultFastBrain": "Quick replies",
+      "settings.defaultDeepBrain": "Detailed analysis",
+      "settings.autoDeepDefault": "Use deeper analysis when needed",
       "settings.saved": "Dots settings saved.",
       "settings.unsaved": "Unsaved changes",
-      "settings.dangerZone": "Reset & Onboarding",
-      "settings.resetOnboarding": "Reset Dots & Start Onboarding From Zero",
-      "settings.resetOnboardingConfirm": "Reset all chats and start from scratch?",
-      "settings.resetOnboardingDone": "Dots reset — ready for first-meet onboarding.",
-      "call.title": "Live Voice Call",
+      "settings.dangerZone": "Reset Dots",
+      "settings.resetOnboarding": "Start over",
+      "settings.resetOnboardingConfirm": "Delete bots, chats and memory",
+      "settings.resetOnboardingDone": "Dots reset. Set up your first bot again.",
+      "call.title": "Voice call",
       "call.minimize": "Minimize call",
       "call.expand": "Expand call",
-      "call.hangup": "Hang Up",
-      "call.mute": "Mute Mic",
-      "call.unmute": "Unmute Mic",
-      "call.hold": "Hold / PTT",
-      "call.pttHint": "Hold Space to talk",
-      "call.voiceEngine": "Voice Engine",
-      "call.brainSwitcher": "Fast / Deep Brain",
-      "call.autoDeep": "Auto-Deep Analysis",
-      "call.fastBrain": "Fast Brain (Voice)",
-      "call.deepBrain": "Deep Brain (Research)",
-      "call.groupCloud": "Cloud TTS Engines",
-      "call.groupLocal": "Local models (private)",
-      "call.groupBrowser": "Browser Fallback",
+      "call.hangup": "End call",
+      "call.mute": "Mute",
+      "call.unmute": "Unmute",
+      "call.hold": "Push to talk",
+      "call.pttHint": "Hold the space bar to talk",
+      "call.voiceEngine": "Voice",
+      "call.brainSwitcher": "Call models",
+      "call.autoDeep": "Analyze when needed",
+      "call.fastBrain": "Quick replies",
+      "call.deepBrain": "Detailed analysis",
+      "call.groupCloud": "Cloud voices",
+      "call.groupLocal": "On this device",
+      "call.groupBrowser": "Browser voice",
       "call.state.idle": "Ready",
       "call.state.connecting": "Connecting…",
       "call.state.listening": "Listening",
-      "call.state.prewarming": "Pre-warming…",
+      "call.state.prewarming": "Getting ready…",
       "call.state.speaking": "Speaking",
-      "call.state.deep_running": "Deep Lanes Running",
+      "call.state.deep_running": "Researching",
       "call.state.muted": "Muted",
-      "call.state.hold": "On Hold",
-      "call.state.ended": "Call Ended",
-      "call.ttfa": "TTFA {ms}ms",
-      "call.deepLanesPill": "{count} research lane(s) running — {sec}s",
+      "call.state.hold": "On hold",
+      "call.state.ended": "Call ended",
+      "call.ttfa": "First audio in {ms} ms",
+      "call.deepLanesPill": "Active tasks · {count} · {sec} s",
       "call.interruptedTag": "interrupted",
-      "call.amendmentTitle": "Deep Brain Amendment",
-      "call.speakAmendment": "Speak",
-      "call.textFallbackPlaceholder": "Type a message into the active call (muted fallback)…",
-      "call.transcriptEmpty": "Speak freely — full-duplex AEC3 & <150ms barge-in active.",
-      "call.micUnavailable": "Microphone unavailable — using text fallback.",
-      "call.startedToast": "Voice call connected with {name}.",
-      "call.endedToast": "Voice call ended.",
-      "call.stackPill": "Stack",
-      "call.stackTitle": "Active Voice & Brain Stack",
-      "call.stackStt": "Speech-to-Text (STT)",
-      "call.stackTts": "Active Voice (TTS)",
-      "call.stackFallback": "Fallback from",
-      "call.stackFast": "Fast Brain",
-      "call.stackDeep": "Deep Brain",
-      "call.stackTtfa": "First Audio (TTFA)",
+      "call.amendmentTitle": "More details",
+      "call.speakAmendment": "Read aloud",
+      "call.textFallbackPlaceholder": "Type a message during the call…",
+      "call.transcriptEmpty": "Start talking. Your conversation will appear here.",
+      "call.micUnavailable": "Microphone unavailable. Type a message to keep talking.",
+      "call.startedToast": "Connected to {name}.",
+      "call.endedToast": "Call ended.",
+      "call.stackPill": "Details",
+      "call.stackTitle": "Voice and models in use",
+      "call.stackStt": "Speech recognition",
+      "call.stackTts": "Voice",
+      "call.stackFallback": "Replaces",
+      "call.stackFast": "Quick replies",
+      "call.stackDeep": "Analysis",
+      "call.stackTtfa": "Time to first audio",
       "toast.saved": "Saved.",
       "toast.created": "Created \"{name}\".",
-      "toast.cloned": "Cloned \"{name}\" (secrets & grants stripped).",
+      "toast.cloned": "Copied “{name}” without credentials or permissions.",
       "toast.archived": "Archived \"{name}\".",
-      "toast.triggered": "Triggered \"{name}\".",
-      "toast.approvalQueued": "Approval request queued ({tier}).",
-      "toast.approvalDecided": "Approval marked {decision}.",
-      "toast.killPaused": "Global Kill Switch activated — fleet paused.",
-      "toast.killResumed": "Fleet resumed.",
-      "toast.memoryConfirmed": "Fact confirmed to T2_CONFIRMED.",
-      "toast.memoryForgotten": "HardForget completed with tombstone.",
-      "toast.snapshotRolledBack": "Memory rolled back to pre-dream snapshot.",
-      "toast.routeUpdated": "Model routing updated.",
+      "toast.triggered": "Started “{name}”.",
+      "toast.approvalQueued": "Approval requested ({tier}).",
+      "toast.approvalDecided": "Request · {decision}",
+      "toast.killPaused": "All bots paused.",
+      "toast.killResumed": "All bots resumed.",
+      "toast.memoryConfirmed": "Fact confirmed.",
+      "toast.memoryForgotten": "Fact removed from memory.",
+      "toast.snapshotRolledBack": "Previous memory version restored.",
+      "toast.routeUpdated": "Model settings updated.",
       "toast.error": "Action failed: {msg}",
       "panel.chatsTitle": "Dots",
       "panel.folderAll": "All",
       "panel.folderActive": "Active",
-      "panel.folderFleet": "Fleet",
+      "panel.folderFleet": "Overview",
       "panel.searchPlaceholder": "Search Dots…",
-      "panel.toggleRight": "Toggle Dots Panel",
+      "panel.toggleRight": "Toggle side panel",
       "panel.backToChats": "Chats",
       "panel.backToChat": "Back to chat",
       "panel.profileTabActivity": "Activity",
       "panel.profileTabMemory": "Memory",
-      "panel.profileTabCustomize": "Customize",
+      "panel.profileTabCustomize": "Settings",
       "panel.activityToday": "Today",
       "panel.activityYesterday": "Yesterday",
       "panel.activityEarlier": "Earlier",
-      "panel.activityEmpty": "No recent calls, runs, or missions yet.",
+      "panel.activityEmpty": "No calls or tasks yet.",
       "panel.callLabel": "Voice call",
       "panel.callEndedLabel": "Voice call",
-      "panel.callTurns": "{n} turns",
-      "panel.callTranscriptTitle": "Voice Call Transcript",
+      "panel.callTurns": "Turns · {n}",
+      "panel.callTranscriptTitle": "Call transcript",
       "panel.callSummaryTitle": "Summary",
       "panel.newMessages": "New messages",
       "panel.sendPlaceholder": "Send a message to {name}…",
       "panel.moreActions": "More actions",
-      "panel.mascotTitle": "Mascot Avatar",
+      "panel.mascotTitle": "Avatar",
       "panel.mascotReroll": "Randomize",
-      "panel.mascotStyle": "Creature",
+      "panel.mascotStyle": "Character",
       "panel.chatModelTitle": "Chat model",
-      "panel.twoBeatToggle": "Two-beat replies (quick ack + deep answer)",
-      "panel.voiceStackTitle": "Voice (TTS)",
-      "panel.ttsNotReady": "needs key",
-      "panel.ttsFallbackWarn": "Fallback: {actual} (from {from})",
-      "panel.advancedSection": "Advanced (billing, perms, self-repair)",
-      "panel.selfRepairTitle": "Architectural Self-Repair",
-      "panel.selfRepairHint": "Spawn an isolated coding session to diagnose & fix bugs in Dots, rebuild, and verify tests.",
-      "panel.selfRepairPlaceholder": "Describe what is broken or needs fixing…",
-      "panel.selfRepairLaunch": "Launch Repair Session",
-      "panel.selfRepairLaunched": "Engineering self-repair session launched.",
+      "panel.twoBeatToggle": "Send a quick reply before the full answer",
+      "panel.voiceStackTitle": "Voice",
+      "panel.ttsNotReady": "Needs setup",
+      "panel.ttsFallbackWarn": "Using {actual} instead of {from}",
+      "panel.advancedSection": "Advanced settings",
+      "panel.selfRepairTitle": "Fix a problem in Dots",
+      "panel.selfRepairHint": "A separate coding session will investigate the problem, edit the Dots code, rebuild it and run tests.",
+      "panel.selfRepairPlaceholder": "What happened? What did you expect?",
+      "panel.selfRepairLaunch": "Start repair",
+      "panel.selfRepairLaunched": "Repair session started.",
       "panel.thinking": "{name} is thinking…",
       "panel.noPreview": "Start a chat or voice call",
-      "panel.brevityTitle": "Response brevity",
+      "panel.brevityTitle": "Reply length",
       "panel.toneTitle": "Tone",
-      "panel.themeTitle": "Ambient theme",
-      "panel.scheduleTitle": "Proactive rhythm",
-      "panel.vaultTitle": "Auth & Browser Vault",
+      "panel.themeTitle": "Theme",
+      "panel.scheduleTitle": "Schedule",
+      "panel.vaultTitle": "Saved sign-ins",
       "mascot.auto": "Auto",
       "mascot.whale": "Whale",
       "mascot.orca": "Orca",
@@ -756,56 +757,56 @@ window.__ModuleLoader__.load({
       "mascot.octopus": "Octopus",
       "mascot.jellyfish": "Jellyfish",
       "mascot.narwhal": "Narwhal",
-      "mascot.manta": "Manta Ray",
+      "mascot.manta": "Manta ray",
       "mascot.puffer": "Pufferfish",
-      "theme.dsh_native": "DSH Native",
-      "theme.abyssal_whale": "Abyssal Whale",
-      "theme.biolum_reef": "Biolum Reef",
-      "theme.nordic_kelp": "Nordic Seafoam",
-      "theme.pearl_sand": "Warm Pearl",
-      "onboard.loading": "Waking up your Dots workspace…",
-      "onboard.title": "Meet your first Dot",
-      "onboard.subtitle": "Shape a calm, proactive sea companion tailored to how you think, talk, and work.",
-      "onboard.stepIdentity": "1 · Identity",
-      "onboard.stepStyle": "2 · Style & Atmosphere",
-      "onboard.stepRhythms": "3 · Rhythms & First Memory",
-      "onboard.speciesLabel": "Choose a marine companion",
-      "onboard.nameLabel": "Name your Dot",
-      "onboard.namePlaceholder": "Type any name…",
-      "onboard.inspirationLabel": "Quick ideas",
-      "onboard.shuffle": "Shuffle",
-      "onboard.brevityLabel": "Response brevity",
+      "theme.dsh_native": "Match DSH",
+      "theme.abyssal_whale": "Deep ocean",
+      "theme.biolum_reef": "Coral reef",
+      "theme.nordic_kelp": "Seafoam",
+      "theme.pearl_sand": "Warm sand",
+      "onboard.loading": "Loading Dots…",
+      "onboard.title": "Meet your first assistant",
+      "onboard.subtitle": "Give your assistant a name and choose how it should respond.",
+      "onboard.stepIdentity": "1 · Name and avatar",
+      "onboard.stepStyle": "2 · Replies and appearance",
+      "onboard.stepRhythms": "3 · Schedule and memory",
+      "onboard.speciesLabel": "Character",
+      "onboard.nameLabel": "Name",
+      "onboard.namePlaceholder": "Enter a name",
+      "onboard.inspirationLabel": "Ideas",
+      "onboard.shuffle": "Surprise me",
+      "onboard.brevityLabel": "Reply length",
       "onboard.brevityConcise": "Concise",
-      "onboard.brevityConciseDesc": "Short and punchy — no long walls of text",
+      "onboard.brevityConciseDesc": "Just the essentials",
       "onboard.brevityBalanced": "Balanced",
-      "onboard.brevityBalancedDesc": "Clear answers with helpful context",
+      "onboard.brevityBalancedDesc": "A little context",
       "onboard.brevityDetailed": "Detailed",
-      "onboard.brevityDetailedDesc": "Deep breakdowns when exploring",
-      "onboard.toneLabel": "Voice & tone",
+      "onboard.brevityDetailedDesc": "Step-by-step explanations",
+      "onboard.toneLabel": "Tone",
       "onboard.toneWarm": "Warm",
       "onboard.toneDirect": "Direct",
       "onboard.tonePlayful": "Playful",
       "onboard.toneCalm": "Calm",
-      "onboard.themeLabel": "Ambient UI theme",
-      "onboard.rhythmsLabel": "Starter proactive rhythms (optional)",
+      "onboard.themeLabel": "Theme",
+      "onboard.rhythmsLabel": "Daily reminders (optional)",
       "onboard.rhythmMorning": "Morning briefing · 09:00",
-      "onboard.rhythmStudy": "Deadlines & LMS check · 18:00",
-      "onboard.rhythmDigest": "Evening digest · 21:00",
-      "onboard.memoryPromptLabel": "Anything I should remember right away about you or your projects?",
-      "onboard.memoryPromptPlaceholder": "e.g. studying CS, building apps, prefer concise replies…",
-      "onboard.awakenBtn": "Awaken {name}",
-      "onboard.awakenDefaultName": "your Dot",
-      "onboard.creating": "Awakening…",
-      "rhythm.title": "Proactive Schedule",
-      "rhythm.presetMorning": "Morning 09:00",
-      "rhythm.presetStudy": "Study / LMS 18:00",
-      "rhythm.presetMarkets": "Markets 10:00",
-      "rhythm.presetPulse": "Pulse every 2h",
+      "onboard.rhythmStudy": "Check coursework deadlines · 18:00",
+      "onboard.rhythmDigest": "Evening recap · 21:00",
+      "onboard.memoryPromptLabel": "What should your assistant remember about you?",
+      "onboard.memoryPromptPlaceholder": "I’m a student. I like short answers with examples.",
+      "onboard.awakenBtn": "Create {name}",
+      "onboard.awakenDefaultName": "assistant",
+      "onboard.creating": "Creating…",
+      "rhythm.title": "Schedule",
+      "rhythm.presetMorning": "Morning · 09:00",
+      "rhythm.presetStudy": "Study · 18:00",
+      "rhythm.presetMarkets": "Weekdays · 10:00",
+      "rhythm.presetPulse": "At intervals",
       "rhythm.presetCustom": "Custom",
       "rhythm.daysLabel": "Days",
       "rhythm.timeLabel": "Time",
-      "rhythm.everyHours": "Every {n}h",
-      "rhythm.cronPreview": "Cron expression",
+      "rhythm.everyHours": "Every {n} h",
+      "rhythm.cronPreview": "Edit cron expression",
       "rhythm.mon": "Mon",
       "rhythm.tue": "Tue",
       "rhythm.wed": "Wed",
@@ -814,55 +815,55 @@ window.__ModuleLoader__.load({
       "rhythm.sat": "Sat",
       "rhythm.sun": "Sun",
       "rhythm.summaryDaily": "Runs at {time} on {days}",
-      "rhythm.summaryEvery": "Checks every {n} hour(s)",
-      "rhythm.summaryCustom": "Custom cron: {expr}",
-      "auth.modeHitl": "1-Click Browser Login (SSO / 2FA)",
-      "auth.modeVault": "Encrypted Secret Vault",
+      "rhythm.summaryEvery": "Every {n} h",
+      "rhythm.summaryCustom": "Custom schedule · {expr}",
+      "auth.modeHitl": "Browser",
+      "auth.modeVault": "Saved password",
       "auth.domainLabel": "Domain",
-      "auth.labelOptional": "Display label",
-      "auth.loginUrlLabel": "Login URL",
-      "auth.usernameLabel": "Login / Email",
+      "auth.labelOptional": "Name (optional)",
+      "auth.loginUrlLabel": "Sign-in address",
+      "auth.usernameLabel": "Username or email",
       "auth.passwordLabel": "Password",
-      "auth.vaultBadge": "Encrypted locally with AES-256-GCM — AI and LLM never see your password",
-      "auth.saveAndLogin": "Save & Auto-Login",
-      "auth.savedOk": "Credentials saved securely in local Vault.",
-      "auth.savedNeedsLogin": "Secret saved, but auto-login did not establish an active session yet.",
-      "auth.captchaUseHitl": "CAPTCHA detected — please use 1-Click Browser Login (SSO / 2FA) instead.",
-      "auth.sessionNotDetected": "No active authenticated session detected yet — please finish signing in.",
-      "auth.logoutIncomplete": "Logout incomplete for {msg} — please clear site cookies manually.",
-      "auth.openBrowser": "Open browser to log in",
-      "auth.syncContinue": "I logged in — sync & continue",
-      "auth.browserOpened": "Login browser window opened.",
-      "auth.followUpPrompt": "I signed in to {domain}, please check again.",
-      "auth.vaultTitle": "Auth & Browser Vault",
-      "auth.vaultEmpty": "No saved site logins or browser sessions yet.",
-      "auth.addSite": "Add site login",
-      "auth.syncSession": "Sync session",
-      "auth.logoutSite": "Log out & clear",
-      "auth.wipeVault": "Wipe Vault",
-      "auth.wipeConfirm": "Erase all saved logins?",
-      "auth.statusConnected": "Session active",
-      "auth.statusSaved": "Secret saved",
-      "auth.statusExpired": "Needs login",
+      "auth.vaultBadge": "The password is encrypted on this device and kept out of the chat.",
+      "auth.saveAndLogin": "Save and sign in",
+      "auth.savedOk": "Sign-in details saved on this device.",
+      "auth.savedNeedsLogin": "Password saved. Sign-in hasn’t been confirmed yet.",
+      "auth.captchaUseHitl": "Open the browser to complete the CAPTCHA.",
+      "auth.sessionNotDetected": "Finish signing in and try again.",
+      "auth.logoutIncomplete": "Sign-out incomplete ({msg}). Check the site cookies.",
+      "auth.openBrowser": "Open browser",
+      "auth.syncContinue": "Check sign-in and continue",
+      "auth.browserOpened": "Sign-in window opened.",
+      "auth.followUpPrompt": "I signed in to {domain}. Please check again.",
+      "auth.vaultTitle": "Site access",
+      "auth.vaultEmpty": "No saved sign-ins yet.",
+      "auth.addSite": "Add a site",
+      "auth.syncSession": "Check sign-in",
+      "auth.logoutSite": "Sign out and clear data",
+      "auth.wipeVault": "Clear saved sign-ins",
+      "auth.wipeConfirm": "Delete all saved passwords?",
+      "auth.statusConnected": "Signed in",
+      "auth.statusSaved": "Password saved",
+      "auth.statusExpired": "Sign in again",
       "auth.statusNone": "Not configured",
       "auth.cancelBtn": "Close",
-      "composer.plusTitle": "Attach or quick actions",
+      "composer.plusTitle": "Attachments and shortcuts",
       "composer.uploadFile": "Attach image or file",
       "composer.starterPrompts": "Quick prompts",
-      "composer.addVaultSite": "Add site to Auth Vault",
-      "composer.dropHere": "Drop images or files to attach",
+      "composer.addVaultSite": "Connect a site",
+      "composer.dropHere": "Drop images or files here",
       "composer.uploading": "Uploading…",
       "composer.uploadFailed": "Upload failed: {msg}",
       "composer.removeAttachment": "Remove attachment",
       "composer.restoredDraft": "Message restored — please try again.",
-      "lanes.title": "Active research lanes ({count})",
-      "lanes.steer": "Steer",
-      "lanes.cancel": "Cancel lane",
+      "lanes.title": "Research tasks ({count})",
+      "lanes.steer": "Add details",
+      "lanes.cancel": "Cancel task",
       "lanes.running": "running",
       "lanes.steered": "steered",
       "lanes.completed": "done",
       "lanes.failed": "failed",
-      "lanes.steerPrompt": "Steer lane {n}: ",
+      "lanes.steerPrompt": "For task {n}, ",
       "reply.action": "Reply",
       "reply.quoteSelection": "Reply to selection",
       "reply.toYou": "Replying to you",
@@ -882,105 +883,199 @@ window.__ModuleLoader__.load({
       "pin.jumpToMessage": "Jump to pinned message",
       "pin.loading": "Loading pinned message…",
       "pin.unavailable": "Pinned message is unavailable or outside loaded history.",
-      "pin.attachmentFallback": "{count} attachment(s)",
+      "pin.attachmentFallback": "Attachments · {count}",
       "pin.emptyMessageFallback": "Message",
       "factory.plan": "Generate plan",
-      "factory.hint": "Planning may incur costs. Review the plan before execution.",
+      "factory.hint": "Planning may cost money. Review the plan before running it.",
       "factory.sent": "Plan requested ·",
-      "factory.unknown": "Submission unconfirmed. Check existing runs before retrying.",
+      "factory.unknown": "Couldn’t confirm the request. Check existing runs before trying again.",
       "factory.unavailable": "Planner unavailable. Request a new proposal.",
       "factory.sending": "Requesting a plan…",
       "call.startFailed": "Call failed to connect",
-      "call.retryLocal": "Retry locally",
+      "call.retryLocal": "Try on this device",
       "call.voiceFallback": "Using a fallback voice",
-      "call.textOnly": "Selected voice unavailable. Replies appear in the transcript.",
+      "call.textOnly": "Voice unavailable. Follow replies in the transcript.",
       "call.voiceNotSaved": "Voice changed for this call only. Could not save preference.",
       "call.voiceUnchanged": "Could not change voice.",
       "cloud.notConfigured": "Not configured",
       "call.autoModel": "Auto",
-      "settings.integrationsSection": "Integrations & Instance",
-      "settings.integrationsHint": "Configure your own endpoints, helpers and identity. Defaults are loopback-only or disabled; nothing is pre-wired to a maintainer machine. Environment variables (DSH_DOTS_*) override these values.",
-      "settings.integrationIdentity": "Instance, Bridge & Workspace",
+      "settings.integrationsSection": "Connections",
+      "settings.integrationsHint": "Environment variables named `DSH_DOTS_*` take priority over these settings.",
+      "settings.integrationIdentity": "Device, cloud and files",
       "settings.instanceName": "Instance name",
       "settings.nodeId": "Node ID",
-      "settings.nodeIdPlaceholder": "System hostname if empty",
+      "settings.nodeIdPlaceholder": "Use the computer name",
       "settings.cloudBridgeUrl": "Cloud bridge URL",
-      "settings.cloudEndpoint": "Public cloud endpoint (display only)",
-      "settings.optionalPlaceholder": "Optional — leave empty to disable",
-      "settings.workspaceRoots": "Workspace roots (comma-separated)",
-      "settings.shellAllowlist": "Default shell command allowlist",
-      "settings.commaListPlaceholder": "Comma-separated values",
-      "settings.integrationBrowser": "Browser Automation (CDP, opt-in)",
-      "settings.cdpUrl": "CDP endpoint URL",
-      "settings.agentChromeBin": "Browser CLI binary (explicit name or path; empty disables HITL login)",
-      "settings.integrationLms": "LMS / Portal Helper",
-      "settings.lmsEnabled": "Enable LMS helper integration",
+      "settings.cloudEndpoint": "Cloud address (display only)",
+      "settings.optionalPlaceholder": "Optional",
+      "settings.workspaceRoots": "Workspace folders",
+      "settings.shellAllowlist": "Allowed commands",
+      "settings.commaListPlaceholder": "Separate entries with commas",
+      "settings.integrationBrowser": "Dedicated browser",
+      "settings.cdpUrl": "Chrome debugging address (CDP)",
+      "settings.agentChromeBin": "Browser command or path",
+      "settings.integrationLms": "Learning portal (LMS)",
+      "settings.lmsEnabled": "Connect learning portal",
       "settings.lmsDomain": "Portal domain",
-      "settings.lmsLabel": "Display label",
-      "settings.lmsLoginUrl": "Login URL",
+      "settings.lmsLabel": "Display name",
+      "settings.lmsLoginUrl": "Sign-in URL",
       "settings.lmsScriptPath": "Helper script path",
-      "settings.lmsPythonBin": "Python binary",
-      "settings.lmsStorageStatePath": "Storage-state file path",
-      "settings.lmsCdpUrl": "CDP URL override",
-      "settings.lmsCdpUrlPlaceholder": "Defaults to browser CDP URL",
-      "settings.lmsSsoHosts": "Allowed SSO hosts (comma-separated)",
-      "settings.integrationMcp": "MCP Scope & Server Allowlists",
-      "settings.mcpScopeServiceName": "Cordis scope service name",
-      "settings.mcpRouterConfigPath": "MCP router config path (optional)",
-      "settings.mcpDefaultServers": "Default MCP servers for new bots",
-      "settings.mcpExcludedServers": "Always-excluded MCP servers",
-      "settings.integrationModels": "Models, Local Runtime & Sessions",
+      "settings.lmsPythonBin": "Python command",
+      "settings.lmsStorageStatePath": "Session file path",
+      "settings.lmsCdpUrl": "Separate CDP address",
+      "settings.lmsCdpUrlPlaceholder": "Use the browser address",
+      "settings.lmsSsoHosts": "Allowed SSO domains",
+      "settings.integrationMcp": "MCP servers",
+      "settings.mcpScopeServiceName": "Cordis scope service",
+      "settings.mcpRouterConfigPath": "MCP router configuration file",
+      "settings.mcpDefaultServers": "Servers for new bots",
+      "settings.mcpExcludedServers": "Always exclude these servers",
+      "settings.integrationModels": "Local models and tools",
       "settings.ollamaBaseUrl": "Ollama base URL",
-      "settings.sessionsCliPath": "Sessions CLI path (optional)",
-      "settings.autoModelsPlaceholder": "Auto (leave empty)",
-      "settings.modelRoutesHint": "Route suggestions come from the host model catalog. Leave fast/deep empty to let the router choose automatically.",
-      "settings.timezoneHint": "IANA timezone (e.g. UTC, Europe/Berlin)",
-      "settings.useSystemTimezone": "Use system timezone",
-      "approvals.stepUpHint": "Approving an L4 action requests a short-lived, single-use server step-up token bound to this exact operation.",
-      "settings.ttsPythonPath": "Local TTS Python path (optional)",
-      "settings.modelCatalog": "Custom model catalog (JSON array)",
-      "settings.modelCatalogHint": "Optional routes for providers not in the built-in catalog. Each entry: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Leave [] to use the live host catalog.",
-      "settings.dataDirHostOnly": "Data directory is configured by host config / DSH_DOTS_DATA_DIR only and requires restart (not editable here).",
-      "settings.cdpUrlPlaceholder": "Leave empty to disable browser automation",
-      "settings.agentChromePlaceholder": "Explicit CLI path/name (optional)",
+      "settings.sessionsCliPath": "Session manager command",
+      "settings.autoModelsPlaceholder": "Auto",
+      "settings.modelRoutesHint": "Leave either field blank to let Dots choose from the available models.",
+      "settings.timezoneHint": "Use an IANA time zone such as `Europe/Berlin` or `UTC`.",
+      "settings.useSystemTimezone": "Use device time zone",
+      "approvals.stepUpHint": "Your approval applies to this action only and expires shortly.",
+      "settings.ttsPythonPath": "Python for local speech synthesis",
+      "settings.modelCatalog": "Custom model catalog (JSON)",
+      "settings.modelCatalogHint": "Enter a JSON array with `provider` and `id` for each model. Optional fields include `billingTier`, `capabilityTiers`, `contextWindow`, `maxTokens`, `efforts`, `aliases` and `benchmarks`. Use `[]` for the default catalog.",
+      "settings.dataDirHostOnly": "To change the data folder, edit the host configuration or set `DSH_DOTS_DATA_DIR`, then restart DSH.",
+      "settings.cdpUrlPlaceholder": "Leave blank to disable CDP",
+      "settings.agentChromePlaceholder": "Optional",
+      "compartment.PUBLIC": "Public",
+      "compartment.INTERNAL": "Internal",
+      "compartment.PERSONAL_PRIVATE": "Personal",
+      "compartment.CONFIDENTIAL_NDA": "Confidential",
+      "compartment.SECRET_NO_MEMORY": "Hidden from bots",
+      "billing.badge.AUTO": "Auto",
+      "security.chainUnknown": "Log not verified",
+      "approvals.stepUpUnavailable": "Couldn’t verify this action. Refresh and try again.",
+      "approvalStatus.pending": "Pending",
+      "approvalStatus.approved": "Approved",
+      "approvalStatus.rejected": "Rejected",
+      "approvalStatus.expired": "Expired",
+      "approvalStatus.paused_by_kill_switch": "Paused",
+      "cloud.transport.direct": "Direct",
+      "cloud.transport.ssh_fallback": "Backup SSH tunnel",
+      "cloud.transport.disconnected": "Disconnected",
+      "cloud.waiting": "Waiting for this device",
+      "cloud.capability.local.fs": "Files",
+      "cloud.capability.local.siyuan": "SiYuan",
+      "cloud.capability.local.agent_chrome": "Browser",
+      "cloud.capability.local.cua": "Computer control",
+      "cloud.capability.local.voice": "Voice",
+      "cloud.capability.local.cli_agents": "Command-line agents",
+      "cloud.capability.local.telegram": "Telegram",
+      "audit.allowed": "Allowed",
+      "audit.approved_by_user": "Approved by you",
+      "audit.denied": "Denied",
+      "audit.aborted": "Stopped",
+      "audit.dry_run_simulated": "Test run",
+      "audit.action.event": "Event",
+      "audit.action.bot.create_elevated_scope": "Create bot with extra permissions",
+      "audit.action.bot.create": "Create bot",
+      "audit.action.bot.archive": "Archive bot",
+      "audit.action.bot.update_escalation": "Extend permissions",
+      "audit.action.bot.hard_delete": "Delete bot permanently",
+      "audit.action.bot.inter_message": "Send a message to another bot",
+      "audit.action.bot.self_configure": "Change bot settings",
+      "audit.action.routing.switch": "Change model",
+      "audit.action.bot.self_repair": "Repair Dots",
+      "audit.action.bot.worker_exec": "Run a task",
+      "audit.action.bot.tick": "Run bot",
+      "audit.action.mission.transition": "Update task status",
+      "audit.action.approval.request": "Request approval",
+      "audit.action.approval.decide": "Review request",
+      "audit.action.secret.inject": "Use saved credentials",
+      "audit.action.secret.browser_fill": "Fill sign-in form",
+      "audit.action.memory.cross_read": "Read another bot’s memory",
+      "audit.action.kill.global": "Pause all bots",
+      "audit.action.kill.bot": "Pause bot",
+      "audit.action.kill.global_resume": "Resume all bots",
+      "audit.action.kill.bot_resume": "Resume bot",
+      "audit.action.integration.defaults_reconcile": "Refresh integration defaults",
+      "settings.modelHint": "Changing the chat model takes effect immediately.",
+      "settings.voiceModels": "Models for calls",
+      "settings.voiceLocal": "On device",
+      "settings.voiceCloud": "Cloud",
+      "settings.browserSpeech": "Browser voice",
+      "settings.resetWarning": "**This can’t be undone.** Dots will stop tasks and delete bots, chats, call records, memory, approval requests and activity logs. Saved site passwords will remain in the vault.",
+      "settings.browserHint": "Use a **dedicated Chrome profile for Dots**. Only enter a trusted, private CDP address. Never connect your personal profile or a public endpoint. If CDP is unavailable, you can specify a browser command for manual sign-in.",
+      "settings.lmsExample": "University",
+      "settings.catalogArray": "The model catalog must be a JSON array.",
+      "settings.catalogEntry": "Each model needs a provider and an ID.",
+      "settings.catalogInvalid": "Check the JSON syntax in the model catalog.",
+      "palette.sapphire": "Sapphire",
+      "palette.biolum": "Turquoise",
+      "palette.indigo": "Indigo",
+      "palette.coral": "Coral",
+      "palette.kelp": "Sea green",
+      "palette.rose": "Rose",
+      "palette.orca": "Slate",
+      "palette.plum": "Plum",
+      "onboard.names": "Nautilus, Kaito, Orca, Mira, Fin, Luna, Blue",
+      "rhythm.hourly": "Every hour",
+      "audit.action.bot.grant_scope.filesystem": "Grant file access",
+      "audit.action.bot.grant_scope.shell": "Allow commands",
+      "audit.action.bot.grant_scope.browser": "Grant browser access",
+      "audit.action.bot.grant_scope.computer_use": "Allow computer control",
+      "audit.action.bot.grant_scope.mcp": "Grant MCP access",
+      "audit.action.bot.grant_scope.secret_binding": "Grant access to saved credentials",
+      "audit.action.bot.grant_scope.cross_bot_memory": "Share memory between bots",
+      "audit.action.bot.grant_scope.risk_override": "Override a permission rule",
+      "onboard.createAssistant": "Create assistant",
+      "relation.related_to": "Related to",
+      "relation.stated_fact": "Fact",
+      "relation.knows_fact": "Known fact",
+      "relation.stated_preference": "Preference",
+      "relation.name_is": "Name",
+      "relation.studies_at": "Education",
+      "relation.relationship": "Relationship",
+      "relation.prefers": "Likes",
+      "relation.dislikes": "Dislikes",
+      "relation.works_on": "Working on",
+      "relation.academic_event": "Course event",
+      "relation.commitment": "Commitment",
     };
 
     const ru = {
       "_lang": "ru",
-      "plugin.title": "Боты",
-      "plugin.subtitle": "Проактивные агенты (Dots)",
-      "sidebar.label": "Боты",
-      "sidebar.pauseAll": "Стоп-кран",
-      "sidebar.resumeAll": "Возобновить флот",
+      "plugin.title": "Dots",
+      "plugin.subtitle": "Личные помощники",
+      "sidebar.label": "Dots",
+      "sidebar.pauseAll": "Приостановить всех",
+      "sidebar.resumeAll": "Возобновить работу всех ботов",
       "sidebar.newBot": "Новый бот",
-      "sidebar.prime": "Прайм · Оркестратор",
-      "sidebar.primeHint": "Создать или настроить ботов",
-      "sidebar.specialists": "Боты-специалисты",
-      "sidebar.workspaces": "Общие разделы",
-      "sidebar.noSpecialists": "Пока нет специалистов — запустите из шаблонов или создайте своего компаньона.",
-      "sidebar.live": "Онлайн",
-      "sidebar.offline": "Офлайн",
-      "shortcut.label": "Открыть студию Ботов (Dots)",
-      "workspace.inbox": "Входящие и лента",
+      "sidebar.prime": "Прайм · Главный помощник",
+      "sidebar.primeHint": "Создать или настроить бота",
+      "sidebar.specialists": "Другие боты",
+      "sidebar.workspaces": "Обзор",
+      "sidebar.noSpecialists": "Создайте бота с нуля или выберите шаблон.",
+      "sidebar.live": "В сети",
+      "sidebar.offline": "Нет связи",
+      "shortcut.label": "Открыть Dots",
+      "workspace.inbox": "Входящие",
       "workspace.approvals": "Подтверждения",
-      "workspace.lifeGraph": "Граф жизни",
-      "workspace.cloud": "Облачный мост и синхронизация",
-      "workspace.audit": "Аудит и CashGuard",
-      "workspace.templates": "Галерея шаблонов",
-      "tabs.chatFeed": "Чат и лента",
-      "tabs.missionsRuns": "Миссии и запуски",
-      "tabs.memory": "Память бота",
+      "workspace.lifeGraph": "Общая память",
+      "workspace.cloud": "Синхронизация",
+      "workspace.audit": "Журнал и расходы",
+      "workspace.templates": "Шаблоны",
+      "tabs.chatFeed": "Чат",
+      "tabs.missionsRuns": "Задачи и запуски",
+      "tabs.memory": "Память",
       "tabs.configPerms": "Настройки и права",
       "actions.call": "Позвонить",
       "actions.runNow": "Запустить",
-      "actions.dryRun": "Dry-Run",
+      "actions.dryRun": "Пробный запуск",
       "actions.pause": "Пауза",
-      "actions.resume": "Старт",
-      "actions.clone": "Клон",
+      "actions.resume": "Продолжить",
+      "actions.clone": "Создать копию",
       "actions.archive": "В архив",
       "actions.delete": "Удалить",
       "actions.save": "Сохранить",
-      "actions.discard": "Сбросить",
+      "actions.discard": "Отменить изменения",
       "actions.cancel": "Отмена",
       "actions.close": "Закрыть",
       "actions.create": "Создать",
@@ -988,331 +1083,333 @@ window.__ModuleLoader__.load({
       "actions.refresh": "Обновить",
       "actions.send": "Отправить",
       "actions.stop": "Остановить",
-      "actions.approveOnce": "Одобрить раз",
+      "actions.approveOnce": "Разрешить один раз",
       "actions.reject": "Отклонить",
       "actions.snooze": "Отложить",
-      "actions.acted": "Принято",
+      "actions.acted": "Готово",
       "actions.dismiss": "Скрыть",
-      "actions.never": "Больше не слать",
-      "actions.confirmMemory": "Подтвердить факт",
-      "actions.forgetMemory": "Забыть (HardForget)",
+      "actions.never": "Больше не присылать",
+      "actions.confirmMemory": "Подтвердить",
+      "actions.forgetMemory": "Забыть",
       "actions.retractMemory": "Отозвать",
-      "actions.rollbackDream": "Откатить снимок",
-      "actions.syncNow": "Синхронизировать сейчас",
-      "actions.openStudio": "Открыть Ботов",
+      "actions.rollbackDream": "Восстановить эту версию",
+      "actions.syncNow": "Синхронизировать",
+      "actions.openStudio": "Открыть Dots",
       "status.active": "Активен",
       "status.paused": "На паузе",
       "status.draft": "Черновик",
-      "status.error_backoff": "Повтор",
+      "status.error_backoff": "Ожидает повтора",
       "status.archived": "В архиве",
-      "horizon.H0_reactive": "H0 · Реактивный",
-      "horizon.H1_watcher": "H1 · Тактический наблюдатель",
-      "horizon.H2_daily": "H2 · Ежедневный ритм",
-      "horizon.H3_mission": "H3 · Долгая миссия",
-      "horizon.H4_evergreen": "H4 · Долгосрочная цель",
-      "horizon.short.H0_reactive": "H0",
-      "horizon.short.H1_watcher": "H1",
-      "horizon.short.H2_daily": "H2",
-      "horizon.short.H3_mission": "H3",
-      "horizon.short.H4_evergreen": "H4",
-      "initiative.I0": "I0 · Тихо (без действий)",
-      "initiative.I1": "I1 · Фоновая лента",
-      "initiative.I2": "I2 · Очередь дайджеста",
-      "initiative.I3": "I3 · Активный пинг",
-      "initiative.I4": "I4 · Срочное прерывание",
-      "risk.L0": "L0 · Наблюдение",
-      "risk.L1": "L1 · Внутреннее состояние",
-      "risk.L2": "L2 · Обратимое внешнее",
-      "risk.L3": "L3 · Внешнее действие / управление",
-      "risk.L4": "L4 · Необратимое / безопасность (всегда запрос)",
-      "autonomy.autonomous": "Автономно",
+      "horizon.H0_reactive": "По запросу",
+      "horizon.H1_watcher": "Следить за изменениями",
+      "horizon.H2_daily": "Каждый день",
+      "horizon.H3_mission": "Задача в несколько шагов",
+      "horizon.H4_evergreen": "Долгосрочная цель",
+      "horizon.short.H0_reactive": "По запросу",
+      "horizon.short.H1_watcher": "Наблюдение",
+      "horizon.short.H2_daily": "Ежедневно",
+      "horizon.short.H3_mission": "Задача",
+      "horizon.short.H4_evergreen": "Цель",
+      "initiative.I0": "Без уведомлений",
+      "initiative.I1": "Лента",
+      "initiative.I2": "Сводка",
+      "initiative.I3": "Уведомление",
+      "initiative.I4": "Срочно",
+      "risk.L0": "L0 · Просмотр",
+      "risk.L1": "L1 · Внутренние изменения",
+      "risk.L2": "L2 · Обратимые изменения",
+      "risk.L3": "L3 · Внешние действия",
+      "risk.L4": "L4 · Критичные действия",
+      "autonomy.autonomous": "Разрешать",
       "autonomy.ask_first": "Спрашивать",
-      "autonomy.dry_run": "Тест (Dry-Run)",
-      "autonomy.l4Locked": "Заблокировано на «Спрашивать» (жёсткий инвариант безопасности)",
-      "memory.T0_USER_EXPLICIT": "T0 · Явно от пользователя",
-      "memory.T1_VERIFIED_LOCAL": "T1 · Проверено локально",
-      "memory.T2_PROPOSED": "T2 · Гипотеза (в карантине)",
-      "memory.T2_CONFIRMED": "T2 · Подтверждено",
-      "memory.T3_EXTERNAL_UNTRUSTED": "T3 · Внешнее недоверенное",
-      "memory.tainted": "Внешнее недоверенное влияние (T3)",
-      "billing.free_only": "Только локальные ($0)",
-      "billing.subscription_first": "Сначала подписки ($0 кэш)",
-      "billing.budget_cash_allowed": "Допустим бюджетный кэш API",
+      "autonomy.dry_run": "Только имитация",
+      "autonomy.l4Locked": "Для критичных действий всегда нужно ваше согласие.",
+      "memory.T0_USER_EXPLICIT": "Вы добавили",
+      "memory.T1_VERIFIED_LOCAL": "Проверено на устройстве",
+      "memory.T2_PROPOSED": "Нужно проверить",
+      "memory.T2_CONFIRMED": "Подтверждено",
+      "memory.T3_EXTERNAL_UNTRUSTED": "Непроверенный источник",
+      "memory.tainted": "Непроверенные данные",
+      "billing.free_only": "Только на устройстве",
+      "billing.subscription_first": "Сначала по подписке",
+      "billing.budget_cash_allowed": "Платный API в пределах бюджета",
       "billing.unrestricted": "Без ограничений",
-      "billing.badge.SUB": "SUB",
-      "billing.badge.LOCAL": "LOCAL",
-      "billing.badge.CASH": "CASH",
-      "security.taintBanner": "Вызвано после чтения внешнего недоверенного контента",
-      "security.killSwitchActive": "Активирован глобальный стоп-кран — все проактивные боты на паузе",
-      "security.chainVerified": "Цепочка хешей аудита подтверждена",
-      "security.chainBroken": "Нарушена целостность цепочки хешей аудита",
-      "security.immutablePrime": "Основной компаньон защищён — его нельзя архивировать или удалить.",
-      "security.elevatedApprovalNotice": "Повышенные права L3/L4 создают запрос подтверждения и применяются только после вашего одобрения.",
-      "cashGuard.softCapWarn": "Дневной расход кэш-API достиг порога предупреждения",
-      "cashGuard.hardCapBlocked": "Заблокировано дневным лимитом CashGuard",
-      "cashGuard.cliffBlocked": "Заблокировано: превышен порог 272k (2× тариф OpenAI)",
-      "cashGuard.noSilentCash": "Заблокировано: политика subscription_first запрещает тихий переход на платный API",
-      "cashGuard.dailyGauge": "Дневной расход Cash API",
-      "cashGuard.softCap": "Мягкий порог",
-      "cashGuard.hardCap": "Жёсткий лимит",
-      "chat.primePlaceholder": "Попросите создать бота, настроить расписание, сменить модель или разобрать запуски…",
-      "chat.botPlaceholder": "Отправьте прямое указание или вопрос боту «{name}»…",
-      "chat.primeSuggestion1": "Создай бота для утренней сводки в 08:30",
-      "chat.primeSuggestion2": "Покажи аудит запусков и расход кэш-API за сегодня",
-      "chat.primeSuggestion3": "Переведи наблюдателей на подписочную маршрутизацию",
-      "chat.empty": "Для этого бота пока нет сообщений и доставок.",
-      "chat.emptyHint": "Напишите сообщение ниже или нажмите на телефон сверху — бот видит свои модели, память и подключённые MCP.",
+      "billing.badge.SUB": "Подписка",
+      "billing.badge.LOCAL": "На устройстве",
+      "billing.badge.CASH": "Платный API",
+      "security.taintBanner": "Бот прочитал данные из непроверенного источника. Проверьте действие перед подтверждением.",
+      "security.killSwitchActive": "Все боты на паузе.",
+      "security.chainVerified": "Целостность журнала подтверждена",
+      "security.chainBroken": "Журнал не прошёл проверку целостности",
+      "security.immutablePrime": "Главного помощника нельзя удалить или отправить в архив.",
+      "security.elevatedApprovalNotice": "Новые права L3 и L4 вступят в силу после вашего подтверждения.",
+      "cashGuard.softCapWarn": "Расходы на API достигли дневного порога предупреждения.",
+      "cashGuard.hardCapBlocked": "Запрос заблокирован из-за дневного лимита расходов.",
+      "cashGuard.cliffBlocked": "Запрос заблокирован. После 272 000 токенов тариф OpenAI удваивается.",
+      "cashGuard.noSilentCash": "Для перехода на платный API нужно согласие.",
+      "cashGuard.dailyGauge": "Расходы на API за сегодня",
+      "cashGuard.softCap": "Порог предупреждения",
+      "cashGuard.hardCap": "Дневной лимит",
+      "chat.primePlaceholder": "Задайте вопрос или опишите задачу…",
+      "chat.botPlaceholder": "Написать боту «{name}»…",
+      "chat.primeSuggestion1": "Что у меня сегодня?",
+      "chat.primeSuggestion2": "Собери утреннюю сводку",
+      "chat.primeSuggestion3": "Что ты умеешь?",
+      "chat.empty": "Начните разговор",
+      "chat.emptyHint": "Напишите сообщение или позвоните.",
       "chat.userLabel": "Вы",
-      "chat.dryRunTag": "Dry-Run",
-      "chat.reacted": "Отмечено: {reaction}",
-      "chat.running": "Выполняется…",
-      "chat.startersHint": "Быстрые команды",
+      "chat.dryRunTag": "Пробный запуск",
+      "chat.reacted": "Ваша реакция · {reaction}",
+      "chat.running": "В работе…",
+      "chat.startersHint": "Можно спросить",
       "dictation.start": "Голосовой ввод",
       "dictation.stop": "Остановить запись",
-      "dictation.listening": "Слушаю… нажмите ✓ чтобы вставить",
+      "dictation.listening": "Слушаю… Нажмите ✓, чтобы вставить текст.",
       "dictation.transcribing": "Распознаю речь…",
-      "dictation.unavailable": "Локальное распознавание речи сейчас недоступно.",
-      "missions.title": "Миссии H3/H4",
-      "missions.newBtn": "Новая миссия",
-      "missions.empty": "У этого бота пока нет миссий.",
-      "missions.titlePlaceholder": "Название миссии…",
-      "missions.objectivePlaceholder": "Цель миссии и критерии успеха…",
-      "missions.stepProgress": "Шаги: {done}/{total}",
-      "missions.waitingBridge": "Ожидает локальный мост",
+      "dictation.unavailable": "Распознавание речи недоступно.",
+      "missions.title": "Задачи",
+      "missions.newBtn": "Новая задача",
+      "missions.empty": "Задач пока нет.",
+      "missions.titlePlaceholder": "Название задачи",
+      "missions.objectivePlaceholder": "Что нужно сделать? Как проверить результат?",
+      "missions.stepProgress": "Готово шагов · {done}/{total}",
+      "missions.waitingBridge": "Ждёт подключения устройства",
       "missions.runsTitle": "История запусков",
       "missions.runsEmpty": "Запусков пока нет.",
-      "missions.tokens": "{inTok} вх · {outTok} исх",
+      "missions.tokens": "Токены · {inTok} на входе, {outTok} на выходе",
       "missions.pause": "Пауза",
       "missions.resume": "Продолжить",
       "missions.complete": "Завершить",
-      "botMem.layer.working_core": "Рабочее ядро",
-      "botMem.layer.episodic_run": "Эпизодическая",
-      "botMem.layer.procedural_skill": "Процедурная",
-      "botMem.layer.semantic_note": "Семантическая",
-      "botMem.empty": "В этом слое памяти пока нет записей.",
-      "botMem.searchPlaceholder": "Фильтр по памяти бота…",
-      "botMem.crossBotTitle": "Кросс-бот доступы на чтение",
-      "botMem.crossBotEmpty": "Полная изоляция — кросс-бот доступов нет.",
-      "botMem.requestGrant": "Запросить доступ (L3)",
-      "botMem.grantTarget": "Целевой бот",
-      "botMem.dreamerTitle": "Ночной Дример (03:00)",
-      "botMem.dreamerSub": "NREM-сжатие рабочего ядра с Two-Part MDL проверкой и утренние открытки REM.",
-      "botMem.postcardsEmpty": "Утренних открыток сна пока нет.",
-      "botMem.snapshotsTitle": "Снимки до сна для отката",
-      "botMem.snapshotsEmpty": "Снимки создаются автоматически перед каждым циклом NREM в 03:00.",
+      "botMem.layer.working_core": "В работе",
+      "botMem.layer.episodic_run": "История",
+      "botMem.layer.procedural_skill": "Навыки",
+      "botMem.layer.semantic_note": "Заметки",
+      "botMem.empty": "Здесь пока нет записей.",
+      "botMem.searchPlaceholder": "Поиск по памяти…",
+      "botMem.crossBotTitle": "Доступ к памяти других ботов",
+      "botMem.crossBotEmpty": "Пока каждый бот видит только свою память.",
+      "botMem.requestGrant": "Запросить доступ",
+      "botMem.grantTarget": "Выберите бота",
+      "botMem.dreamerTitle": "Ночная обработка",
+      "botMem.dreamerSub": "Ночью бот сокращает старые записи, а утром делится идеями.",
+      "botMem.postcardsEmpty": "Утренних заметок пока нет.",
+      "botMem.snapshotsTitle": "Предыдущие версии",
+      "botMem.snapshotsEmpty": "Перед ночной обработкой бот сохраняет копию памяти.",
       "botMem.pinned": "Закреплено",
-      "botMem.addNote": "Заметка",
+      "botMem.addNote": "Добавить заметку",
       "botMem.noteTitle": "Короткий заголовок",
       "botMem.noteContent": "Факт или заметка для памяти…",
       "botMem.pin": "Закрепить",
       "botMem.unpin": "Открепить",
       "botMem.forget": "Забыть",
-      "botMem.clearLayer": "Очистить слой",
-      "botMem.clearLayerConfirm": "Точно очистить?",
-      "config.soulTitle": "SOUL.md · Характер и директивы",
-      "config.soulHint": "Определяет роль бота, стиль общения, директивы, анти-цели и контракт с пользователем.",
-      "config.triggersTitle": "Расписание и триггеры",
-      "config.triggersEmpty": "Триггеры не настроены (только ручной / реактивный запуск).",
-      "config.addTrigger": "Добавить триггер",
-      "config.triggerKind": "Тип",
-      "config.triggerSchedule": "Расписание / условие",
-      "config.triggerPrompt": "Шаблон промпта",
-      "config.autonomyTitle": "Матрица автономности и рисков (L0–L4)",
-      "config.defaultMode": "Режим по умолчанию",
-      "config.taintEscalate": "Требовать подтверждение при внешнем заражении T3",
-      "config.capabilitiesTitle": "Возможности и инструменты",
-      "config.capFs": "Доступ к файловой системе",
-      "config.capShell": "Выполнение Shell (L4)",
-      "config.capBrowser": "Автоматизация браузера",
-      "config.capCua": "Управление экраном / HUD (L4)",
-      "config.capMcp": "Разрешённые MCP-серверы (через запятую)",
-      "config.initiativeTitle": "Регулятор инициативы (Анти-спам)",
-      "config.quietHours": "Соблюдать тихие часы",
-      "config.quietStart": "Начало тихих часов",
-      "config.quietEnd": "Конец тихих часов",
-      "config.maxPingsHr": "Макс. пингов / час",
-      "config.maxPingsDay": "Макс. пингов / день",
-      "config.minSpacingMin": "Мин. пауза (минуты)",
-      "config.routingTitle": "Маршрутизация моделей и биллинг",
-      "config.billingPolicy": "Политика биллинга",
-      "config.capabilityTier": "Уровень интеллекта",
+      "botMem.clearLayer": "Очистить раздел",
+      "botMem.clearLayerConfirm": "Удалить все записи в разделе?",
+      "config.soulTitle": "Инструкции · SOUL.md",
+      "config.soulHint": "Опишите, чем занимается бот, как он отвечает и чего ему делать нельзя.",
+      "config.triggersTitle": "Когда запускать",
+      "config.triggersEmpty": "Пока бот запускается только по запросу.",
+      "config.addTrigger": "Добавить условие",
+      "config.triggerKind": "Условие запуска",
+      "config.triggerSchedule": "Расписание или условие",
+      "config.triggerPrompt": "Задание для каждого запуска",
+      "config.autonomyTitle": "Когда запрашивать разрешение",
+      "config.defaultMode": "По умолчанию",
+      "config.taintEscalate": "Спрашивать перед действиями по непроверенным данным",
+      "config.capabilitiesTitle": "Инструменты и права",
+      "config.capFs": "Доступ к файлам",
+      "config.capShell": "Запуск команд (L4)",
+      "config.capBrowser": "Доступ к браузеру",
+      "config.capCua": "Управление компьютером (L4)",
+      "config.capMcp": "Разрешённые серверы MCP через запятую",
+      "config.initiativeTitle": "Частота уведомлений",
+      "config.quietHours": "Отключать уведомления по расписанию",
+      "config.quietStart": "С",
+      "config.quietEnd": "До",
+      "config.maxPingsHr": "Максимум в час",
+      "config.maxPingsDay": "Максимум в день",
+      "config.minSpacingMin": "Минимальный интервал (мин)",
+      "config.routingTitle": "Модели и расходы",
+      "config.billingPolicy": "Способ оплаты",
+      "config.capabilityTier": "Сложность задачи",
       "config.pinnedRoute": "Закреплённая модель",
-      "config.autoRoute": "Авто (по квотам и бенчмаркам)",
-      "config.quickSwitch": "Быстрая смена маршрута текстом…",
+      "config.autoRoute": "Выбирать автоматически",
+      "config.quickSwitch": "Какую модель выбрать?",
       "config.applySwitch": "Применить",
-      "switcher.title": "Модель и биллинг",
-      "switcher.sub": "Закрепите маршрут, выберите уровень T0–T3 или политику без платного кэш-API.",
-      "switcher.current": "Текущий маршрут",
-      "switcher.groupSub": "Подписки ($0 кэш)",
-      "switcher.groupLocal": "Локальные (Бесплатно)",
-      "switcher.groupCash": "Платный Cash API",
-      "creator.title": "Создать проактивного бота",
-      "creator.tabTemplates": "Галерея шаблонов",
-      "creator.tabCustom": "Свой манифест",
+      "switcher.title": "Модели и расходы",
+      "switcher.sub": "Выберите модель или доверьте выбор Dots с учётом задачи и бюджета.",
+      "switcher.current": "Текущая модель",
+      "switcher.groupSub": "По подписке",
+      "switcher.groupLocal": "На устройстве",
+      "switcher.groupCash": "Платный API",
+      "creator.title": "Новый бот",
+      "creator.tabTemplates": "Шаблоны",
+      "creator.tabCustom": "С нуля",
       "creator.name": "Имя бота",
-      "creator.namePlaceholder": "Например: Радар ArXiv или Утренний шеф",
-      "creator.emoji": "Иконка / Эмодзи",
-      "creator.species": "Морской компаньон",
-      "creator.horizon": "Горизонт работы",
-      "creator.locality": "Место исполнения",
+      "creator.namePlaceholder": "Новости по утрам или Помощник по учёбе",
+      "creator.emoji": "Значок или эмодзи",
+      "creator.species": "Аватар",
+      "creator.horizon": "Режим работы",
+      "creator.locality": "Где запускать",
       "creator.description": "Краткое описание",
-      "creator.identity": "Личность (SOUL)",
-      "creator.triggerKind": "Начальный триггер",
-      "creator.cronExpr": "Cron-выражение (5 полей)",
-      "creator.schedule": "Проактивный ритм",
-      "creator.activateNow": "Активировать сразу после создания",
-      "creator.estDaily": "Оценка {usd}/день",
-      "inbox.title": "Входящие и лента флота",
-      "inbox.sub": "Хронологическая лента доставок всех ботов с обратной связью 2-Speed EMA.",
+      "creator.identity": "Инструкции",
+      "creator.triggerKind": "Условие запуска",
+      "creator.cronExpr": "Расписание cron (5 полей)",
+      "creator.schedule": "Расписание",
+      "creator.activateNow": "Запустить сразу после создания",
+      "creator.estDaily": "Около {usd} в день",
+      "inbox.title": "Входящие",
+      "inbox.sub": "Сообщения от всех ботов",
       "inbox.filterAll": "Все",
-      "inbox.empty": "Во входящих спокойно — подходящих доставок нет.",
-      "approvals.title": "Ожидают подтверждения",
-      "approvals.sub": "Явное одобрение для действий L3/L4, повышенных прав и операций под внешним заражением T3.",
+      "inbox.empty": "Здесь пока нет сообщений.",
+      "approvals.title": "Ждут подтверждения",
+      "approvals.sub": "Проверьте, что хочет сделать бот, прежде чем давать разрешение.",
       "approvals.pendingTab": "Ожидают ({n})",
       "approvals.historyTab": "История ({n})",
-      "approvals.empty": "Запросов на подтверждение сейчас нет.",
-      "approvals.notePlaceholder": "Комментарий к решению (необязательно)…",
-      "approvals.stepUp": "Усиленное подтверждение L4",
-      "approvals.stepUpAck": "Я явно подтверждаю это необратимое / критическое действие L4",
-      "lifeGraph.title": "Граф жизни (DendrEM)",
-      "lifeGraph.sub": "Би-темпоральная память с затуханием ACT-R, отсеками ACL и карантином гипотез T2.",
-      "lifeGraph.searchPlaceholder": "Поиск сущностей, целей, привычек, договорённостей…",
-      "lifeGraph.allCompartments": "Все отсеки",
-      "lifeGraph.quarantineBanner": "Фактов в карантине T2: {n} — скрыты от ботов до вашего подтверждения",
-      "lifeGraph.graphTitle": "Мини-граф сущностей и связей",
-      "lifeGraph.graphEmpty": "Сущностей пока нет — граф наполняется по мере наблюдений и подтверждений.",
-      "lifeGraph.listTitle": "Факты и сущности памяти",
-      "lifeGraph.selectedNode": "Выбранный узел",
+      "approvals.empty": "Здесь нет запросов.",
+      "approvals.notePlaceholder": "Комментарий по желанию",
+      "approvals.stepUp": "Дополнительная проверка",
+      "approvals.stepUpAck": "Я понимаю риски. Это действие может быть необратимым.",
+      "lifeGraph.title": "Общая память",
+      "lifeGraph.sub": "Проверьте, что боты запомнили. Подтвердите новые сведения или удалите устаревшие.",
+      "lifeGraph.searchPlaceholder": "Поиск фактов и связей…",
+      "lifeGraph.allCompartments": "Все категории",
+      "lifeGraph.quarantineBanner": "Ждут проверки · {n}. Боты смогут использовать эти записи после вашего подтверждения.",
+      "lifeGraph.graphTitle": "Связи",
+      "lifeGraph.graphEmpty": "Подходящих записей нет.",
+      "lifeGraph.listTitle": "Сохранённые факты",
+      "lifeGraph.selectedNode": "Подробности",
       "lifeGraph.confidence": "Уверенность",
-      "lifeGraph.compartment": "Отсек",
-      "lifeGraph.decay": "Затухание",
+      "lifeGraph.compartment": "Категория",
+      "lifeGraph.decay": "Актуальность со временем",
       "lifeGraph.addFact": "Добавить факт",
-      "lifeGraph.factName": "Сущность или факт…",
-      "lifeGraph.factSummary": "Детали или контекст…",
+      "lifeGraph.factName": "Имя или тема",
+      "lifeGraph.factSummary": "Что нужно запомнить?",
       "lifeGraph.clearAll": "Очистить всю память",
-      "lifeGraph.clearAllConfirm": "Удалить всю память?",
-      "lifeGraph.relationsTitle": "Связи узла",
-      "cloud.title": "Облачный мост и синхронизация",
-      "cloud.sub": "Опциональный удалённый облачный рантайм, подключённый через ваш VPN или туннель к локальному мосту с двусторонней синхронизацией. Адреса задаются в настройках Dots.",
-      "cloud.brainStatus": "Облачный мозг",
-      "cloud.bridgeStatus": "Локальный мост",
-      "cloud.syncSchedule": "Расписание синка",
-      "cloud.transport": "Активный транспорт",
-      "cloud.endpoint": "Узел",
-      "cloud.online": "Онлайн",
-      "cloud.offline": "Офлайн",
-      "cloud.scheduleBadge": "Управляется мостом",
-      "cloud.lastSync": "Последний синк",
-      "cloud.never": "Никогда",
-      "cloud.outboxPending": "Очередь outbox",
-      "cloud.queueTitle": "Очередь локального моста",
-      "cloud.queueEmpty": "Нет миссий, ожидающих локальный мост — облачные шаги выполняются свободно.",
-      "cloud.capabilities": "Локальные RPC-возможности моста",
+      "lifeGraph.clearAllConfirm": "Удалить всю память, включая скрытые записи?",
+      "lifeGraph.relationsTitle": "Связанные факты",
+      "cloud.title": "Синхронизация с облаком",
+      "cloud.sub": "Укажите сервер в настройках Dots для синхронизации с этим устройством.",
+      "cloud.brainStatus": "Облачный сервер",
+      "cloud.bridgeStatus": "Это устройство",
+      "cloud.syncSchedule": "Синхронизация",
+      "cloud.transport": "Подключение",
+      "cloud.endpoint": "Адрес",
+      "cloud.online": "В сети",
+      "cloud.offline": "Нет связи",
+      "cloud.scheduleBadge": "Автоматически",
+      "cloud.lastSync": "Последнее обновление",
+      "cloud.never": "Ещё не было",
+      "cloud.outboxPending": "Ждут отправки",
+      "cloud.queueTitle": "Задачи, которые ждут подключения устройства",
+      "cloud.queueEmpty": "Очередь пуста.",
+      "cloud.capabilities": "Доступные инструменты",
       "cloud.syncing": "Синхронизация…",
-      "cloud.syncDone": "Синхронизация с облаком завершена.",
-      "audit.title": "Аудит и CashGuard",
-      "audit.sub": "Неподделываемый журнал с SHA-256 цепочкой, счётчик дневного кэш-расхода и матрица маршрутизации.",
-      "audit.routingMatrix": "Матрица маршрутизации оркестратора",
+      "cloud.syncDone": "Синхронизация завершена.",
+      "audit.title": "Журнал и расходы",
+      "audit.sub": "Проверьте действия ботов, целостность журнала и расходы на API за сегодня.",
+      "audit.routingMatrix": "Как выбираются модели",
       "audit.filterAllBots": "Все боты",
       "audit.filterAllTiers": "Все уровни риска",
-      "audit.taintedOnly": "Только с заражением (T3)",
-      "audit.empty": "Записей аудита по выбранному фильтру нет.",
-      "header.aria": "Проактивные боты Dots (активно: {active}, подтверждений: {approvals})",
-      "header.callPrime": "Позвонить боту",
-      "settings.title": "Настройки Ботов (Dots)",
-      "settings.sub": "Оформление, модели, голос (TTS), тихие часы, CashGuard и интеграции.",
-      "settings.appearanceSection": "Оформление и поведение",
-      "settings.dotsEnabled": "Показывать раздел Dots в боковой панели и фоновый движок",
-      "settings.dotsEnabledHint": "Можно выключить и скрыть Dots мгновенно, без перезапуска DSH.",
-      "settings.fontSize": "Размер текста чата",
-      "settings.fontSizeAuto": "Авто (DSH)",
-      "settings.defaultBrevity": "Краткость ответов по умолчанию",
-      "settings.ambientTheme": "Морская тема интерфейса",
-      "settings.modelsSection": "Модели",
-      "settings.defaultChatModel": "Модель чата",
-      "settings.quietAndLimitsSection": "Тихие часы и CashGuard",
-      "settings.quietSection": "Тихие часы",
-      "settings.billingSection": "Лимиты CashGuard",
-      "settings.voiceSection": "Голос (TTS)",
+      "audit.taintedOnly": "Только с непроверенными данными",
+      "audit.empty": "По этим условиям событий нет.",
+      "header.aria": "Dots · Активных ботов {active}, запросов на подтверждение {approvals}",
+      "header.callPrime": "Позвонить главному помощнику",
+      "settings.title": "Настройки Dots",
+      "settings.sub": "Язык, оформление, модели, звонки, уведомления и подключения.",
+      "settings.appearanceSection": "Основные",
+      "settings.dotsEnabled": "Показывать Dots и запускать задачи по расписанию",
+      "settings.dotsEnabledHint": "Изменение применяется сразу.",
+      "settings.fontSize": "Размер текста чата (пиксели)",
+      "settings.fontSizeAuto": "Авто",
+      "settings.defaultBrevity": "Длина ответов по умолчанию",
+      "settings.defaultTone": "Тон по умолчанию",
+      "panel.useDefault": "Как в Dots",
+      "settings.ambientTheme": "Тема",
+      "settings.modelsSection": "Модели и расходы",
+      "settings.defaultChatModel": "Модель главного чата",
+      "settings.quietAndLimitsSection": "Уведомления и лимиты",
+      "settings.quietSection": "Уведомления",
+      "settings.billingSection": "Лимиты расходов на API · CashGuard",
+      "settings.voiceSection": "Звонки",
       "settings.timezone": "Часовой пояс",
-      "settings.allowUrgent": "Срочные I4 в тихие часы",
-      "settings.softCapUsd": "Мягкий лимит / день ($)",
-      "settings.hardCapUsd": "Жёсткий лимит / день ($)",
-      "settings.monthlyCapUsd": "Лимит / месяц ($)",
-      "settings.perTurnConfirmUsd": "Подтверждение хода ($)",
-      "settings.defaultTts": "Движок голоса (TTS)",
-      "settings.defaultFastBrain": "Быстрая модель (звонок)",
-      "settings.defaultDeepBrain": "Глубокая модель (анализ)",
-      "settings.autoDeepDefault": "Авто-глубокий анализ в звонке",
-      "settings.saved": "Настройки Ботов сохранены.",
+      "settings.allowUrgent": "Пропускать срочные уведомления в тихие часы",
+      "settings.softCapUsd": "Порог предупреждения в день ($)",
+      "settings.hardCapUsd": "Лимит в день ($)",
+      "settings.monthlyCapUsd": "Лимит в месяц ($)",
+      "settings.perTurnConfirmUsd": "Запрашивать согласие при цене запроса выше ($)",
+      "settings.defaultTts": "Голос",
+      "settings.defaultFastBrain": "Быстрые ответы",
+      "settings.defaultDeepBrain": "Подробный анализ",
+      "settings.autoDeepDefault": "При необходимости подключать подробный анализ",
+      "settings.saved": "Настройки Dots сохранены.",
       "settings.unsaved": "Есть несохранённые изменения",
-      "settings.dangerZone": "Сброс и онбординг",
-      "settings.resetOnboarding": "Сбросить Dots и начать знакомство с нуля",
-      "settings.resetOnboardingConfirm": "Точно сбросить все чаты и начать с нуля?",
-      "settings.resetOnboardingDone": "Dots сброшен — готово к новому знакомству.",
+      "settings.dangerZone": "Сброс Dots",
+      "settings.resetOnboarding": "Начать заново",
+      "settings.resetOnboardingConfirm": "Удалить ботов, чаты и память",
+      "settings.resetOnboardingDone": "Настройки сброшены. Создайте первого бота заново.",
       "call.title": "Голосовой звонок",
       "call.minimize": "Свернуть звонок",
       "call.expand": "Развернуть звонок",
       "call.hangup": "Завершить",
-      "call.mute": "Выкл. мик",
-      "call.unmute": "Вкл. мик",
-      "call.hold": "Удержать / PTT",
-      "call.pttHint": "Удерживайте Space для речи",
-      "call.voiceEngine": "Голос (TTS)",
-      "call.brainSwitcher": "Быстрый / Глубокий мозг",
-      "call.autoDeep": "Авто-глубокий анализ",
-      "call.fastBrain": "Быстрый мозг (Речь)",
-      "call.deepBrain": "Глубокий мозг (Анализ)",
-      "call.groupCloud": "Облачные TTS-движки",
-      "call.groupLocal": "Локальные модели (приватно)",
-      "call.groupBrowser": "Резерв браузера",
+      "call.mute": "Выключить микрофон",
+      "call.unmute": "Включить микрофон",
+      "call.hold": "Режим разговора по нажатию",
+      "call.pttHint": "Удерживайте пробел, чтобы говорить",
+      "call.voiceEngine": "Голос",
+      "call.brainSwitcher": "Модели для звонка",
+      "call.autoDeep": "Анализ по необходимости",
+      "call.fastBrain": "Быстрые ответы",
+      "call.deepBrain": "Подробный анализ",
+      "call.groupCloud": "Облачные голоса",
+      "call.groupLocal": "На устройстве",
+      "call.groupBrowser": "Голос браузера",
       "call.state.idle": "Готов",
       "call.state.connecting": "Соединение…",
       "call.state.listening": "Слушаю",
-      "call.state.prewarming": "Прогрев…",
+      "call.state.prewarming": "Подготовка…",
       "call.state.speaking": "Говорит",
-      "call.state.deep_running": "Глубокий анализ",
-      "call.state.muted": "Микрофон выкл.",
+      "call.state.deep_running": "Ищу информацию",
+      "call.state.muted": "Микрофон выключен",
       "call.state.hold": "На удержании",
       "call.state.ended": "Звонок завершён",
-      "call.ttfa": "TTFA {ms}мс",
-      "call.deepLanesPill": "Глубоких веток: {count} — {sec}с",
+      "call.ttfa": "Первый звук через {ms} мс",
+      "call.deepLanesPill": "Задач в работе · {count} · {sec} с",
       "call.interruptedTag": "прервано",
-      "call.amendmentTitle": "Уточнение глубокого мозга",
+      "call.amendmentTitle": "Дополнение",
       "call.speakAmendment": "Озвучить",
-      "call.textFallbackPlaceholder": "Написать реплику в активный звонок (если микрофон выкл.)…",
-      "call.transcriptEmpty": "Говорите свободно — полный дуплекс AEC3 и перебивание <150мс активны.",
-      "call.micUnavailable": "Микрофон недоступен — включён текстовый ввод.",
-      "call.startedToast": "Голосовой звонок с «{name}» установлен.",
-      "call.endedToast": "Голосовой звонок завершён.",
-      "call.stackPill": "Стек",
-      "call.stackTitle": "Активный стек голоса и моделей",
-      "call.stackStt": "Распознавание (STT)",
-      "call.stackTts": "Голос (TTS)",
-      "call.stackFallback": "Резерв вместо",
-      "call.stackFast": "Быстрый мозг",
-      "call.stackDeep": "Глубокий мозг",
-      "call.stackTtfa": "Первый звук (TTFA)",
+      "call.textFallbackPlaceholder": "Напишите сообщение во время звонка…",
+      "call.transcriptEmpty": "Начните говорить. Здесь появится текст разговора.",
+      "call.micUnavailable": "Микрофон недоступен. Продолжайте разговор текстом.",
+      "call.startedToast": "На связи «{name}».",
+      "call.endedToast": "Звонок завершён.",
+      "call.stackPill": "Подробности",
+      "call.stackTitle": "Голос и модели звонка",
+      "call.stackStt": "Распознавание речи",
+      "call.stackTts": "Голос",
+      "call.stackFallback": "Вместо",
+      "call.stackFast": "Быстрые ответы",
+      "call.stackDeep": "Анализ",
+      "call.stackTtfa": "Время до первого звука",
       "toast.saved": "Сохранено.",
       "toast.created": "Создан бот «{name}».",
-      "toast.cloned": "Клонирован бот «{name}» (секреты и доступы очищены).",
+      "toast.cloned": "Создана копия бота «{name}» без паролей и разрешений.",
       "toast.archived": "Бот «{name}» перенесён в архив.",
       "toast.triggered": "Бот «{name}» запущен.",
-      "toast.approvalQueued": "Создан запрос подтверждения ({tier}).",
-      "toast.approvalDecided": "Решение по запросу: {decision}.",
-      "toast.killPaused": "Глобальный стоп-кран активирован — флот на паузе.",
-      "toast.killResumed": "Работа флота возобновлена.",
-      "toast.memoryConfirmed": "Факт переведён в T2_CONFIRMED.",
-      "toast.memoryForgotten": "Факт удалён (HardForget) с анти-зомби меткой.",
-      "toast.snapshotRolledBack": "Память восстановлена до снимка перед сном.",
-      "toast.routeUpdated": "Маршрутизация модели обновлена.",
+      "toast.approvalQueued": "Запрошено разрешение ({tier}).",
+      "toast.approvalDecided": "Решение по запросу · {decision}",
+      "toast.killPaused": "Все боты на паузе.",
+      "toast.killResumed": "Работа ботов возобновлена.",
+      "toast.memoryConfirmed": "Факт подтверждён.",
+      "toast.memoryForgotten": "Факт удалён из памяти.",
+      "toast.snapshotRolledBack": "Восстановлена предыдущая версия памяти.",
+      "toast.routeUpdated": "Настройки модели обновлены.",
       "toast.error": "Ошибка: {msg}",
-      "panel.chatsTitle": "Доты",
+      "panel.chatsTitle": "Dots",
       "panel.folderAll": "Все",
       "panel.folderActive": "Активные",
-      "panel.folderFleet": "Флот",
+      "panel.folderFleet": "Обзор",
       "panel.searchPlaceholder": "Поиск по ботам…",
-      "panel.toggleRight": "Открыть / скрыть панель",
+      "panel.toggleRight": "Показать или скрыть панель",
       "panel.backToChats": "Чаты",
       "panel.backToChat": "Назад в чат",
       "panel.profileTabActivity": "Активность",
@@ -1321,36 +1418,36 @@ window.__ModuleLoader__.load({
       "panel.activityToday": "Сегодня",
       "panel.activityYesterday": "Вчера",
       "panel.activityEarlier": "Ранее",
-      "panel.activityEmpty": "Пока нет звонков, запусков или миссий.",
+      "panel.activityEmpty": "Звонков и задач пока нет.",
       "panel.callLabel": "Звонок",
       "panel.callEndedLabel": "Звонок",
-      "panel.callTurns": "Реплик: {n}",
+      "panel.callTurns": "Реплик · {n}",
       "panel.callTranscriptTitle": "Расшифровка звонка",
       "panel.callSummaryTitle": "Итоги звонка",
       "panel.newMessages": "Новые сообщения",
       "panel.sendPlaceholder": "Написать «{name}»…",
       "panel.moreActions": "Ещё действия",
-      "panel.mascotTitle": "Аватар-маскот",
+      "panel.mascotTitle": "Аватар",
       "panel.mascotReroll": "Случайный",
-      "panel.mascotStyle": "Существо",
+      "panel.mascotStyle": "Персонаж",
       "panel.chatModelTitle": "Модель чата",
-      "panel.twoBeatToggle": "Двухтактный ответ (быстрый отклик + анализ)",
-      "panel.voiceStackTitle": "Голос (TTS)",
-      "panel.ttsNotReady": "нужен ключ",
-      "panel.ttsFallbackWarn": "Резерв: {actual} (вместо {from})",
-      "panel.advancedSection": "Дополнительно (биллинг, права, фикс)",
-      "panel.selfRepairTitle": "Архитектурное самоисправление",
-      "panel.selfRepairHint": "Запустит отдельную инженерную сессию по коду Dots: диагностика, чистый фикс, сборка и прогон тестов.",
-      "panel.selfRepairPlaceholder": "Опиши, что сломалось или нужно починить…",
-      "panel.selfRepairLaunch": "Запустить фикс-сессию",
-      "panel.selfRepairLaunched": "Инженерная сессия самоисправления запущена.",
+      "panel.twoBeatToggle": "Сначала отвечать кратко, затем присылать подробности",
+      "panel.voiceStackTitle": "Голос",
+      "panel.ttsNotReady": "Нужна настройка",
+      "panel.ttsFallbackWarn": "Используется {actual} вместо {from}",
+      "panel.advancedSection": "Дополнительно",
+      "panel.selfRepairTitle": "Исправить ошибку в Dots",
+      "panel.selfRepairHint": "Откроется отдельная сессия. Агент разберёт ошибку, внесёт изменения в код Dots, соберёт проект и запустит тесты.",
+      "panel.selfRepairPlaceholder": "Что произошло? Как должно было быть?",
+      "panel.selfRepairLaunch": "Начать исправление",
+      "panel.selfRepairLaunched": "Сессия исправления запущена.",
       "panel.thinking": "{name} думает…",
       "panel.noPreview": "Напишите в чат или позвоните",
-      "panel.brevityTitle": "Краткость ответов",
+      "panel.brevityTitle": "Длина ответов",
       "panel.toneTitle": "Тон общения",
-      "panel.themeTitle": "Морская тема",
-      "panel.scheduleTitle": "Проактивный ритм",
-      "panel.vaultTitle": "Сейф паролей и сессий",
+      "panel.themeTitle": "Тема",
+      "panel.scheduleTitle": "Расписание",
+      "panel.vaultTitle": "Сохранённые входы",
       "mascot.auto": "Авто",
       "mascot.whale": "Кит",
       "mascot.orca": "Косатка",
@@ -1358,56 +1455,56 @@ window.__ModuleLoader__.load({
       "mascot.octopus": "Осьминог",
       "mascot.jellyfish": "Медуза",
       "mascot.narwhal": "Нарвал",
-      "mascot.manta": "Скат Манта",
+      "mascot.manta": "Манта",
       "mascot.puffer": "Иглобрюх",
-      "theme.dsh_native": "DSH Native",
-      "theme.abyssal_whale": "Глубокий кит",
-      "theme.biolum_reef": "Биолюминесцент",
+      "theme.dsh_native": "Как в DSH",
+      "theme.abyssal_whale": "Океан",
+      "theme.biolum_reef": "Коралловый риф",
       "theme.nordic_kelp": "Морская пена",
-      "theme.pearl_sand": "Тёплый жемчуг",
-      "onboard.loading": "Загружаю пространство Dots…",
-      "onboard.title": "Познакомься со своим первым Дотом",
-      "onboard.subtitle": "Создай спокойного проактивного морского компаньона под свой ритм, стиль и задачи.",
-      "onboard.stepIdentity": "1 · Внешность и имя",
-      "onboard.stepStyle": "2 · Стиль и атмосфера",
-      "onboard.stepRhythms": "3 · Ритмы и первая память",
-      "onboard.speciesLabel": "Выбери морское существо",
-      "onboard.nameLabel": "Как назвать Дота",
-      "onboard.namePlaceholder": "Введи любое имя…",
+      "theme.pearl_sand": "Тёплый песок",
+      "onboard.loading": "Загружаю Dots…",
+      "onboard.title": "Ваш первый помощник",
+      "onboard.subtitle": "Придумайте имя и выберите, как помощник будет отвечать.",
+      "onboard.stepIdentity": "1 · Имя и аватар",
+      "onboard.stepStyle": "2 · Ответы и оформление",
+      "onboard.stepRhythms": "3 · Расписание и память",
+      "onboard.speciesLabel": "Персонаж",
+      "onboard.nameLabel": "Имя",
+      "onboard.namePlaceholder": "Введите имя",
       "onboard.inspirationLabel": "Идеи",
-      "onboard.shuffle": "Случайный",
-      "onboard.brevityLabel": "Краткость ответов",
+      "onboard.shuffle": "Случайный выбор",
+      "onboard.brevityLabel": "Длина ответов",
       "onboard.brevityConcise": "Коротко",
-      "onboard.brevityConciseDesc": "Коротко и по делу — без лонгридов",
-      "onboard.brevityBalanced": "Сбалансировано",
-      "onboard.brevityBalancedDesc": "Ясный ответ с нужным контекстом",
+      "onboard.brevityConciseDesc": "Только главное",
+      "onboard.brevityBalanced": "Обычно",
+      "onboard.brevityBalancedDesc": "С коротким пояснением",
       "onboard.brevityDetailed": "Подробно",
-      "onboard.brevityDetailedDesc": "Развёрнутый разбор для сложных тем",
+      "onboard.brevityDetailedDesc": "С примерами и разбором по шагам",
       "onboard.toneLabel": "Тон общения",
       "onboard.toneWarm": "Тёплый",
       "onboard.toneDirect": "Прямой",
       "onboard.tonePlayful": "Живой",
       "onboard.toneCalm": "Спокойный",
-      "onboard.themeLabel": "Атмосферная тема",
-      "onboard.rhythmsLabel": "Стартовые проактивные ритмы (по желанию)",
-      "onboard.rhythmMorning": "Утренний брифинг · 09:00",
-      "onboard.rhythmStudy": "Проверка дедлайнов и LMS · 18:00",
-      "onboard.rhythmDigest": "Вечерний дайджест · 21:00",
-      "onboard.memoryPromptLabel": "Что мне сразу запомнить о тебе и твоих проектах?",
-      "onboard.memoryPromptPlaceholder": "Например: учусь на CS, пишу приложения, люблю короткие ответы…",
-      "onboard.awakenBtn": "Создать {name}",
-      "onboard.awakenDefaultName": "Дота",
+      "onboard.themeLabel": "Тема",
+      "onboard.rhythmsLabel": "Ежедневные напоминания по желанию",
+      "onboard.rhythmMorning": "Утренняя сводка · 09:00",
+      "onboard.rhythmStudy": "Сроки сдачи заданий · 18:00",
+      "onboard.rhythmDigest": "Итоги дня · 21:00",
+      "onboard.memoryPromptLabel": "Что помощнику стоит запомнить о вас?",
+      "onboard.memoryPromptPlaceholder": "Я учусь в университете. Люблю короткие ответы с примерами.",
+      "onboard.awakenBtn": "Создать «{name}»",
+      "onboard.awakenDefaultName": "помощника",
       "onboard.creating": "Создаю…",
-      "rhythm.title": "Расписание ритма",
-      "rhythm.presetMorning": "Утро 09:00",
-      "rhythm.presetStudy": "Учёба/ВУЗ 18:00",
-      "rhythm.presetMarkets": "Биржа 10:00",
-      "rhythm.presetPulse": "Пульс каждые 2ч",
-      "rhythm.presetCustom": "Свой ритм",
+      "rhythm.title": "Расписание",
+      "rhythm.presetMorning": "Утро · 09:00",
+      "rhythm.presetStudy": "Учёба · 18:00",
+      "rhythm.presetMarkets": "По будням · 10:00",
+      "rhythm.presetPulse": "Через интервал",
+      "rhythm.presetCustom": "Своё время",
       "rhythm.daysLabel": "Дни недели",
       "rhythm.timeLabel": "Время",
-      "rhythm.everyHours": "Каждые {n} ч",
-      "rhythm.cronPreview": "Cron-выражение",
+      "rhythm.everyHours": "Раз в {n} ч",
+      "rhythm.cronPreview": "Изменить расписание cron",
       "rhythm.mon": "Пн",
       "rhythm.tue": "Вт",
       "rhythm.wed": "Ср",
@@ -1416,55 +1513,55 @@ window.__ModuleLoader__.load({
       "rhythm.sat": "Сб",
       "rhythm.sun": "Вс",
       "rhythm.summaryDaily": "В {time} ({days})",
-      "rhythm.summaryEvery": "Проверка каждые {n} ч",
-      "rhythm.summaryCustom": "Свой cron: {expr}",
-      "auth.modeHitl": "Вход через браузер (SSO / 2FA)",
-      "auth.modeVault": "Зашифрованный сейф паролей",
+      "rhythm.summaryEvery": "Раз в {n} ч",
+      "rhythm.summaryCustom": "Своё расписание · {expr}",
+      "auth.modeHitl": "Через браузер",
+      "auth.modeVault": "Сохранённый пароль",
       "auth.domainLabel": "Домен",
-      "auth.labelOptional": "Название",
-      "auth.loginUrlLabel": "URL входа",
-      "auth.usernameLabel": "Логин / Email",
+      "auth.labelOptional": "Название по желанию",
+      "auth.loginUrlLabel": "Адрес для входа",
+      "auth.usernameLabel": "Логин или почта",
       "auth.passwordLabel": "Пароль",
-      "auth.vaultBadge": "Шифруется AES-256-GCM локально — агент и LLM не видят ваш пароль",
+      "auth.vaultBadge": "Пароль шифруется на устройстве и не попадает в чат.",
       "auth.saveAndLogin": "Сохранить и войти",
-      "auth.savedOk": "Данные сохранены в зашифрованный локальный сейф.",
-      "auth.savedNeedsLogin": "Секрет сохранён, но автовход пока не подтвердил активную сессию.",
-      "auth.captchaUseHitl": "Обнаружена CAPTCHA — войдите вручную через браузер (SSO / 2FA).",
-      "auth.sessionNotDetected": "Активная авторизованная сессия пока не обнаружена — завершите вход.",
-      "auth.logoutIncomplete": "Выход выполнен не полностью ({msg}) — проверьте cookies сайта.",
-      "auth.openBrowser": "Открыть браузер для входа",
-      "auth.syncContinue": "Я вошёл — синхронизировать и продолжить",
-      "auth.browserOpened": "Окно браузера для входа открыто.",
-      "auth.followUpPrompt": "Я авторизовался на {domain}, проверь теперь.",
-      "auth.vaultTitle": "Сейф входов и браузерных сессий",
-      "auth.vaultEmpty": "Сохранённых сайтов и сессий пока нет.",
+      "auth.savedOk": "Данные для входа сохранены на устройстве.",
+      "auth.savedNeedsLogin": "Пароль сохранён. Вход пока не подтверждён.",
+      "auth.captchaUseHitl": "Откройте браузер и пройдите проверку CAPTCHA.",
+      "auth.sessionNotDetected": "Завершите вход и попробуйте ещё раз.",
+      "auth.logoutIncomplete": "Не удалось полностью выйти ({msg}). Проверьте cookies сайта.",
+      "auth.openBrowser": "Открыть браузер",
+      "auth.syncContinue": "Проверить вход и продолжить",
+      "auth.browserOpened": "Окно входа открыто.",
+      "auth.followUpPrompt": "Вход на {domain} выполнен. Проверь ещё раз.",
+      "auth.vaultTitle": "Доступ к сайтам",
+      "auth.vaultEmpty": "Сохранённых входов пока нет.",
       "auth.addSite": "Добавить сайт",
-      "auth.syncSession": "Синхронизировать",
-      "auth.logoutSite": "Выйти и очистить",
-      "auth.wipeVault": "Очистить сейф",
-      "auth.wipeConfirm": "Удалить все пароли?",
-      "auth.statusConnected": "Сессия активна",
-      "auth.statusSaved": "Секрет сохранён",
-      "auth.statusExpired": "Нужен вход",
+      "auth.syncSession": "Проверить вход",
+      "auth.logoutSite": "Выйти и удалить данные",
+      "auth.wipeVault": "Очистить хранилище",
+      "auth.wipeConfirm": "Удалить все сохранённые пароли?",
+      "auth.statusConnected": "Вход выполнен",
+      "auth.statusSaved": "Пароль сохранён",
+      "auth.statusExpired": "Нужно войти снова",
       "auth.statusNone": "Не настроено",
       "auth.cancelBtn": "Закрыть",
-      "composer.plusTitle": "Файлы и быстрые действия",
+      "composer.plusTitle": "Вложения и быстрые действия",
       "composer.uploadFile": "Прикрепить фото или файл",
       "composer.starterPrompts": "Быстрые сценарии",
-      "composer.addVaultSite": "Добавить сайт в Auth Vault",
-      "composer.dropHere": "Перетащи фото или файлы сюда",
+      "composer.addVaultSite": "Подключить сайт",
+      "composer.dropHere": "Перетащите фото или файлы сюда",
       "composer.uploading": "Загружаю…",
       "composer.uploadFailed": "Не удалось загрузить: {msg}",
       "composer.removeAttachment": "Убрать вложение",
       "composer.restoredDraft": "Черновик восстановлен — попробуйте снова.",
-      "lanes.title": "Активные ветки исследования ({count})",
+      "lanes.title": "Задачи исследования ({count})",
       "lanes.steer": "Уточнить",
-      "lanes.cancel": "Отменить ветку",
+      "lanes.cancel": "Отменить задачу",
       "lanes.running": "в работе",
       "lanes.steered": "уточнено",
       "lanes.completed": "готово",
       "lanes.failed": "ошибка",
-      "lanes.steerPrompt": "Уточни ветку {n}: ",
+      "lanes.steerPrompt": "Для задачи {n} уточни, ",
       "reply.action": "Ответить",
       "reply.quoteSelection": "Ответить на цитату",
       "reply.toYou": "Ответ на ваше сообщение",
@@ -1484,68 +1581,216 @@ window.__ModuleLoader__.load({
       "pin.jumpToMessage": "Перейти к закреплённому сообщению",
       "pin.loading": "Загружаю закреплённое сообщение…",
       "pin.unavailable": "Закреплённое сообщение недоступно или вне загруженной истории.",
-      "pin.attachmentFallback": "Вложений: {count}",
+      "pin.attachmentFallback": "Вложений · {count}",
       "pin.emptyMessageFallback": "Сообщение",
       "factory.plan": "Составить план",
-      "factory.hint": "Планирование может быть платным. Перед выполнением проверьте план.",
+      "factory.hint": "Составление плана может быть платным. Проверьте план перед запуском.",
       "factory.sent": "План запрошен ·",
-      "factory.unknown": "Перед повтором проверьте список запусков. Отправка не подтверждена.",
+      "factory.unknown": "Отправка не подтверждена. Перед повтором проверьте список запусков.",
       "factory.unavailable": "Планировщик недоступен. Запросите новое предложение.",
       "factory.sending": "Запрашиваю план…",
       "call.startFailed": "Не удалось подключиться к звонку",
-      "call.retryLocal": "Повторить локально",
+      "call.retryLocal": "Повторить на устройстве",
       "call.voiceFallback": "Использую запасной голос",
-      "call.textOnly": "Выбранный голос недоступен. Ответы видны в расшифровке.",
+      "call.textOnly": "Голос недоступен. Ответы видны в расшифровке.",
       "call.voiceNotSaved": "Голос изменён только для этого звонка. Сохранить выбор не удалось.",
       "call.voiceUnchanged": "Не удалось сменить голос.",
       "cloud.notConfigured": "Не настроено",
       "call.autoModel": "Авто",
-      "settings.integrationsSection": "Интеграции и экземпляр",
-      "settings.integrationsHint": "Настройте собственные адреса, помощники и идентичность. По умолчанию используются только loopback-адреса или отключённые интеграции; ничего не привязано к машине автора. Переменные окружения (DSH_DOTS_*) имеют приоритет.",
-      "settings.integrationIdentity": "Экземпляр, мост и рабочая область",
-      "settings.instanceName": "Имя экземпляра",
-      "settings.nodeId": "ID узла",
-      "settings.nodeIdPlaceholder": "Имя хоста, если пусто",
-      "settings.cloudBridgeUrl": "URL облачного моста",
-      "settings.cloudEndpoint": "Публичный адрес облака (только отображение)",
-      "settings.optionalPlaceholder": "Необязательно — оставьте пустым для отключения",
-      "settings.workspaceRoots": "Корни рабочей области (через запятую)",
-      "settings.shellAllowlist": "Разрешённые команды shell по умолчанию",
+      "settings.integrationsSection": "Подключения",
+      "settings.integrationsHint": "Переменные окружения с префиксом `DSH_DOTS_` имеют приоритет над этими настройками.",
+      "settings.integrationIdentity": "Устройство, облако и файлы",
+      "settings.instanceName": "Название устройства",
+      "settings.nodeId": "Идентификатор узла",
+      "settings.nodeIdPlaceholder": "Имя компьютера",
+      "settings.cloudBridgeUrl": "Адрес облачного моста",
+      "settings.cloudEndpoint": "Адрес облака для отображения",
+      "settings.optionalPlaceholder": "Необязательно",
+      "settings.workspaceRoots": "Рабочие папки",
+      "settings.shellAllowlist": "Разрешённые команды",
       "settings.commaListPlaceholder": "Значения через запятую",
-      "settings.integrationBrowser": "Автоматизация браузера (CDP, опционально)",
-      "settings.cdpUrl": "URL CDP-эндпоинта",
-      "settings.agentChromeBin": "Бинарник браузерного CLI (явное имя или путь; пусто = HITL отключён)",
-      "settings.integrationLms": "Помощник LMS / портала",
-      "settings.lmsEnabled": "Включить интеграцию LMS",
+      "settings.integrationBrowser": "Отдельный браузер",
+      "settings.cdpUrl": "Адрес отладки Chrome (CDP)",
+      "settings.agentChromeBin": "Команда или путь к браузеру",
+      "settings.integrationLms": "Учебный портал (LMS)",
+      "settings.lmsEnabled": "Подключить учебный портал",
       "settings.lmsDomain": "Домен портала",
-      "settings.lmsLabel": "Отображаемое имя",
-      "settings.lmsLoginUrl": "URL входа",
-      "settings.lmsScriptPath": "Путь к скрипту-помощнику",
-      "settings.lmsPythonBin": "Бинарник Python",
-      "settings.lmsStorageStatePath": "Путь к storage-state",
-      "settings.lmsCdpUrl": "Переопределение CDP URL",
-      "settings.lmsCdpUrlPlaceholder": "По умолчанию используется CDP браузера",
-      "settings.lmsSsoHosts": "Разрешённые SSO-хосты (через запятую)",
-      "settings.integrationMcp": "Область MCP и списки серверов",
-      "settings.mcpScopeServiceName": "Имя Cordis-сервиса области",
-      "settings.mcpRouterConfigPath": "Путь к конфигу MCP-роутера (опционально)",
-      "settings.mcpDefaultServers": "MCP-серверы новых ботов по умолчанию",
-      "settings.mcpExcludedServers": "Всегда исключаемые MCP-серверы",
-      "settings.integrationModels": "Модели, локальный рантайм и сессии",
+      "settings.lmsLabel": "Название",
+      "settings.lmsLoginUrl": "Страница входа",
+      "settings.lmsScriptPath": "Путь к скрипту",
+      "settings.lmsPythonBin": "Команда запуска Python",
+      "settings.lmsStorageStatePath": "Путь к файлу сессии",
+      "settings.lmsCdpUrl": "Отдельный адрес CDP",
+      "settings.lmsCdpUrlPlaceholder": "Как у браузера",
+      "settings.lmsSsoHosts": "Разрешённые домены единого входа (SSO)",
+      "settings.integrationMcp": "Серверы MCP",
+      "settings.mcpScopeServiceName": "Сервис доступа Cordis",
+      "settings.mcpRouterConfigPath": "Файл настроек маршрутизатора MCP",
+      "settings.mcpDefaultServers": "Серверы для новых ботов",
+      "settings.mcpExcludedServers": "Всегда исключать эти серверы",
+      "settings.integrationModels": "Локальные модели и инструменты",
       "settings.ollamaBaseUrl": "Базовый URL Ollama",
-      "settings.sessionsCliPath": "Путь к CLI сессий (опционально)",
-      "settings.autoModelsPlaceholder": "Авто (оставьте пустым)",
-      "settings.modelRoutesHint": "Подсказки маршрутов берутся из каталога моделей хоста. Оставьте быструю/глубокую модель пустой для автоматического выбора.",
-      "settings.timezoneHint": "Часовой пояс IANA (например, UTC, Europe/Berlin)",
-      "settings.useSystemTimezone": "Системный часовой пояс",
-      "approvals.stepUpHint": "Подтверждение действия L4 запрашивает краткоживущий одноразовый серверный токен подтверждения, привязанный к этой операции.",
-      "settings.ttsPythonPath": "Путь к Python для локального TTS (опционально)",
-      "settings.modelCatalog": "Собственный каталог моделей (JSON-массив)",
-      "settings.modelCatalogHint": "Необязательные маршруты для провайдеров вне встроенного каталога. Поля: {provider, id, billingTier?, capabilityTiers?, contextWindow?, maxTokens?, efforts?, benchmarks?}. Оставьте [], чтобы использовать живой каталог хоста.",
-      "settings.dataDirHostOnly": "Каталог данных задаётся только конфигом хоста / DSH_DOTS_DATA_DIR и требует перезапуска (здесь не редактируется).",
-      "settings.cdpUrlPlaceholder": "Оставьте пустым, чтобы отключить автоматизацию браузера",
-      "settings.agentChromePlaceholder": "Явный путь/имя CLI (необязательно)",
+      "settings.sessionsCliPath": "Команда управления сессиями",
+      "settings.autoModelsPlaceholder": "Авто",
+      "settings.modelRoutesHint": "Оставьте поле пустым, чтобы Dots сам выбрал доступную модель.",
+      "settings.timezoneHint": "Подойдёт часовой пояс IANA, например `Europe/Berlin` или `UTC`.",
+      "settings.useSystemTimezone": "Как на устройстве",
+      "approvals.stepUpHint": "Подтверждение действует недолго и только для этого действия.",
+      "settings.ttsPythonPath": "Python для озвучивания на устройстве",
+      "settings.modelCatalog": "Свой каталог моделей (JSON)",
+      "settings.modelCatalogHint": "Укажите массив JSON. Для каждой модели нужны `provider` и `id`. Дополнительно можно указать `billingTier`, `capabilityTiers`, `contextWindow`, `maxTokens`, `efforts`, `aliases` и `benchmarks`. Для встроенного каталога оставьте `[]`.",
+      "settings.dataDirHostOnly": "Чтобы изменить папку данных, отредактируйте настройки хоста или задайте `DSH_DOTS_DATA_DIR`. Затем перезапустите DSH.",
+      "settings.cdpUrlPlaceholder": "Пустое поле отключает CDP",
+      "settings.agentChromePlaceholder": "Необязательно",
+      "compartment.PUBLIC": "Общедоступное",
+      "compartment.INTERNAL": "Внутреннее",
+      "compartment.PERSONAL_PRIVATE": "Личное",
+      "compartment.CONFIDENTIAL_NDA": "Конфиденциальное",
+      "compartment.SECRET_NO_MEMORY": "Скрыто от ботов",
+      "billing.badge.AUTO": "Авто",
+      "security.chainUnknown": "Журнал ещё не проверен",
+      "approvals.stepUpUnavailable": "Не удалось подтвердить действие. Обновите список и попробуйте ещё раз.",
+      "approvalStatus.pending": "Ожидает решения",
+      "approvalStatus.approved": "Разрешено",
+      "approvalStatus.rejected": "Отклонено",
+      "approvalStatus.expired": "Срок истёк",
+      "approvalStatus.paused_by_kill_switch": "Приостановлено",
+      "cloud.transport.direct": "Прямое",
+      "cloud.transport.ssh_fallback": "Резервный туннель SSH",
+      "cloud.transport.disconnected": "Отключено",
+      "cloud.waiting": "Ожидает подключения",
+      "cloud.capability.local.fs": "Файлы",
+      "cloud.capability.local.siyuan": "SiYuan",
+      "cloud.capability.local.agent_chrome": "Браузер",
+      "cloud.capability.local.cua": "Управление компьютером",
+      "cloud.capability.local.voice": "Голос",
+      "cloud.capability.local.cli_agents": "Агенты командной строки",
+      "cloud.capability.local.telegram": "Telegram",
+      "audit.allowed": "Разрешено",
+      "audit.approved_by_user": "Вы разрешили",
+      "audit.denied": "Запрещено",
+      "audit.aborted": "Остановлено",
+      "audit.dry_run_simulated": "Пробный запуск",
+      "audit.action.event": "Событие",
+      "audit.action.bot.create_elevated_scope": "Создание бота с расширенными правами",
+      "audit.action.bot.create": "Создание бота",
+      "audit.action.bot.archive": "Перенос бота в архив",
+      "audit.action.bot.update_escalation": "Расширение прав",
+      "audit.action.bot.hard_delete": "Безвозвратное удаление бота",
+      "audit.action.bot.inter_message": "Сообщение другому боту",
+      "audit.action.bot.self_configure": "Изменение настроек бота",
+      "audit.action.routing.switch": "Смена модели",
+      "audit.action.bot.self_repair": "Исправление Dots",
+      "audit.action.bot.worker_exec": "Выполнение задачи",
+      "audit.action.bot.tick": "Запуск бота",
+      "audit.action.mission.transition": "Изменение статуса задачи",
+      "audit.action.approval.request": "Запрос разрешения",
+      "audit.action.approval.decide": "Решение по запросу",
+      "audit.action.secret.inject": "Использование сохранённых данных для входа",
+      "audit.action.secret.browser_fill": "Заполнение формы входа",
+      "audit.action.memory.cross_read": "Чтение памяти другого бота",
+      "audit.action.kill.global": "Приостановка всех ботов",
+      "audit.action.kill.bot": "Приостановка бота",
+      "audit.action.kill.global_resume": "Возобновление работы всех ботов",
+      "audit.action.kill.bot_resume": "Возобновление работы бота",
+      "audit.action.integration.defaults_reconcile": "Обновление настроек подключений",
+      "settings.modelHint": "Выбранная модель чата применяется сразу.",
+      "settings.voiceModels": "Модели для звонков",
+      "settings.voiceLocal": "На устройстве",
+      "settings.voiceCloud": "В облаке",
+      "settings.browserSpeech": "Голос браузера",
+      "settings.resetWarning": "**Отменить сброс нельзя.** Dots остановит задачи и удалит ботов, чаты, историю звонков, память, запросы на подтверждение и журнал действий. Пароли сайтов останутся в хранилище.",
+      "settings.browserHint": "Используйте **отдельный профиль Chrome для Dots**. Указывайте только доверенный закрытый адрес CDP. Не подключайте личный профиль или публичный адрес. Если CDP недоступен, для ручного входа можно указать команду запуска браузера.",
+      "settings.lmsExample": "Университет",
+      "settings.catalogArray": "Каталог моделей должен быть массивом JSON.",
+      "settings.catalogEntry": "Укажите provider и id для каждой модели.",
+      "settings.catalogInvalid": "Проверьте синтаксис JSON в каталоге моделей.",
+      "palette.sapphire": "Сапфир",
+      "palette.biolum": "Бирюза",
+      "palette.indigo": "Индиго",
+      "palette.coral": "Коралл",
+      "palette.kelp": "Морская зелень",
+      "palette.rose": "Роза",
+      "palette.orca": "Серо-синий",
+      "palette.plum": "Слива",
+      "onboard.names": "Наутилус, Кайто, Орка, Мира, Фин, Луна, Кит",
+      "rhythm.hourly": "Каждый час",
+      "audit.action.bot.grant_scope.filesystem": "Доступ к файлам",
+      "audit.action.bot.grant_scope.shell": "Запуск команд",
+      "audit.action.bot.grant_scope.browser": "Доступ к браузеру",
+      "audit.action.bot.grant_scope.computer_use": "Управление компьютером",
+      "audit.action.bot.grant_scope.mcp": "Доступ к MCP",
+      "audit.action.bot.grant_scope.secret_binding": "Доступ к сохранённым данным входа",
+      "audit.action.bot.grant_scope.cross_bot_memory": "Обмен памятью между ботами",
+      "audit.action.bot.grant_scope.risk_override": "Изменение правила доступа",
+      "onboard.createAssistant": "Создать помощника",
+      "relation.related_to": "Связь",
+      "relation.stated_fact": "Факт",
+      "relation.knows_fact": "Известный факт",
+      "relation.stated_preference": "Предпочтение",
+      "relation.name_is": "Имя",
+      "relation.studies_at": "Учёба",
+      "relation.relationship": "Отношения",
+      "relation.prefers": "Нравится",
+      "relation.dislikes": "Не нравится",
+      "relation.works_on": "В работе",
+      "relation.academic_event": "Учебное событие",
+      "relation.commitment": "Договорённость",
     };
+
+    // Keep this preference local to Dots. Hosts without a Russian shell can still
+    // use Russian Dots, and settings drafts survive a language change.
+    const DOTS_LANGUAGE_PREF = 'dsh.dots.interfaceLanguage';
+    const DOTS_TRANSLATORS = Object.freeze({
+      en: key => Object.hasOwn(en, key) ? en[key] : key,
+      ru: key => Object.hasOwn(ru, key) ? ru[key] : key,
+    });
+
+    function normalizeDotsLanguage(value) {
+      return value === 'ru' || value === 'en' ? value : 'auto';
+    }
+
+    function resolveDotsTranslator(store, hostT) {
+      const language = normalizeDotsLanguage(store?.state?.interfaceLanguage);
+      if (language !== 'auto') return DOTS_TRANSLATORS[language];
+      const systemLanguage = typeof navigator === 'undefined' ? '' : navigator.language;
+      const isRussian = /^ru(?:-|$)/i.test(systemLanguage)
+        || detectLocaleLang(hostT || store?.hostTranslator) === 'ru';
+      return isRussian ? DOTS_TRANSLATORS.ru : DOTS_TRANSLATORS.en;
+    }
+
+    function dotsText(t, english, russian) {
+      return detectLocaleLang(t) === 'ru' ? russian : english;
+    }
+
+    function dotsBillingLabel(t, billing) {
+      const key = 'billing.badge.' + billing;
+      return Object.hasOwn(en, key) ? t(key) : String(billing ?? '');
+    }
+
+    function dotsBillingOptions(t) {
+      return [
+        { value: 'subscription_first', label: dotsText(t, 'Subscription', 'Подписка') },
+        { value: 'free_only', label: dotsText(t, 'Free only', 'Бесплатно') },
+        { value: 'budget_cash_allowed', label: dotsText(t, 'Budget', 'С лимитом') },
+        { value: 'unrestricted', label: dotsText(t, 'Any', 'Любая') },
+      ].map(o => ({ ...o, title: t('billing.' + o.value) }));
+    }
+
+    function DotsLanguagePicker({ store, t }) {
+      return h('div', { className: 'dots-toggle-row dots-language' },
+        h('span', null, dotsText(t, 'Interface language', 'Язык интерфейса')),
+        h(Segmented, {
+          label: dotsText(t, 'Interface language', 'Язык интерфейса'),
+          value: normalizeDotsLanguage(store.state.interfaceLanguage),
+          options: [
+            { value: 'auto', label: dotsText(t, 'Auto', 'Авто') },
+            { value: 'ru', label: 'Русский' },
+            { value: 'en', label: 'English' },
+          ],
+          onChange: language => store.setInterfaceLanguage(language),
+        }));
+    }
 
     // -------------------------------------------------------------------------
     // Pure Helpers, Safe Markdown/dsh-visual Parsers & Cordis Binding Utilities
@@ -1632,15 +1877,15 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function formatDateTime(iso) {
+    function formatDateTime(iso, t) {
       if (!iso) return '—';
       const ms = Date.parse(iso);
       if (!Number.isFinite(ms)) return String(iso);
       try {
         const d = new Date(ms);
-        const date = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        return `${date} ${time}`;
+        return d.toLocaleString(detectLocaleLang(t), {
+          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+        });
       } catch {
         return String(iso).slice(0, 16).replace('T', ' ');
       }
@@ -1649,7 +1894,7 @@ window.__ModuleLoader__.load({
     function detectLocaleLang(t) {
       try {
         const code = t('_lang');
-        return code === 'ru' ? 'ru' : 'en';
+        return /^ru(?:-|$)/i.test(code) ? 'ru' : 'en';
       } catch {
         return 'en';
       }
@@ -1663,12 +1908,11 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function formatBytes(bytes) {
-      const n = Number(bytes);
-      if (!Number.isFinite(n) || n <= 0) return '0 B';
-      if (n < 1024) return `${Math.round(n)} B`;
-      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    function formatBytes(bytes, t) {
+      const n = Math.max(0, Number(bytes) || 0);
+      const power = n < 1024 ? 0 : (n < 1048576 ? 1 : 2);
+      const formatted = (n / 1024 ** power).toLocaleString(detectLocaleLang(t), { maximumFractionDigits: power ? 1 : 0 });
+      return formatted + ' ' + dotsText(t, ['B', 'KB', 'MB'], ['Б', 'КБ', 'МБ'])[power];
     }
 
     const RHYTHM_DAY_ORDER = Object.freeze([1, 2, 3, 4, 5, 6, 0]); // Mon..Sun (cron 0=Sun..6=Sat)
@@ -1745,74 +1989,94 @@ window.__ModuleLoader__.load({
     function extractDshVisualBlocks(markdown) {
       const text = String(markdown ?? '');
       if (!text) return [];
-      const re = /```dsh-visual\s*\n([\s\S]*?)```/g;
+      const lines = text.replace(/\r\n?/g, '\n').split('\n');
       const segments = [];
-      let lastIndex = 0;
-      let match;
-      while ((match = re.exec(text)) !== null) {
-        const before = text.slice(lastIndex, match.index).trim();
-        if (before) segments.push({ kind: 'markdown', text: before });
-        const rawJson = String(match[1] ?? '').trim();
+      let start = 0;
+      const addText = end => {
+        const prose = lines.slice(start, end).join('\n').trim();
+        if (prose) segments.push({ kind: 'markdown', text: prose });
+      };
+      // Only a top-level, closed fence can become an interactive visual. A
+      // dsh-visual example inside a larger code sample must remain inert.
+      for (let i = 0; i < lines.length; i++) {
+        const opening = markdownFence(lines[i]);
+        if (!opening) continue;
+        const first = i++;
+        while (i < lines.length && !closesMarkdownFence(lines[i], opening[1])) i++;
+        if (i === lines.length || opening[2].trim() !== 'dsh-visual') continue;
         try {
-          const parsed = JSON.parse(rawJson);
-          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.blocks)) {
-            segments.push({ kind: 'visual', spec: parsed });
-          } else {
-            segments.push({ kind: 'markdown', text: match[0] });
-          }
-        } catch {
-          segments.push({ kind: 'markdown', text: match[0] });
-        }
-        lastIndex = re.lastIndex;
+          const spec = JSON.parse(lines.slice(first + 1, i).join('\n'));
+          if (!Array.isArray(spec?.blocks) || !validVisualData(spec)) continue;
+          addText(first);
+          segments.push({ kind: 'visual', spec });
+          start = i + 1;
+        } catch { /* Leave malformed blocks as code. */ }
       }
-      const tail = text.slice(lastIndex).trim();
-      if (tail) segments.push({ kind: 'markdown', text: tail });
+      addText(lines.length);
       return segments;
     }
 
-    /**
-     * Safe inline markdown renderer (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[label](https://...)`)
-     * returning pure XSS-safe React nodes (never raw HTML, never `javascript:` URLs).
-     */
-    function renderSafeInlineMarkdown(text, keyPrefix = 'in', allowNested = true) {
+    function markdownFence(line) {
+      return /^(```+|~~~+)(.*)$/.exec(line.trim());
+    }
+
+    function closesMarkdownFence(line, fence) {
+      const match = markdownFence(line);
+      return Boolean(match && match[1][0] === fence[0] && match[1].length >= fence.length && !match[2].trim());
+    }
+
+    // Reject malformed React children and pathological visual trees before
+    // rendering. The Markdown fallback preserves the complete original input.
+    function validVisualData(value, level = 0) {
+      if (level > 12) return false;
+      if (!value || typeof value !== 'object') return true;
+      if (Array.isArray(value)) return value.length <= 256 && value.every(item => item != null && validVisualData(item, level + 1));
+      return Object.entries(value).every(([key, item]) => {
+        if (['title', 'text', 'caption', 'label', 'subtitle', 'display', 'domain', 'tone'].includes(key)
+            && item != null && typeof item === 'object') return false;
+        return validVisualData(item, level + 1);
+      });
+    }
+
+    function safeMarkdownLink(raw) {
+      if (!/^(?:https?:\/\/|mailto:)/i.test(raw) || /[\s\u0000-\u001f\u007f<>\\]/.test(raw)) return false;
+      try {
+        const url = new URL(raw);
+        return !url.password && !url.username && (url.protocol === 'mailto:' || Boolean(url.hostname));
+      } catch {
+        return false;
+      }
+    }
+
+    // Render React nodes, never HTML. Remote image syntax is deliberately
+    // passive: no request is sent to a tracking URL when a message opens.
+    function renderSafeInlineMarkdown(text, keyPrefix = 'in', depth = 0) {
       const src = String(text ?? '');
-      if (!src) return null;
+      if (!src || depth > 3 || src.length > 32768) return [src];
+      const re = /\\[\\*_~`\[\]()]|`[^`\n]+`|!?\[[^\]\n]{1,2048}\]\((?:[^()\s]|\([^()\s]*\))+\)|<(?:https?:\/\/|mailto:)[^<>\s]+>|\*\*(?=\S)(?:[^*\n]|\*(?!\*))+?\*\*|~~[^~\n]+~~|(?<![\p{L}\p{N}_])__[^_\n]+__(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])_(?!\s)[^_\n]+?(?<!\s)_(?![\p{L}\p{N}_])|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)/gu;
       const tokens = [];
-      const re = allowNested
-        ? /(\*\*(?:[^*`]|`[^`]+`|\*(?!\*))+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|mailto:)[^)\s]+\)|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*))/g
-        : /(`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|mailto:)[^)\s]+\))/g;
       let last = 0;
-      let idx = 0;
-      let m;
-      while ((m = re.exec(src)) !== null) {
-        if (m.index > last) tokens.push(src.slice(last, m.index));
-        const tok = m[0];
-        const k = `${keyPrefix}-${idx++}`;
-        if (allowNested && tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-          tokens.push(h('strong', { key: k }, renderSafeInlineMarkdown(tok.slice(2, -2), `${k}-b`, false)));
-        } else if (allowNested && tok.startsWith('~~') && tok.endsWith('~~') && tok.length > 4) {
-          tokens.push(h('del', { key: k }, renderSafeInlineMarkdown(tok.slice(2, -2), `${k}-s`, false)));
-        } else if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
-          tokens.push(h('code', { key: k, className: 'dots-inline-code' }, tok.slice(1, -1)));
-        } else if (tok.startsWith('[')) {
-          const lm = /^\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^)\s]+)\)$/.exec(tok);
-          if (lm) {
-            tokens.push(h('a', {
-              key: k,
-              href: lm[2],
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              className: 'dots-md-link',
-            }, lm[1]));
-          } else {
-            tokens.push(tok);
-          }
-        } else if (allowNested && tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
-          tokens.push(h('em', { key: k }, renderSafeInlineMarkdown(tok.slice(1, -1), `${k}-i`, false)));
+      for (const match of src.matchAll(re)) {
+        const tok = match[0];
+        if (match.index > last) tokens.push(src.slice(last, match.index));
+        const key = keyPrefix + '-' + match.index;
+        if (tok.startsWith('\\')) {
+          tokens.push(tok.slice(1));
+        } else if (tok.startsWith('`')) {
+          tokens.push(h('code', { key, className: 'dots-inline-code' }, tok.slice(1, -1)));
+        } else if (tok.startsWith('[') || tok.startsWith('<') || tok.startsWith('!')) {
+          const split = tok.indexOf('](');
+          const href = tok.slice(split < 0 ? 1 : split + 2, -1);
+          const label = split < 0 ? href : tok.slice(1, split);
+          tokens.push(!tok.startsWith('!') && safeMarkdownLink(href)
+            ? h('a', { key, href, target: '_blank', rel: 'noopener noreferrer', className: 'dots-md-link' }, label)
+            : tok);
         } else {
-          tokens.push(tok);
+          const width = tok[0] === tok[1] ? 2 : 1;
+          const tag = tok.startsWith('~~') ? 'del' : (width === 2 ? 'strong' : 'em');
+          tokens.push(h(tag, { key }, renderSafeInlineMarkdown(tok.slice(width, -width), key, depth + 1)));
         }
-        last = re.lastIndex;
+        last = match.index + tok.length;
       }
       if (last < src.length) tokens.push(src.slice(last));
       return tokens;
@@ -2442,39 +2706,20 @@ window.__ModuleLoader__.load({
       return { messageId, quote, role };
     }
 
-    // -------------------------------------------------------------------------
-    // DeepSeek Marine Creatures Mascot Renderer (8 Iconic High-Clarity SVGs)
-    // -------------------------------------------------------------------------
-
+    // Each Dot is made of two overlapping cutouts and the same pair of eyes.
+    // Order is part of the seeded avatar format. Keep it stable for saved bots.
     const MASCOT_PALETTES = Object.freeze([
-      // DeepSeek Whale Sapphire
-      { id: 'sapphire', top: '#60a5fa', mid: '#2563eb', deep: '#1e3a8a', belly: '#dbeafe', cheek: '#93c5fd', glow: '#eff6ff', gold: '#fbbf24', ink: '#0f172a' },
-      // Bioluminescent Teal-Cyan
-      { id: 'biolum', top: '#2dd4bf', mid: '#0891b2', deep: '#155e75', belly: '#cffafe', cheek: '#67e8f9', glow: '#ecfeff', gold: '#fde047', ink: '#0d222b' },
-      // Arctic Indigo-Periwinkle
-      { id: 'indigo', top: '#818cf8', mid: '#4f46e5', deep: '#312e81', belly: '#e0e7ff', cheek: '#c7d2fe', glow: '#eef2ff', gold: '#fcd34d', ink: '#14132b' },
-      // Coral Reef Tangerine
-      { id: 'coral', top: '#fb923c', mid: '#ea580c', deep: '#9a3412', belly: '#ffedd5', cheek: '#fdba74', glow: '#fff7ed', gold: '#fef08a', ink: '#26140c' },
-      // Seafoam Emerald
-      { id: 'kelp', top: '#34d399', mid: '#059669', deep: '#065f46', belly: '#d1fae5', cheek: '#6ee7b7', glow: '#ecfdf5', gold: '#fde68a', ink: '#0d231c' },
-      // Anemone Rose
-      { id: 'rose', top: '#fb7185', mid: '#e11d48', deep: '#9f1239', belly: '#ffe4e6', cheek: '#fda4af', glow: '#fff1f2', gold: '#fde047', ink: '#29101a' },
-      // Abyssal Orca Slate
-      { id: 'orca', top: '#475569', mid: '#1e293b', deep: '#0f172a', belly: '#f1f5f9', cheek: '#94a3b8', glow: '#e2e8f0', gold: '#38bdf8', ink: '#090d16' },
-      // Amethyst Jelly
-      { id: 'plum', top: '#c084fc', mid: '#7e22ce', deep: '#581c87', belly: '#f3e8ff', cheek: '#e9d5ff', glow: '#faf5ff', gold: '#fde68a', ink: '#1f1030' },
+      { id: 'sapphire', top: '#8AC9FF', mid: '#568DF9', deep: '#305DC7', ink: '#102550' },
+      { id: 'biolum',   top: '#88E6E0', mid: '#3EB9CA', deep: '#187E9C', ink: '#07353F' },
+      { id: 'indigo',   top: '#B1BAFF', mid: '#8484F2', deep: '#574CBD', ink: '#212054' },
+      { id: 'coral',    top: '#FFD18D', mid: '#FF935C', deep: '#D85A43', ink: '#522012' },
+      { id: 'kelp',     top: '#ADE9B7', mid: '#51C392', deep: '#268260', ink: '#10372F' },
+      { id: 'rose',     top: '#FFB7C7', mid: '#FD7891', deep: '#C74168', ink: '#520F31' },
+      { id: 'orca',     top: '#C0CDDC', mid: '#869BB4', deep: '#485975', ink: '#162133' },
+      { id: 'plum',     top: '#E0BAFF', mid: '#BC86F1', deep: '#8644BD', ink: '#361450' },
     ]);
 
-    const MASCOT_SPECIES_LIST = Object.freeze([
-      'whale',
-      'orca',
-      'dolphin',
-      'octopus',
-      'jellyfish',
-      'narwhal',
-      'manta',
-      'puffer',
-    ]);
+    const MASCOT_SPECIES_LIST = Object.freeze(MASCOT_STYLES.filter(style => style !== 'auto'));
 
     let mascotUidCounter = 0;
 
@@ -2492,7 +2737,7 @@ window.__ModuleLoader__.load({
       const key = String(rawStyle || '').trim();
       if (!key || key === 'auto') return 'auto';
       if (MASCOT_SPECIES_LIST.includes(key)) return key;
-      if (typeof LEGACY_MASCOT_STYLE_MAP !== 'undefined' && LEGACY_MASCOT_STYLE_MAP[key]) {
+      if (Object.hasOwn(LEGACY_MASCOT_STYLE_MAP, key)) {
         return LEGACY_MASCOT_STYLE_MAP[key];
       }
       return 'auto';
@@ -2512,9 +2757,9 @@ window.__ModuleLoader__.load({
       let palette = explicitPaletteId ? MASCOT_PALETTES.find(p => p.id === explicitPaletteId) : null;
       if (!palette) {
         if (style === 'orca' && !explicitPaletteId && !seedOverride) {
-          palette = MASCOT_PALETTES[6]; // Iconic crisp Orca slate + white
+          palette = MASCOT_PALETTES[6];
         } else if (isPrime && !seedOverride && (!bot?.avatarSeed || bot.avatarSeed === 'prime-chief-v2')) {
-          palette = MASCOT_PALETTES[0]; // DeepSeek Whale Sapphire
+          palette = MASCOT_PALETTES[0];
         } else {
           palette = MASCOT_PALETTES[hVal % MASCOT_PALETTES.length];
         }
@@ -2523,254 +2768,74 @@ window.__ModuleLoader__.load({
       return { seedStr, hash: hVal, palette, style, isPrime };
     }
 
-    function renderMarineCreature(style, p, gradId, glowId) {
-      switch (style) {
-        case 'orca':
-          // Iconic sleek Orca: tall dorsal fin, bold dark body, crisp white eye-patch & chin belly
-          return h('g', null,
-            // Tail fluke
-            h('path', { d: 'M10 34 C6 28 5 22 9 22 C12 22 14 27 16 32 Z', fill: p.deep }),
-            h('path', { d: 'M10 35 C6 41 6 47 10 46 C13 45 15 40 16 36 Z', fill: p.deep }),
-            // Tall dorsal fin
-            h('path', { d: 'M25 22 C27 10 33 6 37 7 C35 13 35 18 37 22 Z', fill: p.deep }),
-            // Main dark sleek body
-            h('path', { d: 'M11 35 C12 22 25 18 39 19 C50 20 57 27 56 36 C55 46 44 51 31 50 C19 49 11 43 11 35 Z', fill: `url(#${gradId})` }),
-            // White chin / belly swoop
-            h('path', { d: 'M21 44 C26 38 41 37 53 39 C49 47 39 50 30 49.5 C25 49 22 47 21 44 Z', fill: p.belly }),
-            // Signature white orca eye patch
-            h('ellipse', { cx: 36, cy: 27, rx: 6.2, ry: 3.1, transform: 'rotate(-14 36 27)', fill: p.belly }),
-            // Glossy top arc
-            h('ellipse', { cx: 39, cy: 21.5, rx: 7, ry: 1.9, transform: 'rotate(8 39 21.5)', fill: '#ffffff', opacity: 0.24 }),
-            // Side flipper
-            h('path', { d: 'M27 39 C24 44 21 49 26 51 C31 52 34 45 34 40 Z', fill: p.deep }),
-            // Bold eye + sparkle
-            h('circle', { cx: 45, cy: 31.5, r: 2.9, fill: '#0b0f17' }),
-            h('circle', { cx: 45.9, cy: 30.5, r: 1.05, fill: '#ffffff' }),
-            // Gentle smile
-            h('path', { d: 'M46 37.5 Q50.5 39 53.5 36.5', fill: 'none', stroke: p.ink, strokeWidth: 2, strokeLinecap: 'round' }),
-          );
-
-        case 'dolphin':
-          // Joyful leaping Dolphin silhouette with rostrum beak, flipper, dorsal curve & bright eye
-          return h('g', null,
-            // Tail fluke
-            h('path', { d: 'M12 42 C5 41 3 35 7 34 C10 34 13 38 15 41 Z', fill: p.deep }),
-            h('path', { d: 'M14 44 C10 50 11 55 15 54 C17 53 18 47 18 43 Z', fill: p.deep }),
-            // Swept dorsal fin
-            h('path', { d: 'M22 25 C22 15 28 10 32 10 C30 15 31 19 34 22 Z', fill: p.mid }),
-            // Curved body + rostrum beak
-            h('path', { d: 'M13 43 C13 27 24 18 38 20 C46 21 51 27 52 34 C56 35 60 36.5 59.5 39.5 C59 42 54 42.5 50 41.5 C46 47 36 51 25 49 C18 48 14 46 13 43 Z', fill: `url(#${gradId})` }),
-            // Lighter belly curve
-            h('path', { d: 'M20 46.5 C26 40 39 39 50 41 C45 47 36 50.5 26 49 C23 48.5 21 47.5 20 46.5 Z', fill: p.belly }),
-            // Cheek highlight
-            h('ellipse', { cx: 34, cy: 25.5, rx: 6.8, ry: 2.3, transform: 'rotate(-8 34 25.5)', fill: '#ffffff', opacity: 0.3 }),
-            // Flipper
-            h('path', { d: 'M32 39 C28 45 27 51 32 52 C36 52 38 45 38 40 Z', fill: p.mid, stroke: p.deep, strokeWidth: 0.8 }),
-            // Expressive eye & blush
-            h('circle', { cx: 44.5, cy: 31, r: 3.0, fill: p.ink }),
-            h('circle', { cx: 45.4, cy: 29.9, r: 1.15, fill: '#ffffff' }),
-            h('ellipse', { cx: 42, cy: 35.8, rx: 2.6, ry: 1.4, fill: p.cheek, opacity: 0.72 }),
-            // Smile
-            h('path', { d: 'M48.5 37.5 Q52.5 39 56.5 38', fill: 'none', stroke: p.ink, strokeWidth: 1.9, strokeLinecap: 'round' }),
-          );
-
-        case 'octopus':
-          // Adorable Dumbo Octopus: plump rounded dome, cute side ear-fins, 4 chunky tentacles
-          return h('g', null,
-            // Cute Dumbo side ear-fins
-            h('ellipse', { cx: 11.5, cy: 29, rx: 6.2, ry: 4.1, transform: 'rotate(-22 11.5 29)', fill: p.mid }),
-            h('ellipse', { cx: 52.5, cy: 29, rx: 6.2, ry: 4.1, transform: 'rotate(22 52.5 29)', fill: p.mid }),
-            // 4 bold chunky scalloped tentacles (super crisp at 24px!)
-            h('path', { d: 'M16 40 C13 48 14 55 19.5 55 C23.5 55 24 49 24.5 46 C25 53 27 56.5 30.5 56 C33.5 55.5 33.5 50 32 46 C32 50 32 55.5 35.5 56 C39 56 40 52 40 46 C41 51 42.5 55 46.5 54.5 C51.5 54 51 47 48 39 Z', fill: `url(#${gradId})` }),
-            // Plump dome head
-            h('path', { d: 'M14 34 C14 19 21 12 32 12 C43 12 50 19 50 34 C50 42 43 46 32 46 C21 46 14 42 14 34 Z', fill: `url(#${gradId})` }),
-            // Top glossy shine
-            h('ellipse', { cx: 25.5, cy: 20, rx: 6.5, ry: 3.1, transform: 'rotate(-24 25.5 20)', fill: '#ffffff', opacity: 0.34 }),
-            // Cute eyes & blush
-            h('ellipse', { cx: 25.5, cy: 31.5, rx: 3.2, ry: 3.8, fill: p.ink }),
-            h('ellipse', { cx: 38.5, cy: 31.5, rx: 3.2, ry: 3.8, fill: p.ink }),
-            h('circle', { cx: 26.5, cy: 30.1, r: 1.25, fill: '#ffffff' }),
-            h('circle', { cx: 39.5, cy: 30.1, r: 1.25, fill: '#ffffff' }),
-            h('ellipse', { cx: 19.5, cy: 36.2, rx: 3.2, ry: 1.8, fill: p.cheek, opacity: 0.78 }),
-            h('ellipse', { cx: 44.5, cy: 36.2, rx: 3.2, ry: 1.8, fill: p.cheek, opacity: 0.78 }),
-            // Sweet smile
-            h('path', { d: 'M28.2 37.8 Q32 41.2 35.8 37.8', fill: 'none', stroke: p.ink, strokeWidth: 2.1, strokeLinecap: 'round' }),
-          );
-
-        case 'jellyfish':
-          // Glowing Umbrella Jellyfish: bioluminescent bell dome + inner glow + 3 clean wavy tentacles
-          return h('g', null,
-            // 3 clean wavy tentacles
-            h('path', { d: 'M22 36 C19 42 25 46 21 54', fill: 'none', stroke: p.mid, strokeWidth: 4, strokeLinecap: 'round' }),
-            h('path', { d: 'M32 37 C35 43 29 48 32 56', fill: 'none', stroke: p.top, strokeWidth: 4.2, strokeLinecap: 'round' }),
-            h('path', { d: 'M42 36 C45 42 39 46 43 54', fill: 'none', stroke: p.mid, strokeWidth: 4, strokeLinecap: 'round' }),
-            // Bell outer dome
-            h('path', { d: 'M12 35 C11 19 20 11 32 11 C44 11 53 19 52 35 C47 38.5 41 35 37 37 C34 38.5 30 38.5 27 37 C23 35 17 38.5 12 35 Z', fill: `url(#${gradId})` }),
-            // Inner bioluminescent glow arc
-            h('path', { d: 'M18 29 C19 20 24 16 32 16 C40 16 45 20 46 29 C40 31.5 24 31.5 18 29 Z', fill: `url(#${glowId})`, opacity: 0.42 }),
-            // Glassy rim highlight
-            h('ellipse', { cx: 24, cy: 19, rx: 5.5, ry: 2.6, transform: 'rotate(-26 24 19)', fill: '#ffffff', opacity: 0.48 }),
-            // Expressive cute face
-            h('circle', { cx: 25.5, cy: 29.5, r: 2.7, fill: p.ink }),
-            h('circle', { cx: 38.5, cy: 29.5, r: 2.7, fill: p.ink }),
-            h('circle', { cx: 26.4, cy: 28.6, r: 1.0, fill: '#ffffff' }),
-            h('circle', { cx: 39.4, cy: 28.6, r: 1.0, fill: '#ffffff' }),
-            h('ellipse', { cx: 20, cy: 33.2, rx: 2.4, ry: 1.3, fill: p.cheek, opacity: 0.72 }),
-            h('ellipse', { cx: 44, cy: 33.2, rx: 2.4, ry: 1.3, fill: p.cheek, opacity: 0.72 }),
-            h('path', { d: 'M29.2 33 Q32 35.5 34.8 33', fill: 'none', stroke: p.ink, strokeWidth: 1.9, strokeLinecap: 'round' }),
-          );
-
-        case 'narwhal':
-          // Arctic Narwhal buddy with distinct golden glowing diagonal tusk & flippers
-          return h('g', null,
-            // Golden diagonal spiraled tusk (behind tip sparkle)
-            h('path', { d: 'M44 26 L58 8 L48 31 Z', fill: p.gold, stroke: '#b45309', strokeWidth: 0.7, strokeLinejoin: 'round' }),
-            h('line', { x1: 47.5, y1: 23, x2: 51, y2: 24.5, stroke: '#ffffff', strokeWidth: 1.3, strokeLinecap: 'round', opacity: 0.7 }),
-            h('line', { x1: 50.8, y1: 18, x2: 53.6, y2: 19.3, stroke: '#ffffff', strokeWidth: 1.2, strokeLinecap: 'round', opacity: 0.7 }),
-            h('line', { x1: 53.8, y1: 13.5, x2: 55.8, y2: 14.5, stroke: '#ffffff', strokeWidth: 1.1, strokeLinecap: 'round', opacity: 0.7 }),
-            // Cute tiny tail fluke
-            h('path', { d: 'M12 37 C6 33 5 28 9 27 C12 27 14 32 15 36 Z', fill: p.deep }),
-            // Plump round arctic body
-            h('ellipse', { cx: 31, cy: 36, rx: 20, ry: 17.5, fill: `url(#${gradId})` }),
-            // Soft belly crescent
-            h('path', { d: 'M15 44 C20 50.5 40 52 47.5 43.5 C40 42 23 41 15 44 Z', fill: p.belly }),
-            // Top shine
-            h('ellipse', { cx: 24, cy: 25, rx: 6.2, ry: 2.8, transform: 'rotate(-22 24 25)', fill: '#ffffff', opacity: 0.36 }),
-            // Side flipper
-            h('path', { d: 'M24 41 C20 46 21 51 25.5 51 C29 51 30 46 29 42 Z', fill: p.deep }),
-            // Face
-            h('circle', { cx: 37, cy: 33.5, r: 2.9, fill: p.ink }),
-            h('circle', { cx: 45, cy: 33.5, r: 2.6, fill: p.ink }),
-            h('circle', { cx: 37.9, cy: 32.5, r: 1.1, fill: '#ffffff' }),
-            h('circle', { cx: 45.7, cy: 32.6, r: 0.95, fill: '#ffffff' }),
-            h('ellipse', { cx: 34, cy: 38.5, rx: 2.5, ry: 1.4, fill: p.cheek, opacity: 0.78 }),
-            h('path', { d: 'M38.5 39.2 Q41.5 41.5 44.5 39.2', fill: 'none', stroke: p.ink, strokeWidth: 2, strokeLinecap: 'round' }),
-            // Tiny tusk glint
-            h('path', { d: 'M57.5 5.5 L58.4 7.7 L60.6 8.5 L58.4 9.3 L57.5 11.5 L56.6 9.3 L54.4 8.5 L56.6 7.7 Z', fill: p.glow }),
-          );
-
-        case 'manta':
-          // Graceful Manta Ray: wide diamond wings, cephalic horn lobes, serene smiling face
-          return h('g', null,
-            // Slender whip tail
-            h('path', { d: 'M32 45 C32 51 35 55 37 58', fill: 'none', stroke: p.deep, strokeWidth: 2.6, strokeLinecap: 'round' }),
-            // Wide graceful diamond wing silhouette
-            h('path', { d: 'M32 18 C39 20 51 27 59 31 C53 38 41 46 32 49 C23 46 11 38 5 31 C13 27 25 20 32 18 Z', fill: `url(#${gradId})` }),
-            // Forward cephalic horn lobes (manta signature!)
-            h('path', { d: 'M22 22 C20 15 22.5 11 25.5 12 C26.5 14.5 26 19 26.5 22 Z', fill: p.deep }),
-            h('path', { d: 'M42 22 C44 15 41.5 11 38.5 12 C37.5 14.5 38 19 37.5 22 Z', fill: p.deep }),
-            // Soft belly chevron highlight
-            h('path', { d: 'M32 23 C37 25 44 30 47 33 C42 39 36 44 32 45.5 C28 44 22 39 17 33 C20 30 27 25 32 23 Z', fill: p.belly, opacity: 0.48 }),
-            // Wing sheen
-            h('ellipse', { cx: 22, cy: 27, rx: 5, ry: 2, transform: 'rotate(-20 22 27)', fill: '#ffffff', opacity: 0.28 }),
-            // Serene wide-set eyes & happy mouth
-            h('circle', { cx: 24.5, cy: 30, r: 2.6, fill: p.ink }),
-            h('circle', { cx: 39.5, cy: 30, r: 2.6, fill: p.ink }),
-            h('circle', { cx: 25.3, cy: 29.1, r: 1.0, fill: '#ffffff' }),
-            h('circle', { cx: 40.3, cy: 29.1, r: 1.0, fill: '#ffffff' }),
-            h('path', { d: 'M27.5 35.8 Q32 39 36.5 35.8', fill: 'none', stroke: p.ink, strokeWidth: 2, strokeLinecap: 'round' }),
-            // Subtle gill dashes
-            h('line', { x1: 27, y1: 40.5, x2: 29.5, y2: 40.5, stroke: p.deep, strokeWidth: 1.2, opacity: 0.45, strokeLinecap: 'round' }),
-            h('line', { x1: 34.5, y1: 40.5, x2: 37, y2: 40.5, stroke: p.deep, strokeWidth: 1.2, opacity: 0.45, strokeLinecap: 'round' }),
-          );
-
-        case 'puffer':
-          // Chubby Pufferfish sea orb with 6 bold perimeter spikes, rosy cheeks & pectoral fins
-          return h('g', null,
-            // 6 bold perimeter spikes (unmistakable even at 24px!)
-            h('polygon', { points: '32,7 36,16 28,16', fill: p.deep }),
-            h('polygon', { points: '52,16 49,25 42,19', fill: p.deep }),
-            h('polygon', { points: '55,39 46,41 48,33', fill: p.deep }),
-            h('polygon', { points: '32,57 28,48 36,48', fill: p.deep }),
-            h('polygon', { points: '9,39 16,33 18,41', fill: p.deep }),
-            h('polygon', { points: '12,16 22,19 15,25', fill: p.deep }),
-            // Cute little pectoral fins
-            h('ellipse', { cx: 11.5, cy: 32, rx: 4.2, ry: 3.1, fill: p.top }),
-            h('ellipse', { cx: 52.5, cy: 32, rx: 4.2, ry: 3.1, fill: p.top }),
-            // Round puffy orb body
-            h('circle', { cx: 32, cy: 32, r: 19, fill: `url(#${gradId})` }),
-            // Lighter plump belly
-            h('ellipse', { cx: 32, cy: 40.5, rx: 13.5, ry: 8.5, fill: p.belly, opacity: 0.72 }),
-            // Glossy shine
-            h('ellipse', { cx: 24.5, cy: 22, rx: 5.8, ry: 2.8, transform: 'rotate(-26 24.5 22)', fill: '#ffffff', opacity: 0.36 }),
-            // Wide adorable eyes
-            h('circle', { cx: 24.5, cy: 30, r: 3.3, fill: p.ink }),
-            h('circle', { cx: 39.5, cy: 30, r: 3.3, fill: p.ink }),
-            h('circle', { cx: 25.6, cy: 28.8, r: 1.3, fill: '#ffffff' }),
-            h('circle', { cx: 40.6, cy: 28.8, r: 1.3, fill: '#ffffff' }),
-            // Rosy puffer cheeks
-            h('ellipse', { cx: 18.5, cy: 35.8, rx: 3.2, ry: 1.9, fill: p.cheek, opacity: 0.85 }),
-            h('ellipse', { cx: 45.5, cy: 35.8, rx: 3.2, ry: 1.9, fill: p.cheek, opacity: 0.85 }),
-            // Cute tiny "o" pout mouth
-            h('ellipse', { cx: 32, cy: 36.8, rx: 2.6, ry: 2.1, fill: p.ink, opacity: 0.85 }),
-          );
-
-        case 'whale':
-        default:
-          // Iconic Friendly DeepSeek Whale: plump curved body, lighter belly, spout droplet, flipper & fluke
-          return h('g', null,
-            // Cute water spout droplets above head
-            h('path', { d: 'M29 14 C27 9 23 8 22 10.5', fill: 'none', stroke: p.top, strokeWidth: 2.5, strokeLinecap: 'round' }),
-            h('path', { d: 'M32 14 C33.5 8 38 7 39.5 10', fill: 'none', stroke: p.top, strokeWidth: 2.5, strokeLinecap: 'round' }),
-            h('circle', { cx: 30.8, cy: 6.5, r: 2.1, fill: p.belly }),
-            // Tail fluke curving cheerfully upward
-            h('path', { d: 'M12 37 C5 33 4 24 9.5 23 C13 23 14.5 29 16 33 Z', fill: p.deep }),
-            h('path', { d: 'M11 38 C6 42 5 47 9.5 47.5 C12.5 47.5 14 43 15 39 Z', fill: p.deep }),
-            // Plump friendly whale body
-            h('path', { d: 'M12 37 C12 22 23 14.5 37.5 15.5 C49.5 16.5 56 24.5 55.5 36 C55 47 45 52 31.5 51.5 C19.5 51 12 45 12 37 Z', fill: `url(#${gradId})` }),
-            // Smooth lighter belly arc
-            h('path', { d: 'M18 45.5 C24 38.5 40 37.5 53.5 41 C49 48.5 40.5 51.8 31 51.3 C24.5 51 20 48.8 18 45.5 Z', fill: p.belly }),
-            // Subtle belly grooves
-            h('path', { d: 'M31 48 Q38 49.2 44.5 47', fill: 'none', stroke: p.mid, strokeWidth: 1.1, opacity: 0.35, strokeLinecap: 'round' }),
-            // Top glossy shine
-            h('ellipse', { cx: 30, cy: 22.5, rx: 8.5, ry: 3.1, transform: 'rotate(-14 30 22.5)', fill: '#ffffff', opacity: 0.32 }),
-            // Side flipper
-            h('path', { d: 'M27 38 C22.5 44 22.5 51 27.5 52 C32.5 52.5 35 45.5 34.5 39.5 Z', fill: p.deep }),
-            // Expressive dark eye + double sparkle
-            h('circle', { cx: 43, cy: 31.5, r: 3.2, fill: p.ink }),
-            h('circle', { cx: 44, cy: 30.3, r: 1.25, fill: '#ffffff' }),
-            h('circle', { cx: 42.1, cy: 32.8, r: 0.55, fill: '#ffffff', opacity: 0.85 }),
-            // Rosy whale cheek
-            h('ellipse', { cx: 38.5, cy: 36.2, rx: 2.7, ry: 1.45, fill: p.cheek, opacity: 0.72 }),
-            // Gentle happy smile
-            h('path', { d: 'M45.5 38 Q50.2 40 53.5 37', fill: 'none', stroke: p.ink, strokeWidth: 2, strokeLinecap: 'round' }),
-          );
-      }
-    }
+    // Draw the identifying feature at silhouette scale, so each species is
+    // distinguishable even at rail size or when all eight share one swatch.
+    const MASCOT_SHAPES = Object.freeze({
+      whale: {
+        back: 'M6 22 C16 22 22 29 22 38 C12 38 6 32 6 22 Z M19 39 C13 33 12 21 22 14 C29 23 28 34 19 39 Z',
+        body: 'M8 31 C13 36 18 35 23 26 C27 18 33 14 41 14 C52 14 60 22 60 34 C60 46 51 53 37 53 C20 53 8 44 8 31 Z',
+        eyes: [42, 33],
+      },
+      orca: {
+        back: 'M14 37 C14 21 22 9 38 7 C34 13 34 18 39 25 L30 39 Z',
+        body: 'M6 38 C6 26 19 19 32 19 C45 19 58 26 58 38 C58 49 48 53 32 53 C16 53 6 49 6 38 Z',
+        eyes: [32, 35],
+      },
+      dolphin: {
+        back: 'M14 43 C6 43 2 38 2 31 C10 30 17 34 18 42 C26 42 27 52 22 58 Q13 55 14 43 Z',
+        body: 'M11 41 C11 24 21 11 36 11 C46 11 53 19 54 29 L59 31 C63 33 62 38 57 39 L32 43 Q22 45 18 48 Q11 51 11 41 Z',
+        eyes: [37, 29],
+      },
+      octopus: {
+        back: 'M7 46 Q11 43 12 33 H52 Q53 43 57 46 C65 53 51 61 46 51 C44 48 41 47 40 43 H24 Q22 48 18 51 C13 61 -1 53 7 46 Z',
+        body: 'M12 30 C12 17 20 9 32 9 C44 9 52 17 52 30 C52 39 47 48 44 53 C41 58 34 57 33 51 Q32 45 31 51 C30 57 23 58 20 53 C17 48 12 39 12 30 Z',
+        eyes: [32, 30],
+      },
+      jellyfish: {
+        back: 'M14 31 H50 V46 A4 4 0 0 1 42 46 V40 Q42 35 37 35 V52 A5 5 0 0 1 27 52 V35 Q22 35 22 40 V46 A4 4 0 0 1 14 46 Z',
+        body: 'M8 32 A24 24 0 0 1 56 32 Q56 39 49 39 H15 Q8 39 8 32 Z',
+        eyes: [32, 26],
+      },
+      narwhal: {
+        back: 'M32 22 L51 5 Q55 2 54 7 L49 32 Z',
+        body: 'M9 35 C9 24 18 15 30 15 C43 15 55 27 55 39 C55 50 46 55 31 55 C18 55 9 47 9 35 Z',
+        eyes: [31, 35],
+      },
+      manta: {
+        back: 'M22 40 H42 Q38 50 34 56 Q32 59 30 56 Q26 50 22 40 Z',
+        body: 'M5 31 L22 16 Q32 7 42 16 L59 31 Q66 37 57 40 L42 46 Q32 50 22 46 L7 40 Q-2 37 5 31 Z',
+        eyes: [32, 30],
+      },
+      puffer: {
+        back: 'M32 5 C38 5 39 13 44 12 C52 10 55 14 53 21 C52 26 59 26 59 32 C59 38 52 38 53 43 C55 51 51 54 44 52 C39 51 38 59 32 59 C26 59 25 51 20 52 C13 54 9 51 11 43 C12 38 5 38 5 32 C5 26 12 26 11 21 C9 14 12 10 20 12 C25 13 26 5 32 5 Z',
+        body: 'M11 32 A21 21 0 1 1 53 32 A21 21 0 1 1 11 32 Z',
+        eyes: [32, 32],
+      },
+    });
 
     function BotMascotAvatar({ bot = null, size = 36, seed = null, style = null, palette = null, className = '' } = {}) {
       const cfg = resolveMascotConfig(bot, seed, style, palette);
+      const { back, body, eyes: [x, y] } = MASCOT_SHAPES[cfg.style];
+      const { top, mid, deep, ink } = cfg.palette;
       const uidRef = useRef(null);
-      if (!uidRef.current) {
-        mascotUidCounter += 1;
-        uidRef.current = `m_${mascotUidCounter}`;
-      }
+      if (!uidRef.current) uidRef.current = `dots-mascot-${++mascotUidCounter}`;
       const uid = uidRef.current;
-      const gradId = `${uid}_g`;
-      const glowId = `${uid}_l`;
-
       return h('svg', {
-        width: size,
-        height: size,
-        viewBox: '0 0 64 64',
+        width: size, height: size, viewBox: '0 0 64 64',
         className: `dots-mascot-svg${className ? ` ${className}` : ''}`,
-        'aria-hidden': 'true',
+        'aria-hidden': 'true', focusable: 'false',
       },
         h('defs', null,
-          h('radialGradient', { id: gradId, cx: '34%', cy: '26%', r: '78%' },
-            h('stop', { offset: '0%', stopColor: cfg.palette.top }),
-            h('stop', { offset: '58%', stopColor: cfg.palette.mid }),
-            h('stop', { offset: '100%', stopColor: cfg.palette.deep })),
-          h('linearGradient', { id: glowId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' },
-            h('stop', { offset: '0%', stopColor: '#ffffff' }),
-            h('stop', { offset: '100%', stopColor: cfg.palette.belly, stopOpacity: '0.15' }))),
-
-        // Soft grounding shadow
-        h('ellipse', { cx: 32, cy: 57.5, rx: 14.5, ry: 2.8, fill: '#000000', opacity: 0.13 }),
-
-        // Distinct DeepSeek Marine Creature silhouette
-        renderMarineCreature(cfg.style, cfg.palette, gradId, glowId),
-      );
+          h('linearGradient', { id: `${uid}-back`, x1: '0%', y1: '0%', x2: '70%', y2: '100%' },
+            h('stop', { offset: '0%', stopColor: mid }),
+            h('stop', { offset: '100%', stopColor: deep })),
+          h('linearGradient', { id: `${uid}-body`, x1: '20%', y1: '0%', x2: '65%', y2: '100%' },
+            h('stop', { offset: '0%', stopColor: top }),
+            h('stop', { offset: '100%', stopColor: mid }))),
+        h('path', { d: back, fill: `url(#${uid}-back)` }),
+        h('path', { d: body, fill: `url(#${uid}-body)` }),
+        h('circle', { cx: x - 6, cy: y, r: 3.2, fill: ink }),
+        h('circle', { cx: x + 6, cy: y, r: 3.2, fill: ink }));
     }
 
     // -------------------------------------------------------------------------
@@ -2801,7 +2866,7 @@ window.__ModuleLoader__.load({
 /* 5 Ambient Marine UI Themes (pure rgb + color-mix, light & dark adaptive!) */
 [data-dots-theme='abyssal_whale'] {
   --dots-accent: rgb(56, 132, 255);
-  --dots-surface: color-mix(in srgb, rgb(30, 64, 175) 6%, var(--dsw-alias-bg-base));
+  --dots-surface: color-mix(in srgb, rgb(30, 64, 175) 2.4%, var(--dsw-alias-bg-base));
   --dots-surface-layer: color-mix(in srgb, rgb(37, 99, 235) 9%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-bot: color-mix(in srgb, rgb(30, 58, 138) 8%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-user: color-mix(in srgb, rgb(56, 132, 255) 16%, var(--dsw-alias-bg-base));
@@ -2809,7 +2874,7 @@ window.__ModuleLoader__.load({
 }
 [data-dots-theme='biolum_reef'] {
   --dots-accent: rgb(6, 182, 212);
-  --dots-surface: color-mix(in srgb, rgb(8, 145, 178) 6%, var(--dsw-alias-bg-base));
+  --dots-surface: color-mix(in srgb, rgb(8, 145, 178) 3%, var(--dsw-alias-bg-base));
   --dots-surface-layer: color-mix(in srgb, rgb(6, 182, 212) 9%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-bot: color-mix(in srgb, rgb(14, 116, 144) 8%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-user: color-mix(in srgb, rgb(6, 182, 212) 15%, var(--dsw-alias-bg-base));
@@ -2817,7 +2882,7 @@ window.__ModuleLoader__.load({
 }
 [data-dots-theme='nordic_kelp'] {
   --dots-accent: rgb(16, 185, 129);
-  --dots-surface: color-mix(in srgb, rgb(5, 150, 105) 5.5%, var(--dsw-alias-bg-base));
+  --dots-surface: color-mix(in srgb, rgb(5, 150, 105) 3%, var(--dsw-alias-bg-base));
   --dots-surface-layer: color-mix(in srgb, rgb(16, 185, 129) 8.5%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-bot: color-mix(in srgb, rgb(6, 95, 70) 7.5%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-user: color-mix(in srgb, rgb(16, 185, 129) 14%, var(--dsw-alias-bg-base));
@@ -2825,7 +2890,7 @@ window.__ModuleLoader__.load({
 }
 [data-dots-theme='pearl_sand'] {
   --dots-accent: rgb(234, 88, 12);
-  --dots-surface: color-mix(in srgb, rgb(245, 158, 11) 5.5%, var(--dsw-alias-bg-base));
+  --dots-surface: color-mix(in srgb, rgb(245, 158, 11) 3%, var(--dsw-alias-bg-base));
   --dots-surface-layer: color-mix(in srgb, rgb(251, 146, 60) 8%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-bot: color-mix(in srgb, rgb(245, 158, 11) 7%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
   --dots-bubble-user: color-mix(in srgb, rgb(234, 88, 12) 13%, var(--dsw-alias-bg-base));
@@ -2863,8 +2928,8 @@ window.__ModuleLoader__.load({
   to { transform: rotate(360deg); }
 }
 @keyframes dots-typing-bounce {
-  0%, 80%, 100% { transform: translateY(0); opacity: 0.38; }
-  40% { transform: translateY(-3px); opacity: 1; }
+  0%, 80%, 100% { opacity: 0.38; }
+  40% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dots-pulse-dot, .dots-spin, .dots-popover, .dots-call-drawer, .dots-call-pill, .dots-msg-row.is-jump-highlight, .dots-selection-reply-pop, .dots-msg-reply-btn, .dots-msg-pin-btn, .dots-msg-reply-quote, .dots-selection-reply-btn, .dots-pinned-jump, .dots-pinned-clear, .dots-pinned-clear-btn {
@@ -4186,24 +4251,8 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base);
 }
 .dots-studio-v2.has-rpanel {
-  grid-template-columns: minmax(0, 1fr) var(--dots-rpanel-w, 336px);
+  grid-template-columns: minmax(0, 1fr) min(var(--dots-rpanel-w, 336px), 45%);
 }
-@media (max-width: 860px) {
-  .dots-studio-v2.has-rpanel {
-    grid-template-columns: minmax(0, 1fr);
-    position: relative;
-  }
-  .dots-studio-v2.has-rpanel .dots-rpanel {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(360px, 92vw);
-    z-index: 40;
-    box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08));
-  }
-}
-
 .dots-mascot-svg {
   display: block;
   flex-shrink: 0;
@@ -5996,6 +6045,201 @@ window.__ModuleLoader__.load({
     padding: 5px 10px;
   }
 }
+/* Photos are rendered from owner-scoped object URLs. Reserve space while a
+   thumbnail loads and use a native modal for Escape, focus and backdrop. */
+.dots-photo-open, .dots-photo-zoom {
+  display: grid;
+  place-items: center;
+  max-width: 100%;
+  border: none;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  cursor: zoom-in;
+}
+.dots-photo-open {
+  min-width: min(168px, 100%);
+  min-height: 100px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--dots-accent) 6%, transparent);
+}
+.dots-photo-open:disabled { cursor: progress; }
+.dots-photo-open.is-thumb { min-width: 40px; min-height: 40px; border-radius: 7px; }
+.dots-photo-open .dots-attach-thumb { width: 40px; height: 40px; }
+.dots-photo-open .dots-bubble-img {
+  max-width: min(310px, 100%); max-height: 250px;
+  display: block; object-fit: contain; border: 0;
+}
+.dots-photo-missing {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--dsw-alias-label-secondary);
+}
+.dots-photo-dialog {
+  max-width: 96vw; max-height: 94vh; padding: 0; border: 0;
+  border-radius: 14px; background: var(--dsw-alias-bg-base);
+  overscroll-behavior: contain;
+}
+.dots-photo-dialog::backdrop { background: rgb(0 0 0 / 72%); }
+.dots-photo-dialog > .dots-bare-icon {
+  position: fixed; top: 16px; right: 16px;
+  z-index: 1; background: var(--dsw-alias-bg-base); border-radius: 50%;
+  color: var(--dsw-alias-label-primary); width: 36px; height: 36px;
+}
+.dots-photo-zoom img { display: block; max-width: 96vw; max-height: 94vh; }
+.dots-photo-zoom[aria-pressed='true'] { cursor: zoom-out; max-width: none; }
+.dots-photo-zoom[aria-pressed='true'] img { max-width: none; max-height: none; }
+.dots-attach-strip { flex-wrap: nowrap; overflow-x: auto; }
+.dots-attach-chip { flex: 0 0 auto; }
+
+/* Use the actual pane width, since DSH has its own resizable sidebars. */
+.dots-studio-v2 { position: relative; }
+.dots-studio-v2.is-compact.has-rpanel { grid-template-columns: minmax(0, 1fr); }
+.dots-panel-scrim {
+  position: absolute; inset: 0; z-index: 39; border: 0;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+}
+.dots-studio-v2.is-compact .dots-rpanel {
+  position: absolute; inset: 0 0 0 auto; z-index: 40; width: min(360px, 95%);
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgb(0 0 0 / 16%));
+}
+.dots-studio-v2.is-compact .dots-rpanel-resizer { display: none; }
+.dots-main { container: dots-main / inline-size; }
+.dots-rpanel { container: dots-panel / inline-size; }
+.dots-root .dots-chat-row-item {
+  text-align: left; width: 100%; background: transparent;
+  border-radius: 12px; border: none; padding: 11px 10px;
+}
+.dots-root .dots-chat-row-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dots-root .dots-chat-row-item.is-selected {
+  background: color-mix(in srgb, var(--dots-accent) 9%, var(--dsw-alias-bg-base));
+}
+.dots-chat-row-preview.is-working { color: var(--dots-accent-text); }
+.dots-chat-topbar {
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(105px, 1fr);
+  border-bottom-color: color-mix(in srgb, var(--dsw-alias-border-l1) 60%, transparent);
+}
+.dots-chat-topbar-left .dots-popover { width: min(360px, calc(100cqw - 38px)); max-height: min(490px, 68vh); }
+.dots-chat-topbar-left .dots-popover > * { flex: none; }
+.dots-chat-topbar-left .dots-popover > .dots-card-head { flex-wrap: nowrap; align-items: flex-start; }
+.dots-engine-opt, .dots-model-chip { overflow-wrap: anywhere; }
+.dots-engine-opt:disabled { cursor: default; opacity: .63; }
+.dots-engine-opt > svg, .dots-model-chip > svg { flex: none; }
+.dots-auto-model, .dots-resume {
+  border: 0; background: transparent; padding: 7px 8px; border-radius: 8px;
+  display: flex; align-items: center; gap: 5px; justify-content: space-between;
+  color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 12px; text-align: left;
+}
+.dots-auto-model[aria-pressed='true'], .dots-auto-model:hover {
+  background: color-mix(in srgb, var(--dots-accent) 9%, transparent);
+  color: var(--dots-accent-text);
+}
+.dots-resume { white-space: nowrap; color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-secondary)); }
+.dots-model-advanced, .dots-response-details {
+  border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 9px;
+  font-size: 12px; color: var(--dsw-alias-label-secondary);
+}
+:is(.dots-model-advanced,.dots-response-details) summary { cursor: pointer; }
+.dots-response-details .dots-md-table-wrap { margin-top: 12px; }
+.dots-chat-hero-empty { gap: 9px; max-width: 520px; padding: 28px 4px; }
+.dots-chat-hero-name { font-size: 22px; letter-spacing: -.025em; }
+.dots-chat-intro {
+  max-width: min(405px, 100%); font-size: 14px; line-height: 1.55; text-align: center;
+  color: var(--dsw-alias-label-secondary); text-wrap: pretty; overflow-wrap: anywhere;
+}
+.dots-suggestion-chip {
+  font-size: 12.5px; line-height: 1.4; padding: 7px 12px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 58%, transparent);
+  transition: background-color 120ms, border-color 120ms;
+}
+.dots-suggestion-chip:hover { background: var(--dsw-alias-bg-base); border-color: var(--dsw-alias-border-l2); }
+.dots-msg-bubble.is-bot:not(.is-proactive) {
+  padding: 6px 2px; border-color: transparent; background: transparent;
+}
+.dots-msg-bubble.is-bot .dots-msg-foot { justify-content: flex-start; }
+.dots-msg-bubble.is-bot.is-ack { font-size: .94em; color: var(--dsw-alias-label-secondary); }
+.dots-msg-route { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: inherit; }
+.dots-msg-foot { font-size: 11px; }
+.dots-msg-bubble.is-user { border-color: transparent; }
+.dots-msg-content, .dots-md, .dots-settings-markdown { overflow-wrap: anywhere; max-width: 100%; min-width: 0; }
+.dots-md-list { list-style: revert; }
+.dots-md-pre { white-space: pre; max-width: 100%; word-break: normal; overflow-wrap: normal; }
+.dots-md-codelang { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dots-md-table-wrap { max-width: 100%; }
+.dots-composer-inner { position: relative; }
+.dots-to-latest {
+  position: absolute; inset: auto auto calc(100% + 15px) 50%; transform: translateX(-50%);
+  display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px;
+  border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary); box-shadow: 0 2px 6px rgb(0 0 0 / 8%); cursor: pointer;
+}
+.dots-composer-pill { align-items: center; padding: 9px; }
+.dots-composer-pill:focus-within { border-color: color-mix(in srgb, var(--dots-accent) 40%, var(--dsw-alias-border-l1)); }
+.dots-typing-bubble {
+  padding: 0 9px; gap: 8px; max-width: 100%; min-width: 0;
+  background: none; border: 0; color: var(--dsw-alias-label-secondary); line-height: 1.5;
+}
+.dots-typing-dots i { background: var(--dots-accent); animation-duration: 1.8s; }
+.dots-typing-label { overflow-wrap: anywhere; max-height: 4.5em; overflow-y: auto; }
+.dots-typing-meta { white-space: nowrap; }
+.dots-typing-model { max-width: 45%; text-overflow: ellipsis; overflow: hidden; }
+.dots-settings { container: dots-settings / inline-size; width: 100%; }
+.dots-settings .dots-card { padding: 17px 18px; gap: 14px; }
+.dots-settings .dots-card-title { font-size: 15px; }
+.dots-settings .dots-label, .dots-profile-stack .dots-label { font-size: 12.5px; }
+.dots-settings .dots-hint, .dots-profile-stack .dots-hint { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.dots-settings .dots-details { background: transparent; padding: 10px 12px; }
+.dots-settings .dots-details summary { font-size: 13px; color: var(--dsw-alias-label-primary); }
+.dots-settings .dots-settings-foot {
+  position: sticky; bottom: 0; z-index: 1; padding-block: 12px;
+  background: var(--dsw-alias-bg-base); flex-wrap: wrap;
+}
+.dots-settings .dots-input, .dots-settings .dots-select { font-size: 13px; min-width: 0; }
+.dots-language { gap: 6px; flex-wrap: wrap; }
+.dots-seg-btn { flex: 1 1 auto; }
+.dots-profile-stack .dots-seg-btn, .dots-model-advanced .dots-seg-btn { padding-inline: 6px; }
+.dots-soul-preview { max-height: 220px; overflow: auto; font-size: 13px; }
+.dots-profile-pills { max-width: 100%; }
+.dots-profile-pill { padding-inline: 8px; font-size: 12px; }
+.dots-rpanel .dots-species-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.dots-rpanel .dots-species-card { padding: 7px 1px; border-radius: 9px; font-size: 10.5px; }
+.dots-rpanel .dots-species-card > span { max-width: 100%; overflow-wrap: anywhere; }
+.dots-rpanel .dots-palette-row { justify-content: space-between; width: 100%; gap: 4px; }
+.dots-rpanel .dots-swatch { width: 21px; height: 21px; }
+.dots-rpanel .dots-swatch:hover, .dots-species-card:hover { transform: none; }
+.dots-profile-name { max-width: 100%; overflow-wrap: anywhere; }
+@container dots-panel (max-width: 306px) {
+  .dots-profile-pill { padding-inline: 5px; font-size: 11.5px; }
+  .dots-rpanel .dots-species-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dots-rpanel .dots-palette-row { justify-content: center; gap: 5px; }
+}
+@container dots-main (max-width: 550px) {
+  .dots-chat-topbar { grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; gap: 4px; padding-inline: 8px; }
+  .dots-chat-topbar-left { gap: 3px; }
+  .dots-chat-topbar-right { gap: 0; }
+  .dots-center-identity { padding: 4px; gap: 3px; }
+  .dots-center-identity-name { max-width: 25cqw; }
+  .dots-center-identity > svg:last-child { display: none; }
+  .dots-chat-stream { padding: 12px 14px 18px; }
+  .dots-msg-wrap { max-width: 100%; }
+  .dots-composer-dock { padding: 8px 10px 12px; }
+  .dots-typing-bubble { flex-wrap: wrap; row-gap: 2px; }
+  .dots-composer-pill { padding: 6px; gap: 3px; }
+  .dots-pinned-strip { padding-inline: 10px; }
+  .dots-resume { padding-inline: 0; font-size: 0; }
+}
+@container dots-settings (max-width: 530px) {
+  .dots-grid-2, .dots-grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .dots-settings-group .dots-card { padding-inline: 12px; }
+  .dots-theme-pill { padding-inline: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.dots-root, .dots-overlay, .dots-settings, .dots-modal) * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
 `;
 
     function ensureStyles() {
@@ -6156,28 +6400,18 @@ window.__ModuleLoader__.load({
       return prepend ? [item, ...list] : [...list, item];
     }
 
-    function withAttachmentBotId(rawUrl, botId) {
-      const url = String(rawUrl ?? '').trim();
-      const bid = String(botId ?? '').trim();
-      if (!url) return null;
-      if (!bid || /^data:/i.test(url) || /[?&]botId=/.test(url)) return url;
-      if (url.startsWith('/api/proactive-bots/attachments')) {
-        return `${url}${url.includes('?') ? '&' : '?'}botId=${encodeURIComponent(bid)}`;
-      }
-      return url;
-    }
-
     class DotsClientStore {
       constructor({ fetchImpl, t } = {}) {
         this.fetchImpl = fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-        this.t = typeof t === 'function' ? t : (k => en[k] ?? k);
+        this.hostTranslator = typeof t === 'function' ? t : DOTS_TRANSLATORS.en;
+        this.t = key => resolveDotsTranslator(this, this.hostTranslator)(key);
         this.listeners = new Set();
         this.ttsChunkListeners = new Set();
         this.deepCardListeners = new Set();
         this.stopEvents = null;
         this.toastTimer = null;
         this._dictationRetryTimers = [];
-        this.pendingAttachments = [];
+        this._attachmentQueues = new Map();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
         this._completedLaneGroupIds = new Set();
@@ -6191,6 +6425,7 @@ window.__ModuleLoader__.load({
         this.generation = 0;
 
         this.state = {
+          interfaceLanguage: normalizeDotsLanguage(readStoredPref(DOTS_LANGUAGE_PREF, 'auto')),
           loading: true,
           loaded: false,
           streamConnected: false,
@@ -6205,17 +6440,18 @@ window.__ModuleLoader__.load({
           vaultSites: [],
           vaultLoaded: false,
           activeLanesByBot: {},
-          pendingAttachments: [],
+          uploadsByBot: {},
           previewAppearance: null,
           memory: {
             lifeGraphHits: [],
             botRecordsByBotId: {},
+            remindersByBotId: {},
             snapshots: [],
             postcards: [],
           },
           audit: {
             events: [],
-            chainVerification: { valid: true, count: 0 },
+            chainVerification: { valid: null, count: 0 },
             runExplanation: null,
           },
           routing: {
@@ -6539,6 +6775,8 @@ window.__ModuleLoader__.load({
           phase: chosenAct.phase || 'typing',
           ...(chosenAct.label ? { label: chosenAct.label } : {}),
           ...(chosenAct.route ? { route: chosenAct.route } : {}),
+          ...(chosenAct.effort ? { effort: chosenAct.effort } : {}),
+          ...(chosenAct.stage ? { stage: chosenAct.stage, toolCount: chosenAct.toolCount || 0 } : {}),
           startedAtMs: chosenAct.startedAtMs ?? Date.now(),
         };
         const plainObj = {};
@@ -7331,6 +7569,9 @@ window.__ModuleLoader__.load({
             phase: phase || existing?.phase || 'typing',
             label: payload.label ?? existing?.label ?? null,
             route: payload.route ?? existing?.route ?? null,
+            effort: payload.effort ?? existing?.effort ?? null,
+            stage: payload.stage ?? (payload.label ? null : existing?.stage),
+            toolCount: payload.toolCount ?? existing?.toolCount ?? 0,
             startedAtMs: payload.startedAtMs ?? existing?.startedAtMs ?? Date.now(),
             isPending: false,
             seq: ++this._seq,
@@ -7406,6 +7647,12 @@ window.__ModuleLoader__.load({
           if (payload.callId !== this.state.call.callId || (!payload.callId && type !== 'call.ended')) return;
         }
 
+        if (type === 'call.ending') {
+          // Stop the microphone before the final transcript has finished saving.
+          this.applyFrame({ type: 'call.ended', payload: { callId: payload.callId } });
+          return;
+        }
+
         if (type === 'call.started') {
           // A broadcast from another window must never start this window's microphone.
           if (!this.state.call.active || !this.callAttempt || payload.requestId !== this.callAttempt || !payload.callId) return;
@@ -7424,6 +7671,8 @@ window.__ModuleLoader__.load({
                 botEmoji: payload.botEmoji ?? bot?.emojiOrIcon ?? prev.call.botEmoji ?? '★',
                 state: normalizeCallState(payload.state, 'listening'),
                 startedAtMs: prev.call.startedAtMs ?? Date.now(),
+                language: payload.language ?? prev.call.language,
+                actualVoice: payload.tts?.voice ?? prev.call.actualVoice,
                 sttModelId: payload.sttModelId ?? payload.sttModel ?? prev.call.sttModelId,
                 ttsEngineId: payload.tts?.engineId ?? payload.ttsEngineId ?? prev.call.ttsEngineId,
                 ttsActualEngineId: payload.tts?.lastActual?.actualEngineId ?? payload.ttsActualEngineId ?? payload.tts?.engineId ?? payload.ttsEngineId ?? prev.call.ttsActualEngineId,
@@ -7514,7 +7763,7 @@ window.__ModuleLoader__.load({
               ...prev,
               call: {
                 ...prev.call,
-                state: done ? 'listening' : 'speaking',
+                state: prev.call.onHold ? 'hold' : (done && !payload.playbackPending ? 'listening' : 'speaking'),
                 ttfaMs: typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs,
                 transcript: list.slice(-80),
               },
@@ -7723,18 +7972,13 @@ window.__ModuleLoader__.load({
 
       selectBot(botId) {
         if (!botId) return;
-        const prevBotId = this.state.selectedBotId;
-        const switched = prevBotId !== botId;
-        if (switched) {
-          this.pendingAttachments = [];
-        }
         writeStoredPref('dsh.dots.lastBotId', botId);
         this.setState(prev => ({
           ...prev,
           activeView: 'bot',
           selectedBotId: botId,
+          ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
           rightPanelMode: prev.rightPanelMode === 'call_detail' ? 'chats' : prev.rightPanelMode,
-          ...(switched ? { pendingAttachments: [] } : {}),
         }));
         void this.loadBotDetail(botId);
         void this.loadBotRuntime(botId);
@@ -7742,7 +7986,7 @@ window.__ModuleLoader__.load({
 
       setRightPanelOpen(open) {
         const flag = Boolean(open);
-        writeStoredPref('dsh.dots.rightPanelOpen', flag);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', flag);
         this.setState(prev => ({ ...prev, rightPanelOpen: flag }));
       }
 
@@ -7758,7 +8002,7 @@ window.__ModuleLoader__.load({
 
       openBotProfile(botId = null, tab = null) {
         const targetId = botId || this.state.selectedBotId || PRIME_BOT_ID;
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
           selectedBotId: targetId,
@@ -7775,13 +8019,13 @@ window.__ModuleLoader__.load({
       }
 
       openChatsList() {
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', activeCallDetailId: null }));
       }
 
       async openCallDetail(callId) {
         if (!callId) return;
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
           rightPanelOpen: true,
@@ -7820,7 +8064,7 @@ window.__ModuleLoader__.load({
       }
 
       setActiveView(view) {
-        this.setState(prev => ({ ...prev, activeView: view }));
+        this.setState(prev => ({ ...prev, activeView: view, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
         if (view === 'approvals') void this.loadApprovals();
         if (view === 'life_graph') void this.queryMemory({ scope: 'life_graph', q: '' });
         if (view === 'cloud') void this.loadCloud();
@@ -7883,6 +8127,7 @@ window.__ModuleLoader__.load({
               : prev.deliveries;
             const routing = routingRes.status === 'fulfilled' && routingRes.value
               ? {
+                  responsiveness: routingRes.value.responsiveness ?? prev.routing.responsiveness,
                   matrix: routingRes.value.matrix ?? prev.routing.matrix,
                   dailyCashUsd: routingRes.value.dailyCashUsd ?? prev.routing.dailyCashUsd,
                   routes: Array.isArray(routingRes.value.routes) ? routingRes.value.routes : prev.routing.routes,
@@ -8381,7 +8626,7 @@ window.__ModuleLoader__.load({
         const optId = `msg_u_${nowMs}_${++this._seq}_${Math.random().toString(36).slice(2, 6)}`;
         const pendingKey = `pending_${nowMs}_${++this._seq}`;
         const startCancelEpoch = this._getBotCancelEpoch(botId);
-        const typingLabel = /[А-Яа-яЁё]/u.test(userText) ? 'Печатает…' : 'Typing…';
+        const typingLabel = dotsText(this.t, 'Typing…', 'Печатает…');
         const hasOptimisticUserMsg = Boolean(userText || cleanAtts.length > 0);
         const useAsyncTwoBeat = Boolean(this.state.streamConnected && hasOptimisticUserMsg && !dryRun);
 
@@ -8442,7 +8687,7 @@ window.__ModuleLoader__.load({
               action: 'trigger',
               botId,
               promptOverride: userText || undefined,
-              ...(cleanAtts.length > 0 ? { attachments: cleanAtts } : {}),
+              ...(cleanAtts.length > 0 ? { attachments: cleanAtts.map(({ id }) => ({ id })) } : {}),
               ...(wireReplyTo ? { replyTo: wireReplyTo } : {}),
               dryRun,
               ...(useAsyncTwoBeat ? { async: true } : {}),
@@ -8763,6 +9008,9 @@ window.__ModuleLoader__.load({
             const rawHits = Array.isArray(data.hits) ? data.hits : (Array.isArray(data.records) ? data.records : []);
             memory.lifeGraphHits = rawHits.map(item => (item?.edge ? { ...item.edge, score: item.score } : item));
           } else if (botId) {
+            if (scope === 'bot_memory') memory.remindersByBotId = {
+              ...memory.remindersByBotId, [botId]: Array.isArray(data.reminders) ? data.reminders : [],
+            };
             memory.botRecordsByBotId = {
               ...memory.botRecordsByBotId,
               [botId]: Array.isArray(data.records) ? data.records : [],
@@ -8773,6 +9021,16 @@ window.__ModuleLoader__.load({
           return { ...prev, memory };
         });
         return data;
+      }
+
+      async cancelReminder(botId, item) {
+        try {
+          await this.api(API.MEMORY, { method: 'POST', body: {
+            action: 'cancel_reminder', botId, id: item.id, expiresAt: item.expiresAt,
+          } });
+        } finally {
+          await this.queryMemory({ scope: 'bot_memory', botId });
+        }
       }
 
       async confirmT2(recordId, kind = 'edge') {
@@ -8878,7 +9136,7 @@ window.__ModuleLoader__.load({
         const data = await this.api(API.MEMORY, { method: 'POST', body: { action: 'clear_all' } });
         this.setState(prev => ({
           ...prev,
-          memory: { ...prev.memory, lifeGraphHits: [], botRecordsByBotId: {} },
+          memory: { ...prev.memory, lifeGraphHits: [], botRecordsByBotId: {}, remindersByBotId: {} },
         }));
         this.showToast(this.t('toast.saved'), 'success');
         return data;
@@ -9080,8 +9338,46 @@ window.__ModuleLoader__.load({
         return data;
       }
 
+      // Serialize per conversation so simultaneous drop/paste cannot bypass the
+      // count or byte budget. A late upload belongs to its original draft.
+      queueAttachments(botId, fileList) {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (!files.length) return;
+        const changeCount = delta => this.setState(prev => {
+          const counts = { ...prev.uploadsByBot };
+          counts[botId] = (counts[botId] || 0) + delta;
+          if (counts[botId] <= 0) delete counts[botId];
+          return { ...prev, uploadsByBot: counts };
+        });
+        changeCount(files.length);
+        const isCurrent = () => !this.disposed && this.state.bots.some(b => b.id === botId && b.status !== 'archived');
+        const previous = this._attachmentQueues.get(botId) || Promise.resolve();
+        const queue = previous.then(async () => {
+          for (const file of files) {
+            try {
+              if (!isCurrent()) continue;
+              const staged = this.state.draftByBot[botId]?.attachments ?? [];
+              const prepared = await prepareDotsAttachment(file, staged, this.t);
+              if (!isCurrent()) continue;
+              const attachment = await this.uploadAttachment(prepared, botId);
+              if (!isCurrent()) continue;
+              const draft = this.state.draftByBot[botId] ?? {};
+              this.setBotDraft(botId, { ...draft, attachments: [...(draft.attachments || []), attachment] });
+            } catch (error) {
+              if (isCurrent()) this.showToast(tpl(this.t('composer.uploadFailed'), { msg: error.message }), 'error');
+            } finally {
+              changeCount(-1);
+            }
+          }
+        });
+        this._attachmentQueues.set(botId, queue);
+        return queue.finally(() => {
+          if (this._attachmentQueues.get(botId) === queue) this._attachmentQueues.delete(botId);
+        });
+      }
+
       async uploadAttachment(file, botId = this.state.selectedBotId) {
-        if (!file) throw new Error('No file selected');
+        if (!file) throw new Error(dotsText(this.t, 'Select a file', 'Выберите файл'));
         const targetBotId = String(botId ?? this.state.selectedBotId ?? '').trim() || undefined;
         const name = file.name || `attachment_${Date.now()}`;
         const mimeType = file.type || 'application/octet-stream';
@@ -9094,12 +9390,12 @@ window.__ModuleLoader__.load({
               const idx = res.indexOf(',');
               resolve(idx >= 0 ? res.slice(idx + 1) : res);
             };
-            reader.onerror = () => reject(reader.error || new Error('File read error'));
+            reader.onerror = () => reject(reader.error || new Error(dotsText(this.t, 'Could not read the file', 'Не удалось прочитать файл')));
             reader.readAsDataURL(file);
           } else if (typeof file.arrayBuffer === 'function') {
             file.arrayBuffer().then(buf => resolve(bytesToBase64(new Uint8Array(buf)))).catch(reject);
           } else {
-            reject(new Error('File reader unavailable'));
+            reject(new Error(dotsText(this.t, 'File reader unavailable', 'Чтение файлов недоступно')));
           }
         });
         const endpoint = targetBotId
@@ -9117,21 +9413,16 @@ window.__ModuleLoader__.load({
             dataBase64,
           },
         });
-        const rawAtt = data?.attachment ?? {
-          id: data?.id || `att_${Date.now()}`,
-          name,
-          mediaType: mimeType,
-          mimeType,
-          size,
-          url: data?.url || (data?.id ? `${API.ATTACHMENTS}?id=${encodeURIComponent(data.id)}` : null),
-          previewDataUrl: mimeType.startsWith('image/') ? `data:${mimeType};base64,${dataBase64}` : null,
-        };
-        const resolvedBotId = rawAtt.botId || targetBotId || null;
+        const rawAtt = data?.attachment ?? data;
+        if (!rawAtt?.id || (rawAtt.botId && rawAtt.botId !== targetBotId)) {
+          throw new Error(dotsText(this.t, 'Upload was not confirmed', 'Сервер не подтвердил загрузку'));
+        }
+        if (PHOTO_TYPES.includes(mimeType) && !PHOTO_TYPES.includes(attachmentType(rawAtt))) {
+          throw new Error(dotsText(this.t, 'Invalid photo format', 'Не удалось распознать формат фото'));
+        }
         return {
-          ...rawAtt,
-          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
-          url: withAttachmentBotId(rawAtt.url || (rawAtt.id ? `${API.ATTACHMENTS}?id=${encodeURIComponent(rawAtt.id)}` : null), resolvedBotId),
-          previewDataUrl: withAttachmentBotId(rawAtt.previewDataUrl, resolvedBotId),
+          id: rawAtt.id, botId: targetBotId, name: rawAtt.name || name,
+          mediaType: attachmentType(rawAtt) || mimeType, sizeBytes: rawAtt.sizeBytes ?? size,
         };
       }
 
@@ -9196,6 +9487,12 @@ window.__ModuleLoader__.load({
         return data;
       }
 
+      setInterfaceLanguage(value) {
+        const interfaceLanguage = normalizeDotsLanguage(value);
+        writeStoredPref(DOTS_LANGUAGE_PREF, interfaceLanguage);
+        this.setState({ interfaceLanguage });
+      }
+
       setPreviewAppearance(patch) {
         this.setState(prev => ({
           ...prev,
@@ -9237,6 +9534,7 @@ window.__ModuleLoader__.load({
           this.setState(prev => ({
             ...prev,
             routing: {
+              responsiveness: data.responsiveness ?? prev.routing.responsiveness,
               matrix: data.matrix ?? prev.routing.matrix,
               dailyCashUsd: typeof data.dailyCashUsd === 'number' ? data.dailyCashUsd : prev.routing.dailyCashUsd,
               routes: Array.isArray(data.routes) ? data.routes : prev.routing.routes,
@@ -9253,7 +9551,7 @@ window.__ModuleLoader__.load({
           this.setState(prev => ({
             ...prev,
             bots: prev.bots.map(b => b.id === body.botId
-              ? { ...b, billingPolicy: data.policy.billingPolicy, ...(primaryRoute ? { primaryRoute } : {}) }
+              ? { ...b, modelRouting: data.policy, billingPolicy: data.policy.billingPolicy, ...(primaryRoute ? { primaryRoute } : {}) }
               : b),
             botDetailsById: prev.botDetailsById[body.botId]
               ? {
@@ -9267,7 +9565,7 @@ window.__ModuleLoader__.load({
           }));
         }
         this.showToast(this.t('toast.routeUpdated'), 'success');
-        void this.loadRouting();
+        void this.loadRouting().catch(() => {});
         return data;
       }
 
@@ -9301,7 +9599,7 @@ window.__ModuleLoader__.load({
           method: 'POST',
           body: { settings: draft, expectedRevision: this.state.settings?.revision },
         });
-        const nextSettings = data?.settings ? { ...draft, ...data.settings } : draft;
+        const nextSettings = { ...this.state.settings, ...draft, ...(data?.settings ?? {}) };
         this.setState(prev => ({
           ...prev,
           settings: nextSettings,
@@ -9437,7 +9735,7 @@ window.__ModuleLoader__.load({
             botId,
             botName,
             botEmoji,
-            state: 'connecting',
+            state: 'connecting', language,
             mappedVoice:false, actualVoice:null, ttsFallbackFrom:null, ttsUnavailable:false,
             startedAtMs: Date.now(),
             ttsEngineId,
@@ -9477,6 +9775,8 @@ window.__ModuleLoader__.load({
               callId,
               state: normalizeCallState(data?.state ?? callObj?.state, 'listening'),
               ttsUnavailable: Boolean(callObj?.ttsUnavailable),
+              language: callObj?.language ?? prev.call.language,
+              actualVoice: callObj?.tts?.voice ?? prev.call.actualVoice,
               sttModelId: callObj?.sttModelId ?? prev.call.sttModelId,
               ttsEngineId: callObj?.tts?.engineId ?? prev.call.ttsEngineId,
               ttsActualEngineId: callObj?.tts?.lastActual?.actualEngineId ?? callObj?.tts?.engineId ?? prev.call.ttsEngineId,
@@ -9497,10 +9797,10 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async sendCallAudioChunk({ turnId, seq, isPartial, audioBase64, text, language } = {}) {
+      async sendCallAudioChunk({ turnId, seq, isPartial, audioBase64, text, language, pushToTalk = false } = {}) {
         const callId = this.state.call.callId;
         if (!callId) return null;
-        return this.api(API.CALL_AUDIO_CHUNK, {
+        const result = await this.api(API.CALL_AUDIO_CHUNK, {
           method: 'POST',
           body: {
             callId,
@@ -9508,10 +9808,15 @@ window.__ModuleLoader__.load({
             seq: Number(seq) || 0,
             isPartial: Boolean(isPartial),
             ...(audioBase64 ? { audioBase64 } : {}),
+            ...(audioBase64 && pushToTalk ? { pushToTalk: true } : {}),
             ...(text ? { text } : {}),
             language: language ?? detectLocaleLang(this.t),
           },
         });
+        if (result?.ended === true && result.reason === 'voice_hangup' && this.state.call.callId === callId) {
+          this.applyFrame({ type: 'call.ended', payload: { callId } });
+        }
+        return result;
       }
 
       async sendCallText(rawText) {
@@ -9547,12 +9852,12 @@ window.__ModuleLoader__.load({
         if (action === 'mute') {
           const muted = extra.muted !== undefined ? Boolean(extra.muted) : !this.state.call.muted;
           wireExtra.muted = muted;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, state: muted ? 'muted' : 'listening' } }));
+          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, pttActive: false, state: muted ? 'muted' : 'listening' } }));
         } else if (action === 'hold') {
           const onHold = extra.held !== undefined ? Boolean(extra.held) : (extra.onHold !== undefined ? Boolean(extra.onHold) : !this.state.call.onHold);
           wireExtra.held = onHold;
           wireExtra.onHold = onHold;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, state: onHold ? 'hold' : 'listening' } }));
+          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, pttActive: false, state: onHold ? 'hold' : 'listening' } }));
         } else if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
           const engineId = extra.engineId ?? extra.ttsEngineId;
           wireExtra.engineId = engineId;
@@ -9666,25 +9971,13 @@ window.__ModuleLoader__.load({
       return h('svg', {
         width: size,
         height: size,
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.6,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
+        viewBox: '0 0 64 64',
         className,
         'aria-hidden': 'true',
+        focusable: 'false',
       },
-        h('path', { d: 'M6.5 7.5L12 5l6 4-2.5 7.5-7.5 1.5-2.5-6.5z', opacity: 0.55 }),
-        h('path', { d: 'M12 5l-1 7 4.5 4.5M6.5 7.5L11 12l7-3', opacity: 0.45 }),
-        h('circle', { cx: 12, cy: 5, r: 2.1, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 6.5, cy: 7.5, r: 1.6, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 18, cy: 9, r: 1.75, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 11, cy: 12, r: 2.2, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 5.5, cy: 14, r: 1.4, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 15.5, cy: 16.5, r: 1.8, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 8, cy: 18, r: 1.5, fill: 'currentColor', stroke: 'none' }),
-      );
+        // Optical-size cut of the whale for monochrome DSH surfaces. Keep in sync with icon.svg.
+        h('path', { fill: 'currentColor', fillRule: 'evenodd', d: 'M3 20 Q9 20 14 24 Q16 17 22 12 Q26 16 26 22 C30 16 35 12 42 12 C54 12 62 21 62 34 C62 47 52 54 37 54 C17 54 3 41 3 20 Z M31 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z M45 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z' }));
     }
 
     function SmallIcon({ kind, size = 14 }) {
@@ -9814,10 +10107,11 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'dots-switch-knob' }));
     }
 
-    function Segmented({ value, options, onChange }) {
-      return h('div', { className: 'dots-seg', role: 'tablist' },
+    function Segmented({ value, options, onChange, label }) {
+      return h('div', { className: 'dots-seg', role: 'tablist', 'aria-label': label },
         ...options.map(opt => h('button', {
           key: opt.value,
+          title: opt.title,
           type: 'button',
           role: 'tab',
           'aria-selected': value === opt.value,
@@ -9853,7 +10147,7 @@ window.__ModuleLoader__.load({
 
     function DshVisualBlock({ block, depth = 0, store = null, t = null, botId = null }) {
       if (!block || typeof block !== 'object' || depth > 5) return null;
-      const tone = block.tone ? ` tone-${block.tone}` : '';
+      const tone = /^[a-z-]+$/.test(block.tone || '') ? ` tone-${block.tone}` : '';
 
       switch (block.type) {
         case 'auth_prompt':
@@ -9963,24 +10257,35 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function MarkdownCodeBlock({ lang, code }) {
-      const [copied, setCopied] = useState(false);
-      const copyCode = () => {
+    function MarkdownCodeBlock({ lang, code, t }) {
+      const [copyState, setCopyState] = useState('idle');
+      const timer = useRef(null);
+      useEffect(() => () => clearTimeout(timer.current), []);
+      const copyCode = async () => {
         try {
-          navigator?.clipboard?.writeText?.(code);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
-        } catch {}
+          await navigator.clipboard.writeText(code);
+          setCopyState('copied');
+        } catch {
+          setCopyState('failed');
+        }
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopyState('idle'), 1800);
       };
       return h('div', { className: 'dots-md-codewrap' },
         h('div', { className: 'dots-md-codehead' },
-          h('span', { className: 'dots-md-codelang' }, lang || 'code'),
-          h('button', {
-            type: 'button',
-            className: 'dots-md-copybtn',
-            onClick: copyCode,
-          }, copied ? '✓' : 'Copy')),
+          h('span', { className: 'dots-md-codelang' }, lang || dotsText(t, 'Code', 'Код')),
+          h('button', { type: 'button', className: 'dots-md-copybtn', 'aria-live': 'polite', onClick: copyCode },
+            copyState === 'copied' ? dotsText(t, 'Copied', 'Скопировано')
+              : (copyState === 'failed' ? dotsText(t, 'Copy failed', 'Не удалось скопировать') : dotsText(t, 'Copy', 'Скопировать')))),
         h('pre', { className: 'dots-md-pre' }, h('code', null, code)));
+    }
+
+    // Settings, saved instructions and notes are pure Markdown. They never
+    // activate model-only cards, embedded actions or authentication prompts.
+    function SettingsMarkdown({ text, t, inline = false }) {
+      if (!text) return null;
+      if (inline) return h('span', { className: 'dots-settings-markdown' }, renderSafeInlineMarkdown(text));
+      return h('div', { className: 'dots-settings-markdown' }, renderMarkdownBlockTree(text, 'setting', t));
     }
 
     /**
@@ -9988,7 +10293,7 @@ window.__ModuleLoader__.load({
      * Supports GFM tables with alignment, fenced code blocks with copy, headings,
      * blockquotes, horizontal rules, unordered/ordered/task lists, and inline styles/links.
      */
-    function renderMarkdownBlockTree(markdown, keyPrefix = 'md') {
+    function renderMarkdownBlockTree(markdown, keyPrefix = 'md', t = null) {
       const raw = String(markdown ?? '').replace(/\r\n?/g, '\n');
       if (!raw.trim()) return null;
 
@@ -10006,16 +10311,17 @@ window.__ModuleLoader__.load({
         }
 
         // Fenced code block (```lang ... ```)
-        if (trimmed.startsWith('```')) {
-          const lang = trimmed.slice(3).trim().split(/\s+/)[0] || '';
+        const fence = markdownFence(trimmed);
+        if (fence) {
+          const lang = fence[2].trim().split(/\s+/)[0] || '';
           const codeLines = [];
           i += 1;
-          while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          while (i < lines.length && !closesMarkdownFence(lines[i], fence[1])) {
             codeLines.push(lines[i]);
             i += 1;
           }
           if (i < lines.length) i += 1;
-          blocks.push(h(MarkdownCodeBlock, { key: `${keyPrefix}-code-${blockIdx++}`, lang, code: codeLines.join('\n') }));
+          blocks.push(h(MarkdownCodeBlock, { key: `${keyPrefix}-code-${blockIdx++}`, lang, t, code: codeLines.join('\n') }));
           continue;
         }
 
@@ -10037,7 +10343,12 @@ window.__ModuleLoader__.load({
             bodyRows.push(splitMdTableRow(lines[i]));
             i += 1;
           }
-          const colCount = Math.max(headerCells.length, ...bodyRows.map(r => r.length));
+          const colCount = headerCells.length;
+          if (colCount !== aligns.length || colCount * (bodyRows.length + 1) > 5000) {
+            blocks.push(h('pre', { key: keyPrefix + '-raw-' + curIdx, className: 'dots-md-pre' },
+              lines.slice(i - bodyRows.length - 2, i).join('\n')));
+            continue;
+          }
           blocks.push(
             h('div', { key: `${keyPrefix}-tbl-${curIdx}`, className: 'dots-md-table-wrap' },
               h('table', { className: 'dots-md-table' },
@@ -10075,13 +10386,13 @@ window.__ModuleLoader__.load({
           continue;
         }
 
-        // Headings (`#`..`####`)
-        const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+        // Headings (`#`..`######`)
+        const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
         if (headingMatch) {
           const lvl = headingMatch[1].length;
           const cls = lvl <= 2 ? 'dots-md-h2' : 'dots-md-h3';
           blocks.push(
-            h('div', { key: `${keyPrefix}-h-${blockIdx++}`, className: cls },
+            h('div', { key: `${keyPrefix}-h-${blockIdx++}`, className: cls, role: 'heading', 'aria-level': lvl },
               renderSafeInlineMarkdown(headingMatch[2].trim(), `${keyPrefix}-hi-${blockIdx}`)),
           );
           i += 1;
@@ -10121,7 +10432,7 @@ window.__ModuleLoader__.load({
               renderSafeInlineMarkdown(rawItem, `${keyPrefix}-ol-${curIdx}-${items.length}`)));
             i += 1;
           }
-          blocks.push(h('ol', { key: `${keyPrefix}-ol-${curIdx}`, className: 'dots-md-list' }, ...items));
+          blocks.push(h('ol', { key: `${keyPrefix}-ol-${curIdx}`, className: 'dots-md-list', start: Number.parseInt(trimmed, 10) }, ...items));
           continue;
         }
 
@@ -10131,11 +10442,11 @@ window.__ModuleLoader__.load({
         while (
           i < lines.length
           && lines[i].trim()
-          && !lines[i].trim().startsWith('```')
+          && !markdownFence(lines[i])
           && !lines[i].trim().startsWith('>')
           && !/^(?:---+|\*\*\*+|___+)$/.test(lines[i].trim())
           && !isMdTableStart(lines, i)
-          && !/^(#{1,4})\s+/.test(lines[i].trim())
+          && !/^(#{1,6})\s+/.test(lines[i].trim())
           && !/^[-*•]\s+/.test(lines[i].trim())
           && !/^\d+[.)]\s+/.test(lines[i].trim())
         ) {
@@ -10159,9 +10470,155 @@ window.__ModuleLoader__.load({
           if (seg.kind === 'visual') {
             return h(DshVisualRenderer, { key: idx, spec: seg.spec, store, t, botId });
           }
-          return h(Fragment, { key: idx }, renderMarkdownBlockTree(seg.text, `seg-${idx}`));
+          return h(Fragment, { key: idx }, renderMarkdownBlockTree(seg.text, `seg-${idx}`, t));
         }),
       );
+    }
+
+    // Keep uploaded bytes in the scoped attachment store, never in the trigger,
+    // draft preferences, remote URLs, or persisted conversation metadata.
+    const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+    const MAX_PHOTOS = 4;
+    const PHOTO_BUDGET = 5 * 1024 * 1024;
+    const PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
+    function attachmentType(file) {
+      return String(file?.mediaType || file?.mimeType || file?.type || '').toLowerCase();
+    }
+
+    async function prepareDotsAttachment(file, staged, t) {
+      if (staged.length >= 8) throw new Error(dotsText(t, 'Up to 8 files per message', 'К сообщению можно прикрепить до 8 файлов'));
+      if (!file?.size || file.size > MAX_UPLOAD_BYTES) {
+        throw new Error(dotsText(t, 'Choose a non-empty file up to 15 MB', 'Выберите непустой файл до 15 МБ'));
+      }
+      const mime = attachmentType(file);
+      if (!mime.startsWith('image/')) return file;
+      if (!PHOTO_TYPES.includes(mime)) {
+        throw new Error(dotsText(t, 'Use PNG, JPEG, WebP or GIF', 'Подойдут PNG, JPEG, WebP или GIF'));
+      }
+      const photos = staged.filter(a => PHOTO_TYPES.includes(attachmentType(a)));
+      if (photos.length >= MAX_PHOTOS) throw new Error(dotsText(t, 'Up to 4 photos per message', 'К сообщению можно прикрепить до 4 фото'));
+      // Allocate a fair share even when photos arrive in separate paste events.
+      const remaining = PHOTO_BUDGET - photos.reduce((sum, a) => sum + Number(a.sizeBytes ?? a.size ?? 0), 0);
+      const budget = Math.min(PHOTO_BUDGET / MAX_PHOTOS, remaining);
+      const failed = dotsText(t, 'Could not process this photo. Try a smaller PNG or JPEG.', 'Не удалось обработать фото. Выберите PNG или JPEG поменьше.');
+      if (typeof createImageBitmap !== 'function') {
+        if (file.size <= budget && mime !== 'image/gif') return file;
+        throw new Error(failed);
+      }
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(file);
+        if (!bitmap.width || !bitmap.height) throw new Error(failed);
+        const longest = Math.max(bitmap.width, bitmap.height);
+        if (longest <= 2048 && file.size <= budget && mime !== 'image/gif') return file;
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        let scale = Math.min(1, 2048 / longest);
+        for (const quality of [0.92, 0.86, 0.8, 0.76]) {
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const format = mime === 'image/jpeg' ? mime : 'image/webp';
+          const blob = await new Promise(resolve => canvas.toBlob(resolve, format, quality));
+          if (!blob?.size) break;
+          if (blob.size <= budget && PHOTO_TYPES.includes(blob.type)) {
+            const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type.slice(6);
+            const base = (file.name || 'photo').replace(/\.[^.]+$/, '');
+            return new File([blob], base + '.' + ext, { type: blob.type });
+          }
+          scale *= Math.min(0.86, Math.sqrt(budget / blob.size));
+        }
+      } catch {
+        // A corrupt clipboard item or unsupported decoder must not block other files.
+      } finally {
+        bitmap?.close?.();
+      }
+      throw new Error(failed);
+    }
+
+    function scopedPhotoUrl(attachment, botId) {
+      if (!botId || (attachment?.botId && attachment.botId !== botId)
+          || !PHOTO_TYPES.includes(attachmentType(attachment))) return null;
+      // Do not fetch a URL supplied by a message. Rebuild the owner-scoped path.
+      if (attachment.id) return API.ATTACHMENTS + '?id=' + encodeURIComponent(attachment.id) + '&botId=' + encodeURIComponent(botId);
+      // Older local history can have just a validated raster preview.
+      const legacy = attachment.previewDataUrl;
+      return typeof legacy === 'string' && legacy.startsWith('data:' + attachmentType(attachment) + ';base64,') ? legacy : null;
+    }
+
+    async function loadDotsPhoto(store, path, signal) {
+      if (!path?.startsWith(API.ATTACHMENTS + '?id=')) throw new Error('Invalid attachment path');
+      const response = await store.fetchImpl(path, { method: 'GET', signal, credentials: 'same-origin', redirect: 'error' });
+      if (!response.ok) throw new Error('Attachment unavailable');
+      const blob = await response.blob();
+      if (!PHOTO_TYPES.includes(blob.type) || !blob.size || blob.size > MAX_UPLOAD_BYTES) throw new Error('Invalid photo');
+      return URL.createObjectURL(blob);
+    }
+
+    function ChatPhoto({ attachment, botId, store, t, compact = false }) {
+      const path = scopedPhotoUrl(attachment, botId);
+      const [photo, setPhoto] = useState(null);
+      const [zoom, setZoom] = useState(false);
+      const dialog = useRef(null);
+      const anchor = useRef(null);
+      const src = path?.startsWith('data:') ? path : (photo?.path === path ? photo.src : null);
+      const label = attachment.name || dotsText(t, 'Photo', 'Фото');
+      useEffect(() => {
+        if (!path || path.startsWith('data:')) return;
+        const controller = new AbortController();
+        const signal = controller.signal;
+        let objectUrl;
+        let observer;
+        const load = async () => {
+          observer?.disconnect();
+          try {
+            objectUrl = await loadDotsPhoto(store, path, signal);
+            if (signal.aborted) URL.revokeObjectURL(objectUrl);
+            else setPhoto({ path, src: objectUrl });
+          } catch {
+            if (!signal.aborted) setPhoto({ path, error: true });
+          }
+        };
+        if (compact || typeof IntersectionObserver !== 'function' || !anchor.current) void load();
+        else {
+          observer = new IntersectionObserver(entries => {
+            if (entries.some(item => item.isIntersecting)) void load();
+          }, { rootMargin: '320px' });
+          observer.observe(anchor.current);
+        }
+        return () => {
+          observer?.disconnect();
+          controller.abort();
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+      }, [store, path, compact]);
+      if (!path || (photo?.path === path && photo.error)) {
+        return h('span', { className: 'dots-photo-missing', title: label },
+          h(SmallIcon, { kind: 'image' }), dotsText(t, 'Photo unavailable', 'Фото недоступно'));
+      }
+      return h(Fragment, null,
+        h('button', {
+          type: 'button', ref: anchor, className: 'dots-photo-open' + (compact ? ' is-thumb' : ''),
+          disabled: !src, 'aria-haspopup': 'dialog',
+          'aria-label': dotsText(t, 'View photo ', 'Открыть фото ') + label,
+          onClick: () => dialog.current?.showModal(),
+        }, src
+          ? h('img', { src, alt: label, decoding: 'async', className: compact ? 'dots-attach-thumb' : 'dots-bubble-img',
+              onError: () => setPhoto({ path, error: true }) })
+          : h(SmallIcon, { kind: 'image', size: 20 })),
+        src ? h('dialog', {
+          ref: dialog, 'aria-label': label, className: 'dots-photo-dialog',
+          onClick: e => { if (e.target === e.currentTarget) e.currentTarget.close(); },
+          onClose: () => setZoom(false),
+        },
+          h('button', { type: 'button', className: 'dots-bare-icon', 'aria-label': t('actions.close'),
+            onClick: () => dialog.current?.close() }, h(SmallIcon, { kind: 'close', size: 18 })),
+          h('button', { type: 'button', className: 'dots-photo-zoom', 'aria-pressed': zoom,
+            'aria-label': zoom ? dotsText(t, 'Fit photo', 'Вписать фото') : dotsText(t, 'Actual size', 'Исходный размер'),
+            onClick: () => setZoom(v => !v) },
+            h('img', { src, alt: label }))) : null);
     }
 
     // -------------------------------------------------------------------------
@@ -10206,18 +10663,17 @@ window.__ModuleLoader__.load({
       const normalized = normalizeMascotStyle(styleValue);
       const list = allowAuto ? ['auto', ...MASCOT_SPECIES_LIST] : MASCOT_SPECIES_LIST;
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-        h('div', { className: 'dots-species-grid', role: 'radiogroup', 'aria-label': t('onboard.speciesLabel') },
+        h('div', { className: 'dots-species-grid', role: 'group', 'aria-label': t('onboard.speciesLabel') },
           ...list.map((sp) => {
             const selected = normalized === sp;
             return h('button', {
               key: sp,
               type: 'button',
-              role: 'radio',
-              'aria-checked': selected,
+              'aria-pressed': selected,
               className: `dots-species-card${selected ? ' is-selected' : ''}`,
               onClick: () => onStyleChange?.(sp),
             },
-              h(BotMascotAvatar, { seed: seedValue, style: sp === 'auto' ? 'whale' : sp, palette: paletteValue, size: iconSize }),
+              h(BotMascotAvatar, { seed: seedValue, style: sp, palette: paletteValue, size: iconSize }),
               h('span', null, t(`mascot.${sp}`)));
           })),
         h('div', { className: 'dots-card-head' },
@@ -10226,8 +10682,9 @@ window.__ModuleLoader__.load({
               key: pal.id,
               type: 'button',
               className: `dots-swatch${paletteValue === pal.id ? ' is-selected' : ''}`,
-              title: pal.id,
-              'aria-label': pal.id,
+              title: t(`palette.${pal.id}`),
+              'aria-label': t(`palette.${pal.id}`),
+              'aria-pressed': paletteValue === pal.id,
               style: { background: `linear-gradient(135deg, ${pal.top}, ${pal.deep})` },
               onClick: () => onPaletteChange?.(pal.id),
             }))),
@@ -10300,7 +10757,7 @@ window.__ModuleLoader__.load({
         : RHYTHM_DAY_ORDER.filter(d => days.includes(d)).map(d => t(`rhythm.${dayKeys[d]}`)).join(', ');
 
       const summary = preset === 'pulse'
-        ? tpl(t('rhythm.summaryEvery'), { n: everyHours })
+        ? everyHours === 1 ? t('rhythm.hourly') : tpl(t('rhythm.summaryEvery'), { n: everyHours })
         : (rawCron && parseCronToRhythm(rawCron).cronExpr !== buildCronFromRhythm({ preset, time, days, everyHours })
             ? tpl(t('rhythm.summaryCustom'), { expr: rawCron })
             : tpl(t('rhythm.summaryDaily'), { time, days: daysLabelText }));
@@ -10317,6 +10774,7 @@ window.__ModuleLoader__.load({
             key: p.id,
             type: 'button',
             className: `dots-react-pill${preset === p.id ? ' is-selected' : ''}`,
+            'aria-pressed': preset === p.id,
             onClick: () => applyPreset(p.id),
           }, p.label))),
 
@@ -10326,14 +10784,16 @@ window.__ModuleLoader__.load({
                 key: hrs,
                 type: 'button',
                 className: `dots-day-pill${everyHours === hrs ? ' is-active' : ''}`,
+                'aria-pressed': everyHours === hrs,
                 onClick: () => { setEveryHours(hrs); emit('pulse', time, days, hrs); },
-              }, tpl(t('rhythm.everyHours'), { n: hrs }))))
+              }, hrs === 1 ? t('rhythm.hourly') : tpl(t('rhythm.everyHours'), { n: hrs }))))
           : h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
               h('div', { className: 'dots-day-pills', role: 'group', 'aria-label': t('rhythm.daysLabel') },
                 ...RHYTHM_DAY_ORDER.map(d => h('button', {
                   key: d,
                   type: 'button',
                   className: `dots-day-pill${days.includes(d) ? ' is-active' : ''}`,
+                  'aria-pressed': days.includes(d),
                   onClick: () => toggleDay(d),
                 }, t(`rhythm.${dayKeys[d]}`)))),
               h('input', {
@@ -10356,260 +10816,35 @@ window.__ModuleLoader__.load({
             summary)),
 
         h('details', { style: { fontSize: 11.5 } },
-          h('summary', { className: 'dots-hint', style: { cursor: 'pointer' } }, `${t('rhythm.cronPreview')}: ${rawCron}`),
+          h('summary', { className: 'dots-hint', style: { cursor: 'pointer' } }, t('rhythm.cronPreview')),
           h('input', {
             type: 'text',
             className: 'dots-input',
             style: { marginTop: 6, fontFamily: 'var(--dots-code-font)', fontSize: 12 },
             value: rawCron,
+            'aria-label': t('rhythm.cronPreview'),
             onChange: e => emit('custom', time, days, everyHours, e.target.value),
           })));
     }
 
     function AuthPromptVisualBlock({ block, store, t, botId }) {
-      const tr = typeof t === 'function' ? t : (k => en[k] ?? k);
-      const domain = String(block.domain || 'example.com').trim();
-      const loginUrl = String(block.loginUrl || (domain.startsWith('http') ? domain : `https://${domain}`)).trim();
-      const label = String(block.label || block.title || domain).trim();
-      const [mode, setMode] = useState(block.defaultMode === 'vault' ? 'vault' : 'hitl');
-      const [username, setUsername] = useState('');
-      const [password, setPassword] = useState('');
-      const [busy, setBusy] = useState(false);
-      const [status, setStatus] = useState('');
-      const [browserOpened, setBrowserOpened] = useState(false);
-
-      const handleSaveVault = async () => {
-        if (!store || !username.trim() || !password) return;
-        setBusy(true);
-        try {
-          const res = await store.saveVaultSiteSecret({ domain, label, loginUrl, username: username.trim(), password, autoLogin: true });
-          setPassword('');
-          if (res?.authenticated === true) {
-            setStatus('connected');
-            if (botId) {
-              void store.triggerBot(botId, { promptOverride: tpl(tr('auth.followUpPrompt'), { domain }) }).catch(() => {});
-            }
-          } else if (res?.captchaRequired) {
-            setStatus('captcha');
-          } else {
-            setStatus('saved');
-          }
-        } catch (err) {
-          store?.showToast?.(tpl(tr('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const handleOpenBrowser = async () => {
-        if (!store) return;
-        setBusy(true);
-        try {
-          await store.launchHitlLogin({ domain, loginUrl });
-          setBrowserOpened(true);
-        } catch (err) {
-          store?.showToast?.(tpl(tr('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const handleSyncContinue = async () => {
-        if (!store) return;
-        setBusy(true);
-        try {
-          const res = await store.syncHitlSession({ domain });
-          if (res?.authenticated === true) {
-            setStatus('connected');
-            if (botId) {
-              void store.triggerBot(botId, { promptOverride: tpl(tr('auth.followUpPrompt'), { domain }) }).catch(() => {});
-            }
-          } else {
-            setStatus('expired');
-          }
-        } catch (err) {
-          store?.showToast?.(tpl(tr('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const badgeTone = status === 'connected' ? 'success' : (status === 'saved' ? 'accent' : (status === 'captcha' || status === 'expired' ? 'warn' : 'accent'));
-      const badgeLabel = status === 'connected'
-        ? tr('auth.statusConnected')
-        : (status === 'saved'
-            ? tr('auth.statusSaved')
-            : (status === 'captcha' || status === 'expired' ? tr('auth.statusExpired') : domain));
-
-      return h('div', { className: 'dots-auth-card' },
-        h('div', { className: 'dots-card-head' },
-          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 } },
-            h(SmallIcon, { kind: 'key', size: 15 }),
-            h('span', null, label)),
-          h(Badge, { tone: badgeTone }, badgeLabel)),
-
-        block.text ? h('div', { className: 'dots-hint' }, renderSafeInlineMarkdown(block.text)) : null,
-
-        h(Segmented, {
-          value: mode,
-          options: [
-            { value: 'hitl', label: tr('auth.modeHitl') },
-            { value: 'vault', label: tr('auth.modeVault') },
-          ],
-          onChange: setMode,
-        }),
-
-        mode === 'vault'
-          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-              h('div', { className: 'dots-vault-badge' },
-                h(SmallIcon, { kind: 'lock', size: 13 }),
-                h('span', null, tr('auth.vaultBadge'))),
-              h('div', { className: 'dots-grid-2' },
-                h('input', {
-                  type: 'text',
-                  className: 'dots-input',
-                  autoComplete: 'off',
-                  placeholder: tr('auth.usernameLabel'),
-                  value: username,
-                  onChange: e => setUsername(e.target.value),
-                }),
-                h('input', {
-                  type: 'password',
-                  className: 'dots-input',
-                  autoComplete: 'new-password',
-                  placeholder: tr('auth.passwordLabel'),
-                  value: password,
-                  onChange: e => setPassword(e.target.value),
-                })),
-              h('div', { className: 'dots-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'dots-btn dots-btn-primary dots-btn-sm',
-                  disabled: busy || !username.trim() || !password || !store,
-                  onClick: () => void handleSaveVault(),
-                }, h(SmallIcon, { kind: 'lock', size: 12 }), tr('auth.saveAndLogin'))))
-          : h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
-              h('button', {
-                type: 'button',
-                className: 'dots-btn dots-btn-primary dots-btn-sm',
-                disabled: busy || !store,
-                onClick: () => void handleOpenBrowser(),
-              }, h(SmallIcon, { kind: 'external', size: 12 }), tr('auth.openBrowser')),
-              h('button', {
-                type: 'button',
-                className: `dots-btn dots-btn-sm${browserOpened ? ' dots-btn-call' : ''}`,
-                disabled: busy || !store,
-                onClick: () => void handleSyncContinue(),
-              }, h(SmallIcon, { kind: 'check', size: 12 }), tr('auth.syncContinue'))));
+      if (typeof SiteAccessCard !== 'function') return h('span', null, block?.domain || t('auth.vaultTitle'));
+      return h(SiteAccessCard, { block, store, t, botId });
     }
 
-    function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false }) {
-      const sites = snap.vaultSites ?? [];
-      const [adding, setAdding] = useState(defaultOpenAdd);
-      const [wipeArmed, setWipeArmed] = useState(false);
-      const [domain, setDomain] = useState('');
-      const [label, setLabel] = useState('');
-      const [username, setUsername] = useState('');
-      const [password, setPassword] = useState('');
-      const [busy, setBusy] = useState(false);
+    function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
+      if (typeof SiteAccessPanel !== 'function') return null;
+      return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd, hiddenHeading });
+    }
 
-      useEffect(() => {
-        if (!snap.vaultLoaded) void store.loadVaultSites().catch(() => {});
-      }, [snap.vaultLoaded]);
-
-      const saveNewSite = async () => {
-        const cleanDomain = domain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-        if (!cleanDomain || !username.trim() || !password) return;
-        setBusy(true);
-        try {
-          await store.saveVaultSiteSecret({
-            domain: cleanDomain,
-            label: label.trim() || cleanDomain,
-            loginUrl: `https://${cleanDomain}`,
-            username: username.trim(),
-            password,
-            autoLogin: true,
-          });
-          setDomain(''); setLabel(''); setUsername(''); setPassword(''); setAdding(false);
-        } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const handleWipe = async () => {
-        if (!wipeArmed) { setWipeArmed(true); return; }
-        setWipeArmed(false);
-        await store.wipeVault().catch(err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
-      };
-
-      return h('div', { className: 'dots-profile-block' },
-        h('div', { className: 'dots-card-head' },
-          h('span', { className: 'dots-label', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-            h(SmallIcon, { kind: 'key', size: 12 }), t('auth.vaultTitle')),
-          h('button', {
-            type: 'button',
-            className: 'dots-btn dots-btn-sm',
-            onClick: () => setAdding(v => !v),
-          }, h(SmallIcon, { kind: adding ? 'close' : 'plus', size: 12 }), adding ? t('auth.cancelBtn') : t('auth.addSite'))),
-
-        adding
-          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 4 } },
-              h('div', { className: 'dots-vault-badge' },
-                h(SmallIcon, { kind: 'lock', size: 12 }),
-                h('span', null, t('auth.vaultBadge'))),
-              h('input', { className: 'dots-input', placeholder: 'example.com', value: domain, onChange: e => setDomain(e.target.value) }),
-              h('input', { className: 'dots-input', placeholder: t('auth.labelOptional'), value: label, onChange: e => setLabel(e.target.value) }),
-              h('div', { className: 'dots-grid-2' },
-                h('input', { className: 'dots-input', autoComplete: 'off', placeholder: t('auth.usernameLabel'), value: username, onChange: e => setUsername(e.target.value) }),
-                h('input', { type: 'password', className: 'dots-input', autoComplete: 'new-password', placeholder: t('auth.passwordLabel'), value: password, onChange: e => setPassword(e.target.value) })),
-              h('button', {
-                type: 'button',
-                className: 'dots-btn dots-btn-primary dots-btn-sm',
-                disabled: busy || !domain.trim() || !username.trim() || !password,
-                onClick: () => void saveNewSite(),
-              }, h(SmallIcon, { kind: 'lock', size: 12 }), t('auth.saveAndLogin')))
-          : null,
-
-        sites.length === 0
-          ? h('div', { className: 'dots-hint', style: { padding: '4px 2px' } }, t('auth.vaultEmpty'))
-          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-              ...sites.map((site) => {
-                const isConnected = Boolean(site.sessionActive || site.sessionStatus?.authenticated);
-                const isExpired = Boolean(!isConnected && (site.expired || site.sessionStatus?.error));
-                const statusKey = isConnected ? 'connected' : (site.hasSecret ? 'saved' : (isExpired ? 'expired' : 'none'));
-                const tone = statusKey === 'connected' ? 'success' : (statusKey === 'saved' ? 'accent' : (statusKey === 'expired' ? 'warn' : 'neutral'));
-                return h('div', { key: site.domain, className: 'dots-vault-row' },
-                  h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
-                    h('div', { style: { fontWeight: 600, fontSize: 12 } }, site.label || site.domain),
-                    h('div', { className: 'dots-hint' }, site.domain)),
-                  h('div', { className: 'dots-actions' },
-                    h(Badge, { tone }, t(`auth.status${statusKey.charAt(0).toUpperCase()}${statusKey.slice(1)}`)),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-icon-btn dots-icon-btn-xs',
-                      title: t('auth.syncSession'),
-                      onClick: () => void store.syncHitlSession({ domain: site.domain }).catch(() => {}),
-                    }, h(SmallIcon, { kind: 'refresh', size: 12 })),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-icon-btn dots-icon-btn-xs is-danger',
-                      title: t('auth.logoutSite'),
-                      onClick: () => void store.logoutVaultSite(site.domain).catch(() => {}),
-                    }, h(SmallIcon, { kind: 'trash', size: 12 }))));
-              })),
-
-        sites.length > 0
-          ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', paddingTop: 2 } },
-              h('button', {
-                type: 'button',
-                className: `dots-btn dots-btn-sm ${wipeArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'}`,
-                onBlur: () => setWipeArmed(false),
-                onClick: () => void handleWipe(),
-              }, h(SmallIcon, { kind: 'trash', size: 12 }), wipeArmed ? t('auth.wipeConfirm') : t('auth.wipeVault')))
-          : null,
-      );
+    function dotsEngineLabel(t, engine) {
+      const browser = engine.location === 'browser' || engine.id === 'browser-webspeech';
+      const name = browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
+        .replace('(Local ', '(').replace('Russian CPU', 'RU CPU');
+      if (engine.configured === false && !browser) return `${name} · ${t('panel.ttsNotReady')}`;
+      if (browser) return name;
+      const location = engine.location === 'local' ? t('settings.voiceLocal') : t('settings.voiceCloud');
+      return `${name} · ${location}`;
     }
 
     function FirstMeetOnboarding({ store, snap, t }) {
@@ -10617,9 +10852,9 @@ window.__ModuleLoader__.load({
       const [paletteId, setPaletteId] = useState('sapphire');
       const [seed, setSeed] = useState(() => `dot-${Date.now().toString(36)}`);
       const [name, setName] = useState('');
-      const [brevity, setBrevity] = useState(snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(snap.settings?.defaultTone || 'warm');
-      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.ambientTheme || 'abyssal_whale');
+      const [brevity, setBrevity] = useState(snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise');
+      const [tone, setTone] = useState(snap.settings?.responseTone || snap.settings?.defaultTone || 'warm');
+      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale');
       const [selectedRhythms, setSelectedRhythms] = useState(['morning']);
       const [firstMemory, setFirstMemory] = useState('');
       const [busy, setBusy] = useState(false);
@@ -10638,7 +10873,7 @@ window.__ModuleLoader__.load({
 
       const handleThemePick = (nextTheme) => {
         setAmbientTheme(nextTheme);
-        store.setPreviewAppearance({ ambientTheme: nextTheme });
+        store.setPreviewAppearance({ uiTheme: nextTheme });
       };
 
       const handleAwaken = async () => {
@@ -10672,15 +10907,16 @@ window.__ModuleLoader__.load({
 
       const ctaLabel = busy
         ? t('onboard.creating')
-        : tpl(t('onboard.awakenBtn'), { name: name.trim() || t('onboard.awakenDefaultName') });
+        : name.trim() ? tpl(t('onboard.awakenBtn'), { name: name.trim() }) : t('onboard.createAssistant');
 
-      return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme },
+      return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
         h('div', { className: 'dots-onboard-inner' },
           // Live Preview Hero
           h('div', { className: 'dots-onboard-hero' },
             h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 92 }),
             h('h1', { className: 'dots-onboard-title' }, t('onboard.title')),
-            h('p', { className: 'dots-onboard-sub' }, t('onboard.subtitle'))),
+            h('p', { className: 'dots-onboard-sub' }, t('onboard.subtitle')),
+            h(DotsLanguagePicker, { store, t })),
 
           // Card 1: Identity
           h('section', { className: 'dots-onboard-card' },
@@ -10692,13 +10928,14 @@ window.__ModuleLoader__.load({
                 className: 'dots-input',
                 style: { fontSize: 15, padding: '9px 12px' },
                 placeholder: t('onboard.namePlaceholder'),
+                'aria-label': t('onboard.nameLabel'),
                 value: name,
                 onChange: e => setName(e.target.value),
                 onKeyDown: e => { if (e.key === 'Enter' && name.trim()) void handleAwaken(); },
               }),
               h('div', { className: 'dots-suggestion-row', style: { marginTop: 4 } },
                 h('span', { className: 'dots-hint' }, `${t('onboard.inspirationLabel')}:`),
-                ...ONBOARDING_NAME_CHIPS.map(chip => h('button', {
+                ...t('onboard.names').split(', ').map(chip => h('button', {
                   key: chip,
                   type: 'button',
                   className: `dots-suggestion-chip${name === chip ? ' is-selected' : ''}`,
@@ -10722,7 +10959,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepStyle')),
             h('div', { className: 'dots-field' },
               h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
-              h('div', { className: 'dots-choice-grid', role: 'radiogroup' },
+              h('div', { className: 'dots-choice-grid', role: 'radiogroup', 'aria-label': t('onboard.brevityLabel') },
                 ...[
                   { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
                   { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
@@ -10740,7 +10977,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dots-field' },
               h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
               h(Segmented, {
-                value: tone,
+                value: tone, label: t('onboard.toneLabel'),
                 options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
                 onChange: setTone,
               })),
@@ -10762,6 +10999,7 @@ window.__ModuleLoader__.load({
                   key: r.id,
                   type: 'button',
                   className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
+                  'aria-pressed': selectedRhythms.includes(r.id),
                   onClick: () => toggleRhythm(r.id),
                 },
                   h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
@@ -10772,6 +11010,7 @@ window.__ModuleLoader__.load({
                 className: 'dots-textarea',
                 style: { minHeight: 72, fontFamily: 'inherit' },
                 placeholder: t('onboard.memoryPromptPlaceholder'),
+                'aria-label': t('onboard.memoryPromptLabel'),
                 value: firstMemory,
                 onChange: e => setFirstMemory(e.target.value),
               }))),
@@ -10805,8 +11044,8 @@ window.__ModuleLoader__.load({
           'aria-label':t('reply.action'), onClick:()=>store.setReplyTarget(message.botId, {
             messageId:message.id, role:'assistant', quote:buildFullMessageReplyQuote(message.text, REPLY_QUOTE_MAX_UNITS), isSelection:false,
           }) }, h(SmallIcon,{kind:'reply',size:14})),
-        h('div', { style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'} }, message.text),
-        f.criteria.length ? h('ul', null, ...f.criteria.map((s,i)=>h('li',{key:i},s))) : null,
+        h(SettingsMarkdown, { text: message.text, t }),
+        f.criteria?.length ? h('ul', null, ...f.criteria.map((s,i)=>h('li',{key:i},h(SettingsMarkdown, { text: s, t })))) : null,
         f.state === 'proposed' && f.providerId ? h(Fragment, null,
           h('p',{className:'dots-hint'},t('factory.hint')),
           h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:busy,
@@ -10818,6 +11057,411 @@ window.__ModuleLoader__.load({
               finally { setBusy(false); }
             }}, t('factory.plan'))) :
           h('p',{role:'status'},f.runId ? t('factory.sent') + ' ' + f.runId : t(f.state === 'proposed' ? 'factory.unavailable' : f.state === 'submitting' ? 'factory.sending' : 'factory.unknown')));
+    }
+
+    // The host renders this sign-in surface. A chat card supplies only the hostname.
+    // Credentials live in uncontrolled inputs and a single owner request, never in the store.
+    function siteInputUrl(value) {
+      try {
+        const raw = String(value || '').trim();
+        if (!raw || /[\\\s?#@]/.test(raw)) return null;
+        const url = new URL(raw.includes('://') ? raw : 'https://' + raw);
+        return url.protocol === 'https:' && !url.port && url.hostname.includes('.') && !url.hostname.endsWith('.')
+          && !url.username && !url.password ? url : null;
+      } catch { return null; }
+    }
+
+    function useSiteOwner(store, t, revision) {
+      const [view, setView] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState('');
+      const seq = useRef(0);
+      const refresh = async () => {
+        const id = ++seq.current;
+        const res = await store.api(API.VAULT);
+        if (seq.current === id) setView(res);
+      };
+      const unavailable = dotsText(t, 'Could not load site access. Check the Dots connection.', 'Не удалось загрузить доступы. Проверьте подключение к Dots.');
+      useEffect(() => {
+        if (store) void refresh().catch(() => setNote(unavailable));
+        return () => { seq.current++; };
+      }, [store, revision]);
+      const run = async (fn) => {
+        if (busy || !store) return;
+        setBusy(true);
+        setNote('');
+        try {
+          const message = await fn(body => store.api(API.VAULT, { method: 'POST', body }));
+          setNote(message || '');
+        } catch {
+          setNote(dotsText(t, 'Could not complete the request. Check the site, browser and Dot permissions.', 'Не удалось выполнить запрос. Проверьте адрес, браузер и права бота.'));
+        } finally {
+          await refresh().catch(() => setNote(unavailable));
+          setBusy(false);
+        }
+      };
+      const button = (label, fn, disabled = false, style = '') =>
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + style,
+          disabled: disabled || busy || !store, onClick: () => void run(fn) }, label);
+      const info = note || busy ? h('div', { role: 'status', className: 'dots-hint' },
+        busy ? dotsText(t, 'Checking…', 'Проверяю…') : note) : null;
+      return { store, t, view, run, info, button, busy };
+    }
+
+    function SiteSignIn({ owner, initial = '', fixedHost = '', onSaved }) {
+      const { view, t, button, busy } = owner;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [raw, setRaw] = useState(initial);
+      const [mode, setMode] = useState('manual');
+      const [label, setLabel] = useState('');
+      const user = useRef(null);
+      const pass = useRef(null);
+      const url = siteInputUrl(raw);
+      const valid = Boolean(url && (!fixedHost || url.hostname === fixedHost));
+      const domain = valid ? url.hostname : '';
+      const existing = view?.sites?.find(site => site.domain === domain);
+      const ready = view?.configured?.local;
+      const status = (result) => {
+        if (result?.code === 'CAPTCHA_REQUIRED') return t('auth.captchaUseHitl');
+        return result?.ok || result?.authenticated ? tr('Session detected. Choose a Dot and its access below.', 'Сессия найдена. Выберите бота и права ниже.')
+          : tr('Sign-in is still required. Try signing in manually.', 'Вход не подтверждён. Попробуйте войти вручную.');
+      };
+      const launch = async post => {
+        const data = await post({ action: 'hitl_login', domain, loginUrl: url.href });
+        if (!data?.result?.launched) return tr('Cannot open a dedicated browser. Check the CDP endpoint.', 'Не удалось открыть отдельный браузер. Проверьте адрес CDP.');
+        return t('auth.browserOpened');
+      };
+      const sync = async post => {
+        const data = await post({ action: 'sync_session', domain });
+        if (data?.status?.authenticated) onSaved?.(domain);
+        return data?.status?.authenticated ? status(data.status) : t('auth.sessionNotDetected');
+      };
+      const save = async post => {
+        if (!user.current?.value.trim() || !pass.current?.value) return tr('Enter both fields.', 'Заполните оба поля.');
+        const request = post({ action: 'save_secret', domain, loginUrl: url.href, label: label.trim() || domain,
+          username: user.current.value.trim(), password: pass.current.value, autoLogin: Boolean(ready) });
+        pass.current.value = '';
+        user.current.value = '';
+        const data = await request;
+        onSaved?.(domain);
+        return ready ? status(data?.loginResult) : t('auth.savedNeedsLogin');
+      };
+      const input = (extra, title) => h('input', { className: 'dots-input', disabled: busy, placeholder: title, 'aria-label': title, ...extra });
+      return h('div', { className: 'dots-auth-card' },
+        h('label', { className: 'dots-label' }, t('auth.loginUrlLabel'),
+          input({ value: raw, onChange: e => setRaw(e.target.value) }, 'https://example.com/login')),
+        valid ? h('strong', { style: { overflowWrap: 'anywhere' }, dir: 'ltr' }, url.origin)
+          : h('div', { className: 'dots-hint' }, tr('Use an exact HTTPS address without query or fragment.', 'Укажите точный HTTPS-адрес без параметров и якоря.')),
+        h('div', { className: 'dots-hint' }, tr(
+          'Check the address before signing in. Use a separate Dots browser. Never paste passwords or codes in chat.',
+          'Перед входом проверьте адрес. Используйте отдельный браузер Dots. Не отправляйте пароли или коды в чат.')),
+        !ready ? h('div', { className: 'dots-hint' }, view?.configured?.chrome?.available
+          ? tr('Open a separate Chrome in Site access first.', 'Сначала откройте отдельный Chrome в разделе «Доступ к сайтам».')
+          : tr('To use a session, save the dedicated local CDP address in Browser settings.',
+            'Чтобы использовать сессию, сохраните адрес локального CDP в настройках браузера.')) : null,
+        h(Segmented, { value: mode, options: [
+          { value: 'manual', label: tr('Browser', 'Браузер') },
+          { value: 'vault', label: tr('Local vault', 'Локальный сейф') },
+        ], onChange: setMode }),
+        mode === 'manual' ? h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
+          button(tr('Open sign-in page', 'Открыть вход'), launch, !valid || (!ready && view?.configured?.chrome?.available), 'dots-btn-primary'),
+          button(tr('Check session', 'Проверить сессию'), sync, !valid || !ready),
+          ['hitl_pending', 'temporary_pending'].includes(existing?.sessionStatus?.method) && ready
+            ? button(tr('Cancel sign-in', 'Отменить вход'), async post => {
+                await post({ action: 'cancel_hitl', domain });
+                return tr('Sign-in cancelled.', 'Вход отменён.');
+              }) : null)
+        : h(Fragment, null,
+            h('div', { className: 'dots-vault-badge' }, h(SmallIcon, { kind: 'lock', size: 12 }), t('auth.vaultBadge')),
+            existing?.hasSecret ? h('div', { className: 'dots-hint' },
+              tr('Saving replaces the login and revokes existing grants.', 'Сохранение заменит данные входа и отзовёт выданные права.')) : null,
+            input({ value: label, onChange: e => setLabel(e.target.value) }, t('auth.labelOptional')),
+            input({ ref: user, autoComplete: 'off', maxLength: 320 }, t('auth.usernameLabel')),
+            input({ ref: pass, type: 'password', autoComplete: 'new-password', maxLength: 4096 }, t('auth.passwordLabel')),
+            button(ready ? t('auth.saveAndLogin') : tr('Save to vault', 'Сохранить в сейф'), save, !valid, 'dots-btn-primary')),
+        existing?.hasSecret && ready ? button(tr('Use saved login', 'Войти с сохранённым паролем'),
+          async post => status((await post({ action: 'auto_login', domain }))?.result), !valid) : null);
+    }
+
+    function SiteDelegation({ owner, site, botId, inline = false }) {
+      const { view, store, t, button } = owner;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [selected, setSelected] = useState(botId || '');
+      const [scope, setScope] = useState('read');
+      const bots = (view?.browsers || []).filter(b => !inline || b.botId === botId);
+      const bot = bots.find(b => b.botId === selected) || bots[0];
+      const domain = site.domain;
+      const grants = (site.grants || []).filter(g => !inline || g.botId === botId);
+      const grant = grants.find(g => g.botId === bot?.botId);
+      const canUse = ['hybrid', 'local_agent_chrome'].includes(bot?.mode)
+        && (!bot.allowedDomains?.length || bot.allowedDomains.includes(domain));
+      const scopeLabel = v => v === 'actions' ? tr('Read and propose actions', 'Чтение и предложения действий') : tr('Read only', 'Только чтение');
+      const set = (id, value) => async post => {
+        await post({ action: 'site_access', domain, botId: id, scope: value });
+        return value === 'none' ? tr('Access revoked. The login is still saved.', 'Доступ отозван. Вход сохранён.') : tr('Access saved for this session.', 'Доступ сохранён для этой сессии.');
+      };
+      const request = async () => {
+        const spec = { mode: bot.mode === 'cloud_browser' ? 'hybrid' : (bot.mode === 'none' ? 'local_agent_chrome' : bot.mode),
+          allowedDomains: [...new Set([...(bot.allowedDomains || []), domain])] };
+        await store.grantScope(bot.botId, 'browser', spec, domain);
+        return tr('Review the browser permission in Approvals. Then come back to grant this session.', 'Проверьте права браузера в разделе подтверждений. Затем вернитесь и разрешите доступ к сессии.');
+      };
+      return h(Fragment, null,
+        ...grants.map(g => h('div', { className: 'dots-vault-row', key: g.botId },
+          h('span', null, (bots.find(b => b.botId === g.botId)?.name || g.botId) + ' · ' + scopeLabel(g.scope)),
+          button(tr('Revoke', 'Отозвать'), set(g.botId, 'none'), false, 'dots-btn-danger'))),
+        site.sessionActive && bot ? h(Fragment, null,
+          h('div', { className: 'dots-hint' }, tr(
+            'The selected Dot can send page text to its model. You approve each proposed action in Approvals.',
+            'Выбранный бот сможет передавать текст страниц своей модели. Каждую операцию нужно одобрить в разделе подтверждений.')),
+          inline ? h('strong', null, bot.name) : h('select', { className: 'dots-select', value: bot.botId,
+            'aria-label': tr('Choose a Dot', 'Выберите бота'), onChange: e => { setSelected(e.target.value); setScope('read'); } },
+            ...bots.map(b => h('option', { key: b.botId, value: b.botId }, b.name))),
+          bot.status !== 'active' ? h('div', { className: 'dots-hint' }, tr('Activate this Dot first.', 'Сначала активируйте бота.'))
+            : !canUse ? button(tr('Request browser permission', 'Запросить права браузера'), request)
+            : h(Fragment, null,
+                h('select', { className: 'dots-select', value: scope, 'aria-label': tr('Access', 'Права'),
+                  onChange: e => setScope(e.target.value) },
+                  ...['read', 'actions'].map(v => h('option', { key: v, value: v }, scopeLabel(v)))),
+                button(grant ? tr('Renew access', 'Обновить доступ') : tr('Grant access', 'Разрешить доступ'), set(bot.botId, scope), false, 'dots-btn-primary'),
+                inline && grant ? button(tr('Continue in chat', 'Продолжить в чате'), async () => {
+                  await store.triggerBot(botId, { promptOverride: tpl(t('auth.followUpPrompt'), { domain }) });
+                }) : null))
+          : null);
+    }
+
+    function SiteAccessCard({ block, store, t, botId }) {
+      const tr = t || store?.t || (k => en[k] || k);
+      const owner = useSiteOwner(store, tr, store?.getSnapshot?.()?.vaultSites);
+      const raw = String(block.domain || '').trim();
+      const host = siteInputUrl(raw)?.hostname;
+      if (!host || host !== raw.toLowerCase() || !store) return h('div', { className: 'dots-hint' },
+        dotsText(tr, 'Check the site in Browser settings.', 'Проверьте сайт в настройках браузера.'));
+      const site = owner.view?.sites?.find(s => s.domain === host);
+      return h('div', { className: 'dots-auth-card', key: host },
+        h('strong', { dir: 'ltr', style: { overflowWrap: 'anywhere' } }, 'https://' + host),
+        h(SiteSignIn, { key: site?.siteId || host, owner, fixedHost: host, initial: site?.loginUrl || 'https://' + host }),
+        owner.info,
+        site && botId ? h(SiteDelegation, { owner, site, botId, inline: true }) : null);
+    }
+
+    function BrowserPermissions({ owner, botId }) {
+      const { view, t, store, button } = owner;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [id, setId] = useState(botId || '');
+      const [site, setSite] = useState('');
+      const [channel, setChannel] = useState('local');
+      const list = view?.browsers || [];
+      const bot = list.find(b => b.botId === id) || list[0];
+      if (!bot) return null;
+      const cloud = channel === 'cloud';
+      const domain = siteInputUrl(site)?.hostname;
+      const existing = (bot.allowedDomains || []);
+      const canCloud = view.configured.cloud && bot.locality !== 'LocalBound';
+      const request = async () => {
+        const mode = cloud ? 'cloud_browser' : 'local_agent_chrome';
+        const next = bot.mode === 'none' || bot.mode === mode ? mode : 'hybrid';
+        const allowedDomains = [...new Set([...existing, domain])];
+        await store.grantScope(bot.botId, 'browser', { mode: next, allowedDomains }, domain);
+        setSite('');
+        return tr('Review the exact domain list in Approvals.', 'Проверьте точный список доменов в разделе подтверждений.');
+      };
+      return h('details', null,
+        h('summary', { style: { cursor: 'pointer' } }, tr('Public pages and cloud browser', 'Публичные страницы и облачный браузер')),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8 } },
+          h('select', { className: 'dots-select', value: bot.botId, 'aria-label': tr('Choose a Dot', 'Выберите бота'),
+            onChange: e => setId(e.target.value) }, ...list.map(b => h('option', { key: b.botId, value: b.botId }, b.name))),
+          h(Segmented, { value: channel, onChange: setChannel, options: [
+            { value: 'local', label: tr('On this device', 'На устройстве') },
+            { value: 'cloud', label: tr('Cloud', 'Облако') },
+          ] }),
+          h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } },
+            cloud ? tr('Public pages only. The same Dot and domains must be enabled in Dots Cloud.',
+              'Только публичные страницы. В Dots Cloud нужно разрешить того же бота и те же домены.')
+            : tr('Without a browser connection Dots can read public page text without scripts or cookies.',
+              'Без подключения к браузеру Dots может прочитать текст публичной страницы без скриптов и cookies.')),
+          cloud && !canCloud ? h('div', { className: 'dots-hint' },
+            bot.locality === 'LocalBound' ? tr('This Dot runs only locally.', 'Бот работает только локально.')
+              : tr('Configure the Dots Cloud browser endpoint and private auth file on the host.',
+                'Настройте адрес браузера Dots Cloud и закрытый файл авторизации на хосте.')) : null,
+          h('div', { className: 'dots-hint', style: { overflowWrap: 'anywhere' } },
+            !['hybrid', cloud ? 'cloud_browser' : 'local_agent_chrome'].includes(bot.mode)
+              ? tr('Disabled for this Dot', 'Отключено для этого бота')
+              : existing.join(', ') || (cloud ? tr('No domains allowed', 'Доступных доменов нет')
+                : tr('All public domains. Adding a domain restricts access to the list.',
+                  'Все публичные домены. После добавления будут доступны только домены из списка.'))),
+          h('input', { className: 'dots-input', value: site, 'aria-label': t('auth.domainLabel'),
+            placeholder: 'example.com', onChange: e => setSite(e.target.value) }),
+          button(tr('Request domain access', 'Запросить доступ к домену'), request,
+            !domain || (cloud && !canCloud) || bot.status !== 'active'),
+          bot.mode !== 'none' ? button(tr('Request browser shutdown for this Dot', 'Запросить отключение браузера у бота'),
+            async () => {
+              await store.grantScope(bot.botId, 'browser', { mode: 'none', allowedDomains: [] });
+              return tr('Confirm in Approvals. Revoke account access separately below.',
+                'Подтвердите в разделе подтверждений. Доступ к аккаунтам отзывается отдельно ниже.');
+            }, false, 'dots-btn-danger') : null));
+    }
+
+    // Only the owner settings surface offers process controls. Chat blocks can
+    // suggest a site but cannot initiate a launch or supply launch parameters.
+    function DedicatedChrome({ owner }) {
+      const { view, t, button } = owner;
+      const chrome = view?.configured?.chrome;
+      if (!chrome?.available && !chrome?.running) return null;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const running = chrome.running;
+      return h('div', { className: 'dots-auth-card' },
+        h('div', { className: 'dots-hint' }, tr(
+          'Chrome uses a temporary profile. Closing it or restarting Dots ends these sessions and grants. Saved logins stay in the vault.',
+          'Chrome использует временный профиль. После закрытия или перезапуска Dots нужно войти и выдать права заново. Данные в сейфе сохранятся.')),
+        button(running ? tr('Close separate Chrome', 'Закрыть отдельный Chrome') : tr('Open separate Chrome', 'Открыть отдельный Chrome'),
+          async post => {
+            const data = await post({ action: running ? 'close_managed_chrome' : 'open_managed_chrome' });
+            if (!data?.result?.ok) return running
+              ? tr('Could not confirm shutdown and profile removal.', 'Не удалось подтвердить закрытие и удаление профиля.')
+              : tr('Could not start Chrome. Check the installation and the global pause.', 'Не удалось запустить Chrome. Проверьте установку и общую паузу.');
+            return running ? tr('Chrome closed.', 'Chrome закрыт.')
+              : tr('Chrome is ready. Choose or add a site.', 'Chrome открыт. Выберите или добавьте сайт.');
+          }, false, running ? '' : 'dots-btn-primary'));
+    }
+
+    function SiteAccessPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
+      const owner = useSiteOwner(store, t, snap.vaultSites);
+      const { view, info, button } = owner;
+      const [adding, setAdding] = useState(defaultOpenAdd);
+      const [armed, setArmed] = useState('');
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const sites = view?.sites ?? [];
+      return h('div', { className: 'dots-profile-block' },
+        h('div', { className: 'dots-card-head', style: hiddenHeading ? { justifyContent: 'flex-end' } : undefined },
+          hiddenHeading ? null : h('strong', null, t('auth.vaultTitle')),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setAdding(v => !v) },
+            adding ? t('auth.cancelBtn') : t('auth.addSite'))),
+        h(DedicatedChrome, { owner }),
+        adding ? h(SiteSignIn, { owner, onSaved: () => setAdding(false) }) : null,
+        h(BrowserPermissions, { owner, botId: snap.selectedBotId }),
+        info,
+        !sites.length && view ? h('div', { className: 'dots-hint' }, t('auth.vaultEmpty')) : null,
+        ...sites.map(site => h('details', { key: site.siteId, className: 'dots-auth-card' },
+          h('summary', { style: { cursor: 'pointer', overflowWrap: 'anywhere' } }, site.domain, ' · ',
+            site.sessionActive ? tr('Session detected', 'Сессия найдена') : site.hasSecret ? t('auth.statusSaved') : t('auth.statusExpired'),
+            site.grants.length ? ' · ' + site.grants.length : ''),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 } },
+            site.label !== site.domain ? h('strong', null, site.label) : null,
+            h(SiteDelegation, { owner, site, botId: snap.selectedBotId }),
+            h('details', { open: !site.sessionActive || undefined },
+              h('summary', { style: { cursor: 'pointer' } }, tr('Sign in or change account', 'Войти или сменить аккаунт')),
+              h(SiteSignIn, { owner, initial: site.loginUrl, fixedHost: site.domain })),
+            button(armed === site.siteId ? tr('Confirm removal', 'Подтвердить удаление') : t('auth.logoutSite'),
+              async post => {
+                if (armed !== site.siteId) { setArmed(site.siteId); return; }
+                setArmed('');
+                const data = await post({ action: 'logout_site', domain: site.domain });
+                return data?.result?.ok === false ? tpl(t('auth.logoutIncomplete'), { msg: site.domain }) : t('toast.saved');
+              }, false, 'dots-btn-danger')))),
+        sites.length ? button(armed === '*' ? t('auth.wipeConfirm') : t('auth.wipeVault'),
+          async post => {
+            if (armed !== '*') {
+              setArmed('*');
+              return tr('This removes all saved logins and grants. Browser cookies remain.', 'Все данные входа и разрешения будут удалены из сейфа. Cookies браузера сохранятся.');
+            }
+            setArmed('');
+            await post({ action: 'wipe_vault' });
+            return t('toast.saved');
+          }, false, 'dots-btn-danger') : null);
+    }
+
+    function dotsEmptyChatDescription(bot, manifest, templates, t) {
+      const description = String(manifest?.description || bot.description || '').trim();
+      const stock = 'Chief Meta-Bot & Personal Bot Architect — translates natural language (RU/EN) into proactive bots, schedules, memory governance, multi-model swarms, MCP automation, and self-configuration.';
+      const defaultSuffix = ' — personal Chief Meta-Dot for proactive automation, cognitive memory, multi-model swarms, and daily workflows.';
+      const starterRu = 'Помогаю составить план на день, следить за сроками и не забывать о важном.';
+      const starterEn = 'I can help plan your day, keep track of deadlines and remind you about important tasks.';
+      if (description === starterRu || description === starterEn) return dotsText(t, starterEn, starterRu);
+      if (!description || description === stock || description === (manifest?.name || bot.name) + defaultSuffix) {
+        return t('chat.emptyHint');
+      }
+      const template = templates?.find(template => description === template.description || description === template.descriptionRu);
+      if (template) return dotsText(t, template.description, template.descriptionRu || template.description);
+      return description;
+    }
+
+    function dotsActivityName(t, raw) {
+      const titles = {
+        started: ['Started', 'Начато'], waiting_local_bridge: ['Waiting for this device', 'Ждёт подключения'],
+        blocked: ['Blocked', 'Заблокировано'], paused: ['Paused', 'Пауза'], running: ['In progress', 'В работе'],
+        active: ['Active', 'Активно'], executing: ['In progress', 'В работе'], planned: ['Planned', 'Запланировано'],
+        pending: ['Pending', 'В ожидании'], queued: ['Queued', 'В очереди'], draft: ['Draft', 'Черновик'],
+        completed: ['Completed', 'Готово'], failed: ['Failed', 'Ошибка'], skipped: ['Skipped', 'Пропущено'],
+        cancelled: ['Cancelled', 'Отменено'], stalled: ['Stalled', 'Приостановлено'],
+        awaiting_approval: ['Awaiting approval', 'Ждёт подтверждения'], cron: ['Schedule', 'По расписанию'],
+        heartbeat: ['Regular check', 'Периодическая проверка'], tick: ['Check', 'Проверка'], interval: ['Interval', 'По таймеру'],
+        one_shot: ['One-time check', 'Разовая проверка'], event_bus: ['Event', 'По событию'],
+        condition_poll: ['Condition check', 'Проверка условия'], manual: ['Manual run', 'Ручной запуск'],
+        user_chat: ['Chat', 'Чат'], manual_run: ['Manual run', 'Ручной запуск'],
+      };
+      return Object.hasOwn(titles, raw) ? dotsText(t, ...titles[raw]) : String(raw ?? '').replaceAll('_', ' ');
+    }
+
+    function dotsProgressLabel(activity, botName, t) {
+      const stages = {
+        preparing: ['Preparing the task', 'Готовлю запуск'],
+        reply: ['Waiting for the model', 'Жду ответ модели'],
+        browser: ['Page requested', 'Запрошено открытие страницы'],
+        working: ['Task in progress', 'Задача выполняется'],
+        search: ['Search requested', 'Запрошен поиск'],
+        read: ['Data read requested', 'Запрошено чтение данных'],
+        change: ['File change requested', 'Запрошено изменение файлов'],
+        command: ['Command requested', 'Запрошен запуск команды'],
+        tool: ['Tool requested', 'Запрошен инструмент'],
+      };
+      if (Object.hasOwn(stages, activity?.stage)) {
+        const label = dotsText(t, ...stages[activity.stage]);
+        const count = Number(activity.toolCount);
+        return count > 0 ? label + dotsText(t, ' · tool requests ', ' · запросов к инструментам ') + count : label;
+      }
+      // A legacy heartbeat may include elapsed time. The visible timer ticks
+      // locally, without re-announcing seconds to assistive technology.
+      const label = String(activity?.label || '').trim();
+      const raw = activity?.startedAtMs ? label.replace(/ · \d+\s*(?:s|с|мин|min)$/, '') : label;
+      return !raw || /^(?:Typing|Печатает|Думает и проверяет|Thinking & using tools)[.…]*$/i.test(raw)
+        ? tpl(t('panel.thinking'), { name: botName }) : raw;
+    }
+
+    function DotsResponsiveness({ routing, t }) {
+      const stats = routing?.responsiveness;
+      if (!stats) return null;
+      const rows = [
+        [dotsText(t, 'First update', 'Первый отклик'), stats.feedback],
+        [dotsText(t, 'Quick reply', 'Быстрый ответ'), stats.direct],
+        [dotsText(t, 'Full answer', 'Развёрнутый ответ'), stats.worker],
+      ].filter(([, values]) => values?.count > 0);
+      if (!rows.length) return null;
+      const ms = value => {
+        if (!Number.isFinite(value)) return '—';
+        const seconds = (value / 1000).toLocaleString(detectLocaleLang(t), { maximumFractionDigits: 2 });
+        return value < 1000 ? Math.round(value) + dotsText(t, ' ms', ' мс') : seconds + dotsText(t, ' s', ' с');
+      };
+      return h('details', { className: 'dots-response-details' },
+        h('summary', null, dotsText(t, 'Response times', 'Время ответа')),
+        h('div', { className: 'dots-md-table-wrap' },
+          h('table', { className: 'dots-md-table' },
+            h('thead', null, h('tr', null,
+              h('th', null, dotsText(t, 'Stage', 'Этап')),
+              h('th', null, dotsText(t, 'Median', 'Медиана')),
+              h('th', null, 'P95'),
+              h('th', null, dotsText(t, 'Within target', 'В срок')))),
+            h('tbody', null, ...rows.map(([label, row]) =>
+              h('tr', { key: label }, h('th', { scope: 'row' }, label),
+                h('td', null, ms(row.p50Ms)), h('td', null, ms(row.p95Ms)),
+                h('td', null, row.withinTarget + '/' + row.count + ' (≤ ' + ms(row.targetMs) + ')')))))),
+        h('p', { className: 'dots-hint' }, dotsText(t,
+          'Server times for up to 128 recent chats in this session. The first update is a status or a result. 95% of responses took at most P95.',
+          'Данные сервера за последние 128 запросов в этом сеансе. Первый отклик — статус работы или результат. 95% ответов заняли не больше времени, чем указано в P95.')),
+        stats.failed || stats.timedOut
+          ? h('p', { className: 'dots-hint' }, dotsText(t, 'Errors ', 'Ошибки ') + Number(stats.failed || 0)
+              + dotsText(t, ' · Timed out ', ' · Вышло время ') + Number(stats.timedOut || 0))
+          : null);
     }
 
     // -------------------------------------------------------------------------
@@ -10855,6 +11499,7 @@ window.__ModuleLoader__.load({
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy ?? bot.billingPolicy ?? 'subscription_first');
       const [tier, setTier] = useState(routing.tier ?? 'auto');
       const [phrase, setPhrase] = useState('');
+      const [query, setQuery] = useState('');
       const [busy, setBusy] = useState(false);
 
       const applyAction = async (body) => {
@@ -10869,22 +11514,15 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const currentRoute = routing.pinnedRoute
-        ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}`
-        : (routing.primary ? `${routing.primary.provider}/${routing.primary.model}` : bot.primaryRoute || '—');
-
+      const currentRoute = routing.pinnedRoute ? routing.pinnedRoute.provider + '/' + routing.pinnedRoute.model : '';
+      const models = routeOptions.filter(o => [o.label, o.model, o.provider].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+      const tiers = dotsText(t, ['Auto', 'Quick', 'General', 'Deep', 'Planning'],
+        ['Авто', 'Быстро', 'Обычно', 'Глубоко', 'План']);
       const groupedModels = [
-        { label: t('switcher.groupSub'), items: routeOptions.filter(o => o.billing === 'SUB') },
-        { label: t('switcher.groupLocal'), items: routeOptions.filter(o => o.billing === 'LOCAL') },
-        { label: t('switcher.groupCash'), items: routeOptions.filter(o => o.billing === 'CASH') },
+        { label: t('switcher.groupSub'), items: models.filter(o => o.billing === 'SUB') },
+        { label: t('switcher.groupLocal'), items: models.filter(o => o.billing === 'LOCAL') },
+        { label: t('switcher.groupCash'), items: models.filter(o => o.billing === 'CASH') },
       ].filter(g => g.items.length > 0);
-
-      const billingShort = {
-        subscription_first: 'SUB',
-        free_only: 'Local',
-        budget_cash_allowed: 'Budget',
-        unrestricted: 'All',
-      };
 
       return h('div', { className: 'dots-popover', role: 'dialog', 'aria-label': t('switcher.title') },
         h('div', { className: 'dots-card-head' },
@@ -10892,32 +11530,18 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'cpu', size: 14 }), t('switcher.title')),
             h('div', { className: 'dots-hint' }, t('switcher.sub'))),
           h('button', { type: 'button', className: 'dots-bare-icon', onClick: onClose, 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 14 }))),
-        h('div', { className: 'dots-hint' }, `${t('switcher.current')}: `, h('code', { className: 'dots-inline-code' }, currentRoute)),
-        h('div', { className: 'dots-field' },
-          h('span', { className: 'dots-label' }, t('config.billingPolicy')),
-          h(Segmented, {
-            value: billingPolicy,
-            options: BILLING_POLICIES.map(p => ({ value: p, label: billingShort[p] || p })),
-            onChange: (next) => {
-              if (busy) return;
-              setBillingPolicy(next);
-              void applyAction({ action: 'set_policy', policy: next });
-            },
-          })),
-        h('div', { className: 'dots-field' },
-          h('span', { className: 'dots-label' }, t('config.capabilityTier')),
-          h(Segmented, {
-            value: tier,
-            options: CAPABILITY_TIERS.map(ct => ({ value: ct, label: ct === 'auto' ? 'Auto' : ct.split('_')[0] })),
-            onChange: (next) => {
-              if (busy) return;
-              setTier(next);
-              void applyAction({ action: 'set_tier', tier: next });
-            },
-          })),
-        h('div', { className: 'dots-field' },
-          h('span', { className: 'dots-label' }, t('config.pinnedRoute')),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' } },
+        routeOptions.length > 6
+          ? h('input', { type: 'search', className: 'dots-input', value: query,
+              placeholder: dotsText(t, 'Find a model', 'Найти модель'), onChange: e => setQuery(e.target.value) })
+          : null,
+        h('button', {
+          type: 'button', className: 'dots-auto-model', 'aria-pressed': !currentRoute, disabled: busy || !currentRoute,
+          onClick: () => void applyAction({ action: 'set_policy', policy: billingPolicy }),
+        }, t('config.autoRoute'), !currentRoute ? h(SmallIcon, { kind: 'check' }) : null),
+        !models.length ? h('span', { className: 'dots-hint' }, query
+          ? dotsText(t, 'No matching models', 'Модели не найдены')
+          : dotsText(t, 'No models available', 'Нет доступных моделей')) : null,
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 244, overflowY: 'auto' } },
             ...groupedModels.map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
               h('div', { className: 'dots-hint', style: { fontSize: 10.5, fontWeight: 600, padding: '2px 4px' } }, group.label),
               ...group.items.map((opt) => {
@@ -10927,27 +11551,55 @@ window.__ModuleLoader__.load({
                   key: full,
                   type: 'button',
                   className: `dots-engine-opt${isSel ? ' is-selected' : ''}`,
-                  disabled: busy,
-                  onClick: () => void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model, reasoningEffort: 'high' } }),
+                  disabled: busy, 'aria-pressed': isSel,
+                  onClick: () => void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model } }),
                 },
-                  h('span', null, opt.label),
-                  h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, opt.billing));
-              }))))),
-        h('div', { style: { display: 'flex', gap: 6 } },
-          h('input', {
-            type: 'text',
-            className: 'dots-input',
-            placeholder: t('config.quickSwitch'),
-            value: phrase,
-            onChange: e => setPhrase(e.target.value),
-            onKeyDown: e => { if (e.key === 'Enter' && phrase.trim()) void applyAction({ action: 'parse_intent', phrase }); },
-          }),
-          h('button', {
-            type: 'button',
-            className: 'dots-btn dots-btn-primary dots-btn-sm',
-            disabled: busy || !phrase.trim(),
-            onClick: () => void applyAction({ action: 'parse_intent', phrase }),
-          }, t('config.applySwitch'))),
+                  h('span', null, opt.label || opt.model),
+                  h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, opt.billing)));
+              })))),
+        h('details', { className: 'dots-model-advanced' },
+          h('summary', null, dotsText(t, 'Billing and model selection', 'Оплата и подбор модели')),
+          h('div', { className: 'dots-details-body' },
+            h('span', { className: 'dots-hint' }, dotsText(t,
+              'A new billing rule or task type returns the model to automatic selection.',
+              'Смена способа оплаты или типа задачи вернёт автоматический выбор модели.')),
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('config.billingPolicy')),
+              h(Segmented, {
+                value: billingPolicy,
+                options: dotsBillingOptions(t),
+                onChange: (next) => {
+                  if (busy) return;
+                  setBillingPolicy(next);
+                  void applyAction({ action: 'set_policy', policy: next });
+                },
+              })),
+            h('div', { className: 'dots-field' },
+              h('span', { className: 'dots-label' }, t('config.capabilityTier')),
+              h(Segmented, {
+                value: tier,
+                options: CAPABILITY_TIERS.map((ct, i) => ({ value: ct, label: tiers[i] })),
+                onChange: (next) => {
+                  if (busy) return;
+                  setTier(next);
+                  void applyAction({ action: 'set_tier', tier: next });
+                },
+              })),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h('input', {
+                type: 'text',
+                className: 'dots-input',
+                placeholder: t('config.quickSwitch'),
+                value: phrase,
+                onChange: e => setPhrase(e.target.value),
+                onKeyDown: e => { if (e.key === 'Enter' && phrase.trim()) void applyAction({ action: 'parse_intent', phrase }); },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'dots-btn dots-btn-primary dots-btn-sm',
+                disabled: busy || !phrase.trim(),
+                onClick: () => void applyAction({ action: 'parse_intent', phrase }),
+              }, t('config.applySwitch'))))),
       );
     }
 
@@ -10961,7 +11613,7 @@ window.__ModuleLoader__.load({
       const yest = new Date(now.getTime() - 86_400_000);
       if (sameDay(d, yest)) return t('panel.activityYesterday');
       try {
-        return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        return d.toLocaleDateString(detectLocaleLang(t), { month: 'short', day: 'numeric' });
       } catch {
         return t('panel.activityEarlier');
       }
@@ -10979,15 +11631,19 @@ window.__ModuleLoader__.load({
       }, [startedAt]);
 
       const routeShort = activity?.route ? String(activity.route).split('/').pop() : '';
-      const statusText = activity?.label || tpl(t('panel.thinking'), { name: botName });
+      const statusText = dotsProgressLabel(activity, botName, t);
+      const effort = activity?.effort;
+      const routeInfo = [routeShort, effort].filter(Boolean).join(' · ');
+      const duration = elapsed >= 60 ? formatDurationSec(elapsed) : elapsed + dotsText(t, 's', ' с');
 
       return h('div', { className: 'dots-msg-row is-left' },
-        h('div', { className: 'dots-typing-bubble', role: 'status', 'aria-live': 'polite' },
+        h('div', { className: 'dots-typing-bubble' },
           h('span', { className: 'dots-typing-dots', 'aria-hidden': 'true' },
             h('i', null), h('i', null), h('i', null)),
-          h('span', { className: 'dots-typing-label' }, statusText),
-          routeShort ? h('span', { className: 'dots-typing-meta' }, routeShort) : null,
-          elapsed >= 2 ? h('span', { className: 'dots-typing-meta' }, `${elapsed}s`) : null));
+          h('span', { className: 'dots-typing-label', role: 'status', title: statusText }, statusText),
+          routeInfo ? h('span', { className: 'dots-typing-meta dots-typing-model', title: routeInfo }, routeInfo) : null,
+          elapsed >= 2
+            ? h('span', { className: 'dots-typing-meta' }, duration) : null));
     }
 
     // -------------------------------------------------------------------------
@@ -11259,10 +11915,10 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             style: { border: 0, background: 'transparent', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12, color: 'var(--dsw-alias-label-primary)' },
-            onClick: () => setCollapsed(v => !v),
+            'aria-expanded': !collapsed, onClick: () => setCollapsed(v => !v),
           },
-            h('span', { className: 'dots-dot is-paused dots-pulse-dot' }),
-            h('span', null, tpl(t('lanes.title'), { count: lanes.length })),
+            h('span', { className: 'dots-dot is-active' }),
+            h('span', null, tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
             h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
         !collapsed
           ? lanes.map((lane, idx) => {
@@ -11280,7 +11936,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
                   h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${idx + 1}.`),
                   h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
-                  h(Badge, { tone }, `${t(`lanes.${statusKey}`)} · ${elapsed}s`)),
+                  h(Badge, { tone }, (isQueuedLane || lane.status === 'cancelled' ? dotsActivityName(t, lane.status) : t(`lanes.${statusKey}`)) + ' · ' + formatDurationSec(elapsed))),
                 !isTerminalLane
                   ? h('div', { className: 'dots-lane-actions' },
                       h('button', {
@@ -11303,12 +11959,11 @@ window.__ModuleLoader__.load({
 
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
-      const [stagedAttachments, setStagedAttachments] = useState([]);
-      const [uploadingCount, setUploadingCount] = useState(0);
+      const stagedAttachments = snap.draftByBot?.[bot.id]?.attachments ?? [];
+      const uploadingCount = snap.uploadsByBot?.[bot.id] ?? 0;
       const [dragActive, setDragActive] = useState(false);
       const [moreOpen, setMoreOpen] = useState(false);
       const [switcherOpen, setSwitcherOpen] = useState(false);
-      const [plusMenuOpen, setPlusMenuOpen] = useState(false);
       const [startersOpen, setStartersOpen] = useState(false);
       const [dictState, setDictState] = useState({ phase: 'idle', seconds: 0, level: 0 });
       const [selectionReply, setSelectionReply] = useState(null);
@@ -11319,10 +11974,10 @@ window.__ModuleLoader__.load({
       const fileInputRef = useRef(null);
       const switcherRef = useRef(null);
       const moreRef = useRef(null);
-      const plusMenuRef = useRef(null);
       const selectionPopRef = useRef(null);
       const highlightTimerRef = useRef(null);
-      const skipAutoScrollRef = useRef(false);
+      const followsLatest = useRef(true);
+      const [showLatest, setShowLatest] = useState(false);
       const dictCaptureRef = useRef(null);
       const dictRecognitionRef = useRef(null);
       const dictTimerRef = useRef(null);
@@ -11332,46 +11987,35 @@ window.__ModuleLoader__.load({
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
-      const stagedAttachmentsRef = useRef(stagedAttachments);
-      stagedAttachmentsRef.current = stagedAttachments;
 
       // Per-bot draft persistence & strict isolation so Bot A files/menus never leak to Bot B
       useEffect(() => {
         const currentBotId = bot.id;
+        activeBotIdRef.current = currentBotId;
         const savedDraft = store.state.draftByBot?.[currentBotId] ?? null;
         const nextText = typeof savedDraft?.text === 'string' ? savedDraft.text : '';
         const nextAtts = Array.isArray(savedDraft?.attachments)
           ? savedDraft.attachments.filter(a => !a?.botId || a.botId === currentBotId)
           : [];
         promptTextRef.current = nextText;
-        stagedAttachmentsRef.current = nextAtts;
         setPromptText(nextText);
-        setStagedAttachments(nextAtts);
-        setUploadingCount(0);
         setMoreOpen(false);
         setSwitcherOpen(false);
-        setPlusMenuOpen(false);
         setStartersOpen(false);
         setSelectionReply(null);
         setHighlightedMsgId(null);
         clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = null;
-        skipAutoScrollRef.current = false;
-        store.pendingAttachments = nextAtts;
-        store.setState(prev => (
-          (prev.pendingAttachments?.length || 0) === nextAtts.length
-          && nextAtts.every((a, i) => prev.pendingAttachments?.[i] === a)
-            ? prev
-            : { ...prev, pendingAttachments: nextAtts }
-        ));
-        if (savedDraft) {
-          store.clearBotDraft?.(currentBotId);
-        }
+        followsLatest.current = true;
+        setShowLatest(false);
+        if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
         return () => {
-          const unsentText = promptTextRef.current;
-          const unsentAtts = (stagedAttachmentsRef.current || []).filter(a => !a?.botId || a.botId === currentBotId);
-          if (unsentText.trim() || unsentAtts.length > 0) {
-            store.setBotDraft?.(currentBotId, { text: unsentText, attachments: unsentAtts });
+          if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
+          if (promptTextRef.current.trim() && store.state.bots.some(b => b.id === currentBotId)) {
+            store.setBotDraft(currentBotId, {
+              text: promptTextRef.current,
+              attachments: store.state.draftByBot?.[currentBotId]?.attachments ?? [],
+            });
           }
         };
       }, [bot.id, store]);
@@ -11382,7 +12026,6 @@ window.__ModuleLoader__.load({
 
       useDismissibleLayer(switcherOpen, switcherRef, () => setSwitcherOpen(false));
       useDismissibleLayer(moreOpen, moreRef, () => setMoreOpen(false));
-      useDismissibleLayer(plusMenuOpen, plusMenuRef, () => setPlusMenuOpen(false));
 
       const detail = snap.botDetailsById[bot.id] ?? null;
       const manifest = detail?.manifest ?? bot;
@@ -11404,7 +12047,7 @@ window.__ModuleLoader__.load({
       const routing = manifest.modelRouting ?? {};
       const activeModelShort = routing.pinnedRoute?.model
         ? String(routing.pinnedRoute.model)
-        : (routing.primary?.model ? `${routing.primary.model}` : 'Auto');
+        : dotsText(t, 'Auto', 'Авто');
 
       const customDictationHook = typeof window !== 'undefined' && typeof window.__dshDotsDictationProvider === 'function'
         ? window.__dshDotsDictationProvider
@@ -11600,40 +12243,16 @@ window.__ModuleLoader__.load({
       // Always keep latest closure reference for ComposerDictationCapture onLimit!
       stopDictationRef.current = toggleDictation;
 
-      const handleFilesSelected = async (fileList) => {
-        const files = Array.from(fileList || []).filter(Boolean);
-        if (files.length === 0) return;
-        const uploadBotId = bot.id;
-        setUploadingCount(c => c + files.length);
-        for (const f of files) {
-          try {
-            const uploaded = await store.uploadAttachment(f, uploadBotId);
-            if (activeBotIdRef.current === uploadBotId) {
-              setStagedAttachments((prev) => {
-                const next = [...prev, uploaded];
-                store.pendingAttachments = next;
-                store.setState(s => ({ ...s, pendingAttachments: next }));
-                return next;
-              });
-            } else {
-              const existingDraft = store.state.draftByBot?.[uploadBotId];
-              store.setBotDraft?.(uploadBotId, {
-                text: existingDraft?.text ?? '',
-                attachments: [...(existingDraft?.attachments ?? []), uploaded],
-              });
-            }
-          } catch (err) {
-            store.showToast(tpl(t('composer.uploadFailed'), { msg: err?.message || String(err) }), 'error');
-          } finally {
-            if (activeBotIdRef.current === uploadBotId) {
-              setUploadingCount(c => Math.max(0, c - 1));
-            }
-          }
-        }
-      };
+      const handleFilesSelected = files => store.queueAttachments(bot.id, files);
 
       const handlePaste = (e) => {
         const files = Array.from(e.clipboardData?.files || []).filter(Boolean);
+        if (!files.length) {
+          for (const item of Array.from(e.clipboardData?.items || [])) {
+            const file = item.kind === 'file' && item.getAsFile?.();
+            if (file) files.push(file);
+          }
+        }
         if (files.length > 0) {
           e.preventDefault();
           void handleFilesSelected(files);
@@ -11801,17 +12420,24 @@ window.__ModuleLoader__.load({
       };
 
       useEffect(() => {
-        if (skipAutoScrollRef.current) {
-          skipAutoScrollRef.current = false;
-          return;
-        }
-        if (scrollRef.current) {
+        if (scrollRef.current && followsLatest.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         }
-      }, [timelineItems.length, isRunning, bot.id]);
+      }, [timelineItems.length, timelineItems.at(-1)?.id, isRunning, bot.id]);
+
+      useEffect(() => {
+        const stream = scrollRef.current;
+        if (typeof ResizeObserver !== 'function' || !stream?.firstElementChild) return;
+        const observer = new ResizeObserver(() => {
+          if (followsLatest.current) stream.scrollTop = stream.scrollHeight;
+        });
+        observer.observe(stream.firstElementChild);
+        observer.observe(stream);
+        return () => observer.disconnect();
+      }, [bot.id]);
 
       const sendPrompt = async (overrideText = null, dryRun = false) => {
-        if (overrideText === null && (uploadingCount > 0 || dictState.phase !== 'idle')) return;
+        if (overrideText === null && (store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
         const atts = overrideText === null
@@ -11823,18 +12449,14 @@ window.__ModuleLoader__.load({
           : null;
         if (overrideText === null) {
           promptTextRef.current = '';
-          stagedAttachmentsRef.current = [];
           setPromptText('');
-          setStagedAttachments([]);
           store.clearReplyTarget?.(sendBotId);
           store.clearBotDraft?.(sendBotId);
-          store.pendingAttachments = [];
-          store.setState(s => (s.pendingAttachments?.length ? { ...s, pendingAttachments: [] } : s));
         }
-        skipAutoScrollRef.current = false;
+        followsLatest.current = true;
+        setShowLatest(false);
         setSelectionReply(null);
         setStartersOpen(false);
-        setPlusMenuOpen(false);
         try {
           await store.triggerBot(sendBotId, {
             promptOverride: text,
@@ -11846,17 +12468,12 @@ window.__ModuleLoader__.load({
           if (overrideText === null) {
             if (activeBotIdRef.current === sendBotId) {
               const composerUntouched = !promptTextRef.current
-                && !(stagedAttachmentsRef.current?.length > 0)
+                && !(store.state.draftByBot?.[sendBotId]?.attachments?.length > 0)
                 && !store.state.replyTargetByBot?.[sendBotId];
               if (composerUntouched) {
                 promptTextRef.current = text;
                 setPromptText(text);
-                if (atts.length > 0) {
-                  stagedAttachmentsRef.current = atts;
-                  setStagedAttachments(atts);
-                  store.pendingAttachments = atts;
-                  store.setState(s => ({ ...s, pendingAttachments: atts }));
-                }
+                if (atts.length > 0) store.setBotDraft(sendBotId, { attachments: atts });
                 if (sendReply) {
                   store.setReplyTarget?.(sendBotId, sendReply);
                 }
@@ -11909,7 +12526,7 @@ window.__ModuleLoader__.load({
           ref: fileInputRef,
           type: 'file',
           multiple: true,
-          accept: 'image/*,.pdf,.txt,.md,.json,.csv,.js,.ts,.py,.rs,.html,.css,.yaml,.yml',
+          accept: 'image/png,image/jpeg,image/webp,image/gif,.pdf,.txt,.md,.json,.csv,.js,.ts,.py,.rs,.html,.css,.yaml,.yml',
           style: { display: 'none' },
           onChange: (e) => {
             const list = e.target.files;
@@ -11921,15 +12538,17 @@ window.__ModuleLoader__.load({
         // Slim Minimalist 52px Chat Top Bar
         h('header', { className: 'dots-chat-topbar' },
           h('div', { className: 'dots-chat-topbar-left' },
-            h(StatusDot, { status: isPaused ? 'paused' : (snap.streamConnected ? 'active' : 'paused'), pulse: !isPaused && snap.streamConnected }),
-            isPaused ? h('span', { className: 'dots-hint' }, t('status.paused')) : null,
-            // Direct 1-click Model Selector Chip right in topbar!
+            isPaused && !snap.globalPaused
+              ? h('button', { type: 'button', className: 'dots-resume', title: t('actions.resume'),
+                  onClick: () => void store.toggleKillSwitch('resume_bot', bot.id) },
+                  h(SmallIcon, { kind: 'play', size: 12 }), t('status.paused'))
+              : null,
             h('div', { ref: switcherRef, className: 'dots-popover-anchor' },
               h('button', {
                 type: 'button',
                 className: 'dots-model-chip',
-                title: t('switcher.title'),
-                onClick: () => { setSwitcherOpen(v => !v); setMoreOpen(false); setPlusMenuOpen(false); },
+                title: t('switcher.title'), 'aria-label': t('switcher.title'), 'aria-expanded': switcherOpen, 'aria-haspopup': 'dialog',
+                onClick: () => { setSwitcherOpen(v => !v); setMoreOpen(false); },
               },
                 h('span', { className: 'dots-model-chip-name' }, activeModelShort),
                 h(SmallIcon, { kind: 'chevron', size: 12 })),
@@ -11945,13 +12564,13 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: `dots-center-identity${snap.rightPanelOpen && snap.rightPanelMode === 'profile' ? ' is-open' : ''}`,
             onClick: () => store.openBotProfile(bot.id),
-            title: displayName,
+            title: dotsText(t, 'Open profile · ', 'Открыть профиль · ') + displayName,
           },
             h(BotMascotAvatar, { bot: manifest, size: 30 }),
             h('span', { className: 'dots-center-identity-name' }, displayName),
             h(SmallIcon, { kind: 'chevron-right', size: 13 })),
 
-          // Right: Minimal Icon-Only Controls (Phone, Pause/Play, More, Right Panel Toggle)
+          // Keep the main actions within reach. Infrequent actions live in the menu.
           h('div', { className: 'dots-chat-topbar-right' },
             h('button', {
               type: 'button',
@@ -11961,24 +12580,20 @@ window.__ModuleLoader__.load({
               onClick: startCall,
             }, h(SmallIcon, { kind: 'phone', size: 16 })),
 
-            h('button', {
-              type: 'button',
-              className: `dots-bare-icon${isPaused ? ' is-warn' : ''}`,
-              title: isPaused ? t('actions.resume') : t('actions.pause'),
-              'aria-label': isPaused ? t('actions.resume') : t('actions.pause'),
-              onClick: () => void store.toggleKillSwitch(isPaused ? 'resume_bot' : 'pause_bot', bot.id),
-            }, h(SmallIcon, { kind: isPaused ? 'play' : 'pause', size: 15 })),
-
             h('div', { ref: moreRef, className: 'dots-popover-anchor' },
               h('button', {
                 type: 'button',
                 className: 'dots-bare-icon',
                 title: t('panel.moreActions'),
-                'aria-label': t('panel.moreActions'),
-                onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); setPlusMenuOpen(false); },
+                'aria-label': t('panel.moreActions'), 'aria-expanded': moreOpen,
+                onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); },
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
-                ? h('div', { className: 'dots-popover dots-menu-pop', role: 'menu' },
+                ? h('div', { className: 'dots-popover dots-menu-pop' },
+                    !isPaused ? h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
+                    }, h(SmallIcon, { kind: 'pause', size: 14 }), dotsText(t, 'Pause this bot', 'Приостановить бота')) : null,
                     h('button', {
                       type: 'button',
                       className: 'dots-menu-item',
@@ -11995,6 +12610,10 @@ window.__ModuleLoader__.load({
                       className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
+                    isPrime && timelineItems.length > 0 ? h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); setStartersOpen(v => !v); },
+                    }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')) : null,
                     h('div', { className: 'dots-menu-sep' }),
                     h('button', {
                       type: 'button',
@@ -12028,6 +12647,12 @@ window.__ModuleLoader__.load({
         h('div', {
           ref: scrollRef,
           className: 'dots-chat-stream',
+          onScroll: e => {
+            const stream = e.currentTarget;
+            const distance = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+            followsLatest.current = distance < 60;
+            setShowLatest(distance > 140);
+          },
           onMouseUp: updateSelectionReply,
           onKeyUp: updateSelectionReply,
         },
@@ -12036,8 +12661,8 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'dots-chat-hero-empty' },
                   h(BotMascotAvatar, { bot: manifest, size: 76 }),
                   h('div', { className: 'dots-chat-hero-name' }, displayName),
-                  h('p', { className: 'dots-hint', style: { maxWidth: 420, margin: 0, textAlign: 'center' } },
-                    manifest.description || t('chat.emptyHint')),
+                  h('div', { className: 'dots-chat-intro' },
+                    h(SettingsMarkdown, { text: dotsEmptyChatDescription(bot, manifest, snap.templates, t), t })),
                   isPrime
                     ? h('div', { className: 'dots-suggestion-row', style: { justifyContent: 'center', marginTop: 8 } },
                         ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
@@ -12045,7 +12670,7 @@ window.__ModuleLoader__.load({
                             key: i,
                             type: 'button',
                             className: 'dots-suggestion-chip',
-                            onClick: () => void sendPrompt(sug, false),
+                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
                           }, sug)))
                     : null)
               : timelineItems.map((item) => {
@@ -12076,7 +12701,7 @@ window.__ModuleLoader__.load({
                   } else if (item.kind === 'chat') {
                     const m = item.data;
                     const isUser = m.role === 'user';
-                    const isAck = !isUser && m.metadata?.beat === 'ack';
+                    const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
                     const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
                     const storedReply = normalizeStoredReplyTo(m);
                     const canReply = !m.optimistic
@@ -12135,23 +12760,21 @@ window.__ModuleLoader__.load({
                       msgAtts.length > 0
                         ? h('div', { className: 'dots-bubble-attachments' },
                             ...msgAtts.map((att, ai) => {
-                              const mime = att.mediaType || att.mimeType || '';
-                              const isImg = String(mime).startsWith('image/');
-                              const rawSrc = att.previewDataUrl || att.url || null;
-                              const src = withAttachmentBotId(rawSrc, att.botId || bot.id);
-                              if (isImg && src) {
-                                return h('img', { key: att.id || ai, src, alt: att.name || 'image', className: 'dots-bubble-img' });
+                              if (PHOTO_TYPES.includes(attachmentType(att))) {
+                                return h(ChatPhoto, { key: att.id || ai, attachment: att, botId: bot.id, store, t });
                               }
                               return h(Badge, { key: att.id || ai, tone: 'neutral' },
                                 h(SmallIcon, { kind: 'paperclip', size: 11 }),
-                                att.name || 'file');
+                                att.name || dotsText(t, 'File', 'Файл'));
                             }))
                         : null,
                       m.text
                         ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                            h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
+                            m.metadata?.source === 'voice_note' ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                              : isUser ? h(SettingsMarkdown, { text: m.text, t }) : h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
                         : null,
                       h('div', { className: 'dots-msg-foot' },
+                        m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
                         m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
                         !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
@@ -12178,13 +12801,9 @@ window.__ModuleLoader__.load({
                   }
 
                   return h(Fragment, { key: item.id },
-                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, `${dayLabel} · ${formatShortTime(item.ts)}`)) : null,
+                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, dayLabel)) : null,
                     bodyEl);
-                }),
-
-            isRunning && !(hasActiveLanes && activity?.phase === 'lanes')
-              ? h(TypingIndicatorBubble, { botName: displayName, activity, t })
-              : null)),
+                }))),
 
         selectionReply
           ? h('div', {
@@ -12217,6 +12836,17 @@ window.__ModuleLoader__.load({
         // Clean Native DSH-Style Bottom Composer (NEVER locked out while running!)
         h('div', { className: 'dots-composer-dock' },
           h('div', { className: 'dots-composer-inner' },
+            showLatest ? h('button', {
+              type: 'button', className: 'dots-to-latest', 'aria-label': dotsText(t, 'Latest messages', 'К последним сообщениям'),
+              onClick: () => {
+                followsLatest.current = true;
+                setShowLatest(false);
+                if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+              },
+            }, h(SmallIcon, { kind: 'chevron', size: 18 })) : null,
+            isRunning && !(hasActiveLanes && activity?.phase === 'lanes')
+              ? h(TypingIndicatorBubble, { botName: displayName, activity, t })
+              : null,
             hasActiveLanes
               ? h(ActiveResearchLanesBar, {
                   group: activeLaneGroup,
@@ -12237,29 +12867,26 @@ window.__ModuleLoader__.load({
                       key: i,
                       type: 'button',
                       className: 'dots-suggestion-chip',
-                      onClick: () => void sendPrompt(sug, false),
+                      onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
                     }, sug)))
               : null,
 
             (stagedAttachments.length > 0 || uploadingCount > 0)
               ? h('div', { className: 'dots-attach-strip' },
                   ...stagedAttachments.map(att => h('div', { key: att.id, className: 'dots-attach-chip' },
-                    String(att.mediaType || att.mimeType || '').startsWith('image/') && (att.previewDataUrl || att.url)
-                      ? h('img', { src: withAttachmentBotId(att.previewDataUrl || att.url, att.botId || bot.id), alt: att.name, className: 'dots-attach-thumb' })
+                    PHOTO_TYPES.includes(attachmentType(att))
+                      ? h(ChatPhoto, { attachment: att, botId: bot.id, store, t, compact: true })
                       : h(SmallIcon, { kind: 'file', size: 16 }),
                     h('div', { className: 'dots-attach-meta' },
                       h('span', { className: 'dots-attach-name' }, att.name),
-                      h('span', { className: 'dots-hint', style: { fontSize: 10 } }, formatBytes(att.size))),
+                      h('span', { className: 'dots-hint', style: { fontSize: 10 } }, formatBytes(att.sizeBytes ?? att.size, t))),
                     h('button', {
                       type: 'button',
                       className: 'dots-icon-btn dots-icon-btn-xs',
                       title: t('composer.removeAttachment'),
                       'aria-label': t('composer.removeAttachment'),
-                      onClick: () => setStagedAttachments((prev) => {
-                        const next = prev.filter(x => x.id !== att.id);
-                        store.pendingAttachments = next;
-                        store.setState(s => ({ ...s, pendingAttachments: next }));
-                        return next;
+                      onClick: () => store.setBotDraft(bot.id, {
+                        attachments: stagedAttachments.filter(x => x.id !== att.id),
                       }),
                     }, h(SmallIcon, { kind: 'close', size: 11 })))),
                   uploadingCount > 0
@@ -12282,37 +12909,16 @@ window.__ModuleLoader__.load({
               : null,
 
             h('div', { className: `dots-composer-pill${dictState.phase === 'recording' ? ' is-recording' : ''}` },
-              h('div', { ref: plusMenuRef, className: 'dots-popover-anchor' },
-                h('button', {
-                  type: 'button',
-                  className: 'dots-bare-icon',
-                  title: t('composer.plusTitle'),
-                  'aria-label': t('composer.plusTitle'),
-                  onClick: () => { setPlusMenuOpen(v => !v); setMoreOpen(false); setSwitcherOpen(false); },
-                }, h(SmallIcon, { kind: 'plus', size: 16 })),
-                plusMenuOpen
-                  ? h('div', { className: 'dots-popover dots-plus-menu', role: 'menu' },
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-menu-item',
-                        onClick: () => { setPlusMenuOpen(false); fileInputRef.current?.click?.(); },
-                      }, h(SmallIcon, { kind: 'paperclip', size: 14 }), t('composer.uploadFile')),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-menu-item',
-                        onClick: () => { setPlusMenuOpen(false); setStartersOpen(v => !v); },
-                      }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-menu-item',
-                        onClick: () => { setPlusMenuOpen(false); store.openBotProfile(bot.id, 'memory'); },
-                      }, h(SmallIcon, { kind: 'key', size: 14 }), t('composer.addVaultSite')))
-                  : null),
+              h('button', {
+                type: 'button', className: 'dots-bare-icon', title: t('composer.uploadFile'),
+                'aria-label': t('composer.uploadFile'), onClick: () => fileInputRef.current?.click?.(),
+              }, h(SmallIcon, { kind: 'paperclip', size: 17 })),
 
               h('textarea', {
                 ref: inputRef,
                 rows: 1,
                 className: 'dots-composer-input',
+                'aria-label': tpl(t('panel.sendPlaceholder'), { name: displayName }),
                 placeholder: dictState.phase === 'recording'
                   ? t('dictation.listening')
                   : (dictState.phase === 'transcribing' ? t('dictation.transcribing') : tpl(t('panel.sendPlaceholder'), { name: displayName })),
@@ -12333,7 +12939,7 @@ window.__ModuleLoader__.load({
                       return;
                     }
                   }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
                     e.preventDefault();
                     void sendPrompt(null, false);
                   }
@@ -12380,7 +12986,7 @@ window.__ModuleLoader__.load({
                     }, h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
                         h('rect', { x: 3.5, y: 3.5, width: 9, height: 9, rx: 2.5, fill: 'currentColor' })))
                   : null,
-                h('button', {
+                (!isRunning || canSend) && h('button', {
                   type: 'button',
                   className: 'dots-send-dsh',
                   disabled: !canSend,
@@ -12427,7 +13033,7 @@ window.__ModuleLoader__.load({
             icon: 'sparkles',
             title: m.title,
             status: m.status,
-            statusLabel: m.status === 'waiting_local_bridge' ? t('missions.waitingBridge') : m.status,
+            statusLabel: dotsActivityName(t, m.status),
             snippet: m.objective,
             raw: m,
           });
@@ -12438,9 +13044,9 @@ window.__ModuleLoader__.load({
             ts: r.finishedAt || r.startedAt,
             kind: 'run',
             icon: r.status === 'failed' ? 'alert' : 'activity',
-            title: r.triggerKind === 'user_chat' ? t('tabs.chatFeed') : `${r.triggerKind || 'tick'}`,
+            title: dotsActivityName(t, r.triggerKind || 'tick'),
             status: r.status,
-            statusLabel: r.status,
+            statusLabel: dotsActivityName(t, r.status),
             snippet: r.error || r.summary || '',
           });
         }
@@ -12473,6 +13079,7 @@ window.__ModuleLoader__.load({
                 role: it.onClick ? 'button' : undefined,
                 tabIndex: it.onClick ? 0 : undefined,
                 onClick: it.onClick,
+                onKeyDown: it.onClick ? e => { if (['Enter', ' '].includes(e.key)) { e.preventDefault(); it.onClick(); } } : undefined,
               },
                 h('span', { className: `dots-activity-icon${isWarn ? ' is-warn' : (isActive ? ' is-accent' : '')}` },
                   h(SmallIcon, { kind: it.icon, size: 15 })),
@@ -12484,9 +13091,40 @@ window.__ModuleLoader__.load({
             }))));
     }
 
+    function DotsReminderList({ store, botId, items, t }) {
+      const [busy, setBusy] = useState(null);
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const cancel = async item => {
+        if (busy) return;
+        setBusy(item.id);
+        try {
+          await store.cancelReminder(botId, item);
+          store.showToast(tr('Reminder cancelled', 'Напоминание отменено'), 'success');
+        } catch {
+          store.showToast(tr('Check the current reminder list.', 'Проверьте актуальный список напоминаний.'), 'error');
+        } finally { setBusy(null); }
+      };
+      return h('details', { className: 'dots-profile-block' },
+        h('summary', { style: { cursor: 'pointer' } },
+          tr('Topic reminders', 'Напоминания по теме'), items.length ? ' · ' + items.length : ''),
+        h('p', { className: 'dots-hint' }, tr(
+          'Shown in a reply when you return to the topic. For example, “When we discuss Japan, remind me to check my passport.”',
+          'Появятся в ответе, когда вы вернётесь к теме. Например, «Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт».')),
+        ...items.map(item => h('div', { key: item.id, style: { marginTop: 10, overflowWrap: 'anywhere' } },
+          h('div', null, item.text),
+          h('div', { className: 'dots-card-head', style: { flexWrap: 'wrap', marginTop: 5 } },
+            h('span', { className: 'dots-hint', title: new Date(item.expiresAt).toLocaleString(detectLocaleLang(t)) },
+              item.explicit ? tr('Requested', 'По просьбе') : tr('Inferred', 'Из беседы'),
+              tr(' · until ', ' · до '), new Date(item.expiresAt).toLocaleDateString(detectLocaleLang(t))),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: Boolean(busy),
+              'aria-label': tr('Cancel reminder · ', 'Отменить напоминание · ') + item.text,
+              onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
+    }
+
     function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t }) {
       const [layer, setLayer] = useState('working_core');
       const [soulText, setSoulText] = useState(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+      const [previewSoul, setPreviewSoul] = useState(true);
       const [savingSoul, setSavingSoul] = useState(false);
       const [addingNote, setAddingNote] = useState(false);
       const [noteTitle, setNoteTitle] = useState('');
@@ -12495,6 +13133,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         setSoulText(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+        setPreviewSoul(true);
       }, [bot.id, detail?.soul?.version]);
 
       useEffect(() => {
@@ -12509,6 +13148,7 @@ window.__ModuleLoader__.load({
         setSavingSoul(true);
         try {
           await store.updateBot(bot.id, { soul: { identity: soulText.slice(0, 320), rawMarkdown: soulText } }, manifest.revision);
+          setPreviewSoul(true);
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
@@ -12518,8 +13158,12 @@ window.__ModuleLoader__.load({
 
       const saveNote = async () => {
         if (!noteContent.trim()) return;
-        await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent }).catch(err =>
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
+        try {
+          await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent });
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          return;
+        }
         setNoteTitle('');
         setNoteContent('');
         setAddingNote(false);
@@ -12533,21 +13177,22 @@ window.__ModuleLoader__.load({
       };
 
       return h('div', { className: 'dots-profile-stack' },
+        h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [], t }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
-            h('span', { className: 'dots-label' }, 'SOUL.md'),
-            h('button', {
-              type: 'button',
-              className: 'dots-btn dots-btn-sm',
-              disabled: savingSoul,
-              onClick: saveSoul,
-            }, t('actions.save'))),
-          h('textarea', {
-            className: 'dots-textarea',
-            style: { minHeight: 96, fontFamily: 'inherit' },
-            value: soulText,
-            onChange: e => setSoulText(e.target.value),
-          })),
+            h('span', { className: 'dots-label' }, t('config.soulTitle')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setPreviewSoul(v => !v) },
+              previewSoul ? dotsText(t, 'Edit', 'Изменить') : dotsText(t, 'Preview', 'Просмотр'))),
+          previewSoul
+            ? h('div', { className: 'dots-soul-preview' }, h(SettingsMarkdown, { text: soulText || t('config.soulHint'), t }))
+            : h('textarea', {
+                className: 'dots-textarea', 'aria-label': t('config.soulTitle'),
+                style: { minHeight: 156, fontFamily: 'inherit' },
+                value: soulText, onChange: e => setSoulText(e.target.value),
+              }),
+          soulText !== (detail?.soul?.rawMarkdown || detail?.soul?.identity || '')
+            ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+                disabled: savingSoul, onClick: saveSoul }, t('actions.save')) : null),
 
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
@@ -12604,7 +13249,8 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dots-card-head' },
                   h('div', { style: { fontWeight: 600, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 } },
                     rec.pinned ? h(SmallIcon, { kind: 'pin', size: 12 }) : null,
-                    h('span', null, rec.title || rec.id)),
+                    h('span', null, rec.tags?.includes('onboarding') && ['User Onboarding Note', 'First note', 'Заметка при знакомстве'].includes(rec.title)
+                      ? dotsText(t, 'First note', 'Заметка при знакомстве') : (rec.title || rec.id))),
                   h('div', { className: 'dots-actions' },
                     h('button', {
                       type: 'button',
@@ -12618,7 +13264,7 @@ window.__ModuleLoader__.load({
                       title: t('botMem.forget'),
                       onClick: () => void store.forgetMemory(rec.id, 'ui_forget', bot.id).catch(() => {}),
                     }, h(SmallIcon, { kind: 'trash', size: 12 })))),
-                h('div', { className: 'dots-hint' }, rec.content)))),
+                h(SettingsMarkdown, { text: rec.content, t })))),
 
         h(AuthVaultPanel, { store, snap, t }),
       );
@@ -12642,16 +13288,27 @@ window.__ModuleLoader__.load({
       };
 
       const [nameDraft, setNameDraft] = useState(manifest.name || bot.name);
-      const [avatarStyle, setAvatarStyle] = useState(normalizeMascotStyle(manifest.avatarStyle || 'whale'));
-      const [accentColor, setAccentColor] = useState(manifest.accentColor || null);
+      const avatarStyle = normalizeMascotStyle(manifest.avatarStyle || 'whale');
+      const accentColor = manifest.accentColor || null;
       const [ttsEngineId, setTtsEngineId] = useState(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
       const [pinnedRoute, setPinnedRoute] = useState(
         routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto',
       );
-      const [brevity, setBrevity] = useState(manifest.brevity || snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(manifest.tone || snap.settings?.defaultTone || 'warm');
-      const [twoBeatChat, setTwoBeatChat] = useState(manifest.chatConfig?.twoBeat !== false);
+      const brevity = manifest.chatConfig?.brevity || manifest.brevity || 'inherit';
+      const tone = manifest.chatConfig?.tone || manifest.tone || 'inherit';
+      const twoBeatChat = manifest.chatConfig?.twoBeat !== false;
+      const saveQueue = useRef(Promise.resolve());
+      const showError = err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+      // Serialize quick consecutive edits against the last confirmed revision.
+      // Failed requests leave the displayed value in sync with the stored profile.
+      const saveProfile = patch => {
+        saveQueue.current = saveQueue.current.then(async () => {
+          const revision = store.state.botDetailsById[bot.id]?.manifest?.revision ?? manifest.revision;
+          await store.updateBot(bot.id, patch, revision);
+        }).catch(showError);
+        return saveQueue.current;
+      };
       const [selectedTriggerId, setSelectedTriggerId] = useState(initialTrigger?.id || null);
       const [scheduleExpr, setScheduleExpr] = useState(() => formatTriggerExpr(initialTrigger));
       const [repairText, setRepairText] = useState('');
@@ -12676,14 +13333,12 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         setNameDraft(manifest.name || bot.name);
-        setAvatarStyle(normalizeMascotStyle(manifest.avatarStyle || 'whale'));
-        setAccentColor(manifest.accentColor || null);
+      }, [bot.id, manifest.name]);
+
+      useEffect(() => {
         setTtsEngineId(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
         setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
         setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
-        setBrevity(manifest.brevity || snap.settings?.defaultBrevity || 'concise');
-        setTone(manifest.tone || snap.settings?.defaultTone || 'warm');
-        setTwoBeatChat(manifest.chatConfig?.twoBeat !== false);
         setScheduleExpr(selectedTriggerExpr);
       }, [bot.id, manifest.revision, selectedTrigger?.id, selectedTriggerExpr]);
 
@@ -12695,7 +13350,7 @@ window.__ModuleLoader__.load({
             await store.switchRouting({ botId: bot.id, action: 'set_policy', policy: billingPolicy });
           } else {
             const parsed = parseRouteString(nextRoute);
-            await store.switchRouting({ botId: bot.id, action: 'pin', target: { provider: parsed.provider, model: parsed.model, reasoningEffort: 'high' } });
+            await store.switchRouting({ botId: bot.id, action: 'pin', target: { provider: parsed.provider, model: parsed.model } });
           }
           await store.loadBotRuntime(bot.id);
         } catch (err) {
@@ -12709,7 +13364,7 @@ window.__ModuleLoader__.load({
         setTtsEngineId(nextEngineId);
         try {
           await store.selfConfigureBot(bot.id, { ttsEngineId: nextEngineId });
-          if (snap.call.active) {
+          if (snap.call.active && snap.call.botId === bot.id) {
             await store.sendCallControl('switch_voice', { engineId: nextEngineId });
           }
         } catch (err) {
@@ -12718,22 +13373,20 @@ window.__ModuleLoader__.load({
       };
 
       const toggleTwoBeat = async (nextFlag) => {
-        setTwoBeatChat(nextFlag);
-        await store.selfConfigureBot(bot.id, { twoBeatChat: nextFlag }).catch(() => {});
+        await saveProfile({ chatConfig: { twoBeat: nextFlag } });
       };
 
       const rerollMascot = async () => {
         const nextSpecies = MASCOT_SPECIES_LIST[Math.floor(Math.random() * MASCOT_SPECIES_LIST.length)];
         const nextPal = MASCOT_PALETTES[Math.floor(Math.random() * MASCOT_PALETTES.length)].id;
         const nextSeed = `${bot.slug || bot.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-        setAvatarStyle(nextSpecies);
-        setAccentColor(nextPal);
-        await store.selfConfigureBot(bot.id, { avatarSeed: nextSeed, avatarStyle: nextSpecies, accentColor: nextPal }).catch(() => {});
+        await saveProfile({ avatarSeed: nextSeed, avatarStyle: nextSpecies, accentColor: nextPal });
       };
 
       const saveIdentity = async () => {
-        if (!nameDraft.trim()) return;
-        await store.selfConfigureBot(bot.id, { name: nameDraft.trim(), avatarStyle, ...(accentColor ? { accentColor } : {}) }).catch(() => {});
+        const name = nameDraft.trim();
+        if (name && name !== manifest.name) await saveProfile({ name });
+        setNameDraft(store.state.botDetailsById[bot.id]?.manifest?.name || manifest.name || bot.name);
       };
 
       const launchRepair = async () => {
@@ -12752,13 +13405,13 @@ window.__ModuleLoader__.load({
         }
         const triggerPatch = {
           ...(targetTriggerId ? { id: targetTriggerId, triggerId: targetTriggerId } : {}),
-          name: selectedTrigger?.name || 'Primary Rhythm',
+          name: selectedTrigger?.name || dotsText(t, 'Main schedule', 'Основное расписание'),
           kind: rhythm.triggerKind || 'cron',
           horizon: selectedTrigger?.horizon || manifest.horizon || 'H2_daily',
           ...(rhythm.triggerKind === 'heartbeat'
             ? { heartbeat: { baseIntervalMs: (rhythm.intervalHours || 2) * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: 12 * 3_600_000 } }
             : { cron: { expression: rhythm.cronExpr, timezone: snap.settings?.defaultTimezone || 'UTC' } }),
-          promptTemplate: selectedTrigger?.promptTemplate || `Run scheduled check for ${manifest.name || bot.name}`,
+          promptTemplate: selectedTrigger?.promptTemplate || dotsText(t, 'Run scheduled check for ', 'Проверить по расписанию · ') + (manifest.name || bot.name),
         };
         try {
           const res = await store.updateBot(
@@ -12777,16 +13430,24 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const activeModelDisplay = pinnedRoute === 'auto'
-        ? (routing.primary ? `Auto · ${routing.primary.model}` : 'Auto')
-        : pinnedRoute.split('/').pop();
-
-      const billingShort = {
-        subscription_first: 'SUB',
-        free_only: 'Local',
-        budget_cash_allowed: 'Budget',
-        unrestricted: 'All',
+      const profileSetting = (key, title, value, fallback, options) => {
+        const inherited = value === 'inherit';
+        const change = next => void saveProfile({ chatConfig: { [key]: next } });
+        return h(Fragment, null,
+          h('div', { className: 'dots-card-head' },
+            h('span', { className: 'dots-label' }, title),
+            !inherited && h('button', {
+              type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+              'aria-label': title + ' · ' + t('panel.useDefault'),
+              title: t('panel.useDefault') + ' · ' + options.find(o => o.value === fallback)?.label,
+              onClick: () => change('inherit'),
+            }, t('panel.useDefault'))),
+          h(Segmented, { label: title, options, value: inherited ? fallback : value, onChange: change }));
       };
+
+      const activeModelDisplay = pinnedRoute === 'auto'
+        ? dotsText(t, 'Auto', 'Авто')
+        : pinnedRoute.split('/').pop();
 
       return h('div', { className: 'dots-profile-stack' },
         // 1. Identity & Marine Mascot Picker (zero raw <select>!)
@@ -12797,57 +13458,34 @@ window.__ModuleLoader__.load({
               h(SmallIcon, { kind: 'refresh', size: 12 }), t('panel.mascotReroll'))),
           h('input', {
             className: 'dots-input',
-            value: nameDraft,
+            value: nameDraft, maxLength: 120, 'aria-label': t('creator.name'),
             onChange: e => setNameDraft(e.target.value),
-            onBlur: () => { if (nameDraft.trim() && nameDraft.trim() !== manifest.name) void saveIdentity(); },
+            onBlur: () => void saveIdentity(),
+            onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing) e.currentTarget.blur(); },
           }),
           h(MarineSpeciesPicker, {
             styleValue: avatarStyle,
-            paletteValue: accentColor,
+            paletteValue: resolveMascotConfig(manifest, null, avatarStyle, accentColor).palette.id,
             seedValue: manifest.avatarSeed || bot.id,
             iconSize: 30,
-            onStyleChange: (st) => {
-              setAvatarStyle(st);
-              void store.selfConfigureBot(bot.id, { avatarStyle: st }).catch(() => {});
-            },
-            onPaletteChange: (pal) => {
-              setAccentColor(pal);
-              void store.selfConfigureBot(bot.id, { accentColor: pal }).catch(() => {});
-            },
+            onStyleChange: avatarStyle => void saveProfile({ avatarStyle }),
+            onPaletteChange: accentColor => void saveProfile({ accentColor }),
             t,
           })),
 
         // 2. Brevity, Tone & Ambient Theme
         h('div', { className: 'dots-profile-block' },
-          h('span', { className: 'dots-label' }, t('panel.brevityTitle')),
-          h(Segmented, {
-            value: brevity,
-            options: [
-              { value: 'concise', label: t('onboard.brevityConcise') },
-              { value: 'balanced', label: t('onboard.brevityBalanced') },
-              { value: 'detailed', label: t('onboard.brevityDetailed') },
-            ],
-            onChange: (val) => {
-              setBrevity(val);
-              void store.selfConfigureBot(bot.id, { brevity: val }).catch(() => {});
-            },
-          }),
-          h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.toneTitle')),
-          h(Segmented, {
-            value: tone,
-            options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
-            onChange: (val) => {
-              setTone(val);
-              void store.selfConfigureBot(bot.id, { tone: val }).catch(() => {});
-            },
-          }),
+          profileSetting('brevity', t('panel.brevityTitle'), brevity, snap.settings?.responseBrevity || 'concise', [
+            { value: 'concise', label: t('onboard.brevityConcise') },
+            { value: 'balanced', label: t('onboard.brevityBalanced') },
+            { value: 'detailed', label: t('onboard.brevityDetailed') },
+          ]),
+          profileSetting('tone', t('panel.toneTitle'), tone, snap.settings?.responseTone || 'warm',
+            TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) }))),
           h('span', { className: 'dots-label', style: { marginTop: 4 } }, t('panel.themeTitle')),
           h(AmbientThemePicker, {
-            value: snap.settings?.ambientTheme || 'dsh_native',
-            onChange: (nextTheme) => {
-              store.setSettingsLocal({ ambientTheme: nextTheme });
-              void store.saveSettings({ ...snap.settings, ambientTheme: nextTheme, uiTheme: nextTheme }).catch(() => {});
-            },
+            value: snap.settings?.uiTheme || snap.settings?.ambientTheme || 'dsh_native',
+            onChange: uiTheme => void store.saveSettings({ uiTheme }).catch(showError),
             t,
           })),
 
@@ -12862,7 +13500,7 @@ window.__ModuleLoader__.load({
               className: `dots-engine-opt${pinnedRoute === 'auto' ? ' is-selected' : ''}`,
               disabled: busy,
               onClick: () => void applyModel('auto'),
-            }, h('span', null, t('config.autoRoute')), h(Badge, { tone: 'accent' }, 'AUTO')),
+            }, h('span', null, t('config.autoRoute')), pinnedRoute === 'auto' ? h(SmallIcon, { kind: 'check', size: 13 }) : null),
             ...modelOptionsFor(snap).map((o) => {
               const full = `${o.provider}/${o.model}`;
               return h('button', {
@@ -12873,7 +13511,7 @@ window.__ModuleLoader__.load({
                 onClick: () => void applyModel(full),
               },
                 h('span', null, o.label),
-                h(Badge, { tone: o.billing === 'CASH' ? 'warn' : (o.billing === 'LOCAL' ? 'accent' : 'success') }, o.billing));
+                h(Badge, { tone: o.billing === 'CASH' ? 'warn' : (o.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, o.billing)));
             })),
           h('div', { className: 'dots-toggle-row' },
             h('span', { style: { fontSize: 12 } }, t('panel.twoBeatToggle')),
@@ -12883,11 +13521,12 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('panel.voiceStackTitle')),
-            h('code', { className: 'dots-inline-code' }, `STT: ${runtime?.stt?.modelId || t('config.autoRoute')}`)),
+            runtime?.stt?.modelId && h('code', {
+              className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
+            }, runtime.stt.modelId)),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
             ...engines.map((eng) => {
               const ready = eng.configured !== false || eng.location === 'browser';
-              const tag = ready ? (eng.location === 'local' ? 'Local' : (eng.location === 'browser' ? 'OS' : 'Cloud')) : t('panel.ttsNotReady');
               return h('button', {
                 key: eng.id,
                 type: 'button',
@@ -12895,8 +13534,8 @@ window.__ModuleLoader__.load({
                 disabled: !ready,
                 onClick: () => void applyTts(eng.id),
               },
-                h('span', null, eng.label || eng.id),
-                h(Badge, { tone: !ready ? 'neutral' : (eng.location === 'local' ? 'accent' : 'success') }, tag));
+                h('span', null, dotsEngineLabel(t, eng)),
+                ttsEngineId === eng.id ? h(SmallIcon, { kind: 'check' }) : null);
             })),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
@@ -12931,7 +13570,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dots-label' }, t('config.billingPolicy')),
               h(Segmented, {
                 value: billingPolicy,
-                options: BILLING_POLICIES.map(p => ({ value: p, label: billingShort[p] || p })),
+                options: dotsBillingOptions(t),
                 onChange: (p) => {
                   if (busy) return;
                   setBillingPolicy(p);
@@ -12985,8 +13624,6 @@ window.__ModuleLoader__.load({
       const manifest = detail?.manifest ?? bot;
       const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true;
       const displayName = isPrime ? (bot.name || 'Prime') : bot.name;
-      const runtime = snap.runtimeByBot[bot.id] ?? null;
-
       return h('div', { className: 'dots-rpanel-inner' },
         // Top Bar: Back to Chats ("Отмена") on left, icon-only Close (×) on right
         h('div', { className: 'dots-rpanel-head' },
@@ -13015,10 +13652,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dots-profile-hero' },
           h(BotMascotAvatar, { bot: manifest, size: 74 }),
           h('h3', { className: 'dots-profile-name' }, displayName),
-          runtime
-            ? h('div', { className: 'dots-hint', style: { textAlign: 'center' } },
-                `${String(runtime.chatModel || '').split(' ')[0].split('/').pop()} · ${runtime.stt?.modelId || 'gigaam-dev'}`)
-            : null,
           h('div', { className: 'dots-profile-pills', role: 'tablist' },
             ...[
               { id: 'activity', label: t('panel.profileTabActivity') },
@@ -13063,7 +13696,7 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'dots-profile-stack' },
                 h('div', { className: 'dots-profile-block' },
                   h('div', { style: { fontWeight: 600, fontSize: 14 } }, `${formatDurationSec(rec.durationSec ?? 0)} · ${t('panel.callLabel')}`),
-                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt)),
+                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt, t)),
                   h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 } },
                     rec.sttModelId ? h(Badge, { tone: 'neutral' }, `STT: ${rec.sttModelId}`) : null,
                     (rec.ttsActualEngineId || rec.ttsEngineId) ? h(Badge, { tone: 'accent' }, `TTS: ${rec.ttsActualEngineId || rec.ttsEngineId}`) : null,
@@ -13071,7 +13704,7 @@ window.__ModuleLoader__.load({
                 rec.summary
                   ? h('div', { className: 'dots-profile-block' },
                       h('span', { className: 'dots-label' }, t('panel.callSummaryTitle')),
-                      h('div', { style: { fontSize: 12.5 } }, rec.summary))
+                      h(SettingsMarkdown, { text: rec.summary, t }))
                   : null,
                 h('div', { className: 'dots-profile-block' },
                   h('span', { className: 'dots-label' }, t('panel.callTranscriptTitle')),
@@ -13079,7 +13712,7 @@ window.__ModuleLoader__.load({
                     ? rec.transcript.map((turn, idx) => h('div', {
                         key: `${turn.turnId || idx}_${idx}`,
                         className: `dots-bubble ${turn.role === 'user' ? 'dots-bubble-user' : (turn.role === 'amendment' ? 'dots-bubble-amendment' : 'dots-bubble-bot')}`,
-                      }, turn.text))
+                      }, h(SettingsMarkdown, { text: turn.text, t })))
                     : [h('div', { key: 'empty', className: 'dots-hint' }, t('chat.empty'))])))),
       );
     }
@@ -13128,8 +13761,8 @@ window.__ModuleLoader__.load({
         setBusy(true);
         try {
           const triggers = triggerKind === 'cron'
-            ? [{ name: 'Primary Schedule', kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || `Execute ${name.trim()}` }]
-            : [{ name: 'Primary Heartbeat', kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || `Check updates for ${name.trim()}` }];
+            ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
+            : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
             name: name.trim(),
             avatarSeed,
@@ -13139,7 +13772,7 @@ window.__ModuleLoader__.load({
             locality,
             description: description.trim(),
             activateImmediately: activateNow,
-            soul: { identity: identity.trim() || description.trim() || `${name.trim()} proactive specialist` },
+            soul: { identity: identity.trim() || description.trim() || name.trim() + dotsText(t, ' assistant', ' — помощник') },
             modelRouting: { billingPolicy },
             triggers,
           });
@@ -13148,13 +13781,6 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false);
         }
-      };
-
-      const billingShort = {
-        subscription_first: 'SUB',
-        free_only: 'Local',
-        budget_cash_allowed: 'Budget',
-        unrestricted: 'All',
       };
 
       return h('div', {
@@ -13184,7 +13810,7 @@ window.__ModuleLoader__.load({
                         h(BotMascotAvatar, { seed: item.id, size: 32 }),
                         h('span', null, isRu ? (item.nameRu || item.name) : item.name)),
                       h(Badge, { tone: 'accent' }, t(`horizon.short.${item.horizon || 'H1_watcher'}`))),
-                    h('div', { className: 'dots-hint', style: { flex: 1 } }, isRu ? (item.descriptionRu || item.description) : item.description),
+                    h('div', { className: 'dots-hint', style: { flex: 1 } }, h(SettingsMarkdown, { text: isRu ? (item.descriptionRu || item.description) : item.description, t })),
                     h('div', { className: 'dots-card-head' },
                       h(Badge, { tone: 'success' }, tpl(t('creator.estDaily'), { usd: formatUsd(item.estimatedDailyUsd ?? 0) })),
                       h('button', {
@@ -13224,16 +13850,16 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'dots-label' }, t('creator.horizon')),
                       h(Segmented, {
                         value: horizon,
-                        options: HORIZON_LIST.map(hz => ({ value: hz, label: t(`horizon.short.${hz}`) })),
+                        options: HORIZON_LIST.map(hz => ({ value: hz, label: t(`horizon.short.${hz}`), title: t(`horizon.${hz}`) })),
                         onChange: setHorizon,
-                      })),
+                      }), h('div', { className: 'dots-hint' }, t('horizon.' + horizon))),
                     h('div', { className: 'dots-field' },
                       h('span', { className: 'dots-label' }, t('config.billingPolicy')),
                       h(Segmented, {
                         value: billingPolicy,
-                        options: BILLING_POLICIES.map(bp => ({ value: bp, label: billingShort[bp] || bp })),
+                        options: dotsBillingOptions(t),
                         onChange: setBillingPolicy,
-                      }))),
+                      }), h('div', { className: 'dots-hint' }, t('billing.' + billingPolicy)))),
                   h('div', { className: 'dots-field' },
                     h('span', { className: 'dots-label' }, t('creator.description')),
                     h('input', { className: 'dots-input', value: description, onChange: e => setDescription(e.target.value) })),
@@ -13263,6 +13889,12 @@ window.__ModuleLoader__.load({
     // -------------------------------------------------------------------------
     // Global Fleet Views: Inbox, Approvals, Life Graph, Cloud Bridge, Audit/CashGuard
     // -------------------------------------------------------------------------
+
+    // Unknown values can come from other plugins. Keep their identifiers visible.
+    function dotsValueLabel(t, prefix, value) {
+      const key = prefix + '.' + value;
+      return Object.hasOwn(en, key) ? t(key) : String(value ?? '');
+    }
 
     function GlobalViewTopbar({ title, store, snap, t, actions = null }) {
       return h('header', { className: 'dots-chat-topbar' },
@@ -13299,10 +13931,10 @@ window.__ModuleLoader__.load({
             value: levelFilter,
             options: [
               { value: 'ALL', label: t('inbox.filterAll') },
-              { value: 'I4', label: 'I4' },
-              { value: 'I3', label: 'I3' },
-              { value: 'I2', label: 'I2' },
-              { value: 'I1', label: 'I1' },
+              { value: 'I4', label: t('initiative.I4') },
+              { value: 'I3', label: t('initiative.I3') },
+              { value: 'I2', label: t('initiative.I2') },
+              { value: 'I1', label: t('initiative.I1') },
             ],
             onChange: setLevelFilter,
           })),
@@ -13315,10 +13947,10 @@ window.__ModuleLoader__.load({
                 return h('article', { key: env.id, className: 'dots-feed-item' },
                   h('div', { className: 'dots-card-head' },
                     h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 } },
-                      h(Badge, { tone }, env.level || 'I2'),
+                      h(Badge, { tone }, dotsValueLabel(t, 'initiative', env.level || 'I2')),
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
                       h('span', null, env.title)),
-                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt))),
+                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt, t))),
                   h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: env.botId }),
                   h(DeliveryReactionBar, { envelope: env, store, t }));
               })),
@@ -13339,7 +13971,7 @@ window.__ModuleLoader__.load({
           if (decision === 'approved' && needsStepUp) {
             const challenge = await store.requestStepUp(id);
             stepUpToken = challenge?.stepUpToken ?? null;
-            if (!stepUpToken) throw new Error('Step-up challenge unavailable');
+            if (!stepUpToken) throw new Error(t('approvals.stepUpUnavailable'));
           }
           await store.decideApproval(id, decision, notes[id] || '', { stepUpToken });
         } catch (err) {
@@ -13375,11 +14007,12 @@ window.__ModuleLoader__.load({
                     : null,
                   h('div', { className: 'dots-card-head' },
                     h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
-                      h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, ap.riskTier || 'L3'),
+                      h(Badge, { tone: ap.riskTier === 'L4' ? 'error' : 'warn' }, dotsValueLabel(t, 'risk', ap.riskTier || 'L3')),
                       ap.stepUpRequired ? h(Badge, { tone: 'error' }, h(SmallIcon, { kind: 'lock', size: 11 }), t('approvals.stepUp')) : null,
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
-                      h('strong', null, ap.title || ap.actionType)),
-                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt))),
+                      h('strong', null, !ap.title || ap.title === ap.actionType || ap.title === ap.riskTier + ': ' + ap.actionType
+                        ? dotsValueLabel(t, 'audit.action', ap.actionType) : ap.title)),
+                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
                   ap.status === 'pending'
@@ -13401,6 +14034,7 @@ window.__ModuleLoader__.load({
                               className: 'dots-input',
                               style: { flex: '1 1 200px' },
                               placeholder: t('approvals.notePlaceholder'),
+                              'aria-label': t('approvals.notePlaceholder'),
                               value: notes[ap.id] || '',
                               onChange: e => setNotes(prev => ({ ...prev, [ap.id]: e.target.value })),
                             }),
@@ -13417,7 +14051,7 @@ window.__ModuleLoader__.load({
                             }, h(SmallIcon, { kind: 'close', size: 13 }), t('actions.reject'))));
                       })()
                     : h('div', { className: 'dots-actions' },
-                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, ap.status),
+                        h(Badge, { tone: ap.status === 'approved' ? 'success' : 'neutral' }, dotsValueLabel(t, 'approvalStatus', ap.status)),
                         ap.decisionNote ? h('span', { className: 'dots-hint' }, ap.decisionNote) : null));
               })),
       );
@@ -13450,6 +14084,13 @@ window.__ModuleLoader__.load({
       );
 
       const graph = useMemo(() => buildLifeGraphLayout(filtered, 600, 250), [filtered]);
+      const entityName = (id, label) => id === 'ent_user_self' && label === 'User' ? t('chat.userLabel') : label;
+      const relatedLabel = id => entityName(id, graph.nodes.find(n => n.id === id)?.label || id);
+      const relationLabel = relation => dotsValueLabel(t, 'relation', relation);
+      const summaryText = item => {
+        const text = item.summary || item.summaryText || item.raw?.summary || '';
+        return item.id === 'ent_user_self' && text === 'Primary DeepSeek Harness user.' ? '' : text;
+      };
       const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? graph.nodes[0] ?? null;
       const connectedEdges = useMemo(
         () => (selectedNode ? graph.edges.filter(e => e.from === selectedNode.id || e.to === selectedNode.id) : []),
@@ -13460,15 +14101,19 @@ window.__ModuleLoader__.load({
 
       const saveFact = async () => {
         if (!factName.trim()) return;
-        await store.addLifeGraphFact({
-          canonicalName: factName,
-          summary: factSummary,
-          compartment: factComp,
-          trustTier: 'T0_USER_EXPLICIT',
-        }).catch(err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
-        setFactName('');
-        setFactSummary('');
-        setAddingFact(false);
+        try {
+          await store.addLifeGraphFact({
+            canonicalName: factName,
+            summary: factSummary,
+            compartment: factComp,
+            trustTier: 'T0_USER_EXPLICIT',
+          });
+          setFactName('');
+          setFactSummary('');
+          setAddingFact(false);
+        } catch (err) {
+          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+        }
       };
 
       const handleClearAll = async () => {
@@ -13503,13 +14148,14 @@ window.__ModuleLoader__.load({
               className: 'dots-input',
               style: { width: 'min(280px, 100%)' },
               placeholder: t('lifeGraph.searchPlaceholder'),
+              'aria-label': t('lifeGraph.searchPlaceholder'),
               value: query,
               onChange: e => setQuery(e.target.value),
               onKeyDown: e => { if (e.key === 'Enter') runSearch(); },
             }),
-            h('select', { className: 'dots-select', style: { width: 170 }, value: compartment, onChange: e => setCompartment(e.target.value) },
+            h('select', { className: 'dots-select', style: { width: 170 }, 'aria-label': t('lifeGraph.compartment'), value: compartment, onChange: e => setCompartment(e.target.value) },
               h('option', { value: 'ALL' }, t('lifeGraph.allCompartments')),
-              ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, c)))),
+              ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, dotsValueLabel(t, 'compartment', c))))),
           filtered.length > 0
             ? h('button', {
                 type: 'button',
@@ -13525,8 +14171,8 @@ window.__ModuleLoader__.load({
                 h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'plus', size: 13 }), t('lifeGraph.addFact')),
                 h('div', { className: 'dots-grid-2' },
                   h('input', { className: 'dots-input', placeholder: t('lifeGraph.factName'), value: factName, onChange: e => setFactName(e.target.value) }),
-                  h('select', { className: 'dots-select', value: factComp, onChange: e => setFactComp(e.target.value) },
-                    ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, c)))),
+                  h('select', { className: 'dots-select', 'aria-label': t('lifeGraph.compartment'), value: factComp, onChange: e => setFactComp(e.target.value) },
+                    ...COMPARTMENTS.map(c => h('option', { key: c, value: c }, dotsValueLabel(t, 'compartment', c))))),
                 h('textarea', { className: 'dots-textarea', style: { minHeight: 60, fontFamily: 'inherit' }, placeholder: t('lifeGraph.factSummary'), value: factSummary, onChange: e => setFactSummary(e.target.value) }),
                 h('div', { className: 'dots-actions', style: { justifyContent: 'flex-end' } },
                   h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm', onClick: () => setAddingFact(false) }, t('actions.cancel')),
@@ -13547,7 +14193,7 @@ window.__ModuleLoader__.load({
               graph.nodes.length === 0
                 ? h('div', { className: 'dots-hint' }, t('lifeGraph.graphEmpty'))
                 : h('div', { className: 'dots-graph-box' },
-                    h('svg', { viewBox: `0 0 ${graph.width} ${graph.height}`, width: '100%', height: 230, role: 'img', 'aria-label': t('lifeGraph.graphTitle') },
+                    h('svg', { viewBox: `0 0 ${graph.width} ${graph.height}`, width: '100%', height: 230, role: 'group', 'aria-label': t('lifeGraph.graphTitle') },
                       ...graph.edges.map((e) => {
                         const isConnected = selectedNode && (e.from === selectedNode.id || e.to === selectedNode.id);
                         const showLabel = hoveredEdgeId === e.id || isConnected;
@@ -13572,7 +14218,7 @@ window.__ModuleLoader__.load({
                                 fontWeight: 500,
                                 fill: 'var(--dsw-alias-label-secondary)',
                                 textAnchor: 'middle',
-                              }, e.relation)
+                              }, relationLabel(e.relation))
                             : null);
                       }),
                       ...graph.nodes.map((n) => {
@@ -13585,6 +14231,10 @@ window.__ModuleLoader__.load({
                         return h('g', {
                           key: n.id,
                           className: 'dots-graph-node',
+                          role: 'button', tabIndex: 0, 'aria-pressed': isSel, 'aria-label': entityName(n.id, n.label),
+                          onKeyDown: e => {
+                            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedNodeId(n.id); }
+                          },
                           onClick: () => setSelectedNodeId(n.id),
                         },
                           h('circle', {
@@ -13599,26 +14249,26 @@ window.__ModuleLoader__.load({
                             fontWeight: isSel ? 600 : 400,
                             fill: 'var(--dsw-alias-label-primary)',
                             textAnchor: 'middle',
-                          }, n.label));
+                          }, entityName(n.id, n.label)));
                       })))),
 
             h('section', { className: 'dots-card' },
               h('h3', { className: 'dots-card-title' }, t('lifeGraph.selectedNode')),
               selectedNode
                 ? h(Fragment, null,
-                    h('div', { style: { fontWeight: 600, fontSize: 15 } }, selectedNode.raw?.canonicalName || selectedNode.label),
+                    h('div', { style: { fontWeight: 600, fontSize: 15 } }, entityName(selectedNode.id, selectedNode.raw?.canonicalName || selectedNode.label)),
                     h('div', { className: 'dots-actions' },
-                      h(Badge, { tone: tierTone(selectedNode.raw || selectedNode) }, selectedNode.trustTier),
-                      h(Badge, { tone: 'neutral' }, selectedNode.compartment),
+                      h(Badge, { tone: tierTone(selectedNode.raw || selectedNode) }, dotsValueLabel(t, 'memory', selectedNode.trustTier)),
+                      h(Badge, { tone: 'neutral' }, dotsValueLabel(t, 'compartment', selectedNode.compartment)),
                       selectedNode.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null),
-                    selectedNode.summary || selectedNode.raw?.summary
-                      ? h('div', { className: 'dots-hint' }, selectedNode.summary || selectedNode.raw.summary)
+                    summaryText(selectedNode)
+                      ? h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: summaryText(selectedNode), t }))
                       : null,
                     connectedEdges.length > 0
                       ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 } },
                           h('span', { className: 'dots-label' }, t('lifeGraph.relationsTitle')),
                           ...connectedEdges.map(ed => h('div', { key: ed.id, className: 'dots-hint', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
-                            h('span', null, `${ed.from === selectedNode.id ? '→' : '←'} ${ed.relation} (${ed.from === selectedNode.id ? ed.to : ed.from})`),
+                            h('span', null, `${ed.from === selectedNode.id ? '→' : '←'} ${relationLabel(ed.relation)} (${relatedLabel(ed.from === selectedNode.id ? ed.to : ed.from)})`),
                             ed.trustTier === 'T2_PROPOSED'
                               ? h('button', { type: 'button', className: 'dots-btn dots-btn-primary dots-btn-sm', onClick: () => void store.confirmT2(ed.id, 'edge') }, t('actions.confirmMemory'))
                               : null)))
@@ -13649,10 +14299,10 @@ window.__ModuleLoader__.load({
                   return h('div', { key: item.id, className: 'dots-visual-card' },
                     h('div', { className: 'dots-card-head' },
                       h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                        h(Badge, { tone: tierTone(item) }, item.trustTier || 'T1_VERIFIED_LOCAL'),
+                        h(Badge, { tone: tierTone(item) }, dotsValueLabel(t, 'memory', item.trustTier || 'T1_VERIFIED_LOCAL')),
                         item.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
-                        h(Badge, { tone: 'neutral' }, item.compartment || 'INTERNAL'),
-                        h('strong', { style: { fontSize: 12.5 } }, item.canonicalName || item.relation || item.id)),
+                        h(Badge, { tone: 'neutral' }, dotsValueLabel(t, 'compartment', item.compartment || 'INTERNAL')),
+                        h('strong', { style: { fontSize: 12.5 } }, entityName(item.id, item.canonicalName) || relationLabel(item.relation) || item.id)),
                       h('div', { className: 'dots-actions' },
                         isQuarantined
                           ? h('button', {
@@ -13666,7 +14316,7 @@ window.__ModuleLoader__.load({
                           className: 'dots-btn dots-btn-danger dots-btn-sm',
                           onClick: () => void store.forgetMemory(item.id),
                         }, t('actions.forgetMemory')))),
-                    h('div', { style: { fontSize: 12 } }, item.summary || item.summaryText || ''));
+                    h(SettingsMarkdown, { text: summaryText(item), t }));
                 }))),
       );
     }
@@ -13674,7 +14324,7 @@ window.__ModuleLoader__.load({
     function CloudSyncView({ store, snap, t }) {
       const cloud = snap.cloud;
       const transportLabel = cloud.transport && cloud.transport !== 'offline'
-        ? String(cloud.transport)
+        ? dotsValueLabel(t, 'cloud.transport', cloud.transport)
         : t('cloud.offline');
 
       return h(Fragment, null,
@@ -13710,13 +14360,13 @@ window.__ModuleLoader__.load({
                   cloud.bridgeOnline ? t('cloud.online') : t('cloud.offline'))),
               h('div', { className: 'dots-label' }, t('cloud.capabilities')),
               h('div', { className: 'dots-actions' },
-                ...(cloud.bridgeCapabilities ?? []).map(cap => h(Badge, { key: cap, tone: 'neutral' }, cap)))),
+                ...(cloud.bridgeCapabilities ?? []).map(cap => h(Badge, { key: cap, tone: 'neutral' }, dotsValueLabel(t, 'cloud.capability', cap))))),
 
             h('section', { className: 'dots-card' },
               h('div', { className: 'dots-card-head' },
                 h('h3', { className: 'dots-card-title' }, t('cloud.syncSchedule')),
                 h(Badge, { tone: 'accent' }, t('cloud.scheduleBadge'))),
-              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt) : t('cloud.never')}`),
+              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt, t) : t('cloud.never')}`),
               h('div', { className: 'dots-hint' }, `${t('cloud.outboxPending')}: ${cloud.outboxCount ?? 0}`))),
 
           h('section', { className: 'dots-card' },
@@ -13728,7 +14378,7 @@ window.__ModuleLoader__.load({
               : cloud.waitingLocalBridge.map((item, i) => h('div', { key: item.id || i, className: 'dots-visual-card' },
                   h('div', { className: 'dots-card-head' },
                     h('strong', null, item.title || item.missionId || item.id),
-                    h(Badge, { tone: 'warn' }, item.requiredCapability || 'waiting_local_bridge')),
+                    h(Badge, { tone: 'warn' }, item.requiredCapability ? dotsValueLabel(t, 'cloud.capability', item.requiredCapability) : t('cloud.waiting'))),
                   item.objective ? h('div', { className: 'dots-hint' }, item.objective) : null)))),
       );
     }
@@ -13739,13 +14389,13 @@ window.__ModuleLoader__.load({
       const [taintedOnly, setTaintedOnly] = useState(false);
 
       const dailyUsd = Number(snap.routing.dailyCashUsd ?? 0) || 0;
-      const softCap = Number(snap.settings?.globalSoftCapDailyUsd ?? 1.0) || 1.0;
-      const hardCap = Math.max(0.01, Number(snap.settings?.globalMaxUsdPerDay ?? 5.0) || 5.0);
-      const pct = Math.min(100, Math.round((dailyUsd / hardCap) * 100));
-      const softPct = Math.min(100, Math.round((softCap / hardCap) * 100));
+      const softCap = Math.max(0, Number(snap.settings?.globalSoftCapDailyUsd ?? 1));
+      const hardCap = Math.max(0, Number(snap.settings?.globalMaxUsdPerDay ?? 5));
+      const pct = hardCap ? Math.min(100, Math.round((dailyUsd / hardCap) * 100)) : 100;
+      const softPct = hardCap ? Math.min(100, Math.round((softCap / hardCap) * 100)) : 0;
       const meterTone = dailyUsd >= hardCap ? 'is-err' : (dailyUsd >= softCap ? 'is-warn' : 'is-ok');
 
-      const chainValid = snap.audit.chainVerification?.valid !== false;
+      const chainValid = snap.audit.chainVerification?.valid;
       const filteredEvents = useMemo(() => {
         return (snap.audit.events ?? []).filter((ev) => {
           if (botFilter && ev.botId !== botFilter) return false;
@@ -13762,7 +14412,7 @@ window.__ModuleLoader__.load({
           snap,
           t,
           actions: h(Fragment, null,
-            h(Badge, { tone: chainValid ? 'success' : 'error' },
+            chainValid == null ? h(Badge, { tone: 'neutral' }, t('security.chainUnknown')) : h(Badge, { tone: chainValid ? 'success' : 'error' },
               h(SmallIcon, { kind: chainValid ? 'check' : 'alert', size: 12 }),
               chainValid ? t('security.chainVerified') : t('security.chainBroken')),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => { void store.loadAudit({ botId: botFilter }); void store.loadRouting(); } },
@@ -13784,8 +14434,8 @@ window.__ModuleLoader__.load({
 
           // Routing Matrix
           snap.routing.matrix
-            ? h('section', { className: 'dots-card' },
-                h('h3', { className: 'dots-card-title' }, t('audit.routingMatrix')),
+            ? h('details', { className: 'dots-details' },
+                h('summary', null, t('audit.routingMatrix')),
                 h('pre', { className: 'dots-pre' }, snap.routing.matrix))
             : null,
 
@@ -13793,12 +14443,12 @@ window.__ModuleLoader__.load({
           h('section', { className: 'dots-card' },
             h('div', { className: 'dots-card-head' },
               h('div', { className: 'dots-actions' },
-                h('select', { className: 'dots-select', style: { width: 170 }, value: botFilter, onChange: e => setBotFilter(e.target.value) },
+                h('select', { className: 'dots-select', style: { width: 170 }, 'aria-label': t('audit.filterAllBots'), value: botFilter, onChange: e => setBotFilter(e.target.value) },
                   h('option', { value: '' }, t('audit.filterAllBots')),
                   ...snap.bots.map(b => h('option', { key: b.id, value: b.id }, b.name))),
-                h('select', { className: 'dots-select', style: { width: 130 }, value: tierFilter, onChange: e => setTierFilter(e.target.value) },
+                h('select', { className: 'dots-select', style: { width: 190 }, 'aria-label': t('audit.filterAllTiers'), value: tierFilter, onChange: e => setTierFilter(e.target.value) },
                   h('option', { value: '' }, t('audit.filterAllTiers')),
-                  ...RISK_TIERS.map(rt => h('option', { key: rt, value: rt }, rt))),
+                  ...RISK_TIERS.map(rt => h('option', { key: rt, value: rt }, dotsValueLabel(t, 'risk', rt)))),
                 h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' } },
                   h('input', { type: 'checkbox', checked: taintedOnly, onChange: e => setTaintedOnly(e.target.checked) }),
                   t('audit.taintedOnly')))),
@@ -13810,12 +14460,12 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'dots-card-head' },
                       h('div', { className: 'dots-actions' },
                         h('code', { className: 'dots-inline-code' }, `#${ev.seq}`),
-                        h(Badge, { tone: ev.riskTier === 'L4' ? 'error' : (ev.riskTier === 'L3' ? 'warn' : 'neutral') }, ev.riskTier),
-                        h(Badge, { tone: decTone }, ev.policyDecision),
-                        ev.tainted ? h(Badge, { tone: 'error' }, 'T3') : null,
-                        h('strong', { style: { fontSize: 12 } }, ev.actionType)),
+                        h(Badge, { tone: ev.riskTier === 'L4' ? 'error' : (ev.riskTier === 'L3' ? 'warn' : 'neutral') }, dotsValueLabel(t, 'risk', ev.riskTier)),
+                        h(Badge, { tone: decTone }, dotsValueLabel(t, 'audit', ev.policyDecision)),
+                        ev.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
+                        h('strong', { title: ev.actionType, style: { fontSize: 12 } }, dotsValueLabel(t, 'audit.action', ev.actionType))),
                       h('span', { className: 'dots-hint' },
-                        `${formatDateTime(ev.timestamp)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
+                        `${formatDateTime(ev.timestamp, t)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
                     h('div', { className: 'dots-hint' }, ev.redactedSummary));
                 }))),
       );
@@ -14213,6 +14863,7 @@ window.__ModuleLoader__.load({
 
       reset() {
         this.inUtterance = false;
+        this.preRoll = [];
         this.activeFrames = [];
         this.voicedFrames = 0;
         this.silentFrames = 0;
@@ -14420,7 +15071,7 @@ window.__ModuleLoader__.load({
     }
 
     // Inline AudioWorklet emitting 512-sample (32ms @ 16kHz) mono PCM frames off the main thread.
-    const CALL_PCM_WORKLET = "class DotsCallPcm extends AudioWorkletProcessor{constructor(){super();this.size=512;this.buf=new Float32Array(this.size);this.used=0}process(inputs){const inp=inputs[0];if(inp&&inp.length){const ch=inp.length,len=inp[0].length;for(let i=0;i<len;i++){let s=0;for(let c=0;c<ch;c++)s+=inp[c][i];this.buf[this.used++]=s/ch;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0}}}return true}}registerProcessor('dots-call-pcm',DotsCallPcm);";
+    const CALL_PCM_WORKLET = "class DotsCallPcm extends AudioWorkletProcessor{constructor(){super();this.port.onmessage=e=>{if(e.data==='stop')this.stopped=true};this.size=512;this.buf=new Float32Array(this.size);this.used=0}process(inputs){if(this.stopped)return false;const inp=inputs[0];if(inp&&inp.length){const ch=inp.length,len=inp[0].length;for(let i=0;i<len;i++){let s=0;for(let c=0;c<ch;c++)s+=inp[c][i];this.buf[this.used++]=s/ch;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0}}}return true}}registerProcessor('dots-call-pcm',DotsCallPcm);";
 
     const PREFERRED_WEBSPEECH_VOICES = {
       ru: ['milena', 'yuri', 'katya', 'google русский', 'irina', 'pavel', 'elena'],
@@ -14447,8 +15098,12 @@ window.__ModuleLoader__.load({
         this._pendingUtterances = new Set();
         this._playbackGen = 0;
         this._pendingStopFn = null;
-        this._lockedSpeechVoices = new Map(); // langBase -> SpeechSynthesisVoice
-        this._requestedSpeechVoiceKey = new Map(); // langBase -> requestedVoice string
+        this._speechVoice = null;
+        this._speechLang = null;
+        this._voiceEpoch = -1;
+        this._waitingForVoices = [];
+        this._voiceWaitTimer = null;
+        this._utteranceTimers = new Map();
         this._voicesListener = null;
         this.nextPlayTime = 0;
         this.isSpeaking = false;
@@ -14458,8 +15113,7 @@ window.__ModuleLoader__.load({
 
         if (this.env.speechSynthesis && typeof this.env.speechSynthesis.addEventListener === 'function') {
           this._voicesListener = () => {
-            // Voices finished async load; next utterance can resolve cleanly without flipping an already-locked voice
-            this._cachedVoices = this.env.speechSynthesis.getVoices?.() ?? [];
+            if (this._waitingForVoices.length && this._getSpeechVoices().length) this._releaseSpeechQueue();
           };
           try {
             this.env.speechSynthesis.addEventListener('voiceschanged', this._voicesListener);
@@ -14467,53 +15121,46 @@ window.__ModuleLoader__.load({
         }
       }
 
-      _selectWebSpeechVoice(targetLang, requestedVoice = null) {
-        const synth = this.env.speechSynthesis;
-        if (!synth || typeof synth.getVoices !== 'function') return null;
-        const voices = synth.getVoices() || this._cachedVoices || [];
-        if (!Array.isArray(voices) || voices.length === 0) return null;
+      _getSpeechVoices() {
+        try { return Array.from(this.env.speechSynthesis?.getVoices?.() ?? []); }
+        catch { return []; }
+      }
 
-        const langBase = String(targetLang || 'ru-RU').toLowerCase().startsWith('en') ? 'en' : 'ru';
-        const matchingLang = voices.filter(v => String(v?.lang ?? '').toLowerCase().startsWith(langBase));
-        if (matchingLang.length === 0) return null;
+      _releaseSpeechQueue() {
+        clearTimeout(this._voiceWaitTimer);
+        this._voiceWaitTimer = null;
+        for (const chunk of this._waitingForVoices.splice(0)) this.enqueueChunk(chunk, true);
+      }
 
-        const reqClean = typeof requestedVoice === 'string' ? requestedVoice.trim() : '';
-        const explicitReq = reqClean && reqClean !== 'system-default' && reqClean !== 'default' ? reqClean : '';
-
-        // 1. Honor explicit compatible requested voice (e.g. 'Milena', 'Yuri', 'Samantha')
-        if (explicitReq) {
-          const reqLower = explicitReq.toLowerCase();
-          const directHit = matchingLang.find(v =>
-            String(v?.name ?? '').toLowerCase() === reqLower
-            || String(v?.voiceURI ?? '').toLowerCase() === reqLower
-            || String(v?.name ?? '').toLowerCase().includes(reqLower),
-          );
-          if (directHit) {
-            this._lockedSpeechVoices.set(langBase, directHit);
-            this._requestedSpeechVoiceKey.set(langBase, reqLower);
-            return directHit;
-          }
+      _selectWebSpeechVoice(voices, targetLang, requestedVoice, localOnly, voiceExplicit) {
+        const eligible = voices.filter(v => !localOnly || v.localService === true);
+        // Keep one identity, including on English terms in a Russian call. The OS
+        // may rebuild voice objects or reorder them after a voiceschanged event.
+        const pinned = this._speechVoice;
+        if (pinned) {
+          return eligible.find(v => (pinned.voiceURI ? v.voiceURI === pinned.voiceURI :
+            v.name === pinned.name && v.lang === pinned.lang)) ?? null;
         }
-
-        // 2. Keep already-locked voice stable for the entire call (zero mid-call voice drift!)
-        const locked = this._lockedSpeechVoices.get(langBase);
-        if (locked && matchingLang.some(v => v === locked || (v?.voiceURI && v.voiceURI === locked.voiceURI))) {
-          return locked;
-        }
-
-        // 3. Deterministic preference order (localService quality voices first)
-        const prefs = PREFERRED_WEBSPEECH_VOICES[langBase] ?? [];
-        for (const pref of prefs) {
-          const hit = matchingLang.find(v => String(v?.name ?? '').toLowerCase().includes(pref));
-          if (hit) {
-            this._lockedSpeechVoices.set(langBase, hit);
-            return hit;
-          }
-        }
-
-        const localFirst = matchingLang.find(v => v?.localService) ?? matchingLang[0];
-        if (localFirst) this._lockedSpeechVoices.set(langBase, localFirst);
-        return localFirst ?? null;
+        const language = /^en/i.test(targetLang) ? 'en' : 'ru';
+        const prefs = PREFERRED_WEBSPEECH_VOICES[language];
+        const requested = String(requestedVoice ?? '').trim().toLowerCase();
+        const explicit = voiceExplicit !== false && requested && !['default', 'system-default'].includes(requested);
+        const candidates = eligible.filter(v => String(v.lang).toLowerCase().split(/[-_]/)[0] === language);
+        const rank = v => {
+          const name = String(v.name ?? '').toLowerCase();
+          const uri = String(v.voiceURI ?? '').toLowerCase();
+          const quality = /premium|премиум/.test(name + uri) ? 300 :
+            /enhanced|neural|natural|улучшенн/.test(name + uri) ? 200 : 0;
+          const preferred = prefs.findIndex(key => name.includes(key));
+          const requestedRank = explicit && (name === requested || uri === requested) ? 5000 :
+            explicit && name.includes(requested) ? 3000 : 0;
+          return requestedRank + (v.localService ? 1000 : 0) + quality +
+            (preferred < 0 ? 0 : 50 - preferred) + (v.default ? 0.1 : 0);
+        };
+        candidates.sort((a, b) => rank(b) - rank(a) ||
+          String(a.voiceURI || a.name).localeCompare(String(b.voiceURI || b.name)));
+        this._speechVoice = candidates[0] ?? null;
+        return this._speechVoice;
       }
 
       _flushPendingFadeStop() {
@@ -14590,7 +15237,7 @@ window.__ModuleLoader__.load({
         try { this.onSpeakingChange(flag, endedTurnId, meta); } catch {}
       }
 
-      enqueueChunk(chunk) {
+      enqueueChunk(chunk, voicesWaited = false) {
         if (!chunk || typeof chunk !== 'object') return;
         const {
           turnId = null,
@@ -14609,6 +15256,14 @@ window.__ModuleLoader__.load({
           engineId = null,
         } = chunk;
         const rawPcmBase64 = pcm16Base64 ?? audioBase64 ?? null;
+        const epoch = Number.isSafeInteger(chunk.voiceEpoch) ? chunk.voiceEpoch : 0;
+        if (epoch < this._voiceEpoch) return;
+        if (epoch > this._voiceEpoch) {
+          if (this._voiceEpoch >= 0) this.stopImmediate();
+          this._voiceEpoch = epoch;
+          this._speechVoice = null;
+          this._speechLang = null;
+        }
 
         // Browser Web Speech fallback when engine is browser-webspeech, format is webspeech_directive, or fallbackSpeechText provided without PCM
         if (
@@ -14617,6 +15272,23 @@ window.__ModuleLoader__.load({
         ) {
           const spokenStr = String(fallbackSpeechText || text || '').trim();
           if (spokenStr && this.env.speechSynthesis && typeof this.env.SpeechSynthesisUtterance === 'function') {
+            const canList = typeof this.env.speechSynthesis.getVoices === 'function';
+            const voices = this._getSpeechVoices();
+            // Safari/Chromium may populate the list asynchronously. Never speak
+            // the first clause in an arbitrary default while waiting for it.
+            if (canList && !voicesWaited && (!voices.length || this._waitingForVoices.length)) {
+              this._waitingForVoices.push(chunk);
+              if (voices.length) this._releaseSpeechQueue();
+              else if (!this._voiceWaitTimer) this._voiceWaitTimer = setTimeout(() => this._releaseSpeechQueue(), 400);
+              return;
+            }
+            const target = this._speechLang || lang || (/[А-Яа-яЁё]/u.test(spokenStr) ? 'ru-RU' : 'en-US');
+            const selectedVoice = this._selectWebSpeechVoice(voices, target, voice, chunk.localOnly, chunk.voiceExplicit);
+            if (!selectedVoice && (canList || chunk.localOnly || this._speechVoice)) {
+              this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok:false});
+              return;
+            }
+            this._speechLang = selectedVoice?.lang || target;
             this._flushPendingFadeStop();
             const now = this._nowSec();
             const estDuration = Math.max(0.4, spokenStr.length * 0.065);
@@ -14625,8 +15297,7 @@ window.__ModuleLoader__.load({
             this._lastPlayedTurnId = turnId ?? this._lastPlayedTurnId;
             this.clock.scheduleSegment({ turnId, clauseIndex, text: spokenStr, charStart, charEnd, startTimeSec: startAt, durationSec: estDuration });
             const utt = new this.env.SpeechSynthesisUtterance(spokenStr);
-            utt.lang = lang || (/[А-Яа-яЁё]/u.test(spokenStr) ? 'ru-RU' : 'en-US');
-            const selectedVoice = this._selectWebSpeechVoice(utt.lang, voice);
+            utt.lang = this._speechLang;
             if (selectedVoice) utt.voice = selectedVoice;
             if (Number.isFinite(Number(speechRate)) && Number(speechRate) > 0) {
               utt.rate = Math.max(0.5, Math.min(2.0, Number(speechRate)));
@@ -14637,6 +15308,8 @@ window.__ModuleLoader__.load({
             const finishUtterance = () => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
               this._pendingUtterances.delete(utt);
+              clearTimeout(this._utteranceTimers.get(utt));
+              this._utteranceTimers.delete(utt);
               if (this._pendingUtterances.size === 0 && this.activeSources.size === 0) {
                 const finished = turnId ?? this.clock.turnId ?? this._lastPlayedTurnId;
                 this.clock.reset();
@@ -14654,6 +15327,13 @@ window.__ModuleLoader__.load({
                 mapped: Boolean(selectedVoice && voice && voice !== 'system-default' && voice !== selectedVoice.name)});
               finishUtterance();
             };
+            // Some browser engines omit both callbacks after a device fault.
+            // Stop the whole pending queue if a clause times out, never swap.
+            this._utteranceTimers.set(utt, setTimeout(() => {
+              if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
+              settle(false);
+              this.stopImmediate();
+            }, 5000 + 1000 * (startAt - now + 2.5 * estDuration / (utt.rate || 1))));
             utt.onend = () => settle(true);
             utt.onerror = () => settle(false);
             this._setSpeaking(true, null, {});
@@ -14742,6 +15422,11 @@ window.__ModuleLoader__.load({
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
         this._pendingUtterances.clear();
+        for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
+        this._utteranceTimers.clear();
+        clearTimeout(this._voiceWaitTimer);
+        this._voiceWaitTimer = null;
+        this._waitingForVoices.length = 0;
 
         if (this.audioContext && this.masterGain) {
           try {
@@ -14825,8 +15510,8 @@ window.__ModuleLoader__.load({
           try { this.env.speechSynthesis.removeEventListener('voiceschanged', this._voicesListener); } catch {}
         }
         this._voicesListener = null;
-        this._lockedSpeechVoices.clear();
-        this._requestedSpeechVoiceKey.clear();
+        this._speechVoice = null;
+        this._speechLang = null;
         try { this.masterGain?.disconnect(); } catch {}
         try { this.analyser?.disconnect(); } catch {}
         if (this._ownsContext && this.audioContext && this.audioContext.state !== 'closed') {
@@ -14850,12 +15535,36 @@ window.__ModuleLoader__.load({
         onSegment = () => {},
         onBargeIn = () => {},
         onMicLevel = () => {},
+        onMicrophoneChange = () => {},
+        deviceId = readCallMicrophone(env),
       } = {}) {
         this.env = env;
         this.playbackEngine = playbackEngine;
         this.onSegment = onSegment;
         this.onBargeIn = onBargeIn;
         this.onMicLevel = onMicLevel;
+        this.onMicrophoneChange = onMicrophoneChange;
+        this.deviceId = deviceId;
+        this.inputs = [];
+        this.status = 'idle';
+        this._scan = 0;
+        this._deviceChange = () => void this.refreshDevices(true);
+        this._ended = () => {
+          this._releaseInput();
+          this._notify('missing');
+          void this.refreshDevices(!this.deviceId);
+        };
+        this._trackState = () => {
+          if (!this.track) return;
+          if (this.track.muted) {
+            this._clearAudio();
+            this._notify('interrupted');
+          } else if (this.active && !this.processor && !this.muted && !this.onHold) {
+            this._syncInput();
+          } else {
+            this._notify('ready');
+          }
+        };
 
         this.vad = new BargeInVadDetector();
         this.segmenter = new DualHorizonSegmenter();
@@ -14870,11 +15579,14 @@ window.__ModuleLoader__.load({
         this._startToken = 0;
         this.rate = 16000;
         this.remainder = new Float32Array(0);
+        this._resampleWeight = 0;
+        this._resampleSum = 0;
       }
 
       setMuted(flag) {
+        if (this.muted === Boolean(flag)) return;
         this.muted = Boolean(flag);
-        if (this.muted) this.segmenter.reset();
+        this._syncInput();
       }
 
       flushSegment() {
@@ -14898,8 +15610,9 @@ window.__ModuleLoader__.load({
         if (next && flush) {
           this.flushSegment();
         }
+        if (next === this.onHold) return;
         this.onHold = next;
-        if (this.onHold) this.segmenter.reset();
+        this._syncInput();
       }
 
       setBotSpeaking(flag, meta = {}) {
@@ -14921,129 +15634,250 @@ window.__ModuleLoader__.load({
         this.isBotSpeaking = next;
       }
 
-      async start() {
-        if (this.active) return true;
-        const AudioCtx = this.env.AudioContext || this.env.webkitAudioContext;
-        if (!this.env.navigator?.mediaDevices?.getUserMedia || !AudioCtx) {
-          throw new Error('Microphone capture unavailable');
-        }
-        const token = ++this._startToken;
-        this._disposed = false;
-
-        const stream = await this.env.navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: false,
+      _notify(status = this.status) {
+        this.status = status;
+        if (this._disposed) return;
+        this.onMicrophoneChange({
+          inputs: this.inputs, selected: this.deviceId, activeLabel: this.track?.label || '',
+          status: this.muted || this.onHold ? 'paused' : status,
         });
+      }
 
-        if (this._disposed || token !== this._startToken) {
-          for (const track of stream?.getTracks?.() ?? []) {
-            try { track.stop(); } catch {}
-          }
+      async refreshDevices(changed = false) {
+        const scan = ++this._scan;
+        const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
+        if (scan !== this._scan || this._disposed || !devices) return;
+        const { inputs, systemDefault } = devices;
+        const previousDefault = this._systemDefault;
+        this._systemDefault = systemDefault;
+        const previouslyListed = this.inputs.some(input => input.id === this.deviceId);
+        this.inputs = inputs;
+        const found = inputs.some(input => input.id === this.deviceId);
+        // A newly selected system headset does not always end the old track.
+        // Follow that change only when the user chose the system route.
+        if (changed && this.active && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
+          void this.start({ restart: true }).catch(() => {});
+          return;
+        }
+        // Only trust removal when the device was previously visible. Several
+        // browsers omit IDs and labels until permission has been granted.
+        if (changed && this.active && this.deviceId && previouslyListed && !found) {
+          this._releaseInput();
+          this._notify('missing');
+          return;
+        }
+        if (changed && this.status === 'missing' && (this.deviceId ? found : inputs.length > 0)) {
+          void this.start().catch(() => {});
+          return;
+        }
+        this._notify();
+      }
+
+      selectMicrophone(deviceId) {
+        this.deviceId = deviceId;
+        saveCallMicrophone(deviceId, this.env);
+        return this.start({ restart: true });
+      }
+
+      async start({ restart = false } = {}) {
+        if (this._disposed) return false;
+        if (this.active && !restart) return true;
+        this._releaseInput();
+        const token = this._startToken;
+        const current = () => !this._disposed && token === this._startToken;
+        const media = this.env.navigator?.mediaDevices;
+        media?.addEventListener?.('devicechange', this._deviceChange);
+        void this.refreshDevices();
+        if (this.muted || this.onHold) {
+          this._notify('deferred');
           return false;
         }
-
-        let ctx = null;
+        this._notify('pending');
         try {
-          this.stream = stream;
-          try { ctx = new AudioCtx({ sampleRate: 16000 }); } catch { ctx = new AudioCtx(); }
-          this.context = ctx;
-          this.rate = ctx.sampleRate || 16000;
-
-          // Share the exact same AudioContext with playback so Chromium AEC3 cancels bot output cleanly!
-          this.playbackEngine?.attachContext(ctx);
-
-          let source;
-          try {
-            source = ctx.createMediaStreamSource(stream);
-          } catch (err) {
-            if (ctx.sampleRate === 16000) {
-              await ctx.close?.().catch(() => {});
-              if (this._disposed || token !== this._startToken) {
-                for (const track of stream?.getTracks?.() ?? []) {
-                  try { track.stop(); } catch {}
-                }
-                return false;
-              }
-              ctx = new AudioCtx();
-              this.context = ctx;
-              this.rate = ctx.sampleRate || 48000;
-              this.playbackEngine?.attachContext(ctx);
-              source = ctx.createMediaStreamSource(stream);
-            } else {
-              throw err;
+          const AudioCtx = this.env.AudioContext || this.env.webkitAudioContext;
+          if (!media?.getUserMedia || !AudioCtx) throw new Error('Microphone capture unavailable');
+          const stream = await media.getUserMedia({
+            audio: {
+              channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+              ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
+            },
+            video: false,
+          });
+          if (!current()) {
+            for (const track of stream.getTracks()) {
+              try { track.stop(); } catch {}
             }
-          }
-          this.source = source;
-
-          const sink = ctx.createGain();
-          sink.gain.value = 0;
-          sink.connect(ctx.destination);
-          this.sink = sink;
-
-          await this._connectProcessor(ctx, source, sink);
-          if (this._disposed || token !== this._startToken) {
-            await this.dispose();
             return false;
           }
-          if (ctx.state === 'suspended') await ctx.resume?.().catch(() => {});
-          if (this._disposed || token !== this._startToken) {
-            await this.dispose();
-            return false;
+          this.stream = stream;
+          this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
+          const track = this.track;
+          const actualId = track?.getSettings?.().deviceId;
+          if (!track || track.readyState === 'ended' || (this.deviceId && actualId && actualId !== this.deviceId)) {
+            throw Object.assign(new Error('Selected microphone unavailable'), { name: 'NotFoundError' });
           }
+          track.enabled = false;
+          track.addEventListener?.('ended', this._ended);
+          track.addEventListener?.('mute', this._trackState);
+          track.addEventListener?.('unmute', this._trackState);
+
+          // Use the playback context at its native rate. Changing an input
+          // must never close a playing TTS stream or reset its playback clock.
+          if (!this.context) {
+            const shared = this.playbackEngine?.ensureContext?.();
+            this.context = shared || new AudioCtx();
+            this._ownsContext = !shared;
+          }
+          const ctx = this.context;
+          this.rate = ctx.sampleRate || 16000;
+          if (!Number.isFinite(this.rate) || this.rate < 8000 || this.rate > 384000) throw new Error('Invalid audio rate');
+          this.source = ctx.createMediaStreamSource(stream);
+          this.sink = ctx.createGain();
+          this.sink.gain.value = 0;
+          this.sink.connect(ctx.destination);
+          this._workletReady ??= this._loadWorklet(ctx);
+          this._useWorklet = await this._workletReady;
+          if (!current()) return false;
+          if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+            this._notify('interrupted');
+            await ctx.resume();
+          }
+          if (!current()) return false;
           this.active = true;
-          return true;
-        } catch (err) {
-          for (const track of stream?.getTracks?.() ?? []) {
-            try { track.stop(); } catch {}
-          }
-          this.stream = null;
-          this.source = null;
-          this.sink = null;
-          this.context = null;
-          if (ctx && ctx.state !== 'closed') {
-            await ctx.close?.().catch(() => {});
-          }
-          throw err;
+          this._syncInput();
+          void this.refreshDevices();
+          return this.active;
+        } catch (error) {
+          if (!current()) return false;
+          this._releaseInput();
+          const denied = ['NotAllowedError', 'SecurityError'].includes(error?.name);
+          const missing = ['NotFoundError', 'OverconstrainedError'].includes(error?.name);
+          this._notify(denied ? 'denied' : missing ? 'missing' : 'unavailable');
+          throw error;
         }
       }
 
-      async _connectProcessor(ctx, source, sink) {
+      async _loadWorklet(ctx) {
         const { AudioWorkletNode, Blob, URL } = this.env;
-        if (ctx.audioWorklet && AudioWorkletNode && Blob && URL?.createObjectURL) {
-          const url = URL.createObjectURL(new Blob([CALL_PCM_WORKLET], { type: 'application/javascript' }));
+        if (!ctx.audioWorklet || !AudioWorkletNode || !Blob || !URL?.createObjectURL) return false;
+        let url;
+        try {
+          url = URL.createObjectURL(new Blob([CALL_PCM_WORKLET], { type: 'application/javascript' }));
+          await ctx.audioWorklet.addModule(url);
+          return true;
+        } catch {
+          return false; // CSP can forbid inline modules.
+        } finally {
+          if (url) URL.revokeObjectURL?.(url);
+        }
+      }
+
+      _connectProcessor() {
+        const ctx = this.context;
+        let node;
+        if (this._useWorklet) {
           try {
-            await ctx.audioWorklet.addModule(url);
-            const node = new AudioWorkletNode(ctx, 'dots-call-pcm', {
-              numberOfInputs: 1,
-              numberOfOutputs: 1,
-              outputChannelCount: [1],
-              channelCount: 1,
-              channelCountMode: 'explicit',
+            node = new this.env.AudioWorkletNode(ctx, 'dots-call-pcm', {
+              numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+              channelCount: 1, channelCountMode: 'explicit',
             });
-            node.port.onmessage = ev => this.ingestSamples(ev.data);
-            source.connect(node);
-            node.connect(sink);
-            this.processor = node;
-            return;
+            node.port.onmessage = event => {
+              if (this.processor === node) this.ingestSamples(event.data);
+            };
           } catch {
-            // Fall back cleanly if CSP blocks inline Blob worklets
-          } finally {
-            URL.revokeObjectURL?.(url);
+            this._useWorklet = false;
           }
         }
-        if (typeof ctx.createScriptProcessor !== 'function') {
-          throw new Error('Audio processor unavailable');
+        if (!node) {
+          node = ctx.createScriptProcessor(512, 1, 1);
+          node.onaudioprocess = event => {
+            if (this.processor === node) this.ingestSamples(event.inputBuffer.getChannelData(0));
+          };
         }
-        const node = ctx.createScriptProcessor(1024, 1, 1);
-        node.onaudioprocess = ev => this.ingestSamples(new Float32Array(ev.inputBuffer.getChannelData(0)));
-        source.connect(node);
-        node.connect(sink);
         this.processor = node;
+        this.source.connect(node);
+        node.connect(this.sink);
+      }
+
+      _clearAudio() {
+        const node = this.processor;
+        this.processor = null;
+        if (node?.port) {
+          node.port.onmessage = null;
+          try { node.port.postMessage('stop'); } catch {}
+          try { node.port.close(); } catch {}
+        } else if (node) {
+          node.onaudioprocess = null;
+        }
+        try { this.source?.disconnect(); } catch {}
+        try { node?.disconnect(); } catch {}
+        this.segmenter.reset();
+        this.vad = new BargeInVadDetector();
+        this.bargeInActive = false;
+        this.remainder = new Float32Array(0);
+        this._resampleWeight = 0;
+        this._resampleSum = 0;
+        this.onMicLevel(0);
+      }
+
+      _syncInput() {
+        const paused = this.muted || this.onHold;
+        if (paused) {
+          if (this.track) this.track.enabled = false;
+          this._clearAudio();
+        } else if (this.status === 'deferred') {
+          void this.start().catch(() => {});
+          return;
+        } else if (this.active && this.track) {
+          try {
+            if (!this.processor) this._connectProcessor();
+            this.track.enabled = true;
+            this._trackState();
+          } catch {
+            this._releaseInput();
+            this._notify('unavailable');
+          }
+          return;
+        }
+        this._notify();
+      }
+
+      _releaseInput() {
+        this._startToken++;
+        this.active = false;
+        this.track?.removeEventListener?.('ended', this._ended);
+        this.track?.removeEventListener?.('mute', this._trackState);
+        this.track?.removeEventListener?.('unmute', this._trackState);
+        for (const track of this.stream?.getTracks?.() ?? []) {
+          try { track.stop(); } catch {}
+        }
+        this._clearAudio();
+        try { this.sink?.disconnect(); } catch {}
+        this.source = this.sink = this.track = this.stream = null;
+      }
+
+      // Each native sample spans 16,000 ticks, and each 16 kHz output
+      // sample spans "rate" ticks. Carry fractional samples across blocks,
+      // including common 44.1/48 kHz devices and Bluetooth headsets.
+      _resample(raw) {
+        if (this.rate === 16000) return raw;
+        const out = new Float32Array(Math.floor((this._resampleWeight + raw.length * 16000) / this.rate));
+        let index = 0;
+        for (const sample of raw) {
+          let remaining = 16000;
+          while (remaining > 0) {
+            const take = Math.min(remaining, this.rate - this._resampleWeight);
+            this._resampleSum += (Number.isFinite(sample) ? sample : 0) * take;
+            this._resampleWeight += take;
+            remaining -= take;
+            if (this._resampleWeight >= this.rate) {
+              out[index++] = this._resampleSum / this.rate;
+              this._resampleWeight = 0;
+              this._resampleSum = 0;
+            }
+          }
+        }
+        return out;
       }
 
       ingestSamples(rawSamples) {
@@ -15052,7 +15886,7 @@ window.__ModuleLoader__.load({
           this.onMicLevel(0);
           return;
         }
-        const mono16k = this.rate === 16000 ? rawSamples : resampleTo16kMono([rawSamples], this.rate, 16000);
+        const mono16k = this._resample(rawSamples);
         const combined = new Float32Array(this.remainder.length + mono16k.length);
         combined.set(this.remainder, 0);
         combined.set(mono16k, this.remainder.length);
@@ -15104,29 +15938,13 @@ window.__ModuleLoader__.load({
       }
 
       async dispose() {
-        this._startToken += 1;
         this._disposed = true;
-        this.active = false;
-        if (this.processor) {
-          try {
-            if (this.processor.port) this.processor.port.onmessage = null;
-            this.processor.onaudioprocess = null;
-            this.processor.disconnect();
-          } catch {}
-          this.processor = null;
-        }
-        try { this.source?.disconnect(); } catch {}
-        try { this.sink?.disconnect(); } catch {}
-        for (const track of this.stream?.getTracks?.() ?? []) {
-          try { track.stop(); } catch {}
-        }
-        this.stream = null;
-        this.source = null;
-        this.sink = null;
-        this.segmenter.reset();
+        this.env.navigator?.mediaDevices?.removeEventListener?.('devicechange', this._deviceChange);
+        this._releaseInput();
+        this.inputs = [];
         const ctx = this.context;
         this.context = null;
-        if (ctx && ctx.state !== 'closed') {
+        if (this._ownsContext && ctx && ctx.state !== 'closed') {
           await ctx.close?.().catch(() => {});
         }
       }
@@ -15318,6 +16136,135 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Audio input preferences are local to this browser. Never send device IDs
+    // or labels through Dots settings, call controls, telemetry or transcripts.
+    const CALL_MIC_KEY = 'dots.call.microphone.v1';
+
+    function readCallMicrophone(env = globalThis) {
+      try { return env.localStorage?.getItem(CALL_MIC_KEY) || ''; } catch { return ''; }
+    }
+
+    function saveCallMicrophone(id, env = globalThis) {
+      try {
+        if (id) env.localStorage?.setItem(CALL_MIC_KEY, id);
+        else env.localStorage?.removeItem(CALL_MIC_KEY);
+      } catch {} // Private browsing may disable storage. Live switching still works.
+    }
+
+    async function listCallMicrophones(media) {
+      if (!media?.enumerateDevices) return null;
+      try {
+        const inputs = new Map();
+        let systemDefault = '';
+        for (const { kind, deviceId, label } of await media.enumerateDevices()) {
+          if (kind !== 'audioinput' || !deviceId) continue;
+          if (deviceId === 'default') {
+            systemDefault = label || '';
+            continue;
+          }
+          inputs.set(deviceId, { id: deviceId, label: label || '' });
+        }
+        return { inputs: [...inputs.values()], systemDefault: systemDefault || inputs.keys().next().value || '' };
+      } catch {
+        return null;
+      }
+    }
+
+    function CallInputSelect({ t, inputs, selected, onChange, activeLabel }) {
+      const title = dotsText(t, 'Microphone', 'Микрофон');
+      const system = dotsText(t, 'System default', 'Как в системе');
+      const missing = selected && !inputs.some(input => input.id === selected);
+      return h('select', {
+        className: 'dots-select', 'aria-label': title, title: activeLabel || title, value: selected,
+        style: { minWidth: 0, flex: 1, textOverflow: 'ellipsis' },
+        onChange: event => onChange(event.target.value),
+      },
+        h('option', { value: '' }, !selected && activeLabel ? system + ' · ' + activeLabel : system),
+        missing ? h('option', { value: selected, disabled: true },
+          activeLabel || dotsText(t, 'Saved microphone', 'Сохранённый микрофон')) : null,
+        ...inputs.map(({ id, label }, index) => h('option', { key: id, value: id },
+          label || title + ' ' + (index + 1))));
+    }
+
+    function CallMicrophonePreference({ t }) {
+      const [selected, setSelected] = useState(() => readCallMicrophone());
+      const [inputs, setInputs] = useState([]);
+      const [request, setRequest] = useState('idle');
+      const refreshRef = useRef(null);
+      const stopProbe = useRef(null);
+      const media = globalThis.navigator?.mediaDevices;
+      useEffect(() => {
+        let version = 0;
+        const refresh = async () => {
+          const ticket = ++version;
+          const list = await listCallMicrophones(media);
+          if (ticket === version && list) setInputs(list.inputs);
+        };
+        refreshRef.current = refresh;
+        void refresh();
+        media?.addEventListener?.('devicechange', refresh);
+        return () => {
+          version++;
+          refreshRef.current = null;
+          stopProbe.current?.();
+          media?.removeEventListener?.('devicechange', refresh);
+        };
+      }, [media]);
+
+      // A settings render never activates the microphone. If device names are
+      // hidden, the user can explicitly authorize a short, unrecorded probe.
+      const reveal = async () => {
+        setRequest('pending');
+        try {
+          const stream = await media.getUserMedia({ audio: true, video: false });
+          stopProbe.current = () => {
+            stopProbe.current = null;
+            for (const track of stream.getTracks()) {
+              try { track.stop(); } catch {}
+            }
+          };
+          for (const track of stream.getTracks()) track.enabled = false;
+          await refreshRef.current?.();
+          if (refreshRef.current) setRequest('done');
+        } catch {
+          if (refreshRef.current) setRequest('failed');
+        } finally {
+          stopProbe.current?.();
+        }
+      };
+      return h('div', { className: 'dots-field' },
+        h('span', { className: 'dots-label' }, dotsText(t, 'Microphone for future calls', 'Микрофон для следующих звонков')),
+        h(CallInputSelect, { t, inputs, selected, onChange: id => {
+          setSelected(id);
+          saveCallMicrophone(id);
+        } }),
+        media?.getUserMedia && media?.enumerateDevices && !inputs.some(input => input.label)
+          ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: request === 'pending', onClick: reveal },
+              dotsText(t, 'Allow microphone access to show devices', 'Разрешить доступ к микрофону и показать устройства'))
+          : null,
+        request === 'failed' || !media?.getUserMedia
+          ? h('span', { role: 'status', className: 'dots-hint' },
+              dotsText(t, 'Check microphone permissions.', 'Проверьте доступ к микрофону.')) : null);
+    }
+
+    function CallMicrophoneControl({ t, mic, onSelect, onRetry }) {
+      const status = {
+        pending: dotsText(t, 'Connecting microphone…', 'Подключаю микрофон…'),
+        denied: dotsText(t, 'Allow microphone access, then retry.', 'Разрешите доступ к микрофону и повторите попытку.'),
+        missing: dotsText(t, 'Microphone disconnected. Reconnect or select another.', 'Микрофон отключён. Подключите его или выберите другой.'),
+        unavailable: t('call.micUnavailable'),
+        interrupted: dotsText(t, 'Microphone paused by system.', 'Система приостановила микрофон.'),
+      }[mic.status];
+      return h('div', { style: { width: '100%', maxWidth: 360 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h(SmallIcon, { kind: mic.status === 'ready' ? 'mic' : 'mic-off', size: 14 }),
+          h(CallInputSelect, { t, ...mic, onChange: onSelect }),
+          status && mic.status !== 'pending'
+            ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: onRetry },
+                dotsText(t, 'Retry', 'Повторить')) : null),
+        status ? h('div', { role: 'status', className: 'dots-hint', style: { marginTop: 4 } }, status) : null);
+    }
+
     // -------------------------------------------------------------------------
     // Live Full-Duplex Voice Call Overlay (`shell.overlay` + 60fps Canvas Orb)
     // -------------------------------------------------------------------------
@@ -15507,7 +16454,9 @@ window.__ModuleLoader__.load({
       return h('div', { ref: listRef, className: 'dots-call-transcript' },
         call.transcript.length === 0 && runningLanes.length === 0
           ? h('div', { className: 'dots-empty', style: { margin: 'auto 0' } },
-              h('div', { className: 'dots-hint' }, t('call.transcriptEmpty')))
+              h('div', { className: 'dots-hint' }, t('call.transcriptEmpty')),
+              h('div', { className: 'dots-hint', style: { maxWidth: 270, textAlign: 'center' } },
+                dotsText(t, 'Try “Save this in chat” or “End the call”.', 'Скажите «Сохрани это в чат» или «Заверши звонок».')))
           : null,
 
         ...call.transcript.map((item) => {
@@ -15568,8 +16517,40 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function CallVoicePicker({ t, call, engine, onSelect }) {
+      const browser = engine?.id === 'browser-webspeech';
+      const [installed, setInstalled] = useState([]);
+      useEffect(() => {
+        if (!browser) return;
+        const speech = globalThis.speechSynthesis;
+        const refresh = () => {
+          try {
+            const language = call.language || detectLocaleLang(t);
+            const names = (speech?.getVoices?.() ?? [])
+              .filter(v => v.localService && String(v.lang).toLowerCase().startsWith(language))
+              .map(v => String(v.name ?? '').trim()).filter(name => name && name.length <= 120);
+            setInstalled([...new Set(names)].sort());
+          } catch { setInstalled([]); }
+        };
+        refresh();
+        speech?.addEventListener?.('voiceschanged', refresh);
+        return () => speech?.removeEventListener?.('voiceschanged', refresh);
+      }, [browser, call.language, t]);
+      const choices = browser ? ['system-default', ...installed] : (engine?.voices ?? []);
+      if (!engine || choices.length < 2) return null;
+      const value = choices.includes(call.actualVoice) ? call.actualVoice : (engine.defaultVoice ?? choices[0]);
+      return h('label', { className: 'dots-field' },
+        h('span', { className: 'dots-label' }, dotsText(t, 'Voice for this Dot', 'Голос этого бота')),
+        h('select', {
+          className: 'dots-select', value, disabled: !call.callId,
+          onChange: event => onSelect(engine.id, event.target.value),
+        }, ...choices.map(name => h('option', { key: name, value: name },
+          name === 'system-default' ? dotsText(t, 'Automatic', 'Автоматически') : name))));
+    }
+
     function VoiceCallOverlay({ store, t }) {
       const snap = useStore(store);
+      t = resolveDotsTranslator(store, t);
       const call = snap.call;
 
       const [elapsedSec, setElapsedSec] = useState(0);
@@ -15577,7 +16558,7 @@ window.__ModuleLoader__.load({
       const [brainMenuOpen, setBrainMenuOpen] = useState(false);
       const [stackInfoOpen, setStackInfoOpen] = useState(false);
       const [fallbackText, setFallbackText] = useState('');
-      const [micUnavailable, setMicUnavailable] = useState(false);
+      const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
       const playbackRef = useRef(null);
       const pipelineRef = useRef(null);
@@ -15590,6 +16571,11 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         abortedTurnIdsRef.current.clear();
         lastPlayedTurnIdRef.current = null;
+        setMic({ inputs: [], selected: '', status: 'pending' });
+        setFallbackText('');
+        setVoiceMenuOpen(false);
+        setBrainMenuOpen(false);
+        setStackInfoOpen(false);
       }, [call.callId]);
 
       useDismissibleLayer(voiceMenuOpen || brainMenuOpen, dockRef, () => {
@@ -15646,10 +16632,29 @@ window.__ModuleLoader__.load({
         });
         playbackRef.current = playback;
 
+        let errorToastId = null;
+        let lastLevels = 0;
+        const showAudioError = () => {
+          if (!isCurrent()) return;
+          store.showToast(dotsText(store.t || t,
+            'Could not process your speech. Try again or type a message.',
+            'Не удалось обработать речь. Повторите или напишите сообщение.'), 'error');
+          errorToastId = store.state.toast?.id;
+        };
         const pipeline = new CallAudioPipeline({
           playbackEngine: playback,
+          onMicrophoneChange: next => {
+            if (isCurrent()) setMic(next);
+          },
           onMicLevel: (lvl) => {
-            if (isCurrent()) store.setCallLevels(lvl, playback.getLevel());
+            if (!isCurrent()) return;
+            // Keep VAD at full resolution without rerendering every Dots view at 31 Hz.
+            const now = Date.now();
+            if (now - lastLevels < 80 && (lvl || !store.state.call.micLevel)) return;
+            const bot = playback.getLevel();
+            if (lvl === store.state.call.micLevel && bot === store.state.call.botLevel) return;
+            lastLevels = now;
+            store.setCallLevels(lvl, bot);
           },
           onBargeIn: () => {
             if (!isCurrent()) return;
@@ -15670,6 +16675,9 @@ window.__ModuleLoader__.load({
           },
           onSegment: (seg) => {
             if (!isCurrent()) return;
+            const live = store.state.call;
+            if (live.muted || (live.onHold && !live.pttActive)) return;
+            const pushToTalk = Boolean(live.onHold && live.pttActive);
             if (seg.isPartial) {
               if (partialInFlightRef.current) return;
               partialInFlightRef.current = true;
@@ -15677,6 +16685,7 @@ window.__ModuleLoader__.load({
                 turnId: seg.turnId,
                 seq: seg.seq,
                 isPartial: true,
+                pushToTalk,
                 audioBase64: seg.audioBase64,
               }).catch(() => {}).finally(() => {
                 if (isCurrent()) partialInFlightRef.current = false;
@@ -15687,8 +16696,11 @@ window.__ModuleLoader__.load({
               turnId: seg.turnId,
               seq: seg.seq,
               isPartial: false,
+              pushToTalk,
               audioBase64: seg.audioBase64,
-            }).catch(() => {});
+            }).then(result => {
+              if (result?.ok === false || result?.error) showAudioError();
+            }).catch(showAudioError);
           },
         });
         pipelineRef.current = pipeline;
@@ -15706,11 +16718,9 @@ window.__ModuleLoader__.load({
           if (!store.state.call.onHold) playback.playAmendmentChime();
         });
 
-        pipeline.start().then(() => {
-          if (!disposed) setMicUnavailable(false);
-        }).catch(() => {
-          if (!disposed) setMicUnavailable(true);
-        });
+        pipeline.setMuted(call.muted);
+        pipeline.setHold(call.onHold && !call.pttActive);
+        void pipeline.start().catch(() => {});
 
         return () => {
           disposed = true;
@@ -15720,8 +16730,9 @@ window.__ModuleLoader__.load({
           offCard();
           playbackRef.current = null;
           pipelineRef.current = null;
-          playback.dispose();
           void pipeline.dispose();
+          playback.dispose();
+          if (errorToastId && store.state.toast?.id === errorToastId) store.dismissToast();
         };
       }, [call.active, call.callId]);
 
@@ -15735,39 +16746,47 @@ window.__ModuleLoader__.load({
         pipelineRef.current?.setHold(holdEffective);
       }, [call.callId, call.muted, call.onHold, call.pttActive]);
 
-      // Push-to-Talk (Space) while on Hold
+      // Release PTT even when focus moves to an input or leaves the window.
       useEffect(() => {
-        if (!call.active || call.minimized || typeof window === 'undefined') return;
-        const isTypingTarget = (el) => {
-          const tag = el?.tagName?.toLowerCase();
-          return tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable;
+        if (!call.active || !call.callId || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
+        const press = e => {
+          const live = store.state.call;
+          const tag = e.target?.tagName?.toLowerCase();
+          if (e.code !== 'Space' || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
+            || ['input', 'textarea', 'select', 'button'].includes(tag) || e.target?.isContentEditable
+            || live.callId !== call.callId || !live.onHold || live.muted || live.pttActive) return;
+          e.preventDefault();
+          store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
+          pipelineRef.current?.setHold(false);
         };
-        const onKeyDown = (e) => {
-          if (e.code === 'Space' && !e.repeat && !isTypingTarget(e.target) && call.onHold) {
-            e.preventDefault();
-            store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
-          }
+        const release = e => {
+          const live = store.state.call;
+          if (live.callId !== call.callId || !live.pttActive || (e?.type === 'keyup' && e.code !== 'Space')) return;
+          if (e?.type === 'keyup') e.preventDefault();
+          // Only a deliberate Space release submits buffered speech. Blur and
+          // minimization discard unfinished audio and turn off capture.
+          pipelineRef.current?.setHold(live.onHold, { flush: e?.type === 'keyup' && !live.muted });
+          store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: false,
+            state: live.muted ? 'muted' : live.onHold ? 'hold' : 'listening' } }));
         };
-        const onKeyUp = (e) => {
-          if (e.code === 'Space' && !isTypingTarget(e.target) && call.onHold) {
-            e.preventDefault();
-            // Flush buffered Push-to-Talk speech BEFORE returning to hold so utterance is never dropped!
-            pipelineRef.current?.flushSegment?.();
-            store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: false, state: 'hold' } }));
-          }
-        };
-        window.addEventListener('keydown', onKeyDown);
-        window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('keydown', press);
+        window.addEventListener('keyup', release);
+        window.addEventListener('blur', release);
         return () => {
-          window.removeEventListener('keydown', onKeyDown);
-          window.removeEventListener('keyup', onKeyUp);
+          window.removeEventListener('keydown', press);
+          window.removeEventListener('keyup', release);
+          window.removeEventListener('blur', release);
+          release();
         };
-      }, [call.active, call.minimized, call.onHold]);
+      }, [call.active, call.callId, call.minimized, call.onHold, call.muted]);
 
       if (!call.active) return null;
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
-      const stateLabel = t(`call.state.${call.state || 'listening'}`);
+      const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
+      const stateLabel = inputOff && call.state === 'listening'
+        ? dotsText(t, 'Text only', 'Только текст')
+        : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
 
       // Minimized Floating Call Pill
@@ -15798,7 +16817,9 @@ window.__ModuleLoader__.load({
 
       const engines = (call.engines?.length ? call.engines : DEFAULT_TTS_ENGINES).map(e => ({
         ...e,
-        displayName: e.label || e.name || e.id,
+        displayName: e.id === 'browser-webspeech'
+          ? dotsText(t, 'System speech', 'Системная озвучка')
+          : (e.label || e.name || e.id),
         groupKey: e.location || e.group || 'cloud',
         ttfa: e.ttfaMs ?? e.latencyMs ?? null,
         billingTag: e.billing || ((e.location || e.group) === 'local' || (e.location || e.group) === 'browser' ? 'LOCAL' : (String(e.id).startsWith('gemini') ? 'SUB' : 'CASH')),
@@ -15806,6 +16827,12 @@ window.__ModuleLoader__.load({
       const cloudEngines = engines.filter(e => e.groupKey === 'cloud');
       const localEngines = engines.filter(e => e.groupKey === 'local');
       const browserEngines = engines.filter(e => e.groupKey === 'browser');
+      const selectVoice = async (engineId, voice) => {
+        const result = await store.sendCallControl('switch_voice', { engineId, ...(voice ? { voice } : {}) });
+        if (!result?.ok || call.callId !== store.state.call.callId) return;
+        // Changes are scoped to this Dot. Fleet defaults live in Settings.
+        setVoiceMenuOpen(false);
+      };
 
       const sendTyped = () => {
         if (!fallbackText.trim()) return;
@@ -15850,7 +16877,8 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'dots-hint' }, t('call.stackStt')),
                       h('code', { className: 'dots-inline-code' }, sttLabel),
                       h('span', { className: 'dots-hint' }, t('call.stackTts')),
-                      h('span', { style: { fontSize: 11.5, fontWeight: 500 } }, ttsShortLabel),
+                      h('span', { style: { fontSize: 11.5, fontWeight: 500, overflowWrap: 'anywhere' } },
+                        [ttsShortLabel, call.actualVoice !== 'system-default' && call.actualVoice].filter(Boolean).join(' · ')),
                       call.ttsFallbackFrom
                         ? h(Fragment, null,
                             h('span', { className: 'dots-hint' }, t('call.stackFallback')),
@@ -15882,8 +16910,12 @@ window.__ModuleLoader__.load({
         // High-DPI Retina Bioluminescent VoiceOrb
         h('div', { className: 'dots-call-orb-wrap' },
           h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
-          micUnavailable ? h('div', { className: 'dots-hint' }, t('call.micUnavailable')) : null,
-          call.onHold ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+          h(CallMicrophoneControl, {
+            t, mic,
+            onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
+            onRetry: () => void pipelineRef.current?.start({ restart: true }).catch(() => {}),
+          }),
+          call.onHold && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
 
         // Dual-Track Live Transcript
         h(CallTranscript, { call, store, t }),
@@ -15912,26 +16944,19 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dots-card-head' },
                   h('span', { className: 'dots-card-title' }, t('call.voiceEngine')),
                   h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => setVoiceMenuOpen(false) }, h(SmallIcon, { kind: 'close', size: 14 }))),
+                h(CallVoicePicker, { t, call, engine: ttsActiveMeta, onSelect: selectVoice }),
                 ...[
-                  { label: t('call.groupCloud'), list: cloudEngines },
-                  { label: t('call.groupLocal'), list: localEngines },
                   { label: t('call.groupBrowser'), list: browserEngines },
+                  { label: t('call.groupLocal'), list: localEngines },
+                  { label: t('call.groupCloud'), list: cloudEngines },
                 ].filter(g => g.list.length > 0).map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 3 } },
                   h('div', { className: 'dots-label' }, group.label),
                   ...group.list.map(eng => h('button', {
                     key: eng.id,
                     type: 'button',
                     className: `dots-engine-opt${call.ttsEngineId === eng.id ? ' is-selected' : ''}`,
-                    disabled: eng.configured === false && eng.groupKey !== 'browser',
-                    onClick: () => {
-                      // Keep client settings.defaultTtsEngineId synced with explicit user choice so next call preserves it!
-                      store.setState(prev => ({
-                        ...prev,
-                        settings: prev.settings ? { ...prev.settings, defaultTtsEngineId: eng.id } : prev.settings,
-                      }));
-                      void store.sendCallControl('switch_voice', { engineId: eng.id, ttsEngineId: eng.id });
-                      setVoiceMenuOpen(false);
-                    },
+                    disabled: !call.callId || (eng.configured === false && eng.groupKey !== 'browser'),
+                    onClick: () => void selectVoice(eng.id),
                   },
                     h('span', null, eng.displayName),
                     eng.configured === false && eng.groupKey !== 'browser'
@@ -15999,7 +17024,10 @@ window.__ModuleLoader__.load({
               className: `dots-dock-btn${call.onHold ? ' is-active' : ''}`,
               title: t('call.hold'),
               'aria-pressed': call.onHold,
-              onClick: () => void store.sendCallControl('hold'),
+              onClick: event => {
+                if (event.detail) event.currentTarget.blur();
+                void store.sendCallControl('hold');
+              },
             }, h(SmallIcon, { kind: 'pause', size: 14 }), h('span', { style: { fontSize: 11 } }, 'PTT')),
 
             h('button', {
@@ -16063,12 +17091,15 @@ window.__ModuleLoader__.load({
       ];
 
       const getPreview = (bot) => {
+        if (snap.botActivityByBot?.[bot.id]) {
+          return { text: dotsProgressLabel(snap.botActivityByBot[bot.id], bot.name, t), ts: null, active: true };
+        }
         const msgs = snap.chatMessagesByBot[bot.id] ?? [];
         const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
         if (lastMsg) {
           const txt = lastMsg.role === 'call_summary'
-            ? `📞 ${formatDurationSec(lastMsg.callMeta?.durationSec ?? 0)} · ${lastMsg.callMeta?.summary || t('panel.callLabel')}`
-            : String(lastMsg.text ?? '').replace(/\s+/g, ' ').trim();
+            ? `${formatDurationSec(lastMsg.callMeta?.durationSec ?? 0)} · ${lastMsg.callMeta?.summary || t('panel.callLabel')}`
+            : formatPinnedMessageExcerpt(lastMsg, t);
           return { text: txt.slice(0, 68), ts: lastMsg.createdAt };
         }
         const lastDeliv = snap.deliveries.find(d => d.botId === bot.id);
@@ -16117,13 +17148,13 @@ window.__ModuleLoader__.load({
             h('span', null, f.label),
             f.badge > 0 ? h('span', { className: 'dots-folder-badge' }, String(f.badge)) : null))),
 
-        snap.chatFolder !== 'fleet'
+        snap.chatFolder !== 'fleet' && (allBots.length > 4 || query)
           ? h('div', { className: 'dots-rpanel-search' },
               h(SmallIcon, { kind: 'search', size: 13 }),
               h('input', {
                 type: 'search',
                 className: 'dots-rpanel-search-input',
-                placeholder: t('panel.searchPlaceholder'),
+                placeholder: t('panel.searchPlaceholder'), 'aria-label': t('panel.searchPlaceholder'),
                 value: query,
                 onChange: e => setQuery(e.target.value),
               }))
@@ -16155,46 +17186,62 @@ window.__ModuleLoader__.load({
                     snap.globalPaused ? t('sidebar.resumeAll') : t('sidebar.pauseAll')),
                 h(AuthVaultPanel, { store, snap, t }))
             : h('div', { className: 'dots-chat-list' },
+                !filteredBots.length
+                  ? h('div', { className: 'dots-empty', role: 'status' },
+                      query ? dotsText(t, 'No matching chats', 'Таких чатов нет') : dotsText(t, 'No active chats', 'Нет активных чатов'))
+                  : null,
                 ...filteredBots.map((b) => {
                   const isSel = snap.activeView === 'bot' && snap.selectedBotId === b.id;
                   const isPaused = snap.globalPaused || b.status === 'paused' || snap.pausedBots.includes(b.id);
                   const unread = snap.deliveries.filter(d => d.botId === b.id && !d.userReaction).length + (b.pendingApprovals || 0);
                   const preview = getPreview(b);
-                  return h('div', {
-                    key: b.id,
+                  return h('button', {
+                    key: b.id, type: 'button', 'aria-current': isSel ? 'true' : undefined,
                     className: `dots-chat-row-item${isSel ? ' is-selected' : ''}`,
-                    role: 'button',
-                    tabIndex: 0,
                     onClick: () => store.selectBot(b.id),
-                    onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); store.selectBot(b.id); } },
                   },
-                    h('div', { className: 'dots-chat-row-avatar-wrap' },
-                      h(BotMascotAvatar, { bot: b, size: 38 }),
-                      h('span', { className: `dots-avatar-presence${isPaused ? ' is-paused' : ' is-live'}` })),
-                    h('div', { className: 'dots-chat-row-body' },
-                      h('div', { className: 'dots-chat-row-top' },
+                    h('span', { className: 'dots-chat-row-avatar-wrap' },
+                      h(BotMascotAvatar, { bot: snap.botDetailsById[b.id]?.manifest || b, size: 38 })),
+                    h('span', { className: 'dots-chat-row-body' },
+                      h('span', { className: 'dots-chat-row-top' },
                         h('span', { className: 'dots-chat-row-name' }, b.name),
                         preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts)) : null),
-                      h('div', { className: 'dots-chat-row-bottom' },
-                        h('span', { className: 'dots-chat-row-preview' }, preview.text),
-                        unread > 0 ? h('span', { className: 'dots-unread-pill' }, String(unread)) : null)),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-bare-icon dots-row-call-hover',
-                      title: t('actions.call'),
-                      'aria-label': t('actions.call'),
-                      onClick: (e) => {
-                        e.stopPropagation();
-                        void store.startCall(b.id, { botName: b.name, botEmoji: b.emojiOrIcon || '✦' });
-                      },
-                    }, h(SmallIcon, { kind: 'phone', size: 14 })));
+                      h('span', { className: 'dots-chat-row-bottom' },
+                        h('span', { className: 'dots-chat-row-preview' + (preview.active ? ' is-working' : '') },
+                          isPaused ? t('status.paused') : preview.text),
+                        unread > 0 ? h('span', { className: 'dots-unread-pill' }, String(unread)) : null)));
                 }))),
       );
     }
 
     function DotsStudioPage({ store, t }) {
       const snap = useStore(store);
-      const dragRef = useRef(null);
+      t = resolveDotsTranslator(store, t);
+      const rootRef = useRef(null);
+      const stopDragging = useRef(null);
+      // The DSH workspace can be narrow even on a wide monitor. Let the
+      // conversation keep the full width and open navigation as a drawer.
+      useEffect(() => {
+        if (!rootRef.current || typeof ResizeObserver !== 'function') return;
+        const observer = new ResizeObserver(entries => {
+          const width = entries[0]?.contentRect.width;
+          if (!width) return;
+          const compact = width < 740;
+          if (store.state.compactStudio === compact) return;
+          store.setState({ compactStudio: compact, rightPanelOpen: compact ? false : readStoredPref('dsh.dots.rightPanelOpen', true) !== false });
+        });
+        observer.observe(rootRef.current);
+        return () => { observer.disconnect(); stopDragging.current?.(); };
+      }, [store]);
+      useEffect(() => {
+        if (!snap.compactStudio || !snap.rightPanelOpen || typeof document === 'undefined') return;
+        const dismiss = e => {
+          if (e.key === 'Escape' && !e.defaultPrevented && !store.state.newBotModalOpen
+              && !document.querySelector?.('dialog[open]')) store.setRightPanelOpen(false);
+        };
+        document.addEventListener('keydown', dismiss);
+        return () => document.removeEventListener('keydown', dismiss);
+      }, [store, snap.compactStudio, snap.rightPanelOpen]);
 
       const liveBots = useMemo(
         () => snap.bots.filter(b => b.status !== 'archived'),
@@ -16215,17 +17262,18 @@ window.__ModuleLoader__.load({
         e.preventDefault();
         const startX = e.clientX;
         const startWidth = snap.rightPanelWidth || 336;
-        dragRef.current = { startX, startWidth };
+        stopDragging.current?.();
 
         const onMove = (ev) => {
           const delta = startX - ev.clientX;
           store.setRightPanelWidth(startWidth + delta);
         };
         const onUp = () => {
-          dragRef.current = null;
+          stopDragging.current = null;
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
         };
+        stopDragging.current = onUp;
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
       };
@@ -16239,8 +17287,8 @@ window.__ModuleLoader__.load({
       // Loading screen before initial baseline/loadAll finishes
       if (!snap.loaded && snap.loading && liveBots.length === 0) {
         return h('div', {
-          className: 'dots-root dots-studio-v2',
-          'data-dots-theme': theme,
+          ref: rootRef, className: 'dots-root dots-studio-v2',
+          'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
           h('main', { className: 'dots-main', style: { alignItems: 'center', justifyContent: 'center', gap: 12 } },
@@ -16251,8 +17299,8 @@ window.__ModuleLoader__.load({
       // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
       if (liveBots.length === 0 && (snap.loaded || !snap.loading)) {
         return h('div', {
-          className: 'dots-root dots-studio-v2',
-          'data-dots-theme': theme,
+          ref: rootRef, className: 'dots-root dots-studio-v2',
+          'data-dots-theme': theme, lang: detectLocaleLang(t),
           style: fontStyle,
         },
           h('main', { className: 'dots-main' },
@@ -16261,8 +17309,8 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', {
-        className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}`,
-        'data-dots-theme': theme,
+        ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
+        'data-dots-theme': theme, lang: detectLocaleLang(t),
         style: rootStyle,
       },
         // Main Left Workspace: Active Chat Canvas OR Selected Global View (SINGLE 52px topbar!)
@@ -16287,12 +17335,23 @@ window.__ModuleLoader__.load({
           snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
+        snap.rightPanelOpen && snap.compactStudio
+          ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'),
+              onClick: () => store.setRightPanelOpen(false) }) : null,
         snap.rightPanelOpen
           ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
               h('div', {
                 className: 'dots-rpanel-resizer',
                 role: 'separator',
-                'aria-orientation': 'vertical',
+                'aria-orientation': 'vertical', tabIndex: 0,
+                'aria-label': dotsText(t, 'Panel width', 'Ширина панели'),
+                'aria-valuemin': 268, 'aria-valuemax': 560, 'aria-valuenow': snap.rightPanelWidth || 336,
+                onKeyDown: e => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  const sizes = { Home: 268, End: 560, ArrowLeft: snap.rightPanelWidth + 16, ArrowRight: snap.rightPanelWidth - 16 };
+                  store.setRightPanelWidth(sizes[e.key]);
+                },
                 onMouseDown: onResizeStart,
               }),
               snap.rightPanelMode === 'call_detail' && snap.activeCallDetailId
@@ -16306,100 +17365,120 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // -------------------------------------------------------------------------
-    // Native Plugin Settings, Toast & Cordis Mount
-    // -------------------------------------------------------------------------
-
+    // Native plugin preferences. Keep edits separate from live settings. A refresh
+    // (including a background spending update) must not overwrite unfinished input.
     function DotsSettingsPage({ store, t, view }) {
       const snap = useStore(store);
-      const [draft, setDraft] = useState(() => structuredClone(snap.settings));
+      t = resolveDotsTranslator(store, t);
+      const [changes, setChanges] = useState({});
+      const [integrationChanges, setIntegrationChanges] = useState({});
+      const [catalogInput, setCatalogInput] = useState(null);
       const [saving, setSaving] = useState(false);
       const [switchingModel, setSwitchingModel] = useState(false);
-      const [catalogText, setCatalogText] = useState(() => JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
-      const [catalogError, setCatalogError] = useState('');
       const [resetArmed, setResetArmed] = useState(false);
       const [resetting, setResetting] = useState(false);
-      const baselineRef = useRef(snap.settings ?? null);
-
+      const [changingVisibility, setChangingVisibility] = useState(false);
+      const [sitesOpen, setSitesOpen] = useState(false);
+      useEffect(() => () => store.setPreviewAppearance(null), [store]);
       useEffect(() => {
-        if (!snap.settings) return;
-        const previousBaseline = baselineRef.current;
-        baselineRef.current = snap.settings;
-        setDraft(prev => {
-          if (!prev) return structuredClone(snap.settings);
-          const dirty = JSON.stringify(prev) !== JSON.stringify(previousBaseline);
-          return dirty ? prev : structuredClone(snap.settings);
-        });
-        setCatalogText(JSON.stringify(snap.settings?.integrations?.models?.catalog ?? [], null, 2));
-        setCatalogError('');
-      }, [snap.settings?.revision]);
-
-      useEffect(() => () => {
-        store.setPreviewAppearance(null);
-      }, [store]);
+        if (view !== 'summary') void store.loadRouting().catch(() => {});
+      }, [store, view]);
 
       if (view === 'summary') return h('span', null, t('settings.sub'));
-      if (!draft) return null;
+      if (!snap.settings) return null;
+      const draft = { ...snap.settings, ...changes };
+      const integrations = snap.settings.integrations ?? {};
+      const catalogText = catalogInput ?? JSON.stringify(integrations.models?.catalog ?? [], null, 2);
+      let catalogError = '';
+      let catalog;
+      if (catalogInput !== null) {
+        try {
+          catalog = JSON.parse(catalogText.trim() || '[]');
+          if (!Array.isArray(catalog)) catalogError = t('settings.catalogArray');
+          else if (catalog.some(entry => !String(entry?.provider ?? '').trim() || !String(entry?.id ?? entry?.model ?? '').trim())) {
+            catalogError = t('settings.catalogEntry');
+          }
+        } catch {
+          catalogError = t('settings.catalogInvalid');
+        }
+      }
 
-      const isDirty = JSON.stringify(draft) !== JSON.stringify(snap.settings);
+      const isDirty = catalogInput !== null || Object.keys(integrationChanges).length > 0
+        || Object.keys(changes).some(key => changes[key] !== snap.settings[key]);
+      const discard = () => {
+        setChanges({});
+        setIntegrationChanges({});
+        setCatalogInput(null);
+        store.setPreviewAppearance(null);
+      };
+      const showError = err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
       const save = async () => {
+        if (catalogError || saving || changingVisibility || !isDirty) return;
+        const patch = { ...changes };
+        if (catalogInput !== null || Object.keys(integrationChanges).length) {
+          // The server replaces integration overrides as one unit. Merge edits
+          // into the latest effective values, including fields hidden in details.
+          patch.integrations = structuredClone(integrations);
+          for (const [section, entries] of Object.entries(integrationChanges)) {
+            const target = patch.integrations[section] ??= {};
+            for (const [key, { value, list }] of Object.entries(entries)) {
+              target[key] = list ? value.split(',').map(s => s.trim()).filter(Boolean) : value;
+            }
+          }
+          if (catalogInput !== null) (patch.integrations.models ??= {}).catalog = catalog;
+        }
         setSaving(true);
         try {
-          await store.saveSettings(draft);
+          await store.saveSettings(patch);
+          discard();
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          showError(err);
         } finally {
           setSaving(false);
         }
       };
 
-      const targetBot = snap.bots.find(b => b.role === 'chief_meta') ?? snap.bots.find(b => b.id === PRIME_BOT_ID) ?? snap.bots[0] ?? null;
+      const targetBot = snap.bots.find(b => b.role === 'chief_meta') ?? snap.bots.find(b => b.id === PRIME_BOT_ID) ?? snap.bots[0];
       const targetBotId = targetBot?.id ?? PRIME_BOT_ID;
-      const botManifest = (targetBotId && snap.botDetailsById[targetBotId]?.manifest) ?? targetBot ?? null;
-      const primeRouting = botManifest?.modelRouting ?? {};
-      const currentChatModel = primeRouting.pinnedRoute
-        ? `${primeRouting.pinnedRoute.provider}/${primeRouting.pinnedRoute.model}`
-        : 'auto';
-
-      const applyChatModel = async (nextRoute) => {
+      const botManifest = snap.botDetailsById[targetBotId]?.manifest ?? targetBot;
+      const pinned = botManifest?.modelRouting?.pinnedRoute;
+      const routeId = r => r.provider + '/' + r.model;
+      const currentChatModel = pinned ? routeId(pinned) : 'auto';
+      const routes = Array.isArray(snap.routing?.routes) ? snap.routing.routes : [];
+      const applyChatModel = async (value) => {
         if (!targetBot) return;
         setSwitchingModel(true);
         try {
-          if (nextRoute === 'auto') {
-            await store.switchRouting({
-              botId: targetBotId,
-              action: 'set_policy',
-              policy: draft.billingPolicy || 'subscription_first',
-            });
-          } else {
-            const parsed = parseRouteString(nextRoute);
-            await store.switchRouting({
-              botId: targetBotId,
-              action: 'pin',
-              target: { provider: parsed.provider, model: parsed.model, reasoningEffort: 'high' },
-            });
-          }
+          const { provider, model } = value === 'auto' ? {} : parseRouteString(value);
+          await store.switchRouting(value === 'auto'
+            ? { botId: targetBotId, action: 'set_policy', policy: snap.settings.billingPolicy || 'subscription_first' }
+            : { botId: targetBotId, action: 'pin', target: { provider, model } });
           await store.loadBotRuntime(targetBotId);
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          showError(err);
         } finally {
           setSwitchingModel(false);
         }
       };
-
-      const applyLivePref = (patch) => {
-        setDraft(d => ({ ...d, ...patch }));
-        store.setPreviewAppearance(patch);
+      const changeVisibility = async dotsEnabled => {
+        setChangingVisibility(true);
+        try {
+          await store.saveSettings({ dotsEnabled });
+        } catch (err) {
+          showError(err);
+        } finally {
+          setChangingVisibility(false);
+        }
       };
-
       const handleReset = async () => {
         if (!resetArmed) { setResetArmed(true); return; }
         setResetArmed(false);
         setResetting(true);
         try {
           await store.resetToOnboarding();
+          discard();
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          showError(err);
         } finally {
           setResetting(false);
         }
@@ -16407,359 +17486,178 @@ window.__ModuleLoader__.load({
 
       const { theme, fontStyle } = applyDotsAppearanceStyle(draft);
       const engines = snap.call.engines?.length ? snap.call.engines : DEFAULT_TTS_ENGINES;
-      const routes = Array.isArray(snap.routing?.routes) ? snap.routing.routes : [];
-      const routeId = (r) => `${r.provider}/${r.model}`;
-      const currentIntegrations = draft.integrations ?? {};
-      const integrationValue = (section, key, fallback = '') => {
-        const v = currentIntegrations?.[section]?.[key];
-        return v === undefined || v === null ? fallback : v;
+      const change = patch => setChanges(prev => ({ ...prev, ...patch }));
+      const preview = patch => {
+        change(patch);
+        store.setPreviewAppearance(patch);
       };
-      const setIntegration = (section, key, value) => setDraft(d => ({
-        ...d,
-        integrations: {
-          ...(d.integrations ?? {}),
-          [section]: {
-            ...((d.integrations ?? {})[section] ?? {}),
-            [key]: value,
-          },
-        },
+      const editIntegration = (section, key, value, list = false) => setIntegrationChanges(prev => ({
+        ...prev, [section]: { ...prev[section], [key]: { value, list } },
       }));
-      const listIntegrationValue = (section, key) => {
-        const v = currentIntegrations?.[section]?.[key];
-        return Array.isArray(v) ? v.join(', ') : '';
+      const hint = key => h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: t(key), t }));
+      const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
+      const field = (label, ...children) => h('div', { className: 'dots-field' },
+        h('span', { className: 'dots-label' }, t(label)), ...children);
+      const section = (title, ...children) => h('section', { className: 'dots-card' },
+        h('h3', { className: 'dots-card-title' }, t(title)), ...children);
+      const details = (title, ...children) => h('details', { className: 'dots-details' },
+        h('summary', null, t(title)), h('div', { className: 'dots-details-body' }, ...children));
+      const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row' },
+        h('div', null, t(label), description && hint(description)),
+        h(Switch, { checked, label: t(label), onChange, disabled: disabled || saving }));
+      const input = (label, value, onChange, props = {}) => field(label, h('input', {
+        className: 'dots-input', 'aria-label': t(label), value, onChange: e => onChange(e.target.value), ...props,
+      }));
+      const select = (label, value, onChange, options, disabled = false) => field(label, h('select', {
+        className: 'dots-select', 'aria-label': t(label), value, disabled, onChange: e => onChange(e.target.value),
+      }, ...options));
+      const integration = (section, key, label, placeholder = '', list = false) => {
+        const original = integrations[section]?.[key];
+        const value = integrationChanges[section]?.[key]?.value ?? (Array.isArray(original) ? original.join(', ') : original ?? '');
+        return input(label, value, v => editIntegration(section, key, v, list), {
+          placeholder: placeholder || (list ? t('settings.commaListPlaceholder') : ''),
+        });
       };
-      const setIntegrationList = (section, key, raw) => setIntegration(
-        section,
-        key,
-        String(raw ?? '').split(',').map(x => x.trim()).filter(Boolean),
-      );
-      const applySystemTimezone = () => {
-        try {
-          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-          if (tz) setDraft(d => ({ ...d, defaultTimezone: tz }));
-        } catch {}
-      };
+      const limit = (label, key, fallback) => input(label, draft[key] ?? fallback,
+        value => change({ [key]: Math.max(0, Number(value) || 0) }), { type: 'number', min: 0, step: 0.01 });
+      const brain = (label, key) => input(label, draft[key] || '', value => change({ [key]: value }),
+        { list: 'dots-voice-routes', placeholder: t('settings.autoModelsPlaceholder') });
+      const systemTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const quiet = draft.quietHoursEnabled !== false;
+      const busy = saving || resetting || changingVisibility;
+      const tts = draft.defaultTtsEngineId || 'browser-webspeech';
 
-      return h('div', { className: 'dots-settings', 'data-dots-theme': theme, style: fontStyle },
-        // 1. Appearance, Sidebar Toggle, Text Size, Brevity & 5 Ambient Themes
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'palette', size: 15 }), t('settings.appearanceSection')),
-          h('div', { className: 'dots-toggle-row' },
-            h('div', null,
-              h('div', { style: { fontWeight: 500 } }, t('settings.dotsEnabled')),
-              h('div', { className: 'dots-hint' }, t('settings.dotsEnabledHint'))),
-            h(Switch, {
-              checked: draft.dotsEnabled !== false,
-              label: t('settings.dotsEnabled'),
-              onChange: async (dotsEnabled) => {
-                setDraft(d => ({ ...d, dotsEnabled }));
-                store.setSettingsLocal({ dotsEnabled });
-                try {
-                  await store.saveSettings({ dotsEnabled });
-                } catch (err) {
-                  store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-                }
-              },
+      return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
+        h('fieldset', { disabled: saving || resetting, className: 'dots-settings-group',
+          style: { display: 'flex', flexDirection: 'column', minWidth: 0, padding: 0, margin: 0, border: 0, gap: 12 } },
+          section('settings.appearanceSection',
+            toggle('settings.dotsEnabled', draft.dotsEnabled !== false, changeVisibility, 'settings.dotsEnabledHint', changingVisibility),
+            h(DotsLanguagePicker, { store, t }),
+            field('settings.ambientTheme', h(AmbientThemePicker, {
+              value: draft.uiTheme || draft.ambientTheme || 'abyssal_whale', onChange: uiTheme => preview({ uiTheme }), t,
             })),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.fontSize')),
-            h(Segmented, {
+            field('settings.fontSize', h(Segmented, {
+              label: t('settings.fontSize'),
               value: String(draft.chatFontSize ?? draft.fontSizePreset ?? 'auto'),
-              options: FONT_SIZE_PRESETS.map(p => ({ value: p, label: p === 'auto' ? t('settings.fontSizeAuto') : `${p}px` })),
-              onChange: (val) => applyLivePref({ chatFontSize: val === 'auto' ? 'auto' : Number(val), fontSizePreset: val }),
+              options: FONT_SIZE_PRESETS.map(p => ({ value: p, label: p === 'auto' ? t('settings.fontSizeAuto') : p })),
+              onChange: val => preview({ chatFontSize: val === 'auto' ? 'auto' : Number(val) }),
             })),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.defaultBrevity')),
-            h(Segmented, {
+            field('settings.defaultBrevity', h(Segmented, {
+              label: t('settings.defaultBrevity'),
               value: draft.responseBrevity || draft.defaultBrevity || 'concise',
               options: [
                 { value: 'concise', label: t('onboard.brevityConcise') },
                 { value: 'balanced', label: t('onboard.brevityBalanced') },
                 { value: 'detailed', label: t('onboard.brevityDetailed') },
               ],
-              onChange: val => applyLivePref({ responseBrevity: val, defaultBrevity: val }),
+              onChange: responseBrevity => change({ responseBrevity }),
             })),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.ambientTheme')),
-            h(AmbientThemePicker, {
-              value: draft.uiTheme || draft.ambientTheme || 'abyssal_whale',
-              onChange: val => applyLivePref({ uiTheme: val, ambientTheme: val }),
-              t,
+            field('settings.defaultTone', h(Segmented, {
+              label: t('settings.defaultTone'),
+              value: draft.responseTone || draft.defaultTone || 'warm',
+              options: TONE_MODES.map(mode => ({ value: mode, label: t(`onboard.tone${mode.charAt(0).toUpperCase()}${mode.slice(1)}`) })),
+              onChange: responseTone => change({ responseTone }),
             }))),
-
-        // 2. Models (Chat + Voice Fast/Deep + Billing) — Primary & Minimal
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, h(DotsGlyph, { size: 15 }), t('settings.modelsSection')),
-          h('div', { className: 'dots-grid-2' },
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('settings.defaultChatModel')),
-              h('select', {
-                className: 'dots-select',
-                value: currentChatModel,
-                disabled: switchingModel,
-                'aria-label': t('settings.defaultChatModel'),
-                onChange: e => void applyChatModel(e.target.value),
-              },
-                h('option', { value: 'auto' }, t('config.autoRoute')),
-                ...(currentChatModel !== 'auto' && !routes.some(r => routeId(r) === currentChatModel)
-                  ? [h('option', { key: currentChatModel, value: currentChatModel }, currentChatModel)]
-                  : []),
-                ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) }, `${o.label || o.model} · ${o.billing || 'AUTO'}`)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('config.billingPolicy')),
-              h('select', {
-                className: 'dots-select',
-                value: draft.billingPolicy || 'subscription_first',
-                onChange: e => setDraft(d => ({ ...d, billingPolicy: e.target.value })),
-              }, ...BILLING_POLICIES.map(bp => h('option', { key: bp, value: bp }, t(`billing.${bp}`)))))),
-          h('div', { className: 'dots-grid-2' },
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('settings.defaultFastBrain')),
-              h('input', {
-                className: 'dots-input',
-                list: 'dots-route-options-fast',
-                value: draft.defaultFastBrain || '',
-                placeholder: t('settings.autoModelsPlaceholder'),
-                onChange: e => setDraft(d => ({ ...d, defaultFastBrain: e.target.value })),
-              }),
-              h('datalist', { id: 'dots-route-options-fast' },
-                ...routes.map(o => h('option', { key: `fast_${routeId(o)}`, value: routeId(o) }, o.label || o.model)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('settings.defaultDeepBrain')),
-              h('input', {
-                className: 'dots-input',
-                list: 'dots-route-options-deep',
-                value: draft.defaultDeepBrain || '',
-                placeholder: t('settings.autoModelsPlaceholder'),
-                onChange: e => setDraft(d => ({ ...d, defaultDeepBrain: e.target.value })),
-              }),
-              h('datalist', { id: 'dots-route-options-deep' },
-                ...routes.map(o => h('option', { key: `deep_${routeId(o)}`, value: routeId(o) }, o.label || o.model))))),
-          h('div', { className: 'dots-hint' }, t('settings.modelRoutesHint'))),
-
-        // 2. Voice & TTS
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, t('settings.voiceSection')),
-          h('div', { className: 'dots-field' },
-            h('span', { className: 'dots-label' }, t('settings.defaultTts')),
-            h('select', {
-              className: 'dots-select',
-              value: draft.defaultTtsEngineId || 'browser-webspeech',
-              onChange: e => setDraft(d => ({ ...d, defaultTtsEngineId: e.target.value })),
-            }, ...engines.map((eng) => {
-              const ready = eng.configured !== false || eng.location === 'browser';
-              const tag = ready ? (eng.location === 'local' ? '✓ Local' : (eng.location === 'browser' ? 'OS' : '✓ Cloud')) : t('panel.ttsNotReady');
-              return h('option', { key: eng.id, value: eng.id }, `${eng.label || eng.name || eng.id} · ${tag}`);
-            }))),
-          h('div', { className: 'dots-toggle-row' },
-            h('span', null, t('settings.autoDeepDefault')),
-            h(Switch, {
-              checked: draft.autoDeepDefault !== false,
-              label: t('settings.autoDeepDefault'),
-              onChange: autoDeepDefault => setDraft(d => ({ ...d, autoDeepDefault })),
-            }))),
-
-        // 3. Quiet Hours & CashGuard (Compact)
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, t('settings.quietAndLimitsSection')),
-          h('div', { className: 'dots-toggle-row' },
-            h('span', null, t('config.quietHours')),
-            h(Switch, {
-              checked: draft.quietHoursEnabled !== false,
-              label: t('config.quietHours'),
-              onChange: quietHoursEnabled => setDraft(d => ({ ...d, quietHoursEnabled })),
-            })),
-          draft.quietHoursEnabled !== false
-            ? h('div', { className: 'dots-grid-3' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('config.quietStart')),
-                  h('input', { type: 'time', className: 'dots-input', value: draft.quietHoursStart || '23:00', onChange: e => setDraft(d => ({ ...d, quietHoursStart: e.target.value })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('config.quietEnd')),
-                  h('input', { type: 'time', className: 'dots-input', value: draft.quietHoursEnd || '08:00', onChange: e => setDraft(d => ({ ...d, quietHoursEnd: e.target.value })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.timezone')),
-                  h('input', { type: 'text', className: 'dots-input', value: draft.defaultTimezone || 'UTC', placeholder: 'UTC', onChange: e => setDraft(d => ({ ...d, defaultTimezone: e.target.value })) }),
-                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 } },
-                    h('span', { className: 'dots-hint' }, t('settings.timezoneHint')),
-                    h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost', onClick: applySystemTimezone }, t('settings.useSystemTimezone')))))
-            : null,
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.billingSection')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.softCapUsd')),
-                  h('input', { type: 'number', min: 0, step: 0.25, className: 'dots-input', value: draft.globalSoftCapDailyUsd ?? 1.0, onChange: e => setDraft(d => ({ ...d, globalSoftCapDailyUsd: Number(e.target.value) || 0 })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.hardCapUsd')),
-                  h('input', { type: 'number', min: 0, step: 0.5, className: 'dots-input', value: draft.globalMaxUsdPerDay ?? 5.0, onChange: e => setDraft(d => ({ ...d, globalMaxUsdPerDay: Number(e.target.value) || 0 })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.monthlyCapUsd')),
-                  h('input', { type: 'number', min: 0, step: 5, className: 'dots-input', value: draft.globalMaxUsdPerMonth ?? 150.0, onChange: e => setDraft(d => ({ ...d, globalMaxUsdPerMonth: Number(e.target.value) || 0 })) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.perTurnConfirmUsd')),
-                  h('input', { type: 'number', min: 0, step: 0.1, className: 'dots-input', value: draft.perTurnConfirmUsd ?? 0.5, onChange: e => setDraft(d => ({ ...d, perTurnConfirmUsd: Number(e.target.value) || 0 })) }))),
-              h('div', { className: 'dots-toggle-row' },
-                h('span', null, t('settings.allowUrgent')),
-                h(Switch, {
-                  checked: Boolean(draft.allowUrgentBreakthrough),
-                  label: t('settings.allowUrgent'),
-                  onChange: allowUrgentBreakthrough => setDraft(d => ({ ...d, allowUrgentBreakthrough })),
-                }))))),
-
-        // Integrations & Instance (all user-specific wiring is configured here, never in source)
-        h('section', { className: 'dots-card' },
-          h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'key', size: 15 }), t('settings.integrationsSection')),
-          h('div', { className: 'dots-hint' }, t('settings.integrationsHint')),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationIdentity')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.instanceName')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'instanceName'), onChange: e => setIntegration('identity', 'instanceName', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.nodeId')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'nodeId'), placeholder: t('settings.nodeIdPlaceholder'), onChange: e => setIntegration('identity', 'nodeId', e.target.value) }))),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.cloudBridgeUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'cloudBridgeUrl'), placeholder: 'http://127.0.0.1:3849', onChange: e => setIntegration('identity', 'cloudBridgeUrl', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.cloudEndpoint')),
-                  h('input', { className: 'dots-input', value: integrationValue('identity', 'cloudEndpoint'), placeholder: t('settings.optionalPlaceholder'), onChange: e => setIntegration('identity', 'cloudEndpoint', e.target.value) }))),
+          section('settings.modelsSection',
+            row(
+              select('settings.defaultChatModel', currentChatModel, applyChatModel, [
+                h('option', { key: 'auto', value: 'auto' }, t('config.autoRoute')),
+                currentChatModel !== 'auto' && !routes.some(r => routeId(r) === currentChatModel)
+                  ? h('option', { key: currentChatModel, value: currentChatModel }, currentChatModel) : null,
+                ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) },
+                  (o.label || o.model) + ' · ' + dotsBillingLabel(t, o.billing || 'AUTO'))),
+              ], switchingModel || !targetBot),
+              select('config.billingPolicy', draft.billingPolicy || 'subscription_first', billingPolicy => change({ billingPolicy }),
+                BILLING_POLICIES.map(bp => h('option', { key: bp, value: bp }, t('billing.' + bp))))),
+            hint('settings.modelHint'),
+            h(DotsResponsiveness, { routing: snap.routing, t }),
+            details('settings.billingSection',
+              row(limit('settings.softCapUsd', 'globalSoftCapDailyUsd', 1), limit('settings.hardCapUsd', 'globalMaxUsdPerDay', 5)),
+              row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
+          section('settings.voiceSection',
+            select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
+              engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
+              ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
+            ]),
+            typeof CallMicrophonePreference === 'function' ? h(CallMicrophonePreference, { t }) : null,
+            toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
+            details('settings.voiceModels',
+              row(brain('settings.defaultFastBrain', 'defaultFastBrain'), brain('settings.defaultDeepBrain', 'defaultDeepBrain')),
+              h('datalist', { id: 'dots-voice-routes' },
+                ...routes.map(o => h('option', { key: routeId(o), value: routeId(o) }, o.label || o.model))),
+              hint('settings.modelRoutesHint'))),
+          section('settings.quietSection',
+            toggle('config.quietHours', quiet, quietHoursEnabled => change({ quietHoursEnabled })),
+            quiet && row(
+              input('config.quietStart', draft.quietHoursStart || '23:00', quietHoursStart => change({ quietHoursStart }), { type: 'time' }),
+              input('config.quietEnd', draft.quietHoursEnd || '08:00', quietHoursEnd => change({ quietHoursEnd }), { type: 'time' })),
+            quiet && toggle('settings.allowUrgent', Boolean(draft.allowUrgentBreakthrough), allowUrgentBreakthrough => change({ allowUrgentBreakthrough })),
+            row(input('settings.timezone', draft.defaultTimezone ?? 'UTC', defaultTimezone => change({ defaultTimezone }), { placeholder: 'UTC' }),
               h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.workspaceRoots')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'workspaceRoots'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('identity', 'workspaceRoots', e.target.value) })),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.shellAllowlist')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('identity', 'shellAllowlist'), placeholder: 'git, ls, node, npm', onChange: e => setIntegrationList('identity', 'shellAllowlist', e.target.value) })),
-              h('div', { className: 'dots-hint' }, t('settings.dataDirHostOnly')))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationBrowser')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.cdpUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'cdpUrl'), placeholder: t('settings.cdpUrlPlaceholder'), onChange: e => setIntegration('browser', 'cdpUrl', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.agentChromeBin')),
-                  h('input', { className: 'dots-input', value: integrationValue('browser', 'agentChromeBin'), placeholder: t('settings.agentChromePlaceholder'), onChange: e => setIntegration('browser', 'agentChromeBin', e.target.value) }))))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationLms')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-toggle-row' },
-                h('span', null, t('settings.lmsEnabled')),
-                h(Switch, { checked: Boolean(integrationValue('lms', 'enabled', false)), label: t('settings.lmsEnabled'), onChange: v => setIntegration('lms', 'enabled', Boolean(v)) })),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsDomain')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'domain'), placeholder: 'lms.example.edu', onChange: e => setIntegration('lms', 'domain', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsLabel')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'label'), placeholder: 'University LMS', onChange: e => setIntegration('lms', 'label', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.lmsLoginUrl')),
-                h('input', { className: 'dots-input', value: integrationValue('lms', 'loginUrl'), placeholder: 'https://lms.example.edu/login', onChange: e => setIntegration('lms', 'loginUrl', e.target.value) })),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsScriptPath')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'scriptPath'), placeholder: '/path/to/lms-helper.py', onChange: e => setIntegration('lms', 'scriptPath', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsPythonBin')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'pythonBin', 'python3'), placeholder: 'python3', onChange: e => setIntegration('lms', 'pythonBin', e.target.value) }))),
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsStorageStatePath')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'storageStatePath'), placeholder: t('settings.optionalPlaceholder'), onChange: e => setIntegration('lms', 'storageStatePath', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.lmsCdpUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('lms', 'cdpUrl'), placeholder: t('settings.lmsCdpUrlPlaceholder'), onChange: e => setIntegration('lms', 'cdpUrl', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.lmsSsoHosts')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('lms', 'ssoAllowedHosts'), placeholder: 'sso.example.edu', onChange: e => setIntegrationList('lms', 'ssoAllowedHosts', e.target.value) })))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationMcp')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.mcpScopeServiceName')),
-                  h('input', { className: 'dots-input', value: integrationValue('mcp', 'scopeServiceName', 'localMcpScope'), placeholder: 'localMcpScope', onChange: e => setIntegration('mcp', 'scopeServiceName', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.mcpRouterConfigPath')),
-                  h('input', { className: 'dots-input', value: integrationValue('mcp', 'routerConfigPath'), placeholder: t('settings.optionalPlaceholder'), onChange: e => setIntegration('mcp', 'routerConfigPath', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.mcpDefaultServers')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('mcp', 'defaultServers'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('mcp', 'defaultServers', e.target.value) })),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.mcpExcludedServers')),
-                h('input', { className: 'dots-input', value: listIntegrationValue('mcp', 'excludedServers'), placeholder: t('settings.commaListPlaceholder'), onChange: e => setIntegrationList('mcp', 'excludedServers', e.target.value) })))),
-
-          h('details', { className: 'dots-details' },
-            h('summary', null, t('settings.integrationModels')),
-            h('div', { className: 'dots-details-body' },
-              h('div', { className: 'dots-grid-2' },
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.ollamaBaseUrl')),
-                  h('input', { className: 'dots-input', value: integrationValue('models', 'ollamaBaseUrl', 'http://127.0.0.1:11434'), placeholder: 'http://127.0.0.1:11434', onChange: e => setIntegration('models', 'ollamaBaseUrl', e.target.value) })),
-                h('div', { className: 'dots-field' },
-                  h('span', { className: 'dots-label' }, t('settings.sessionsCliPath')),
-                  h('input', { className: 'dots-input', value: integrationValue('sessions', 'cliPath'), placeholder: 'agent-sessions', onChange: e => setIntegration('sessions', 'cliPath', e.target.value) }))),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.ttsPythonPath')),
-                h('input', { className: 'dots-input', value: integrationValue('tts', 'pythonPath'), placeholder: 'python3', onChange: e => setIntegration('tts', 'pythonPath', e.target.value) })),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('settings.modelCatalog')),
+                hint('settings.timezoneHint'),
+                systemTimezone && h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost',
+                  onClick: () => change({ defaultTimezone: systemTimezone }) }, t('settings.useSystemTimezone'), ' · ', systemTimezone)))),
+          section('settings.integrationsSection',
+            hint('settings.integrationsHint'),
+            h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
+              h('summary', null, t('auth.vaultTitle')),
+              sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
+            details('settings.integrationBrowser',
+              hint('settings.browserHint'),
+              row(integration('browser', 'cdpUrl', 'settings.cdpUrl', t('settings.cdpUrlPlaceholder')),
+                integration('browser', 'agentChromeBin', 'settings.agentChromeBin', t('settings.agentChromePlaceholder')))),
+            details('settings.integrationIdentity',
+              row(integration('identity', 'instanceName', 'settings.instanceName'),
+                integration('identity', 'nodeId', 'settings.nodeId', t('settings.nodeIdPlaceholder'))),
+              row(integration('identity', 'cloudBridgeUrl', 'settings.cloudBridgeUrl', 'http://127.0.0.1:3849'),
+                integration('identity', 'cloudEndpoint', 'settings.cloudEndpoint', t('settings.optionalPlaceholder'))),
+              integration('identity', 'workspaceRoots', 'settings.workspaceRoots', '', true),
+              integration('identity', 'shellAllowlist', 'settings.shellAllowlist', 'git, ls, node, npm', true),
+              hint('settings.dataDirHostOnly')),
+            details('settings.integrationLms',
+              toggle('settings.lmsEnabled', integrationChanges.lms?.enabled?.value ?? Boolean(integrations.lms?.enabled),
+                value => editIntegration('lms', 'enabled', value)),
+              row(integration('lms', 'domain', 'settings.lmsDomain', 'lms.example.edu'),
+                integration('lms', 'label', 'settings.lmsLabel', t('settings.lmsExample'))),
+              integration('lms', 'loginUrl', 'settings.lmsLoginUrl', 'https://lms.example.edu/login'),
+              row(integration('lms', 'scriptPath', 'settings.lmsScriptPath', '/path/to/lms-helper.py'),
+                integration('lms', 'pythonBin', 'settings.lmsPythonBin', 'python3')),
+              row(integration('lms', 'storageStatePath', 'settings.lmsStorageStatePath', t('settings.optionalPlaceholder')),
+                integration('lms', 'cdpUrl', 'settings.lmsCdpUrl', t('settings.lmsCdpUrlPlaceholder'))),
+              integration('lms', 'ssoAllowedHosts', 'settings.lmsSsoHosts', 'sso.example.edu', true)),
+            details('settings.integrationMcp',
+              row(integration('mcp', 'scopeServiceName', 'settings.mcpScopeServiceName', 'localMcpScope'),
+                integration('mcp', 'routerConfigPath', 'settings.mcpRouterConfigPath', t('settings.optionalPlaceholder'))),
+              integration('mcp', 'defaultServers', 'settings.mcpDefaultServers', '', true),
+              integration('mcp', 'excludedServers', 'settings.mcpExcludedServers', '', true)),
+            details('settings.integrationModels',
+              row(integration('models', 'ollamaBaseUrl', 'settings.ollamaBaseUrl', 'http://127.0.0.1:11434'),
+                integration('sessions', 'cliPath', 'settings.sessionsCliPath', 'agent-sessions')),
+              integration('tts', 'pythonPath', 'settings.ttsPythonPath', 'python3'),
+              field('settings.modelCatalog',
                 h('textarea', {
-                  className: 'dots-input',
-                  rows: 4,
-                  style: { fontFamily: 'var(--dots-code-font)', fontSize: 11 },
-                  value: catalogText,
-                  placeholder: '[]',
-                  onChange: e => {
-                    const text = e.target.value;
-                    setCatalogText(text);
-                    if (!text.trim()) { setCatalogError(''); setIntegration('models', 'catalog', []); return; }
-                    try {
-                      const parsed = JSON.parse(text);
-                      if (!Array.isArray(parsed)) throw new Error('JSON array required');
-                      setCatalogError('');
-                      setIntegration('models', 'catalog', parsed);
-                    } catch (err) {
-                      setCatalogError(String(err?.message || err));
-                    }
-                  },
+                  className: 'dots-input', rows: 5, spellCheck: false, 'aria-label': t('settings.modelCatalog'),
+                  'aria-invalid': Boolean(catalogError), style: { fontFamily: 'var(--dots-code-font)' },
+                  value: catalogText, placeholder: '[]', onChange: e => setCatalogInput(e.target.value),
                 }),
-                catalogError ? h('div', { className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError) : null,
-                h('div', { className: 'dots-hint' }, t('settings.modelCatalogHint')))))),
-
-
-        // Reset Dots & Start Onboarding From Zero (2-click inline confirm)
-        h('section', { className: 'dots-card' },
-          h('div', { className: 'dots-card-head' },
-            h('h3', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'refresh', size: 14 }), t('settings.dangerZone')),
+                catalogError && h('div', { role: 'alert', className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError),
+                hint('settings.modelCatalogHint')))),
+          details('settings.dangerZone',
+            hint('settings.resetWarning'),
             h('button', {
               type: 'button',
-              className: `dots-btn dots-btn-sm ${resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'}`,
-              disabled: resetting,
-              onBlur: () => setResetArmed(false),
-              onClick: () => void handleReset(),
-            }, resetArmed ? t('settings.resetOnboardingConfirm') : t('settings.resetOnboarding')))),
-
+              className: 'dots-btn dots-btn-sm ' + (resetArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'),
+              disabled: busy, onBlur: () => setResetArmed(false), onClick: handleReset,
+            }, t(resetArmed ? 'settings.resetOnboardingConfirm' : 'settings.resetOnboarding')))),
         h('div', { className: 'dots-settings-foot' },
-          h('span', { className: 'dots-hint' }, isDirty ? t('settings.unsaved') : ''),
+          h('span', { className: 'dots-hint', role: 'status' }, catalogError || (isDirty ? t('settings.unsaved') : '')),
           h('div', { className: 'dots-actions' },
-            isDirty ? h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: saving, onClick: () => { setDraft(structuredClone(snap.settings)); store.setPreviewAppearance(null); } }, t('actions.discard')) : null,
-            h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: saving || !isDirty, onClick: save }, t('actions.save')))),
-      );
+            isDirty && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: busy, onClick: discard }, t('actions.discard')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: busy || !isDirty || Boolean(catalogError), onClick: save }, t('actions.save')))));
     }
 
     function DotsToast({ store, t }) {
+      t = resolveDotsTranslator(store, t);
       const snap = useStore(store);
       if (!snap.toast) return null;
       const cls = snap.toast.tone === 'error' ? ' is-error' : (snap.toast.tone === 'success' ? ' is-success' : '');
@@ -16778,7 +17676,7 @@ window.__ModuleLoader__.load({
       ensureStyles();
       ctx.effect(() => () => removeStyles(), 'proactive-bots: styles');
       ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'proactive-bots: locale');
-      const t = ctx.locale.bind(NS);
+      const hostTranslator = ctx.locale.bind(NS);
 
       const openStudio = () => {
         const layout = getService(ctx, 'layout');
@@ -16787,7 +17685,10 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const store = new DotsClientStore({ t });
+      const connection = getService(ctx, 'connection');
+      const fetchImpl = typeof connection?.fetch === 'function' ? connection.fetch.bind(connection) : undefined;
+      const store = new DotsClientStore({ t: hostTranslator, fetchImpl });
+      const t = store.t;
       store.start(sinks => subscribe(ctx, sinks));
       ctx.effect(() => () => store.dispose(), 'proactive-bots: store lifecycle');
 
@@ -16921,6 +17822,16 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'remote'],
       DotsClientStore,
+      SettingsMarkdown,
+      DotsLanguagePicker,
+      DotsResponsiveness,
+      dotsEmptyChatDescription,
+      ChatPhoto,
+      prepareDotsAttachment,
+      scopedPhotoUrl,
+      loadDotsPhoto,
+      resolveDotsTranslator,
+      dotsText,
       requestFactoryPlan,
       BargeInVadDetector,
       DualHorizonSegmenter,
@@ -16969,6 +17880,7 @@ window.__ModuleLoader__.load({
       BotChatCanvas,
       RightChatsListPane,
       RightBotProfilePane,
+      RightProfileCustomizeTab,
       RightCallDetailPane,
       DotsStudioPage,
       VoiceCallOverlay,

@@ -79,6 +79,14 @@ function sanitizeDownloadFilename(name) {
   return cleaned || 'attachment';
 }
 
+// New uploads have a constant-time lookup. Older versions used the original
+// file name, so preserve the directory scan for legacy entries only.
+function storedAttachmentName(dir, id) {
+  const name = `${id}_data`;
+  if (fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })) return name;
+  return fs.readdirSync(dir).find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+}
+
 /**
  * Trusted server-side attachment resolver (`C1`, `H5`, `L2`).
  * NEVER trusts caller-supplied `localPath`, `mediaType`, `mimeType`, or `dshRef`!
@@ -126,8 +134,7 @@ export function resolveTrustedAttachments(rawAttachments = [], {
       const metaReal = fs.realpathSync(metaPath);
       if (!metaReal.startsWith(dirReal + path.sep)) continue;
 
-      const entries = fs.readdirSync(attachmentsDir);
-      const fileEntry = entries.find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+      const fileEntry = storedAttachmentName(attachmentsDir, id);
       if (!fileEntry) continue;
       const targetPath = path.join(attachmentsDir, fileEntry);
       const targetStat = fs.lstatSync(targetPath);
@@ -145,6 +152,7 @@ export function resolveTrustedAttachments(rawAttachments = [], {
         continue;
       }
 
+      if (meta.id !== id) continue;
       const declaredMime = String(meta?.mediaType ?? meta?.mimeType ?? 'application/octet-stream').toLowerCase().slice(0, 120);
       const fileBytes = (declaredMime.startsWith('image/') && targetStat.size <= INLINE_PREVIEW_MAX_BYTES)
         ? fs.readFileSync(targetReal)
@@ -1547,8 +1555,7 @@ export class ProactiveBotsHttpController {
         }
         const dir = this._getAttachmentsDir();
         const dirReal = fs.realpathSync(dir);
-        const files = fs.readdirSync(dir);
-        const match = files.find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+        const match = storedAttachmentName(dir, id);
         if (!match) {
           throw new ProactiveBotsError('Attachment not found', { code: 'proactive_bots/not_found', status: 404 });
         }

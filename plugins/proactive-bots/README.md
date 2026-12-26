@@ -8,6 +8,15 @@ sealed website login, and optional live voice calls. Everything that is specific
 machine is configured by you — no VPN endpoints, local usernames, university portals, browser
 binaries, model aliases, or timezones are baked into the source.
 
+## Try Dots 0.3.0
+
+- Pick English or Russian in Settings. Each bot has a silhouette, palette, tone and reply length. Help text and instruction previews support Markdown.
+- Paste a photo or drop up to four images into chat. Choose a vision-capable model for analysis.
+- Ask “When we discuss Japan, remind me to check my passport.” Cancel it under Memory → Topic reminders. [Memory design and deletion limits (Russian)](./docs/memory.ru.md).
+- During a call, try “Save your last answer to chat” or “Hang up.” Losing an explicitly selected microphone pauses capture until reconnection or a new selection.
+- On macOS, open a separate Chrome instance from site access settings. Bind a login to one bot and an exact site. [Sign in, use the vault and revoke access](./docs/browser-access.md).
+- Check median and p95 latency in model settings. Local targets are 1.5 s for the first status or answer, 4 s for a direct answer and 45 s for a worker. Dots keeps the most recent 128 samples in memory. Provider timing varies.
+
 ## What you get
 
 - **Chief Meta-Bot "Prime" & specialist bots** — create, clone, schedule, and govern bots from
@@ -19,14 +28,14 @@ binaries, model aliases, or timezones are baked into the source.
   feedback, and a global/per-bot kill switch.
 - **Budget-aware routing (CashGuard)** — subscription-first model selection, optional custom
   model catalog, daily/monthly caps, and a hard gate on the OpenAI 272k-token price cliff.
-- **Zero-leak Secret Vault** — AES-256-GCM website credentials in the host data directory
+- **Secret Vault** — AES-256-GCM website credentials in the host data directory
   (`0600`), secret handle bindings for bots, redaction of prompts/logs/events, and HITL browser
   login without exposing passwords to the model.
 - **Optional integrations** — local/remote browser automation over CDP (opt-in; disabled by default),
   an LMS/portal helper CLI, a local bridge/cloud endpoint, MCP server/scope integration, local
   Ollama, and an optional sessions CLI.
-- **Voice Call overlay** — optional real-time call UI with STT/TTS engine fallback
-  (`browser-webspeech` works with no extra install), fast/deep brains, and barge-in.
+- **Voice Call overlay** — locks the voice after audio starts. Engine fallback is limited to
+  the first audio startup. Calls support microphone selection and barge-in.
 - **Multi-lane research & swarms**, curated bot templates, bilingual English/Russian UI.
 
 ## Requirements
@@ -296,10 +305,7 @@ browser CLI installation.
   untrusted/proposed until confirmed.
 - The built-in model benchmark catalog/tariff table is curated for common providers; unknown
   provider IDs default to `cash_api` unless you supply `models.catalog` with a `billingTier`.
-- Cloud browser adapter and vault-broker HTTP/browser helpers exist as building blocks; their
-  deployment drivers are not wired in this release. DNS rebinding protections rely on pinned
-  host allowlists and HTTPS; arbitrary third-party MCP/web content must still be treated as
-  untrusted.
+- Cloud reads of public pages require a separately configured Dots Cloud service and an isolated Steel browser. Login sessions stay local. Treat third-party web and MCP content as untrusted.
 - `localMcpScope` enforcement comes from `@local/dsh-mcp-router`; without it, workers fail closed
   when MCP/read-only policy enforcement is required.
 - Platform-specific local TTS sidecars (MLX/Silero) and local STT engines are optional; the

@@ -112,6 +112,11 @@ test('DSH photo admission, chat storage, preview authorization and child prompt 
   assert.doesNotMatch(JSON.stringify([attachment, history]), /spoofed|forged|data:image|image-fixture|iVBORw0/);
   assert.equal(history.find(m => m.role === 'user').attachments[0].previewDataUrl, attachment.previewDataUrl);
   const metadata = path.join(r.dataDir, 'attachments', id + '.meta.json');
+  const valid = fs.readFileSync(metadata, 'utf8');
+  fs.writeFileSync(metadata, JSON.stringify({ ...JSON.parse(valid), id: 'att_changed' }));
+  assert.equal((await get()).status, 403);
+  assert.ok((await r.http.handleBots(trigger('', { attachments: [{ id }] }))).status >= 400);
+  fs.writeFileSync(metadata, valid);
   fs.renameSync(metadata, metadata + '.old');
   fs.symlinkSync(metadata + '.old', metadata);
   assert.equal((await get()).status, 403);
