@@ -245,9 +245,6 @@ test('DeepDive synthetic quality benchmark — cue precision, coverage, repetiti
     retrieval: [recallGood, queries.filter(([, target]) => target).length], unrelatedSuggestions: crossContext,
   };
   t.diagnostic(JSON.stringify({ metrics, failures }));
-  assert.ok(trueCues >= 32 && trueCues / predictedCues >= .64);
-  assert.ok(correctOrder >= 18 && correctOrder / predictedSteps >= .9);
-  assert.ok(exactRepeat >= 6 && falseRepeat <= 3);
-  assert.ok(metrics.binding[0] >= 9 && metrics.variation[0] === 4 && metrics.wrongMerge[0] <= 5);
-  assert.ok(recallGood === 8 && crossContext <= 8);
+  assert.deepEqual(failures, {}, 'Fixed regressions on the development fixtures');
+  assert.equal(crossContext, 0);
 });

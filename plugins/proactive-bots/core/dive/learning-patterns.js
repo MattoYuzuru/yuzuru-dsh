@@ -3,20 +3,20 @@
 import { ValidationError } from '../shared/errors.js';
 
 const ACTIONS = [
-  ['export', /export|экспорт|выгруз/iu, 'Check export settings for {{format}}', 'Проверить настройки экспорта в {{format}}'],
-  ['import', /import|импорт/iu, 'Check import source {{file}}', 'Проверить источник импорта {{file}}'],
-  ['search', /search|find|поиск|найти|найди/iu, 'Look up {{query}} and review matches', 'Найти {{query}} и проверить совпадения'],
-  ['filter', /filter|фильтр/iu, 'Check the filter {{filter}}', 'Проверить фильтр {{filter}}'],
-  ['copy', /\bcopy\b|копир/iu, 'Identify {{item}} to copy', 'Проверить {{item}} перед копированием'],
-  ['paste', /paste|встав/iu, 'Check destination before pasting {{item}}', 'Проверить место вставки {{item}}'],
-  ['download', /download|скача/iu, 'Check the download for {{file}}', 'Проверить загрузку {{file}}'],
-  ['upload', /upload|загрузи/iu, 'Review {{file}} before uploading', 'Проверить {{file}} перед отправкой на сервер'],
-  ['create', /create|\bnew\b|созда/iu, 'Prepare a draft for {{item}}', 'Подготовить черновик для {{item}}'],
-  ['save', /save|сохрани/iu, 'Check destination {{file}} before saving', 'Проверить путь {{file}} перед сохранением'],
-  ['send', /send|publish|отправ|публик/iu, 'Verify {{recipient}} and stop before sending', 'Проверить адресата {{recipient}} и остановиться перед отправкой'],
-  ['delete', /delete|remove|удали/iu, 'Identify {{item}} and stop before deletion', 'Уточнить {{item}} и остановиться перед удалением'],
-  ['open', /\bopen\b|откр/iu, 'Locate {{item}} and check its contents', 'Найти {{item}} и проверить содержимое'],
-  ['review', /review|preview|провер|просмотр/iu, 'Review {{item}} against the expected result', 'Сверить {{item}} с ожидаемым результатом'],
+  ['export', /^(?:export|exported|экспорт|экспортировать|выгрузить|экспортировано)(?: |$)/u, 'Check export settings for {{format}}', 'Проверить настройки экспорта в {{format}}'],
+  ['import', /^(?:import|imported|импорт|импортировать|импортировано)(?: |$)/u, 'Check import source {{file}}', 'Проверить источник импорта {{file}}'],
+  ['search', /^(?:search|find|поиск|найти|найди)(?: |$)/u, 'Look up {{query}} and review matches', 'Найти {{query}} и проверить совпадения'],
+  ['filter', /^(?:filter|filters|фильтр|фильтры|фильтровать|отфильтровать)(?: |$)/u, 'Check the filter {{filter}}', 'Проверить фильтр {{filter}}'],
+  ['copy', /^(?:copy|copied|копировать|скопировать|скопировано)(?: |$)/u, 'Identify {{item}} to copy', 'Проверить {{item}} перед копированием'],
+  ['paste', /^(?:paste|pasted|вставить|вставлено)(?: |$)/u, 'Check destination before pasting {{item}}', 'Проверить место вставки {{item}}'],
+  ['download', /^(?:download|downloaded|скачать|скачано)(?: |$)/u, 'Check the download for {{file}}', 'Проверить загрузку {{file}}'],
+  ['upload', /^(?:upload|uploaded|загрузить|загружено)(?: |$)/u, 'Review {{file}} before uploading', 'Проверить {{file}} перед отправкой на сервер'],
+  ['create', /^(?:create|created|new (?:file|project|folder|message|document|tab|draft|item|sheet|task|event|note|report)|создать|создано)(?: |$)/u, 'Prepare a draft for {{item}}', 'Подготовить черновик для {{item}}'],
+  ['save', /^(?:save|saved|сохранить|сохранено)(?: |$)/u, 'Check destination {{file}} before saving', 'Проверить путь {{file}} перед сохранением'],
+  ['send', /^(?:send|sent|publish|published|отправить|отправлено|опубликовать|опубликовано)(?: |$)/u, 'Verify {{recipient}} and stop before sending', 'Проверить адресата {{recipient}} и остановиться перед отправкой'],
+  ['delete', /^(?:delete|deleted|remove|removed|move to trash|удалить|удалено|переместить в корзину)(?: |$)/u, 'Identify {{item}} and stop before deletion', 'Уточнить {{item}} и остановиться перед удалением'],
+  ['open', /^(?:open(?: (?:file|folder|document|in|project|link|report|with|recent|image|attachment|window|tab|settings)|$)|opened|открыть|открыто)(?: |$)/u, 'Locate {{item}} and check its contents', 'Найти {{item}} и проверить содержимое'],
+  ['review', /^(?:review|preview|проверить|просмотр|предварительный просмотр)(?: |$)/u, 'Review {{item}} against the expected result', 'Сверить {{item}} с ожидаемым результатом'],
   ['window', /./su, 'Check the active view and expected state', 'Проверить открытое окно и его состояние'],
 ];
 const sensitive = /password|passphrase|passcode|парол|секрет|одноразов|код подтверждения|token|токен|api[ _-]?key|bearer|private[ _-]?key|secret|cookie|authorization|2fa|otp\b|keychain|bitwarden|keepass|lastpass|vault|связка ключей|[a-z][\w+.-]*:\/\/|www\.|@|[a-z0-9_-]{28,}|(?:\d[\s()+-]*){7}|\/(?:users|home|private)\/|[\u0000-\u001f\u007f\p{Cf}]/iu;
@@ -33,8 +33,40 @@ export function safeText(raw, max, redactor) {
   return text;
 }
 
+// OCR substitutions are restricted to matching known control labels. Never
+// change owner instructions or keep a normalized copy of the observed prose.
+const latin = { а: 'a', с: 'c', е: 'e', і: 'i', к: 'k', о: 'o', р: 'p', ѕ: 's', х: 'x', у: 'y', '0': 'o' };
+const cyrillic = { a: 'а', c: 'с', e: 'е', k: 'к', o: 'о', p: 'р', x: 'х', y: 'у', '0': 'о' };
+function controlLabel(text) {
+  const clean = text.split(/[›»→>]/u).at(-1).replace(/([a-z])I(?=[a-z])/gu, '$1l')
+    .toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim();
+  const compact = /^(?:\p{L} ){2,}\p{L}$/u.test(clean) ? clean.replaceAll(' ', '') : clean;
+  return compact.replace(/[\p{L}0]+/gu, word => {
+    const table = (word.match(/[а-яё]/gu)?.length ?? 0) > word.length / 2 ? cyrillic : latin;
+    return Array.from(word, c => table[c] ?? c).join('');
+  });
+}
+
 function classify(text) {
-  return ACTIONS.find(([_, re]) => re.test(text)) ?? ACTIONS.at(-1);
+  const clean = controlLabel(text);
+  return ACTIONS.find(([_, re]) => re.test(clean)) ?? ACTIONS.at(-1);
+}
+
+function classifyControls(lines) {
+  const confirmations = new Set(), controls = new Set();
+  for (const raw of lines) {
+    const label = controlLabel(raw);
+    if (!label || label.split(' ').length > 6 ||
+        /(?:^| )(?:unavailable|disabled|failed|cancelled|error|ошибка|недоступно|отменено|не удалось)(?: |$)/u.test(label)) continue;
+    const candidate = ACTIONS.find(([_, re]) => re.test(label));
+    if (!candidate || candidate[0] === 'window') continue;
+    const confirmed = /^(?:[a-z]+ed|sent|[а-яё]+но)(?: |$)| (?:complete|completed|successful|завершен[ао]?|успешно)(?: |$)/u.test(label);
+    (confirmed ? confirmations : controls).add(candidate);
+  }
+  // An outcome cue is stronger than a toolbar item. If multiple conflicting
+  // controls remain, do not pick whichever happened to come first in the map.
+  const possible = confirmations.size ? confirmations : controls;
+  return possible.size === 1 ? possible.values().next().value : ACTIONS.at(-1);
 }
 
 function variables(text) {
@@ -88,7 +120,7 @@ function abstractNotes(steps) {
   const examples = new Map();
   function hole(match) {
     if (match.startsWith('{{')) return match;
-    const value = match.replace(/^["«“]|["»”]$/gu, '');
+    const value = match.replace(/^["«“‘„]|["»”’“]$/gu, '');
     if (!examples.has(value)) {
       let i = 1;
       while (names.has('value' + i)) i++;
@@ -98,20 +130,28 @@ function abstractNotes(steps) {
     }
     return '{{' + examples.get(value) + '}}';
   }
-  return steps.map(s => ({ ...s, text: s.text.replace(/\{\{[^{}]+\}\}|["«“][^"«»“”{}]+["»”]|\b\d{1,4}[-./]\d{1,2}[-./]\d{1,4}\b|\b\d+\b/gu, hole) }));
+  return steps.map(s => ({ ...s, text: s.text.replace(/\{\{[^{}]+\}\}|["«“‘„][^"«»“”‘’„{}]+["»”’“]|\b\d{1,4}[-./]\d{1,2}[-./]\d{1,4}\b|\b\d+(?:[.,]\d+)?\b/gu, hole) }));
 }
 
 // A repeated run must have distinct states and disjoint occurrences. Prefer
 // coverage first, then support, to avoid picking two copies of a shorter loop.
 function repeatedRun(steps) {
-  const tokens = steps.map(s => JSON.stringify([s.app, s.action, s.origin === 'note' ? s.text : '']));
+  const explicit = new Set(steps.flatMap(s => variables(s.text)));
+  const tokens = abstractNotes(steps).map(s => JSON.stringify([s.app, s.action, s.origin === 'note' ? s.text : '']));
   let best;
   for (let size = 2; size <= Math.min(24, Math.floor(steps.length / 2)); size++) {
     const runs = new Map();
     for (let i = 0; i + size <= steps.length; i++) {
       const part = tokens.slice(i, i + size);
       if (new Set(part).size < 2) continue;
-      const key = part.join('\n');
+      // Canonicalize generated variables across the whole run. "A → A" and
+      // "B → C" must not imply a shared argument, even with identical verbs.
+      const local = new Map();
+      const key = part.join('\n').replace(SLOT, (tag, name) => {
+        if (explicit.has(name)) return tag;
+        if (!local.has(name)) local.set(name, local.size + 1);
+        return '{{#' + local.get(name) + '}}';
+      });
       const run = runs.get(key) ?? { starts: [], end: i };
       if (i < run.end) continue;
       run.starts.push(i);
@@ -132,7 +172,7 @@ export function inferRecording(events, source, redactor, locale) {
   let ru = locale === 'ru';
   const timeline = [];
   let ignored = 0;
-  let previousLabels = new Set();
+  const recent = [];
   for (const event of events) {
     if (!['frame', 'mark', 'note'].includes(event?.kind)) { ignored++; continue; }
     const app = safeText(event.app ?? '', 64, redactor);
@@ -144,12 +184,17 @@ export function inferRecording(events, source, redactor, locale) {
     const labels = (Array.isArray(event.labels) ? event.labels : []).slice(0, 40)
       .map(value => safeText(value, 96, redactor)).filter(Boolean);
     const prior = timeline.at(-1);
-    const fresh = prior?.app === app ? labels.filter(label => !previousLabels.has(label)) : labels;
-    if (labels.length) previousLabels = new Set(labels);
-    const [action, , en, russian] = classify(note || (fresh.length ? fresh : labels).join(' '));
+    // A native mark can include the whole toolbar. Ordinary samples are already
+    // deltas, so only subtract recently observed controls from marked rows.
+    if (app !== prior?.app) recent.length = 0;
+    const fresh = event.kind === 'mark' ? labels.filter(label => !recent.some(row => row.includes(label))) : labels;
+    recent.push(labels);
+    if (recent.length > 3) recent.shift();
+    const [action, , en, russian] = note ? classify(note) : classifyControls(fresh.length ? fresh : labels);
     if (locale !== 'en' && /[а-яё]/iu.test(note || labels.join(' '))) ru = true;
     const step = { app, action, en, russian, note, origin: note ? 'note' : event.kind };
-    if (prior?.app === app && (prior.action === action || prior.action === 'window' || action === 'window')) {
+    const ambiguousMark = event.kind === 'mark' && !note && action === 'window' && fresh.length && prior?.action !== 'window';
+    if (!ambiguousMark && prior?.app === app && (prior.action === action || prior.action === 'window' || action === 'window')) {
       if (event.kind === 'frame' && (prior.action === action || action === 'window')) continue;
       if (prior.origin === 'frame' || (prior.origin === 'mark' && note)) {
         if (action === 'window' && !note) Object.assign(step, { action: prior.action, en: prior.en, russian: prior.russian });
@@ -161,9 +206,7 @@ export function inferRecording(events, source, redactor, locale) {
   if (!timeline.length) return { candidates: [], ignored };
   const full = timeline.map(s => ({ app: s.app, origin: s.origin, action: s.action, text: s.note || (ru ? s.russian : s.en) }));
   const groups = [];
-  // Abstract each observation independently for matching: different example
-  // values in a second iteration must not invalidate an identical action.
-  const repeat = repeatedRun(full.map(s => abstractNotes([s])[0]));
+  const repeat = repeatedRun(full);
   if (repeat && (source === 'window' || repeat.score === full.length)) {
     const steps = full.slice(repeat.starts[0], repeat.starts[0] + repeat.size);
     for (const start of repeat.starts) {
@@ -220,6 +263,7 @@ export function inferRecording(events, source, redactor, locale) {
 export function alignExamples(first, next, redactor) {
   if (first.steps.length !== next.steps.length) return null;
   const replacements = new Map();
+  let changed = 0;
   const names = new Set([...first.params, ...next.params]);
   let title = first.title, trigger = first.trigger;
   const steps = [];
@@ -235,6 +279,7 @@ export function alignExamples(first, next, redactor) {
     if (!l || l + r < 2 || l + r >= Math.min(a.length, b.length)) return null;
     const x = a.slice(l, a.length - r).join(' '), y = b.slice(l, b.length - r).join(' ');
     const pair = JSON.stringify([x, y]);
+    changed++;
     if (unsafeTemplate.test(y) || (unsafeTemplate.test(x) && !/^\{\{arg\d+\}\}$/u.test(x))) return null;
     if (!replacements.has(pair)) {
       let n = 1;
@@ -247,6 +292,9 @@ export function alignExamples(first, next, redactor) {
     if (trigger === step.text) trigger = text;
     steps.push({ ...step, text });
   }
+  // A shared heading with a different noun can be a different task. Require
+  // corroboration of the same varying argument in another step.
+  if (changed < 2 || replacements.size !== 1) return null;
   try { return inspectTemplate({ ...first, title, trigger, steps }, redactor); }
   catch { return null; }
 }
