@@ -4,6 +4,8 @@ import { applyFleetLimits } from '../execution/model-router.js';
 import { normalizeChatPrompt } from '../shared/chat-reply.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { createRunId } from '../shared/ids.js';
+import { withoutGeneratedLinks } from './local-links.js';
+import { collectWebEvidence, evidencePrompt, webAccess } from './local-web.js';
 import { LocalFailure, prepareMedia, videoAttachments } from './local-media.js';
 
 const EFFORTS = new Set(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
@@ -141,8 +143,10 @@ export function createLocalAdapter(services, overrides = {}) {
   }
 
   async function describe(options = {}) {
-    try { return (await selection(options)).state; }
-    catch { throw new LocalFailure('unavailable'); }
+    try {
+      const { state, bot } = await selection(options);
+      return { ...state, web: webAccess(services, state.paused ? null : bot) };
+    } catch { throw new LocalFailure('unavailable'); }
   }
 
   async function history({ botId, channelId = instanceId } = {}) {
@@ -151,19 +155,24 @@ export function createLocalAdapter(services, overrides = {}) {
       const { bot, state } = await selectBot(botId);
       if (!bot) throw new LocalFailure('unavailable');
       if (state.paused) throw new LocalFailure('paused');
-      const rows = await repository.listChatMessages(bot.id, { limit: 400 });
+      const rows = await repository.listChatMessages(bot.id, { limit: 400, contextChannel: channelId });
       killSwitch.assertCanRun(bot.id);
-      return rows.filter(m => scoped(m, bot.id, channelId) &&
-        !services.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId))
-        .slice(-10).map(m => ({ role: m.role, text: clean(m.text) }));
+      const visible = rows.filter(m => scoped(m, bot.id, channelId) &&
+        !services.memoryIngestor?.isHistorySuppressed?.(bot.id, m.runId));
+      const webRuns = new Set(visible.filter(m => m.role === 'user' && /^\/(?:search|read) /.test(m.text)).map(m => m.runId));
+      return visible.slice(-10).map(m => ({
+        role: m.role, text: m.role === 'assistant' && webRuns.has(m.runId)
+          ? withoutGeneratedLinks(clean(m.text)) : clean(m.text),
+      }));
     } catch (error) {
       throw error instanceof LocalFailure ? error : new LocalFailure('unavailable');
     }
   }
 
   async function ask(options = {}) {
-    const { requestId = randomUUID(), channelId = instanceId, text = '', media, onProgress } = options;
+    const { requestId = randomUUID(), channelId = instanceId, text = '', media, web, onProgress } = options;
     checkChannel(channelId);
+    if (web && media) throw new LocalFailure('web');
     if (active.has(requestId) || typeof text !== 'string' || text.length > 16000 || (!text.trim() && !media)) {
       throw new LocalFailure('unavailable');
     }
@@ -212,6 +221,30 @@ export function createLocalAdapter(services, overrides = {}) {
             }
           }
         }
+        let collected;
+        if (web) {
+          await progress(web.kind === 'search' ? 'Проверяю результаты поиска…' : 'Читаю открытую страницу…');
+          signal.throwIfAborted();
+          const current = await selection({ ...options, botId: bot.id }, true);
+          if (current.bot.revision !== bot.revision) throw new LocalFailure('choice');
+          const deadline = AbortSignal.timeout(overrides.webTimeoutMs ?? 20_000);
+          const revoked = new AbortController();
+          const stop = services.eventBus?.subscribe?.(({ type, payload }) => {
+            if (['bot/updated', 'bot/archived'].includes(type) && (payload.bot?.id ?? payload.botId) === bot.id) {
+              revoked.abort();
+            }
+          });
+          const webSignal = AbortSignal.any([signal, deadline, revoked.signal]);
+          try {
+            collected = await interruptible(webSignal, () =>
+              collectWebEvidence(services, bot, web, text, webSignal));
+          } catch (error) {
+            if (revoked.signal.aborted) throw new LocalFailure('choice');
+            if (deadline.aborted) throw new LocalFailure('web');
+            throw error;
+          } finally { stop?.(); }
+          options.onStage?.('prepared');
+        }
         await progress('Готовлю ответ…');
         signal.throwIfAborted();
         // Progress and STT may both wait on I/O. Recheck the bot before invoking
@@ -232,14 +265,18 @@ export function createLocalAdapter(services, overrides = {}) {
         }
         const visualContext = media?.kind === 'video_note' && attachments.length
           ? '[Видеокружок. Приложены отдельные кадры. Расшифровка речи ниже.]' : '';
-        const promptOverride = normalizeChatPrompt({
+        killSwitch.assertCanRun(bot.id);
+        if (collected && !collected.evidence.length) {
+          return { text: 'Поиск вернул только ссылки без фрагментов.', sources: collected.sources };
+        }
+        const promptOverride = collected ? '/' + web.kind + ' ' + clean(text) : normalizeChatPrompt({
           promptOverride: [clean(text), visualContext, transcript].filter(Boolean).join('\n'), attachments,
         }, attachments);
-        killSwitch.assertCanRun(bot.id);
         const result = await services.botRunner.executeTick({
           bot, runId, triggerKind: 'user_chat', source: 'telegram', channelId,
           directUserRequest: true, trustedUserText: false, tainted: true, readOnly: true, noTools: true,
           promptOverride, attachments, signal,
+          ...(collected ? { remoteWeb: true, remoteEvidence: evidencePrompt(web, collected.evidence) } : {}),
         });
         signal.throwIfAborted();
         killSwitch.assertCanRun(bot.id);
@@ -247,6 +284,11 @@ export function createLocalAdapter(services, overrides = {}) {
         const reply = result.chatMessage;
         if (!scoped(reply, bot.id, channelId) || reply.role !== 'assistant' || reply.runId !== runId) {
           throw new LocalFailure('unavailable');
+        }
+        if (collected) {
+          const answer = withoutGeneratedLinks(clean(reply.text));
+          if (!answer) throw new LocalFailure('web');
+          return { text: answer, sources: collected.sources };
         }
         return { text: clean(reply.text), ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}) };
       });
