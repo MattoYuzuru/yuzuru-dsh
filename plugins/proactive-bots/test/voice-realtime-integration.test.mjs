@@ -158,3 +158,30 @@ test('free-only Realtime request stays on device without opening the vault or a 
   assert.equal(f.lookups(), 0);
   assert.equal(f.http(), 0);
 });
+
+test('cancellation while the credential service is stalled prevents late lookup retries and dispatch', { timeout: 2000 }, async () => {
+  for (const stage of ['provider', 'prewarm']) {
+    const f = fixture();
+    const started = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    let queries = 0;
+    f.options.credentials.resolve = async () => {
+      queries++;
+      started.resolve();
+      return answer.promise;
+    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    const pending = stage === 'provider'
+      ? Array.fromAsync(new CloudTtsProvider(f.options).synthesizeStream({ engineId, text, signal }))
+      : new TtsRouter(f.options).prewarm(engineId, { signal });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    answer.resolve(null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(queries, 1);
+    assert.equal(f.traces.length, 0);
+    assert.equal(f.http(), 0);
+  }
+});

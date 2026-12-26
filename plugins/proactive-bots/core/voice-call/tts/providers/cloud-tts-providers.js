@@ -147,7 +147,7 @@ export class CloudTtsProvider {
     this.webSocketImpl = webSocketImpl;
   }
 
-  async _requireKey(engineId) {
+  async _requireKey(engineId, signal) {
     const meta = getTtsEngineMeta(engineId);
     if (!meta || meta.location !== 'cloud') {
       const err = new Error(`Unknown cloud TTS engine: ${engineId}`);
@@ -155,6 +155,7 @@ export class CloudTtsProvider {
       throw err;
     }
     const apiKey = await resolveTtsApiKey(meta, {
+      signal,
       ctx: this.ctx,
       credentials: this.credentials,
       vaultBroker: this.vaultBroker,
@@ -169,10 +170,11 @@ export class CloudTtsProvider {
     return { meta, apiKey };
   }
 
-  async isAvailable(engineId) {
+  async isAvailable(engineId, { signal } = {}) {
     const meta = getTtsEngineMeta(engineId);
     if (!meta || meta.location !== 'cloud') return false;
     const key = await resolveTtsApiKey(meta, {
+      signal,
       ctx: this.ctx,
       credentials: this.credentials,
       vaultBroker: this.vaultBroker,
@@ -211,7 +213,7 @@ export class CloudTtsProvider {
     const cleanText = String(text ?? '').trim();
     if (!cleanText) return;
 
-    const { meta, apiKey } = await this._requireKey(engineId);
+    const { meta, apiKey } = await this._requireKey(engineId, signal);
     signal?.throwIfAborted?.();
     const strictVoiceEngines = new Set(['openai-gpt-4o-mini-tts', 'yandex-speechkit-v3', 'inworld-tts-2-flash']);
     const rawVoice = typeof voice === 'string' ? voice.trim() : '';

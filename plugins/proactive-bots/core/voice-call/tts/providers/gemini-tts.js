@@ -81,9 +81,10 @@ export class GeminiTtsProvider {
     this.endpoint = endpoint;
   }
 
-  async isAvailable(engineId = 'gemini-3.8-flash-tts') {
+  async isAvailable(engineId = 'gemini-3.8-flash-tts', { signal } = {}) {
     const meta = getTtsEngineMeta(engineId) ?? getTtsEngineMeta('gemini-3.8-flash-tts');
     const key = await resolveTtsApiKey(meta, {
+      signal,
       ctx: this.ctx,
       credentials: this.credentials,
       vaultBroker: this.vaultBroker,
@@ -111,6 +112,7 @@ export class GeminiTtsProvider {
 
     const meta = getTtsEngineMeta(engineId) ?? getTtsEngineMeta('gemini-3.8-flash-tts');
     const apiKey = await resolveTtsApiKey(meta, {
+      signal,
       ctx: this.ctx,
       credentials: this.credentials,
       vaultBroker: this.vaultBroker,

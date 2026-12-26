@@ -612,8 +612,9 @@ export class TtsRouter {
 
     if (meta.location === 'cloud') {
       const configured = meta.provider === 'gemini'
-        ? await this.geminiProvider.isAvailable(meta.id)
-        : await this.cloudProvider.isAvailable(meta.id);
+        ? await this.geminiProvider.isAvailable(meta.id, { signal })
+        : await this.cloudProvider.isAvailable(meta.id, { signal });
+      signal?.throwIfAborted();
       return {
         ready: configured,
         engineId: meta.id,
@@ -804,7 +805,7 @@ export class TtsRouter {
     const { sttModelId, activeSttRamMb, signal } = request;
     if (isFallback && meta.location === 'cloud') {
       const provider = meta.provider === 'gemini' ? this.geminiProvider : this.cloudProvider;
-      if (!await provider.isAvailable(meta.id)) throw new Error('Cloud voice unavailable');
+      if (!await provider.isAvailable(meta.id, { signal })) throw new Error('Cloud voice unavailable');
     }
     if ((isFallback || this.callFallbacks) && meta.location === 'local') {
       if (!await this.localProvider.isAvailable(meta.id)) throw new Error('Local voice unavailable');
