@@ -11,13 +11,13 @@
  * --empty starts at onboarding. Stop with Ctrl+C.
  */
 import { createServer } from 'node:http';
-import { routes, client, shellBundle, style, follow, dispose } from './host.mjs';
+import { routes, readClient, shellBundle, style, follow, dispose } from './host.mjs';
 
 const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control']);
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dots · QA</title><link rel="stylesheet" href="/shell.css"><div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>';
 const files = new Map([
   ['/', ['text/html', html]], ['/shell.css', ['text/css', style]],
-  ['/shell.js', ['text/javascript', shellBundle]], ['/client.js', ['text/javascript', client]],
+  ['/shell.js', ['text/javascript', shellBundle]],
 ]);
 const server = createServer(async (req, res) => {
   const end = (status, type, body) => {
@@ -37,6 +37,7 @@ const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; worker-src 'self' blob:");
     res.setHeader('Permissions-Policy', 'microphone=(), camera=(), geolocation=()');
+    if (req.method === 'GET' && url.pathname === '/client.js') return end(200, 'text/javascript', await readClient());
     if (req.method === 'GET' && files.has(url.pathname)) return end(200, ...files.get(url.pathname));
     if (req.method === 'GET' && url.pathname === '/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });

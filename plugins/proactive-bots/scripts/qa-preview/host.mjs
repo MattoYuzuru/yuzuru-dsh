@@ -11,10 +11,11 @@ const { build } = createRequire(join(deps, 'package.json'))('esbuild');
 const plugin = process.env.DOTS_QA_PACKAGE
   ? pathToFileURL(resolve(process.env.DOTS_QA_PACKAGE) + '/')
   : new URL('../../', import.meta.url);
+const readClient = () => readFile(new URL('client.js', plugin), 'utf8');
 const [shell, style, client] = await Promise.all([
   readFile(new URL('shell.js', import.meta.url), 'utf8'),
   readFile(new URL('shell.css', import.meta.url), 'utf8'),
-  readFile(new URL('client.js', plugin), 'utf8'),
+  readClient(),
 ]);
 const bundle = await build({
   stdin: { contents: shell, resolveDir: deps }, bundle: true,
@@ -66,4 +67,4 @@ async function dispose() {
   try { await runtime.dispose(); }
   finally { await rm(dataDir, { recursive: true, force: true }); }
 }
-export { deps, routes, client, shellBundle, style, follow, runtime, dispose };
+export { deps, routes, client, readClient, shellBundle, style, follow, runtime, dispose };

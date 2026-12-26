@@ -53,6 +53,9 @@ function mount(query = '') {
     close() { this.controller.abort(); }
   };
   w.fetch = async (input, init) => {
+    if (/demo-(Studio|Headset)|QA (Studio|Headset)/.test(JSON.stringify([input, init?.body]))) {
+      fatal.push(new Error('Private microphone choice appeared in an HTTP request'));
+    }
     const request = new Request(new URL(input, w.location.href), init);
     const path = new URL(request.url).pathname;
     const route = routes.get(path);
@@ -141,7 +144,7 @@ async function exerciseRefresh() {
 }
 
 async function exerciseSettings(lang) {
-  const page = mount('?settings&lang=' + lang);
+  const page = mount('?settings&devices&lang=' + lang);
   try {
     const section = await until(() => page.find('.dots-settings'), lang + ' settings');
     const text = section.textContent;
@@ -150,6 +153,15 @@ async function exerciseSettings(lang) {
     if (lang === 'en') assert.match(text, /[a-z]{5}/i);
     assert.equal(section.lang, lang);
     assert.ok(section.querySelector('.dots-settings-markdown .dots-md-p'), 'settings Markdown rendered');
+    const microphone = await until(() => section.querySelector('option[value="demo-Headset"]')?.parentElement, 'microphone list');
+    microphone.value = 'demo-Headset';
+    microphone.dispatchEvent(new page.w.Event('change', { bubbles: true }));
+    assert.equal(page.w.localStorage.getItem('dots.call.microphone.v1'), 'demo-Headset');
+    const size = lang === 'ru' ? 18 : 13;
+    const sizeButton = [...section.querySelectorAll('button')].find(b => b.textContent === String(size));
+    assert.ok(sizeButton, 'expected a font size control');
+    sizeButton.click();
+    await until(() => sizeButton.getAttribute('aria-selected') === 'true', 'font size preview');
     const next = lang === 'ru' ? 'en' : 'ru';
     const switcher = [...section.querySelectorAll('.dots-language button')]
       .find(b => b.textContent === (next === 'ru' ? 'Русский' : 'English'));
@@ -158,6 +170,15 @@ async function exerciseSettings(lang) {
     await until(() => section.lang === next, 'language selection took effect');
     assert.match(section.textContent, next === 'ru' ? /Язык интерфейса/ : /Interface language/);
     assert.equal(page.w.localStorage.getItem('dsh.dots.interfaceLanguage'), JSON.stringify(next));
+    assert.equal(microphone.value, 'demo-Headset');
+    assert.equal(sizeButton.getAttribute('aria-selected'), 'true', 'language change must preserve draft');
+    const save = section.querySelector('.dots-settings-foot .dots-btn-primary');
+    assert.equal(save.disabled, false);
+    save.click();
+    await until(() => save.disabled && !section.querySelector('.dots-settings-foot .dots-btn-ghost'), 'settings saved');
+    assert.equal((await runtime.repository.getSettings()).chatFontSize, size);
+    stats.localMicrophone = true;
+    stats.draftSaved = true;
     stats[lang + 'Settings'] = true;
   } finally { page.close(); }
 }
