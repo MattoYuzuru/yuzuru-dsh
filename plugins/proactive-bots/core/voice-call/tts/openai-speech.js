@@ -104,12 +104,22 @@ export async function* streamOpenAiSpeech({
     }
   }
 
+  // Some events omit audio settings. An explicit disagreement must never be
+  // labelled as the requested speaker or decoded with the wrong sample rate.
+  function matchesOutput(config) {
+    const output = config?.audio?.output;
+    return (output?.voice == null || output.voice === voice)
+      && (output?.format?.type == null || output.format.type === 'audio/pcm')
+      && (output?.format?.rate == null || output.format.rate === RATE);
+  }
+
   function onMessage(event) {
     try {
       const data = JSON.parse(event.data);
       switch (data.type) {
         case 'session.updated':
           if (state !== 'configuring') return stop(failure('unexpected session update'));
+          if (!matchesOutput(data.session)) return stop(failure('unexpected audio configuration'));
           state = 'requested';
           send({
             type: 'response.create',
@@ -127,6 +137,7 @@ export async function* streamOpenAiSpeech({
             return stop(failure('unexpected response'));
           }
           responseId = data.response.id;
+          if (!matchesOutput(data.response)) return stop(failure('unexpected audio configuration'));
           state = 'streaming';
           break;
         case 'response.output_audio.delta':

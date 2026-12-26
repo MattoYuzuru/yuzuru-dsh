@@ -88,6 +88,24 @@ test('abort before connection, empty input and invalid voice never contact the s
   assert.equal(invalid.socket, undefined);
 });
 
+test('a different voice or audio format reported by Realtime cannot be played as the selected voice', async () => {
+  for (const output of [{ voice: 'cedar' }, { format: { type: 'audio/pcmu' } }, { format: { type: 'audio/pcm', rate: 8000 } }]) {
+    for (const stage of ['session', 'response']) {
+      const { socket, first } = fixture();
+      socket.dispatchEvent(new Event('open'));
+      const expected = { voice: 'marin', format: { type: 'audio/pcm', rate: 24000 } };
+      socket.event({ type: 'session.updated', session: { audio: { output: stage === 'session' ? output : expected } } });
+      socket.event({ type: 'response.created', response: { id: 'r', audio: { output } } });
+      socket.audio(1, 2);
+      socket.finish();
+      await assert.rejects(first, /unexpected audio configuration/);
+      assert.equal(socket.closed, 1);
+      if (stage === 'session') assert.deepEqual(socket.sent.map(event => event.type), ['session.update']);
+      else assert.deepEqual(socket.sent.at(-1), { type: 'response.cancel', response_id: 'r' });
+    }
+  }
+});
+
 test('abort while connecting shuts down immediately and prevents late sends', async () => {
   const abort = new AbortController();
   const { socket, first } = fixture({ signal: abort.signal });
