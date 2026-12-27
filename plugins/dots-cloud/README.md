@@ -15,6 +15,7 @@ A self-hosted, zero-dependency Node.js (24+) companion service for DeepSeek Harn
 - **Telegram Bot API** — [cloud setup in Russian](docs/telegram-remote.ru.md) for private owner-only chats while the laptop is off. Set an explicit model allowlist and numeric owner in `telegramRemote`, then import `telegram_bot_token` into the vault with `--include-telegram-bot`. Disabled by default. Enabling it replaces the built-in Telegram MCP client.
 - **Telegram MCP client** — Streamable-HTTP MCP over JSON/SSE or Reverse-RPC through the Mac bridge; commands `/stopall`, `/resume`, `/approve`, `/reject`, `/snooze`, `/sync`, `/status`, `/dot`.
 - **Optional Mac bridge** — outbound authenticated WebSocket (no inbound Mac port), transport failover (configured primary URL → SSH local forward), fencing epochs, idempotency ring, offline SQLite outbox, loopback-only control API, launchd plists generated at install time.
+- **[Telegram /browse](docs/telegram-browser.ru.md)** opens a public JavaScript page in an isolated Steel context and returns a short DeepSeek summary with its source link. Opt in per bot with exact hostnames. The turn stays out of Dots history and transfers.
 - **Optional Steel browser sidecar** — headless browser scrape with SSRF guard, redirect validation, session cap and auto-reap. Scraped web content is always tagged `T3_EXTERNAL_UNTRUSTED` and taint-propagated.
 
 ## Architecture

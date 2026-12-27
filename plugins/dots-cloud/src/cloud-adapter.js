@@ -106,7 +106,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
 
   const browser = createTelegramBrowser({ config, store, runner, llmClient, redactor: vault.redactor, readBrowser, assertActive })
   return {
-    browseEnabled: Boolean(browser),
+    get browseEnabled() { return browser?.enabled() === true },
     carryRoute: carryTarget,
     async carryHistory({ botId, channelId, modelId }) {
       assertActive(botId)

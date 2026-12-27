@@ -61,6 +61,8 @@ export function createTelegramBrowser({ config, store, runner, llmClient, redact
     if (bots.length !== 1) denied()
     const domains = configuredHosts(bots[0], redactor)
     const synced = syncedBrowserGrant(store, runner, botId)
+    if (synced && (Object.keys(synced).some(k => !['mode', 'allowedDomains', 'maxConcurrentTabs'].includes(k))
+      || synced.maxConcurrentTabs > 8 || synced.allowedDomains.some(name => typeof name !== 'string'))) denied()
     const allowedDomains = synced ? domains.filter(host => synced.allowedDomains.some(
       name => typeof name === 'string' && name.toLowerCase() === host)) : domains
     if (!allowedDomains.length) denied()
@@ -83,9 +85,6 @@ export function createTelegramBrowser({ config, store, runner, llmClient, redact
       return grant(botId).allowedDomains
     } catch { return [] }
   }
-  const enabled = remote.bots.some(bot => remote.routeIds.some(id => domains(bot?.id, id).length))
-  if (!enabled) return null
-
   async function read({ botId, modelId, url, signal, onStage, onProgress }) {
     const stop = runner.atc.stopSignal
     const price = pricing(modelId)
@@ -138,5 +137,10 @@ export function createTelegramBrowser({ config, store, runner, llmClient, redact
     }
   }
 
-  return { domains, read }
+  // A synced bot can be paused at startup and later re-enabled. Recheck
+  // grants on demand rather than freezing the first availability decision.
+  return {
+    domains, read,
+    enabled: () => available() && remote.bots.some(bot => remote.routeIds.some(id => domains(bot?.id, id).length)),
+  }
 }

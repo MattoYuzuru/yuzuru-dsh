@@ -267,7 +267,7 @@ test('Intersect exact host grants. Missing synced capability, local-only policy 
     await f.next('/browse ' + value, /Не удалось подтвердить доступ|Отправьте \/browse/)
   }
   for (const row of [
-    synced({ mode: 'local_agent_chrome' }), synced({ maxConcurrentTabs: 0 }),
+    synced({ mode: 'local_agent_chrome' }), synced({ maxConcurrentTabs: 0 }), synced({ unrecognized: true }),
     synced({ allowedDomains: [] }), synced({}, { config: {} }),
     synced({}, { locality: 'LocalBound' }), synced({}, { config: { ...synced().config, ownerLocalOnly: true } }),
     synced({}, { enabled: false }),
@@ -414,4 +414,23 @@ test('A partial provider reply is billed once, never shown, retried or retained.
   assert.ok(!error.reply_markup.inline_keyboard.flat().some(b => b.text === 'Повторить'))
   assert.doesNotMatch(JSON.stringify(f.cards), /PARTIAL_ANSWER/)
   assert.equal(f.app.store.getKv(f.historyKey), null)
+})
+
+test('A synced grant may be restored after startup. A renderer deadline closes the session and no late work can resume', timeout, async t => {
+  const f = await setup(t, { sync: synced({ mode: 'none' }) })
+  assert.ok(!f.peer.menu.some(c => c.command === 'browse'))
+  await f.next(command, /Для облачного браузера/)
+  assert.equal(f.steel.creates, 0)
+  f.app.store.upsertBot(synced())
+  await f.next('/help', /Разрешены/)
+  const gate = Promise.withResolvers()
+  f.steel.steel.requestTimeoutMs = 180
+  f.steel.steel.dnsLookup = () => gate.promise
+  await f.next(command, /не успела открыться/)
+  gate.resolve([{ address: '93.184.216.34' }])
+  await f.idle()
+  await f.next('/status', /На связи/)
+  assert.equal(f.steel.reads.length, 0)
+  assert.equal(f.steel.releases.length, 1)
+  assert.equal(f.model.length, 0)
 })

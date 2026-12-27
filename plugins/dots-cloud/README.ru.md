@@ -15,6 +15,7 @@
 - **Telegram Bot API** — [переписка при выключенном Mac](docs/telegram-remote.ru.md). Доступ только владельцу. Можно выбирать собеседника, модель и глубину рассуждения, отправлять фото, голосовые и кружки. По умолчанию выключен. При включении заменяет встроенный клиент Telegram MCP.
 - **Telegram MCP клиент** — Streamable-HTTP MCP (JSON/SSE) или Reverse-RPC через Mac‑мост; команды `/stopall`, `/resume`, `/approve`, `/reject`, `/snooze`, `/sync`, `/status`, `/dot`.
 - **Опциональный Mac‑мост** — исходящий аутентифицированный WebSocket (без входящих портов на Mac), failover транспорта (настроенный primary URL → SSH local forward), fencing epochs, idempotency ring, офлайн SQLite outbox, loopback-only control API, launchd‑plist генерируются при установке.
+- **[Команда /browse в Telegram](docs/telegram-browser.ru.md)** открывает публичную страницу с JavaScript в отдельном контексте Steel и возвращает пересказ со ссылкой. Разрешите конкретные сайты для выбранного собеседника. Пересказ не попадает в историю Dots и переносы.
 - **Опциональный Steel sidecar** — headless‑браузер для скрейпинга с SSRF‑защитой, проверкой редиректов, лимитом сессий и авто‑освобождением. Скрейпнутый веб‑контент всегда помечается `T3_EXTERNAL_UNTRUSTED` и распространяет taint.
 
 ## Архитектура
