@@ -81,6 +81,15 @@ export async function exercisePresetJourney({ stats, mount, until, countProvider
     const triggers = await repository.getTriggers(bot.id);
     if (scheduled) assert.equal(triggers[0]?.cron.expression, '45 8 * * 1-5');
     else assert.deepEqual(triggers, []);
+    if (scheduled) {
+      // A second source can add a separate watch. Neither clock should inherit UTC.
+      const trigger = triggers[0];
+      await repository.saveTriggers(bot.id, [
+        { ...trigger, cron: { ...trigger.cron, timezone: 'Asia/Tokyo' } },
+        { id: 'watcher', name: 'Check messages', kind: 'heartbeat', heartbeat: { baseIntervalMs: 900_000 },
+          promptTemplate: 'Look for new messages.' },
+      ]);
+    }
     const soul = await repository.getSoul(bot.id);
     assert.ok(soul.rawMarkdown.includes(preference));
     assert.ok(!JSON.stringify({ bot, soul, triggers }).includes(example));
@@ -129,6 +138,13 @@ export async function exercisePresetJourney({ stats, mount, until, countProvider
     change(editor, expectedInstructions);
     await click('.dots-profile-pill:nth-child(3)');
     await until(() => !find('.dots-instruction-editor'), 'customize');
+    if (!scheduled) {
+      assert.ok(!find('.dots-profile-schedule .dots-rhythm-builder'));
+      assert.equal(find('.dots-schedule-status').textContent, ru ? 'Только по запросу' : 'Only when I ask');
+      await click('.dots-schedule-edit');
+      await click('.dots-schedule-cancel');
+      assert.deepEqual(await repository.getTriggers(bot.id), []);
+    }
     await click('.dots-profile-pill:nth-child(2)');
     await until(() => find('.dots-instruction-editor')?.value === expectedInstructions, 'retained profile edits');
     await click('.dots-preset-tools .dots-btn-primary');
@@ -137,6 +153,21 @@ export async function exercisePresetJourney({ stats, mount, until, countProvider
     assert.equal((await repository.getSoul(bot.id)).version, 2);
     assert.equal(find('.dots-dreams details').open, false);
     assert.ok(!find('.dots-dreams .dream-log'));
+    if (id === 'writing-editor') {
+      await click('.dots-profile-block:has(.dots-soul-preview) .dots-card-head button');
+      change(await until(() => find('.dots-instruction-editor'), 'second edit'), 'Local working draft');
+      expectedInstructions += '\n\nUse the latest draft.';
+      // Another owner window updates the same bot. The follow frame carries
+      // a manifest revision, not the new body of the instructions.
+      await runtime.primeHandlers.bot_update({ botId: bot.id, expectedRevision: 2,
+        patch: { soul: { rawMarkdown: expectedInstructions } } });
+      await until(() => find('.dots-preset-tools .dots-btn-primary:disabled'), 'stale draft cannot overwrite newer edit');
+      assert.equal(find('.dots-instruction-editor').value, 'Local working draft');
+      await click('.dots-preset-tools .dots-btn-ghost');
+      await until(() => find('.dots-soul-preview')?.textContent.includes('Use the latest draft.'), 'reload owner edits');
+      assert.equal((await repository.getSoul(bot.id)).version, 3);
+      stats.instructionConflict = 'newer edit kept';
+    }
     if (id === 'learning-guide') {
       find('.dots-dreams summary').click();
       const action = () => [...d.querySelectorAll('.dots-dreams button')].find(el => !el.disabled);
@@ -151,6 +182,7 @@ export async function exercisePresetJourney({ stats, mount, until, countProvider
       await until(() => action()?.textContent === 'Запоминать только формат', 'disabled again');
       assert.equal((await dreams(bot.id)).enabled, false);
     }
+    if (scheduled) await checkSchedule({ bot, runtime, find, click, until, change, stats });
     await click('.dots-rpanel-head button.dots-bare-icon:last-child');
     await until(() => !find('.dots-panel-scrim'), 'return to draft');
     assert.equal(countProviderCalls(), 0);
@@ -170,4 +202,67 @@ export async function exercisePresetJourney({ stats, mount, until, countProvider
     config.prepareCall = prepare;
     page.close();
   }
+}
+
+async function checkSchedule({ bot, runtime, find, click, until, change, stats }) {
+  const triggers = () => runtime.repository.getTriggers(bot.id);
+  const [original, watcher] = await triggers();
+  const status = () => find('.dots-schedule-status')?.textContent;
+  const time = () => find('.dots-profile-schedule input[type=time]');
+  await click('.dots-profile-pill:nth-child(3)');
+  await until(() => status()?.includes('Asia/Tokyo'), 'saved time zone');
+  const select = n => click('.dots-profile-schedule .dots-actions .dots-react-pill:nth-child(' + n + ')');
+  await select(2);
+  await until(() => status()?.includes('15 min'), 'saved 15 minute interval');
+  await click('.dots-schedule-edit');
+  await until(() => find('.dots-rhythm-builder .dots-day-pill.is-active')?.textContent.includes('15 min'), 'actual pulse');
+  await click('.dots-schedule-cancel');
+  await select(1);
+  await click('.dots-schedule-edit');
+  change(await until(time, 'edit start time'), '08:30');
+  await click('.dots-schedule-cancel');
+  assert.deepEqual(await triggers(), [original, watcher]);
+  await click('.dots-schedule-edit');
+  change(await until(time, 'time after cancel'), '08:30');
+  await click('.dots-profile-pill:nth-child(2)');
+  await until(() => !time(), 'suspend schedule editor');
+  await click('.dots-profile-pill:nth-child(3)');
+  await until(() => time()?.value === '08:30', 'retained schedule draft');
+  const handle = runtime.http.handleBots;
+  let attempts = 0;
+  runtime.http.handleBots = async function(request) {
+    if (request.method !== 'POST') return handle.call(this, request);
+    attempts++;
+    if (attempts === 1) throw Error('Simulate lost connection before submission');
+    await handle.call(this, request);
+    throw Error('Simulate lost confirmation after saving');
+  };
+  try {
+    await click('.dots-schedule-save');
+    const warn = () => find('.dots-profile-schedule [role=alert]');
+    await until(warn, 'connection error');
+    assert.equal(time().value, '08:30');
+    assert.deepEqual(await triggers(), [original, watcher]);
+    await click('.dots-schedule-save');
+    await until(() => warn() && status().includes('08:30') && find('.dots-schedule-save:disabled'), 'reload after lost confirmation');
+    assert.equal(attempts, 2);
+    assert.equal(time().value, '08:30');
+    await click('.dots-schedule-cancel');
+  } finally { runtime.http.handleBots = handle; }
+  const [updated, second] = await triggers();
+  assert.equal(updated.id, original.id);
+  assert.equal(updated.cron.timezone, 'Asia/Tokyo');
+  assert.equal(updated.cron.exactTime, true);
+  assert.equal(updated.promptTemplate, original.promptTemplate);
+  assert.match(updated.cron.expression, /^30 8 /);
+  assert.deepEqual(second, watcher);
+  await click('.dots-schedule-toggle');
+  await until(() => status()?.includes('Paused'), 'pause one schedule');
+  assert.equal((await triggers())[0].enabled, false);
+  await click('.dots-schedule-toggle');
+  await until(() => status() && !status().includes('Paused'), 'resume one schedule');
+  assert.equal((await triggers())[0].enabled, true);
+  assert.deepEqual((await triggers())[1], watcher);
+  stats.scheduleEditor = { cancel: true, retry: true, lostConfirmation: true, selectedTime: '08:30',
+    timezone: 'Asia/Tokyo', siblingPreserved: true, pausedAndResumed: true };
 }

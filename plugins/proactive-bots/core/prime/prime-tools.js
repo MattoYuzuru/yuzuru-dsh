@@ -590,21 +590,13 @@ export function createPrimeToolHandlers(services) {
         governance: nextGov,
       });
 
-      const saved = await repository.saveBot(nextManifest, { expectedRevision: args.expectedRevision });
-      let savedSoul = null;
-      if (patch.soul) {
-        const curSoul = await repository.getSoul(existing.id);
-        savedSoul = await repository.saveSoul({
-          ...(curSoul ?? {}),
-          ...patch.soul,
-          botId: existing.id,
-          updatedBy: 'bot_prime',
-        });
-      }
-      let savedTriggers = null;
+      // Validate before consuming the editor's expected revision. A mistyped
+      // schedule must leave the saved profile and other triggers untouched.
+      let pendingTriggers = null;
+      const scheduleNow = services.clock?.() ?? new Date();
       const resetTriggerScheduleIfChanged = (prevTrig, nextTrig) => {
         if (!prevTrig) {
-          const freshNext = services.scheduler?.computeNextFire?.(nextTrig, { now: new Date() }) ?? null;
+          const freshNext = services.scheduler?.computeNextFire?.(nextTrig, { now: scheduleNow }) ?? null;
           return {
             ...nextTrig,
             runtimeState: {
@@ -614,10 +606,11 @@ export function createPrimeToolHandlers(services) {
             },
           };
         }
+        const intervalChanged = prevTrig.kind !== nextTrig.kind
+          || JSON.stringify(prevTrig.heartbeat ?? null) !== JSON.stringify(nextTrig.heartbeat ?? null);
         const scheduleChanged = (
-          prevTrig.kind !== nextTrig.kind
+          intervalChanged || prevTrig.enabled !== nextTrig.enabled
           || JSON.stringify(prevTrig.cron ?? null) !== JSON.stringify(nextTrig.cron ?? null)
-          || JSON.stringify(prevTrig.heartbeat ?? null) !== JSON.stringify(nextTrig.heartbeat ?? null)
           || JSON.stringify(prevTrig.interval ?? null) !== JSON.stringify(nextTrig.interval ?? null)
           || JSON.stringify(prevTrig.oneShot ?? null) !== JSON.stringify(nextTrig.oneShot ?? null)
           || (prevTrig.timezone ?? null) !== (nextTrig.timezone ?? null)
@@ -628,11 +621,12 @@ export function createPrimeToolHandlers(services) {
           ...nextTrig,
           runtimeState: {
             ...(prevTrig.runtimeState ?? {}),
+            ...(intervalChanged ? { currentIntervalMs: undefined, consecutiveNoAction: 0 } : {}),
             nextFireAt: null,
             backoffUntil: null,
           },
         };
-        const freshNext = services.scheduler?.computeNextFire?.(cleared, { now: new Date() }) ?? null;
+        const freshNext = services.scheduler?.computeNextFire?.(cleared, { now: scheduleNow }) ?? null;
         return {
           ...cleared,
           runtimeState: {
@@ -649,7 +643,7 @@ export function createPrimeToolHandlers(services) {
           const prev = prevById.get(valid.id) ?? null;
           return resetTriggerScheduleIfChanged(prev, valid);
         });
-        savedTriggers = await repository.saveTriggers(existing.id, nextList);
+        pendingTriggers = nextList;
       } else if (patch.triggerPatch && typeof patch.triggerPatch === 'object') {
         // M11: Patch ONLY the matching trigger (or upsert primary schedule) preserving all other triggers & resetting stale schedule state on change!
         const tp = patch.triggerPatch;
@@ -684,9 +678,21 @@ export function createPrimeToolHandlers(services) {
           });
           nextList.push(resetTriggerScheduleIfChanged(null, createdTrig));
         }
-        savedTriggers = await repository.saveTriggers(existing.id, nextList);
+        pendingTriggers = nextList;
       }
 
+      const saved = await repository.saveBot(nextManifest, { expectedRevision: args.expectedRevision });
+      let savedSoul = null;
+      if (patch.soul) {
+        const curSoul = await repository.getSoul(existing.id);
+        savedSoul = await repository.saveSoul({
+          ...(curSoul ?? {}),
+          ...patch.soul,
+          botId: existing.id,
+          updatedBy: 'bot_prime',
+        });
+      }
+      const savedTriggers = pendingTriggers ? await repository.saveTriggers(existing.id, pendingTriggers) : null;
       eventBus?.publish?.('bot/updated', { bot: saved });
       return { updated: true, requiresApproval: false, manifest: saved, soul: savedSoul, triggers: savedTriggers };
     },

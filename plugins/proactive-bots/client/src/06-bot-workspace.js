@@ -1917,7 +1917,7 @@
       const savedText = detail?.soul?.rawMarkdown || detail?.soul?.identity || '';
       const [draft, setDraft] = useState(null);
       const soulText = draft?.text ?? savedText;
-      const conflict = draft && draft.base !== savedText;
+      const conflict = draft && (draft.base !== savedText || draft.revision !== manifest.revision);
       const dirty = soulText.trim() !== savedText;
       const editButton = useRef(null);
       const [previewSoul, setPreviewSoul] = useState(true);
@@ -1938,18 +1938,20 @@
       if (!active) return null;
 
       const saveSoul = async () => {
-        if (savingSoul || conflict || !dirty || !soulText.trim()) return;
+        if (!draft || savingSoul || conflict || !dirty || !soulText.trim()) return;
         setSavingSoul(true);
         try {
           const soul = { rawMarkdown: soulText.trim() };
           if (!detail?.soul?.identity) soul.identity = bot.name;
-          const result = await store.updateBot(bot.id, { soul }, manifest.revision);
+          const result = await store.updateBot(bot.id, { soul }, draft.revision);
           if (result?.requiresApproval) return;
           setDraft(null);
           setPreviewSoul(true);
           editButton.current?.focus();
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          await store.loadBotDetail(bot.id);
+          store.showToast(dotsText(t, 'Could not confirm the save. Your draft is still here.',
+            'Не удалось подтвердить сохранение. Черновик остался в редакторе.'), 'error');
         } finally {
           setSavingSoul(false);
         }
@@ -1988,16 +1990,20 @@
             : h('textarea', {
                 className: 'dots-textarea dots-instruction-editor', 'aria-label': t('config.soulTitle'),
                 autoFocus: true, rows: 13, disabled: savingSoul, style: { minHeight: 200, fontFamily: 'inherit', lineHeight: 1.5 },
-                value: soulText, onChange: e => setDraft({ text: e.target.value, base: draft?.base ?? savedText }),
+                value: soulText, onChange: e => setDraft({ text: e.target.value, base: draft?.base ?? savedText,
+                  revision: draft?.revision ?? manifest.revision }),
               }),
-          conflict ? h('div', { role: 'alert', className: 'dots-hint' },
-            dotsText(t, 'The saved instructions changed. Copy your edits before cancelling to see the latest text.',
-              'Сохранённая инструкция изменилась. Скопируйте свои правки и отмените их, чтобы увидеть новую версию.'))
+          conflict && !savingSoul ? h('div', { role: 'alert', className: 'dots-hint' },
+            dotsText(t, 'The profile changed. Copy your edits before cancelling to see the latest text.',
+              'Профиль изменился. Скопируйте свои правки и отмените их, чтобы увидеть сохранённую инструкцию.'))
             : dirty && !soulText.trim() && h('div', { role: 'status', className: 'dots-hint' },
                 dotsText(t, 'Instructions cannot be blank.', 'Инструкция не может быть пустой.')),
           (!previewSoul || dirty || conflict) && h('div', { className: 'dots-preset-tools' },
             h('button', { type: 'button', disabled: savingSoul, className: 'dots-btn dots-btn-sm dots-btn-ghost',
-              onClick: () => { setDraft(null); setPreviewSoul(true); editButton.current?.focus(); } }, dotsText(t, 'Cancel', 'Отмена')),
+              onClick: () => {
+                if (conflict) void store.loadBotDetail(bot.id);
+                setDraft(null); setPreviewSoul(true); editButton.current?.focus();
+              } }, dotsText(t, 'Cancel', 'Отмена')),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
               disabled: savingSoul || !dirty || Boolean(conflict) || !soulText.trim(), onClick: saveSoul }, t('actions.save')))),
 
@@ -2078,23 +2084,124 @@
       );
     }
 
-    function RightProfileCustomizeTab({ bot, detail, manifest, store, snap, t }) {
+    function dotsScheduleSummary(trigger, t) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      if (!trigger) return tr('Only when I ask', 'Только по запросу');
+      if (trigger.kind === 'heartbeat') return dotsPresetSchedule({ triggers: [trigger] }, t);
+      if (trigger.kind !== 'cron') return dotsActivityName(t, trigger.kind);
+      const { expression, timezone } = trigger.cron;
+      if (!/^\d+ \d+ \* \* (?:\*|[0-7](?:[,-][0-7])*)$/.test(expression)) return expression + ' · ' + timezone;
+      const { time, days } = parseCronToRhythm(expression);
+      const labels = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+      const when = days.length === 7 ? tr('Daily', 'Ежедневно') : RHYTHM_DAY_ORDER.filter(d => days.includes(d))
+        .map(d => t('rhythm.' + labels[d])).join(', ');
+      return when + ' · ' + time + ' · ' + timezone;
+    }
+
+    // Keep an edit tied to one saved revision, even if a different tab or
+    // a second window changes the schedule before the owner confirms it.
+    function useProfileSchedule({ bot, detail, manifest, store, snap, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [selectedId, select] = useState(null);
+      const [edit, setEdit] = useState(null);
+      const [saving, setSaving] = useState(false);
+      const [error, setError] = useState('');
+      const writing = useRef(false);
+      const triggers = detail?.triggers || [];
+      const current = triggers.find(item => item.id === selectedId) || triggers.find(item => item.kind === 'cron') || triggers[0];
+      const conflict = edit && (edit.revision !== manifest.revision || edit.id !== current?.id);
+      const begin = () => {
+        setError('');
+        setEdit({
+          id: current?.id, revision: manifest.revision,
+          zone: current?.cron?.timezone || snap.settings?.defaultTimezone || 'UTC',
+          cron: current?.cron?.expression || '0 9 * * *', heartbeatMs: current?.heartbeat?.baseIntervalMs,
+          changed: !current,
+        });
+      };
+      const save = async triggerPatch => {
+        if (writing.current || conflict || !detail) return;
+        writing.current = true;
+        setSaving(true);
+        setError('');
+        try {
+          const result = await store.updateBot(bot.id, { triggerPatch }, edit?.revision ?? manifest.revision);
+          if (!Array.isArray(result?.triggers)) throw new Error();
+          select(current?.id || result.triggers[0]?.id);
+          setEdit(null);
+        } catch (err) {
+          if (err?.status === 400) {
+            setError(tr('Check the time and days.', 'Проверьте время и дни недели.'));
+          } else {
+            // A lost response may follow a successful write. Re-read before
+            // retrying, and never retry a create or toggle automatically.
+            const fresh = await store.loadBotDetail(bot.id);
+            setError(fresh ? tr('Check the saved schedule before trying again.', 'Проверьте сохранённое расписание перед повтором.')
+              : tr('Could not confirm the change. Check your connection.', 'Изменение не подтверждено. Проверьте подключение.'));
+          }
+        } finally {
+          writing.current = false;
+          setSaving(false);
+        }
+      };
+      const submit = () => save({
+        ...(current ? { id: current.id } : {
+          name: tr('Main schedule', 'Основное расписание'), horizon: manifest.horizon,
+          promptTemplate: tr('Run the scheduled check using the current instructions. If nothing changed, stay quiet.',
+            'Выполни плановую проверку по текущей инструкции. Если ничего не изменилось, не присылай уведомление.'),
+        }),
+        ...(edit.heartbeatMs
+          ? { kind: 'heartbeat', heartbeat: { ...current?.heartbeat, baseIntervalMs: edit.heartbeatMs,
+              minIntervalMs: Math.min(edit.heartbeatMs, current?.heartbeat?.minIntervalMs ?? 300_000),
+              maxIntervalMs: Math.max(edit.heartbeatMs, current?.heartbeat?.maxIntervalMs ?? 12 * 3_600_000) } }
+          : { kind: 'cron', cron: { expression: edit.cron, timezone: edit.zone, exactTime: true } }),
+      });
+      const action = (label, fn, className = '', disabled = false) => h('button', {
+        type: 'button', className: 'dots-btn dots-btn-sm ' + className, onClick: fn, disabled: saving || disabled,
+      }, label);
+      const canEdit = !current || ['cron', 'heartbeat'].includes(current.kind);
+      return h('div', { className: 'dots-profile-block dots-profile-schedule', role: 'group', 'aria-label': t('panel.scheduleTitle') },
+        h('span', { className: 'dots-label' }, t('panel.scheduleTitle')),
+        triggers.length > 1 && h('div', { className: 'dots-actions' }, ...triggers.map(item => h('button', {
+          key: item.id, type: 'button', className: 'dots-react-pill' + (item === current ? ' is-selected' : ''),
+          'aria-pressed': item === current, disabled: saving || Boolean(edit),
+          onClick: () => { select(item.id); setError(''); },
+        }, item.name))),
+        !detail ? action(tr('Reload schedule', 'Загрузить расписание'), () => void store.loadBotDetail(bot.id))
+          : h('div', { className: 'dots-schedule-status', role: 'status' },
+              current?.enabled === false && tr('Paused · ', 'Приостановлено · '), dotsScheduleSummary(current, t)),
+        detail && !edit && h('div', { className: 'dots-actions' },
+          canEdit && action(current ? tr('Edit', 'Изменить') : tr('Add schedule', 'Добавить расписание'), begin, 'dots-schedule-edit'),
+          current && canEdit && action(current.enabled ? tr('Pause', 'Приостановить') : tr('Resume', 'Возобновить'),
+            () => save({ id: current.id, enabled: !current.enabled }), 'dots-schedule-toggle')),
+        edit && h(Fragment, null,
+          !edit.heartbeatMs && h('div', { className: 'dots-hint' }, tr('Time zone · ', 'Часовой пояс · '), edit.zone),
+          h('fieldset', { disabled: saving, style: { border: 0, padding: 0, margin: 0, minWidth: 0 } },
+            h(VisualRhythmBuilder, { value: edit.cron, heartbeatMs: edit.heartbeatMs, t,
+              onChange: value => {
+                setError('');
+                setEdit({ ...edit, changed: true, cron: value.cronExpr,
+                  heartbeatMs: value.triggerKind === 'heartbeat' ? Math.round(value.intervalHours * 3_600_000) : null });
+              } })),
+          conflict && !saving && h('span', { role: 'alert', className: 'dots-hint' },
+            tr('The profile changed. Cancel this draft to review the saved schedule.',
+              'Профиль изменился. Отмените черновик, чтобы проверить сохранённое расписание.')),
+          h('div', { className: 'dots-actions' },
+            action(tr('Cancel', 'Отмена'), () => {
+              if (conflict) void store.loadBotDetail(bot.id);
+              setEdit(null); setError('');
+            }, 'dots-schedule-cancel'),
+            action(edit.id ? t('actions.save') : tr('Enable schedule', 'Включить расписание'), submit,
+              'dots-btn-primary dots-schedule-save', !edit.changed || conflict || !edit.cron.trim()))),
+        !conflict && error && h('div', { role: 'alert', className: 'dots-hint' }, error));
+    }
+
+    function RightProfileCustomizeTab({ bot, detail, manifest, store, snap, t, active = true }) {
       const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true || bot.role === 'chief_meta';
       const runtime = snap.runtimeByBot[bot.id] ?? null;
       const routing = manifest.modelRouting ?? {};
       const engines = snap.call.engines?.length ? snap.call.engines : DEFAULT_TTS_ENGINES;
-      const triggersList = Array.isArray(detail?.triggers) ? detail.triggers : [];
-      const initialTrigger = triggersList.find(tr => tr.kind === 'cron' && tr.cron?.expression) ?? triggersList[0] ?? null;
-
-      const formatTriggerExpr = (tr) => {
-        if (!tr) return '0 9 * * *';
-        if (tr.kind === 'heartbeat') {
-          const hrs = Math.max(1, Math.min(24, Math.round((Number(tr.heartbeat?.baseIntervalMs) || 7_200_000) / 3_600_000)));
-          return `0 */${hrs} * * *`;
-        }
-        return tr.cron?.expression || '0 9 * * *';
-      };
-
+      const schedule = useProfileSchedule({ bot, detail, manifest, store, snap, t });
       const [nameDraft, setNameDraft] = useState(manifest.name || bot.name);
       const avatarStyle = normalizeMascotStyle(manifest.avatarStyle || 'whale');
       const accentColor = manifest.accentColor || null;
@@ -2122,27 +2229,8 @@
         }).catch(showError);
         return saveQueue.current;
       };
-      const [selectedTriggerId, setSelectedTriggerId] = useState(initialTrigger?.id || null);
-      const [scheduleExpr, setScheduleExpr] = useState(() => formatTriggerExpr(initialTrigger));
       const [repairText, setRepairText] = useState('');
       const [busy, setBusy] = useState(false);
-
-      // Keep selectedTriggerId pinned to the exact trigger being edited even across cron <-> heartbeat conversions!
-      const selectedTrigger = (selectedTriggerId ? triggersList.find(tr => tr.id === selectedTriggerId) : null)
-        ?? initialTrigger
-        ?? null;
-      const selectedTriggerExpr = formatTriggerExpr(selectedTrigger);
-
-      useEffect(() => {
-        setSelectedTriggerId(initialTrigger?.id || null);
-      }, [bot.id]);
-
-      useEffect(() => {
-        setSelectedTriggerId((prev) => {
-          if (prev && triggersList.some(tr => tr.id === prev)) return prev;
-          return initialTrigger?.id || null;
-        });
-      }, [triggersList.length, bot.id]);
 
       useEffect(() => {
         setNameDraft(manifest.name || bot.name);
@@ -2151,8 +2239,8 @@
       useEffect(() => {
         setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
         setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
-        setScheduleExpr(selectedTriggerExpr);
-      }, [bot.id, manifest.revision, selectedTrigger?.id, selectedTriggerExpr]);
+      }, [bot.id, manifest.revision]);
+      if (!active) return null;
 
       const applyModel = async (nextRoute) => {
         setPinnedRoute(nextRoute);
@@ -2214,39 +2302,6 @@
         setRepairText('');
         await store.launchSelfRepair(bot.id, msg, Boolean(snap.call.active)).catch(err =>
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error'));
-      };
-
-      const saveSchedule = async (rhythm) => {
-        setScheduleExpr(rhythm.cronExpr);
-        const targetTriggerId = selectedTriggerId || selectedTrigger?.id || null;
-        if (targetTriggerId && selectedTriggerId !== targetTriggerId) {
-          setSelectedTriggerId(targetTriggerId);
-        }
-        const triggerPatch = {
-          ...(targetTriggerId ? { id: targetTriggerId, triggerId: targetTriggerId } : {}),
-          name: selectedTrigger?.name || dotsText(t, 'Main schedule', 'Основное расписание'),
-          kind: rhythm.triggerKind || 'cron',
-          horizon: selectedTrigger?.horizon || manifest.horizon || 'H2_daily',
-          ...(rhythm.triggerKind === 'heartbeat'
-            ? { heartbeat: { baseIntervalMs: (rhythm.intervalHours || 2) * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: 12 * 3_600_000 } }
-            : { cron: { expression: rhythm.cronExpr, timezone: snap.settings?.defaultTimezone || 'UTC' } }),
-          promptTemplate: selectedTrigger?.promptTemplate || dotsText(t, 'Run scheduled check for ', 'Проверить по расписанию · ') + (manifest.name || bot.name),
-        };
-        try {
-          const res = await store.updateBot(
-            bot.id,
-            {
-              ...(targetTriggerId ? { triggerId: targetTriggerId } : {}),
-              triggerPatch,
-            },
-            manifest.revision,
-          );
-          if (!targetTriggerId && Array.isArray(res?.triggers) && res.triggers[0]?.id) {
-            setSelectedTriggerId(res.triggers[0].id);
-          }
-        } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-        }
       };
 
       const profileSetting = (key, title, value, fallback, options) => {
@@ -2362,22 +2417,7 @@
                 tpl(t('panel.ttsFallbackWarn'), { actual: runtime.tts.actualLastEngineId, from: runtime.tts.fallbackFrom }))
             : null),
 
-        // 5. Visual Proactive Rhythm Builder
-        h('div', { className: 'dots-profile-block' },
-          h('span', { className: 'dots-label' }, t('panel.scheduleTitle')),
-          triggersList.length > 1
-            ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5 } },
-                ...triggersList.map(tr => h('button', {
-                  key: tr.id,
-                  type: 'button',
-                  className: `dots-react-pill${(selectedTrigger?.id === tr.id) ? ' is-selected' : ''}`,
-                  onClick: () => {
-                    setSelectedTriggerId(tr.id);
-                    setScheduleExpr(formatTriggerExpr(tr));
-                  },
-                }, tr.name || tr.id)))
-            : null,
-          h(VisualRhythmBuilder, { value: scheduleExpr, onChange: saveSchedule, t })),
+        schedule,
 
         // 6. Auth & Browser Vault
         h(AuthVaultPanel, { store, snap, t }),
@@ -2491,7 +2531,7 @@
           snap.profileTab === 'activity' && typeof DotsAssignments === 'function' ? h(DotsAssignments, { store, snap, t, botId: bot.id }) : null,
           snap.profileTab === 'activity' ? h(RightProfileActivityTab, { bot, detail, store, snap, t }) : null,
           h(RightProfileMemoryTab, { key: bot.id, active: snap.profileTab === 'memory', bot, detail, manifest, store, snap, t }),
-          snap.profileTab === 'customize' ? h(RightProfileCustomizeTab, { bot, detail, manifest, store, snap, t }) : null),
+          h(RightProfileCustomizeTab, { key: 'profile-' + bot.id, active: snap.profileTab === 'customize', bot, detail, manifest, store, snap, t })),
       );
     }
 

@@ -77,8 +77,11 @@
             : null));
     }
 
-    function VisualRhythmBuilder({ value = '0 9 * * *', onChange, t }) {
-      const initial = useMemo(() => parseCronToRhythm(value), [value]);
+    function VisualRhythmBuilder({ value = '0 9 * * *', onChange, t, heartbeatMs }) {
+      const initial = useMemo(() => {
+        const parsed = parseCronToRhythm(value);
+        return heartbeatMs ? { ...parsed, preset: 'pulse', everyHours: heartbeatMs / 3_600_000 } : parsed;
+      }, [value, heartbeatMs]);
       const [preset, setPreset] = useState(initial.preset);
       const [days, setDays] = useState(initial.days);
       const [time, setTime] = useState(initial.time);
@@ -86,13 +89,13 @@
       const [rawCron, setRawCron] = useState(value || '0 9 * * *');
 
       useEffect(() => {
-        const parsed = parseCronToRhythm(value);
+        const parsed = initial;
         setPreset(parsed.preset);
         setDays(parsed.days);
         setTime(parsed.time);
         setEveryHours(parsed.everyHours);
         setRawCron(value || '0 9 * * *');
-      }, [value]);
+      }, [initial]);
 
       const dayKeys = { 1: 'mon', 2: 'tue', 3: 'wed', 4: 'thu', 5: 'fri', 6: 'sat', 0: 'sun' };
 
@@ -139,8 +142,11 @@
         ? RHYTHM_DAY_ORDER.map(d => t(`rhythm.${dayKeys[d]}`)).join(', ')
         : RHYTHM_DAY_ORDER.filter(d => days.includes(d)).map(d => t(`rhythm.${dayKeys[d]}`)).join(', ');
 
+      const intervalLabel = hrs => Number.isInteger(hrs)
+        ? hrs === 1 ? t('rhythm.hourly') : tpl(t('rhythm.summaryEvery'), { n: hrs })
+        : dotsText(t, 'Every ', 'Раз в ') + Math.round(hrs * 60) + dotsText(t, ' min', ' мин');
       const summary = preset === 'pulse'
-        ? everyHours === 1 ? t('rhythm.hourly') : tpl(t('rhythm.summaryEvery'), { n: everyHours })
+        ? intervalLabel(everyHours)
         : (rawCron && parseCronToRhythm(rawCron).cronExpr !== buildCronFromRhythm({ preset, time, days, everyHours })
             ? tpl(t('rhythm.summaryCustom'), { expr: rawCron })
             : tpl(t('rhythm.summaryDaily'), { time, days: daysLabelText }));
@@ -163,13 +169,13 @@
 
         preset === 'pulse'
           ? h('div', { className: 'dots-suggestion-row' },
-              ...[1, 2, 4, 6, 12].map(hrs => h('button', {
+              ...[...new Set([1, 2, 4, 6, 12, everyHours])].sort((a, b) => a - b).map(hrs => h('button', {
                 key: hrs,
                 type: 'button',
                 className: `dots-day-pill${everyHours === hrs ? ' is-active' : ''}`,
                 'aria-pressed': everyHours === hrs,
                 onClick: () => { setEveryHours(hrs); emit('pulse', time, days, hrs); },
-              }, hrs === 1 ? t('rhythm.hourly') : tpl(t('rhythm.everyHours'), { n: hrs }))))
+              }, intervalLabel(hrs))))
           : h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
               h('div', { className: 'dots-day-pills', role: 'group', 'aria-label': t('rhythm.daysLabel') },
                 ...RHYTHM_DAY_ORDER.map(d => h('button', {
@@ -198,7 +204,7 @@
             h(SmallIcon, { kind: 'clock', size: 12 }),
             summary)),
 
-        h('details', { style: { fontSize: 11.5 } },
+        (!heartbeatMs || preset !== 'pulse') && h('details', { style: { fontSize: 11.5 } },
           h('summary', { className: 'dots-hint', style: { cursor: 'pointer' } }, t('rhythm.cronPreview')),
           h('input', {
             type: 'text',

@@ -265,6 +265,8 @@
 .dots-preset-starter { font-size: 12.5px; line-height: 1.4; }
 .dots-preset-first { display: grid; gap: 10px; justify-items: center; max-width: min(405px, 100%); text-align: center; }
 .dots-preset-first .dots-hint { line-height: 1.45; overflow-wrap: anywhere; }
+.dots-profile-schedule { min-width: 0; overflow-wrap: anywhere; }
+.dots-profile-schedule :is(.dots-btn, .dots-react-pill) { white-space: normal; max-width: 100%; height: auto; min-height: 28px; }
 .dots-preset-document { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .dots-preset-document summary { cursor: pointer; color: var(--dots-accent-text); padding-block: 4px; font-weight: 550; }
 .dots-preset-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 8px; }
