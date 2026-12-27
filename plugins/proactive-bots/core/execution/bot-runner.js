@@ -929,6 +929,7 @@ export class BotRunner {
         signal,
         (controls, modelInfo) => {
           const next = { ...controls, ...(maxTokens && { maxTokens: responseLimit(controls, maxTokens) }) };
+          this.modelRouter?.updateHostEfforts?.(provider, model, modelInfo?.reasoning?.efforts);
           const efforts = modelInfo?.reasoning?.efforts ?? [];
           if (efforts.length === 0) {
             delete next.reasoningEffort;
@@ -1001,6 +1002,7 @@ export class BotRunner {
       signal,
       (controls, modelInfo) => {
         const next = isolated ? limited(controls) : { ...controls, maxTokens };
+        this.modelRouter?.updateHostEfforts?.(route.provider, route.model, modelInfo?.reasoning?.efforts);
         const efforts = modelInfo?.reasoning?.efforts ?? [];
         if (efforts.length === 0) {
           delete next.reasoningEffort;
