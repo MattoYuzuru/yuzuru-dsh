@@ -6,6 +6,7 @@ import { BotApi, failure, validUserId } from './bot-api.js';
 import { webIntent } from './public-web.js';
 import { telegramCarry } from './carry-telegram.js';
 import { choiceCommand, telegramChoices } from './choices.js';
+import { deliveryMonitor } from './delivery.js';
 import { answers, clip, commands, html, panel, privateScope, problem, titleFor } from './panels.js';
 
 const fatal = new Set(['conflict', 'webhook', 'menu', 'token', 'storage', 'revoked']);
@@ -58,6 +59,10 @@ const sameCommands = (a, b) => Array.isArray(a) && a.length === b.length
 
 export class TelegramRemote {
   #api;
+  #delivery;
+  #restore = [];
+  #repair;
+  #retryRepairAt = 0;
   #state;
   #record;
   #life = new AbortController();
@@ -79,7 +84,8 @@ export class TelegramRemote {
   constructor(options) {
     const { token, mode, ownerId, adapter, state, initialBotId, onPair, onRevoke, scrub,
       fetchImpl, nowFn = now, claimDelayMs = 900, taskTimeoutMs = 180_000 } = options;
-    this.#api = new BotApi({ token, fetchImpl });
+    this.#api = new BotApi({ token, fetchImpl, maxWaitMs: options.requestTimeoutMs });
+    this.#delivery = deliveryMonitor(options.onDelivery);
     if (!['local', 'cloud'].includes(mode)) throw failure('request');
     if (!validUserId(ownerId) && !(mode === 'local' && !ownerId && onPair)) throw failure('owner');
     this.ownerId = ownerId ? String(ownerId) : '';
@@ -102,6 +108,9 @@ export class TelegramRemote {
       offset: options.initialOffset || 0, lastUpdate: this.now(), after: Math.floor(this.now() / 1000),
     };
     if (this.#record.revoked) this.#error = 'revoked';
+    if (this.ownerId && !this.#record.revoked && Array.isArray(this.#record.progress)) {
+      this.#restore = this.#record.progress.slice(-8);
+    }
     this.username = this.#record.username || null;
     this.#choices = telegramChoices({ adapter, scrub: this.scrub, now: this.now, button: this.#button.bind(this) });
     this.#carry = telegramCarry({
@@ -144,6 +153,7 @@ export class TelegramRemote {
       running: Boolean(this.#job), queued: this.#waiting.length, lastPollAt: this.#lastPoll || null,
       lastContactAt: this.#lastContact || this.#record.contact || null,
       interrupted: Boolean(this.#record.inFlight && !this.#job),
+      delivery: { ...this.#delivery.status(), unresolved: this.#restore.length },
       ...selection(this.#record.selection),
     };
   }
@@ -212,14 +222,20 @@ export class TelegramRemote {
     let backoff = 1000;
     while (!signal.aborted) {
       try {
-        if (!this.#connected) await this.#open();
+        if (!this.#connected) {
+          this.#delivery.poll('verify');
+          await this.#open();
+        }
         // Telegram may choose a new random update_id after a week of inactivity.
         const stale = this.now() - (this.#record.lastUpdate || 0) > 6 * 86400_000;
         const offset = stale ? 0 : this.#record.offset;
+        this.#delivery.poll('waiting');
+        const repair = this.#restore.length && !this.#repair && !this.#job && !this.#delivery.wait() && Date.now() >= this.#retryRepairAt;
         const updates = await this.#call('getUpdates', {
-          offset, timeout: this.tasks && !this.#taskReady ? 0 : 24, limit: 25, allowed_updates: ['message', 'callback_query'],
+          offset, timeout: (this.tasks && !this.#taskReady) || repair ? 0 : 24, limit: 25, allowed_updates: ['message', 'callback_query'],
         });
         if (!Array.isArray(updates)) throw failure('network');
+        this.#delivery.poll('received');
         this.#lastPoll = this.now();
         this.#error = null;
         backoff = 1000;
@@ -252,8 +268,17 @@ export class TelegramRemote {
           // answerCallbackQuery. Repeating the same stop is harmless.
           if (entry && this.tasks?.stop) entry.stop = this.#recordStop(entry);
           this.#save({ offset: cursor, lastUpdate: this.now(), ...((lock || entry?.enterProject || entry?.enterChoice) && { carry: true }) });
-          if (entry) await this.#dispatch(entry);
+          if (entry) {
+            this.#delivery.poll('dispatch');
+            try { await this.#dispatch(entry); }
+            catch (error) {
+              // An outgoing edit failure must not stop receiving owner
+              // cancellations or cause a second polling loop to start.
+              if (!error?.outgoing || fatal.has(safeCode(error))) throw error;
+            }
+          }
         }
+        if (updates.length < 25 && !signal.aborted) this.#repairProgress();
         if (this.tasks && updates.length < 25 && !signal.aborted) {
           // Drain queued cancellations before resuming the durable scheduler.
           this.#taskReady = true;
@@ -267,12 +292,14 @@ export class TelegramRemote {
         this.tasks?.suspend();
         this.#error = safeCode(error);
         if (fatal.has(this.#error)) {
+          this.#delivery.poll('stopped', error);
           this.#abortJob();
           return;
         }
+        this.#delivery.poll('retry', error);
         this.#verified = false;
         await sleep(error?.retrySeconds * 1000 || backoff, undefined, { signal }).catch(() => {});
-        backoff = Math.min(60_000, backoff * 2);
+        backoff = Math.min(15_000, backoff * 2);
       }
     }
   }
@@ -296,6 +323,7 @@ export class TelegramRemote {
     this.#connected = false;
     this.#buttons.clear();
     await this.#running;
+    await this.#repair;
   }
 
   async release() {
@@ -428,6 +456,80 @@ export class TelegramRemote {
     return this.#button('Повторить', { action: 'retry', id }, 'primary');
   }
 
+  // Receipts contain only IDs of our own status messages and a short-lived
+  // match for an ordinary, already saved answer. Never store another copy of
+  // a reply, transcript, file reference, or a hash of a private conversation.
+  #receipt(id, stage, proof) {
+    if (!Number.isSafeInteger(id) || id < 1 || this.#life.signal.aborted || this.#record.revoked) return;
+    const valid = row => row.id !== id && row.until > this.now();
+    const progress = (this.#record.progress || []).filter(valid);
+    if (stage) progress.push({ id, stage, until: this.now() + 900_000, ...(proof && { proof }) });
+    this.#save({ progress: progress.slice(-8) });
+    this.#restore = this.#restore.filter(valid);
+  }
+
+  #proof(view, text) {
+    return createHash('sha256').update(JSON.stringify([this.#record.channelId,
+      view.botId, view.modelId, view.revision, text])).digest('base64url');
+  }
+
+  #repairProgress() {
+    if (!this.#restore.length || this.#repair || this.#job || this.#delivery.wait() || Date.now() < this.#retryRepairAt) return;
+    const entry = this.#restore[0];
+    const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(12_000)]);
+    const eligible = () => this.#connected && !this.#record.revoked && this.#record.progress?.includes(entry)
+      && entry.until > this.now() && entry.until <= this.now() + 900_000;
+    this.#repair = (async () => {
+      if (!Number.isSafeInteger(entry.id) || entry.id <= 0 || !eligible()) return;
+      let text;
+      if (entry.stage === 'answer') {
+        // Do not replace an answer which Telegram might already have accepted
+        // with an error. Recreate only a verified single-part ordinary reply.
+        if (entry.proof && !this.#record.carry) {
+          const view = await this.#view(undefined, signal);
+          if (!view.paused && view.botId && view.modelId) {
+            const rows = await cancellable(signal, () => this.adapter.history?.({
+              ...selection(view), channelId: this.#record.channelId,
+            }));
+            const reply = rows?.find(row => row.role === 'assistant' && this.#proof(view, row.text) === entry.proof);
+            if (reply && this.scrub(reply.text) === reply.text) {
+              text = answers({ text: reply.text, title: titleFor(view.bots, view.botId, 'Dots') })[0];
+            }
+          }
+        }
+        if (!text) {
+          // A temporary discussion cannot be recovered. Only retire its
+          // old Stop control. No duplicate messages or paid calls.
+          if (eligible()) {
+            const button = this.#button('Доставка не подтверждена · Проверить', { action: 'status', preserve: true,
+              notice: 'Повтора запроса не было. Ответы обычного чата можно проверить через /history. Временные ответы не сохраняются.' });
+            await this.#call('editMessageReplyMarkup', {
+              chat_id: this.ownerId, message_id: entry.id,
+              reply_markup: { inline_keyboard: [[{ text: button.text, callback_data: button.id }]] },
+            }, signal);
+            if (eligible()) this.#buttons.set(button.id, { command: button.command, messageId: entry.id, expires: entry.until });
+          }
+          return;
+        }
+      } else if (['working', 'queued'].includes(entry.stage)) {
+        text = entry.stage === 'queued' ? 'После перезапуска очередь очищена. Сообщение не отправлено модели.'
+          : 'Обработка прервалась. Я не повторял запрос. Проверьте /history перед новой отправкой.';
+      }
+      if (!text || !eligible()) return;
+      await this.#deliver(text, [], entry.id, signal, undefined, false, { mode: 'pulse' });
+      this.#delivery.restored();
+      if (entry.stage === 'answer' && !this.#job && !this.#record.waiting) this.#save({ inFlight: false });
+    })().then(() => {
+      if (!this.#life.signal.aborted) this.#receipt(entry.id);
+    }).catch(error => {
+      if (this.#life.signal.aborted) return;
+      this.#delivery.event('restart', 'error', error);
+      this.#retryRepairAt = Date.now() + 15_000;
+      if (['request', 'unchanged', 'blocked'].includes(error?.code)) this.#receipt(entry.id);
+    }).catch(() => {}).finally(() => { this.#repair = null; });
+  }
+
+
   async #enqueue(item) {
     if (this.#life.signal.aborted || this.#record.revoked) return;
     if (!this.#job) return this.#run(item);
@@ -442,7 +544,11 @@ export class TelegramRemote {
     this.#waiting.push(queued);
     this.#save({ waiting: this.#waiting.length });
     queued.ack = this.#deliver('<b>В очереди · ' + this.#waiting.length + ' из 3</b>\n\nОтвечу по порядку. /cancel остановит всё.',
-      [[this.#button('Убрать из очереди', { action: 'drop', id })]], item.messageId, undefined, item.msg.messageId).catch(() => undefined);
+      [[this.#button('Убрать из очереди', { action: 'drop', id })]], item.messageId, undefined, item.msg.messageId)
+      .then(target => {
+        if (this.#waiting.includes(queued)) this.#receipt(target, 'queued');
+        return target;
+      }).catch(() => undefined);
   }
 
   #run(item) {
@@ -603,6 +709,7 @@ export class TelegramRemote {
       const index = this.#waiting.findIndex(entry => entry.id === cmd.id);
       if (index === -1) return;
       this.#waiting.splice(index, 1);
+      this.#receipt(messageId);
       this.#save({ waiting: this.#waiting.length });
       return this.#deliver('Сообщение убрано из очереди.', [], messageId);
     }
@@ -618,7 +725,7 @@ export class TelegramRemote {
     if (action === 'unlink' && messageId) {
       this.#abortJob();
       this.#carry.clear();
-      this.#save({ revoked: true, inFlight: false });
+      this.#save({ revoked: true, inFlight: false, progress: [] });
       this.tasks?.close(true);
       this.#connected = false;
       this.#error = 'revoked';
@@ -633,14 +740,18 @@ export class TelegramRemote {
       if (job && (!cmd.job || cmd.job === job.id)) {
         const cleared = [...this.#waiting];
         job.cleared = cleared.length;
+        this.#receipt(job.messageId);
         this.#abortJob();
         // The next update can change models immediately, even in the same
         // polling batch. An old answer's finally cannot release the new job.
         this.#job = null;
         this.#save({ inFlight: false, waiting: 0 });
         for (const entry of cleared) {
-          const target = await entry.ack;
-          if (target) await this.#deliver('Очередь очищена. Запрос отменён.', [], target).catch(() => {});
+          void entry.ack.then(target => {
+            if (!target || this.#life.signal.aborted || this.#record.revoked) return;
+            this.#receipt(target);
+            return this.#deliver('Очередь очищена. Запрос отменён.', [], target);
+          }).catch(() => {});
         }
         return;
       }
@@ -694,10 +805,16 @@ export class TelegramRemote {
         }));
       } catch { this.#life.signal.throwIfAborted(); }
     }
+    const delivery = this.#delivery.status();
+    const hint = this.status().interrupted
+      ? 'После перезапуска не повторяю прерванные запросы (' + (1 + (this.#record.waiting || 0)) + '). Перед новой отправкой проверьте /history.'
+      : this.#restore.length ? 'Проверяю доставку. Повторного запроса к модели нет.'
+      : delivery.last?.stage === 'delivery' && delivery.last.outcome === 'failed'
+        ? 'Доставка предыдущего ответа не подтверждена. Проверьте /history. Временные ответы не сохраняются.' : '';
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
       tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
-      notice: cmd.notice || (this.status().interrupted ? 'После перезапуска не повторяю прерванные запросы (' + (1 + (this.#record.waiting || 0)) + '). Отправьте их заново.' : ''),
+      notice: cmd.notice || hint,
     });
     return this.#deliver(card.text, card.rows, messageId);
   }
@@ -706,7 +823,7 @@ export class TelegramRemote {
     return { text: this.scrub(text), command, style, id: randomBytes(12).toString('base64url') };
   }
 
-  async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo, strict = false) {
+  async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo, strict = false, options = {}) {
     const bindings = [];
     const inline_keyboard = rows.map(row => row.map(({ text, command, style, id }) => {
       bindings.push([id, command]);
@@ -722,19 +839,19 @@ export class TelegramRemote {
         ...(replyTo && { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }),
       }, signal);
     let response;
-    try { response = await send(); }
+    const mode = strict ? 'strict' : options.mode || 'message';
+    try {
+      response = await this.#delivery.send(async () => {
+        const result = await send();
+        if (result?.chat && String(result.chat.id) !== this.ownerId) throw failure('network');
+        return result;
+      }, { signal, mode, messageId, check: options.check });
+    }
     catch (error) {
-      if (strict) throw error;
-      if (error.code === 'unchanged') return messageId;
-      if (error.code === 'request' && messageId) return this.#deliver(text, rows, null, signal);
-      if (error.code !== 'rate' || error.retrySeconds > 10) throw error;
-      await sleep(error.retrySeconds * 1000, undefined, { signal });
-      response = await send();
+      if (mode === 'message' && error.code === 'request' && messageId) return this.#deliver(text, rows, null, signal);
+      throw Object.assign(error, { outgoing: true });
     }
-    if (strict && (!Number.isSafeInteger(response?.message_id) || response.message_id <= 0 ||
-      (messageId && messageId !== response.message_id) || (response.chat && String(response.chat.id) !== this.ownerId))) {
-      throw failure('network');
-    }
+    signal.throwIfAborted();
     const target = response?.message_id || messageId;
     for (const [id, entry] of this.#buttons) {
       if (entry.messageId === target || entry.expires < this.now()) this.#buttons.delete(id);
@@ -753,40 +870,57 @@ export class TelegramRemote {
 
   async #answer(job, item) {
     const { view, text, msg } = item;
+    const mark = this.#delivery.begin();
     const deadline = AbortSignal.timeout(this.taskTimeoutMs);
     const speech = new AbortController();
-    // Keep the original discussion's lifetime through Telegram delivery too.
-    // Ending the project must cancel pending chunks and rate-limit retries.
     const discussion = item.carry ? this.#carry.signal : null;
-    const signal = AbortSignal.any([this.#life.signal, job.controller.signal, deadline, speech.signal, discussion].filter(Boolean));
+    const lifetime = AbortSignal.any([this.#life.signal, job.controller.signal, discussion].filter(Boolean));
+    const signal = AbortSignal.any([lifetime, deadline, speech.signal]);
     const title = titleFor(view.bots, view.botId, 'Dots');
     let messageId = item.ack ? await item.ack : item.messageId;
     const cancel = this.#button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger');
     const started = Date.now();
-    let last = 0, label = '', pending, pulse, typing, stageTimer, completed;
-    const progress = async (next = label, force = false) => {
+    let last = 0, label = '', pending, pulse, stageTimer, completed, issued = false, delivered = 0, stopped = false;
+    const progress = (next = label, force = false) => {
       label = next;
-      const elapsed = Math.floor((Date.now() - started) / 1000);
-      if (pending || signal.aborted || (!force && Date.now() - last < 1400)) return;
+      // Only the first acknowledgement gates execution. Later progress edits
+      // coalesce, are short-lived and cannot delay or repeat a model request.
+      if (stopped || pending || signal.aborted || (!force && Date.now() - last < 2400)) return;
+      const first = last === 0;
+      if (!first && this.#delivery.wait()) return;
       last = Date.now();
+      const elapsed = Math.floor((last - started) / 1000);
       const behind = this.#waiting.length;
       const extra = (elapsed ? ' · ' + elapsed + ' с' : '') + (behind ? '\nВ очереди · ' + behind : '');
       cancel.text = behind ? 'Остановить всё' : 'Остановить ответ';
+      const guard = first ? signal : AbortSignal.any([signal, AbortSignal.timeout(3500)]);
       pending = this.#deliver(`<b>${html(title)}</b>\n\n<i>${html(clip(label, 130))}</i>${extra}`,
-        [[cancel]], messageId, signal, msg.messageId).then(id => { messageId = id; }).finally(() => { pending = null; });
-      await pending;
+        [[cancel]], messageId, guard, msg.messageId, false, { mode: first ? 'ack' : 'pulse' })
+        .then(id => {
+          messageId = job.messageId = id;
+          if (first) this.#receipt(id, 'working');
+        }).finally(() => { pending = null; });
+      if (first) return pending;
+      pending.catch(error => {
+        if (!signal.aborted && guard.aborted) this.#delivery.event('pulse', 'error', failure('timeout'));
+      });
     };
     const stopIndicators = async () => {
+      stopped = true;
       clearTimeout(stageTimer);
       clearInterval(pulse);
-      clearInterval(typing);
       await pending?.catch(() => {});
     };
     const onStage = stage => {
       clearTimeout(stageTimer);
+      if (stopped || signal.aborted) return;
       if (stage === 'speech') {
+        mark('speech');
         stageTimer = setTimeout(() => speech.abort(), this.speechTimeoutMs);
         stageTimer.unref?.();
+      } else {
+        mark('model');
+        progress('Готовлю ответ…');
       }
     };
     try {
@@ -795,41 +929,76 @@ export class TelegramRemote {
       if (!sameChoice(current, view) || this.videoFrames !== item.videoFrames) throw failure('choice');
       await progress(item.web ? (item.web.kind === 'search' ? 'Ищу источники…' : 'Читаю страницу…')
         : msg.voice || msg.video_note ? 'Распознаю речь…' : msg.photo ? 'Смотрю фото…' : 'Готовлю ответ…');
-      typing = setInterval(() => { void this.#call('sendChatAction', { chat_id: this.ownerId, action: 'typing' }, signal).catch(() => {}); }, 4500);
-      typing.unref?.();
-      pulse = setInterval(() => { void progress(label, true).catch(() => {}); }, this.progressMs);
+      pulse = setInterval(() => progress(label, true), this.progressMs);
       pulse.unref?.();
-      const media = await this.#api.media(msg, signal);
+      let media;
+      if (msg.voice || msg.video_note || msg.photo) {
+        mark('download');
+        try { media = await this.#api.media(msg, signal); }
+        catch (error) {
+          if (!['network', 'timeout'].includes(error?.code)) throw error;
+          this.#delivery.event('download', 'retry', error);
+          await sleep(600, undefined, { signal });
+          const again = await this.#view(undefined, signal);
+          if (again.paused || !sameChoice(again, view) || this.videoFrames !== item.videoFrames) throw failure('choice');
+          media = await this.#api.media(msg, signal);
+        }
+      }
       if (msg.voice || msg.video_note) onStage('speech');
+      else mark('model');
       const result = await cancellable(signal, () => item.carry ? this.#carry.ask(text, signal) : this.adapter.ask({
         ...selection(view), revision: view.revision, text, media, signal, requestId: job.id, channelId: this.#record.channelId,
         onProgress: progress, onStage, web: item.web, videoFrames: item.videoFrames,
       }));
-      await stopIndicators();
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw failure('failed');
       completed = result;
+      mark('delivery');
+      await stopIndicators();
+      // The provider deadline must not consume the delivery window. Respect
+      // Telegram's retry_after independently, while /stop remains immediate.
+      const delivery = AbortSignal.any([lifetime, AbortSignal.timeout(180_000)]);
       const output = answers({ ...result, title: item.carry ? title + ' · временный диалог' : title });
-      for (let i = 0; i < output.length; i++) {
-        if (i > 0) await sleep(1050, undefined, { signal });
-        const current = await this.#view(undefined, signal);
-        if (current.paused || current.botId !== view.botId) throw failure('paused');
+      const proof = !item.carry && result.saved !== false && !item.web && output.length === 1 && result.text.length <= 2048
+        ? this.#proof(view, result.text) : undefined;
+      const check = async () => {
+        const current = await this.#view(undefined, delivery);
+        if (current.paused || current.botId !== view.botId || current.revision !== view.revision) throw failure('paused');
         if (item.carry && !this.#carry.live()) throw failure('expired');
+      };
+      for (let i = 0; i < output.length; i++) {
+        if (i > 0) await sleep(1050, undefined, { signal: delivery });
         const footer = i !== output.length - 1 ? [] : item.carry
           ? [[this.#button('Перенести или выйти', { action: 'carry', preserve: true })]]
           : [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]];
-        await this.#deliver(output[i], footer, i ? undefined : messageId, signal, msg.messageId);
+        if (!i) {
+          this.#receipt(messageId, 'answer', proof);
+          issued = true;
+        }
+        await this.#deliver(output[i], footer, i ? undefined : messageId, delivery, msg.messageId, false, { mode: 'answer', check });
+        delivered++;
+        if (!i) this.#receipt(messageId);
       }
+      mark('delivered');
     } catch (error) {
       await stopIndicators();
-      if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
       const code = job.controller.signal.aborted ? 'cancelled' : discussion?.aborted ? 'expired' : speech.signal.aborted ? 'speech_timeout'
-        : deadline.aborted ? 'timeout' : errCode(error);
+        : !completed && deadline.aborted ? 'timeout' : errCode(error);
+      mark('failed', failure(code, error?.retrySeconds));
+      if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
+      if (code === 'storage') throw error;
       const buttons = item.carry ? [this.#button('Перенести или выйти', { action: 'carry', preserve: true })]
         : [this.#button('Меню', { action: 'status' }), this.#button('Модель', { action: 'model' })];
       let description = problem(code);
       if (job.cleared) description += ' Убрано из очереди · ' + job.cleared + '.';
       if (completed && !['cancelled', 'paused', 'expired'].includes(code)) {
+        // An unconfirmed first edit may already contain the full answer.
+        // Never overwrite it with an error or charge for another inference.
+        if (issued && !delivered && ['network', 'rate', 'timeout', 'failed'].includes(code)) {
+          const receipt = this.#record.progress?.find(row => row.id === messageId);
+          if (receipt) this.#restore.push(receipt);
+          return;
+        }
         description = completed.saved === false
           ? 'Не удалось доставить весь ответ. Он не сохранён в Dots.'
           : 'Не удалось доставить весь ответ. Проверьте /history.';
@@ -840,7 +1009,12 @@ export class TelegramRemote {
         buttons.unshift(this.#retryButton(item));
         description += '\nПовтор может снова израсходовать квоту.';
       }
-      await this.#deliver(`<b>${html(title)}</b>\n\n${description}`, [buttons], messageId, undefined, msg.messageId);
+      if (issued && !delivered) this.#receipt(messageId);
+      // A late failure of another chunk must not erase the first part.
+      const finish = AbortSignal.any([this.#life.signal, AbortSignal.timeout(25_000)]);
+      await this.#deliver(`<b>${html(title)}</b>\n\n${description}`, [buttons], delivered ? undefined : messageId,
+        finish, msg.messageId, false, { mode: 'finish' });
+      this.#receipt(messageId);
     } finally { await stopIndicators(); }
   }
 }

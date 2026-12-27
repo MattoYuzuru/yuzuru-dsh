@@ -75,6 +75,7 @@ export function createFeature(services, overrides = {}) {
       fetchImpl: overrides.fetchImpl ?? services.fetchImpl ?? globalThis.fetch,
       claimDelayMs: overrides.claimDelayMs, taskTimeoutMs: overrides.taskTimeoutMs,
       progressMs: overrides.progressMs, speechTimeoutMs: overrides.speechTimeoutMs,
+      requestTimeoutMs: overrides.requestTimeoutMs, onDelivery: overrides.onDelivery,
       nowFn: now, scrub: value => services.redactor?.scrubString?.(value) ?? value,
       onPair: receivePair,
       onRevoke: () => { if (remote === instance) forget(); },

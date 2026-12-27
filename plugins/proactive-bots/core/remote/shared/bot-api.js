@@ -30,13 +30,15 @@ async function boundedBody(response, limit) {
 export class BotApi {
   #token;
   #fetch;
+  #maxWait;
 
-  constructor({ token, fetchImpl = globalThis.fetch }) {
+  constructor({ token, fetchImpl = globalThis.fetch, maxWaitMs = Infinity }) {
     if (typeof token !== 'string' || !/^[1-9]\d{3,15}:[A-Za-z0-9_-]{30,128}$/.test(token)) {
       throw failure('token');
     }
     this.#token = token;
     this.#fetch = fetchImpl;
+    this.#maxWait = maxWaitMs;
     this.id = token.split(':', 1)[0];
   }
 
@@ -47,18 +49,27 @@ export class BotApi {
   }
 
   async #request(path, params, signal, limit, timeout) {
-    const deadline = AbortSignal.timeout(timeout);
+    const deadline = AbortSignal.timeout(Math.min(timeout, this.#maxWait));
+    const guard = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const end = Promise.withResolvers();
+    const abort = () => end.reject(failure('stopped'));
     try {
-      const response = await this.#fetch(origin + path, {
+      guard.throwIfAborted();
+      guard.addEventListener('abort', abort, { once: true });
+      // Include header and body reads. A transport which never settles after
+      // cancellation must not trap the sole polling loop or an answer forever.
+      const response = await Promise.race([end.promise, this.#fetch(origin + path, {
         ...(params === null ? {} : {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params),
         }),
-        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+        signal: guard,
         redirect: 'error',
         credentials: 'omit',
         cache: 'no-store',
-      });
-      const bytes = await boundedBody(response, limit);
+      })]);
+      guard.throwIfAborted();
+      const bytes = await Promise.race([end.promise, boundedBody(response, limit)]);
+      guard.throwIfAborted();
       if (params === null && response.ok) return bytes;
       let json;
       try { json = JSON.parse(bytes.toString('utf8')); } catch {}
@@ -66,6 +77,7 @@ export class BotApi {
       const status = Number(json?.error_code || response.status);
       if (status === 429) throw failure('rate', Math.min(3600, Math.max(1, Number(json?.parameters?.retry_after) || 5)));
       if (status === 409) throw failure('conflict');
+      if (status === 404 && params === null) throw failure('media');
       if (status === 401 || status === 404) throw failure('token');
       if (status === 403) throw failure('blocked');
       if (status === 400 && /\bmessage is not modified\b/i.test(json?.description)) throw failure('unchanged');
@@ -78,7 +90,7 @@ export class BotApi {
         throw failure(error.code, error.retrySeconds);
       }
       throw failure('network');
-    }
+    } finally { guard.removeEventListener('abort', abort); }
   }
 
   call(method, params, signal) {

@@ -36,6 +36,7 @@ async function fixture(t, options = {}) {
     const data = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
     api.log.push({ method, data });
     const send = result => res.end(JSON.stringify({ ok: true, result }));
+    if (options.respond?.({ method, data, res, send })) return;
     if (api.code?.method === method) {
       const code = api.code.status;
       api.code = null;
@@ -73,6 +74,10 @@ async function fixture(t, options = {}) {
     const prefix = parsed.pathname.startsWith('/file/') ? '/file/bot' : '/bot';
     if (!parsed.pathname.startsWith(prefix + token + '/')) throw new Error('unexpected path');
     const path = parsed.pathname.slice(prefix.length + token.length);
+    if (options.intercept) {
+      const response = options.intercept(path, init);
+      if (response) return response;
+    }
     return fetch('http://127.0.0.1:' + server.address().port + path, init);
   };
   const make = (text, extra = {}) => ({
@@ -300,7 +305,7 @@ test('a concurrent local runtime cannot read or replace an active binding; reset
 });
 
 test('commands, state and responses never contain raw transport secrets; standalone copies stay in sync', async () => {
-  for (const file of ['telegram.js', 'bot-api.js', 'panels.js', 'video-frames.js', 'public-web.js', 'answer-links.js']) {
+  for (const file of ['telegram.js', 'bot-api.js', 'delivery.js', 'panels.js', 'video-frames.js', 'public-web.js', 'answer-links.js']) {
     const local = new URL('../core/remote/shared/' + file, import.meta.url);
     const cloud = new URL('../../dots-cloud/src/remote-shared/' + file, import.meta.url);
     const packaged = await readFile(cloud, 'utf8').catch(err => { if (err.code !== 'ENOENT') throw err; });
@@ -605,4 +610,104 @@ test('Full Telegram dispatch gates explicit web actions and links only public re
   await next(make(undefined, { caption: '/search запрос', photo: [{ file_id: 'photo' }] }), /Обычный ответ/);
   assert.deepEqual(calls.at(-1), { text: '/search запрос', web: null });
   assert.equal(calls.length, 6);
+});
+
+test('Three voice messages, explicit 429 and a lost final receipt deliver once without repeating speech or leaking diagnostics', async t => {
+  const events = [], calls = [], edits = [];
+  const f = await fixture(t, {
+    onDelivery: row => events.push(row),
+    adapter: adapter(async ({ media, onStage }) => {
+      calls.push(media.kind);
+      onStage('prepared');
+      return { text: 'Приватный ответ ' + calls.length, transcript: 'Контрольная расшифровка' };
+    }),
+    respond({ method, data, res }) {
+      if (method !== 'editMessageText' || !data.text.includes('Приватный ответ 3')) return;
+      edits.push({ at: Date.now(), data });
+      if (edits.length === 1) {
+        res.writeHead(429).end(JSON.stringify({ error_code: 429, parameters: { retry_after: 1 }, description: token }));
+      } else if (edits.length === 2) {
+        res.destroy();
+      } else {
+        res.writeHead(400).end(JSON.stringify({ error_code: 400, description: 'Bad Request: message is not modified' }));
+      }
+      return true;
+    },
+  });
+  const { api, connect, make, next, get, click } = f;
+  await connect();
+  api.files.set('v', { path: 'voice/abc.oga', bytes: Buffer.from('OggS-example') });
+  const voice = () => make(undefined, { voice: { file_id: 'v', duration: 1 } });
+  api.queue.push(voice(), voice(), voice());
+  await until(() => edits.length === 3);
+  const state = await until(async () => { const s = await get(); return !s.running && s; });
+  assert.equal(state.delivery.totals.delivered, 3);
+  assert.equal(state.delivery.totals.limited, 1);
+  assert.equal(state.delivery.totals.retries, 2);
+  assert.deepEqual(calls, ['voice', 'voice', 'voice']);
+  assert.ok(edits[1].at - edits[0].at >= 980);
+  assert.deepEqual(edits[0].data, edits[1].data);
+  assert.deepEqual(edits[1].data, edits[2].data);
+  assert.ok(events.some(e => e.stage === 'answer' && e.code === 'rate' && e.retryMs === 1000));
+  assert.ok(events.some(e => e.stage === 'speech'));
+  assert.ok(events.some(e => e.stage === 'answer' && e.outcome === 'recovered'));
+  const diagnostics = JSON.stringify([state.delivery, events]);
+  for (const value of ['Приватный', 'расшифровка', 'voice/abc', String(ownerId), token, bot.username]) {
+    assert.ok(!diagnostics.includes(value));
+  }
+  await next(click(edits.at(-1).data, 'Модель'), /Модель ответа/);
+});
+
+test('Slow progress and interrupted media download do not repeat or suppress an answer', async t => {
+  let fileAttempts = 0, pulses = 0, calls = 0;
+  const { api, make, connect, next, get } = await fixture(t, {
+    progressMs: 65, requestTimeoutMs: 350,
+    respond({ method, data, res }) {
+      if (method === 'getFile' && !fileAttempts++) { res.destroy(); return true; }
+      if (method === 'editMessageText' && /Смотрю фото|Готовлю ответ/.test(data.text)) { pulses++; return true; }
+    },
+    adapter: adapter(async ({ onProgress }) => {
+      calls++;
+      await onProgress('Готовлю ответ…');
+      await sleep(100);
+      return { text: 'Описание фотографии' };
+    }),
+  });
+  await connect();
+  api.files.set('photo', { path: 'photo/example.jpg', bytes: Buffer.from([255, 216, 255, 0]) });
+  await next(make(undefined, { photo: [{ file_id: 'photo' }] }), /Описание фотографии/);
+  await until(async () => !(await get()).running);
+  assert.equal(fileAttempts, 2);
+  assert.equal(calls, 1);
+  assert.ok(pulses >= 1);
+  assert.equal(api.out.filter(m => m.text.includes('Описание фотографии')).length, 1);
+  assert.equal(api.out.at(-1).text.includes('Описание фотографии'), true);
+});
+
+test('A single poller recovers after a stuck response body, and a real 409 remains terminal', async t => {
+  const events = [];
+  let hang = true, transportSignal;
+  const { api, make, connect, next, get } = await fixture(t, {
+    requestTimeoutMs: 250,
+    onDelivery: row => events.push(row),
+    intercept(path, init) {
+      if (path === '/getUpdates' && hang) {
+        hang = false;
+        transportSignal = init.signal;
+        return new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([91])); } }));
+      }
+    },
+  });
+  await connect();
+  await until(() => events.some(r => r.stage === 'poll' && r.code === 'timeout'));
+  assert.ok(transportSignal.aborted);
+  await next(make('/start'), /Напишите вопрос/);
+  assert.ok(events.some(r => r.stage === 'poll' && r.outcome === 'resumed'));
+  api.code = { method: 'getUpdates', status: 409 };
+  await until(async () => (await get()).error === 'conflict');
+  assert.equal((await get()).delivery.poll.stopped, true);
+  assert.ok(events.some(r => r.stage === 'poll' && r.code === 'conflict'));
+  const count = api.log.length;
+  await sleep(200);
+  assert.equal(api.log.length, count);
 });

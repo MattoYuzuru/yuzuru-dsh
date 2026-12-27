@@ -58,6 +58,7 @@ async function fixture(t) {
       case '/setMyCommands': menu = body.commands; return reply(true)
       case '/getUpdates': return reply(updates.filter(u => u.update_id >= body.offset).slice(0, 25))
       case '/sendChatAction': return reply(true)
+      case '/editMessageReplyMarkup': peer.repaired = body; return reply(true)
       case '/answerCallbackQuery':
         if (peer.holdButton) { peer.stalled = 'button'; return }
         return reply(true)
@@ -65,6 +66,7 @@ async function fixture(t) {
       case '/editMessageText': {
         const card = { ...body, message_id: body.message_id ?? ++message }
         records.push(card)
+        if (peer.holdChat && card.text.includes('Ответ обычного чата.')) { peer.stalled = 'chat'; return }
         if (peer.holdResult && card.text.includes(result)) { peer.stalled = 'result'; return }
         return reply(card)
       }
@@ -377,4 +379,41 @@ test('Busy answers and /carry never reset ordinary history in response to /new',
   await f.next('/carry стоп', /удалён из Dots/)
   await f.next('/history', /Мой вопрос/)
   assert.equal(f.requests.length, 2)
+})
+
+test('SIGKILL with a saved answer and no Telegram receipt repairs only that exact existing message once', timeout, async t => {
+  const f = await fixture(t)
+  f.peer.holdChat = true
+  f.push('Рассчитай сумму')
+  await waitFor(() => f.peer.stalled === 'chat', 'answer ready without delivery receipt')
+  const original = f.records.find(m => m.text.includes('Ответ обычного чата.'))
+  await f.kill()
+  f.peer.holdChat = false
+  await f.launch()
+  await waitFor(() => f.records.filter(m => m.text.includes('Ответ обычного чата.')).length === 2, 'restored edit')
+  assert.equal(f.records.at(-1).message_id, original.message_id)
+  assert.ok(f.records.every(m => m.message_id === original.message_id))
+  await f.next('/status', /На связи/)
+  await f.kill('SIGTERM')
+  await f.launch()
+  await f.next('/status', /На связи/)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.records.filter(m => m.text.includes('Ответ обычного чата.')).length, 2)
+})
+
+test('Unconfirmed one-turn private answer is never restored, overwritten, or silently regenerated', timeout, async t => {
+  const f = await fixture(t)
+  f.peer.holdChat = true
+  f.push('Без памяти. Объясни расчёт')
+  await waitFor(() => f.peer.stalled === 'chat', 'private answer pending')
+  const original = f.records.at(-1)
+  await f.kill()
+  f.peer.holdChat = false
+  await f.launch()
+  await waitFor(() => f.peer.repaired, 'retire stale stop button')
+  assert.equal(f.peer.repaired.message_id, original.message_id)
+  assert.ok(!f.peer.repaired.text)
+  assert.equal((await f.state()).rows, 0)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.records.at(-1), original)
 })
