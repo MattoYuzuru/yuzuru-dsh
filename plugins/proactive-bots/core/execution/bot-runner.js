@@ -26,6 +26,8 @@ import { isPublicLookup, nativeResearchAvailable, restrictResearch } from './nat
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
+import { topicReminderCommand } from '../governor/reminder-command.js';
+import { answerLocalMemory } from './local-memory-reply.js';
 /**
  * Proactive Bot Runner (`BotRunner`).
  *
@@ -2551,6 +2553,18 @@ export class BotRunner {
       const ownerChat = !historyRead && !uiTurn && isDirectUser && directUserRequest && trustedUserText && !origin
         && !restricted && !source && !externalTaint && !sourceTaint && !effectiveDryRun && !trustedAttachments.length
         && !assignmentStep && !missionId && !wantsRawJson(prompt);
+      if (ownerChat && trustedUserText === true && directUserRequest === true && triggerKind === 'user_chat'
+        && !replyTo && promptOverride && !attachments?.length && !channelId && !telegramMedia) {
+        const command = topicReminderCommand(prompt);
+        if (command) {
+          failureUsage = { totalTokensIn: 0, totalTokensOut: 0, totalUsd: 0, toolCallCount: 0 };
+          const result = await answerLocalMemory(this, {
+            bot, runId, trigger, now, startMs, prompt, userMessage: userChatMsg, live, decision, command,
+          });
+          if (!result.invalidated) measure(result.error ? 'failed' : 'local');
+          return result;
+        }
+      }
       const ownerPrompt = ownerChat && !requiresLiveSearch(prompt);
       // Only a final answer to the owner can show a local reminder. Keep
       // added text out of envelopes, run summaries, history reuse and digests.

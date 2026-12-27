@@ -271,6 +271,15 @@ test('contextual reminders survive an advancing clock, reach the right turn once
   const reply = prompt => /\[Reminder \| I1 \|/.test(prompt)
     ? 'Возьми одежду по погоде. И проверь паспорт.' : 'Хорошо.';
   const f = await setup(t, { tickMs: 1, reflex: request => direct(reply(request.prompt)), workerReply: reply });
+  const command = async text => {
+    const calls = f.workers.length + f.streams.length;
+    const run = await f.run(await f.send(text));
+    assert.equal(run.status, 'completed');
+    assert.equal(run.metrics.totalTokensIn, 0);
+    assert.equal(run.metrics.totalUsd, 0);
+    assert.equal(f.workers.length + f.streams.length, calls);
+    assert.equal((await f.history()).at(-1).metadata.route, 'local');
+  };
   const ask = async text => {
     const workers = f.workers.length;
     const streams = f.streams.length;
@@ -284,7 +293,7 @@ test('contextual reminders survive an advancing clock, reach the right turn once
     assert.ok(f.streams.length > streams);
     return f.streams.at(-1);
   };
-  await ask('Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
+  await command('Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
   assert.equal(f.armed().length, 1, 'a successful user turn must arm its reminder');
   const unrelated = await ask('Что взять в поездку в Париж?');
   assert.doesNotMatch(unrelated.prompt, /\[Reminder \|/);
@@ -296,9 +305,9 @@ test('contextual reminders survive an advancing clock, reach the right turn once
   assert.equal(f.armed().length, 0);
   const later = await ask('А обувь для поездки в Японию?');
   assert.doesNotMatch(later.prompt, /\[Reminder \|/);
-  await ask('Когда будем обсуждать поездку в Японию, напомни мне взять фиолетовый фонарик.');
+  await command('Когда будем обсуждать поездку в Японию, напомни мне взять фиолетовый фонарик.');
   assert.equal(f.armed().length, 1);
-  await ask('Больше не напоминай мне про фиолетовый фонарик.');
+  await command('Больше не напоминай мне про фиолетовый фонарик.');
   assert.equal(f.armed().length, 0);
   const after = await ask('Что из одежды положить в чемодан для поездки в Японию?');
   assert.doesNotMatch(after.prompt, /\[Reminder \|/);
@@ -308,13 +317,12 @@ test('contextual reminders survive an advancing clock, reach the right turn once
 test('a topic reminder appears once in the saved web answer, never in the progress message', async t => {
   const f = await setup(t, { tickMs: 1, reflex: () => direct('Хорошо.') });
   const request = await f.send('Напомни, когда снова заговорим о поездке, проверить паспорт.');
-  // The request itself may require a worker.
-  const arm = await f.worker();
-  arm.finish({ status: 'completed', text: 'Хорошо.' });
   assert.equal((await f.run(request)).status, 'completed');
+  assert.equal(f.workers.length + f.streams.length, 0);
+  assert.match((await f.history()).at(-1).text, /Напомню проверить паспорт/);
   assert.equal(f.armed().length, 1);
   const turn = await f.send('Найди в интернете цены на билеты для поездки.');
-  const worker = await f.worker(1);
+  const worker = await f.worker();
   assert.equal(f.guard(worker, 'web_search', { query: 'билеты' }), undefined);
   const inFlight = (await f.history()).at(-1);
   assert.equal(inFlight.metadata.beat, 'ack');

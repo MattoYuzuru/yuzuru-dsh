@@ -100,7 +100,7 @@ test('a failed final chat write cannot consume the prepared reminder, a later tu
   const append = runtime.repository.appendChatMessage.bind(runtime.repository);
   let attempted;
   const reject = t.mock.method(runtime.repository, 'appendChatMessage', async message => {
-    if (message.role === 'assistant' && message.text.includes('Напоминание')) {
+    if (message.role === 'assistant' && message.text.includes('Напоминание: проверить паспорт')) {
       attempted = message;
       throw new Error('test write failed');
     }
@@ -110,7 +110,7 @@ test('a failed final chat write cannot consume the prepared reminder, a later tu
   await ask(question);
   assert.equal(attempted.metadata.beat, 'direct');
   assert.equal(armed().length, 1);
-  assert.equal((await runtime.repository.listChatMessages(botId)).some(m => m.text.includes('Напоминание')), false);
+  assert.equal((await runtime.repository.listChatMessages(botId)).some(m => m.text.includes('Напоминание: проверить паспорт')), false);
   reject.mock.restore();
   const result = await ask(question);
   assert.equal(result.chatMessage.text, 'Хорошо.\n\nНапоминание: проверить паспорт.');

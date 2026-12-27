@@ -57,7 +57,7 @@ function reminderTopic(clause) {
   return (TOPIC_RU.exec(normalized) ?? TOPIC_EN.exec(normalized))?.[1];
 }
 
-function parseReminder(text) {
+export function parseReminder(text) {
   const summary = clean(text).replace(/[.!]+$/u, '').replace(/^(?:запомни(?:,? что)?|remember(?: that)?|исправление|поправка|correction)[,: ]+/iu, '');
   if (!summary || summary.length > 260 || /[?<>]/u.test(summary)) return null;
   const marker = REMIND.exec(summary);
@@ -80,6 +80,11 @@ function parseReminder(text) {
     }
     topic = reminderTopic(clause);
     if (!topic) return null;
+    // “Напомни Маше проверить паспорт” addresses somebody else. It must
+    // not become a reminder for the owner even on the ordinary chat path.
+    if (/напомни/iu.test(marker[0]) && (/^(?:ему|ей|нам|им|себе|другим)(?: |$)/iu.test(task)
+      || /^[а-яё]+[уеюям] (?:[а-яё]+ )?(?:об?|про|что|как|[а-яё]+(?:ть|ться|ти|чь))(?: |$)/iu.test(task)
+      || topic.includes(',') && /^[а-яё]+[уеюям]$/iu.test(task))) return null;
   } else {
     task = COMMITMENT.exec(summary)?.[1];
     if (!task || /^(?:know|understand|ask you|знать|понять|ли|чтобы|не)\s/iu.test(task)) return null;
@@ -87,7 +92,12 @@ function parseReminder(text) {
   const action = anchors(task, true);
   const keywords = topic ? anchors(topic) : action;
   if (task.length < 3 || !keywords.length || (!topic && words(task).length < 2)) return null;
-  return { summary, task, action, keywords, explicit: Boolean(topic) };
+  return { summary, task, topic, action, keywords, explicit: Boolean(topic) };
+}
+
+// Unlike the topic matcher this retains every qualifier and word order.
+export function reminderPhrase(text) {
+  return words(text).map(stem).join(' ');
 }
 
 // Do not treat quoted examples, code snippets or translation tasks as live
