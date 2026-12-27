@@ -356,7 +356,6 @@ export class SqliteDendremStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_botmem_bot_layer ON bot_memory_records(bot_id, layer, pinned);
-      CREATE INDEX IF NOT EXISTS idx_botmem_run_hash ON bot_memory_records(run_hash);
 
       -- Cross-Bot Memory Grants (Default-Deny)
       CREATE TABLE IF NOT EXISTS cross_bot_grants (
@@ -444,6 +443,24 @@ export class SqliteDendremStore {
           DROP TABLE IF EXISTS bot_memory_fts;
         `);
         firstUse = true;
+      }
+
+      // Backfill search_text_norm / run_hash for legacy rows before recreating FTS triggers
+      const needBackfill = this.db.prepare(
+        "SELECT id, bot_id, title, content, tags_json, source_run_id, search_text_norm, run_hash FROM bot_memory_records WHERE search_text_norm = '' OR (source_run_id IS NOT NULL AND run_hash IS NULL)",
+      ).all();
+      let backfilled = false;
+      if (needBackfill.length > 0) {
+        const upd = this.db.prepare('UPDATE bot_memory_records SET search_text_norm = ?, run_hash = ? WHERE id = ?');
+        for (const r of needBackfill) {
+          const tags = safeJsonParse(r.tags_json, []);
+          const norm = foldCyrillic(`${r.title} ${r.content}`, { extraKeys: tags });
+          const runHash = r.source_run_id ? sha256Hex([r.bot_id, r.source_run_id]) : null;
+          if (norm !== r.search_text_norm || runHash !== r.run_hash) {
+            upd.run(norm, runHash, r.id);
+            backfilled = true;
+          }
+        }
       }
 
       this.db.exec(`
@@ -542,21 +559,6 @@ export class SqliteDendremStore {
         CREATE INDEX IF NOT EXISTS idx_dream_window ON dream_observations(bot_id, mode, created_at);
       `);
 
-      // Backfill search_text_norm / run_hash for legacy rows
-      const needBackfill = this.db.prepare(
-        "SELECT id, bot_id, title, content, tags_json, source_run_id, search_text_norm, run_hash FROM bot_memory_records WHERE search_text_norm = '' OR (source_run_id IS NOT NULL AND run_hash IS NULL)",
-      ).all();
-      let backfilled = false;
-      if (needBackfill.length > 0) {
-        const upd = this.db.prepare('UPDATE bot_memory_records SET search_text_norm = ?, run_hash = ? WHERE id = ?');
-        for (const r of needBackfill) {
-          const tags = safeJsonParse(r.tags_json, []);
-          const norm = foldCyrillic(`${r.title} ${r.content}`, { extraKeys: tags });
-          const runHash = r.source_run_id ? sha256Hex([r.bot_id, r.source_run_id]) : null;
-          upd.run(norm, runHash, r.id);
-          backfilled = true;
-        }
-      }
       if (firstUse || backfilled) this.db.exec("INSERT INTO bot_memory_fts(bot_memory_fts) VALUES('rebuild')");
       this._stmtCache.clear();
     });

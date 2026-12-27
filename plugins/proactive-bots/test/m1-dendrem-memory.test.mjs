@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { SqliteDendremStore } from '../core/storage/sqlite-dendrem-store.js';
 import { DomainProactiveRepository } from '../core/storage/domain-repository.js';
@@ -736,4 +737,124 @@ test('Gate 2 Regressions: empty lifeGraphSlices:[], dream_input_retire restoreSn
   assert.equal(adjHits.length, 1);
 
   store.close();
+});
+
+test('M1: SqliteDendremStore migrates legacy pre-0.4.1 DB without run_hash/search_text_norm/summary_text_norm cleanly and idempotently', (t) => {
+  const dir = createTempDir(t);
+  const dbPath = join(dir, 'legacy-dendrem.sqlite');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE bot_memory_records (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      layer TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      pinned INTEGER NOT NULL DEFAULT 0,
+      compartment TEXT NOT NULL DEFAULT 'INTERNAL',
+      sync_policy TEXT NOT NULL DEFAULT 'cloud_mirror',
+      trust_tier TEXT NOT NULL DEFAULT 'T1_VERIFIED_LOCAL',
+      tainted INTEGER NOT NULL DEFAULT 0,
+      decay_class TEXT NOT NULL DEFAULT 'Semantic',
+      token_estimate INTEGER NOT NULL DEFAULT 1,
+      importance REAL NOT NULL DEFAULT 0.5,
+      access_count INTEGER NOT NULL DEFAULT 1,
+      source_run_id TEXT,
+      lineage_json TEXT NOT NULL DEFAULT '[]',
+      last_accessed_at TEXT NOT NULL,
+      expires_at TEXT,
+      revision INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE VIRTUAL TABLE bot_memory_fts USING fts5(
+      title, content, tags_json, content='bot_memory_records', content_rowid='rowid'
+    );
+    CREATE TRIGGER bot_memory_ai AFTER INSERT ON bot_memory_records BEGIN
+      INSERT INTO bot_memory_fts(rowid,title,content,tags_json) VALUES(new.rowid,new.title,new.content,new.tags_json);
+    END;
+    CREATE TRIGGER bot_memory_ad AFTER DELETE ON bot_memory_records BEGIN
+      INSERT INTO bot_memory_fts(bot_memory_fts,rowid,title,content,tags_json) VALUES('delete',old.rowid,old.title,old.content,old.tags_json);
+    END;
+    CREATE TRIGGER bot_memory_au AFTER UPDATE OF title, content, tags_json ON bot_memory_records BEGIN
+      INSERT INTO bot_memory_fts(bot_memory_fts,rowid,title,content,tags_json) VALUES('delete',old.rowid,old.title,old.content,old.tags_json);
+      INSERT INTO bot_memory_fts(rowid,title,content,tags_json) VALUES(new.rowid,new.title,new.content,new.tags_json);
+    END;
+    CREATE TABLE life_edges (
+      id TEXT PRIMARY KEY,
+      from_entity_id TEXT NOT NULL,
+      to_entity_id TEXT NOT NULL,
+      relation TEXT NOT NULL,
+      summary_text TEXT NOT NULL,
+      domain_slice TEXT NOT NULL DEFAULT 'personal',
+      compartment TEXT NOT NULL DEFAULT 'INTERNAL',
+      sync_policy TEXT NOT NULL DEFAULT 'cloud_mirror',
+      trust_tier TEXT NOT NULL DEFAULT 'T2_PROPOSED',
+      tainted INTEGER NOT NULL DEFAULT 0,
+      decay_class TEXT NOT NULL DEFAULT 'Semantic',
+      proof_count INTEGER NOT NULL DEFAULT 1,
+      access_count INTEGER NOT NULL DEFAULT 1,
+      weight REAL NOT NULL DEFAULT 0.7,
+      confidence REAL NOT NULL DEFAULT 0.7,
+      status TEXT NOT NULL DEFAULT 'confirmed',
+      valid_from TEXT NOT NULL,
+      valid_to TEXT,
+      created_at TEXT NOT NULL,
+      expired_at TEXT,
+      revoked_by TEXT,
+      supersedes_id TEXT,
+      exclusivity_key TEXT,
+      polarity TEXT NOT NULL DEFAULT 'positive',
+      provenance_json TEXT NOT NULL DEFAULT '{}',
+      last_accessed_at TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+    CREATE VIRTUAL TABLE life_edges_fts USING fts5(
+      edge_id UNINDEXED,
+      from_entity_id UNINDEXED,
+      to_entity_id UNINDEXED,
+      relation,
+      summary_text,
+      compartment UNINDEXED
+    );
+  `);
+  const ts = '2026-06-01T10:00:00.000Z';
+  legacy.prepare(`
+    INSERT INTO bot_memory_records (
+      id, bot_id, layer, title, content, tags_json, source_run_id, last_accessed_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('mem_legacy_1', 'bot_legacy', 'semantic_note', 'Отчёт за июнь', 'Нужно сверить звёздный отчёт по полётам', '["финансы"]', 'run_legacy_1', ts, ts, ts);
+  legacy.prepare(`
+    INSERT INTO life_edges (
+      id, from_entity_id, to_entity_id, relation, summary_text, valid_from, created_at, last_accessed_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('edge_legacy_1', 'ent_a', 'ent_b', 'prefers', 'Любит зелёный чай', ts, ts, ts, ts);
+  legacy.close();
+
+  const migrated = new SqliteDendremStore({ dbPath });
+  const cols = migrated.db.prepare("SELECT name FROM pragma_table_info('bot_memory_records')").all().map(r => r.name);
+  assert.ok(cols.includes('metadata_json'));
+  assert.ok(cols.includes('search_text_norm'));
+  assert.ok(cols.includes('run_hash'));
+  const idx = migrated.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_botmem_run_hash'").get();
+  assert.ok(idx);
+  const row = migrated.db.prepare('SELECT search_text_norm, run_hash FROM bot_memory_records WHERE id = ?').get('mem_legacy_1');
+  assert.ok(row.search_text_norm.includes('отчет'));
+  assert.ok(typeof row.run_hash === 'string' && row.run_hash.length === 64);
+
+  const memHits = migrated.listBotMemoriesRaw('bot_legacy', { recallTerms: ['звездный'] });
+  assert.equal(memHits.length, 1);
+  assert.equal(memHits[0].id, 'mem_legacy_1');
+
+  const edgeHits = migrated.searchEdgesFts('зеленый', { allowedCompartments: ['INTERNAL'] });
+  assert.equal(edgeHits.length, 1);
+  assert.equal(edgeHits[0].edge.id, 'edge_legacy_1');
+  migrated.close();
+
+  // Reopen a second time to verify idempotency
+  const reopened = new SqliteDendremStore({ dbPath });
+  assert.equal(reopened.listBotMemoriesRaw('bot_legacy', { recallTerms: ['отчет'] }).length, 1);
+  reopened.close();
 });

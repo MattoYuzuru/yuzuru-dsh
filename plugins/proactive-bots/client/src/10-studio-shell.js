@@ -326,7 +326,7 @@
           style: fontStyle,
         },
           h('main', { className: 'dots-main', style: { alignItems: 'center', justifyContent: 'center', gap: 12 } },
-            h(BotMascotAvatar, { seed: 'whale-loading', style: 'whale', size: 64 }),
+            h(BotMascotAvatar, { seed: 'whale-loading', style: 'whale', palette: 'sapphire', size: 96 }),
             snap.loading
               ? h('div', { className: 'dots-hint', role: 'status' }, t('onboard.loading'))
               : h(Fragment, null,

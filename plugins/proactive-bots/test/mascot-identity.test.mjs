@@ -132,3 +132,16 @@ test('Installed uses a gradient and the compact theme glyph keeps the same whale
   assert.equal(artwork.split('M').length, 4);
   assert.ok(svg.includes(`fill-rule="${path.fillRule}"`));
 });
+
+test('loading and reconnect screen renders a larger sky-blue sapphire whale rather than orange coral', () => {
+  const shellSrc = read('client/src/10-studio-shell.js');
+  assert.match(shellSrc, /BotMascotAvatar,\s*\{\s*seed:\s*'whale-loading',\s*style:\s*'whale',\s*palette:\s*'sapphire',\s*size:\s*96\s*\}/);
+  const avatar = BotMascotAvatar({ seed: 'whale-loading', style: 'whale', palette: 'sapphire', size: 96 });
+  assert.equal(avatar.props.width, 96);
+  assert.equal(avatar.props.height, 96);
+  const defs = avatar.children[0];
+  const stopColors = defs.children.flatMap(g => g.children.map(stop => stop.props.stopColor));
+  assert.ok(stopColors.includes('#8AC9FF'));
+  assert.ok(stopColors.includes('#568DF9'));
+  assert.ok(!stopColors.includes('#FF935C'));
+});
