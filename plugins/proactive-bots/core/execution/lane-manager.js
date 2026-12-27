@@ -843,6 +843,9 @@ export class LaneManager {
       !notes.length && !group.steeringAttachments.length && !group.tainted && !completed.some(l => l.webMode === 'online');
     const instructions = [
       "Synthesize the parallel research findings into an answer to the original question in the user's language. Follow the requested length and format.",
+      ...(completed.some(l => l.webMode === 'online') ? [
+        'Preserve the exact full URLs cited by the relevant findings, next to each sourced claim. Never shorten, rewrite or invent an address. Disclose missing sources.',
+      ] : []),
       'Verify the arithmetic, units and direction of comparisons yourself. Prioritize user corrections. Reconcile conflicting results instead of repeating them.',
       ...(calculation ? [
         'Lead with the requested results, including units. If a short answer is requested, keep it well below the limit. Include any requested steps. Omit unrelated advice, process reports and extra conclusions. Cross-check every stated number against the original quantities and constraints.',
