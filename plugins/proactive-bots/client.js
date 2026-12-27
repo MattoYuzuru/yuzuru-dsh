@@ -13061,14 +13061,17 @@ window.__ModuleLoader__.load({
       const readable = (text, gap) => text.replace(/\{\{([\p{L}][\p{L}\d_]{0,23})\}\}/gu,
         (_, key) => key === gap ? '___' : '[' + (labels.get(key) || key) + ']');
       const title = sample ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
-      return { sample, title, labels, readable };
+      const check = sample && tr('Check the file format. Compare the name, period and total with the original report.',
+        'Проверьте формат файла. Сверьте название, период и итог с исходным отчётом.');
+      return { sample, title, labels, readable, check };
     }
 
     function DotsDiveFields({ version, guide, t, params, change, disabled }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       if (!version.params.length) return null;
       const fields = version.params.map(key => {
-        const includes = text => text.includes('{{' + key + '}}');
+        const slot = '{{' + key + '}}';
+        const includes = text => text.includes(slot);
         const steps = version.steps.flatMap((step, i) => includes(step.text) ? [i + 1] : []);
         const source = steps.length ? version.steps[steps[0] - 1].text
           : [version.title, version.trigger, version.outcome].find(includes);
@@ -13076,7 +13079,7 @@ window.__ModuleLoader__.load({
           : includes(version.title) ? tr('Title', 'Название') : includes(version.trigger)
             ? tr('Use when', 'Когда применять') : tr('Expected result', 'Ожидаемый результат');
         const context = guide.readable(source, key);
-        const at = context.indexOf('___');
+        const at = guide.readable(source.slice(0, source.indexOf(slot))).length;
         const excerpt = (at > 52 ? '…' : '') + context.slice(Math.max(0, at - 52), at + 55) + (context.length > at + 55 ? '…' : '');
         const name = guide.labels.get(key);
         return h('label', { key, className:'dots-field dots-label', style:{ overflowWrap:'anywhere' } },
@@ -13230,7 +13233,8 @@ window.__ModuleLoader__.load({
         (!display.sample || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
         steps(data, display),
         h('div', { className:'dots-field' }, h('strong', { className:'dots-label' }, tr('Expected result', 'Ожидаемый результат')),
-          h('span', null, display.readable(data.outcome))));
+          h('span', null, display.readable(data.outcome)),
+          display.check && hint(display.check)));
       const patchStep = (i, patch) => setEdit({ ...edit, steps: edit.steps.map((s, j) => i === j ? { ...s, ...patch } : s) });
       const move = (i, by) => {
         const copy = edit.steps.slice();
@@ -13695,7 +13699,7 @@ window.__ModuleLoader__.load({
           : tr('Use fictional values or leave fields empty. The gaps show where the values go.',
             'Укажите вымышленные значения или оставьте поля пустыми. Пропуски в подсказках показывают место подстановки.')),
         h(DotsDiveFields, { version:skill.version, guide, t, params, change:setParams, disabled:busy }),
-        hint(tr('Expected result · ', 'Ожидаемый результат · ') + guide.readable(skill.version.outcome)),
+        hint(tr('Expected result · ', 'Ожидаемый результат · ') + (guide.check || guide.readable(skill.version.outcome))),
         practice.native && h('label', { className:'dots-label' }, name,
           h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
             onChange:e => { setSurface(e.target.value); setConsent(false); } },
@@ -13727,9 +13731,10 @@ window.__ModuleLoader__.load({
             h('progress', { style:{ width:'100%', height:6, accentColor:'var(--dots-accent)' },
               max:view.total, value:view.step, 'aria-label':step }),
             h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, guide.readable(view.text)),
+            view.result && guide.check && hint(guide.check),
             !view.result && h('details', null,
               h('summary', { className:'dots-label', style:{ cursor:'pointer' } }, tr('Expected result', 'Ожидаемый результат')),
-              hint(guide.readable(skill.version.outcome))),
+              hint(guide.check || guide.readable(skill.version.outcome))),
             view.hint && hint(view.hint))),
         windowMode && hint(tr('Use the panel without leaving the selected window. Hint reads it once.',
           'Управляйте шагами на панели, оставаясь в выбранном окне. «Где?» прочитает его один раз.')),
@@ -14728,6 +14733,7 @@ function DotsPerformanceSettings({ store, t }) {
       const [selected, setSelected] = useState([]);
       const [session, setSession] = useState(null);
       const [command, setCommand] = useState('');
+      const [direct, setDirect] = useState(null);
       const [project, setProject] = useState(null);
       const [notice, setNotice] = useState('');
       const [busy, setBusy] = useState(false);
@@ -14753,6 +14759,14 @@ function DotsPerformanceSettings({ store, t }) {
         return () => clearTimeout(timer);
       }, [session]);
       useEffect(() => {
+        if (step !== 'copy' || !direct?.ticket) return;
+        const timer = setTimeout(() => {
+          setDirect(null);
+          setNotice(tr('Open a fresh preview to send directly.', 'Для прямой отправки откройте предпросмотр заново.'));
+        }, Math.max(0, direct.expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [step, direct]);
+      useEffect(() => {
         if (step === 'chat') bottom.current?.scrollIntoView?.({ block: 'nearest' });
       }, [items, step]);
 
@@ -14771,6 +14785,14 @@ function DotsPerformanceSettings({ store, t }) {
           await receive(result);
         } catch (error) {
           if (id !== sequence.current) return;
+          if (op === 'send' && !['transfer_selection', 'transfer_expired', 'transfer_unavailable', 'transfer_private'].includes(error.message)) {
+            setNotice(error.message === 'transfer_destination'
+              ? tr('Check the cloud bot and /desktop pairing. You can still copy manually.',
+                'Проверьте облачного бота и привязку через /desktop. Можно скопировать вручную.')
+              : tr('Delivery uncertain. Check Telegram before trying again. There is no automatic retry.',
+                'Доставка не подтверждена. Перед повтором проверьте Telegram. Автоматического повтора нет.'));
+            return;
+          }
           if (step === 'copy') {
             go(session ? 'chat' : 'home');
             if (!session) setItems([]);
@@ -14793,7 +14815,7 @@ function DotsPerformanceSettings({ store, t }) {
               'Проверьте собеседника и выберите текстовую модель. Внешние агенты здесь недоступны.'));
         } finally { if (id === sequence.current) setBusy(false); }
       };
-      const go = next => { setNotice(''); setSelected([]); setCommand(''); setProject(null); setStep(next); };
+      const go = next => { setNotice(''); setSelected([]); setCommand(''); setDirect(null); setProject(null); setStep(next); };
       const fromChat = () => run('list', {}, result => { setItems(result.items); go('select'); });
       const review = () => run('review', { text: value }, result => {
         live.current = result.sessionId;
@@ -14813,12 +14835,22 @@ function DotsPerformanceSettings({ store, t }) {
       };
       const cancel = () => { void api('cancel', { sessionId: live.current }).catch(() => {}); };
       const projectForm = () => { setNotice(''); setProject({ goal: '', note: '' }); setStep('project'); };
-      const checked = receive => {
-        if (project && !selected.length) return run('summary', project, receive);
+      const checked = (receive, ticket) => {
         const source = session ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) };
-        return run(session ? 'copy' : 'export', project ? { ...source, goal: project.goal } : source, receive);
+        const op = project && !selected.length ? 'summary' : session ? 'copy' : 'export';
+        const body = op === 'summary' ? project : project ? { ...source, goal: project.goal } : source;
+        return ticket ? run('send', { ...body, ticket, source: op }, receive) : run(op, body, receive);
       };
-      const prepare = () => checked(result => { setCommand(result.command); setStep('copy'); });
+      const prepare = () => checked(result => { setCommand(result.command); setDirect(result.direct || null); setStep('copy'); });
+      const sendDirect = () => {
+        if (!direct?.ticket || busy) return;
+        setDirect({ ...direct, ticket: null });
+        void checked(result => {
+          if (!result.delivered) throw new Error();
+          setNotice(tr('Sent. In Telegram, tap the button under the file within 10 minutes. No download needed.',
+            'Отправлено. В течение 10 минут нажмите кнопку под файлом в Telegram. Скачивать его не нужно.'));
+        }, direct.ticket);
+      };
       const copy = () => checked(async result => {
         if (result.command !== command) throw new Error('transfer_selection');
         try {
@@ -14900,15 +14932,18 @@ function DotsPerformanceSettings({ store, t }) {
         row(button(tr('Back', 'Назад'), () => { setNotice(''); setProject(null); setStep(selected.length ? 'select' : 'home'); }),
           button(tr('Preview', 'Предпросмотр'), prepare, true, !project.goal.trim() || (!selected.length && !project.note.trim()))),
       ] : step === 'copy' ? [
-        hint(project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
+        (!direct || direct.ticket) && hint(direct ? tr('Check the text and recipient. Telegram receives an encrypted file. Open it in your private chat to review it before using the model.',
+          'Сверьте текст и получателя. В Telegram придёт зашифрованный файл. Откройте его кнопкой в личном чате и проверьте текст до обращения к модели.')
+          : project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
           'Проверьте цель и фрагмент. Вставьте команду целиком в личный чат Dots Cloud с включёнными проектами. Копия останется в Telegram и в буфере обмена.')
           : tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
             'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
         h('textarea', { className: 'dots-textarea', value: command, ref: output, readOnly: true, rows: 7, style: area,
           'aria-label': tr('Command for Telegram', 'Команда для Telegram') }),
+        direct?.ticket && row(button(tr('Send to @', 'Отправить в @') + direct.username + ' · ID ' + direct.ownerId, sendDirect, true)),
         row(button(project ? tr('Edit project', 'Изменить проект') : tr('Change selection', 'Изменить выбор'),
           () => { setStep(project ? 'project' : 'select'); setNotice(''); setCommand(''); }),
-          button(tr('Copy command', 'Скопировать команду'), copy, true)),
+          button(tr('Copy command', 'Скопировать команду'), copy, !direct)),
       ] : step === 'paste' ? [
         hint(outbound ? tr('This command goes to your private Dots Cloud bot in Telegram. To return a result, choose “На компьютер” in /project.',
           'Эта команда для личного чата Dots Cloud в Telegram. Чтобы вернуть итог, выберите «На компьютер» в /project.')
@@ -14956,10 +14991,14 @@ function DotsPerformanceSettings({ store, t }) {
       const secret = useRef(null);
       const owner = useRef(null);
       const bot = useRef(null);
+      const desktopSecret = useRef(null), desktopOwner = useRef(null), desktopCode = useRef(null);
       const version = useRef(0);
       const bots = (snap.bots || []).filter(item => item.status !== 'archived');
       const issue = warning || status?.error;
       const errors = {
+        desktop_owner: tr('Enter the numeric ID shown by /desktop.', 'Введите числовой ID из ответа на /desktop.'),
+        desktop_pair: tr('Check the code. If it expired, send /desktop stop and pair again.',
+          'Проверьте код. Если срок истёк, отправьте /desktop стоп и повторите привязку.'),
         token: tr('Check the token in BotFather.', 'Проверьте токен в BotFather.'),
         owner: tr('Use your numeric Telegram user ID or leave it blank.', 'Укажите числовой ID своего аккаунта в Telegram или оставьте поле пустым.'),
         pair: tr('The code expired or the account changed. Start over.', 'Код истёк или изменился аккаунт. Начните заново.'),
@@ -14997,6 +15036,17 @@ function DotsPerformanceSettings({ store, t }) {
       const run = async action => {
         if (busy) return;
         const body = { action };
+        if (action === 'desktop_connect') {
+          body.ownerId = desktopOwner.current?.value.trim();
+          body.token = desktopSecret.current?.value.trim();
+          desktopSecret.current.value = '';
+          if (!body.token) { setWarning('token'); return; }
+          if (!body.ownerId) { setWarning('desktop_owner'); return; }
+        }
+        if (action === 'desktop_confirm') {
+          body.code = desktopCode.current?.value.trim();
+          desktopCode.current.value = '';
+        }
         if (action === 'connect') {
           body.token = secret.current?.value.trim();
           if (!body.token) { setWarning('token'); secret.current?.focus(); return; }
@@ -15017,8 +15067,14 @@ function DotsPerformanceSettings({ store, t }) {
           setConfirming(false);
           if (result.released === false) setWarning('cleanup');
         } catch (error) {
-          const key = String(error?.message || '').replace(/^telegram_/, '');
+          let key = String(error?.message || '').replace(/^telegram_/, '');
+          if (action.startsWith('desktop_')) {
+            if (key === 'owner') key = 'desktop_owner';
+            if (key === 'pair' || key === 'expired') key = 'desktop_pair';
+            if (key === 'rate') key = 'request';
+          }
           if (revision === version.current) setWarning(Object.hasOwn(errors, key) ? key : 'request');
+          if (revision === version.current && action === 'desktop_confirm') await refresh();
         } finally { setBusy(false); }
       };
       const heading = (icon, text) => h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: icon }), text);
@@ -15035,11 +15091,37 @@ function DotsPerformanceSettings({ store, t }) {
         : !status.enabled ? tr('Off', 'Выключен') : !status.connected ? tr('Connecting', 'Подключение')
           : !status.ownerId ? tr('Pairing', 'Привязка') : status.running ? tr('Replying', 'Отвечает') : tr('Connected', 'Подключён');
       const stage = status?.enabled && !status.ownerId;
+      const sender = status?.sender;
+      const senderFields = () => h('details', { onToggle: e => {
+        if (!e.currentTarget.open && desktopSecret.current) desktopSecret.current.value = '';
+      } },
+        h('summary', { style: { cursor: 'pointer' } }, tr('Send directly to my cloud bot', 'Отправлять прямо в облачного бота')),
+        hint(tr('In your private Dots Cloud chat, send /desktop. Enter the ID it shows. Never send the bot token in chat.',
+          'В личном чате Dots Cloud отправьте /desktop и введите ID из ответа. Никогда не отправляйте токен в чат.')),
+        h('label', { className: 'dots-label' }, tr('My Telegram ID', 'Мой ID в Telegram'),
+          h('input', { ...fields, ref: desktopOwner, autoComplete: 'off', inputMode: 'numeric', maxLength: 16 })),
+        h('label', { className: 'dots-label' }, tr('Cloud bot token', 'Токен облачного бота'),
+          h('input', { ...fields, ref: desktopSecret, type: 'password', autoComplete: 'new-password', maxLength: 145 })),
+        hint(tr('The bot token grants full bot access. Dots encrypts it locally and only sends transfers you approve. This sends a blank pairing request first.',
+          'Токен даёт полный доступ к боту. Dots хранит его на компьютере в зашифрованном виде и отправляет выбранный текст только по вашей кнопке. Сначала придёт запрос привязки без личных данных.')),
+        row(button(tr('Send pairing request', 'Отправить запрос привязки'), 'desktop_connect', 'dots-btn-primary')));
+      const senderPanel = () => h('div', { style: { display: 'grid', gap: 8 } },
+        h('strong', null, '@' + sender.username + ' · ID ' + sender.ownerId),
+        sender.linked ? hint(tr('Ready to send. In a Dots chat, choose … → Transfer discussion → To Telegram. Check the preview and send.',
+          'Отправка доступна. В чате Dots выберите … → Перенести диалог → В Telegram. Проверьте текст и отправьте.'))
+          : h('label', { className: 'dots-label' }, tr('Confirm the request in your private chat and enter the 8-digit code within 5 minutes.',
+            'Подтвердите запрос в личном чате и введите 8 цифр в течение 5 минут.'),
+          h('input', { ...fields, ref: desktopCode, inputMode: 'numeric', autoComplete: 'off', type: 'password', maxLength: 8 })),
+        hint(tr('To unlink, send /desktop stop in Telegram, then remove the token here. This leaves the cloud bot running.',
+          'Для отключения отправьте /desktop стоп в Telegram и удалите токен здесь. Облачный бот продолжит работать.')),
+        row(!sender.linked && button(tr('Confirm code', 'Проверить код'), 'desktop_confirm', 'dots-btn-primary'),
+          button(sender.linked ? tr('Remove local token', 'Удалить локальный токен') : tr('Cancel pairing', 'Отменить привязку'),
+            'desktop_off', 'dots-btn-danger')));
       const efforts = { off: tr('Off', 'Выключено'), none: tr('None', 'Без рассуждения'), low: tr('Low', 'Низкая'),
         medium: tr('Medium', 'Средняя'), high: tr('High', 'Высокая'), xhigh: tr('Very high', 'Очень высокая'),
         minimal: tr('Minimal', 'Минимальная'), max: tr('Maximum', 'Максимальная') };
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
-        h('div', { className: 'dots-card' },
+        !sender && h('div', { className: 'dots-card' },
           h('div', { className: 'dots-card-head' },
             heading('send', tr('Telegram on this computer', 'Telegram на этом компьютере')),
             h('span', { className: 'dots-badge dots-tone-' + (issue ? 'warn' : status?.connected && !stage ? 'success' : 'neutral') },
@@ -15099,8 +15181,10 @@ function DotsPerformanceSettings({ store, t }) {
               button(tr('Disconnect', 'Отключить'), () => setConfirming(true), 'dots-btn-danger'))) : null),
         h('div', { className: 'dots-card' },
           heading('cloud', 'Dots Cloud'),
+          sender && issue ? h('div', { role: 'alert', className: 'dots-hint' }, Object.hasOwn(errors, issue) ? errors[issue] : fallback) : null,
           hint(tr('To keep chatting while the computer sleeps, run Dots Cloud on your own always-on server. It has separate models, history and billing.',
             'Чтобы получать ответы при выключенном компьютере, запустите Dots Cloud на своём сервере. Там отдельные модели, история и расходы.')),
+          status && !status.enabled && (sender ? senderPanel() : senderFields()),
           h('details', null, h('summary', { style: { cursor: 'pointer' } }, tr('How to move the bot', 'Как перенести бота')),
             h('ol', { className: 'dots-hint', style: { paddingInlineStart: 18, display: 'grid', gap: 8 } },
               h('li', null, tr('Save your verified numeric ID, then disconnect this bot locally. Only one service can use it at a time.',
