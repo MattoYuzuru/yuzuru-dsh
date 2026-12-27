@@ -1000,7 +1000,7 @@
             return {
               ...prev,
               loading: false,
-              loaded: true,
+              loaded: prev.loaded || Array.isArray(payload.bots),
               streamConnected: true,
               bots,
               selectedBotId,
@@ -1946,6 +1946,8 @@
       async loadAll() {
         const gen = this.generation;
         const initialMissions = this.state.missions;
+        const initialBots = this.state.bots;
+        if (!this.state.loaded && !this.state.loading) this.setState({ loading: true });
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
             this.api(API.BOTS),
@@ -1959,8 +1961,11 @@
           ]);
           if (this.disposed || gen !== this.generation) return;
 
+          // A failed request is not an empty account. A newer follow event
+          // (including a just-created assistant) also wins over a late GET.
+          const receivedBots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots);
           this.setState((prev) => {
-            const bots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots)
+            const bots = receivedBots && prev.bots === initialBots
               ? sortBotsPrimeFirst(botsRes.value.bots)
               : prev.bots;
             const templates = templatesRes.status === 'fulfilled' && Array.isArray(templatesRes.value?.templates)
@@ -1994,7 +1999,7 @@
               : (liveBots.find(b => b.role === 'chief_meta')?.id ?? liveBots[0]?.id ?? null);
 
             let nextPinned = prev.pinnedMessageIdByBot ?? {};
-            if (botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots)) {
+            if (receivedBots && prev.bots === initialBots) {
               const liveBotIds = new Set(liveBots.map(b => b.id));
               let pruned = false;
               const filtered = {};
@@ -2011,7 +2016,7 @@
             return {
               ...prev,
               loading: false,
-              loaded: true,
+              loaded: prev.loaded || receivedBots,
               bots,
               templates,
               approvals,
@@ -2053,8 +2058,10 @@
               }
             }
           }).catch(() => {});
+          return receivedBots;
         } catch {
-          if (!this.disposed) this.setState(prev => ({ ...prev, loading: false, loaded: true }));
+          if (!this.disposed && gen === this.generation) this.setState({ loading: false });
+          return false;
         }
       }
 
@@ -3054,6 +3061,7 @@
           body: { action: 'complete', ...payload },
         });
         const bot = data?.bot ?? data?.manifest ?? null;
+        if (!bot?.id) throw new Error('Missing onboarding confirmation');
         const welcomeMsg = data?.welcomeMessage ?? null;
         this.setState((prev) => {
           const bots = bot?.id ? sortBotsPrimeFirst(upsertById(prev.bots, bot)) : prev.bots;

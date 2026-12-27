@@ -49,6 +49,7 @@ function renderFixture() {
       return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
     },
     useMemo: fn => fn(),
+    useRef: current => ({ current }),
     useEffect() {},
   };
   const fixture = {

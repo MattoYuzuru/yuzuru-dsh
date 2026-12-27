@@ -121,6 +121,40 @@ async function instantiateClient() {
   return { code, plugin, mockReact, styleElements };
 }
 
+test('First run waits for a verified assistant list and ignores a stale empty response', async () => {
+  const { plugin } = await instantiateClient();
+  let list = () => Promise.reject(new Error('offline'));
+  const store = new plugin.DotsClientStore({
+    fetchImpl: async path => path.endsWith('/bots') ? list() : Response.json({ ok: true }),
+  });
+  const render = () => flattenTreeText(plugin.DotsStudioPage({ store, t: store.t }));
+  try {
+    assert.ok(render().includes(store.t('onboard.loading')));
+    await store.loadAll();
+    assert.ok(render().includes(store.t('onboard.retry')));
+    assert.ok(!render().includes(store.t('onboard.title')));
+    list = () => Response.json({ ok: true });
+    await store.loadAll();
+    assert.ok(render().includes(store.t('onboard.retry')));
+    list = () => Response.json({ bots: [] });
+    const pending = store.loadAll();
+    assert.ok(render().includes(store.t('onboard.loading')));
+    await pending;
+    assert.ok(render().includes(store.t('onboard.title')));
+    await assert.rejects(() => store.completeOnboarding({ name: 'Birch' }));
+    assert.equal(store.state.settings.onboardingCompleted, false);
+    const stale = store.loadAll();
+    store.applyFrame({ type: 'onboarding.completed', payload: { bot: { id: 'b', name: 'Birch' } } });
+    await stale;
+    assert.equal(store.state.selectedBotId, 'b');
+    assert.equal(store.state.bots.length, 1);
+    store.applyFrame({ type: 'baseline', payload: { bots: [] } });
+    list = () => Response.json({}, { status: 503 });
+    await store.loadAll();
+    assert.ok(render().includes(store.t('onboard.title')), 'a valid baseline is enough');
+  } finally { store.dispose(); }
+});
+
 function createMockRemote() {
   let sinks = null;
   let closed = false;

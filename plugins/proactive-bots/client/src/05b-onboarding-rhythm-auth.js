@@ -240,7 +240,10 @@
       const [ambientTheme, setAmbientTheme] = useState(snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale');
       const [selectedRhythms, setSelectedRhythms] = useState(['morning']);
       const [firstMemory, setFirstMemory] = useState('');
-      const [busy, setBusy] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [issue, setIssue] = useState('');
+      const alertRef = useRef(null);
+      useEffect(() => { if (issue && !busy) alertRef.current?.focus(); }, [issue, busy]);
 
       const toggleRhythm = (id) => {
         setSelectedRhythms(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
@@ -259,11 +262,21 @@
         store.setPreviewAppearance({ uiTheme: nextTheme });
       };
 
+      const checking = issue === 'unconfirmed';
+      const disabled = Boolean(busy) || (!checking && !name.trim());
+      const verifyCreation = async () => {
+        setBusy('loading');
+        setIssue(await store.loadAll() ? 'saveFailed' : 'unconfirmed');
+      };
       const handleAwaken = async () => {
         const cleanName = name.trim();
-        if (!cleanName || busy) return;
-        setBusy(true);
+        if (disabled) return;
+        setIssue('');
         try {
+          // A lost response can mean the first POST already created the
+          // assistant. Check the list before offering another submission.
+          if (checking) return await verifyCreation();
+          setBusy('creating');
           const rhythmDefs = {
             morning: { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
             study: { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
@@ -282,14 +295,17 @@
             language: detectLocaleLang(t),
           });
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          if (err?.status === 400) setIssue('checkInputs');
+          else if (err?.status === 401 || err?.status === 403) setIssue('checkAccess');
+          else await verifyCreation();
         } finally {
-          setBusy(false);
+          setBusy('');
         }
       };
 
       const ctaLabel = busy
-        ? t('onboard.creating')
+        ? t('onboard.' + busy)
+        : checking ? t('onboard.checkAgain')
         : name.trim() ? tpl(t('onboard.awakenBtn'), { name: name.trim() }) : t('onboard.createAssistant');
 
       return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
@@ -399,11 +415,13 @@
               }))),
 
           // Primary CTA
+          issue && h('div', { className: 'dots-banner dots-banner-error', role: 'alert',
+            tabIndex: -1, ref: alertRef }, t('onboard.' + issue)),
           h('div', { style: { display: 'flex', justifyContent: 'center', paddingTop: 4 } },
             h('button', {
               type: 'button',
               className: 'dots-btn dots-btn-primary dots-onboard-cta',
-              disabled: busy || !name.trim(),
+              disabled,
               onClick: () => void handleAwaken(),
             }, h(SmallIcon, { kind: 'sparkles', size: 16 }), ctaLabel))));
     }

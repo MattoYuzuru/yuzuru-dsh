@@ -241,7 +241,7 @@
       };
 
       // Loading screen before initial baseline/loadAll finishes
-      if (!snap.loaded && snap.loading && liveBots.length === 0) {
+      if (!snap.loaded && liveBots.length === 0) {
         return h('div', {
           ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
@@ -249,11 +249,16 @@
         },
           h('main', { className: 'dots-main', style: { alignItems: 'center', justifyContent: 'center', gap: 12 } },
             h(BotMascotAvatar, { seed: 'whale-loading', style: 'whale', size: 64 }),
-            h('div', { className: 'dots-hint' }, t('onboard.loading'))));
+            snap.loading
+              ? h('div', { className: 'dots-hint', role: 'status' }, t('onboard.loading'))
+              : h(Fragment, null,
+                  h('p', { className: 'dots-onboard-sub', role: 'alert' }, t('onboard.loadFailed')),
+                  h('button', { type: 'button', className: 'dots-btn dots-btn-primary dots-start-retry',
+                    onClick: () => void store.loadAll() }, t('onboard.retry')))));
       }
 
       // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
-      if (liveBots.length === 0 && snap.activeView !== 'settings' && (snap.loaded || !snap.loading)) {
+      if (liveBots.length === 0 && snap.activeView !== 'settings') {
         return h('div', {
           ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
