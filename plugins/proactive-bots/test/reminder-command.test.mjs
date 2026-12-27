@@ -10,6 +10,8 @@ const botId = 'bot_prime';
 const trip = 'Напомни, когда снова заговорим о поездке, проверить паспорт.';
 const repeat = 'Когда снова заговорим о поездке, напомни проверить паспорт.';
 const rome = 'When we discuss Rome, remind me to book flights.';
+const listRu = 'Какие есть у меня активные напоминания?';
+const listEn = 'What are my active reminders?';
 
 async function setup(t) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-reminder-command-'));
@@ -91,6 +93,150 @@ test('concurrent equivalent requests share an active cue and a new request can r
   assert.deepEqual(await pending(), []);
   local(await ask(trip));
   assert.equal((await pending()).length, 1);
+  noSpend();
+});
+
+test('a short RU or EN list request reads only active topic reminders, with no spend, writes or delivery', async t => {
+  const { runtime, ask, pending, noSpend } = await setup(t);
+  local(await ask(trip));
+  local(await ask(rome));
+  const bot = await runtime.repository.getBot(botId);
+  await runtime.memoryIngestor.ingestTurn({ bot, source: 'user_chat', trustedUserText: true,
+    runId: 'earlier', userText: 'I need to return the ladder.' });
+  const before = await pending();
+  assert.equal(before.length, 3);
+  const episodes = runtime.sqliteStore.listBotMemoriesRaw(botId);
+  const snapshot = runtime.sqliteStore.listArmedProspectiveTriggers({ botId });
+  for (const prompt of [listRu, 'Какие у меня есть активные напоминания?', 'Покажи мои напоминания по теме.',
+    listEn, 'Do I have any pending reminders?', 'List my topic reminders.']) {
+    const turn = await ask(prompt);
+    local(turn);
+    const text = turn.chatMessage.text;
+    assert.match(text, /напоминания по теме|topic reminders/iu);
+    assert.match(text, /проверить паспорт/u);
+    assert.match(text, /book flights/u);
+    assert.match(text, /(?:Из беседы|Inferred).*return the ladder/u);
+    assert.match(text, /календар|calendar/iu);
+    assert.doesNotMatch(text, /edge_|ctx_|bot_prime|earlier|prospective/iu);
+    assert.equal(runtime.sqliteStore.findTurn(botId, turn.run.id), null);
+    assert.equal(runtime.sqliteStore.isHistorySuppressed(botId, turn.run.id), false);
+  }
+  assert.deepEqual(runtime.sqliteStore.listArmedProspectiveTriggers({ botId }), snapshot);
+  assert.deepEqual(await pending(), before);
+  assert.deepEqual(runtime.sqliteStore.listBotMemoriesRaw(botId), episodes);
+  noSpend();
+});
+
+test('a fired or cancelled reminder stays absent, even on a list request after discussing the topic', async t => {
+  const { ask, calls, pending } = await setup(t);
+  local(await ask(trip));
+  local(await ask(rome));
+  local(await ask('Cancel the Rome reminder.'));
+  assert.match((await ask('Обсудим поездку?')).chatMessage.text, /Напоминание: проверить паспорт/);
+  assert.deepEqual(await pending(), []);
+  for (const prompt of [listRu, listEn]) {
+    const turn = await ask(prompt);
+    local(turn);
+    assert.match(turn.chatMessage.text, /нет активных напоминаний по теме|no active topic reminders/iu);
+    assert.match(turn.chatMessage.text, /расписани|schedule/iu);
+    assert.doesNotMatch(turn.chatMessage.text, /паспорт|Rome|flights/iu);
+  }
+  assert.equal(calls.length, 1);
+});
+
+test('read-only memory access is enough for the local list, current ACL and storage errors cannot appear as an empty list', async t => {
+  const { runtime, ask, pending, noSpend } = await setup(t);
+  const bot = await runtime.repository.getBot(botId);
+  local(await ask(trip));
+  const scope = memoryScope => runtime.repository.saveBot({ ...bot, memoryScope: { ...bot.memoryScope, ...memoryScope } });
+  await scope({ lifeGraphWritePolicy: 'disabled' });
+  const read = await ask(listRu);
+  local(read);
+  assert.match(read.chatMessage.text, /проверить паспорт/);
+  for (const guard of [{ allowedCompartments: ['PUBLIC'] }, { lifeGraphReadSlices: [] }]) {
+    await scope(guard);
+    const denied = await runtime.botRunner.executeTick({
+      bot, promptOverride: listRu, triggerKind: 'user_chat', trustedUserText: true, directUserRequest: true,
+    });
+    assert.equal(denied.error, 'memory_unavailable');
+    assert.doesNotMatch(denied.chatMessage.text, /паспорт|нет активных|запись/iu);
+  }
+  await runtime.repository.saveBot(bot);
+  const fail = t.mock.method(runtime.sqliteStore, 'listArmedProspectiveTriggers', () => { throw Error('unavailable'); });
+  const failed = await ask(listEn);
+  local(failed, 'failed');
+  assert.doesNotMatch(failed.chatMessage.text, /паспорт|no active|change/iu);
+  fail.mock.restore();
+  assert.equal((await pending()).length, 1);
+  noSpend();
+});
+
+test('the list command does not intercept requests for time, other services, history, filters, mixed tasks or quotes', () => {
+  for (const prompt of ['Какие у меня напоминания на завтра?', 'Какие у меня напоминания в календаре?',
+    'Покажи напоминания и поставь будильник', 'Покажи мои напоминания о поездке.', 'Сколько сейчас времени?',
+    'What are my reminders for next week?', 'Show me my reminders in Telegram.', 'Search our chat history. ' + listEn,
+    'List my topic reminders and email Alice.', 'Show me reminders about Rome.', '«' + listRu + '»', 'Translate: ' + listEn,
+    listRu + ' Найди в интернете варианты.', listEn + '\nOnly JSON.']) {
+    assert.equal(topicReminderCommand(prompt), null, prompt);
+  }
+});
+
+test('the list reflects cancellation and changed access while the local run is being saved', async t => {
+  const { runtime, ask, pending, noSpend } = await setup(t);
+  const bot = await runtime.repository.getBot(botId);
+  local(await ask(trip));
+  const [item] = await pending();
+  const save = runtime.repository.saveRun.bind(runtime.repository);
+  const beforeReply = update => t.mock.method(runtime.repository, 'saveRun', async run => {
+    const saved = await save(run);
+    if (run.summary === 'Local memory request') await update();
+    return saved;
+  });
+  const cancel = beforeReply(() => runtime.sqliteStore.updateProspectiveTriggerStatus(item.id, 'cancelled'));
+  const empty = await ask(listRu);
+  local(empty);
+  assert.match(empty.chatMessage.text, /нет активных напоминаний/);
+  assert.doesNotMatch(empty.chatMessage.text, /паспорт/);
+  cancel.mock.restore();
+  local(await ask(rome));
+  beforeReply(() => runtime.repository.saveBot({ ...bot, memoryScope: { ...bot.memoryScope, lifeGraphReadSlices: [] } }));
+  const denied = await ask(listEn);
+  local(denied, 'failed');
+  assert.doesNotMatch(denied.chatMessage.text, /Rome|flights|no active/iu);
+  assert.equal((await runtime.repository.getRun(denied.run.id)).status, 'failed');
+  noSpend();
+});
+
+test('the local list stays within the owner bot, hides expired items without retiring them, and keeps content inert', async t => {
+  const { runtime, ask, noSpend } = await setup(t);
+  const bot = await runtime.repository.getBot(botId);
+  local(await ask(trip));
+  const [expired] = runtime.sqliteStore.listArmedProspectiveTriggers({ botId });
+  for (const [id, text] of [[botId, 'When we discuss Rome, remind me to check ![pic](https://example.invalid/x).'],
+    ['bot_other', 'When we discuss travel, remind me to pack a compass.']]) {
+    await runtime.memoryIngestor.ingestTurn({ bot: { ...bot, id }, source: 'user_chat', trustedUserText: true,
+      runId: 'earlier_' + id, userText: text });
+  }
+  assert.equal(runtime.sqliteStore.listArmedProspectiveTriggers({ botId: 'bot_other' }).length, 1);
+  runtime.sqliteStore.upsertProspectiveTrigger({ ...expired, expiresAt: '2020-01-01T00:00:00.000Z' });
+  const read = await ask(listEn);
+  local(read);
+  assert.match(read.chatMessage.text, /check !\\\[pic\\\]/u);
+  assert.doesNotMatch(read.chatMessage.text, /паспорт|compass|!\[pic\]/iu);
+  assert.equal(runtime.sqliteStore.getProspectiveTrigger(expired.id).status, 'armed');
+  noSpend();
+});
+
+test('a long list names the owner panel for the remaining items and leaves all reminders active', async t => {
+  const { ask, noSpend, pending } = await setup(t);
+  for (const city of ['Rome', 'Berlin', 'Tokyo', 'Paris', 'Madrid', 'Beijing', 'Brussels', 'Denver', 'Oslo']) {
+    local(await ask('When we discuss ' + city + ', remind me to check the forecast.'));
+  }
+  const read = await ask('What reminders do I have?');
+  local(read);
+  assert.equal(read.chatMessage.text.match(/check the forecast/gu)?.length, 8);
+  assert.match(read.chatMessage.text, /Memory → Topic reminders/u);
+  assert.equal((await pending()).length, 9);
   noSpend();
 });
 
@@ -193,8 +339,10 @@ test('only a new owner chat can take the shortcut, and current access is checked
   });
   for (const change of [{ trustedUserText: false }, { tainted: true }, { dryRun: true },
     { source: 'telegram', channelId: 'fixture', trustedUserText: false, noTools: true, readOnly: true, tainted: true }]) {
-    const turn = await tick(change);
-    assert.notEqual(turn.chatMessage?.metadata?.route, 'local');
+    for (const promptOverride of [trip, listRu]) {
+      const turn = await tick({ ...change, promptOverride });
+      assert.notEqual(turn.chatMessage?.metadata?.route, 'local');
+    }
     assert.deepEqual(await pending(), []);
   }
   for (const next of [

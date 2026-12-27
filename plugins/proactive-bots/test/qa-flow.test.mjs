@@ -321,6 +321,11 @@ test('a topic reminder appears once in the saved web answer, never in the progre
   assert.equal(f.workers.length + f.streams.length, 0);
   assert.match((await f.history()).at(-1).text, /Напомню проверить паспорт/);
   assert.equal(f.armed().length, 1);
+  const list = await f.send('Какие есть у меня активные напоминания?');
+  assert.equal((await f.run(list)).metrics.totalTokensIn, 0);
+  assert.match((await f.history()).at(-1).text, /напоминания по теме.*\n\n.*проверить паспорт/u);
+  assert.equal(f.workers.length + f.streams.length, 0);
+  assert.equal(f.armed().length, 1);
   const turn = await f.send('Найди в интернете цены на билеты для поездки.');
   const worker = await f.worker();
   assert.equal(f.guard(worker, 'web_search', { query: 'билеты' }), undefined);

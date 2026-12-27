@@ -6,10 +6,33 @@ const EXTRA = /(?:^|[\s,])(?:и|или|но|а|ещё|еще|затем|сейч
 const TIME = /(?:^|[\s,])(?:сегодня|завтра|послезавтра|утром|вечером|полдень|полночь|через|кажд\p{L}+|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|недел\p{L}*|минут\p{L}*|час\p{L}*|таймер|ежедневно|today|tonight|tomorrow|noon|midnight|every|daily|weekly|monday|tuesday|wednesday|thursday|friday|saturday|sunday|hours?|minutes?|weeks?|days?)(?=[\s,]|$)/iu;
 const CANCEL_RU = /^(?:(?:больше )?не напоминай(?: мне)?(?: больше)?|(?:отмени|сними) напоминание) (?:(?:про|об?) |(?=[а-яё]+(?:ть|ться|ти|чь) ))(.+)$/iu;
 const CANCEL_EN = /^(?:cancel (?:the |my )?(.+) reminder|(?:cancel (?:the |my )?reminder|stop reminding me|do not remind me)(?: about| to) (.+))$/iu;
+const LIST_RU = /^(?:(?:какие (?:есть у меня |у меня (?:(?:сейчас )?есть )?|мои |есть )?|есть ли у меня |покажи (?:мне )?(?:мои )?|перечисли (?:мои )?)(?:сейчас )?(?:активные )?напоминания(?: у меня(?: есть)?)?|(?:покажи )?список (?:моих )?(?:активных )?напоминаний)(?: по теме| по темам)?$/iu;
+const LIST_EN = /^(?:(?:what are my|show(?: me)?(?: my)?|list(?: my)?|do i have any) (?:(?:active|pending) )?(?:topic )?reminders|what (?:(?:active|pending) )?(?:topic )?reminders do i have)$/iu;
 const OPT_OUT = /^(?:без памяти|не сохраняй|не запоминай|without memory|do not save|off the record)[.,! ]+|[.,! ]+(?:без памяти|не сохраняй|не запоминай|without memory|do not save|off the record)[.!]?$/iu;
 
 function active({ memory, bot, now }) {
   return listContextualReminders({ store: memory.sqliteStore, dendrem: memory.dendrem, bot, now });
+}
+
+// Use the same scoped, read-only projection as the owner's Memory panel.
+// The matcher can retire a trigger while checking it, so do not run it here.
+export function listTopicReminders(ctx) {
+  if (!ctx.memory.sqliteStore?.listArmedProspectiveTriggers) throw new Error('Reminders unavailable');
+  const ru = /[а-яё]/iu.test(ctx.userText);
+  const items = active(ctx);
+  const lines = items.slice(0, 8).map(item => {
+    const label = item.explicit ? (ru ? 'По просьбе' : 'Requested') : (ru ? 'Из беседы' : 'Inferred');
+    const literal = item.text.replace(/[\\[\]_*~|\x60]/gu, '\\$&');
+    return '- ' + label + ' — ' + literal;
+  });
+  const title = items.length
+    ? (ru ? 'Активные напоминания по теме в этом чате' : 'Active topic reminders in this chat') + ' (' + items.length + ')'
+    : ru ? 'В этом чате нет активных напоминаний по теме.' : 'There are no active topic reminders in this chat.';
+  const more = items.length > lines.length && (ru ? 'Остальные — в разделе «Память» → «Напоминания по теме».'
+    : 'See the rest under Memory → Topic reminders.');
+  const schedule = ru ? 'Задачи по времени проверьте отдельно в расписании бота или календаре.'
+    : 'Check the bot’s schedule or your calendar separately for timed tasks.';
+  return { text: [title, lines.join('\n'), more, schedule].filter(Boolean).join('\n\n') };
 }
 
 function cancel(ctx, subject, ru) {
@@ -51,6 +74,8 @@ function save(ctx, request, ru) {
 
 export function topicReminderCommand(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 240 || /[\r\n]/u.test(prompt)) return null;
+  const query = prompt.trim().replace(/[.!?]$/u, '').replace(/ +/gu, ' ');
+  if (LIST_RU.test(query) || LIST_EN.test(query)) return listTopicReminders;
   // Only for routing. The original, unshortened text must still pass the
   // memory gate. An opt-out gets an honest refusal instead of a promise.
   const text = prompt.trim().replace(OPT_OUT, '').replace(/[.!]$/u, '').replace(/ +/gu, ' ')
