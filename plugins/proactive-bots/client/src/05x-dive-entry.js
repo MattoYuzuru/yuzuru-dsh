@@ -34,7 +34,7 @@
           if (!Array.isArray(data?.skills) || !info) throw new Error();
           // Never substitute a different version, even if its title matches.
           // practice.start checks the same binding against storage again.
-          const skills = data.skills.filter(s => s.approved === true && !s.withheld && s.version && (!s.botId || s.botId === botId));
+          const skills = data.skills.filter(s => !s.botId || s.botId === botId).map(diveApprovedSkill).filter(Boolean);
           const selected = target && skills.find(s => s.id === target.id && s.revision === target.revision);
           if (target && !selected) setError(tr('This skill changed. Choose again.', 'Навык изменился. Выберите его заново.'));
           setPage({ skills, selected, native:info.supported, busy:!!info.session && !keepSetup });
@@ -108,6 +108,10 @@
         : !skill ? choose() : h(Fragment, null,
           h(DotsDivePractice, {
             skill, guide:diveSkillGuide(skill, t), t, onClose:() => load(),
+            onCorrected:updated => {
+              const selected = diveApprovedSkill(updated);
+              setPage(prev => prev?.selected === skill ? { ...prev, selected } : prev);
+            },
             post:body => {
               if (body.action === 'practice.start' && (!enabled(store.state) ||
                   (body.voiceConsent && body.callId !== divePracticeCall(store.state.call, botId)))) throw new Error();

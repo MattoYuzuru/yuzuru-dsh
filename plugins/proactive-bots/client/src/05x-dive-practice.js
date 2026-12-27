@@ -1,6 +1,6 @@
     // One component owns the entire run. No parameters or active steps in
     // the shared store. Switching skills, bots or views releases the panel.
-    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking }) {
+    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking, setEditing, onCorrected }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [surface, setSurface] = useState('list');
       const [params, setParams] = useState(guide.sample || {});
@@ -9,6 +9,19 @@
       const [view, setView] = useState(null);
       const [message, setMessage] = useState('');
       const [busy, setBusy] = useState(false);
+      // Only ordinals survive the run, and only until this view is closed.
+      const [marked, setMarked] = useState([]);
+      const [canCorrect, setCanCorrect] = useState(false);
+      const [correcting, setCorrecting] = useState(false);
+      const correctButton = useRef(null);
+      const returnFocus = useRef(false);
+      useEffect(() => {
+        if (correcting) returnFocus.current = true;
+        else if (returnFocus.current) {
+          returnFocus.current = false;
+          correctButton.current?.focus();
+        }
+      }, [correcting]);
       const owner = useRef(null);
       const epoch = useRef(0);
       const windowMode = surface === 'window';
@@ -25,6 +38,9 @@
       const end = reason => {
         clear();
         setView(null); setBusy(false); setParams(guide.sample || {}); setVoiceId(null); setConsent(false);
+        const review = !skill.pendingCorrection && (reason === 'finished' || reason === 'stopped');
+        setCanCorrect(review);
+        if (!review) setMarked([]);
         const reasons = {
           finished:tr('Practice complete. Check your result independently.', 'Практика завершена. Сверьте результат самостоятельно.'),
           stopped:tr('Practice stopped.', 'Практика остановлена.'),
@@ -43,6 +59,8 @@
         const token = ++epoch.current;
         setBusy(true);
         setMessage('');
+        setCanCorrect(false);
+        setMarked([]);
         practice.setPracticing(true);
         try {
           const data = await post({ action:'practice.start', id:skill.id, revision:skill.revision,
@@ -100,9 +118,23 @@
         h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), disabled:busy, 'aria-label':label }), label);
       const name = tr('Practice view', 'Где проходить шаги');
       const revoke = onRevoke && btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
+      if (correcting) return h(DotsDiveCorrection, { skill, post, marked, t, setEditing, onClose:() => setCorrecting(false),
+        onSaved:updated => {
+          setCorrecting(false);
+          setCanCorrect(false);
+          setMarked([]);
+          setMessage(tr('Draft saved locally. Review it in Dots settings → DeepDive.',
+            'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.'));
+          onCorrected?.(updated);
+        } });
       if (!view) return h('div', { style:diveStack },
         h('strong', null, guide.title),
         message && h('div', { role:'status', className:'dots-banner' }, message),
+        canCorrect && row(h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:busy || revoking,
+          ref:correctButton, onClick:() => { setVoiceId(null); setConsent(false); setCorrecting(true); } }, tr('Correct steps', 'Исправить шаги')),
+          marked.length > 0 && hint(tr('Marked · ', 'Отмечены · ') + marked.join(', '))),
+        skill.pendingCorrection && hint(tr('Practicing approved v', 'Практика по одобренной версии v') + skill.version.number +
+          tr('. A draft is waiting in DeepDive settings.', '. В настройках DeepDive есть черновик с правками.')),
         hint(practice.inCall ? tr('You perform each step. Practice ends in 10 minutes or when you close this view or minimize the call.',
           'Действия выполняете вы. Практика закончится через 10 минут или раньше, если вы закроете этот раздел или свернёте звонок.')
           : tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
@@ -174,5 +206,82 @@
             btn(tr('Back', 'Назад'), () => update('back'), '', view.step === 1 && !view.result),
             btn(view.result ? tr('Finish', 'Готово') : tr('Next', 'Дальше'), () => update(view.result ? 'finish' : 'next'), 'dots-btn-primary'),
             btn(tr('Pause', 'Пауза'), () => update('pause')))),
-          diveButton(tr('Stop practice', 'Остановить практику'), () => end('stopped')), revoke));
+          diveButton(tr('Stop practice', 'Остановить практику'), () => end('stopped')), revoke),
+        !windowMode && !waiting && !paused && !view.result && !skill.pendingCorrection &&
+          check(tr('Mark for correction after practice', 'Отметить для правки после практики'), marked.includes(view.step),
+            flagged => setMarked(prev => flagged ? [...prev, view.step].sort((a,b) => a - b) : prev.filter(n => n !== view.step))));
+    }
+
+    // Work exclusively from unfilled skill steps. Displaying the original
+    // beside the edit makes it possible to spot a lost placeholder.
+    function DotsDiveCorrection({ skill, post, marked, t, setEditing, onSaved, onClose }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const steps = skill.version.steps;
+      const [step, setStep] = useState(marked[0] || 1);
+      const [edits, setEdits] = useState({});
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [confirm, setConfirm] = useState(false);
+      const picker = useRef(null);
+      useEffect(() => {
+        setEditing?.(true);
+        picker.current?.focus();
+        return () => setEditing?.(false);
+      }, [setEditing]);
+      const original = steps[step - 1].text;
+      const changed = n => edits[n] !== undefined && edits[n].normalize('NFKC').trim().replace(/ +/gu, ' ') !== steps[n - 1].text;
+      const corrections = steps.flatMap((_, i) => changed(i + 1) ? [{ step:i + 1, text:edits[i + 1] }] : []);
+      const empty = corrections.find(c => !c.text.trim());
+      const invalid = !corrections.length || !!empty;
+      const save = async () => {
+        if (busy || invalid) return;
+        setBusy(true);
+        setError('');
+        try {
+          const result = await post({ action:'skill.correct', id:skill.id, revision:skill.revision, corrections });
+          if (!result?.skill) throw new Error();
+          onSaved(result.skill);
+        } catch (e) {
+          setError(e?.message === 'DeepDive storage full' ? diveError(t, e) : [403,404,409].includes(e?.status)
+            ? tr('This skill changed or is unavailable. Close the editor and refresh the list.',
+              'Навык изменился или недоступен. Закройте редактор и обновите список.')
+            : tr('Could not save. Check the connection, changed steps and {{names}}. Remove private data.',
+              'Не удалось сохранить. Проверьте подключение, изменённые шаги и {{имена}}. Уберите личные данные.'));
+        } finally { setBusy(false); }
+      };
+      const label = tr('Step to correct', 'Какой шаг исправить');
+      const replacement = tr('New instruction for step ', 'Новая инструкция для шага ') + step;
+      const cancel = () => corrections.length ? setConfirm(true) : onClose();
+      return h('div', { style:diveStack, onKeyDown:e => {
+        if (e.key !== 'Escape' || e.nativeEvent?.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (busy) return;
+        if (confirm) setConfirm(false); else cancel();
+      } },
+        h('strong', null, tr('Correct steps', 'Исправить шаги')),
+        h('div', { className:'dots-hint' }, tr('Write what to do next time. Keep {{names}} instead of real values. The approved version stays in use until you approve the draft.',
+          'Напишите, что делать в следующий раз. Оставьте {{имена}} вместо реальных данных. Прежняя версия действует до одобрения черновика.')),
+        h('label', { className:'dots-label' }, label,
+          h('select', { ref:picker, className:'dots-select', style:{ maxWidth:'100%' }, 'aria-label':label, value:step, disabled:busy,
+            onChange:e => { setStep(Number(e.target.value)); setConfirm(false); } },
+            ...steps.map((s, i) => h('option', { key:i, value:i + 1 },
+              tr('Step ', 'Шаг ') + (i + 1) + (changed(i + 1) ? tr(' · changed', ' · изменён')
+                : marked.includes(i + 1) ? tr(' · marked', ' · отмечен') : '') + ' · ' + s.text)))),
+        h('div', { className:'dots-hint', style:{ overflowWrap:'anywhere' } }, tr('Original · ', 'Было · ') + original),
+        h('label', { className:'dots-label' }, replacement,
+          h('textarea', { className:'dots-input', 'aria-label':replacement, value:edits[step] ?? original, disabled:busy,
+            rows:3, maxLength:300, autoComplete:'off', spellCheck:false, style:{ height:'auto', width:'100%', boxSizing:'border-box', resize:'vertical' },
+            onChange:e => { setEdits({ ...edits, [step]:e.target.value }); setConfirm(false); setError(''); } })),
+        h('div', { role:'status', className:'dots-hint' }, empty ? tr('Fill in step ', 'Заполните шаг ') + empty.step : corrections.length
+          ? tr('Changed steps · ', 'Изменены шаги · ') + corrections.map(c => c.step).join(', ')
+          : tr('No changes yet.', 'Пока нет изменений.')),
+        error && h('div', { role:'alert', className:'dots-hint' }, error),
+        confirm ? h('div', { style:diveRow },
+          tr('Discard unsaved changes?', 'Отменить несохранённые правки?'),
+          diveButton(tr('Keep editing', 'Продолжить правку'), () => setConfirm(false)),
+          diveButton(tr('Discard changes', 'Отменить правки'), onClose, { css:'dots-btn-danger' }))
+          : h('div', { style:diveRow },
+            diveButton(tr('Save draft', 'Сохранить черновик'), save, { css:'dots-btn-primary', disabled:busy || invalid }),
+            diveButton(tr('Cancel', 'Отмена'), cancel, { disabled:busy })));
     }

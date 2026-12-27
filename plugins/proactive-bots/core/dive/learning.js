@@ -13,6 +13,21 @@ const MAX_VERSIONS = 6;
 const latest = skill => skill.versions.at(-1);
 const sameSteps = (a, b) => JSON.stringify(a.steps) === JSON.stringify(b.steps);
 
+// Approval normally belongs to the latest version. While a practice
+// correction is under review, only its unchanged predecessor can be used.
+function approvedVersion(skill) {
+  if (skill.approved) return latest(skill);
+  if (skill.published) return skill.versions.find(v => v.number === skill.published.number);
+}
+
+function validPublication(skill) {
+  if (!Object.hasOwn(skill, 'published')) return true;
+  const saved = skill.published;
+  return !skill.approved && !skill.cloud && typeof saved?.cloud === 'boolean'
+    && Number.isSafeInteger(saved.number) && saved.number < latest(skill)?.number
+    && skill.versions.filter(v => v?.number === saved.number).length === 1;
+}
+
 function privateStore(dir) {
   const file = dir && dir !== ':memory:' ? join(dir, 'deepdive-skills.json') : null;
   let memory = [];
@@ -27,7 +42,8 @@ function privateStore(dir) {
         const data = JSON.parse(await readFile(file, 'utf8'));
         if (data.schema !== 1 || !Array.isArray(data.skills) || data.skills.length > MAX_SKILLS
           || data.skills.some(s => !s?.versions?.length || !Array.isArray(s.versions) || s.versions.length > MAX_VERSIONS
-            || typeof s.approved !== 'boolean' || typeof s.cloud !== 'boolean' || !Number.isSafeInteger(s.revision))) throw failed();
+            || typeof s.approved !== 'boolean' || typeof s.cloud !== 'boolean' || !Number.isSafeInteger(s.revision)
+            || !validPublication(s))) throw failed();
         return data.skills;
       } catch (error) {
         if (error.code === 'ENOENT') return [];
@@ -61,9 +77,31 @@ function privateStore(dir) {
 
 function addVersion(skill, template, now, reason) {
   skill.versions.push({ ...template, number: (latest(skill)?.number ?? 0) + 1, createdAt: now, reason });
-  if (skill.versions.length > MAX_VERSIONS) skill.versions.shift();
+  if (skill.versions.length > MAX_VERSIONS) {
+    // Keep the approved original even after a long series of draft edits.
+    skill.versions.splice(skill.versions[0].number === skill.published?.number ? 1 : 0, 1);
+  }
   skill.approved = false;
   skill.cloud = false;
+}
+
+// Take only owner-written replacements. Never build from the rendered
+// practice card, whose text includes transient parameter values and hints.
+function correctedTemplate(version, corrections, redactor) {
+  const invalid = () => new ValidationError('dive_input');
+  if (!Array.isArray(corrections) || !corrections.length || corrections.length > version.steps.length) throw invalid();
+  const steps = version.steps.slice();
+  const changed = new Set();
+  for (const patch of corrections) {
+    if (!Number.isSafeInteger(patch?.step) || Object.keys(patch).some(k => k !== 'step' && k !== 'text')) throw invalid();
+    const index = patch.step - 1;
+    if (!steps[index] || changed.has(index)) throw invalid();
+    changed.add(index);
+    steps[index] = { app: steps[index].app, text: patch.text, origin: 'edit' };
+  }
+  const result = inspectTemplate({ ...version, steps }, redactor);
+  for (const i of changed) if (result.steps[i].text === version.steps[i].text) throw invalid();
+  return result;
 }
 
 const stop = new Set(('как что тут для мне это где если когда нужно можно или хочу проверь проверить найти открыть результат сценарий '
@@ -119,6 +157,12 @@ export function createLearning(services = {}, overrides = {}) {
   function summary(skill) {
     const { id, revision, approved, cloud, source, observations, updatedAt } = skill;
     const meta = { id, revision, approved, cloud, source, observations, updatedAt, versionCount: skill.versions.length };
+    if (skill.published) {
+      const { number, cloud } = skill.published;
+      meta.published = { number, cloud };
+      try { meta.published.version = publicVersion(approvedVersion(skill)); }
+      catch { meta.published.withheld = true; }
+    }
     try { return { ...meta, version: publicVersion(latest(skill)) }; }
     catch {
       // Vault entries can change after a lesson. Keep deletion/revocation
@@ -135,8 +179,9 @@ export function createLearning(services = {}, overrides = {}) {
         scope(botId);
         const skill = (await store.load()).find(s => s.id === id && s.botId === botId);
         if (!skill || skill.revision !== revision) throw new ConflictError('dive_changed');
-        if (!skill.approved || !await active(botId)) throw new PolicyDeniedError('dive_denied');
-        const template = publicVersion(latest(skill));
+        const approved = approvedVersion(skill);
+        if (!approved || !await active(botId)) throw new PolicyDeniedError('dive_denied');
+        const template = publicVersion(approved);
         return { template, trial: rehearse(template, params, redactor) };
       });
     },
@@ -156,7 +201,8 @@ export function createLearning(services = {}, overrides = {}) {
         const now = new Date(clock()).toISOString();
         for (const { template, count } of candidates) {
           const own = skills.filter(s => s.botId === botId);
-          let match = own.find(s => sameSteps(latest(s), template));
+          let match = own.find(s => sameSteps(latest(s), template)
+            || (s.published && sameSteps(approvedVersion(s), template)));
           if (!match) {
             for (const other of own) {
               // No implicit edits to an approved, revoked, or owner-edited plan.
@@ -209,6 +255,16 @@ export function createLearning(services = {}, overrides = {}) {
             }).reverse() };
           case 'skill.trial':
             return { trial: rehearse(publicVersion(latest(skill)), body.params, redactor) };
+          case 'skill.correct': {
+            const settings = await services.getEffectiveSettings?.() ?? await services.repository?.getSettings?.() ?? services.settings;
+            if (!skill.approved || settings?.globalPaused || settings?.dotsEnabled === false
+              || !await active(botId)) throw new PolicyDeniedError('dive_denied');
+            const original = publicVersion(latest(skill));
+            const template = correctedTemplate(original, body.corrections, redactor);
+            skill.published = { number: original.number, cloud: skill.cloud };
+            addVersion(skill, template, now, 'correction');
+            break;
+          }
           case 'skill.edit': {
             const template = inspectTemplate(body.template, redactor);
             // Do not let a submitted edit forge the evidence badge of a recorded step.
@@ -226,10 +282,12 @@ export function createLearning(services = {}, overrides = {}) {
           case 'skill.approve':
             if (!await active(botId)) throw new PolicyDeniedError('Dot paused or unavailable');
             publicVersion(latest(skill));
+            delete skill.published;
             skill.approved = true;
             skill.cloud = body.cloud === true;
             break;
           case 'skill.revoke':
+            delete skill.published;
             skill.approved = false;
             skill.cloud = false;
             break;
@@ -256,13 +314,16 @@ export function createLearning(services = {}, overrides = {}) {
         if (!requested.size || !await active(botId)) return '';
         const matches = [];
         for (const s of await store.load()) {
-          if (s.botId !== botId || !s.approved) continue;
+          if (s.botId !== botId) continue;
+          const approved = approvedVersion(s);
+          if (!approved) continue;
           let version;
-          try { version = publicVersion(latest(s)); } catch { continue; }
+          try { version = publicVersion(approved); } catch { continue; }
           const { score, hits } = relevance(version, requested);
           if (score < 2) continue;
           const { title, trigger, params, outcome, steps } = version;
-          matches.push({ score, hits, cloud: s.cloud, plan: { title, trigger, params, steps: steps.map(({ app, text }) => ({ app, text })), outcome } });
+          matches.push({ score, hits, cloud: s.published?.cloud ?? s.cloud,
+            plan: { title, trigger, params, steps: steps.map(({ app, text }) => ({ app, text })), outcome } });
         }
         if (!matches.length || !await active(botId)) return '';
         // A cloud-approved task must not be a substitute for a better matching

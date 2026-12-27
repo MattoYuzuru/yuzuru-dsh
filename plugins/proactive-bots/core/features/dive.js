@@ -336,7 +336,10 @@ export function createFeature(services = {}, overrides = {}) {
       if (action.startsWith('practice.')) return practice.handle(body, signal);
       if (action.startsWith('skill.')) {
         if (['skill.revoke','skill.delete','skill.edit','skill.restore','skill.approve'].includes(action)) practice.invalidate(body);
-        return learning.handle({ method, body, signal });
+        const result = await learning.handle({ method, body, signal });
+        // A stale correction from a second view must not interrupt practice.
+        if (action === 'skill.correct') practice.invalidate(body);
+        return result;
       }
       if (['show', 'demo', ...CAPTURE].includes(action)) return begin(body, signal);
       const s = current;

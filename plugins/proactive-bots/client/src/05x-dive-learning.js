@@ -70,6 +70,15 @@
         gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 172px), 1fr))' } }, ...fields);
     }
 
+    // Both entry points must practice exactly the approved template, even
+    // while the library is showing the newer, unapproved correction.
+    function diveApprovedSkill(skill) {
+      if (skill.approved === true && !skill.withheld && skill.version) return skill;
+      if (!skill.published?.version || skill.published.withheld) return null;
+      const { id, revision, source, updatedAt, published } = skill;
+      return { id, revision, source, updatedAt, version:published.version, pendingCorrection:true };
+    }
+
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
     function DotsDiveLearning({ store, t, botId, refreshKey, practice, editing, setEditing }) {
@@ -130,7 +139,8 @@
       };
       const current = skills?.find(s => s.id === selected);
       const locked = !!editing || !!practice?.active;
-      const status = s => !s.approved ? tr('Draft', 'Черновик') : s.cloud
+      const status = s => s.published ? tr('Correction draft', 'Черновик с правками')
+        : !s.approved ? tr('Draft', 'Черновик') : s.cloud
         ? tr('Approved · cloud allowed', 'Одобрен · облако разрешено')
         : tr('Approved · local only', 'Одобрен · только локально');
       return h('section', { className: 'dots-card', style: { overflowWrap: 'anywhere' } },
@@ -156,6 +166,8 @@
     function DotsDiveSkill({ skill, status, post, t, practice, setEditing }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const v = skill.version;
+      const approved = diveApprovedSkill(skill);
+      const canRevoke = !!(skill.approved || skill.published);
       const [mode, setMode] = useState('');
       const [edit, setEdit] = useState(v);
       const [params, setParams] = useState({});
@@ -198,10 +210,12 @@
       const hint = text => h('div', { className: 'dots-hint' }, text);
       const row = (...items) => h('div', { className: 'dots-actions' }, ...items);
       if (skill.withheld) return h(Fragment, null,
-        hint(tr('Privacy checks blocked this skill. Its contents cannot be shown or recalled.',
-          'Проверка приватности заблокировала этот навык. Просмотр и использование недоступны.')),
+        hint(approved ? tr('Privacy checks blocked the draft. The approved version is still in use.',
+          'Проверка приватности заблокировала черновик. Одобренная версия по-прежнему действует.')
+          : tr('Privacy checks blocked this skill. Its contents cannot be shown or recalled.',
+            'Проверка приватности заблокировала этот навык. Просмотр и использование недоступны.')),
         mode === 'delete' ? row(btn(tr('Delete all versions permanently', 'Удалить все версии навсегда'), () => run('delete'), 'dots-btn-danger'), close)
-          : row(skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
+          : row(canRevoke ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
             btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')),
         error ? h('div', { role: 'alert' }, error) : null);
       const input = (label, value, maxLength, change, key) => h('label', { className: 'dots-label', key },
@@ -233,6 +247,10 @@
       return h(Fragment, null,
         hint([status, 'v' + v.number, skill.source === 'demo' ? tr('Demonstration', 'Демонстрация') : tr('Window', 'Окно'),
           tr('Observations ', 'Наблюдений ') + skill.observations].join(' · ')),
+        skill.published && h('div', { role:'status', className:'dots-hint' },
+          skill.published.withheld ? tr('Privacy checks blocked the approved version.', 'Проверка приватности заблокировала одобренную версию.')
+            : tr('Until you approve the draft, practice and suggestions use v', 'До одобрения черновика для практики и подсказок действует v') +
+              skill.published.number + (skill.published.cloud ? tr(' · cloud allowed', ' · облако разрешено') : tr(' · local only', ' · только локально'))),
         mode === 'edit' ? h(Fragment, null,
           hint(tr('Use {{name}} for a variable, up to 12 names. Save before leaving DeepDive. The new draft needs approval again.',
             'Обозначайте переменные как {{имя}}, до 12 имён. Сохраните изменения перед выходом из DeepDive. Новый черновик нужно одобрить заново.')),
@@ -261,8 +279,8 @@
               plan(prior, display), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })));
           }),
           row(close))
-        : mode === 'practice' ? h(DotsDivePractice, {
-          key:skill.id + '-' + skill.revision, skill, guide, practice, post, t, onClose:() => setMode(''),
+        : mode === 'practice' && approved ? h(DotsDivePractice, {
+          key:skill.id + '-' + skill.revision, skill:approved, guide:diveSkillGuide(approved, t), practice, post, t, setEditing, onClose:() => setMode(''),
           onRevoke:() => run('revoke'), revoking:busy,
         })
         : mode === 'trial' ? h(Fragment, null,
@@ -292,19 +310,20 @@
             row(btn(cloud ? tr('Approve for cloud too', 'Одобрить и для облака') : tr('Approve locally', 'Одобрить локально'),
               () => run('approve', { cloud }), 'dots-btn-primary'), close))
           : h(Fragment, null,
-            !skill.approved && hint(tr('Preview the steps with sample values. Approve the skill to practice it.',
+            !skill.approved && !skill.published && hint(tr('Preview the steps with sample values. Approve the skill to practice it.',
               'Проверьте подстановки в пробном прогоне. Чтобы пройти по шагам, одобрите навык.')),
             v.steps.some(s => s.origin === 'frame' || s.origin === 'mark') && hint(tr(
               'Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
               'Гипотезы основаны на видимых элементах. Отметка фиксирует момент и не подтверждает нажатие.')),
-            row(skill.approved && practice && typeof DotsDivePractice === 'function'
-              ? btn(tr('Practice step by step', 'Пройти по шагам'), () => setMode('practice'), 'dots-btn-primary') : null,
+            row(approved && practice && typeof DotsDivePractice === 'function'
+              ? btn(tr('Practice step by step', 'Пройти по шагам') + (skill.published ? ' · v' + approved.version.number : ''),
+                () => setMode('practice'), skill.published ? '' : 'dots-btn-primary') : null,
               btn(tr('Dry run', 'Пробный прогон'), () => { setParams(guide.sample || {}); setMode('trial'); },
                 skill.approved ? '' : 'dots-btn-primary'),
               !skill.approved ? btn(tr('Review approval', 'К одобрению'), () => setMode('approve')) : null,
               btn(tr('Edit', 'Изменить'), () => setMode('edit')),
               skill.versionCount > 1 ? btn(tr('History', 'История'), () => run('history')) : null,
-              skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
+              canRevoke ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
               btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')))),
         error ? h('div', { role: 'alert', className: 'dots-hint' }, error) : null);
     }
