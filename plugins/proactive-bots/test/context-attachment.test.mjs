@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createProactiveBotsRuntime } from '../index.js';
 import { contextLimit, estimatedText } from '../core/execution/context-budget.js';
-import { imageQuestion } from '../core/execution/chat-intent.js';
+import { imageQuestion } from '../core/execution/image-question.js';
 import { chatFailure } from '../core/execution/chat-failure.js';
 
 const botId = 'bot_prime';
