@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LaneManager } from '../core/execution/lane-manager.js';
+import { ModelRouter } from '../core/execution/model-router.js';
 import { KillSwitch } from '../core/security/kill-switch.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../core/domain/defaults.js';
 
@@ -18,6 +19,24 @@ function setup(worker, options = {}) {
   });
   return { manager, calls, chat, memory, events };
 }
+
+test('research lanes retain explicit off on a pin or configured worker with and without a router', async () => {
+  const route = { provider: 'qwen-token-plan-individual', model: 'qwen3.8-flash', reasoningEffort: 'off' };
+  for (const modelRouter of [undefined, new ModelRouter()]) {
+    for (const modelRouting of [{ pinnedRoute: route }, { primary: route }, { swarmWorkers: [route] }]) {
+      const { manager, calls } = setup(() => ({ text: 'result' }), { modelRouter });
+      const done = await (await manager.launchGroup({ ...task, bot: { ...bot, modelRouting } })).donePromise;
+      assert.equal(done.status, 'completed');
+      const lanes = calls.filter(call => !isSynthesis(call));
+      assert.equal(lanes.length, 2);
+      for (const { route: selected } of lanes) {
+        assert.equal(selected.provider, route.provider);
+        assert.equal(selected.model, route.model);
+        assert.equal(selected.reasoningEffort, 'off');
+      }
+    }
+  }
+});
 
 test('no runner, unusable outputs, denied actions and approvals cannot become findings', async () => {
   for (const result of [null, {}, { text: ' ' }, { summary: { message: 'invalid' } },

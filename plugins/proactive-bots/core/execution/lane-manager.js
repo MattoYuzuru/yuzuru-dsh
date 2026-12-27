@@ -397,7 +397,7 @@ export class LaneManager {
       if (candidate && !policy.pinnedRoute) {
         const preferred = this.modelRouter.resolveRoute({
           ...options, userPinned: false,
-          policy: { ...policy, pinnedRoute: { ...candidate, reasoningEffort: 'auto' } },
+          policy: { ...policy, pinnedRoute: candidate },
         });
         if (preferred?.selected) return preferred.selected;
       }
@@ -405,8 +405,8 @@ export class LaneManager {
     }
     // Standalone adapters without a router can use the configured route only.
     if (!candidate) return null;
-    const route = candidate;
-    return { ...route, reasoningEffort: selectDynamicEffort(promptText, route) };
+    if (candidate.reasoningEffort && candidate.reasoningEffort !== 'auto') return { ...candidate };
+    return { ...candidate, reasoningEffort: selectDynamicEffort(promptText, candidate) };
   }
 
   _buildDefaultAckText(originalPrompt, lanes) {

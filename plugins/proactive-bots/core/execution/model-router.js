@@ -229,21 +229,25 @@ const CALCULATION_SAMPLE = new Map([
   ['deepseek-official/deepseek-flash', 45 / 45],
 ]);
 
+// Known capabilities of host-only routes. Do not register these as default candidates.
+const HOST_ONLY_EFFORTS = new Map([
+  ['zai/glm-5.3-highspeed', ['low', 'high', 'max']],
+  ['antigravity/gemini-helium', ['low', 'medium', 'high', 'xhigh']],
+]);
+
+function referenceEfforts(provider, model) {
+  const p = providerId(provider);
+  const id = String(model).toLowerCase();
+  return HOST_ONLY_EFFORTS.get(`${p}/${id}`) ?? DEFAULT_CONNECTED_MODELS.find(
+    m => providerId(m.provider) === p && (m.id.toLowerCase() === id || m.aliases?.some(a => a.toLowerCase() === id)),
+  )?.efforts;
+}
+
 export function selectDynamicEffort(prompt, route = null, { isDirectQuick = false, supportedEfforts = null } = {}) {
   const text = String(prompt ?? '').trim();
   const lower = text.toLowerCase();
-  const resolveClamp = (desired) => {
-    let efforts = supportedEfforts;
-    if (!efforts && route?.provider && route?.model) {
-      const hit = DEFAULT_CONNECTED_MODELS.find(
-        m => providerId(m.provider) === providerId(route.provider)
-          && (m.id.toLowerCase() === String(route.model).toLowerCase()
-            || (m.aliases ?? []).some(a => a.toLowerCase() === String(route.model).toLowerCase())),
-      );
-      if (hit?.efforts?.length) efforts = hit.efforts;
-    }
-    return automaticEffort(desired, efforts);
-  };
+  const efforts = supportedEfforts ?? route?.efforts ?? (route?.model && referenceEfforts(route.provider, route.model));
+  const resolveClamp = desired => automaticEffort(desired, efforts);
 
   if (isDirectQuick) {
     return resolveClamp('low');
@@ -280,7 +284,7 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
   // flat_subscription: Z.AI Coding Plan
   { provider: 'zai', id: 'glm-5.3-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['low', 'high', 'max'], benchmarks: { coding: 78, research: 78, reasoning: 78, review: 76, writing: 78, speed: 95 } },
   { provider: 'zai-54', id: 'glm-5.4', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 92, research: 89, reasoning: 92, review: 90, writing: 87, speed: 82 } },
-  { provider: 'zai', id: 'glm-5.3', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['medium', 'high'], benchmarks: { coding: 88, research: 86, reasoning: 88, review: 86, writing: 85, speed: 86 } },
+  { provider: 'zai', id: 'glm-5.3', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['low', 'high', 'max'], benchmarks: { coding: 88, research: 86, reasoning: 88, review: 86, writing: 85, speed: 86 } },
 
   // flat_subscription: Codex
   { provider: 'codex', id: 'gpt-6.1-terra', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 500_000, maxTokens: 65_536, efforts: ['low', 'medium', 'high', 'ultra'], benchmarks: { coding: 93, research: 89, reasoning: 92, review: 93, writing: 89, speed: 82 } },
@@ -390,26 +394,27 @@ export function resolveEffectiveQuotaPercent(quota, modelId = null) {
   return minPct;
 }
 
+const EFFORT_LADDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
 function effortIds(efforts) {
   if (!Array.isArray(efforts)) return [];
-  return efforts.map(e => typeof e === 'string' ? e : e?.id)
-    .filter(id => typeof id === 'string' && id.trim().length > 0);
+  const ids = efforts.map(e => typeof e === 'string' ? e : e?.id)
+    .map(id => typeof id === 'string' ? id.trim().toLowerCase() : '')
+    .filter(id => EFFORT_LADDER.includes(id));
+  return [...new Set(ids)];
 }
 
-export function matchSupportedEffort(desiredEffort, efforts = []) {
+export function matchSupportedEffort(desiredEffort, efforts) {
   const ids = effortIds(efforts);
   const desired = !desiredEffort || desiredEffort === 'auto' ? 'medium' : String(desiredEffort).toLowerCase();
-  if (!ids.length) return desired;
-  const exact = ids.find(id => id.toLowerCase() === desired);
-  if (exact) return exact;
-  const ladder = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-  const idx = ladder.indexOf(desired);
+  // An explicit empty list disables the control. Missing metadata can still be resolved at prepareCall.
+  if (!ids.length) return Array.isArray(efforts) ? undefined : desired;
+  if (ids.includes(desired)) return desired;
+  const idx = EFFORT_LADDER.indexOf(desired);
   if (idx >= 0) {
-    for (let d = 1; d < ladder.length; d++) {
-      for (const candidate of [ladder[idx - d], ladder[idx + d]]) {
-        if (!candidate) continue;
-        const hit = ids.find(id => id.toLowerCase() === candidate);
-        if (hit) return hit;
+    for (let d = 1; d < EFFORT_LADDER.length; d++) {
+      for (const candidate of [EFFORT_LADDER[idx - d], EFFORT_LADDER[idx + d]]) {
+        if (ids.includes(candidate)) return candidate;
       }
     }
   }
@@ -541,7 +546,7 @@ function hostLimits(raw, fallback = {}) {
   };
 }
 
-function buildHostModelEntry(provider, raw = {}) {
+function buildHostModelEntry(provider, raw, efforts) {
   const id = String(raw.id ?? raw.model ?? '').trim();
   if (!id) return null;
   const name = String(raw.name ?? id);
@@ -556,12 +561,6 @@ function buildHostModelEntry(provider, raw = {}) {
     // Unknown naming: let the user's only route serve any tier rather than failing portability.
     tiers.add('T0_REFLEX'); tiers.add('T2_DEEP_REASONER'); tiers.add('T3_ARCHITECT_PLANNER');
   }
-  const rawEfforts = Array.isArray(raw.reasoning?.efforts)
-    ? raw.reasoning.efforts.map(e => (typeof e === 'string' ? e : e?.id)).filter(Boolean)
-    : (Array.isArray(raw.efforts) ? raw.efforts : null);
-  const efforts = rawEfforts && rawEfforts.length
-    ? [...new Set(rawEfforts.map(e => String(e).toLowerCase()))]
-    : ['off', 'low', 'medium', 'high', 'max'];
   return {
     provider: String(raw.provider ?? provider),
     id,
@@ -663,18 +662,19 @@ export class ModelRouter {
           if (seen.has(key)) continue;
           seen.add(key);
           const builtin = builtinByKey.get(key);
+          const listedEfforts = [raw.reasoning?.efforts, raw.reasoningEfforts, raw.efforts].find(Array.isArray);
+          const efforts = listedEfforts ? effortIds(listedEfforts) : (builtin?.efforts ?? referenceEfforts(provider, id))?.slice();
           if (builtin) {
-            const efforts = effortIds(raw.reasoning?.efforts ?? raw.efforts);
             models.push({
               ...structuredClone(builtin), provider, id,
               ...(raw.name ? { name: String(raw.name) } : {}),
               ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
-              ...(efforts.length ? { efforts } : {}),
+              efforts,
               ...hostLimits(raw, builtin),
             });
           }
           else {
-            const entry = buildHostModelEntry(provider, raw);
+            const entry = buildHostModelEntry(provider, raw, efforts);
             if (entry) models.push(entry);
           }
         }
@@ -707,11 +707,21 @@ export class ModelRouter {
         model: entry.id,
         id: `${entry.provider}/${entry.id}`,
         label: `${entry.id} (${entry.provider})`,
+        efforts: effortIds(entry.efforts),
         ...(entry.inputModalities ? { inputModalities: [...entry.inputModalities] } : {}),
         billing,
         tier: Array.isArray(entry.capabilityTiers) && entry.capabilityTiers.length ? entry.capabilityTiers[0] : 'auto',
       };
     });
+  }
+
+  /** Learn capabilities from prepareCall without probing other models or changing a custom catalog. */
+  updateHostEfforts(provider, model, efforts) {
+    if (this._modelsExplicit || !Array.isArray(efforts)) return;
+    const entry = this.models.find(m => m.provider === provider && m.id === model);
+    if (!entry) return;
+    const ids = effortIds(efforts);
+    if (ids.length || !efforts.length) entry.efforts = ids;
   }
 
   // Cordis can inject localModelQuota after the router has been constructed.
@@ -1041,6 +1051,7 @@ export class ModelRouter {
         ...entry,
         provider: entry && entry.provider.toLowerCase() === String(pin.provider).toLowerCase() ? entry.provider : pin.provider,
         id: entry?.id ?? pin.model,
+        efforts: entry ? entry.efforts : referenceEfforts(pin.provider, pin.model),
       }, { pinned: true });
       if (!winner) {
         const freeOnly = billingPolicy === 'free_only';
