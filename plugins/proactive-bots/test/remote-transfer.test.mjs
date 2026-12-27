@@ -193,7 +193,7 @@ async function until(predicate, description) {
 async function loopback(t, f, mode, controls = false) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-transfer-peer-'));
   const api = { cards: [], updates: [], model: [], menu: commands(mode, { carry: false }), methods: [], signals: [], replies: [],
-    widgets: [], widgetAnswers: [] };
+    widgets: [], widgetAnswers: [], callbacks: [] };
   let uid = 0, mid = 5000, app;
   const server = createServer(async (req, res) => {
     let source = '';
@@ -216,15 +216,16 @@ async function loopback(t, f, mode, controls = false) {
         if (api.rejectWidget) {
           const error_code = api.rejectWidget;
           api.rejectWidget = 0;
-          return res.writeHead(error_code).end(JSON.stringify({ ok: false, error_code }));
+          const description = api.denied ? 'Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED' : 'Bad Request';
+          return res.writeHead(error_code).end(JSON.stringify({ ok: false, error_code, description }));
         }
         const message = { chat: { id: owner.id, type: 'private' }, message_id: ++mid };
         api.widgets.push({ ...body, ...message });
         if (api.loseWidget) { api.loseWidget = false; return res.destroy(); }
         return reply({ ...message, widget: { html: body.html, chat_data: body.chat_data } });
       }
-      case '/sendChatAction':
-      case '/answerCallbackQuery': return reply(true);
+      case '/sendChatAction': return reply(true);
+      case '/answerCallbackQuery': api.callbacks.push(body); return reply(true);
       case '/sendMessage':
       case '/editMessageText': {
         const card = { ...body, message_id: body.message_id ?? ++mid };
@@ -1067,8 +1068,8 @@ for (const mode of ['local', 'cloud']) test('Telegram ' + mode + ' widgets bind 
     for (const code of [400, 404]) {
       api.rejectWidget = code;
       const fallback = await next(make('/hall'), /ЭКРАН/);
-      assert.match(fallback.text, /Выберите кнопками/);
-      await next(click(fallback, '№1 ♿'), /1 из 2 · 500 ₽/);
+      assert.doesNotMatch(fallback.text, /виджет|не удалось/iu);
+      await next(click(fallback, '♿'), /1 из 2\s+·\s+500 ₽/);
     }
     const prior = api.cards.length;
     const count = api.widgets.length;
@@ -1081,4 +1082,76 @@ for (const mode of ['local', 'cloud']) test('Telegram ' + mode + ' widgets bind 
     assert.ok(!api.methods.includes('/setMySettings'));
     assert.ok(!api.methods.includes('/sendSharedWidget'));
     assert.ok((await status()).connected);
+  });
+
+for (const mode of ['local', 'cloud']) test('Telegram ' + mode + ' remembers widget denial per connection and edits a single native seat map',
+  { timeout: 25_000, skip: mode === 'cloud' && !cloudInstalled }, async t => {
+    const f = await fixture(t);
+    const { api, click, make, next, calls, restart } = await loopback(t, f, mode);
+    const count = method => api.methods.filter(name => name === '/' + method).length;
+    const keys = card => card.reply_markup.inline_keyboard;
+    const cell = (card, row, col) => {
+      const b = keys(card)[row - 1][col];
+      return click({ ...card, reply_markup: { inline_keyboard: [[b]] } }, b.text);
+    };
+    const hint = async (update, expected) => {
+      const before = api.cards.length;
+      api.updates.push(update);
+      const ack = await until(() => api.callbacks.find(a => a.callback_query_id === update.callback_query.id), 'hint');
+      assert.match(ack.text, expected);
+      assert.equal(api.cards.length, before);
+    };
+    api.rejectWidget = 400;
+    api.denied = true;
+    const start = await next(make('/зал'), /ЭКРАН/);
+    assert.equal(count('sendWidget'), 1);
+    assert.equal(count('sendMessage'), 1);
+    assert.doesNotMatch(start.text, /ошибк|виджет|не удалось|INPUT_MEDIA/iu);
+    assert.match(start.text, /Северный ветер[\s\S]*500 ₽[\s\S]*750 ₽[\s\S]*980 ₽/);
+    assert.equal(start.protect_content, true);
+    assert.ok(keys(start).slice(0, 5).every((row, i) => row.length === 7 &&
+      row[0].text === '①②③④⑤'[i] && row[0].style === 'primary'));
+    assert.equal(keys(start)[0][1].text, '♿');
+    assert.equal(keys(start)[0][6].text, '×');
+    assert.equal(keys(start).flat().filter(b => b.text === '×').length, 6);
+    assert.equal(keys(start).flat().filter(b => b.text.includes('Проверить')).length, 0);
+    assert.ok(keys(start).flat().every(b => /^[A-Za-z0-9_-]{16}$/.test(b.callback_data)));
+    await hint(cell(start, 1, 6), /Ряд 1.*место 6 занято/);
+    await hint(cell(start, 4, 0), /Ряд 4.*750 ₽.*3 из 6/);
+    const pair = await next(click(start, 'Два рядом'), /2 из 2.*1\s000 ₽/);
+    assert.deepEqual(keys(pair)[0].slice(2, 4).map(b => [b.style, b.text]), [['success','✓'],['success','✓']]);
+    await hint(cell(pair, 3, 5), /два места/);
+    const reset = await next(click(pair, 'Сбросить'), /Выберите до двух/);
+    const one = await next(cell(reset, 3, 4), /Ряд 3 · место 4/);
+    assert.ok(keys(one).flat().some(b => /Добавить рядом.*4 и 5.*1\s500 ₽/.test(b.text)));
+    const across = await next(cell(one, 3, 3), /Между этими местами проход/);
+    const single = await next(cell(across, 3, 3), /1 из 2/);
+    const two = await next(click(single, 'Добавить рядом'), /2 из 2/);
+    const review = await next(click(two, 'Проверить выбор'), /Ваш выбор/);
+    assert.match(review.text, /ряд 3, место 4[\s\S]*ряд 3, место 5[\s\S]*Итого 1500 ₽/);
+    assert.ok(keys(review).flat().some(b => b.text === 'Обсудить с моделью'));
+    const edit = await next(click(review, 'Изменить'), /ЭКРАН/);
+    api.updates.push(click(review, 'Обсудить с моделью'));
+    await next(click(edit, 'Закрыть'), /Карточка закрыта/);
+    assert.ok(api.cards.every(card => card.message_id === start.message_id));
+    assert.equal(count('sendMessage'), 1);
+    assert.equal(calls.length, 0);
+    await next(make('/widget Когда? | Сегодня | Завтра'), /Выберите один/);
+    const fresh = await next(make('/hall'), /Выберите до двух/);
+    assert.equal(count('sendWidget'), 1);
+    assert.equal(api.widgets.length, 0);
+    const freshPair = await next(click(fresh, 'Два рядом'), /2 из 2/);
+    const confirm = await next(click(freshPair, 'Проверить выбор'), /Итого 1000 ₽/);
+    api.updates.push(click(confirm, 'Обсудить с моделью', { id: owner.id + 1, is_bot: false }));
+    assert.equal(calls.length, 0);
+    await next(click(confirm, 'Обсудить с моделью'), /Четыре команды/);
+    assert.equal(calls.length, 1);
+    assert.match(JSON.stringify(calls), /ряд 1, место 2.*ряд 1, место 3.*Итого 1000 ₽/);
+    await next(make('/carry стоп'), /удалён из Dots/);
+    await restart();
+    api.updates.push(make('/hall'));
+    await until(() => api.widgets.length, 'retry after connection restart');
+    assert.equal(count('sendWidget'), 2);
+    assert.equal(count('setMySettings'), 0);
+    assert.equal(calls.length, 1);
   });

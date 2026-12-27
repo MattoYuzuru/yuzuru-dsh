@@ -44,6 +44,9 @@ export class BotApi {
   #token;
   #fetch;
   #maxWait;
+  #widgetDenied = false;
+
+  get widgetDenied() { return this.#widgetDenied; }
 
   constructor({ token, fetchImpl = globalThis.fetch, maxWaitMs = Infinity }) {
     if (typeof token !== 'string' || !/^[1-9]\d{3,15}:[A-Za-z0-9_-]{30,128}$/.test(token)) {
@@ -94,6 +97,13 @@ export class BotApi {
       if (status === 404 && path.endsWith('/sendWidget')) throw failure('request');
       if (status === 401 || status === 404) throw failure('token');
       if (status === 403) throw failure('blocked');
+      // Some bots lack widget permission in production. Only an explicit
+      // denial is sticky, and only for this bot connection. Never retain the
+      // response description, which can contain sensitive data.
+      if (status === 400 && path.endsWith('/sendWidget') &&
+          /^(?:Bad Request:\s*)?INPUT_MEDIA_WIDGET_NOT_ALLOWED$/i.test(json?.description)) {
+        this.#widgetDenied = true;
+      }
       if (status === 400 && /\bmessage is not modified\b/i.test(json?.description)) throw failure('unchanged');
       throw failure(status === 400 ? 'request' : 'network');
     } catch (error) {

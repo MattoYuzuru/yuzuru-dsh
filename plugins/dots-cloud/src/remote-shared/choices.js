@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { carryText } from './carry.js';
 import { html, titleFor } from './panels.js';
-import { choiceWidget } from './widgets.js';
+import { choiceWidget, nearby } from './widgets.js';
 
 const example = '<code>/choose Когда встретимся? | Сегодня | Завтра</code>';
 const invalid = 'Введите вопрос и от 2 до 24 разных ответов через |. До 96 знаков в каждом поле.\n\n' + example;
@@ -54,6 +54,9 @@ const hall = ['.....x', '.x..x.', '......', 'xx...x', '......'].map((layout, row
     price: [500, 500, 750, 750, 980][row],
   }));
 const selected = d => hall.flat().filter(s => s && d.selected.includes(s.id));
+const seatAt = index => Number.isSafeInteger(index) && hall[Math.floor(index / 6)]?.[index % 6];
+const pairs = nearby(hall);
+const pairFor = d => pairs.find(i => !d.selected.length || (d.selected.length === 1 && [i, i + 1].includes(d.selected[0])));
 const total = d => selected(d).reduce((sum, s) => sum + s.price, 0) + ' ₽';
 const position = s => 'ряд ' + s.row + ', место ' + s.seat + ' · ' + s.type + ' (' + s.price + ' ₽)';
 const summary = d => d.seats ? 'Демо · ' + movie + '\n' + selected(d).map(position).join('\n') + '\nИтого ' + total(d)
@@ -79,6 +82,43 @@ function seats(d, go, lines, rows) {
   rows.push(hall.map((_, n) => go('Ряд ' + (n + 1), 'row', n, d.row === n ? 'primary' : undefined)));
   rows.push(free.map(s => go((d.selected.includes(s.id) ? '✓' : '') + '№' + s.seat + (s.id === 0 ? ' ♿' : ''), 'seat', s.id,
     d.selected.includes(s.id) ? 'success' : undefined)));
+}
+
+const rowMarks = '①②③④⑤';
+const rubles = n => String(n).replace(/(\d)(\d{3})$/, '$1 $2') + ' ₽';
+
+// Each keyboard row is a physical row. The circled number and unavailable
+// places return a short, owner-only tooltip without replacing the controls.
+function hallKeyboard(d, go, lines, rows) {
+  const [title, time, room] = movie.split(' · ');
+  const picked = selected(d);
+  const sum = rubles(picked.reduce((n, s) => n + s.price, 0));
+  const across = picked.length === 2 && picked[0].row === picked[1].row && picked[0].seat === 3 && picked[1].seat === 4;
+  lines.push('<b>🎬  ' + title + '</b>', time + '  ·  ' + room + '  ·  Демо без брони',
+    '<blockquote>① ②   Стандарт  ·  ' + rubles(hall[0][1].price) +
+    '\n③ ④   Комфорт  ·  ' + rubles(hall[2][1].price) +
+    '\n⑤        VIP  ·  ' + rubles(hall[4][1].price) + '</blockquote>',
+    picked.length ? '<b>Выбрано ' + picked.length + ' из 2  ·  ' + sum + '</b>' : '<b>Выберите до двух мест</b>',
+    ...picked.map(s => 'Ряд ' + s.row + ' · место ' + s.seat + '  ·  ' + rubles(s.price)),
+    across ? '<b>Между этими местами проход</b>' : 'Проход между местами 3 и 4',
+    '× занято  ·  ♿ ряд 1, место 1',
+    '━━━━━━  ЭКРАН  ━━━━━━');
+  for (const [r, row] of hall.entries()) {
+    rows.push([go(rowMarks[r], 'row_info', r, 'primary'), ...row.map((seat, col) => {
+      if (!seat) return go('×', 'taken', r * 6 + col);
+      const on = d.selected.includes(seat.id);
+      return go(on ? '✓' : seat.id === 0 ? '♿' : String(seat.seat), 'seat', seat.id, on ? 'success' : undefined);
+    })]);
+  }
+  const i = pairFor(d);
+  if (i != null) {
+    const a = seatAt(i), b = seatAt(i + 1);
+    const action = picked.length ? 'Добавить рядом' : 'Два рядом';
+    const label = action + ' · ' + rowMarks[a.row - 1] + '  ' + a.seat + ' и ' + b.seat + ' · ' + rubles(a.price + b.price);
+    rows.push([go(label, 'pair', i, picked.length ? undefined : 'primary')]);
+  }
+  if (picked.length) rows.push([go('Проверить выбор · ' + sum, 'review', null, 'primary')]);
+  rows.push([...(picked.length === 2 ? [go('Сбросить', 'reset')] : []), go('Закрыть', 'close')]);
 }
 
 function poll(d, go, lines, rows) {
@@ -108,6 +148,19 @@ export function telegramChoices({ adapter, scrub, now, button }) {
   function sending(cmd) {
     return cmd?.action === 'choice' && cmd.op === 'send' && valid(cmd) && draft.reviewUntil > now();
   }
+  function hint(cmd) {
+    if (cmd?.action !== 'choice' || !valid(cmd) || !draft.widget || !draft.seats) return;
+    const { op, index } = cmd;
+    if (op === 'row_info') {
+      const free = hall[index].filter(Boolean);
+      return 'Ряд ' + (index + 1) + ' · ' + free.at(-1).type + ' · ' + rubles(free[0].price) +
+        '. Свободно ' + free.length + ' из 6. Нажмите номер места.';
+    }
+    if (op === 'taken') return 'Ряд ' + (Math.floor(index / 6) + 1) + ' · место ' + (index % 6 + 1) + ' занято.';
+    if (op === 'seat' && draft.selected.length === 2 && !draft.selected.includes(index)) {
+      return 'Уже выбрано два места. Снимите одну отметку, чтобы выбрать другое.';
+    }
+  }
   function bindWidget(id, messageId) {
     if (valid({ id }) && draft.widget && Number.isSafeInteger(messageId) && messageId > 0) {
       draft.widgetMessage = messageId;
@@ -122,7 +175,7 @@ export function telegramChoices({ adapter, scrub, now, button }) {
     if (d.seats) {
       if (!/^s:(0|[1-9]\d?)(?:,(0|[1-9]\d?))?$/.test(data)) return;
       const ids = data.slice(2).split(',').map(Number);
-      if (new Set(ids).size !== ids.length || !ids.every(i => hall[Math.floor(i / 6)]?.[i % 6])) return;
+      if (new Set(ids).size !== ids.length || !ids.every(seatAt)) return;
       d.selected = ids;
       d.row = Math.floor(ids[0] / 6);
     } else {
@@ -133,6 +186,7 @@ export function telegramChoices({ adapter, scrub, now, button }) {
       d.page = Math.floor(index / pageSize);
     }
     delete d.widgetMessage;
+    d.widget = false;
     return { action: 'choice', id: d.id, op: 'review' };
   }
   async function handle(cmd, view, signal) {
@@ -189,18 +243,26 @@ export function telegramChoices({ adapter, scrub, now, button }) {
       rows.push([go('Изменить', 'edit'), go('Закрыть', 'close')]);
     } else {
       delete d.reviewUntil;
-      if (op === 'seat' && d.seats && hall[d.row].some(s => s?.id === index)) {
+      const grid = d.widget && d.seats;
+      if (op === 'seat' && d.seats && seatAt(index) && (grid || d.row === Math.floor(index / 6))) {
         if (d.selected.includes(index)) d.selected = d.selected.filter(n => n !== index);
         else if (d.selected.length < 2) d.selected.push(index);
         else lines.push('Можно выбрать только два места. Сначала снимите одно из них.', '');
+      } else if (grid && op === 'pair' && index != null && index === pairFor(d)) {
+        d.selected = [index, index + 1];
+      } else if (grid && op === 'reset') {
+        d.selected = [];
       } else if (op === 'row' && d.seats && hall[index]) d.row = index;
       else if (op === 'pick' && !d.seats && d.options[index]) d.index = index;
       else if (op === 'page' && !d.seats && d.options[index * pageSize]) d.page = index;
       else if (!cmd.input && op !== 'edit') return end(expired);
-      (d.seats ? seats : poll)(d, go, lines, rows);
-      lines.push('', 'Бесплатно · до 10 минут · без вызова модели.');
-      rows.push([go('Закрыть', 'close'), ...((d.seats ? d.selected.length : d.index != null)
-        ? [go('Проверить выбор', 'review', null, 'primary')] : [])]);
+      if (grid) hallKeyboard(d, go, lines, rows);
+      else {
+        (d.seats ? seats : poll)(d, go, lines, rows);
+        lines.push('', 'Бесплатно · до 10 минут · без вызова модели.');
+        rows.push([go('Закрыть', 'close'), ...((d.seats ? d.selected.length : d.index != null)
+          ? [go('Проверить выбор', 'review', null, 'primary')] : [])]);
+      }
     }
     const card = { text: lines.join('\n'), rows };
     if (cmd.input?.widget) {
@@ -210,5 +272,5 @@ export function telegramChoices({ adapter, scrub, now, button }) {
     }
     return card;
   }
-  return { handle, sending, clear, bindWidget, fromWidget };
+  return { handle, sending, clear, bindWidget, fromWidget, hint };
 }

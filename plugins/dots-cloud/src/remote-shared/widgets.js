@@ -210,7 +210,7 @@ const pollHtml = template(pollStyles, pollBody, pollScript);
 
 // Match the desktop suggestion in physical coordinates. Column 3 is an
 // aisle, so places 3 and 4 can be chosen separately but never form a pair.
-function nearby(hall) {
+export function nearby(hall) {
   const pairs = [];
   for (const [r, row] of hall.entries()) {
     for (let col = 0; col < row.length - 1; col++) {

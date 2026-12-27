@@ -486,8 +486,9 @@ export class TelegramRemote {
       const entry = this.#buttons.get(cb.data);
       const fresh = entry && entry.messageId === msg.message_id && entry.expires > this.now();
       const wait = Math.ceil(this.#delivery.wait() / 1000);
+      const hint = fresh && this.#choices.hint(entry.command);
       const toast = !fresh ? 'Откройте свежее меню через /start'
-        : wait ? 'Telegram ограничил отправку. Подождите ' + wait + ' с.' : '';
+        : wait ? 'Telegram ограничил отправку. Подождите ' + wait + ' с.' : hint;
       const ack = this.#call('answerCallbackQuery', { callback_query_id: cb.id,
         ...(toast && { text: toast }),
       }, AbortSignal.any([this.#life.signal, AbortSignal.timeout(1800)])).catch(error => {
@@ -495,7 +496,7 @@ export class TelegramRemote {
       });
       // Stopping a paid request cannot depend on the cosmetic callback toast.
       if (fresh && entry.command.action !== 'cancel') await ack;
-      if (!fresh) return;
+      if (!fresh || hint) return;
       if (!entry.command.preserve || entry.command.once) this.#buttons.delete(cb.data);
       if (entry.command.action === 'choice') return this.#choose(entry.command, msg.message_id, enterChoice);
       this.#choices.clear();
@@ -780,7 +781,7 @@ export class TelegramRemote {
       this.#choices.clear();
       card = { text: 'Не удалось проверить выбор. Модели ничего не отправлено.', rows: [] };
     }
-    if (card.widget) {
+    if (card.widget && !this.#api.widgetDenied) {
       const { id, params } = card.widget;
       const signal = this.#life.signal;
       try {
@@ -796,7 +797,13 @@ export class TelegramRemote {
         // A transport failure may conceal a successful send. Only a
         // definite rejection may be replaced with a keyboard automatically.
         if (error?.code !== 'request') throw Object.assign(error, { outgoing: true });
-        card.text = 'Не удалось отправить виджет. Выберите кнопками.\n\n' + card.text;
+      }
+    }
+    // A native seat map uses 35+ callbacks. Retire the superseded draft
+    // before allocating them so repeated /hall cannot evict other controls.
+    if (cmd.input?.widget && cmd.input.seats) {
+      for (const [id, entry] of this.#buttons) {
+        if (entry.command.action === 'choice') this.#buttons.delete(id);
       }
     }
     if (!enterChoice || !card.send) {
