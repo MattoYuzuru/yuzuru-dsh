@@ -1,3 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="24" height="24">
-  <path fill="currentColor" fill-rule="evenodd" d="M3 20 Q9 20 14 24 Q16 17 22 12 Q26 16 26 22 C30 16 35 12 42 12 C54 12 62 21 62 34 C62 47 52 54 37 54 C17 54 3 41 3 20 Z M31 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z M45 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Dots">
+  <defs>
+    <linearGradient id="proactivebots" x1="24" y1="13" x2="38" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(5 4.7) scale(.4)">
+    <path fill="url(#proactivebots)" fill-rule="evenodd" d="M3 20Q9 20 14 24Q16 17 22 12Q26 16 26 22C30 16 35 12 42 12C54 12 62 21 62 34C62 47 52 54 37 54C17 54 3 41 3 20ZM30 33a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0ZM45 33a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0Z"/>
+  </g>
 </svg>

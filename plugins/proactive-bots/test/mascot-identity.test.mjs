@@ -113,13 +113,22 @@ test('Prime and ten presets are distinguishable without color and retain the sam
   assert.equal(resolveMascotConfig(custom).palette.id, 'plum');
 });
 
-test('the DSH package icon and compact in-app whale use the same monochrome cutout', () => {
+test('Installed uses a gradient and the compact theme glyph keeps the same whale silhouette', () => {
   const svg = read('icon.svg');
   const glyph = DotsGlyph({ size: 16 });
   const path = glyph.children[0].props;
   assert.equal(path.fill, 'currentColor');
   assert.equal(path.fillRule, 'evenodd');
-  assert.ok(svg.includes(`viewBox="${glyph.props.viewBox}"`));
-  assert.ok(svg.includes(`d="${path.d}"`));
+  assert.equal(glyph.props.viewBox, '0 0 64 64');
+  assert.match(svg, /viewBox="0 0 36 36"/);
+  const gradient = svg.match(/<linearGradient id="([^"]+)"/)[1];
+  assert.ok(svg.includes(`fill="url(#${gradient})"`));
+  assert.match(svg, /stop-color="#54ECE7"/i);
+  assert.match(svg, /stop-color="#658EFF"/i);
+  // The package artwork enlarges the eye cutouts for the 22 px Installed list.
+  const outline = d => d.split('Z')[0].trim().replace(/\s+([A-Z])/g, '$1');
+  const artwork = svg.match(/<path\b[^>]*\sd="([^"]+)"/)[1];
+  assert.equal(outline(artwork), outline(path.d));
+  assert.equal(artwork.split('M').length, 4);
   assert.ok(svg.includes(`fill-rule="${path.fillRule}"`));
 });
