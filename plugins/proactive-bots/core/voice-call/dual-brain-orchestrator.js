@@ -1,4 +1,4 @@
-import { voiceReferenceBlock } from './call-continuity.js';
+import { voiceReferenceBlock, voiceTranscriptReference } from './call-continuity.js';
 import { voiceTask } from '../execution/task-contract.js';
 /**
  * Dual-Brain Voice Call Orchestrator (`dual-brain-orchestrator.js`).
@@ -219,9 +219,10 @@ function buildFastSystemPrompt({ bot, autoDeep, selfAwarenessPrompt = '' }) {
     autoDeep
       ? 'Start your response with EXACTLY ONE JSON line:\n'
         + '- {"track":"fast_only"} for simple conversation or answering questions you already know from the runtime manifest below.\n'
-        + '- {"track":"spawn_deep","deep_brief":"<focused task>","needs_tools":true,"lanes":["agent_tools"]} whenever the user asks to USE ANY TOOL (Telegram, sessions, files, web search, memory, creating/configuring bots, self-repair) OR asks for deep analysis.\n'
+        + '- {"track":"spawn_deep","deep_brief":"<focused task>","needs_tools":true,"lanes":["agent_tools"]} when the user requests tools (Telegram, sessions, files, web search, memory, creating/configuring bots, self-repair).\n'
+        + '- {"track":"spawn_deep","deep_brief":"<focused analysis>","needs_tools":false,"lanes":["deep_analysis"]} for deep reasoning that needs no tools.\n'
         + 'Immediately after a newline, speak your crisp natural first-pass answer.'
-      : 'Start your response with {"track":"fast_only"} followed by a newline and your crisp spoken answer.',
+      : 'Start your response with {"track":"fast_only"} followed by a newline and your crisp spoken answer. Tools are off. Do not promise to start work or claim actions.',
   ];
 
   if (selfAwarenessPrompt) {
@@ -685,38 +686,21 @@ export class DualBrainOrchestrator {
     return true;
   }
 
-  async *_deterministicFastFallback({ transcript, autoDeep, hotContext, signal }) {
+  async *_deterministicFastFallback({ transcript, autoDeep, signal }) {
     signal?.throwIfAborted?.();
-    const isComplex = Boolean(autoDeep && COMPLEX_DEEP_HINT_RE.test(transcript));
-    const header = isComplex
-      ? JSON.stringify({
-        track: 'spawn_deep',
-        deep_brief: `Deep verification and comparison for: ${transcript.slice(0, 180)}`,
-        lanes: ['research_verification', 'architecture_review'],
-      })
-      : JSON.stringify({ track: 'fast_only' });
-
-    yield `${header}\n`;
-
-    const isRussian = /[А-Яа-яЁё]/u.test(transcript);
-    const memHint = hotContext?.lifeGraphHits?.[0]?.summary
-      ? (isRussian ? ` Учитываю контекст: ${hotContext.lifeGraphHits[0].summary}.` : ` Keeping in mind: ${hotContext.lifeGraphHits[0].summary}.`)
-      : '';
-
-    const reply = isComplex
-      ? (isRussian
-        ? `Навскидку, ключевое решение зависит от профиля нагрузки и латентности.${memHint} Я уже запустил параллельный глубокий разбор с проверкой деталей — скоро пришлю точную сводку и карточку.`
-        : `At first glance, the trade-off comes down to workload profile and latency.${memHint} I've launched a deep parallel analysis in the background and will share the verified breakdown shortly.`)
-      : (isRussian
-        ? `Понял тебя, давай разберёмся по порядку.${memHint} Готов помочь с деталями прямо сейчас.`
-        : `Got it, let's look at this directly.${memHint} I'm ready to dive into the details right away.`);
-
-    // Stream in realistic token-sized slices so streaming chunker & barge-in paths exercise fully
-    const words = reply.split(/(?<=\s)/);
-    for (const w of words) {
-      signal?.throwIfAborted?.();
-      yield w;
-    }
+    const canAnalyze = typeof this.deepInvoker === 'function' ||
+      typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function';
+    const tryDeep = autoDeep && canAnalyze && COMPLEX_DEEP_HINT_RE.test(transcript);
+    const header = tryDeep
+      ? { track:'spawn_deep', deep_brief:transcript.slice(0, 180), lanes:['deep_analysis'] }
+      : { track:'fast_only' };
+    yield JSON.stringify(header) + '\n';
+    const ru = /[А-Яа-яЁё]/u.test(transcript);
+    yield tryDeep
+      ? (ru ? 'Быстрая модель не ответила. Попробую проверить отдельно.'
+        : 'The voice model did not respond. I’ll try a separate analysis.')
+      : (ru ? 'Модель не ответила. Проверьте подключение или выберите другую модель.'
+        : 'The model did not respond. Check the connection or choose another model.');
   }
 
   /**
@@ -790,7 +774,7 @@ export class DualBrainOrchestrator {
     }
     const route = resolved.selected;
 
-    const selfAwarenessPrompt = this.servicesRef && !chatDraft
+    const selfAwarenessPrompt = this.servicesRef && !chatDraft && autoDeep
       ? await buildBotSelfAwarenessPrompt({
           bot,
           services: this.servicesRef,
@@ -1045,13 +1029,13 @@ export class DualBrainOrchestrator {
               throw lastErr;
             }
             rawSpokenStreamState.actualRoute = { provider: 'deterministic-fallback', model: 'local-fallback', reasoningEffort: 'off' };
-            for await (const delta of this._deterministicFastFallback({ transcript, autoDeep, hotContext, signal })) {
+            for await (const delta of this._deterministicFastFallback({ transcript, autoDeep, signal })) {
               await consumeDelta(delta);
             }
           }
         } else {
           rawSpokenStreamState.actualRoute = { provider: 'deterministic-fallback', model: 'local-fallback', reasoningEffort: 'off' };
-          for await (const delta of this._deterministicFastFallback({ transcript, autoDeep, hotContext, signal })) {
+          for await (const delta of this._deterministicFastFallback({ transcript, autoDeep, signal })) {
             await consumeDelta(delta);
           }
         }
@@ -1194,10 +1178,13 @@ export class DualBrainOrchestrator {
       }
     }, 1000);
     statusTicker.unref?.();
+    const stopTicker = () => clearInterval(statusTicker);
+    signal?.addEventListener('abort', stopTicker, { once:true });
 
     try {
       signal?.throwIfAborted?.();
       let result = null;
+      let workerStatus = null;
 
       if (typeof this.deepInvoker === 'function') {
         result = await this.deepInvoker({
@@ -1231,15 +1218,18 @@ export class DualBrainOrchestrator {
           && (needsTools || TOOL_ACTION_HINT_RE.test(taskText) || mentionsRussianWeather(taskText)),
         );
 
-        if (shouldUseToolAgent) {
+        if (!hasToolWorker && (needsTools || TOOL_ACTION_HINT_RE.test(transcript) || mentionsRussianWeather(transcript))) {
+          result = {
+            unavailable:true,
+            spokenAmendment:/[А-Яа-яЁё]/u.test(transcript)
+              ? 'Исполнитель сейчас недоступен. Действие не запускалось.'
+              : 'No tool worker is available. The action did not start.',
+            lanesSummary:'Worker unavailable',
+          };
+        } else if (shouldUseToolAgent) {
           const runId = `calldeep_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}`;
           const targetBot = bot ?? { id: 'bot_prime', slug: 'prime', name: 'Prime', role: 'chief_meta', capabilities: {}, governance: {} };
-          const liveCallTranscript = Array.isArray(callSession?.fullTranscript) && callSession.fullTranscript.length > 0
-            ? callSession.fullTranscript
-                .slice(-20)
-                .map(t => `${t.role === 'user' ? 'User' : (t.role === 'amendment' ? `${targetBot.name} (deep)` : targetBot.name)}: ${String(t.text ?? '').slice(0, 400)}`)
-                .join('\n')
-            : '';
+          const liveCallTranscript = voiceTranscriptReference(callSession, turnId);
           const agentPrompt = [
             `Voice Call Deep Agent Task (System 2 with FULL tools — MCP router, Telegram, LMS, Vault Auth, sessions, memory, bots, self-config, self-repair).`,
             voiceReferenceBlock(chatContext),
@@ -1298,10 +1288,28 @@ export class DualBrainOrchestrator {
               });
             }
           }
-          const bodyText = String(execRes?.bodyMarkdown || execRes?.summary || execRes?.text || '').trim();
+          // Approval requests and policy denials can have a nonempty summary
+          // (or a draft). Neither that text nor the internal reason is a receipt.
+          const status = String(execRes?.status || '').toLowerCase();
+          const ru = /[А-Яа-яЁё]/u.test(transcript);
+          let notice;
+          if (execRes?.awaitingApproval || status === 'awaiting_approval') {
+            workerStatus = 'awaiting_approval';
+            notice = ru ? 'Для действия нужно разрешение. Проверьте раздел «Подтверждения».'
+              : 'This action requires permission. Check Approvals.';
+          } else if (execRes?.simulated || execRes?.dryRun || targetBot.governance?.defaultMode === 'dry_run') {
+            workerStatus = 'simulated';
+            notice = ru ? 'Тестовый режим. Реальное действие не запускалось.'
+              : 'Dry run only. The real action did not start.';
+          } else if (execRes?.ok === false || execRes?.policyDenied || execRes?.error || execRes?.abortedByLoopBreaker ||
+              (status && !['ok','completed','success','succeeded','done'].includes(status))) {
+            workerStatus = 'failed';
+          }
+          const bodyText = workerStatus ? '' : String(execRes?.bodyMarkdown || execRes?.summary || execRes?.text || '').trim();
           const spoken = truncateAtSentenceBoundary(stripNonSpokenContent(bodyText), 460);
           result = {
-            spokenAmendment: spoken || (/[А-Яа-яЁё]/u.test(transcript)
+            unavailable: !spoken,
+            spokenAmendment: spoken || notice || (ru
               ? 'Нет подтверждения результата. Проверь задачу в чате.' : 'No result was confirmed. Please check the task in chat.'),
             // ALWAYS attach visualCard even for short completions (e.g. timer/reminder set!) so nothing is ever lost!
             visualCard: bodyText
@@ -1316,12 +1324,7 @@ export class DualBrainOrchestrator {
         } else {
           const llm = getOptionalService(this.ctx, 'llm');
           if (llm && typeof llm.prepareCall === 'function') {
-            const liveCallTranscript = Array.isArray(callSession?.fullTranscript) && callSession.fullTranscript.length > 0
-              ? callSession.fullTranscript
-                  .slice(-20)
-                  .map(t => `${t.role === 'user' ? 'User' : (bot?.name || 'Bot')}: ${String(t.text ?? '').slice(0, 400)}`)
-                  .join('\n')
-              : '';
+            const liveCallTranscript = voiceTranscriptReference(callSession, turnId);
             const system = [
               'You are System 2 Deep Architect running asynchronously behind a live voice call.',
               'Do NOT repeat what System 1 already said. Produce strict JSON:',
@@ -1467,6 +1470,7 @@ export class DualBrainOrchestrator {
             const isRussian = /[А-Яа-яЁё]/u.test(transcript);
             const title = isRussian ? 'Глубокий анализ недоступен' : 'Deep Analysis Unavailable';
             result = {
+              unavailable: true,
               spokenAmendment: isRussian
                 ? `Не удалось выполнить глубокий разбор (${laneList.map(l => l.label).join(', ')}): провайдер глубокой модели сейчас недоступен.`
                 : `Could not complete deep analysis (${laneList.map(l => l.label).join(', ')}): no deep model provider is currently available.`,
@@ -1492,15 +1496,20 @@ export class DualBrainOrchestrator {
 
       signal?.throwIfAborted?.();
       const elapsedSec = Math.round(((this.clock().getTime() - startedAt) / 1000) * 10) / 10;
+      const unavailable = Boolean(result?.unavailable ||
+        (!String(result?.spokenAmendment ?? '').trim() && !result?.visualCard));
+      const state = workerStatus || (unavailable ? 'failed' : 'completed');
       for (const l of laneList) {
-        l.state = 'completed';
+        l.state = state;
         l.elapsedSec = elapsedSec;
       }
-      await emitStatus('completed');
+      await emitStatus(state);
 
       const rawResult = {
         turnId,
         route,
+        ...(unavailable ? { unavailable:true } : {}),
+        ...(workerStatus ? { workerStatus } : {}),
         spokenAmendment: String(result?.spokenAmendment ?? '').trim(),
         visualCard: result?.visualCard ?? null,
         lanesSummary: String(result?.lanesSummary ?? `${laneList.length} lanes · ${route.model}`),
@@ -1538,7 +1547,8 @@ export class DualBrainOrchestrator {
       }
       throw error;
     } finally {
-      clearInterval(statusTicker);
+      signal?.removeEventListener('abort', stopTicker);
+      stopTicker();
     }
   }
 }

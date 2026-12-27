@@ -94,12 +94,17 @@ export function unfinishedReview(session, marks) {
   const recent = turns.at(-1);
   if (!recent) return '';
   const work = session.reviewWork;
-  const pending = turns.filter(row => ['running', 'failed'].includes(work.get(row.turnId)));
+  const pending = turns.filter(row => ['running', 'failed', 'awaiting_approval', 'simulated'].includes(work.get(row.turnId)));
   const lastReply = session.fullTranscript.findLast(row => row.role === 'assistant' && row.turnId === recent.turnId);
   let title = '';
   let items = pending;
   if (pending.length) {
     title = en ? 'Unconfirmed work. Check results' : 'Работа без подтверждения. Проверьте результат';
+    if (pending.every(row => work.get(row.turnId) === 'awaiting_approval')) {
+      title = en ? 'Permission requested. Check Approvals' : 'Запрошено разрешение. Проверьте «Подтверждения»';
+    } else if (pending.every(row => work.get(row.turnId) === 'simulated')) {
+      title = en ? 'Dry run only' : 'Тестовый режим, без выполнения';
+    }
     if (pending.length > 1) title += ' (' + pending.length + ')';
   } else if (!work.has(recent.turnId)) {
     if (lastReply?.interrupted || session.bargeInCommittedTurns.has(recent.turnId)) {

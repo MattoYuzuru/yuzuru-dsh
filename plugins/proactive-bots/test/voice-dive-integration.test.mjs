@@ -250,3 +250,28 @@ test('a stuck client audio graph stops synthesis only for the matching turn, lea
   const ended = await f.control('hangup');
   assert.deepEqual(ended.callRecord.transcript.filter(t => t.role === 'assistant').map(t => t.text),[answer,answer]);
 });
+
+test('owner endpoints never offer a window turn as a mark; privacy revokes existing pins before SQL ingestion', async t => {
+  const f = await setup(t, { windowAnswer:prompt + '.' });
+  const shared = await (await f.share())();
+  await f.control('playback_ended', { turnId:shared.turnId });
+  const candidate = { turnId:shared.turnId, mark:'question', role:'user', botId };
+  assert.equal((await f.control('mark_turn', candidate)).ok, false);
+  await f.audio('owner', { text:'Договорились о прогулке' });
+  assert.equal((await f.control('mark_turn', { ...candidate, turnId:'owner', botId:'other' })).ok, false);
+  const review = await f.control('mark_turn', { ...candidate, turnId:'owner' });
+  assert.ok(review.enabled);
+  assert.deepEqual(review.rows, [{ turnId:'owner', mark:'question' }]);
+  const privateTurn = await f.audio('private', { text:'Без памяти' });
+  assert.match(privateTurn.spokenText, /не буду сохранять/iu);
+  assert.equal((await f.control('mark_options', { botId })).enabled, false);
+  const ended = await f.control('hangup');
+  const id = ended.callRecord.id;
+  assert.equal(f.runtime.memoryIngestor.isHistorySuppressed(botId, id), true);
+  assert.equal(f.runtime.sqliteStore.findTurn(botId, id), null);
+  const record = await f.runtime.repository.getCallRecord(id);
+  assert.deepEqual(record.transcript, []);
+  const chat = await f.runtime.repository.listChatMessages(botId);
+  assert.doesNotMatch(JSON.stringify([chat, record]), /Вологде|прогулке|Без памяти/);
+  assert.equal(chat.at(-1).metadata.localOnly, true);
+});

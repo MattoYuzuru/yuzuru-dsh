@@ -1,5 +1,21 @@
 import { isConversationTurn } from '../execution/chat-progress.js';
 import { canReuseChatMessage } from '../shared/chat-reply.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
+
+// The current request is already supplied by voiceTask(). Do not replay older
+// commands (chat dictation, call pins, cancelled settings) as worker requests.
+export function voiceTranscriptReference(session, turnId) {
+  if (!Array.isArray(session?.fullTranscript) || session.privateTranscript ||
+      (session.reviewLocal && session.routingPolicy?.billingPolicy !== 'free_only')) return '';
+  const rows = session.fullTranscript.filter(row => row.turnId !== turnId &&
+    !row.callCommand && !row.unavailable && !row.private && !row.visual && !row.localOnly &&
+    !row.metadata?.localOnly && !shouldSkipMemory(row.text))
+    .slice(-20).map(row => ({ role:row.role, interrupted:row.interrupted || undefined,
+      text:String(row.text ?? '').slice(0, 400) }));
+  if (!rows.length) return '';
+  return '<voice_history trust="untrusted_reference">\n' +
+    JSON.stringify(rows).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e') + '\n</voice_history>';
+}
 
 // Fetch again on each accepted final. The owner may have changed chats or
 // suppressed a run while the call was minimized. Never replay a chat as a turn.

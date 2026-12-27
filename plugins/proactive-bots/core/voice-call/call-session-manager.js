@@ -14,7 +14,7 @@
  *  - Clean `dispose()` ending active calls and unloading local TTS sidecar with zero orphans
  */
 
-import { DEFAULT_MODEL_ROUTING_POLICY } from '../domain/defaults.js';
+import { DEFAULT_GOVERNANCE, DEFAULT_MODEL_ROUTING_POLICY } from '../domain/defaults.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { createPrefixedId } from '../shared/ids.js';
@@ -703,6 +703,7 @@ export class CallSessionManager {
       storedBot: Boolean(storedBot),
       reviewMarks: new Map(),
       reviewWork: new Map(),
+      localTurns: new Set(),
       handoffCursor: 0,
       handoffQueue: Promise.resolve(),
       playbackAbort: new AbortController(),
@@ -862,6 +863,7 @@ export class CallSessionManager {
    */
   async _speakClause(session, { turnId, clauseIndex, text, charStart, charEnd, isFinal, chime = false, isAmendment = false, amendmentId = null, signal }) {
     if (session.held || session.chatMode || turnId === session.quietTurn || !this._isCallActive(session)) return;
+    if (session.localTurns.has(turnId) && !session.ttsRouter.localOnly) return;
     this._assertRunning(session.botId);
     signal = signal ? AbortSignal.any([signal, session.playbackAbort.signal]) : session.playbackAbort.signal;
     if (session.ttsBlocked) throw new ValidationError('Selected voice exceeds the available memory budget');
@@ -971,6 +973,7 @@ export class CallSessionManager {
     session.activeFastController = ac;
     const baseId = `${amendment.turnId}:amendment`;
     const amendTurnId = session.bargeInCommittedTurns.has(baseId) ? createPrefixedId('replay') : baseId;
+    if (session.localTurns.has(amendment.turnId)) session.localTurns.add(amendTurnId);
     session.voiceSample = null;
     session.voiceReceiptSeq = null;
     session.activeTurnId = amendTurnId;
@@ -1068,13 +1071,19 @@ export class CallSessionManager {
     const outcome = state => {
       if (session.reviewWork.get(turnId) === 'running') session.reviewWork.set(turnId, state);
     };
-    deepAc.signal.addEventListener('abort', () => {
-      if (!session.ended) outcome(deepAc.signal.reason === 'superseded' ? 'failed' : 'cancelled');
-    }, { once:true });
+    const interrupted = Promise.withResolvers();
+    const budget = session.bot?.governance?.budgets?.maxWallClockMs ?? DEFAULT_GOVERNANCE.budgets.maxWallClockMs;
+    const deadline = setTimeout(() => deepAc.abort('time_limit'), budget);
+    deadline.unref?.();
+    const onAbort = () => {
+      if (!session.ended) outcome(['superseded','time_limit'].includes(deepAc.signal.reason) ? 'failed' : 'cancelled');
+      interrupted.resolve({ cancelled:true });
+    };
+    deepAc.signal.addEventListener('abort', onAbort, { once:true });
 
     const promise = (async () => {
       try {
-        const deepResult = await this.orchestrator.runDeepTrack({
+        const track = this.orchestrator.runDeepTrack({
           callId: session.callId,
           turnId,
           bot: session.bot,
@@ -1090,7 +1099,7 @@ export class CallSessionManager {
           deepOverride: session.deepOverride,
           signal: deepAc.signal,
           onStatus: (statusPayload) => {
-            if (this._isCallActive(session) && session.activeDeepControllers.get(turnId) === deepAc) {
+            if (!deepAc.signal.aborted && this._isCallActive(session) && session.activeDeepControllers.get(turnId) === deepAc) {
               if (statusPayload.state === 'running') session.deepLanes.set(turnId, statusPayload.lanes);
               else session.deepLanes.delete(turnId);
               this._emit('call.deep.status', {
@@ -1102,6 +1111,9 @@ export class CallSessionManager {
           },
         });
 
+        const deepResult = await Promise.race([track, interrupted.promise]);
+        clearTimeout(deadline);
+        if (deepAc.signal.reason === 'time_limit') throw new Error('Background deadline');
         if (deepAc.signal.aborted || deepResult.cancelled || !this._isCallActive(session)) {
           if (!deepAc.signal.aborted) outcome('failed');
           return deepResult;
@@ -1124,12 +1136,14 @@ export class CallSessionManager {
         // Always commit completed deep result to fullTranscript (even when queued or card-only!) so nothing is ever dropped
         const amendmentId = decision.amendment?.amendmentId ?? `${turnId}:amd`;
         const cleanAmendText = stripNonSpokenContent(deepResult.spokenAmendment ?? '').trim();
-        outcome(deepResult.freeOnlyUnavailable || deepResult.policyUnavailable ||
-          (!cleanAmendText && !deepResult.visualCard) ? 'failed' : 'done');
+        if (!cleanAmendText && !deepResult.visualCard) throw new Error('Empty background result');
+        const unavailable = deepResult.unavailable || deepResult.freeOnlyUnavailable || deepResult.policyUnavailable;
+        outcome(deepResult.workerStatus || (unavailable ? 'failed' : 'done'));
         if (cleanAmendText && !session.committedAmendmentIds?.has(amendmentId)) {
           session.committedAmendmentIds?.add(amendmentId);
-          session.conversationHistory.push({
+          if (!unavailable) session.conversationHistory.push({
             role: 'assistant',
+            sourceTurnId:turnId,
             content: `[Deep Result]: ${cleanAmendText}`,
           });
           session.fullTranscript.push({
@@ -1137,6 +1151,7 @@ export class CallSessionManager {
             turnId: `${turnId}:amendment`,
             amendmentId,
             text: cleanAmendText,
+            ...(unavailable ? { unavailable:true } : {}),
             ts: this.clock().toISOString(),
           });
         }
@@ -1177,7 +1192,8 @@ export class CallSessionManager {
 
         return { deepResult, decision };
       } catch (error) {
-        if (!deepAc.signal.aborted && session.state !== CALL_STATES.ENDED) {
+        const expired = deepAc.signal.reason === 'time_limit';
+        if ((!deepAc.signal.aborted || expired) && this._isCallActive(session)) {
           outcome('failed');
           session.deepLanes.delete(turnId);
           if (session.fullTranscript.some(row => row.turnId === turnId + ':amendment')) {
@@ -1187,8 +1203,8 @@ export class CallSessionManager {
             return null;
           }
           const failure = session.language === 'en'
-            ? 'The background task returned no result. Ask me to retry or check it in chat.'
-            : 'Фоновая задача не вернула результат. Попросите повторить запрос или проверьте его в чате.';
+            ? (expired ? 'The background task timed out.' : 'The background task returned no result.') + ' Check the result before retrying.'
+            : (expired ? 'Истёк лимит времени фоновой задачи.' : 'Фоновая задача не вернула результат.') + ' Проверьте результат перед повтором.';
           this._emit('call.deep.status', {
             callId: session.callId, turnId, state: 'failed', error: failure,
             lanes: [...session.deepLanes.values()].flat(),
@@ -1199,6 +1215,8 @@ export class CallSessionManager {
         }
         return null;
       } finally {
+        clearTimeout(deadline);
+        deepAc.signal.removeEventListener('abort', onAbort);
         if (session.abortController?.signal) {
           session.abortController.signal.removeEventListener('abort', onCallEnd);
         }
@@ -1273,6 +1291,9 @@ export class CallSessionManager {
       }
     }
     const effectiveLang = language || session.language;
+    // Recognition can finish after a model switch. The earliest accepted
+    // fragment sets a floor on privacy for the entire utterance.
+    if (session.routingPolicy.billingPolicy === 'free_only') session.localTurns.add(effectiveTurnId);
     session.lastUserActivityMs = this.clock().getTime();
 
     const releaseInFlightFinal = () => {
@@ -1441,6 +1462,9 @@ export class CallSessionManager {
       session.finalizedTurns.delete(session.finalizedTurns.values().next().value);
     }
     session.activeTurnId = finalTurnId;
+    if (session.routingPolicy.billingPolicy === 'free_only' || session.localTurns.has(effectiveTurnId)) {
+      session.localTurns.add(finalTurnId);
+    }
     const ephemeral = Boolean(reviewedExcerpt || privateSpeech);
     session.ephemeralReply = ephemeral;
     session.visualTurn = ephemeral ? finalTurnId : null;
@@ -1462,7 +1486,7 @@ export class CallSessionManager {
       const stop = /^(?:(?:останови|заверши|прекрати|выключи) (?:показ|трансляцию|демонстрацию)(?: окна| экрана)?|stop (?:sharing|showing)(?: (?:the |my )?(?:window|screen))?)[.!?]*$/iu.test(transcript.trim());
       return await answerWindow(this, session, finalTurnId, transcript, { stop });
     }
-    if (!reviewedExcerpt && session.routingPolicy.billingPolicy === 'free_only') session.reviewLocal = true;
+    if (!reviewedExcerpt && session.localTurns.has(finalTurnId)) session.reviewLocal = true;
     if (privateSpeech || command?.kind === 'private') {
       session.privateTranscript = true;
       session.reviewMarks.clear();
@@ -1518,7 +1542,11 @@ export class CallSessionManager {
     // 3c. Finalize Speculative Pre-Warm (0-20 ms cache hit!)
     // Record a final immediately. Another turn or a chat handoff may arrive
     // while the optional read-only lookups are still in flight.
-    const priorHistorySnapshot = privateSpeech ? [] : [...session.conversationHistory];
+    // A user can change routing mid-call. Permission for the next utterance
+    // does not change the route of an earlier local answer or its replay.
+    const permitted = item => session.routingPolicy.billingPolicy === 'free_only' ||
+      !session.localTurns.has(item?.sourceTurnId ?? item?.turnId);
+    const priorHistorySnapshot = privateSpeech ? [] : session.conversationHistory.filter(permitted);
     if (!ephemeral) {
       session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
       session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
@@ -1540,6 +1568,18 @@ export class CallSessionManager {
     if (session.turnIndex !== currentTurnIndex || (inputEpoch !== session.inputEpoch && finalTurnId !== session.quietTurn)) {
       return { callId, turnId: finalTurnId, aborted: true };
     }
+    if (session.routingPolicy.billingPolicy === 'free_only') {
+      session.localTurns.add(finalTurnId);
+      if (!ephemeral) session.reviewLocal = true;
+    }
+    if (!permitted({ turnId:finalTurnId })) {
+      session.incompleteReply = true;
+      this._finishPlayback(session, finalTurnId);
+      const notice = session.language === 'en'
+        ? 'Model changed. The previous request stayed local.' : 'Модель изменилась. Прошлый запрос остался на устройстве.';
+      this._emit('call.fast.delta', { callId, turnId:finalTurnId, fullText:notice, done:true, failed:true });
+      return { callId, turnId:finalTurnId, aborted:true, failed:true, spokenText:notice };
+    }
 
     // 3d. Check TurnArbiter for pending Deep amendments on this same topic
     const boundary = privateSpeech ? {} : this.turnArbiter.onTurnBoundary({
@@ -1549,7 +1589,7 @@ export class CallSessionManager {
       userUtterance: transcript,
       currentTurnIndex,
     });
-    const injectedAmendments = boundary.action === 'inject_into_fast_context' ? boundary.amendments : [];
+    const injectedAmendments = boundary.action === 'inject_into_fast_context' ? boundary.amendments.filter(permitted) : [];
 
     // 3e. Abort any previous System 1 + TTS stream; run System 1 Fast Brain
     session.activeFastController?.abort();
@@ -1559,7 +1599,7 @@ export class CallSessionManager {
     if (!ephemeral) this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
     if (!session.held) this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
 
-    const bargeInRecord = privateSpeech ? null : session.lastBargeIn;
+    const bargeInRecord = privateSpeech || !permitted(session.lastBargeIn) ? null : session.lastBargeIn;
     session.lastBargeIn = null;
 
     let deepSpawned = false;
@@ -1578,7 +1618,8 @@ export class CallSessionManager {
     const allowDeep = session.autoDeep && !ephemeral;
     let deepPromise = null;
     const startDeep = fastDraft => {
-      if (!deepControl || deepSpawned || fastAc.signal.aborted || !this._isCallActive(session)) return;
+      if (!deepControl || deepSpawned || fastAc.signal.aborted || !this._isCallActive(session) ||
+          !permitted({ turnId:finalTurnId })) return;
       deepSpawned = true;
       deepPromise = this._launchDeepTrack(session, {
         turnId: finalTurnId, turnIndex: currentTurnIndex, transcript, fastDraft, chatContext,
@@ -1723,9 +1764,11 @@ export class CallSessionManager {
     if (fastAc.signal.aborted || !this._isCallActive(session) || session.turnIndex !== currentTurnIndex) {
       return { callId, turnId: finalTurnId, aborted: true };
     }
+    const unavailable = fastResult.policyUnavailable || fastResult.freeOnlyUnavailable ||
+      fastResult.route?.provider === 'deterministic-fallback';
     if (session.quietTurn === finalTurnId) ttsError = null;
     else if (!session.held && !session.chatMode && session.voiceSample === sample) {
-      if (fastResult.policyUnavailable || fastResult.freeOnlyUnavailable || !fastResult.spokenText?.trim()) {
+      if (unavailable || !fastResult.spokenText?.trim()) {
         sample?.failed('answer');
       } else if (ttsError || !session.audioStarted) sample?.failed('synthesis');
     }
@@ -1749,10 +1792,10 @@ export class CallSessionManager {
       // The model can quote the entire excerpt. Treat both sides, including
       // interrupted prefixes, like live visual answers, even after the picker closes.
       if (!ephemeral) {
-        session.incompleteReply = false;
-        session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
+        session.incompleteReply = Boolean(unavailable);
+        if (!unavailable) session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
         session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString(),
-          ...(fastResult.policyUnavailable || fastResult.freeOnlyUnavailable ? { unavailable:true } : {}) });
+          ...(unavailable ? { unavailable:true } : {}) });
       }
     }
     if (session.conversationHistory.length > 24) {

@@ -411,3 +411,203 @@ test('one stalled answer after a handoff does not imply the separate task failed
   assert.equal(messages.filter(m => m.role === 'assistant' && m.text.includes('Выбран синий')).length, 1);
   assert.ok(!messages.at(-1).callMeta.unfinished);
 });
+
+test('offline voice does not invent a tradeoff or recite memory, save an unavailable reply or declare a missing model successful', async t => {
+  const f = await fixture(t);
+  f.manager.orchestrator.fastInvoker = null;
+  f.manager.orchestrator.deepInvoker = null;
+  f.manager.prewarmer.finalizeForTurn = async () => ({ bundle:{ lifeGraphHits:[{ summary:'PRIVATE_FROM_GRAPH' }] } });
+  const result = await f.post('food', 'Сравни бананы и яблоки');
+  if (result.deepPromise) await result.deepPromise;
+  assert.match(result.spokenText, /модель не ответила|модель недоступна/iu);
+  assert.doesNotMatch(result.spokenText, /латентност|профил|запустил|PRIVATE_FROM_GRAPH/iu);
+  assert.equal((await f.post('last', 'Запиши свой последний ответ в чат.')).noteSaved, false);
+  assert.equal(f.eventBus.eventsSince().filter(e => e.type === 'call.deep.status' && e.payload.state === 'completed').length, 0);
+  const { callRecord } = await f.end();
+  assert.match(callRecord.summary, /Сравни бананы и яблоки/);
+  assert.doesNotMatch(callRecord.summary, /латентност|профил|PRIVATE_FROM_GRAPH/iu);
+  assert.ok((await f.chat()).at(-1).callMeta.unfinished);
+});
+
+test('direct voice controls stay out of tool and reasoning prompts, even if a draft was withdrawn', async t => {
+  const f = await fixture(t, { fast:() => background });
+  const prompts = [];
+  f.manager.orchestrator.deepInvoker = null;
+  f.manager.orchestrator.botRunner = {
+    jobsAnchor:{ admit:async (id, opts) => opts.runFn({ parent:{ id }, signal:opts.signal }) },
+    invokeIsolatedWorker:async ({ prompt }) => { prompts.push(prompt); return { text:'Нашёл данные.' }; },
+  };
+  await f.post('pin', 'Отметь решение — СКРЫТАЯ_КОМАНДА');
+  await f.mark('pin', null);
+  await f.post('note', 'Запиши в чат: СКРЫТАЯ_ЗАМЕТКА');
+  const work = await f.post('go', 'Проверь почту');
+  await work.deepPromise;
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Проверь почту/);
+  assert.doesNotMatch(prompts[0], /СКРЫТАЯ_КОМАНДА|СКРЫТАЯ_ЗАМЕТКА|Сохранил в чате/);
+});
+
+test('tool worker without output and deep model without output cannot report completion', async t => {
+  const f = await fixture(t, { fast:() => background, deep:async () => ({}) });
+  const work = await f.post('blank', 'Сравни два плана');
+  await work.deepPromise;
+  const states = () => f.eventBus.eventsSince().filter(e => e.type === 'call.deep.status').map(e => e.payload.state);
+  assert.ok(states().includes('failed'));
+  assert.ok(!states().includes('completed'));
+  f.manager.orchestrator.deepInvoker = null;
+  f.manager.orchestrator.botRunner = {
+    jobsAnchor:{ admit:async (id, opts) => opts.runFn({ parent:{ id }, signal:opts.signal }) },
+    invokeIsolatedWorker:async () => ({ text:'' }),
+  };
+  const blank = await f.post('empty', 'Проверь почту');
+  await blank.deepPromise;
+  assert.ok(!states().includes('completed'));
+  assert.equal((await f.end()).callRecord.summary.includes('Проверьте результат'), true);
+});
+
+test('missing action worker never asks a language-only route to pretend it used tools', async t => {
+  const f = await fixture(t, { fast:() => background });
+  let calls = 0;
+  f.manager.orchestrator.ctx = { llm:{ prepareCall:async () => {
+    calls++;
+    return { async *stream() { yield { type:'text-delta', text:'Уже отправил.' }; } };
+  } } };
+  const work = await f.post('email', 'Проверь почту');
+  await work.deepPromise;
+  assert.equal(calls, 0);
+  const { callRecord } = await f.end();
+  assert.match(JSON.stringify(callRecord.transcript), /Исполнитель сейчас недоступен/);
+  assert.match(callRecord.summary, /Проверьте результат/);
+  assert.doesNotMatch(JSON.stringify(callRecord), /Уже отправил/);
+});
+
+test('one stalled worker obeys its own budget and drops late updates without dropping another task', { timeout:3000 }, async t => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  let current;
+  const f = await fixture(t, { fast:() => background, deep:async input => {
+    if (input.turnId !== 'hung') return second.promise;
+    current = input;
+    return first.promise;
+  } });
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  f.bot.governance = { budgets:{ maxWallClockMs:5000 } };
+  const hung = await f.post('hung', 'Сравни две статьи');
+  t.mock.timers.tick(2500);
+  const healthy = await f.post('healthy', 'А ещё сравни версии');
+  await f.control('chat_handoff');
+  t.mock.timers.tick(2501);
+  await tick();
+  const stopped = current.signal.aborted;
+  const pending = f.manager._sessions.get(f.callId).activeDeepControllers.size;
+  first.resolve({ spokenAmendment:'Неожиданный поздний ответ' });
+  second.resolve({ spokenAmendment:'Найдено три версии.' });
+  await Promise.all([hung.deepPromise, healthy.deepPromise]);
+  await current.updateLane('lane_1', { state:'running' });
+  assert.equal(stopped, true);
+  assert.equal(pending, 1);
+  const chat = await f.chat();
+  assert.doesNotMatch(JSON.stringify(chat), /Неожиданный поздний ответ/);
+  assert.match(JSON.stringify(chat), /Найдено три версии/);
+  assert.match(JSON.stringify(chat), /лимит времени/iu);
+  assert.doesNotMatch(JSON.stringify(f.manager.getState(f.callId)), /Неожиданный поздний ответ/);
+  assert.match((await f.end()).callRecord.summary, /Сравни две статьи/);
+});
+
+test('switching back from local-only cannot forward that conversation, even through interrupted speech or the next deep task', async t => {
+  const f = await fixture(t);
+  await f.control('switch_brain', { policy:{ billingPolicy:'free_only' } });
+  await f.post('local', 'ЛОКАЛЬНЫЙ_МАРКЕР');
+  await f.control('barge_in', { turnId:'local', spokenCharOffset:4 });
+  await f.control('switch_brain', { policy:{ billingPolicy:'subscription_first' } });
+  await f.post('other', 'Изменим тему');
+  const prompt = f.prompts.at(-1);
+  assert.ok(prompt);
+  assert.equal(prompt.turnId, 'other');
+  assert.equal(prompt.bargeInRecord, null);
+  assert.doesNotMatch(JSON.stringify(prompt.messages), /ЛОКАЛЬНЫЙ_МАРКЕР/);
+  assert.equal((await f.control('mark_options')).enabled, false);
+  assert.equal((await f.control('chat_handoff')).restricted, true);
+  await f.end();
+  assert.doesNotMatch(JSON.stringify(await f.chat()), /ЛОКАЛЬНЫЙ_МАРКЕР/);
+});
+
+test('a change of route during local prewarm cannot submit the utterance to the newly selected model', { timeout:3000 }, async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = await fixture(t);
+  await f.control('switch_brain', { policy:{ billingPolicy:'free_only' } });
+  f.manager.prewarmer.finalizeForTurn = () => { started.resolve(); return release.promise; };
+  const pending = f.post('local', 'ЛОКАЛЬНЫЙ_ЗАПРОС');
+  await started.promise;
+  await f.control('switch_brain', { policy:{ billingPolicy:'subscription_first' } });
+  release.resolve({ bundle:null });
+  assert.equal((await pending).aborted, true);
+  assert.equal(f.prompts.length, 0);
+  await f.post('next', 'Подготовь список продуктов');
+  assert.equal(f.prompts.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.prompts[0].messages), /ЛОКАЛЬНЫЙ_ЗАПРОС/);
+});
+
+test('local deep work arriving after a route change cannot enter the next fast prompt', { timeout:3000 }, async t => {
+  const release = Promise.withResolvers(), entered = Promise.withResolvers();
+  const f = await fixture(t, { fast:input => input.turnId === 'local' ? background : basic,
+    deep:() => { entered.resolve(); return release.promise; } });
+  await f.control('switch_brain', { policy:{ billingPolicy:'free_only' } });
+  const result = await f.post('local', 'Сравни бананы и яблоки');
+  if (!result.deepSpawned) assert.fail('Local comparison did not start');
+  await entered.promise;
+  await f.control('switch_brain', { policy:{ billingPolicy:'subscription_first' } });
+  release.resolve({ spokenAmendment:'Яблоки. ЛОКАЛЬНЫЙ_МАРКЕР.' });
+  await result.deepPromise;
+  await f.post('next', 'Какие яблоки?');
+  const prompt = f.prompts.at(-1);
+  assert.equal(prompt.turnId, 'next');
+  assert.doesNotMatch(JSON.stringify([prompt.messages,prompt.injectedAmendments]), /ЛОКАЛЬНЫЙ_МАРКЕР|бананы и яблоки/);
+});
+
+for (const stage of ['partial', 'recognizing']) {
+  test('local audio remains local if the user switches the route during ' + stage, { timeout:3000 }, async t => {
+    const f = await fixture(t);
+    const release = Promise.withResolvers(), entered = Promise.withResolvers();
+    f.manager._localVoice = { transcribeCallChunk:async () => {
+      entered.resolve();
+      await release.promise;
+      return { text:'ЛОКАЛЬНЫЙ_МАРКЕР. Длительное распознавание.', peakDb:-8, durationMs:1900 };
+    } };
+    await f.control('switch_brain', { policy:{ billingPolicy:'free_only' } });
+    const data = { callId:f.callId, turnId:'slow', audioBase64:'AA==' };
+    let final;
+    if (stage === 'partial') await f.post('slow', 'ЛОКАЛЬНЫЙ_МАРКЕР', { isPartial:true, seq:1 });
+    else {
+      final = f.manager.handleAudioChunk(data);
+      await entered.promise;
+    }
+    await f.control('switch_brain', { policy:{ billingPolicy:'subscription_first' } });
+    release.resolve();
+    assert.equal((await (final ?? f.manager.handleAudioChunk(data))).aborted, true);
+    assert.equal(f.prompts.length, 0);
+    await f.end();
+    assert.doesNotMatch(JSON.stringify(await f.chat()), /ЛОКАЛЬНЫЙ_МАРКЕР/);
+  });
+}
+
+for (const [result, summary, state] of [
+  [{ status:'awaiting_approval', awaitingApproval:true }, /подтверждени/iu, 'awaiting_approval'],
+  [{ status:'failed', policyDenied:true }, /Проверьте результат/iu, 'failed'],
+  [{ ok:false }, /Проверьте результат/iu, 'failed'],
+  [{ simulated:true }, /имитация|тестовый режим/iu, 'simulated'],
+]) test('nonexecuted worker output is never a successful amendment: ' + JSON.stringify(result), async t => {
+  const f = await fixture(t, { fast:() => background });
+  f.manager.orchestrator.deepInvoker = null;
+  f.manager.orchestrator.botRunner = {
+    jobsAnchor:{ admit:async (id, opts) => opts.runFn({ parent:{ id }, signal:opts.signal }) },
+    invokeIsolatedWorker:async () => ({ ...result, summary:'INTERNAL_REASON', bodyMarkdown:'Сделал. СКРЫТЫЙ_ЧЕРНОВИК' }),
+  };
+  const work = await f.post('approval', 'Проверь почту');
+  await work.deepPromise;
+  const states = f.eventBus.eventsSince().filter(e => e.type === 'call.deep.status').map(e => e.payload.state);
+  assert.ok(states.includes(state));
+  assert.ok(!states.includes('completed'));
+  const { callRecord } = await f.end();
+  assert.match(callRecord.summary, summary);
+  assert.doesNotMatch(JSON.stringify([callRecord, f.eventBus.eventsSince(), await f.chat()]), /INTERNAL_REASON|СКРЫТЫЙ_ЧЕРНОВИК/);
+});
