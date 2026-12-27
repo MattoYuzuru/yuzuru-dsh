@@ -447,6 +447,7 @@ export class TtsRouter {
     }
 
     if (style !== undefined) this.activeStyle = style;
+    else if (prevEngineId !== meta.id) this.activeStyle = null;
     this.activeSpeed = Math.max(0.5, Math.min(meta.maxSpeed ?? 2, Number.isFinite(speed) ? speed : this.activeSpeed));
 
     if (!fallbackFrom) {

@@ -1245,6 +1245,16 @@ export function validateBotMemoryRecord(raw, { now = new Date() } = {}) {
   };
 }
 
+// A named voice belongs to an engine. A patch that only changes engines
+// must not carry a voice with the same spelling to an unrelated provider.
+export function patchFleetSettings(current, patch, options) {
+  const merged = { ...current, ...patch, revision: (current.revision ?? 0) + 1 };
+  if (merged.defaultTtsEngineId !== current.defaultTtsEngineId && patch?.defaultTtsVoice === undefined) {
+    merged.defaultTtsVoice = '';
+  }
+  return validateFleetSettings(merged, current, options);
+}
+
 export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, { now = new Date() } = {}) {
   const src = isPlainObject(raw) ? raw : {};
   const fb = { ...DEFAULT_FLEET_SETTINGS, ...(isPlainObject(base) ? base : {}) };

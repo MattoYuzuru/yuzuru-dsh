@@ -18,6 +18,7 @@ import {
   validateCrossBotMemoryGrant,
   validateDeliveryEnvelope,
   validateFleetSettings,
+  patchFleetSettings,
   validateLifeGraphEdge,
   validateLifeGraphEntity,
   validateMissionRecord,
@@ -249,11 +250,7 @@ export class DomainProactiveRepository extends ProactiveRepository {
           actualRevision: current.revision,
         });
       }
-      const next = validateFleetSettings(
-        { ...current, ...patch, revision: (current.revision ?? 0) + 1 },
-        current,
-        { now: this.clock() },
-      );
+      const next = patchFleetSettings(current, patch, { now: this.clock() });
       await this.settingsTable.put('meta_settings', next);
       return structuredClone(next);
     });

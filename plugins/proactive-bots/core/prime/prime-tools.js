@@ -1391,6 +1391,9 @@ export function createPrimeToolHandlers(services) {
           throw new PolicyDeniedError('Agent self-configure cannot switch to a paid/cloud or unknown TTS engine; ask the owner');
         }
         if (ttsChange && !meta) throw new ValidationError('Unknown voice engine');
+        if (args.voice && meta && !meta.voices.includes(args.voice)) {
+          throw new ValidationError('This voice does not belong to the selected engine');
+        }
         const nextVoiceCfg = { ...previousVoice };
         if (ttsChange) {
           if (ttsChange !== nextVoiceCfg.ttsEngineId) {
@@ -1424,7 +1427,7 @@ export function createPrimeToolHandlers(services) {
       let liveSwitch;
       if (!isAgentTool && (ttsChange || args.fastBrain || args.deepBrain)) {
         const state = services.callManager?.getState?.();
-        const active = (state?.calls ?? [state?.activeCall]).find(c => c?.botId === bot.id && c.callId && c.state !== 'ended');
+        const active = (state?.calls ?? [state?.activeCall]).find(c => c?.botId === bot.id && c.callId && String(c.state).toUpperCase() !== 'ENDED');
         if (active && ttsChange) {
           const applied = await services.callManager.handleControl({
             callId: active.callId, action: 'switch_voice', engineId: ttsChange,

@@ -19,6 +19,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { getTtsEngineMeta } from '../voice-call/tts/tts-catalog.js';
+import { voiceSelection } from '../voice-call/tts/selection.js';
 import { RedactionEngine } from '../security/redactor.js';
 import { applyFleetLimits, estimateStepUsd, isRoutePermittedByBillingPolicy, reserveCashGuard, settleCashGuard } from '../execution/model-router.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
@@ -129,18 +131,23 @@ export async function collectBotRuntimeSnapshot({ bot, services = {}, callSessio
     : await readActiveSttInfo(ctx, localVoice);
 
   const ttsRouter = callSession?.ttsRouter ?? services.ttsRouter ?? services.callManager?.ttsRouter ?? null;
-  const configured = ttsRouter?.getActiveConfig?.() ?? {
-    engineId: 'browser-webspeech',
-    label: 'Browser Web Speech',
-    location: 'browser',
-    voice: 'default',
-  };
+  const state = callSession ? null : services.callManager?.getState?.();
+  const activeCall = callSession ?? (state?.calls ?? [state?.activeCall]).find(c =>
+    c?.botId === bot?.id && c?.callId && String(c.state).toUpperCase() !== 'ENDED') ?? null;
+  const configured = activeCall?.tts ?? ttsRouter?.getActiveConfig?.() ?? {};
+  const settings = activeCall ? null : await services.repository?.getSettings?.();
+  const selection = voiceSelection({ bot, settings, router: configured });
+  const selected = callSession?.ttsConfig?.activeEngineId ?? (activeCall && configured.engineId) ?? selection.engineId;
+  const meta = getTtsEngineMeta(selected);
+  const same = selected === configured.engineId;
   const ttsActive = {
-    ...configured,
-    engineId: callSession?.ttsConfig?.activeEngineId ?? configured.engineId,
-    voice: callSession?.ttsConfig?.activeVoice ?? configured.voice,
+    engineId: selected,
+    label: meta?.label ?? (same ? configured.label : selected),
+    location: meta?.location ?? (selected === 'auto' ? 'local' : 'unknown'),
+    voice: callSession?.ttsConfig?.activeVoice ?? activeCall?.tts?.voice ?? selection.voice
+      ?? (same ? configured.voice : null) ?? meta?.defaultVoice ?? 'auto',
   };
-  const ttsLastActual = ttsRouter?.getLastRuntimeMeta?.() ?? null;
+  const ttsLastActual = activeCall?.tts?.lastActual ?? callSession?.ttsRouter?.getLastRuntimeMeta?.() ?? null;
   let ttsEnginesSummary = [];
   if (!lightweight && ttsRouter && typeof ttsRouter.listEngines === 'function') {
     try {
@@ -158,9 +165,6 @@ export async function collectBotRuntimeSnapshot({ bot, services = {}, callSessio
     ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model} (effort=${routing.pinnedRoute.reasoningEffort ?? 'auto'}, pinned)`
     : `auto (${routing.tier ?? 'auto'})`;
 
-  const activeCall = callSession
-    ?? services.callManager?.getState?.()?.activeCall
-    ?? null;
   const fastBrain = activeCall?.fastBrain
     ? `${activeCall.fastBrain.provider}/${activeCall.fastBrain.model}`
     : (routing.triage ? `${routing.triage.provider}/${routing.triage.model}` : 'auto');

@@ -15,6 +15,7 @@ import {
   validateCrossBotMemoryGrant,
   validateDeliveryEnvelope,
   validateFleetSettings,
+  patchFleetSettings,
   validateLifeGraphEdge,
   validateLifeGraphEntity,
   validateMissionRecord,
@@ -139,11 +140,7 @@ export class MemoryProactiveRepository extends ProactiveRepository {
           actualRevision: this.settings.revision,
         });
       }
-      const next = validateFleetSettings(
-        { ...this.settings, ...patch, revision: (this.settings.revision ?? 0) + 1 },
-        this.settings,
-        { now: this.clock() },
-      );
+      const next = patchFleetSettings(this.settings, patch, { now: this.clock() });
       this.settings = next;
       return structuredClone(next);
     });

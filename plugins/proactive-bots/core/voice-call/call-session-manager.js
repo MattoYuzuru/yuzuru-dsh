@@ -38,6 +38,7 @@ import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
 import { OPENAI_SPEECH_ENGINE } from './tts/openai-speech.js';
 import { TtsRouter } from './tts/tts-router.js';
+import { voiceSelection } from './tts/selection.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { answerWindow, stopWindow, windowControl } from './window-session.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
@@ -634,25 +635,17 @@ export class CallSessionManager {
 
     // Preserve preferred TTS engine across calls: explicit caller -> bot.voiceConfig -> settings.defaultTtsEngineId -> router preferred -> active
     const routerPref = ttsRouter.getPreferredConfig?.() ?? ttsRouter.getActiveConfig?.();
-    const requestedTts = ttsEngineId
-      || bot?.voiceConfig?.ttsEngineId
-      || settings?.defaultTtsEngineId
-      || routerPref?.engineId
-      || 'browser-webspeech';
+    const { engineId: requestedTts, voice: requestedVoice, style: requestedStyle } =
+      voiceSelection({ override: { engineId: ttsEngineId, voice, style }, bot, settings, router: routerPref });
     const explicitLang = typeof language === 'string' && language.trim() ? language.trim().toLowerCase() : null;
     const initialLanguage = explicitLang
       ? (explicitLang.startsWith('en') ? 'en' : 'ru')
       : ((bot?.locale === 'en' || settings?.locale === 'en') ? 'en' : 'ru');
 
-    const fleetVoice = requestedTts === settings?.defaultTtsEngineId &&
-      getTtsEngineMeta(requestedTts)?.voices.includes(settings?.defaultTtsVoice)
-      ? settings.defaultTtsVoice : undefined;
-    const requestedVoice = voice ?? (requestedTts === bot?.voiceConfig?.ttsEngineId ||
-      !bot?.voiceConfig?.ttsEngineId ? bot?.voiceConfig?.voice : undefined) ?? fleetVoice;
     if (requestedTts && requestedTts !== 'auto') {
       ttsRouter.setEngine(requestedTts, {
         voice: requestedVoice,
-        style: style ?? bot?.voiceConfig?.style,
+        style: requestedStyle,
         speed,
         callId,
         language: initialLanguage,
@@ -666,7 +659,7 @@ export class CallSessionManager {
       if (bestId) {
         ttsRouter.setEngine(bestId, {
           voice: requestedVoice,
-          style: style ?? bot?.voiceConfig?.style,
+          style: requestedStyle,
           speed,
           callId,
           language: initialLanguage,
@@ -2610,7 +2603,7 @@ export class CallSessionManager {
         session.ttsConfig.preferredEngineId = requestedEngineId;
         if (params.voice !== undefined) session.ttsConfig.preferredVoice = params.voice;
         else session.ttsConfig.preferredVoice = tts.voice;
-        if (params.style !== undefined) session.ttsConfig.preferredStyle = params.style;
+        session.ttsConfig.preferredStyle = tts.style ?? null;
         if (params.speed !== undefined && Number.isFinite(params.speed)) session.ttsConfig.preferredSpeed = tts.speed;
         session.ttsConfig.activeEngineId = tts.engineId;
         session.ttsConfig.activeVoice = tts.voice;
@@ -2629,7 +2622,7 @@ export class CallSessionManager {
               ...(draft.voiceConfig ?? {}),
               ttsEngineId: requestedEngineId,
               ...(params.voice !== undefined ? { voice: params.voice } : (tts?.voice ? { voice: tts.voice } : {})),
-              ...(params.style !== undefined ? { style: params.style } : {}),
+              style: tts.style ?? undefined,
             },
           })).catch(() => null);
           if (nextBot) { session.bot = nextBot; persisted = true; }
