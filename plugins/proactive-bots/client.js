@@ -13023,6 +13023,75 @@ window.__ModuleLoader__.load({
           dotsText(t, 'Your recent phrases will appear here. Character limit: ', 'Здесь появятся ваши недавние реплики. Лимит знаков — ') + view.limit) : null);
     }
 
+    // The sample shares its storage format with edited skills and with
+    // recordings that include extra owner notes. Only the complete built-in
+    // example can supply values. Never infer defaults from the parameter IDs.
+    function diveSampleValues(skill, version) {
+      if (skill.source !== 'demo' || version.number !== 1 || version.reason !== 'recording'
+          || version.steps.length !== 4 || version.params.join(',') !== 'value1,value2,value3') return null;
+      const ru = version.steps[0].text === 'Открыть отчёт {{value1}}';
+      const sample = ru
+        ? ['Открыть отчёт {{value1}}', 'Выбрать период {{value2}}', 'Проверить итог по поставкам', 'Экспортировать отчёт в {{value3}}']
+        : ['Open the {{value1}} report', 'Filter by {{value2}}', 'Review the total deliveries', 'Export the report as {{value3}}'];
+      if (version.title !== sample[0] || version.trigger !== sample[0] ||
+          version.steps.some((step, i) => step.text !== sample[i] || step.app !== 'Numbers' || step.origin !== 'note')) return null;
+      return { value1:ru ? 'Поставки' : 'Deliveries', value2:ru ? 'май' : 'May', value3:'PDF' };
+    }
+
+    // Presentation only. Keep the original token in the editor and every
+    // request. A free-form slot is explained by its use, without guessing
+    // the subject, unit or value from a word that happens to be nearby.
+    function diveSkillGuide(skill, t, version = skill.version) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const sample = diveSampleValues(skill, version);
+      const names = new Map(sample ? [
+        ['value1', tr('Report name', 'Название отчёта')], ['value2', tr('Period', 'Период')],
+        ['value3', tr('Export format', 'Формат экспорта')],
+      ] : [
+        ['query', tr('Search query', 'Поисковый запрос')], ['filter', tr('Filter', 'Фильтр')],
+        ['format', tr('Format', 'Формат')], ['item', tr('Item', 'Объект')],
+        ['file', tr('File', 'Файл')], ['recipient', tr('Recipient', 'Получатель')],
+      ]);
+      const labels = new Map();
+      for (const [i, key] of version.params.entries()) {
+        const fromWindow = version.steps.some(step => ['mark','frame'].includes(step.origin) && step.text.includes('{{' + key + '}}'));
+        const named = (sample || fromWindow) && names.get(key);
+        labels.set(key, named || (/^(?:value|arg)\d+$/u.test(key) ? tr('Field ', 'Поле ') + (i + 1) : key));
+      }
+      const readable = (text, gap) => text.replace(/\{\{([\p{L}][\p{L}\d_]{0,23})\}\}/gu,
+        (_, key) => key === gap ? '___' : '[' + (labels.get(key) || key) + ']');
+      const title = sample ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
+      return { sample, title, labels, readable };
+    }
+
+    function DotsDiveFields({ version, guide, t, params, change, disabled }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      if (!version.params.length) return null;
+      const fields = version.params.map(key => {
+        const includes = text => text.includes('{{' + key + '}}');
+        const steps = version.steps.flatMap((step, i) => includes(step.text) ? [i + 1] : []);
+        const source = steps.length ? version.steps[steps[0] - 1].text
+          : [version.title, version.trigger, version.outcome].find(includes);
+        const where = steps.length ? (steps.length === 1 ? tr('Step ', 'Шаг ') : tr('Steps ', 'Шаги ')) + steps.join(', ')
+          : includes(version.title) ? tr('Title', 'Название') : includes(version.trigger)
+            ? tr('Use when', 'Когда применять') : tr('Expected result', 'Ожидаемый результат');
+        const context = guide.readable(source, key);
+        const at = context.indexOf('___');
+        const excerpt = (at > 52 ? '…' : '') + context.slice(Math.max(0, at - 52), at + 55) + (context.length > at + 55 ? '…' : '');
+        const name = guide.labels.get(key);
+        return h('label', { key, className:'dots-field dots-label', style:{ overflowWrap:'anywhere' } },
+          h('span', null, h('strong', null, name), ' · ', where),
+          !guide.sample && h('span', { className:'dots-hint' }, excerpt),
+          h('input', { className:'dots-input', value:Object.hasOwn(params, key) ? params[key] : '',
+            style:{ minWidth:0, marginTop:'auto', boxSizing:'border-box' }, maxLength:100, autoComplete:'off', disabled,
+            placeholder:tr('Optional', 'Необязательно'), 'data-dive-param':key,
+            'aria-label':[name, where, ...(!guide.sample ? [excerpt] : [])].join(' · '),
+            onChange:e => change({ ...params, [key]:e.target.value }) }));
+      });
+      return h('div', { style:{ display:'grid', gap:10,
+        gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 172px), 1fr))' } }, ...fields);
+    }
+
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
     function DotsDiveLearning({ store, t, botId, refreshKey, practice }) {
@@ -13037,18 +13106,39 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState(null);
       const [error, setError] = useState('');
       const seq = useRef(0);
+      const opened = useRef(null);
+      const picker = useRef(null);
+      const focus = useRef(null);
       const path = '/api/proactive-bots/dive';
       const load = async () => {
         const id = ++seq.current;
         try {
           const data = await store.api(path + '?skills=1&botId=' + encodeURIComponent(botId));
           if (!Array.isArray(data?.skills)) throw new Error();
-          if (seq.current === id) { setSkills(data.skills); setError(''); }
+          if (seq.current !== id) return;
+          setSkills(data.skills);
+          setError('');
+          // A save can match an existing skill or yield several drafts. Open
+          // only an ID returned by that save in this bot's library, once.
+          if (refreshKey?.botId === botId && opened.current !== refreshKey && Array.isArray(refreshKey.ids)) {
+            const first = refreshKey.ids.find(key => data.skills.some(skill => skill.id === key));
+            if (first) {
+              opened.current = refreshKey;
+              focus.current = first;
+              setSelected(first);
+            }
+          }
         } catch {
           if (seq.current === id) setError(tr('Could not load skills.', 'Не удалось загрузить навыки.'));
         }
       };
       useEffect(() => { void load(); return () => { seq.current++; }; }, [store, refreshKey]);
+      useEffect(() => {
+        if (!focus.current || focus.current !== selected) return;
+        focus.current = null;
+        picker.current?.focus?.({ preventScroll:true });
+        picker.current?.scrollIntoView?.({ block:'nearest' });
+      }, [skills, selected]);
       const post = async body => {
         const data = await store.api(path, { method: 'POST', body: { ...body, botId } });
         if (!data) throw new Error();
@@ -13073,11 +13163,13 @@ window.__ModuleLoader__.load({
           : !skills.length ? h('div', { className: 'dots-hint' }, tr(
             'Record a demonstration or add a step. Quoted examples become parameters. Drafts stay out of chat until approved.',
             'Покажите задачу или добавьте шаг. Примеры в кавычках станут параметрами. Черновики не попадут в чат без одобрения.'))
-          : h('label', { className: 'dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
-            h('select', { className: 'dots-select', value: current?.id ?? '', onChange: e => setSelected(e.target.value) },
+          : h('label', { className: 'dots-field dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
+            h('select', { ref:picker, className:'dots-select', style:{ minWidth:0, maxWidth:'100%' }, value: current?.id ?? '',
+              onChange:e => { opened.current = refreshKey; setSelected(e.target.value); } },
               h('option', { value: '' }, tr('Select a skill…', 'Выберите навык…')),
-              ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · '
-                + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title)
+              ...skills.map(s => h('option', { key: s.id, value: s.id },
+                (s.source === 'demo' ? tr('Demo · ', 'Демо · ') : '')
+                + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : diveSkillGuide(s, t).title) + ' · ' + status(s)
                 + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
         current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post, practice }) : null);
     }
@@ -13124,16 +13216,21 @@ window.__ModuleLoader__.load({
       const input = (label, value, maxLength, change, key) => h('label', { className: 'dots-label', key },
         label, h('input', { className: 'dots-input', value, maxLength, autoComplete: 'off', disabled: busy,
           'aria-label': label, onChange: e => change(e.target.value) }));
+      const guide = diveSkillGuide(skill, t);
       const origin = {
         mark: tr('Marked', 'Отметка'), frame: tr('Inferred', 'Гипотеза'),
         note: tr('Note', 'Заметка'), edit: tr('Edited', 'Правка'),
       };
-      const steps = plan => h('ol', { style: { margin: 0, paddingInlineStart: 22 } },
+      const steps = (plan, display) => h('ol', { style: { margin: 0, paddingInlineStart: 22 } },
         ...plan.steps.map((s, i) => h('li', { key: i, style: { marginBlock: 5 } },
-          s.app ? h('strong', null, s.app + ' · ') : null, s.text, s.origin ? hint(origin[s.origin]) : null)));
-      const plan = data => h(Fragment, null,
-        h('strong', null, data.title), hint(tr('Use when · ', 'Когда применять · ') + data.trigger), steps(data),
-        hint(tr('Expected result · ', 'Ожидаемый результат · ') + data.outcome));
+          s.app ? h('strong', null, s.app + ' · ') : null, display.readable(s.text),
+          s.origin && !display.sample ? hint(origin[s.origin]) : null)));
+      const plan = (data, display = guide) => h(Fragment, null,
+        h('strong', null, display.sample ? display.title : display.readable(data.title)),
+        (!display.sample || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
+        steps(data, display),
+        h('div', { className:'dots-field' }, h('strong', { className:'dots-label' }, tr('Expected result', 'Ожидаемый результат')),
+          h('span', null, display.readable(data.outcome))));
       const patchStep = (i, patch) => setEdit({ ...edit, steps: edit.steps.map((s, j) => i === j ? { ...s, ...patch } : s) });
       const move = (i, by) => {
         const copy = edit.steps.slice();
@@ -13160,21 +13257,28 @@ window.__ModuleLoader__.load({
           row(btn(tr('Save draft', 'Сохранить черновик'), () => run('edit', { template: edit }), 'dots-btn-primary', invalid), close))
         : mode === 'history' ? h(Fragment, null,
           hint(tr('Up to six versions. Restoring creates an unapproved copy.', 'До шести версий. Восстановленная копия потребует одобрения.')),
-          ...history.map(prior => h('details', { key: prior.number },
-            h('summary', { style: { cursor: 'pointer' } }, 'v' + prior.number + ' · ' + prior.title),
-            plan(prior), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })))),
+          ...history.map(prior => {
+            const display = diveSkillGuide(skill, t, prior);
+            return h('details', { key: prior.number },
+              h('summary', { style: { cursor: 'pointer' } }, 'v' + prior.number + ' · ' + display.title),
+              plan(prior, display), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })));
+          }),
           row(close))
         : mode === 'practice' ? h(DotsDivePractice, {
-          key:skill.id + '-' + skill.revision, skill, practice, post, t, onClose:() => setMode(''),
+          key:skill.id + '-' + skill.revision, skill, guide, practice, post, t, onClose:() => setMode(''),
           onRevoke:() => run('revoke'), revoking:busy,
         })
         : mode === 'trial' ? h(Fragment, null,
-          hint(tr('Local preview only. Use fictional inputs. Values are not saved and no actions run.',
+          hint(guide.sample ? tr('Try another period, like June. Previewing a sample runs no actions and saves no values.',
+            'Попробуйте другой период, например июнь. Значения не сохранятся, действия не выполнятся.') : tr('Local preview only. Use fictional inputs. Values are not saved and no actions run.',
             'Локальный просмотр. Укажите вымышленные значения. Параметры не сохраняются, действия не выполняются.')),
-          ...v.params.map(key => input(key, Object.hasOwn(params, key) ? params[key] : '', 100,
-            value => { setTrial(null); setParams({ ...params, [key]: value }); }, key)),
+          h(DotsDiveFields, { version:v, guide, t, params, disabled:busy, change:next => { setTrial(null); setParams(next); } }),
           row(btn(tr('Preview steps', 'Показать шаги'), () => run('trial', { params }), 'dots-btn-primary'), close),
-          trial ? h('div', { role: 'status' }, trial.missing.length ? hint(tr('Missing · ', 'Не заполнено · ') + trial.missing.join(', ')) : null, plan(trial)) : null)
+          trial ? h('div', { role:'status', className:'dots-card' },
+            trial.missing.length ? hint(tr('Missing · ', 'Не заполнено · ') + trial.missing.map(key => guide.labels.get(key)).join(', ')) : null,
+            plan(trial), !skill.approved && row(btn(tr('Review approval', 'К одобрению'), () => {
+              setTrial(null); setParams({}); setMode('approve');
+            }, 'dots-btn-primary'))) : null)
         : h(Fragment, null,
           plan(v),
           mode === 'delete' ? h(Fragment, null,
@@ -13183,20 +13287,27 @@ window.__ModuleLoader__.load({
           : mode === 'approve' ? h(Fragment, null,
             hint(tr('Check every step. Dots can suggest this checklist in matching chats. No actions are authorized.',
               'Проверьте каждый шаг. Бот сможет предложить инструкцию в подходящем чате. Навык не разрешает выполнять действия.')),
+            v.params.length > 0 && h('details', null,
+              h('summary', { style:{ cursor:'pointer' } }, tr('Original template without preview values', 'Исходный шаблон без пробных значений')),
+              plan(v, { readable:text => text })),
             h('label', { className: 'dots-label' }, h('input', { type: 'checkbox', checked: cloud, disabled: busy, onChange: e => setCloud(e.target.checked) }),
               tr(' Allow this version, including notes, in chats with cloud models', ' Разрешить передачу этой версии с заметками в чаты с облачными моделями')),
             row(btn(cloud ? tr('Approve for cloud too', 'Одобрить и для облака') : tr('Approve locally', 'Одобрить локально'),
               () => run('approve', { cloud }), 'dots-btn-primary'), close))
           : h(Fragment, null,
-            hint(tr('Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
+            !skill.approved && hint(tr('Preview the steps with sample values. Approve the skill to practice it.',
+              'Проверьте подстановки в пробном прогоне. Чтобы пройти по шагам, одобрите навык.')),
+            v.steps.some(s => s.origin === 'frame' || s.origin === 'mark') && hint(tr(
+              'Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
               'Гипотезы основаны на видимых элементах. Отметка фиксирует момент и не подтверждает нажатие.')),
             row(skill.approved && practice && typeof DotsDivePractice === 'function'
               ? btn(tr('Practice step by step', 'Пройти по шагам'), () => setMode('practice'), 'dots-btn-primary') : null,
-              btn(tr('Dry run', 'Пробный прогон'), () => setMode('trial')),
+              btn(tr('Dry run', 'Пробный прогон'), () => { setParams(guide.sample || {}); setMode('trial'); },
+                skill.approved ? '' : 'dots-btn-primary'),
+              !skill.approved ? btn(tr('Review approval', 'К одобрению'), () => setMode('approve')) : null,
               btn(tr('Edit', 'Изменить'), () => setMode('edit')),
               skill.versionCount > 1 ? btn(tr('History', 'История'), () => run('history')) : null,
-              skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke'))
-                : btn(tr('Review approval', 'К одобрению'), () => setMode('approve'), 'dots-btn-primary'),
+              skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
               btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')))),
         error ? h('div', { role: 'alert', className: 'dots-hint' }, error) : null);
     }
@@ -13477,10 +13588,10 @@ window.__ModuleLoader__.load({
 
     // One component owns the entire run. No parameters or active steps in
     // the shared store. Switching skills, bots or views releases the panel.
-    function DotsDivePractice({ skill, practice, post, t, onClose, onRevoke, revoking }) {
+    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [surface, setSurface] = useState('list');
-      const [params, setParams] = useState({});
+      const [params, setParams] = useState(guide.sample || {});
       const [consent, setConsent] = useState(false);
       const [voiceId, setVoiceId] = useState(null);
       const [view, setView] = useState(null);
@@ -13501,7 +13612,7 @@ window.__ModuleLoader__.load({
       useEffect(() => clear, []);
       const end = reason => {
         clear();
-        setView(null); setBusy(false); setParams({}); setVoiceId(null); setConsent(false);
+        setView(null); setBusy(false); setParams(guide.sample || {}); setVoiceId(null); setConsent(false);
         const reasons = {
           finished:tr('Practice complete. Check your result independently.', 'Практика завершена. Сверьте результат самостоятельно.'),
           stopped:tr('Practice stopped.', 'Практика остановлена.'),
@@ -13575,13 +13686,16 @@ window.__ModuleLoader__.load({
       const name = tr('Practice view', 'Где проходить шаги');
       const revoke = btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
       if (!view) return h('div', { style:diveStack },
-        h('strong', null, skill.version.title),
+        h('strong', null, guide.title),
         message && h('div', { role:'status', className:'dots-banner' }, message),
-        hint(tr('Up to 10 minutes, on this device. You perform each step. Use fictional values or leave fields empty. Closing this view clears progress.',
-          'До 10 минут на этом устройстве. Действия выполняете вы. Укажите вымышленные значения или оставьте поля пустыми. При выходе прогресс сбросится.')),
-        ...skill.version.params.map(key => h('label', { key, className:'dots-label' }, key,
-          h('input', { className:'dots-input', value:Object.hasOwn(params, key) ? params[key] : '', maxLength:100, autoComplete:'off', disabled:busy,
-            'aria-label':key, onChange:e => setParams({ ...params, [key]:e.target.value }) }))),
+        hint(tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
+          'До 10 минут на этом устройстве. Действия выполняете вы. При выходе прогресс сбросится.')),
+        skill.version.params.length > 0 && hint(guide.sample ? tr('We filled in the demo values. You can change them for this run.',
+          'В полях уже стоят значения из примера. Их можно заменить на время практики.')
+          : tr('Use fictional values or leave fields empty. The gaps show where the values go.',
+            'Укажите вымышленные значения или оставьте поля пустыми. Пропуски в подсказках показывают место подстановки.')),
+        h(DotsDiveFields, { version:skill.version, guide, t, params, change:setParams, disabled:busy }),
+        hint(tr('Expected result · ', 'Ожидаемый результат · ') + guide.readable(skill.version.outcome)),
         practice.native && h('label', { className:'dots-label' }, name,
           h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
             onChange:e => { setSurface(e.target.value); setConsent(false); } },
@@ -13612,7 +13726,10 @@ window.__ModuleLoader__.load({
           !waiting && !paused && h(Fragment, null,
             h('progress', { style:{ width:'100%', height:6, accentColor:'var(--dots-accent)' },
               max:view.total, value:view.step, 'aria-label':step }),
-            h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, view.text),
+            h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, guide.readable(view.text)),
+            !view.result && h('details', null,
+              h('summary', { className:'dots-label', style:{ cursor:'pointer' } }, tr('Expected result', 'Ожидаемый результат')),
+              hint(guide.readable(skill.version.outcome))),
             view.hint && hint(view.hint))),
         windowMode && hint(tr('Use the panel without leaving the selected window. Hint reads it once.',
           'Управляйте шагами на панели, оставаясь в выбранном окне. «Где?» прочитает его один раз.')),
@@ -13692,6 +13809,7 @@ window.__ModuleLoader__.load({
       const s = state?.session;
       const bot = bots.find(b => b.id === (s?.botId || choice)) ?? bots.find(b => b.status === 'active') ?? bots[0];
       const id = s?.botId || bot?.id;
+      const saved = result?.botId === id && !s ? result : null;
       const canStart = !!id && !busy && bot?.status === 'active' && !snap.settings?.globalPaused;
       const live = s && ['picking', 'recording', 'paused', 'starting'].includes(s.phase);
       const frozen = s?.phase === 'review';
@@ -13726,7 +13844,8 @@ window.__ModuleLoader__.load({
           const data = await divePost(store, { botId: id, id: s?.id, action, ...setup, ...extra });
           if (Object.hasOwn(data, 'session')) setState(data);
           if (action === 'note' || action === 'discard' || action === 'save') setNote('');
-          setResult(action === 'save' ? data : null);
+          if (action === 'save') setChoice(id);
+          setResult(action === 'save' ? { ...data, botId:id } : null);
           if (action === 'window') setAutomatic(false);
         } catch (e) { setError(diveError(t, e)); }
         finally { setBusy(''); }
@@ -13745,7 +13864,7 @@ window.__ModuleLoader__.load({
               h('div', null, h('strong', { className: 'dots-card-title' }, 'DeepDive'),
                 h('div', { className: 'dots-hint' }, tr('Teach a Dot by example', 'Обучение на вашем примере')))),
             h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing,
-              'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => setChoice(e.target.value) },
+              'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => { setResult(null); setChoice(e.target.value); } },
               ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id)))),
           error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error' }, error,
             diveButton(tr('Refresh', 'Обновить'), () => { setError(''); void poll(); })),
@@ -13759,7 +13878,7 @@ window.__ModuleLoader__.load({
           busy && ['show','window','video'].includes(busy) && h('div', { role: 'status', className: 'dots-hint' },
             tr('Preparing the native panel. First launch can take a minute.', 'Готовлю панель macOS. Первый запуск может занять минуту.')),
           !state && !error && h('div', { role: 'status' }, tr('Checking availability…', 'Проверяю доступность…')),
-          state && !live && !frozen && !practicing && h(Fragment, null,
+          state && !live && !frozen && !practicing && !saved && h(Fragment, null,
             state.supported ? h(Fragment, null,
               h('div', { className: 'dots-card-head' },
                 h('span', { className: 'dots-label' }, tr('How to analyze', 'Где разбирать')),
@@ -13808,10 +13927,13 @@ window.__ModuleLoader__.load({
           frozen && (s.source === 'snapshot'
             ? h('div', { className: 'dots-hint' }, tr('Review in chat or call. No data has been sent yet.', 'Проверьте в чате или звонке. Данные ещё не отправлены.'))
             : h(DotsDiveReview, { key: s.id, session: s, t, store, busy, onSave: args => run('save', args) })),
-          result && !practicing && h('div', { role: 'status', className: 'dots-banner dots-banner-success' },
-            tr('Drafts created or matched', 'Добавлено или найдено черновиков') + ' · ' + (result.drafts + result.updated),
-            result.ignored > 0 ? tr('Skipped', 'Пропущено') + ' · ' + result.ignored : null)),
-        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: result,
+          saved && !practicing && h('div', { className:'dots-card-head' },
+            h('span', { role:'status', className:'dots-hint' },
+              tr('Saved locally', 'Сохранено локально') + (saved.drafts + saved.updated > 1
+                ? tr(' · Skills ', ' · Навыков ') + (saved.drafts + saved.updated) : ''),
+              saved.ignored > 0 ? tr(' · Skipped ', ' · Пропущено ') + saved.ignored : null),
+            diveButton(tr('New demonstration', 'Новая демонстрация'), () => setResult(null)))),
+        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: saved,
           practice: { enabled:!!state && canStart && !s, native:state?.supported, setPracticing,
             options:{ ...diveOptions(bot, t), exclusions:exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean) },
             callId:snap.call?.active && snap.call.botId === id && !snap.call.muted && !snap.call.onHold &&
