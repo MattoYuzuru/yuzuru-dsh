@@ -193,3 +193,15 @@ test('late sources after reset and arbitrary telemetry dimensions are ignored',(
   const second=p.begin('lane');second.end({ok:true,usageIncomplete:true,usage:{inputTokens:1,outputTokens:1}});
   assert.equal(p.snapshot().byRole[0].incomplete,1);
 });
+
+test('optional runtime context is trimmed only inside the admitted child',async()=>{
+  const f=fixture();
+  let childCalls=0,rootCalls=0;
+  f.child.systemPrompt={suppressRuntimeContext(){ childCalls++; }};
+  f.ctx.systemPrompt={suppressRuntimeContext(){ rootCalls++; }};
+  const scope=await restrictResearch(f.opts);
+  f.ctx.emit('agent/created',{agent:{id:'another',ctx:f.child}});
+  assert.equal(childCalls,0);
+  f.attach();assert.equal(childCalls,1);assert.equal(rootCalls,0);
+  scope.close();
+});

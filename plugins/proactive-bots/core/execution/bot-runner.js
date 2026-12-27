@@ -1494,7 +1494,12 @@ export class BotRunner {
       remoteChannel || screenShare || assignmentStep || blind || remoteEvidence || surfaceDirective ||
       isExternalCliProvider(route.provider))) throw new PolicyDeniedError('Invalid selection worker');
     const soul = blind || assignmentStep || selection ? null : await this.repository?.getSoul?.(bot.id).catch(() => null);
-    const selfAwareness = blind || assignmentStep || purpose === 'lane' || purpose === 'synthesis' || noTools || remoteChannel ? '' : await buildBotSelfAwarenessPrompt({
+    // The web-only child has two tools and cannot use the desktop inventory.
+    // Preserve recall, language, SOUL and the active conversation.
+    const webOnly = effectiveReadOnly && webRequired && !effectiveDryRun && !blind
+      && !remoteChannel && !screenShare && !trustedAttachments.length
+      && !isExternalCliProvider(route.provider) && nativeResearchAvailable(this.ctx);
+    const selfAwareness = webOnly || blind || assignmentStep || purpose === 'lane' || purpose === 'synthesis' || noTools || remoteChannel ? '' : await buildBotSelfAwarenessPrompt({
       bot, route,
       services: this.servicesRef ?? { ctx: this.ctx, repository: this.repository, modelRouter: this.modelRouter },
       mode: 'chat',
@@ -1544,7 +1549,7 @@ export class BotRunner {
       return historyRead ? datedHistoryLine(m, line) : line;
     });
     const rawJson = !selection && !blind && !screenShare && wantsRawJson(prompt.split('\nCurrent user message:\n').at(-1));
-    const accessHint = !isolatedEvidence && !noTools && !rawJson && !effectiveDryRun
+    const accessHint = !webOnly && !isolatedEvidence && !noTools && !rawJson && !effectiveDryRun
       ? await this.servicesRef?.features?.trust?.prompt?.(bot) : '';
     const replyToCard = purpose === 'cardReply';
     const buildSystem = runtimeInfo => historyRead ? historySystem(brevityDirective, selection

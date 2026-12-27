@@ -93,6 +93,9 @@ export async function restrictResearch({ ctx, childId, signal, disabled, authori
       noteOutcome?.(name, performance.now() - at, ok);
     });
     if (!usable(result)) throw unavailable();
+    // Suppress only optional runtime context in this verified child's
+    // Cordis scope. Required sections, permissions and tools are unchanged.
+    getOptionalService(agent.ctx, 'systemPrompt')?.suppressRuntimeContext?.();
     joined = true;
   });
   if (!usable(dispose)) throw unavailable();
