@@ -4486,9 +4486,16 @@ window.__ModuleLoader__.load({
 /* More Dropdown Menu */
 .dots-menu-pop {
   right: 0;
-  width: 210px;
+  width: min(220px, calc(100vw - 90px));
+  max-height: min(440px, 67vh);
+  overscroll-behavior: contain;
   padding: 6px;
   gap: 2px;
+}
+.dots-menu-pop > * { flex-shrink: 0; }
+.dots-menu-item:focus-visible, .dots-card-example:focus-visible, .dots-profile-pill:focus-visible {
+  outline: 2px solid var(--dots-accent);
+  outline-offset: -2px;
 }
 .dots-menu-item {
   display: flex;
@@ -5682,7 +5689,48 @@ window.__ModuleLoader__.load({
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, var(--dsw-alias-border-l1));
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 7%, var(--dsw-alias-bg-base));
 }
+.dots-lanes-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  text-align: left;
+  min-height: 28px;
+  gap: 7px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+.dots-lanes-summary [role=timer], .dots-lane-body { font-variant-numeric: tabular-nums; }
+.dots-lanes-list {
+  max-height: min(240px, 26vh);
+  display: grid;
+  gap: 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dots-lanes-bar button:focus-visible { outline: 2px solid var(--dots-accent); outline-offset: 1px; }
+.dots-lane-body {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+}
+.dots-lane-name {
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dots-lane-delay { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .dots-lane-row {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5697,6 +5745,12 @@ window.__ModuleLoader__.load({
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+.dots-lane-actions .dots-btn { height: 30px; padding: 0 7px; font-size: 12px; }
+.dots-lane-actions .dots-icon-btn { height: 30px; width: 30px; }
+@container dots-main (max-width: 410px) {
+  .dots-lane-row { flex-wrap: wrap; gap: 4px; }
+  .dots-lane-actions { margin-left: auto; }
 }
 .dots-graph-pill-btn {
   display: inline-flex;
@@ -7101,12 +7155,16 @@ window.__ModuleLoader__.load({
 
         if (rawLanes) {
           const nowMs = Date.now();
+          const current = nextLanes[botId];
+          const previous = current?.groupId === resolvedGroupId ? current : null;
+          const created = Date.parse(grpObj?.createdAt);
           const normalized = rawLanes.map((l, idx) => ({
             ...l,
             id: l.id || l.laneId || `lane_${idx + 1}`,
             label: l.label || l.title || l.objective || l.query || `Lane ${idx + 1}`,
             status: l.status || l.state || 'running',
-            startedAtMs: l.startedAtMs ?? (l.status === 'queued' ? null : grpObj?.startedAtMs ?? nowMs),
+            startedAtMs: l.startedAtMs ?? previous?.lanes?.find(row => row.id === (l.id || l.laneId))?.startedAtMs ??
+              (['running', 'steered'].includes(l.status || l.state) ? nowMs : null),
           }));
           const hasActive = normalized.some(l => this._isActiveLaneStatus(l.status));
           // A lane can finish one frame before the group begins synthesis.
@@ -7128,7 +7186,9 @@ window.__ModuleLoader__.load({
             groupId: resolvedGroupId || `lg_${nowMs}`,
             status: grpObj?.status,
             synthesizing: grpObj?.synthesizing === true,
-            startedAtMs: grpObj?.startedAtMs ?? nowMs,
+            synthesisStartedAtMs: grpObj?.synthesisStartedAtMs,
+            targets: grpObj?.targets ?? previous?.targets,
+            startedAtMs: grpObj?.startedAtMs ?? (Number.isFinite(created) ? created : previous?.startedAtMs ?? nowMs),
             lanes: normalized,
           };
           return { activeLanesByBot: nextLanes, syncRunning: false };
@@ -7147,11 +7207,14 @@ window.__ModuleLoader__.load({
           if (existing.groupId && this._completedLaneGroupIds.has(existing.groupId) && !resolvedGroupId) {
             return null;
           }
+          const previous = existing.lanes.find(l => l.id === lid);
           const updated = upsertById(existing.lanes, {
+            ...previous,
+            ...singleLane,
             id: lid,
-            label: singleLane.label || singleLane.title || lid,
-            status: singleLane.status || singleLane.state || 'running',
-            startedAtMs: singleLane.startedAtMs ?? Date.now(),
+            label: singleLane.label || singleLane.title || previous?.label || lid,
+            status: singleLane.status || singleLane.state || previous?.status || 'running',
+            startedAtMs: singleLane.startedAtMs ?? previous?.startedAtMs ?? null,
           });
           if (!updated.some(l => this._isActiveLaneStatus(l.status))) {
             const doneGroupId = existing.groupId || resolvedGroupId;
@@ -7276,7 +7339,7 @@ window.__ModuleLoader__.load({
         const group = this.state.activeLanesByBot?.[botId];
         const lanes = group?.lanes;
         if (!Array.isArray(lanes)) return false;
-        return group.synthesizing || lanes.some(l => this._isActiveLaneStatus(l?.status));
+        return group.synthesizing || (group.status === 'running' && lanes.length > 0) || lanes.some(l => this._isActiveLaneStatus(l?.status));
       }
 
       // -----------------------------------------------------------------------
@@ -10150,7 +10213,7 @@ window.__ModuleLoader__.load({
           if (ev.key === 'Escape') {
             ev.preventDefault?.();
             ev.stopPropagation?.();
-            onCloseRef.current?.();
+            onCloseRef.current?.(ev);
           }
         };
         document.addEventListener('pointerdown', onPointerOutside, true);
@@ -10676,6 +10739,11 @@ window.__ModuleLoader__.load({
         }),
       );
     }
+
+    // Reuse existing Markdown on incremental arrivals as well. Controls inside
+    // visual blocks subscribe to their own state independently of the text.
+    const ChatAnswer = React.memo?.(RichMarkdownWithVisuals) ?? RichMarkdownWithVisuals;
+    const ChatQuestion = React.memo?.(SettingsMarkdown) ?? SettingsMarkdown;
 
     // Keep uploaded bytes in the scoped attachment store, never in the trigger,
     // draft preferences, remote URLs, or persisted conversation metadata.
@@ -14376,7 +14444,7 @@ function DotsPerformanceSettings({ store, t }) {
   white-space: nowrap; font-variant-numeric: tabular-nums; max-width: 100%; color-scheme: inherit;
 }
 .dots-surface-date input:disabled { opacity: .65; }
-.dots-surface-date input[aria-invalid=true] { border-color: var(--dsw-alias-state-error-primary); }
+.dots-surface-input[aria-invalid=true] { border-color: var(--dsw-alias-state-error-primary); }
 .dots-surface-field [role=alert] { color: var(--dsw-alias-state-error-primary); }
 .dots-surface-quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .dots-surface-quick .dots-btn {
@@ -14487,6 +14555,7 @@ function DotsPerformanceSettings({ store, t }) {
 .dots-surface-foot { border-top: 1px solid var(--pick-line); padding: 12px 16px; }
 .dots-surface-foot [role=alert] { color: var(--dsw-alias-state-error-primary); }
 .dots-surface-actions { justify-content: flex-end; }
+.dots-surface-progress { flex: 1 1 12em; }
 .dots-surface-actions .dots-btn { min-height: 34px; height: auto; white-space: normal; padding-block: 6px; max-width: 100%; }
 @container dots-pick (max-width: 380px) {
   .dots-surface-actions .dots-btn { flex: 1 1 100%; }
@@ -14914,6 +14983,7 @@ function DotsPerformanceSettings({ store, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const isChoice = block.kind === 'choice';
       const isQuestion = block.kind === 'question';
+      const invalid = isQuestion && answer.length > 0 && !dotsSurfaceAnswerValid(block, answer);
       const max = isQuestion ? 280 : isChoice ? (block.multiple ? Math.min(block.options.length, 8) : 1) : block.max;
       const hint = isQuestion ? tr('Your answer', 'Ваш ответ') : max === 1 ? tr('Pick one', 'Один вариант')
         : tr('Up to ', 'До ') + max;
@@ -14925,12 +14995,14 @@ function DotsPerformanceSettings({ store, t }) {
             !isQuestion && !answer.length ? hint : answer.length + ' / ' + max)),
         isQuestion ? h(block.multiline ? 'textarea' : 'input', {
           className: 'dots-surface-input', 'aria-label': block.label, value: answer, placeholder: hint,
+          required: true, 'aria-invalid': invalid,
           rows: block.multiline ? 3 : undefined, autoComplete: 'off', spellCheck: false, maxLength: max,
           onChange: event => change(event.target.value.slice(0, max)),
         }) : isChoice ? h(DotsSurfaceOptions, { block, answer, change, max, t })
           : h(DotsSurfaceSeats, { block, answer, change, t }),
-        isQuestion && answer.trim() && !dotsSurfaceAnswerValid(block, answer)
-          ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
+        invalid ? h('small', { role: 'alert' }, answer.trim()
+          ? tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')
+          : tr('Enter a reply.', 'Введите ответ.')) : null);
     }
 
     function DotsSurfaceForm({ surface, store, t, botId, messageId, shape }) {
@@ -14951,7 +15023,13 @@ function DotsPerformanceSettings({ store, t }) {
       const failed = phase === 'failed' && !sent;
       const hasSeats = fields.some(block => block.kind === 'seats');
       const answers = surface.submitted ?? draft;
-      const ready = fields.every(block => dotsSurfaceAnswerValid(block, answers[block.id], false, answers));
+      const incomplete = fields.filter(block => !dotsSurfaceAnswerValid(block, answers[block.id], false, answers));
+      const ready = !incomplete.length;
+      const next = incomplete[0];
+      // When a linked date has no valid values its control is disabled.
+      // Direct the owner to the earlier field that can reopen the range.
+      const check = next?.kind === 'datetime' && dotsSurfaceRange(next, answers).conflict
+        ? fields.find(block => block.id === (next.minFrom || next.maxFrom)) : next;
       const transition = next => {
         focusAfterTransition.current = true;
         setPhase(next);
@@ -15042,6 +15120,9 @@ function DotsPerformanceSettings({ store, t }) {
                 : tr('Could not confirm delivery. Check the chat before retrying.',
                   'Не удалось подтвердить отправку. Перед повтором проверьте чат.')) : null,
           h('div', { className: 'dots-surface-actions' },
+            editing && fields.length > 1 ? h('small', { className: 'dots-surface-progress', role: 'status' },
+              tr('Completed ', 'Заполнено ') + (fields.length - incomplete.length) + '/' + fields.length +
+                (check ? tr(' · Check “', ' · Проверьте «') + check.label + tr('”', '»') : '')) : null,
             editing ? h('button', {
               type: 'button', className: 'dots-btn dots-btn-primary dots-surface-review', disabled: !ready,
               onClick: () => { if (ready) { touched.current = true; transition('review'); } },
@@ -16606,10 +16687,9 @@ function DotsPerformanceSettings({ store, t }) {
       );
     }
 
-    function dayBucketLabel(iso, t, zone, now = Date.now()) {
+    function dayBucketLabel(iso, t, zone, now = Date.now(), today = dotsCivilMinute(now, zone).slice(0, 10)) {
       const key = dotsCivilMinute(iso, zone).slice(0, 10);
       if (!key) return t('panel.activityEarlier');
-      const today = dotsCivilMinute(now, zone).slice(0, 10);
       if (key === today) return t('panel.activityToday');
       // Subtract a calendar day. Subtracting 24h from the current instant
       // can land on the wrong date during a daylight-saving transition.
@@ -16893,73 +16973,109 @@ function DotsPerformanceSettings({ store, t }) {
     // Main Laconic Chat Canvas (Inspired by Codex "Akira" + Native DSH Tokens)
     // -------------------------------------------------------------------------
 
+    function dotsLiveGroup(group) {
+      return Array.isArray(group?.lanes) && group.lanes.length > 0 &&
+        !['completed', 'failed', 'cancelled'].includes(group.status) &&
+        (group.status === 'running' || group.synthesizing || group.lanes.some(l => ['running', 'steered', 'queued'].includes(l.status)));
+    }
+
+    // A worker can report "running" while it is still waiting for a shared slot.
+    // Older servers only supply startedAtMs. Never charge queue time to work time.
+    function dotsLaneTiming(lane, now) {
+      const terminal = ['completed', 'cancelled', 'failed'].includes(lane.status);
+      const waiting = lane.status === 'queued' || (Number.isFinite(lane.queuedAtMs) &&
+        lane.admittedAtMs === null && !Number.isFinite(lane.queueMs));
+      const end = terminal ? lane.finishedAtMs : now;
+      const since = start => Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : null;
+      const queue = Number.isFinite(lane.queueMs) ? lane.queueMs : waiting ? since(lane.queuedAtMs) : null;
+      const work = waiting ? null : Number.isFinite(lane.elapsedMs) ? lane.elapsedMs
+        : Number.isFinite(lane.elapsedSec) ? lane.elapsedSec * 1000 : since(lane.admittedAtMs ?? lane.startedAtMs);
+      return { terminal, waiting, queue, work };
+    }
+
     function ActiveResearchLanesBar({ group, botId, store, t, onSteer }) {
       const [collapsed, setCollapsed] = useState(false);
       const [nowMs, setNowMs] = useState(() => Date.now());
-      const lanes = Array.isArray(group?.lanes) ? group.lanes : [];
-      const isTerminal = !group || ['completed', 'cancelled', 'failed'].includes(group.status);
-      const synthesizing = !isTerminal && group.synthesizing === true;
-      const hasRunning = !isTerminal && (synthesizing || lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'));
-
+      const live = dotsLiveGroup(group);
       useEffect(() => {
-        if (!hasRunning) return;
+        if (!live) return;
         setNowMs(Date.now());
         const id = setInterval(() => setNowMs(Date.now()), 1000);
         return () => clearInterval(id);
-      }, [hasRunning]);
+      }, [live, group?.groupId]);
+      if (!live) return null;
 
-      if (isTerminal || !hasRunning) return null;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const { lanes, targets, synthesizing } = group;
+      const count = status => lanes.filter(l => l.status === status).length;
+      const done = count('completed'), failed = count('failed'), cancelled = count('cancelled');
+      const status = [
+        synthesizing ? group.synthesisStartedAtMs === null ? tr('Waiting to combine results', 'Жду очереди на общий ответ')
+          : tr('Combining findings', 'Собираю общий ответ') : tr('Subtasks', 'Подзадачи'),
+        tr('Done ', 'Готово ') + done + '/' + lanes.length,
+        failed && tr('Failed ', 'Ошибок ') + failed,
+        cancelled && tr('Cancelled ', 'Отменено ') + cancelled,
+      ].filter(Boolean).join(' · ');
+      const duration = ms => formatDurationSec(Math.max(0, Math.floor(ms / 1000)));
+      // The visible timers show whole seconds. Don't flag 00:02 as above a 2.5 s goal.
+      const over = (ms, target) => Number.isFinite(ms) && Number.isFinite(target) && target > 0 && Math.floor(ms / 1000) * 1000 > target;
+      const goal = target => tr('Goal ', 'Цель ') + String(target / 1000).replace('.', tr('.', ',')) + tr(' s', ' с');
+      const total = nowMs - group.startedAtMs;
+      const synthesis = synthesizing && Number.isFinite(group.synthesisStartedAtMs) ? nowMs - group.synthesisStartedAtMs : null;
+      const delayed = over(total, targets?.research) ? tr('Total', 'Всего') + ' · ' + goal(targets.research)
+        : over(synthesis, targets?.synthesis) ? tr('Combining', 'Сводка') + ' ' + duration(synthesis) + ' · ' + goal(targets.synthesis) : '';
       return h('div', { className: 'dots-lanes-bar', role: 'region', 'aria-label': tpl(t('lanes.title'), { count: lanes.length }) },
-        h('div', { className: 'dots-card-head' },
-          h('button', {
-            type: 'button',
-            style: { border: 0, background: 'transparent', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12, color: 'var(--dsw-alias-label-primary)' },
-            'aria-expanded': !collapsed, onClick: () => setCollapsed(v => !v),
-          },
-            h('span', { className: 'dots-dot is-active' }),
-            h('span', { role: 'status' }, synthesizing
-              ? dotsText(t, 'Combining findings', 'Собираю общий ответ')
-              : tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
-            h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
-        !collapsed
-          ? lanes.map((lane, idx) => {
-              const isTerminalLane = lane.status === 'completed' || lane.status === 'failed' || lane.status === 'cancelled';
-              const isQueuedLane = lane.status === 'queued';
-              const endMs = isTerminalLane ? Number(lane.finishedAtMs || nowMs) : nowMs;
-              const elapsed = Number.isFinite(lane.elapsedMs) ? Math.max(0, Math.floor(lane.elapsedMs / 1000)) : isQueuedLane && !lane.startedAtMs
-                ? 0
-                : Math.max(0, Number(lane.elapsedSec) || Math.floor((endMs - Number(lane.startedAtMs || endMs)) / 1000));
-              const timing = Number.isFinite(lane.queueMs)
-                ? dotsText(t, 'In queue', 'В очереди') + ' ' + formatDurationSec(Math.floor(lane.queueMs / 1000)) +
-                  ' · ' + dotsText(t, 'Working', 'В работе') + ' ' + formatDurationSec(elapsed)
-                : undefined;
-              const statusKey = lane.status === 'completed'
-                ? 'completed'
-                : (lane.status === 'steered' ? 'steered' : (lane.status === 'failed' || lane.status === 'cancelled' ? 'failed' : 'running'));
-              const tone = statusKey === 'completed' ? 'success' : (statusKey === 'failed' ? 'error' : (statusKey === 'steered' ? 'accent' : (isQueuedLane ? 'neutral' : 'warn')));
-              return h('div', { key: lane.id || idx, className: 'dots-lane-row', title: timing },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
-                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${lane.index ?? idx + 1}.`),
-                  h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
-                  h(Badge, { tone }, (isQueuedLane || lane.status === 'cancelled' ? dotsActivityName(t, lane.status) : t(`lanes.${statusKey}`)) + ' · ' + formatDurationSec(elapsed))),
-                !isTerminalLane
-                  ? h('div', { className: 'dots-lane-actions' },
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-btn dots-btn-sm',
-                        style: { height: 22, padding: '0 7px', fontSize: 11 },
-                        onClick: () => onSteer?.(lane, lane.index ?? idx + 1),
-                      }, t('lanes.steer')),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-icon-btn dots-icon-btn-xs is-danger',
-                        title: t('lanes.cancel'),
-                        'aria-label': t('lanes.cancel'),
-                        onClick: () => void store.cancelLane(botId, lane.id),
-                      }, h(SmallIcon, { kind: 'close', size: 12 })))
-                  : null);
-            })
-          : null);
+        h('button', {
+          type: 'button', className: 'dots-lanes-summary', 'aria-expanded': !collapsed,
+          onClick: () => setCollapsed(v => !v),
+        },
+          h('span', { className: 'dots-dot is-active' }),
+          h('span', { role: 'status' }, status),
+          Number.isFinite(total) && h('span', { role: 'timer', 'aria-live': 'off', title: tr('Total time', 'Общее время') }, duration(total)),
+          h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 })),
+        delayed && h('span', { className: 'dots-lane-delay' }, tr('Taking longer than planned', 'Дольше плана') + ' · ' + delayed),
+        !collapsed && h('div', { className: 'dots-lanes-list' }, ...lanes.map((lane, idx) => {
+          const { terminal, waiting, queue, work } = dotsLaneTiming(lane, nowMs);
+          const title = (lane.index ?? idx + 1) + '. ' + (lane.label || lane.title || lane.id);
+          const key = !terminal && waiting ? 'queued' : lane.status;
+          const tone = { completed: 'success', failed: 'error', steered: 'accent', running: 'warn' }[key] || 'neutral';
+          const state = key === 'steered' ? t('lanes.steered') : dotsActivityName(t, key);
+          const time = waiting && !terminal ? queue : work;
+          const target = waiting ? targets?.queue : targets?.lane;
+          const waitLabel = queue === null ? '' : tr('In queue', 'В очереди') + ' ' + duration(queue);
+          const timing = [waitLabel, work !== null && tr('Working', 'В работе') + ' ' + duration(work)].filter(Boolean).join(' · ');
+          return h('div', { key: lane.id || idx, className: 'dots-lane-row', title: timing || undefined },
+            h('div', { className: 'dots-lane-body' },
+              h('span', { className: 'dots-lane-name', title }, title),
+              h(Badge, { tone }, state + (time !== null ? ' · ' + duration(time) : '')),
+              (!waiting || terminal) && queue >= 1000 && h('span', { className: 'dots-hint' }, waitLabel),
+              over(time, target) && h('span', { className: 'dots-lane-delay' }, goal(target))),
+            !terminal && h('div', { className: 'dots-lane-actions' },
+              h('button', {
+                type: 'button', className: 'dots-btn dots-btn-sm',
+                'aria-label': t('lanes.steer') + ' · ' + title,
+                onClick: () => onSteer?.(lane, lane.index ?? idx + 1),
+              }, t('lanes.steer')),
+              h('button', {
+                type: 'button', className: 'dots-icon-btn is-danger', title: t('lanes.cancel'),
+                'aria-label': t('lanes.cancel') + ' · ' + title,
+                onClick: () => void store.cancelLane(botId, lane.id),
+              }, h(SmallIcon, { kind: 'close', size: 14 }))));
+        })));
+    }
+
+    function dotsMoveBetweenButtons(event, selector, select = false) {
+      const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
+      if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      const buttons = [...event.currentTarget.querySelectorAll(selector)].filter(el => !el.disabled);
+      const index = buttons.indexOf(event.target);
+      if (index < 0) return;
+      event.preventDefault();
+      const direction = ['ArrowUp', 'ArrowLeft'].includes(event.key) ? -1 : 1;
+      const next = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1)
+        : buttons[(index + direction + buttons.length) % buttons.length];
+      next.focus();
+      if (select) next.click();
     }
 
     function BotChatCanvas({ bot, store, snap, t }) {
@@ -16975,7 +17091,7 @@ function DotsPerformanceSettings({ store, t }) {
       const [dragActive, setDragActive] = useState(false);
       const [moreOpen, setMoreOpen] = useState(false);
       const [switcherOpen, setSwitcherOpen] = useState(false);
-      const [startersOpen, setStartersOpen] = useState(false);
+      const examplesRef = useRef(null);
       const [dictState, setDictState] = useState({ phase: 'idle', seconds: 0, level: 0 });
       const [selectionReply, setSelectionReply] = useState(null);
       const [highlightedMsgId, setHighlightedMsgId] = useState(null);
@@ -16998,7 +17114,8 @@ function DotsPerformanceSettings({ store, t }) {
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
-      const tryGuide = className => !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle'
+      const guideAvailable = !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle';
+      const tryGuide = className => guideAvailable
         ? h('button', {
             type: 'button', className: className + ' dots-open-try',
             onClick: () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); },
@@ -17022,7 +17139,6 @@ function DotsPerformanceSettings({ store, t }) {
         setTransfer(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
-        setStartersOpen(false);
         setSelectionReply(null);
         setHighlightedMsgId(null);
         clearTimeout(highlightTimerRef.current);
@@ -17047,8 +17163,12 @@ function DotsPerformanceSettings({ store, t }) {
         clearTimeout(highlightTimerRef.current);
       }, []);
 
-      useDismissibleLayer(switcherOpen, switcherRef, () => setSwitcherOpen(false));
-      useDismissibleLayer(moreOpen, moreRef, () => setMoreOpen(false));
+      const dismissPopover = (event, anchor, close) => {
+        if (event?.key === 'Escape') anchor.current?.querySelector('button')?.focus();
+        close(false);
+      };
+      useDismissibleLayer(switcherOpen, switcherRef, event => dismissPopover(event, switcherRef, setSwitcherOpen));
+      useDismissibleLayer(moreOpen, moreRef, event => dismissPopover(event, moreRef, setMoreOpen));
 
       const detail = snap.botDetailsById[bot.id] ?? null;
       const manifest = detail?.manifest ?? bot;
@@ -17058,12 +17178,7 @@ function DotsPerformanceSettings({ store, t }) {
       const isRunning = Boolean(snap.runningBotIds[bot.id]);
       const activity = snap.botActivityByBot[bot.id] ?? null;
       const activeLaneGroup = snap.activeLanesByBot?.[bot.id] ?? null;
-      const hasActiveLanes = Boolean(
-        activeLaneGroup
-        && !['completed', 'cancelled', 'failed'].includes(activeLaneGroup.status)
-        && Array.isArray(activeLaneGroup.lanes)
-        && (activeLaneGroup.synthesizing || activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued')),
-      );
+      const hasActiveLanes = dotsLiveGroup(activeLaneGroup);
       const replyTarget = snap.replyTargetByBot?.[bot.id] ?? null;
       const pinnedMessageId = snap.pinnedMessageIdByBot?.[bot.id] ?? null;
 
@@ -17312,14 +17427,15 @@ function DotsPerformanceSettings({ store, t }) {
       };
 
       // Chronological timeline (oldest top -> newest bottom!), deduplicating deliveries already linked to chat messages
+      const chatRows = snap.chatMessagesByBot[bot.id];
       const messagesById = useMemo(() => {
         const map = new Map();
-        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        const msgs = chatRows ?? [];
         for (const m of msgs) {
           if (m?.id) map.set(m.id, m);
         }
         return map;
-      }, [snap.chatMessagesByBot, bot.id]);
+      }, [chatRows, bot.id]);
       const submittedSurfaces = useMemo(() => {
         const map = new Map();
         for (const msg of messagesById.values()) {
@@ -17347,7 +17463,7 @@ function DotsPerformanceSettings({ store, t }) {
       );
 
       const timelineItems = useMemo(() => {
-        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        const msgs = chatRows ?? [];
         const linkedEnvelopeIds = new Set(msgs.map(m => m.envelopeId).filter(Boolean));
         const deliveries = (snap.deliveries ?? []).filter(d => d.botId === bot.id && !linkedEnvelopeIds.has(d.id));
         const merged = [
@@ -17355,7 +17471,7 @@ function DotsPerformanceSettings({ store, t }) {
           ...deliveries.map(d => ({ kind: 'delivery', id: d.id, ts: d.createdAt, data: d })),
         ];
         return merged.sort((a, b) => String(a.ts ?? '').localeCompare(String(b.ts ?? '')));
-      }, [snap.chatMessagesByBot, snap.deliveries, bot.id]);
+      }, [chatRows, snap.deliveries, bot.id]);
 
       const updateSelectionReply = () => {
         if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
@@ -17501,7 +17617,6 @@ function DotsPerformanceSettings({ store, t }) {
         followsLatest.current = true;
         setShowLatest(false);
         setSelectionReply(null);
-        setStartersOpen(false);
         try {
           await store.triggerBot(sendBotId, {
             promptOverride: text,
@@ -17547,10 +17662,165 @@ function DotsPerformanceSettings({ store, t }) {
         });
       };
 
-      const canSend = Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
+      const examplesOpen = !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
+        dictState.phase === 'idle' && promptText === '/' && typeof dotsSurfaceExamples === 'function';
+      const canSend = !examplesOpen && Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
 
-      // Group timeline with subtle day dividers
-      let lastDayKey = '';
+      // Composer input, dictation and worker heartbeats don't change the transcript.
+      // Keep mounted controls and their drafts live while reusing unchanged elements.
+      const zone = snap.settings?.defaultTimezone;
+      const todayKey = dotsCivilMinute(Date.now(), zone).slice(0, 10);
+      const renderedHistory = useMemo(() => {
+        let lastDayKey = '';
+        return timelineItems.map(item => {
+          const dayLabel = dayBucketLabel(item.ts, t, zone, Date.now(), todayKey);
+          const showDay = dayLabel && dayLabel !== lastDayKey;
+          if (showDay) lastDayKey = dayLabel;
+
+          let bodyEl = null;
+          if (item.kind === 'chat' && item.data.metadata?.factory) {
+            bodyEl = h('div', { className:'dots-msg-row is-left', 'data-message-id':item.data.id },
+              h('div', { className:'dots-msg-bubble is-bot' }, h(FactoryProposal, {message:item.data,store,t})));
+          } else if (item.kind === 'call_summary') {
+            const m = item.data;
+            const meta = m.callMeta ?? {};
+            const dur = formatDurationSec(meta.durationSec ?? 0);
+            bodyEl = h('div', { className: 'dots-msg-row is-right' },
+              h('div', { className: 'dots-call-summary-wrap' },
+              h('button', {
+                type: 'button',
+                className: 'dots-call-summary-card',
+                onClick: () => void store.openCallDetail(m.callId || meta.callId),
+              },
+                h('div', { className: 'dots-call-summary-head' },
+                  h('span', { className: 'dots-call-summary-meta' },
+                    h(SmallIcon, { kind: 'phone', size: 13 }),
+                    h('span', null, `${dur} · ${t('panel.callLabel')}`)),
+                  h(SmallIcon, { kind: 'chevron-right', size: 13 })),
+                h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)),
+              typeof DotsVoiceFollowup === 'function' && h(DotsVoiceFollowup, {
+                store, t, message: m, onDraft: text => {
+                  if (activeBotIdRef.current !== bot.id) return;
+                  setPromptText(prev => prev.trim() ? prev + '\n' + text : text);
+                  inputRef.current?.focus?.();
+                },
+              })));
+          } else if (item.kind === 'chat') {
+            const m = item.data;
+            const isUser = m.role === 'user';
+            const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
+            const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
+              !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
+              m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
+            const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
+            const storedReply = normalizeStoredReplyTo(m);
+            const canReply = !m.optimistic
+              && Boolean(m.id)
+              && (m.role === 'user' || m.role === 'assistant')
+              && String(m.text ?? '').trim().length > 0;
+            const canPin = isPinnableChatMessage(m);
+            const isPinned = Boolean(canPin && pinnedMessageId && pinnedMessageId === m.id);
+            const isHighlighted = Boolean(m.id && highlightedMsgId === m.id);
+            const pinBtnLabel = isPinned
+              ? t('pin.unpinMessage')
+              : (pinnedMessageId ? t('pin.replaceMessage') : t('pin.pinMessage'));
+            const replyActionEl = (canReply || canPin)
+              ? h('div', { className: 'dots-msg-actions' },
+                  canReply
+                    ? h('button', {
+                        type: 'button',
+                        className: 'dots-msg-reply-btn',
+                        title: t('reply.action'),
+                        'aria-label': t('reply.action'),
+                        onClick: () => {
+                          store.setReplyTarget?.(bot.id, {
+                            messageId: m.id,
+                            role: m.role,
+                            quote: buildFullMessageReplyQuote(m.text, REPLY_QUOTE_MAX_UNITS),
+                            isSelection: false,
+                          });
+                          setSelectionReply(null);
+                          setTimeout(() => inputRef.current?.focus?.(), 0);
+                        },
+                      }, h(SmallIcon, { kind: 'reply', size: 14 }))
+                    : null,
+                  canPin
+                    ? h('button', {
+                        type: 'button',
+                        className: `dots-msg-pin-btn${isPinned ? ' is-pinned' : ''}`,
+                        title: pinBtnLabel,
+                        'aria-label': pinBtnLabel,
+                        'aria-pressed': isPinned,
+                        onClick: () => {
+                          if (isPinned) store.unpinMessage?.(bot.id);
+                          else store.pinMessage?.(bot.id, m.id);
+                        },
+                      }, h(SmallIcon, { kind: 'pin', size: 13 }))
+                    : null)
+              : null;
+            const bubbleEl = h('div', { className: `dots-msg-bubble${isUser ? ' is-user' : ' is-bot'}${isAck ? ' is-ack' : ''}` },
+              storedReply
+                ? h(MessageReplyQuote, {
+                    replyTo: storedReply,
+                    botName: displayName,
+                    t,
+                    onJump: jumpToMessage,
+                  })
+                : null,
+              msgAtts.length > 0
+                ? h('div', { className: 'dots-bubble-attachments' },
+                    ...msgAtts.map((att, ai) => {
+                      if (PHOTO_TYPES.includes(attachmentType(att))) {
+                        return h(ChatPhoto, { key: att.id || ai, attachment: att, botId: bot.id, store, t });
+                      }
+                      return h(Badge, { key: att.id || ai, tone: 'neutral' },
+                        h(SmallIcon, { kind: 'paperclip', size: 11 }),
+                        att.name || dotsText(t, 'File', 'Файл'));
+                    }))
+                : null,
+              m.text && !surface?.summaryOnly
+                ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
+                    ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                      : isUser ? h(ChatQuestion, { text: m.text, t }) : h(ChatAnswer, { text: m.text, store, t, botId: bot.id }))
+                : null,
+              surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
+                surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
+              }) : null,
+              isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
+                ? tryGuide('dots-suggestion-chip') : null,
+              h('div', { className: 'dots-msg-foot' },
+                m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
+                isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
+                m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
+                !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
+                h('span', null, formatShortTime(m.createdAt, snap.settings?.defaultTimezone))));
+
+            bodyEl = h('div', {
+              className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
+              'data-message-id': m.id || undefined,
+              'data-message-role': m.role || undefined,
+              'data-pinned': isPinned ? 'true' : undefined,
+            },
+              h('div', { className: 'dots-msg-wrap' },
+                isUser ? replyActionEl : bubbleEl,
+                isUser ? bubbleEl : replyActionEl));
+          } else {
+            const env = item.data;
+            bodyEl = h('div', { className: 'dots-msg-row is-left' },
+              h('div', { className: 'dots-msg-bubble is-bot is-proactive' },
+                h(ChatAnswer, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
+                h('div', { className: 'dots-msg-foot' },
+                  h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
+                  h('span', null, formatShortTime(env.createdAt, snap.settings?.defaultTimezone))),
+                h(DeliveryReactionBar, { envelope: env, store, t })));
+          }
+
+          return h(Fragment, { key: item.id },
+            showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, dayLabel)) : null,
+            bodyEl);
+        });
+      }, [timelineItems, submittedSurfaces, bot.id, displayName, pinnedMessageId, highlightedMsgId,
+        isPrime, guideAvailable, store, t, zone, todayKey]);
 
       return h('div', {
         ref: canvasRef,
@@ -17635,7 +17905,11 @@ function DotsPerformanceSettings({ store, t }) {
               onClick: startCall,
             }, h(SmallIcon, { kind: 'phone', size: 16 })),
 
-            h('div', { ref: moreRef, className: 'dots-popover-anchor' },
+            h('div', { ref: moreRef, className: 'dots-popover-anchor',
+              onBlur: e => {
+                if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setMoreOpen(false);
+              },
+            },
               h('button', {
                 type: 'button',
                 className: 'dots-bare-icon',
@@ -17644,40 +17918,36 @@ function DotsPerformanceSettings({ store, t }) {
                 onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); },
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
-                ? h('div', { className: 'dots-popover dots-menu-pop' },
+                ? h('div', {
+                    className: 'dots-popover dots-menu-pop', role: 'group', 'aria-label': t('panel.moreActions'),
+                    onKeyDown: e => dotsMoveBetweenButtons(e, 'button'),
+                  },
+                    h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
+                    }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
                       onClick: () => openTransfer(),
                     }, h(SmallIcon, { kind: 'send', size: 14 }), dotsText(t, 'Transfer discussion', 'Перенести диалог')),
                     h('button', {
-                      type: 'button', className: 'dots-menu-item',
-                      onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
-                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
-                    tryGuide('dots-menu-item'),
+                      type: 'button', className: 'dots-menu-item', disabled: isRunning || isPaused,
+                      onClick: () => { setMoreOpen(false); void store.triggerBot(bot.id, { dryRun: true }).catch(() => {}); },
+                    }, h(SmallIcon, { kind: 'play', size: 14 }), t('actions.dryRun')),
                     !isPaused ? h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
                     }, h(SmallIcon, { kind: 'pause', size: 14 }), dotsText(t, 'Pause this bot', 'Приостановить бота')) : null,
+                    h('div', { className: 'dots-menu-sep' }),
                     h('button', {
-                      type: 'button',
-                      className: 'dots-menu-item',
-                      onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
-                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize')),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-menu-item',
-                      disabled: isRunning,
-                      onClick: () => { setMoreOpen(false); void store.triggerBot(bot.id, { dryRun: true }).catch(() => {}); },
-                    }, h(SmallIcon, { kind: 'play', size: 14 }), t('actions.dryRun')),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-menu-item',
+                      type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
-                    isPrime && timelineItems.length > 0 ? h('button', {
+                    tryGuide('dots-menu-item'),
+                    h('button', {
                       type: 'button', className: 'dots-menu-item',
-                      onClick: () => { setMoreOpen(false); setStartersOpen(v => !v); },
-                    }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')) : null,
+                      onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
+                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
                     h('div', { className: 'dots-menu-sep' }),
                     h('button', {
                       type: 'button',
@@ -17735,156 +18005,10 @@ function DotsPerformanceSettings({ store, t }) {
                             key: i,
                             type: 'button',
                             className: 'dots-suggestion-chip',
-                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
+                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); inputRef.current?.focus?.(); },
                           }, sug)))
                     : null)
-              : timelineItems.map((item) => {
-                  const dayLabel = dayBucketLabel(item.ts, t, snap.settings?.defaultTimezone);
-                  const showDay = dayLabel && dayLabel !== lastDayKey;
-                  if (showDay) lastDayKey = dayLabel;
-
-                  let bodyEl = null;
-                  if (item.kind === 'chat' && item.data.metadata?.factory) {
-                    bodyEl = h('div', { className:'dots-msg-row is-left', 'data-message-id':item.data.id },
-                      h('div', { className:'dots-msg-bubble is-bot' }, h(FactoryProposal, {message:item.data,store,t})));
-                  } else if (item.kind === 'call_summary') {
-                    const m = item.data;
-                    const meta = m.callMeta ?? {};
-                    const dur = formatDurationSec(meta.durationSec ?? 0);
-                    bodyEl = h('div', { className: 'dots-msg-row is-right' },
-                      h('div', { className: 'dots-call-summary-wrap' },
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-call-summary-card',
-                        onClick: () => void store.openCallDetail(m.callId || meta.callId),
-                      },
-                        h('div', { className: 'dots-call-summary-head' },
-                          h('span', { className: 'dots-call-summary-meta' },
-                            h(SmallIcon, { kind: 'phone', size: 13 }),
-                            h('span', null, `${dur} · ${t('panel.callLabel')}`)),
-                          h(SmallIcon, { kind: 'chevron-right', size: 13 })),
-                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)),
-                      typeof DotsVoiceFollowup === 'function' && h(DotsVoiceFollowup, {
-                        store, t, message: m, onDraft: text => {
-                          if (activeBotIdRef.current !== bot.id) return;
-                          setPromptText(prev => prev.trim() ? prev + '\n' + text : text);
-                          inputRef.current?.focus?.();
-                        },
-                      })));
-                  } else if (item.kind === 'chat') {
-                    const m = item.data;
-                    const isUser = m.role === 'user';
-                    const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
-                    const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
-                      !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
-                      m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
-                    const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
-                    const storedReply = normalizeStoredReplyTo(m);
-                    const canReply = !m.optimistic
-                      && Boolean(m.id)
-                      && (m.role === 'user' || m.role === 'assistant')
-                      && String(m.text ?? '').trim().length > 0;
-                    const canPin = isPinnableChatMessage(m);
-                    const isPinned = Boolean(canPin && pinnedMessageId && pinnedMessageId === m.id);
-                    const isHighlighted = Boolean(m.id && highlightedMsgId === m.id);
-                    const pinBtnLabel = isPinned
-                      ? t('pin.unpinMessage')
-                      : (pinnedMessageId ? t('pin.replaceMessage') : t('pin.pinMessage'));
-                    const replyActionEl = (canReply || canPin)
-                      ? h('div', { className: 'dots-msg-actions' },
-                          canReply
-                            ? h('button', {
-                                type: 'button',
-                                className: 'dots-msg-reply-btn',
-                                title: t('reply.action'),
-                                'aria-label': t('reply.action'),
-                                onClick: () => {
-                                  store.setReplyTarget?.(bot.id, {
-                                    messageId: m.id,
-                                    role: m.role,
-                                    quote: buildFullMessageReplyQuote(m.text, REPLY_QUOTE_MAX_UNITS),
-                                    isSelection: false,
-                                  });
-                                  setSelectionReply(null);
-                                  setTimeout(() => inputRef.current?.focus?.(), 0);
-                                },
-                              }, h(SmallIcon, { kind: 'reply', size: 14 }))
-                            : null,
-                          canPin
-                            ? h('button', {
-                                type: 'button',
-                                className: `dots-msg-pin-btn${isPinned ? ' is-pinned' : ''}`,
-                                title: pinBtnLabel,
-                                'aria-label': pinBtnLabel,
-                                'aria-pressed': isPinned,
-                                onClick: () => {
-                                  if (isPinned) store.unpinMessage?.(bot.id);
-                                  else store.pinMessage?.(bot.id, m.id);
-                                },
-                              }, h(SmallIcon, { kind: 'pin', size: 13 }))
-                            : null)
-                      : null;
-                    const bubbleEl = h('div', { className: `dots-msg-bubble${isUser ? ' is-user' : ' is-bot'}${isAck ? ' is-ack' : ''}` },
-                      storedReply
-                        ? h(MessageReplyQuote, {
-                            replyTo: storedReply,
-                            botName: displayName,
-                            t,
-                            onJump: jumpToMessage,
-                          })
-                        : null,
-                      msgAtts.length > 0
-                        ? h('div', { className: 'dots-bubble-attachments' },
-                            ...msgAtts.map((att, ai) => {
-                              if (PHOTO_TYPES.includes(attachmentType(att))) {
-                                return h(ChatPhoto, { key: att.id || ai, attachment: att, botId: bot.id, store, t });
-                              }
-                              return h(Badge, { key: att.id || ai, tone: 'neutral' },
-                                h(SmallIcon, { kind: 'paperclip', size: 11 }),
-                                att.name || dotsText(t, 'File', 'Файл'));
-                            }))
-                        : null,
-                      m.text && !surface?.summaryOnly
-                        ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                            ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
-                              : isUser ? h(SettingsMarkdown, { text: m.text, t }) : h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
-                        : null,
-                      surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
-                        surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
-                      }) : null,
-                      isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
-                        ? tryGuide('dots-suggestion-chip') : null,
-                      h('div', { className: 'dots-msg-foot' },
-                        m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
-                        isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
-                        m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
-                        !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
-                        h('span', null, formatShortTime(m.createdAt, snap.settings?.defaultTimezone))));
-
-                    bodyEl = h('div', {
-                      className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
-                      'data-message-id': m.id || undefined,
-                      'data-message-role': m.role || undefined,
-                      'data-pinned': isPinned ? 'true' : undefined,
-                    },
-                      h('div', { className: 'dots-msg-wrap' },
-                        isUser ? replyActionEl : bubbleEl,
-                        isUser ? bubbleEl : replyActionEl));
-                  } else {
-                    const env = item.data;
-                    bodyEl = h('div', { className: 'dots-msg-row is-left' },
-                      h('div', { className: 'dots-msg-bubble is-bot is-proactive' },
-                        h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
-                        h('div', { className: 'dots-msg-foot' },
-                          h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
-                          h('span', null, formatShortTime(env.createdAt, snap.settings?.defaultTimezone))),
-                        h(DeliveryReactionBar, { envelope: env, store, t })));
-                  }
-
-                  return h(Fragment, { key: item.id },
-                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, dayLabel)) : null,
-                    bodyEl);
-                }))),
+              : renderedHistory)),
 
         selectionReply
           ? h('div', {
@@ -17957,27 +18081,23 @@ function DotsPerformanceSettings({ store, t }) {
               : null,
 
             // Inserting an example only edits the composer. Never replace an existing draft.
-            !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
-              (promptText === '/' || (startersOpen && !promptText)) && typeof dotsSurfaceExamples === 'function'
-              ? h('div', { className: 'dots-starters-pop', role: 'group', 'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки') },
-                  ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
-                    type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
-                    title: code, onClick: () => {
-                      setPromptText(previous => !previous || previous === '/' ? code : previous);
-                      setStartersOpen(false);
-                      inputRef.current?.focus?.();
-                    },
-                  }, h('code', null, code.split(' ')[0]), ' ', title)))
-              : null,
-            startersOpen
-              ? h('div', { className: 'dots-starters-pop' },
-                  ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
-                    h('button', {
-                      key: i,
-                      type: 'button',
-                      className: 'dots-suggestion-chip',
-                      onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
-                    }, sug)))
+            examplesOpen
+              ? h('div', {
+                  className: 'dots-starters-pop', ref: examplesRef, role: 'group',
+                  'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки'),
+                  onKeyDown: e => {
+                    if (e.key !== 'Escape') return dotsMoveBetweenButtons(e, 'button');
+                    e.preventDefault();
+                    setPromptText('');
+                    inputRef.current?.focus();
+                  },
+                }, ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
+                  type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
+                  title: code, onClick: () => {
+                    setPromptText(previous => previous === '/' ? code : previous);
+                    inputRef.current?.focus?.();
+                  },
+                }, h('code', null, code.split(' ')[0]), ' ', title)))
               : null,
 
             (stagedAttachments.length > 0 || uploadingCount > 0)
@@ -18036,6 +18156,8 @@ function DotsPerformanceSettings({ store, t }) {
                 ref: inputRef,
                 rows: 1,
                 className: 'dots-composer-input',
+                'aria-description': examplesOpen ? dotsText(t, 'Use the arrow keys to choose a card. Escape closes the list.',
+                  'Выберите карточку стрелками. Escape закроет список.') : undefined,
                 'aria-label': tpl(t('panel.sendPlaceholder'), { name: displayName }),
                 placeholder: dictState.phase === 'recording'
                   ? t('dictation.listening')
@@ -18045,6 +18167,13 @@ function DotsPerformanceSettings({ store, t }) {
                 onChange: e => setPromptText(e.target.value),
                 onPaste: handlePaste,
                 onKeyDown: (e) => {
+                  if (e.isComposing || e.nativeEvent?.isComposing) return;
+                  if (examplesOpen && !e.shiftKey && ['Enter', 'ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) {
+                    e.preventDefault();
+                    if (e.key === 'Escape') setPromptText('');
+                    else examplesRef.current?.querySelector(e.key === 'ArrowUp' ? 'button:last-child' : 'button')?.focus();
+                    return;
+                  }
                   if (e.key === 'Escape') {
                     if (selectionReply) {
                       e.preventDefault();
@@ -18057,7 +18186,7 @@ function DotsPerformanceSettings({ store, t }) {
                       return;
                     }
                   }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
+                  if (e.key === 'Enter' && !e.shiftKey && (promptText.trim() || stagedAttachments.length > 0)) {
                     e.preventDefault();
                     void sendPrompt(null, false);
                   }
@@ -18785,7 +18914,8 @@ function DotsPerformanceSettings({ store, t }) {
         h('div', { className: 'dots-profile-hero' },
           h(BotMascotAvatar, { bot: manifest, size: 74 }),
           h('h3', { className: 'dots-profile-name' }, displayName),
-          h('div', { className: 'dots-profile-pills', role: 'tablist' },
+          h('div', { className: 'dots-profile-pills', role: 'tablist', 'aria-label': displayName,
+            onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
             ...[
               { id: 'activity', label: t('panel.profileTabActivity') },
               { id: 'memory', label: t('panel.profileTabMemory') },
@@ -18794,7 +18924,7 @@ function DotsPerformanceSettings({ store, t }) {
               key: tab.id,
               type: 'button',
               role: 'tab',
-              'aria-selected': snap.profileTab === tab.id,
+              'aria-selected': snap.profileTab === tab.id, tabIndex: snap.profileTab === tab.id ? 0 : -1,
               className: `dots-profile-pill${snap.profileTab === tab.id ? ' is-active' : ''}`,
               onClick: () => store.setProfileTab(tab.id),
             }, tab.label)))),
@@ -20278,42 +20408,63 @@ function DotsPerformanceSettings({ store, t }) {
     // Match residual PCM playback after browser echo cancellation. This is a
     // conservative veto, not an acoustic echo canceller. Keep Web Speech on
     // the amplitude + transcript path because it exposes no reference PCM.
+    const CALL_AUDIO_AHEAD_SEC = 180;
+
     class CallPlaybackReference {
       constructor() {
-        this.segments = [];
+        // Index by audio graph time. A fast provider can queue thousands of
+        // small packets before the first reaches the speakers. Keep one
+        // 16 kHz copy, independent of packet count and native output rate.
+        this.pages = new Map();
         this.history = new Float32Array(5120); // 320 ms at 16 kHz
       }
 
+      _trim(now) {
+        const first = Math.floor(now - this.history.length / 16000);
+        for (const second of this.pages.keys()) {
+          if (second >= first) break;
+          this.pages.delete(second);
+        }
+      }
+
       schedule(samples, rate, start, now = 0) {
-        const from = now - this.history.length / 16000;
-        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
-        // Muted calls can schedule a lot of audio without a single mic callback.
-        if (this.segments.length >= 256 || start > now + 30) return;
-        this.segments.push({ samples, rate, start, end: start + samples.length / rate });
+        if (!samples.length || !Number.isFinite(rate) || rate <= 0 || !Number.isFinite(start)) return;
+        this._trim(now);
+        const first = Math.max(Math.round(start * 16000), Math.floor(now * 16000) - this.history.length);
+        const end = Math.round(Math.min(start + samples.length / rate, now + CALL_AUDIO_AHEAD_SEC) * 16000);
+        for (let tick = first; tick < end;) {
+          const second = Math.floor(tick / 16000);
+          let page = this.pages.get(second);
+          if (!page) this.pages.set(second, page = new Float32Array(16000));
+          const stop = Math.min(end, (second + 1) * 16000);
+          for (; tick < stop; tick++) {
+            const at = Math.max(0, (tick / 16000 - start) * rate);
+            const left = Math.floor(at), x = samples[left] || 0;
+            page[tick - second * 16000] = x + ((samples[left + 1] ?? x) - x) * (at - left);
+          }
+        }
       }
 
       clear() {
-        this.segments.length = 0;
+        this.pages.clear();
         this.history.fill(0);
       }
 
       matches(frame, now) {
-        if (!this.segments.length || !Number.isFinite(now)) return false;
+        if (!this.pages.size || !Number.isFinite(now)) return false;
+        this._trim(now);
+        if (!this.pages.size || computeRms(frame) < 0.009) return false;
         const window = this.history;
-        const from = now - window.length / 16000;
-        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
-        if (!this.segments.length || computeRms(frame) < 0.009) return false;
+        const end = Math.round(now * 16000);
+        const from = end - window.length;
         window.fill(0);
-        // Recreate only the small, currently audible part of the output.
-        for (const { samples, rate, start, end } of this.segments) {
-          if (start >= now) break;
-          const begin = Math.max(0, Math.ceil((start - from) * 16000));
-          const finish = Math.min(window.length, Math.ceil((end - from) * 16000));
-          for (let i = begin; i < finish; i++) {
-            const at = Math.max(0, (from - start + i / 16000) * rate);
-            const left = Math.floor(at), x = samples[left] || 0;
-            window[i] = x + ((samples[left + 1] ?? x) - x) * (at - left);
-          }
+        for (let tick = from; tick < end;) {
+          const second = Math.floor(tick / 16000);
+          const base = second * 16000;
+          const stop = Math.min(end, base + 16000);
+          const page = this.pages.get(second);
+          if (page) window.set(page.subarray(tick - base, stop - base), tick - from);
+          tick = stop;
         }
         // Screen candidate delays cheaply, then check the full frame. Even
         // a strong match must leave little residual energy. Independent
@@ -20360,13 +20511,17 @@ function DotsPerformanceSettings({ store, t }) {
      * 120 ms two-tone amendment chime (440 Hz -> 554 Hz @ -20 dBFS), and deterministic Web Speech fallback.
      */
     class CallPlaybackEngine {
-      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onVoiceOutput = () => {}, onLevel = () => {} } = {}) {
+      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onVoiceOutput = () => {}, onPlaybackIssue = () => {}, onLevel = () => {} } = {}) {
         this.env = env;
-        this.audioContext = audioContext;
+        this.audioContext = null;
         this._ownsContext = false;
         this.onSpeakingChange = onSpeakingChange;
         this.onVoiceResult = onVoiceResult;
         this.onVoiceOutput = onVoiceOutput;
+        this.onPlaybackIssue = onPlaybackIssue;
+        this._graphTimer = null;
+        this._lastPacket = -1;
+        this._stalledTurn = null;
         this._outputTimer = null;
         this._output = null;
         this.onLevel = onLevel;
@@ -20392,6 +20547,7 @@ function DotsPerformanceSettings({ store, t }) {
         this._clockMode = null;
         this._lastPlayedTurnId = null;
 
+        if (audioContext) this.attachContext(audioContext);
         if (this.env.speechSynthesis && typeof this.env.speechSynthesis.addEventListener === 'function') {
           this._voicesListener = () => {
             if (this._waitingForVoices.length && this._getSpeechVoices().length) this._releaseSpeechQueue();
@@ -20563,6 +20719,47 @@ function DotsPerformanceSettings({ store, t }) {
         try { this.onSpeakingChange(flag, endedTurnId, meta); } catch {}
       }
 
+      acceptsPacket(chunk) {
+        const epoch = Number.isSafeInteger(chunk?.voiceEpoch) ? chunk.voiceEpoch : 0;
+        if (epoch !== this._voiceEpoch) return epoch > this._voiceEpoch;
+        if (this._stalledTurn && chunk.turnId === this._stalledTurn) return false;
+        return !Number.isSafeInteger(chunk.playbackSeq) || chunk.playbackSeq > this._lastPacket;
+      }
+
+      _failPlayback(turnId) {
+        if (this._stalledTurn === turnId && turnId) return;
+        this._stalledTurn = turnId;
+        this._reportOutput(this._output?.playbackSeq, true);
+        this.stopImmediate();
+        // A suspended graph cannot execute a fade. Never leave buffered
+        // speech queued for the next resume or the next device.
+        this._flushPendingFadeStop();
+        try { this.onPlaybackIssue({ turnId, voiceEpoch:this._voiceEpoch, playbackSeq:this._lastPacket }); } catch {}
+      }
+
+      _watchGraph(ctx) {
+        if (this._graphTimer != null || typeof setTimeout !== 'function') return;
+        const generation = this._playbackGen;
+        let graphTime = ctx.currentTime, advancedAt = callMonotonicMs();
+        const check = () => {
+          if (generation !== this._playbackGen || ctx !== this.audioContext) return;
+          this._graphTimer = null;
+          if (!this.activeSources.size) return;
+          const current = ctx.currentTime, now = callMonotonicMs();
+          if (current > graphTime) { graphTime = current; advancedAt = now; }
+          // Check actual graph progress, never the gap between packets.
+          // New packets must not reset a stuck device's deadline.
+          if (ctx.state === 'closed' || now - advancedAt >= 3000 || current > this.nextPlayTime + 2) {
+            this._failPlayback(this._lastPlayedTurnId);
+            return;
+          }
+          this._graphTimer = setTimeout(check, 500);
+          this._graphTimer?.unref?.();
+        };
+        this._graphTimer = setTimeout(check, 500);
+        this._graphTimer?.unref?.();
+      }
+
       enqueueChunk(chunk, voicesWaited = false) {
         if (!chunk || typeof chunk !== 'object') return;
         const {
@@ -20583,7 +20780,7 @@ function DotsPerformanceSettings({ store, t }) {
         } = chunk;
         const rawPcmBase64 = pcm16Base64 ?? audioBase64 ?? null;
         const epoch = Number.isSafeInteger(chunk.voiceEpoch) ? chunk.voiceEpoch : 0;
-        if (epoch < this._voiceEpoch) return;
+        if (epoch < this._voiceEpoch || (!voicesWaited && !this.acceptsPacket(chunk))) return;
         if (epoch > this._voiceEpoch) {
           if (this._voiceEpoch >= 0) {
             const next = this._output;
@@ -20591,10 +20788,13 @@ function DotsPerformanceSettings({ store, t }) {
             if (next?.turnId === turnId && next.receivedMs == null) this._output = next;
           }
           this._voiceEpoch = epoch;
+          this._lastPacket = -1;
+          this._stalledTurn = null;
           this._speechVoice = null;
           this._speechLang = null;
         }
 
+        if (!voicesWaited && Number.isSafeInteger(chunk.playbackSeq)) this._lastPacket = chunk.playbackSeq;
         const measure = this._output;
         if (measure && measure.turnId === turnId && !chunk.visual && !chunk.isAmendment &&
             chunk.measureOutput === true && measure.receivedMs == null) {
@@ -20686,7 +20886,7 @@ function DotsPerformanceSettings({ store, t }) {
 
         if (!rawPcmBase64) return;
         const ctx = this.ensureContext();
-        if (!ctx || !this.masterGain) return this._reportOutput(chunk.playbackSeq, true);
+        if (!ctx || !this.masterGain || ctx.state === 'closed') return this._failPlayback(turnId);
 
         // Immediately stop any fading sources from a prior barge-in so old audio NEVER overlaps new PCM!
         this._flushPendingFadeStop();
@@ -20700,6 +20900,9 @@ function DotsPerformanceSettings({ store, t }) {
         if (!samples.length) return this._reportOutput(chunk.playbackSeq, true);
 
         const rate = Number(sampleRate) || 24000;
+        if (this.activeSources.size >= 8192 || Math.max(0, this.nextPlayTime - now) + samples.length / rate > CALL_AUDIO_AHEAD_SEC) {
+          return this._failPlayback(turnId);
+        }
         const audioBuf = ctx.createBuffer(1, samples.length, rate);
         audioBuf.getChannelData(0).set(samples);
 
@@ -20738,6 +20941,8 @@ function DotsPerformanceSettings({ store, t }) {
           // A short packet can finish before the first graph poll.
           if (chunk.measureOutput && ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(chunk.playbackSeq);
           if (this.activeSources.size === 0 && this._pendingUtterances.size === 0) {
+            clearTimeout(this._graphTimer);
+            this._graphTimer = null;
             const finished = this.clock.turnId ?? this._lastPlayedTurnId;
             this.lastDrain = this.clock.computeSpokenAt(Infinity);
             this.nextPlayTime = 0;
@@ -20745,7 +20950,8 @@ function DotsPerformanceSettings({ store, t }) {
             this._setSpeaking(false, finished, { interrupted: false });
           }
         };
-        source.start(startAt);
+        try { source.start(startAt); } catch { this._failPlayback(turnId); return; }
+        this._watchGraph(ctx);
         if (chunk.measureOutput) this._observePcmStart(ctx, startAt, chunk.playbackSeq);
       }
 
@@ -20761,6 +20967,8 @@ function DotsPerformanceSettings({ store, t }) {
           : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
         this.echo.clear();
+        clearTimeout(this._graphTimer);
+        this._graphTimer = null;
         clearTimeout(this._outputTimer);
         this._output = null;
         // Bump generation immediately to neutralize all stale callbacks
@@ -21980,6 +22188,7 @@ function DotsPerformanceSettings({ store, t }) {
       const interruptRef = useRef(null);
       const voiceIdentity = useRef(null);
       const [playbackMs, setPlaybackMs] = useState(null);
+      const [soundIssue, setSoundIssue] = useState(false);
       const [awaitingStt, setAwaitingStt] = useState([]);
       const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
@@ -22015,6 +22224,7 @@ function DotsPerformanceSettings({ store, t }) {
         setAwaitingStt([]);
         voiceIdentity.current = null;
         setPlaybackMs(null);
+        setSoundIssue(false);
         setVoiceMenuOpen(false);
         setBrainMenuOpen(false);
         setStackInfoOpen(false);
@@ -22049,9 +22259,15 @@ function DotsPerformanceSettings({ store, t }) {
         abortedTurnIdsRef.current.clear();
         let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
+          onPlaybackIssue: receipt => {
+            if (!isCurrent()) return;
+            setSoundIssue(true);
+            void store.sendCallControl('playback_ended', { ...receipt, failed:true });
+          },
           onVoiceOutput: receipt => {
             if (!isCurrent()) return;
             setPlaybackMs(receipt.startedMs ?? null);
+            if (receipt.startedMs != null) setSoundIssue(false);
             void store.sendCallControl('voice_output', receipt);
           },
           onVoiceResult: result => {
@@ -22190,6 +22406,7 @@ function DotsPerformanceSettings({ store, t }) {
         const offTts = store.onTtsChunk((chunk) => {
           if (!isCurrent()) return;
           if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
+          if (playback.acceptsPacket?.(chunk) === false) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
           if (store.state.call.onHold && !store.state.call.pttActive) return;
@@ -22315,6 +22532,7 @@ function DotsPerformanceSettings({ store, t }) {
           minimized: true, changingChannel: true, pttActive: false } }));
         setHasFloor(false);
         setSharing(false);
+        setSoundIssue(false);
         // A spoken handoff parks the call before the segment finally handler.
         // Never keep a pending STT flag across an audio epoch (including
         // when delivery of the final transcript event was interrupted).
@@ -22513,6 +22731,18 @@ function DotsPerformanceSettings({ store, t }) {
               onClick: () => store.setCallMinimized(true),
             }, h(SmallIcon, { kind: 'minimize', size: 15 })))),
 
+        soundIssue ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
+          dotsText(t, 'Audio stopped. Follow the text below.', 'Звук прервался. Ответ можно прочитать ниже.'), ' ',
+          h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:async () => {
+            const playback = playbackRef.current;
+            const ctx = playback?.audioContext;
+            try { if (ctx && ctx.state !== 'running') await ctx.resume(); } catch {}
+            if (playbackRef.current !== playback || store.state.call.callId !== call.callId) return;
+            if (ctx?.state === 'running') setSoundIssue(false);
+            else store.showToast(dotsText(t,
+              'Switch to chat and resume the call to reopen audio.',
+              'Перейдите в чат и вернитесь в звонок, чтобы заново подключить звук.'), 'error');
+          } }, dotsText(t, 'Enable sound', 'Включить звук'))) :
         call.ttsUnavailable ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
           t('call.textOnly'), ' ', h('button', { type:'button', className:'dots-btn dots-btn-sm',
             onClick:()=>void store.sendCallControl('retry_local_voice') }, t('call.retryLocal'))) :
