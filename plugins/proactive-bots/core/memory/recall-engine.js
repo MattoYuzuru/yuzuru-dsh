@@ -19,6 +19,7 @@ import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './injec
 import { isLocalFreeRoute, memoryRequester, ownMemoryRequester } from './route-policy.js';
 import { exactClaim, refreshClaim, statedChange, selectRevisions, updateIntent } from './recall-updates.js';
 import { savedStatement } from './saved-withdrawal.js';
+import { localReminderEdge } from '../governor/contextual-reminders.js';
 
 const MAX_RECORDS = 8;
 const DAY_MS = 86_400_000;
@@ -436,6 +437,7 @@ function evidence(item, intent, summaryDay = null) {
     : undefined;
   return {
     layer, score, at, tainted, id: item.id, relation: item.relation,
+    localReminder: tags.includes('local_reminder') || item.localReminder === true,
     mixedQuestion, matches, titleOnly, pin,
     ...(intent.explicitSearch && { header, observed, sourceRunId: item.sourceRunId ?? item.provenance?.runId }),
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
@@ -460,6 +462,9 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
       : ingestor.botMemory?.list(botId, { ...options, ...filter }) ?? [];
     for (const record of records) {
       if (record.botId !== botId || !permitted(record, notes, local, now)) continue;
+      // "Can we discuss travel?" also matches the broad history heuristic.
+      // Only a deliberate owner history read can retrieve a local command.
+      if (!reading && record.tags?.includes('local_reminder')) continue;
       if (personalNotesOnly && record.compartment === 'PERSONAL_PRIVATE' &&
         (record.trustTier !== 'T0_USER_EXPLICIT' || record.sourceRunId || propagateTaint([record]))) continue;
       if (record.sourceRunId && (reading || savedStatement(record) || record.tags?.includes('superseded_observation')) &&
@@ -526,6 +531,8 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
           && (!source?.sourceKind || ['user_chat', 'voice_call_user', 'model_proposal'].includes(source.sourceKind))
           && (!source?.botId || source.botId !== botId)) continue;
       if (edge.relation === 'commitment' && activeCommitments && !activeCommitments.has(edge.id)) continue;
+      const localReminder = edge.relation === 'commitment' && localReminderEdge(ingestor.sqliteStore, botId, edge.id);
+      if (localReminder && !reading && !(intent.ownerReminders && activeCommitments?.has(edge.id))) continue;
       if (!permitted(edge, requester, local, now) || !ingestor.dendrem.canRead(requester, edge)) continue;
       if (requester.lifeGraphReadSlices?.length === 0 && edge.compartment !== 'PUBLIC') continue;
       // Older versions could extract a middle sentence of a pasted dialogue.
@@ -542,7 +549,7 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
             || !allowedCompartments.includes(origin.compartment)
             || hasBorrowedSpeech(assertion) || disownedRevision(assertion))) continue;
       }
-      const row = evidence({ ...edge, summaryText: scrub(ingestor, edge.summaryText) }, intent);
+      const row = evidence({ ...edge, localReminder, summaryText: scrub(ingestor, edge.summaryText) }, intent);
       if (row) rows.set('edge:' + edge.id, row);
     }
   }
@@ -608,7 +615,7 @@ function prospectiveRows(cues, ingestor) {
 
 export async function buildRecallBlock(ingestor, {
   bot, queryText = '', route = null, maxTokens = 1400, botSoul = null, activePlan = '', prospectiveCues = [], historyOnly = false,
-  ownerNotes = false,
+  ownerNotes = false, ownerReminders = false,
 } = {}) {
   const requester = memoryRequester(bot);
   const notes = ownerNotes === true ? ownMemoryRequester(bot, requester) : requester;
@@ -624,6 +631,7 @@ export async function buildRecallBlock(ingestor, {
       intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
         String(queryText).slice(0, 4096).trim(), historyOnly);
       intent.narrow = budget <= 300;
+      intent.ownerReminders = ownerReminders === true;
       if (ingestor.semanticRanker?.enabled && semanticEligible(intent) && String(queryText).length <= 512) {
         intent.semanticQuery = scrub(ingestor, intent.historyTopic ?? String(queryText));
       }
@@ -668,6 +676,7 @@ export async function buildRecallBlock(ingestor, {
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
   }) : null;
   const result = recallResult(used, markdown, injectPlan);
+  if (used.some(row => row.localReminder)) result.localReminderRead = true;
   // A prior answer can carry the note verbatim. It may follow its evidence
   // only if this turn independently selected the same notes under the same grant.
   const bound = used.map(row => row.privateNote).filter(Boolean).sort();

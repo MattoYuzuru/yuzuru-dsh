@@ -11,6 +11,7 @@ import { ProspectiveMatcher } from './prospective-matcher.js';
 const DAY_MS = 86_400_000;
 const LIMIT = 2;
 const KIND = 'contextual_reminder';
+const triggerId = (botId, edgeId) => 'ctx_' + sha256Hex([botId, edgeId]);
 const TOPIC_RU = /^(?:в следующий раз[, ]+)?(?:когда|если|как только)\s+(?:(?:мы|я|ты|снова|опять|будем|буду|будешь|в следующий раз)\s+)*(?:обсудим|обсужда(?:ть|ем)|говори(?:ть|м)|разговаривать|поговорим|заговорим|заговорю|вспомним|вспомню|спрошу|упомяну|упомянем|вернемся|речь зайдет|зайдет речь)\s+(?:(?:о|об|про|к|ко|на тему)\s+)?(.+)$/iu;
 const TOPIC_EN = /^(?:when(?:ever)?|if|(?:the )?next time)\s+(?:we|i|you)\s+(?:(?:are|start|next|again)\s+)*(?:discuss(?:ing)?|talk(?:ing)? about|chat about|ask about|speak about|mention|bring up|return to|revisit|go back to)\s+(.+)$/iu;
 const REMIND = /(?:^|[\s,;:—–-]+)(?:пожалуйста[, ]+|please )?(?:напомни(?: мне)?|remind me(?: to)?)[, :—–-]+/iu;
@@ -251,10 +252,17 @@ function candidates({ store, dendrem, bot, route, now }, text, commit = false) {
     || b.trigger.createdAt.localeCompare(a.trigger.createdAt)).slice(0, LIMIT);
 }
 
+// Closed triggers retain their scope, so their original graph fact cannot
+// become an automatic prompt hint after delivery or cancellation.
+export function localReminderEdge(store, botId, edgeId) {
+  return store?.getProspectiveTrigger?.(triggerId(botId, edgeId))?.payload?.localOnly === true;
+}
+
 /** Prompt preparation may be retried. Never consume a match here. */
 export function recallCommitments({ store, dendrem, bot, queryText, route, now = new Date() }) {
-  return candidates({ store, dendrem, bot, route, now }, queryText).map(({ edge, reminder }) => ({
+  return candidates({ store, dendrem, bot, route, now }, queryText).map(({ edge, reminder, trigger }) => ({
     cueSignature: reminder.task, ceilingLevel: 'I1', summaryText: reminder.summary, edgeId: edge.id,
+    ...(trigger.payload.localOnly && { localOnly: true }),
   }));
 }
 
@@ -291,14 +299,15 @@ function mentionsTask(text, task) {
 // ordinary turn can still deliver these cues.
 const STRICT = /\b(?:json|yaml|csv|xml|(?:reply|respond|return|output|answer|give|provide)(?: with)? only|(?:code|number|word|text) only|exactly|strictly|one word|one sentence|no explanation)\b|(?:^|\s)(?:только|ровно|строго|одним словом|одним предложением|без пояснений|без комментариев)(?!\p{L})/iu;
 
-/** Re-read only cues admitted to the final prompt. Never manufacture a
- * reminder from an inferred obligation, a quote or a generated answer. */
+/** Re-read only cues prepared for local delivery or admitted to the final
+ * prompt. Never manufacture an action from a quote or a generated answer. */
 export function planReminderReply({
   store, dendrem, bot, route, now = new Date(), userText, assistantText, preparedEdgeIds = [], signatures,
 }) {
   if (!assistantText?.trim() || STRICT.test(clean(userText)) || /^\s*[[{<]|[\x60~]{3}|<!--(?![\s\S]*-->)/u.test(assistantText)) return;
   const label = /[а-яё]/iu.test(userText) ? 'Напоминание' : 'Reminder';
   const shown = [];
+  const mentioned = [];
   let text = assistantText;
   for (const { edge, reminder, trigger } of candidates({ store, dendrem, bot, route, now }, userText)) {
     if (!preparedEdgeIds.includes(edge.id) || (signatures && signatures.get(edge.id) !== sha256Hex(reminder.summary))) continue;
@@ -307,10 +316,10 @@ export function planReminderReply({
       // The owner's task is literal text, never an image, link or control.
       const literal = reminder.task.replace(/[\\[\]_*~|\x60]/gu, '\\$&');
       text += '\n\n' + label + ': ' + literal + '.';
-    }
+    } else if (trigger.payload.localOnly) mentioned.push(edge.id);
     shown.push(trigger);
   }
-  if (shown.length) return { text, shown };
+  if (shown.length) return { text, shown, mentioned };
 }
 
 /** Only the final, persisted owner chat reply acknowledges a delivery. */
@@ -331,7 +340,7 @@ export function confirmReminderReply({ store, botId, runId, message, plan, now }
 
 /** Ingestion can arm a request or record the owner's cancellation/completion.
  * A prompt selection or an assistant draft alone cannot consume a reminder. */
-export function trackCommitments({ store, dendrem, bot, edges = [], userText, route, now = new Date() }) {
+export function trackCommitments({ store, dendrem, bot, edges = [], userText, route, localReminder = false, now = new Date() }) {
   if (!store?.listArmedProspectiveTriggers || !dendrem?.canRead || !bot?.id || !userText?.trim()) return;
   candidates({ store, dendrem, bot, route, now }, userText, true);
 
@@ -350,9 +359,9 @@ export function trackCommitments({ store, dendrem, bot, edges = [], userText, ro
     if (!reminder || !targets.delete(reminder.summary.toLowerCase())) continue;
     if (clauses.some(clause => evaluate(clause, reminder).resolve)) continue;
     matcher.register({
-      id: 'ctx_' + sha256Hex([bot.id, edge.id]),
+      id: triggerId(bot.id, edge.id),
       botId: bot.id, linkedEdgeIds: [edge.id], compartment: edge.compartment,
-      cueSignature: KIND, ceilingLevel: 'I1', payload: { kind: KIND },
+      cueSignature: KIND, ceilingLevel: 'I1', payload: { kind: KIND, ...(localReminder && { localOnly: true }) },
       expiresAt: new Date(now.getTime() + (reminder.explicit ? 30 : 7) * DAY_MS).toISOString(),
     });
   }

@@ -75,6 +75,8 @@ test('standalone RU and EN reminders do not invoke a worker, schedule a job or s
   assert.equal((await ask('Обсудим поездку?')).chatMessage.text, 'Ordinary reply.');
   assert.equal((await ask('Lyon?')).chatMessage.text, 'Ordinary reply.\n\nReminder: check my visa.');
   assert.equal(calls.length, 3);
+  const digest = runtime.sqliteStore.listBotMemoriesRaw(botId, { layer: 'working_core' });
+  assert.doesNotMatch(JSON.stringify(digest), /паспорт|visa/iu);
   assert.deepEqual(await pending(), []);
 });
 

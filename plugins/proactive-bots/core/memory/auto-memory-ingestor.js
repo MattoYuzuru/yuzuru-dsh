@@ -121,7 +121,9 @@ export class AutoMemoryIngestor {
   async withReminderReply({ repository, bot, runId, route, userText, assistantText }, append) {
     const key = this._cueKey(bot.id, runId, route);
     const prepared = this._preparedCues.get(key);
-    if (!runId || !prepared?.stats.prospectiveEdgeIds?.length) return append();
+    if (!runId || !prepared) return append();
+    const idsForReply = [...prepared.localIds, ...prepared.stats.prospectiveEdgeIds];
+    if (!idsForReply.length) return append();
     let plan;
     try {
       const current = await repository.getBot(bot.id);
@@ -131,7 +133,7 @@ export class AutoMemoryIngestor {
         && !shouldSkipMemory(assistantText) && !hasBorrowedSpeech(userText) && !disownedRevision(userText)) {
         plan = planReminderReply({
           store: this.sqliteStore, dendrem: this.dendrem, bot: current, route, now: this.clock(), userText, assistantText,
-          preparedEdgeIds: prepared.stats.prospectiveEdgeIds.filter(id => !this._pendingReminderWrites.has(id)),
+          preparedEdgeIds: idsForReply.filter(id => !this._pendingReminderWrites.has(id)),
           signatures: prepared.signatures,
         });
         if (plan && (this._scrub(plan.text) !== plan.text || shouldSkipMemory(plan.text))) plan = null;
@@ -146,7 +148,10 @@ export class AutoMemoryIngestor {
     const ids = plan.shown.map(trigger => trigger.linkedEdgeIds[0]);
     for (const id of ids) this._pendingReminderWrites.add(id);
     try {
-      const message = await append(plan.text);
+      // The reply itself may already say the complete action. Keep that
+      // reply visible to the owner without making it a fresh automatic cue.
+      const message = await append(plan.text, plan.mentioned.length > 0);
+      if (message?.id && plan.mentioned.length) prepared.mentioned = plan.mentioned;
       try {
         confirmReminderReply({ store: this.sqliteStore, botId: bot.id, runId, message, plan, now: this.clock() });
       } catch {
@@ -162,6 +167,7 @@ export class AutoMemoryIngestor {
     const { bot, route, runId, queryText = '' } = options;
     let result;
     let signatures;
+    let localIds = [];
     try {
       if (!bot?.id || typeof bot.id !== 'string' || !bot.id.trim()) return unavailableRecall();
       const prospectiveCues = options.historyOnly || shouldBypassMemory(queryText) ? [] : recallCommitments({
@@ -170,7 +176,10 @@ export class AutoMemoryIngestor {
       // An edited task can keep its ID. Never append a replacement which
       // was not in this run's admitted cue.
       if (prospectiveCues.length) signatures = new Map(prospectiveCues.map(c => [c.edgeId, sha256Hex(c.summaryText)]));
-      result = await buildRecallBlock(this, { ...options, prospectiveCues });
+      // The model must never translate or repeat the locally delivered
+      // action. Keep only the IDs and signatures across generation.
+      result = await buildRecallBlock(this, { ...options, prospectiveCues: prospectiveCues.filter(c => !c.localOnly) });
+      localIds = prospectiveCues.filter(c => c.localOnly && !result.stats.evidenceIds.includes(c.edgeId)).map(c => c.edgeId);
     } catch {
       // Memory is optional. Do not retry with weaker scope or raw content.
       // Replacing a previous cue selection for this run prevents false delivery.
@@ -178,7 +187,7 @@ export class AutoMemoryIngestor {
     }
     // A read-only chat search does not ingest the turn or deliver cues.
     if (runId && !options.historyOnly) {
-      this._preparedCues.set(this._cueKey(bot?.id, runId, route), { stats: result.stats, signatures });
+      this._preparedCues.set(this._cueKey(bot?.id, runId, route), { stats: result.stats, signatures, localIds });
       while (this._preparedCues.size > 256) this._preparedCues.delete(this._preparedCues.keys().next().value);
     }
     return result;
@@ -313,6 +322,7 @@ export class AutoMemoryIngestor {
     tainted = false,
     extractedFacts = null,
     trustedUserText = undefined,
+    localReminder = false,
     route = null,
     expectedEpoch = undefined,
     now = this.clock(),
@@ -332,7 +342,9 @@ export class AutoMemoryIngestor {
       && (trustedUserText ?? !tainted) === true && Boolean(userClean);
     const learnFromUser = isUserOrigin && !disownedRevision(userClean);
     const cueKey = this._cueKey(botId, runId, route);
-    const prepared = this._preparedCues.get(cueKey)?.stats;
+    const selection = this._preparedCues.get(cueKey);
+    const prepared = selection?.stats;
+    const reminderHistory = localReminder || Boolean(selection?.mentioned);
     this._preparedCues.delete(cueKey);
     const previous = this.sqliteStore?.findTurn?.(botId, runId);
     if (previous || this.isHistorySuppressed(botId, runId)) {
@@ -375,6 +387,7 @@ export class AutoMemoryIngestor {
           title,
           content,
           tags: [source, dayKey, 'conversation_turn', ...(commitment ? ['contextual_commitment'] : []),
+            ...(reminderHistory ? ['local_reminder'] : []),
             ...(tainted ? ['tainted'] : []),
             ...(isUserOrigin && !learnFromUser ? ['disowned_revision'] : []),
             ...(tainted && isUserOrigin && trustedUserText === true ? ['verified_user_input'] : [])],
@@ -384,12 +397,12 @@ export class AutoMemoryIngestor {
           decayClass: 'Episodic',
           importance: hasExplicitFacts ? 0.8 : 0.55,
           sourceRunId: runId ?? null,
-          lineageEventIds: prepared?.evidenceIds ?? [],
+          lineageEventIds: [...(prepared?.evidenceIds ?? []), ...(selection?.mentioned ?? [])],
           expiresAt: new Date(nowDate.getTime() + (bot?.memoryScope?.episodicRetentionDays ?? 90) * 86_400_000).toISOString(),
           createdAt: nowIso,
         }, { workingCoreTokenBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000, caller: 'agent' });
         episodicId = rec.id;
-        if (learnFromUser && trustedUserText === true && !tainted) {
+        if (!reminderHistory && learnFromUser && trustedUserText === true && !tainted) {
           observeDreamTurn(this.sqliteStore, bot, rec, userClean);
         }
       } catch {
@@ -434,14 +447,14 @@ export class AutoMemoryIngestor {
     if (learnFromUser) {
       trackCommitments({
         store: this.sqliteStore, dendrem: this.dendrem, bot, edges,
-        userText: userClean, route, now: nowDate,
+        userText: userClean, route, localReminder, now: nowDate,
       });
     }
 
     const digestLine = userClean
       ? `${unverifiedSpeaker ? 'Unverified speaker' : 'User'} asked "${clip(userClean, 110)}" → ${clip(assistantClean || '(no reply)', 110)}`
       : clip(assistantClean, 200);
-    const digestUpdated = this._updateWorkingCoreDigest({
+    const digestUpdated = !reminderHistory && this._updateWorkingCoreDigest({
       botId, episodicId,
       botWorkingCoreBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000,
       nowIso,

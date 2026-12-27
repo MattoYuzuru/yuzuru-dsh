@@ -550,12 +550,16 @@ function confirmPromptCues(ingestor, botId, runId, route, block, packed) {
 function priorTurns(rows, botId, runId, memory, channel, count, block) {
   const scope = block?.noteScope;
   // Avoid orphan questions when the associated answer is now out of scope.
-  const excluded = new Set(rows.filter(m => m?.metadata?.source === 'profile_note'
+  const excluded = new Set(rows.filter(m => m?.metadata?.localReminderRead || m?.metadata?.source === 'profile_note'
     && ((block?.previousNoteRun && m.runId !== block.previousNoteRun)
       || !canReuseChatMessage(m, botId, memory, channel, scope))).map(m => m.runId));
   return rows.filter(m => m && (!runId || m.runId !== runId) && !m.dryRun && !m.partial && !m.streaming
     && !m.metadata?.partial && !m.metadata?.streaming && ['user', 'assistant', 'call_summary'].includes(m.role)
     && (m.text || m.callMeta?.summary) && isConversationTurn(m)
+    // The local receipt already stays out of recent chat. Keep its request
+    // and repeat/cancel commands out too. Explicit history uses scoped recall.
+    && (channel || m.role !== 'user' || m.metadata?.source || m.metadata?.replyTo || m.attachments?.length
+      || !topicReminderCommand(m.text))
     && !excluded.has(m.runId) && canReuseChatMessage(m, botId, memory, channel, scope)).slice(-count);
 }
 
@@ -1158,6 +1162,7 @@ export class BotRunner {
     bot,
     chatFact = null,
     ownerNotes = false,
+    ownerReminders = false,
     prompt,
     replyTo = null,
     runId = null,
@@ -1224,7 +1229,7 @@ export class BotRunner {
 
     const buildPromptForRoute = async (destRoute) => {
       const memBlockRes = bypassMemory ? null : await chatRecall(this, {
-        bot, runId,
+        bot, runId, ownerReminders: ownerReminders && !mustEscalate && !allowMultiLane,
         ownerNotes: ownerNotes && !mustEscalate && !allowMultiLane && typeof this.fastChatInvoker !== 'function'
           && await currentOwnMemoryGrant(this.repository, bot),
         queryText: String(prompt ?? ''),
@@ -1343,12 +1348,14 @@ export class BotRunner {
     const defaultStatus = isRu ? 'Думаю и проверяю…' : 'Thinking & checking…';
     // A downgraded answer or an invalid lane announcement is not an acknowledgement.
     const privateReply = noteScope && effectiveMode === 'direct';
-    const trustedMode = effectiveMode === parsed.mode && (!noteScope || privateReply);
+    const trustedMode = effectiveMode === parsed.mode && (!noteScope || privateReply)
+      && (!memo?.localReminderRead || effectiveMode === 'direct');
     const cleanText = trustedMode ? stripLeakedControlJson(parsed.text) : '';
     return {
       mode: effectiveMode,
       route: fastRoute,
       ...(privateReply && { noteScope }),
+      ...(memo?.localReminderRead && { localReminderRead: true }),
       statusLabel: (trustedMode && !noteScope && parsed.statusLabel) || defaultStatus,
       effort: noteScope ? undefined : parsed.effort,
       lanes: effectiveMode === 'multi_lane' ? distinctLanes : [],
@@ -1381,6 +1388,7 @@ export class BotRunner {
     bot,
     chatFact = null,
     ownerNotes = false,
+    ownerReminders = false,
     runId,
     parent,
     prompt,
@@ -1532,6 +1540,7 @@ export class BotRunner {
     const bypassMemory = isolatedEvidence || shouldBypassMemory(prompt);
     const memBlockRes = selection ? await selection.resolve(route) : bypassMemory || blind || (noTools && !historyRead) || remoteChannel ? null : await chatRecall(this, {
       bot, runId, historyOnly: Boolean(historyRead),
+      ownerReminders: ownerReminders && !webRequired && !isExternalCliProvider(route.provider),
       ownerNotes: ownerNotes && !effectiveDryRun && !webRequired && !isExternalCliProvider(route.provider)
         && (Boolean(historyRead) || !requiresChatWorker(prompt, trustedAttachments.length > 0))
         && await currentOwnMemoryGrant(this.repository, bot),
@@ -1543,7 +1552,7 @@ export class BotRunner {
     const checkNotes = guardNoteTurn(this, bot, route, prompt, memBlockRes, runId, Boolean(historyRead));
     // A personal question can use this bot's permitted memory while
     // escalation still cannot open chats, files or accounts on its own.
-    if (noteScope || chatFact) noTools = true;
+    if (noteScope || chatFact || memBlockRes?.localReminderRead) noTools = true;
     const lesson = !bypassMemory && !blind && !noTools && !remoteChannel && !tainted && !effectiveDryRun
       ? await this.servicesRef?.features?.dive?.recall?.({
         botId: bot.id, query: String(prompt ?? ''),
@@ -2040,6 +2049,7 @@ export class BotRunner {
             bodyMarkdown: cleanLlmText,
             ...(surfaceDirective && llmRes.text === cleanLlmText && { completeFormReply: true }),
             ...(noteScope && { noteScope }),
+            ...(memBlockRes?.localReminderRead && { localReminderRead: true }),
             ...(historyRead && !noteScope && { historyReceipt: historyReceipt(memBlockRes, packed, prompt, route, Boolean(selection)) }),
             tokensIn,
             tokensOut,
@@ -2596,9 +2606,9 @@ export class BotRunner {
       // added text out of envelopes, run summaries, history reuse and digests.
       // An external search still taints the answer, not the owner's question.
       const appendAnswer = (row, route, completed) => {
-        const append = async (text = row.text) => {
+        const append = async (text = row.text, localReminder = false) => {
           if (!live()) return null;
-          const message = text === row.text ? row : { ...row, text, metadata: { ...row.metadata, localOnly: true } };
+          const message = text === row.text && !localReminder ? row : { ...row, text, metadata: { ...row.metadata, localOnly: true } };
           return this.repository.appendChatMessage(message).catch(() => null);
         };
         const memory = this.servicesRef?.memoryIngestor;
@@ -2609,6 +2619,7 @@ export class BotRunner {
         }, append);
       };
       const ownerText = ownerPrompt && !isExternalCliProvider(pin?.provider);
+      const ownerReminders = ownerText && !replyTo && triggerKind === 'user_chat';
       const chatFact = ownerText && !replyTo && triggerKind === 'user_chat' && !requiresChatWorker(prompt)
         && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function'
         ? conversationFact(prompt) ?? await previousFactQuestion(prompt, this.repository, this.servicesRef?.memoryIngestor, bot.id, runId)
@@ -2705,7 +2716,7 @@ export class BotRunner {
           } : undefined;
           try {
             beat1 = await awaitWithSignal(this.runChatFastBeat({
-              bot, runId, prompt, replyTo, replyProfile, ownerNotes, chatFact, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
+              bot, runId, prompt, replyTo, replyProfile, ownerNotes, ownerReminders, chatFact, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
               selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
               attachments: trustedAttachments, settings: effectiveSettings, signal: deadline.signal, onPartial,
               onGenerating: onPartial ? deadline.generating : undefined, attempt: fastAttempt,
@@ -2828,7 +2839,7 @@ export class BotRunner {
             dryRun: false,
             status: 'completed',
             taintedByExternalInput: directTainted,
-            summary: beat1.noteScope ? 'Profile note reply' : compactSurfaceText(scrubbedDirect).slice(0, 280),
+            summary: beat1.noteScope ? 'Profile note reply' : beat1.localReminderRead ? 'Topic reminder reply' : compactSurfaceText(scrubbedDirect).slice(0, 280),
             metrics: {
               totalTokensIn: beat1.tokensIn ?? 0,
               totalTokensOut: beat1.tokensOut ?? 0,
@@ -2849,6 +2860,7 @@ export class BotRunner {
               text: scrubbedDirect,
               runId,
               metadata: { route: fastRouteTag, reasoningEffort: beat1.route.reasoningEffort, beat: 'direct',
+                ...(beat1.localReminderRead && { localOnly: true }),
                 durationMs: Date.now() - startMs, ...(directTainted ? { tainted: true } : {}),
                 ...noteTurnMetadata(beat1.noteScope, bot.id, runId, scrubbedDirect) },
               createdAt: this.clock().toISOString(),
@@ -2858,7 +2870,7 @@ export class BotRunner {
             measure('direct');
           }
 
-          if (!beat1.noteScope && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
+          if (!beat1.noteScope && !beat1.localReminderRead && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
             await this.servicesRef.memoryIngestor.ingestTurn({
               bot,
               runId,
@@ -3047,7 +3059,7 @@ export class BotRunner {
           assignmentStep: Boolean(assignmentStep),
           noTools,
           surfaceDirective: uiTurn?.directive,
-          ownerLanguageCue, ownerNotes, chatFact, replyProfile: numeric ? replyProfile : '',
+          ownerLanguageCue, ownerNotes, ownerReminders, chatFact, replyProfile: numeric ? replyProfile : '',
           attempt: activeReservation?.attempt,
           budget: {
             reservationId: preStep.reservationId,
@@ -3139,7 +3151,8 @@ export class BotRunner {
       const scrubbedBody = remoteWeb ? withoutGeneratedLinks(redactedBody) : poll || redactedBody;
       if (remoteWeb && !scrubbedBody) throw new Error('Empty web summary');
       const briefBody = compactSurfaceText(scrubbedBody);
-      const scrubbedSummary = execResult.noteScope ? 'Profile note reply' : selection ? 'Message selection' : screenShare ? 'DeepDive' : remoteChannel ? 'Telegram' : assignmentStep ? 'Assignment step processed'
+      const scrubbedSummary = execResult.noteScope ? 'Profile note reply' : execResult.localReminderRead ? 'Topic reminder reply'
+        : selection ? 'Message selection' : screenShare ? 'DeepDive' : remoteChannel ? 'Telegram' : assignmentStep ? 'Assignment step processed'
         : briefBody !== scrubbedBody ? briefBody.slice(0, 280)
           : (this.redactor ? this.redactor.scrubString(rawSummary) : rawSummary);
       if (isDirectUser && !selection && !screenShare && wantsRawJson(prompt)) checkedJson(scrubbedBody);
@@ -3251,7 +3264,7 @@ export class BotRunner {
       if (exceeded) return await reportBlocked({ run: runRecord, skipped: false, decision, envelope: null });
       // 6. Pre-Delivery Re-Check & DeliveryEnvelope Emission
       let envelope = null;
-      if (!execResult.noteScope && !selection && !assignmentStep && !remoteChannel && !screenShare && decision.level !== 'I0' && live()) {
+      if (!execResult.noteScope && !execResult.localReminderRead && !selection && !assignmentStep && !remoteChannel && !screenShare && decision.level !== 'I0' && live()) {
         const candidateEnv = validateDeliveryEnvelope({
           id: createEnvelopeId(),
           botId: bot.id,
@@ -3319,6 +3332,7 @@ export class BotRunner {
             reasoningEffort: executionRoute.reasoningEffort,
             beat: priorAckText ? 'deep' : 'single',
             ...(historyRead && execResult.historyReceipt && { historyRead: execResult.historyReceipt.metadata }),
+            ...(execResult.localReminderRead && (historyRead ? { localReminderRead: true } : { localOnly: true })),
             ...researchMetadata(scrubbedBody || scrubbedSummary, [execResult]),
             ...originMeta,
             ...noteTurnMetadata(execResult.noteScope, bot.id, runId, scrubbedBody || scrubbedSummary),
@@ -3336,7 +3350,7 @@ export class BotRunner {
       }
 
       // Ingest turn into DendrEM cognitive memory + emit update event
-      if (!execResult.noteScope && !assignmentStep && !noTools && !remoteChannel && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
+      if (!execResult.noteScope && !execResult.localReminderRead && !assignmentStep && !noTools && !remoteChannel && live() && this.servicesRef?.memoryIngestor?.ingestTurn) {
         await this.servicesRef.memoryIngestor.ingestTurn({
           bot,
           runId,

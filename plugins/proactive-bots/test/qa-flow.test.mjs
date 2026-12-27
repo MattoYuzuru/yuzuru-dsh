@@ -268,7 +268,7 @@ test('user preference reaches memory and a later model prompt beyond the recent 
 test('contextual reminders survive an advancing clock, reach the right turn once and honour cancellation', async t => {
   // A frozen clock masks an edge whose default validFrom is a few ms later
   // than the turn timestamp used to check whether the cue is eligible.
-  const reply = prompt => /\[Reminder \| I1 \|/.test(prompt)
+  const reply = prompt => prompt.endsWith('Что положить в чемодан для поездки в Японию?')
     ? 'Возьми одежду по погоде. И проверь паспорт.' : 'Хорошо.';
   const f = await setup(t, { tickMs: 1, reflex: request => direct(reply(request.prompt)), workerReply: reply });
   const command = async text => {
@@ -296,21 +296,21 @@ test('contextual reminders survive an advancing clock, reach the right turn once
   await command('Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
   assert.equal(f.armed().length, 1, 'a successful user turn must arm its reminder');
   const unrelated = await ask('Что взять в поездку в Париж?');
-  assert.doesNotMatch(unrelated.prompt, /\[Reminder \|/);
+  assert.doesNotMatch(unrelated.prompt, /паспорт|\[Reminder \|/iu);
   assert.equal(f.armed().length, 1);
   const match = await ask('Что положить в чемодан для поездки в Японию?');
-  assert.match(match.prompt, /\[Reminder \| I1 \| [^\]]+\] проверить паспорт/);
-  assert.match(match.system, /pending reminder for this topic/i);
+  assert.doesNotMatch(match.prompt, /паспорт|\[Reminder \|/iu);
+  assert.doesNotMatch(match.system, /pending reminder for this topic/i);
   assert.equal((await f.history()).at(-1).text, 'Возьми одежду по погоде. И проверь паспорт.');
   assert.equal(f.armed().length, 0);
   const later = await ask('А обувь для поездки в Японию?');
-  assert.doesNotMatch(later.prompt, /\[Reminder \|/);
+  assert.doesNotMatch(later.prompt, /паспорт|\[Reminder \|/iu);
   await command('Когда будем обсуждать поездку в Японию, напомни мне взять фиолетовый фонарик.');
   assert.equal(f.armed().length, 1);
   await command('Больше не напоминай мне про фиолетовый фонарик.');
   assert.equal(f.armed().length, 0);
   const after = await ask('Что из одежды положить в чемодан для поездки в Японию?');
-  assert.doesNotMatch(after.prompt, /\[Reminder \|/);
+  assert.doesNotMatch(after.prompt, /фонарик|\[Reminder \|/iu);
   assert.doesNotMatch(after.system, /pending reminder for this topic/i);
 });
 
@@ -324,6 +324,7 @@ test('a topic reminder appears once in the saved web answer, never in the progre
   const turn = await f.send('Найди в интернете цены на билеты для поездки.');
   const worker = await f.worker();
   assert.equal(f.guard(worker, 'web_search', { query: 'билеты' }), undefined);
+  assert.doesNotMatch(worker.prompt[0].text, /паспорт|\[Reminder \|/iu);
   const inFlight = (await f.history()).at(-1);
   assert.equal(inFlight.metadata.beat, 'ack');
   assert.doesNotMatch(inFlight.text, /паспорт/);

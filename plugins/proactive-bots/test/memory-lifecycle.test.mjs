@@ -431,6 +431,27 @@ test('reminders survive restart, budget misses, retries and ingestion without a 
   assert.equal((await f.recall('later', question)).prospectiveCount, 0);
 });
 
+test('a local reminder survives restart without turning into automatic evidence on a broader history match', async t => {
+  const f = setup(t, true);
+  const source = await f.say('create', 'When we discuss travel, remind me to pack a compass.', { localReminder: true });
+  assert.equal(source.digestUpdated, false);
+  f.reopen();
+  const active = 'What are my active reminders?';
+  const history = 'Search our chat history. What did we discuss about travel?';
+  const recall = (text, opts) => f.recall('read', text, opts).then(result => result.markdown);
+  assert.doesNotMatch(await recall('Can we discuss travel again?'), /compass/u);
+  assert.doesNotMatch(await recall(active), /compass/u);
+  assert.match(await recall(active, { ownerReminders: true }), /compass/u);
+  assert.match(await recall(history, { historyOnly: true }), /compass/u);
+  const [trigger] = f.store.listArmedProspectiveTriggers();
+  assert.doesNotMatch(JSON.stringify(trigger), /compass|travel/u);
+  f.store.updateProspectiveTriggerStatus(trigger.id, 'cancelled');
+  f.reopen();
+  assert.doesNotMatch(await recall('What did we discuss about my travel reminders?', { ownerReminders: true }), /compass/u);
+  assert.doesNotMatch(await recall(active, { ownerReminders: true }), /compass/u);
+  assert.match(await recall(history, { historyOnly: true }), /compass/u);
+});
+
 test('a concurrent final write cannot repeat the same local reminder', async t => {
   const f = setup(t);
   const bot = { ...f.bot, status: 'active' };

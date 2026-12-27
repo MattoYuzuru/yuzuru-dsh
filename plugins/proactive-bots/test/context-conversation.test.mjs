@@ -10,7 +10,7 @@ import { formatRecallBlock } from '../core/memory/inject-plan.js';
 const botId = 'bot_prime';
 const read = input => input.messages[0].content[0].text;
 
-async function fixture(t) {
+async function fixture(t, reply = () => 'Хорошо.') {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-context-'));
   const inputs = [];
   let step = 0;
@@ -19,7 +19,7 @@ async function fixture(t) {
     listModels: () => [{ id: 'glm-5.3-flash', contextWindow: 8192 }],
     prepareCall: config => ({ config, async *stream(body) {
       inputs.push(body);
-      yield { type: 'text-delta', text: '{"mode":"direct"}\nХорошо.' };
+      yield { type: 'text-delta', text: '{"mode":"direct"}\n' + reply(read(body)) };
       yield { type: 'usage', usage: { inputTokens: 110, outputTokens: 20 } };
       yield { type: 'finish', stopReason: 'stop' };
     } }),
@@ -69,10 +69,10 @@ test('a changing recall result follows stable history and keeps complete ranked 
   assert.match(clipped.userText, /19:35[\s\S]*first[\s\S]*\[omitted\][\s\S]*€29.53/);
 });
 
-test('an omitted reminder remains armed until the same conversation can include it', async t => {
+test('a reminder from a mixed request stays armed until the prompt has room for its cue', async t => {
   const { ask, inputs, model, runtime } = await fixture(t);
   const armed = () => runtime.sqliteStore.listArmedProspectiveTriggers({ botId }).length;
-  await ask('Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
+  await ask('Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт. Как дела?');
   assert.equal(armed(), 1);
   model.contextWindow = 1640;
   const prompt = 'Что положить в чемодан для поездки в Японию? ';
@@ -90,6 +90,59 @@ test('an omitted reminder remains armed until the same conversation can include 
   assert.equal(armed(), 0);
   assert.equal((await ask(prompt)).chatMessage.text, 'Хорошо.');
   assert.doesNotMatch(read(inputs.at(-1)), /Напоминание: проверить паспорт/);
+});
+
+test('a local command never reaches the model, including cross-language replies and ordinary discussion after firing', async t => {
+  const { ask, inputs, runtime } = await fixture(t);
+  const command = 'When we discuss travel, remind me to pack a compass.';
+  const saved = await ask(command);
+  assert.equal(saved.chatMessage.metadata.route, 'local');
+  assert.equal(inputs.length, 0);
+  const armed = () => runtime.sqliteStore.listArmedProspectiveTriggers({ botId }).length;
+  assert.equal(armed(), 1);
+  const match = await ask('Can we discuss travel again?');
+  assert.equal(match.chatMessage.text, 'Хорошо.\n\nReminder: pack a compass.');
+  assert.equal(armed(), 0);
+  const later = await ask('Can we discuss travel again?');
+  assert.equal(later.chatMessage.text, 'Хорошо.');
+  assert.equal(armed(), 0);
+  assert.equal(inputs.length, 2);
+  for (const input of inputs) {
+    assert.doesNotMatch(read(input), /compass|\[Reminder \|/iu);
+    assert.doesNotMatch(input.system, /compass|pending reminder for this topic/iu);
+  }
+  const rows = await runtime.repository.listChatMessages(botId);
+  assert.equal(rows.find(m => m.id === saved.userMessage.id).text, command);
+  assert.equal(rows.find(m => m.id === match.chatMessage.id).text, match.chatMessage.text);
+});
+
+test('only an explicit owner read can get a local reminder as evidence, without replay or delivery', async t => {
+  const { ask, inputs, runtime } = await fixture(t, prompt => prompt.includes('компас') ? 'Взять компас.' : 'Хорошо.');
+  const command = 'Когда снова заговорим о поездке, напомни взять компас.';
+  const saved = await ask(command);
+  const armed = () => runtime.sqliteStore.listArmedProspectiveTriggers({ botId }).length;
+  const current = 'Какие у меня есть активные напоминания о поездке?';
+  const history = 'Поищи в нашей переписке. Что мы обсуждали о поездке?';
+  const question = 'Что мы обсуждали о поездке?';
+  const status = await ask(current);
+  assert.equal(status.chatMessage.text, 'Взять компас.');
+  assert.doesNotMatch(status.run.summary, /компас/iu);
+  assert.match(read(inputs.at(-1)), /взять компас/iu);
+  assert.equal(armed(), 1);
+  await ask(history);
+  assert.match(read(inputs.at(-1)), /взять компас/iu);
+  assert.equal(armed(), 1);
+  assert.equal((await ask(question)).chatMessage.text, 'Хорошо.\n\nНапоминание: взять компас.');
+  assert.doesNotMatch(read(inputs.at(-1)), /компас/iu);
+  assert.equal(armed(), 0);
+  assert.equal((await ask(current)).chatMessage.text, 'Хорошо.');
+  assert.doesNotMatch(read(inputs.at(-1)), /компас/iu);
+  await ask(history);
+  assert.match(read(inputs.at(-1)), /взять компас/iu);
+  const edge = runtime.sqliteStore.listEdgesRaw().find(e => e.provenance.runId === saved.run.id);
+  runtime.dendrem.hardForget(edge.id, { botId });
+  await ask(history);
+  assert.doesNotMatch(read(inputs.at(-1)), /компас/iu);
 });
 
 test('a failed final chat write cannot consume the prepared reminder, a later turn can deliver it', async t => {

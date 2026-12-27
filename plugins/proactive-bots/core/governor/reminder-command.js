@@ -38,9 +38,10 @@ function save(ctx, request, ru) {
   });
   if (exists) return { text: ru ? 'Такое напоминание уже есть в этом чате.' : 'That reminder is already active in this chat.' };
 
-  const turn = memory._writeTurn({ bot, runId, userText, now, source: 'user_chat', trustedUserText: true });
-  if (turn.skipped || turn.extractedCount !== 1
-    || !active(ctx).some(item => item.explicit && item.text === request.summary)) {
+  const turn = memory._writeTurn({ bot, runId, userText, now, source: 'user_chat', trustedUserText: true, localReminder: true });
+  const saved = active(ctx).find(item => item.explicit && item.text === request.summary);
+  if (turn.skipped || turn.extractedCount !== 1 || !saved
+    || memory.sqliteStore.getProspectiveTrigger(saved.id)?.payload?.localOnly !== true) {
     throw new Error('Unconfirmed reminder');
   }
   return { changed: true, text: ru
