@@ -2,6 +2,9 @@
 // Optional owner UI regression. Same external React/jsdom deps as scripts/qa-preview/history.mjs.
 // node test/autonomy-chat-ui.mjs /path/to/qa-deps
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { createRequire } from 'node:module';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -36,7 +39,7 @@ const runtime = await createProactiveBotsRuntime({}, { dataDir }, {
   fetchImpl: async () => { throw new Error('offline'); },
   workerInvoker: async options => {
     calls.push(options);
-    return { bodyMarkdown: JSON.stringify({ outcome: 'submitted', note: 'Checked the sample', refs: [] }),
+    return { bodyMarkdown: JSON.stringify({ outcome: 'submitted', note: 'Checked the sample. '.repeat(80), refs: [] }),
       tokensIn: 100, tokensOut: 20 };
   },
 });
@@ -50,13 +53,28 @@ const getMissions = () => repository.listMissions({ botId });
 const post = body => autonomy.handle({ method: 'POST', body: { area: 'assignments', ...body } });
 const control = (m, action, changes) => post({ missionId: m.id, expectedRevision: m.revision, action, ...changes });
 const t = key => plugin.LOCALES.ru[key] || key;
+const routes = new Map();
+const unregister = http.register({ connection: { fetch: { register(route) {
+  if (['/api/proactive-bots/missions', '/api/proactive-bots/autonomy'].includes(route.path)) routes.set(route.path, route);
+  return () => routes.delete(route.path);
+} } } });
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, origin);
+    assert.equal(url.origin, origin);
+    const body = req.method === 'POST' ? await text(req) : undefined;
+    if (body) requests.push(JSON.parse(body));
+    const response = await routes.get(url.pathname).fetch(new Request(url, { method: req.method, headers: req.headers, body }));
+    res.writeHead(response.status, { 'content-type': 'application/json' });
+    res.end(await response.text());
+  } catch (e) { unexpected.push(e); res.writeHead(500).end(); }
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const origin = 'http://127.0.0.1:' + server.address().port;
 const store = new plugin.DotsClientStore({ t, fetchImpl: async (url, opts) => {
-  const request = new Request(new URL(url, 'https://dots.invalid/'), opts);
-  if (url.startsWith('/api/proactive-bots/missions')) return http.handleMissions(request);
-  if (url.startsWith('/api/proactive-bots/autonomy')) {
-    if (opts.body) requests.push(JSON.parse(opts.body));
-    return http.handleFeature('autonomy', request);
-  }
+  const target = new URL(url, origin);
+  if (target.origin === origin && routes.has(target.pathname)) return fetch(target, { ...opts, redirect: 'error' });
   unexpected.push(url);
   throw new Error('unexpected request');
 } });
@@ -82,6 +100,7 @@ const type = (input, value) => {
 const field = label => one('[aria-label="' + label + '"]');
 const button = label => [...(panel() || d).querySelectorAll('button')]
   .find(el => !el.closest('[hidden]') && el.textContent.trim() === label);
+const ready = label => button(label)?.disabled === false;
 const click = node => {
   const el = typeof node === 'string' ? button(node) : node;
   assert.ok(el && !el.disabled, 'enabled ' + node);
@@ -134,7 +153,7 @@ try {
   click('Back');
   assert.equal(field('Goal and constraints').value, question.text);
   click('Save draft');
-  await wait(() => button('Review and schedule'), 'draft');
+  await wait(() => ready('Review and schedule'), 'draft');
   const [draft] = await getMissions();
   assert.equal(draft.status, 'draft');
   assert.equal(one('.da-status').textContent, 'Draft');
@@ -154,7 +173,7 @@ try {
   await post({ area: 'initiative', action: 'set_style', style: 'prepare', version: prefs.profiles[0].version, botId });
   click('Review and schedule');
   click('Confirm schedule');
-  await wait(() => button('Run one step'), 'activated assignment');
+  await wait(() => ready('Run one step'), 'activated assignment');
   assert.equal(calls.length, 0);
   assert.equal(sent.length, 0);
   assert.equal((await getMissions())[0].status, 'active');
@@ -178,7 +197,7 @@ try {
   language('en');
   click('Details');
   click('Run one step');
-  await wait(() => panel().textContent.includes('Checked the sample'), 'visible step result');
+  await wait(() => ready('Close') && panel().textContent.includes('Checked the sample'), 'visible step result');
   await autonomy.assignments.idle();
   assert.equal(calls[0].readOnly, true);
   assert.equal(calls[0].onToolCall('bot_access', { action: 'status' }).abort, false);
@@ -190,39 +209,95 @@ try {
   const shortcut = one('.dots-today .dots-today-row');
   assert.match(shortcut.textContent, /Current title/);
   click(shortcut);
-  await wait(() => button('Run one step'), 'Today result shortcut');
+  await wait(() => ready('Run one step'), 'Today result shortcut');
   click('Collapse');
   click(shortcut);
-  await wait(() => button('Run one step'), 'same result after collapse');
+  await wait(() => ready('Run one step'), 'same result after collapse');
   click('Run one step');
-  await wait(() => button('Accept result'), 'ready in Today');
+  await wait(() => ready('Accept result'), 'ready in Today');
   await autonomy.assignments.idle();
+  // Long evidence must not separate the editor from the chosen result.
+  const revise = (index, expected = '') => {
+    const container = panel() || one('.dots-today-assignments');
+    const step = container.querySelectorAll('.da-step')[index];
+    click(step.querySelector('button'));
+    const input = step.querySelector('textarea');
+    assert.ok(input);
+    assert.equal(container.querySelectorAll('.da-step textarea').length, 1);
+    assert.equal(d.activeElement, input);
+    const en = store.state.interfaceLanguage === 'en';
+    const label = input.closest('label').textContent;
+    assert.ok(label.includes((en ? 'Step ' : 'Шаг ') + (index + 1) + ' · ' + ['Price', 'Timing'][index]));
+    assert.ok(label.includes(en ? 'What needs revising?' : 'Что нужно исправить?'));
+    assert.equal(input.value, expected);
+    assert.equal(button(en ? 'Return and pause' : 'Вернуть и приостановить').disabled, !expected.trim());
+    return input;
+  };
+  const reports = d.querySelectorAll('.dots-today-assignments .da-step .da-note');
+  assert.equal(reports.length, 2);
+  assert.ok([...reports].every(note => note.textContent.length > 1500));
+  type(revise(0), 'Unsent first');
+  type(revise(1), 'Unsent second');
+  revise(0, 'Unsent first');
+  click('Back');
+  revise(1);
+  revise(0);
+  type(revise(1), 'Unsent before collapse');
+  click('Collapse');
+  click(shortcut);
+  await wait(() => ready('Accept result'), 'reopened assignment');
+  type(revise(1), 'Unsent before revision');
+  await control((await getMissions())[0], 'edit', { title: 'Revised title' });
+  await wait(() => ready('Accept result') && !one('.da-step textarea'), 'replacement mission revision');
+  revise(1);
   view('bot');
   language('ru');
   open();
   click('Подробнее');
-  click('Вернуть на доработку');
+  type(revise(0), 'Unsent before close');
+  click('Закрыть');
+  open();
+  click('Подробнее');
+  type(revise(0), 'Unsent before switching Dot');
+  flushSync(() => store.setState({ selectedBotId: other.id }));
+  assert.equal(panel(), null);
+  flushSync(() => store.setState({ selectedBotId: botId }));
+  open();
+  click('Подробнее');
+  const oneNote = 'В первой смете уточни НДС', twoNote = 'Не округляй время';
+  type(revise(0), oneNote);
   assert.match(panel().textContent, /Результаты следующих шагов останутся прежними/);
-  type(one('dialog .dots-field textarea'), 'В первой смете уточни НДС');
+  type(revise(1), 'Unsent other step');
+  assert.doesNotMatch(panel().textContent, /Результаты следующих шагов останутся прежними/);
+  revise(0, oneNote);
+  assert.match(panel().textContent, /Отправится только этот комментарий/);
+  assert.equal(requests.filter(r => r.action === 'return').length, 0);
+  assert.doesNotMatch(JSON.stringify(store.state), /Unsent other step|В первой смете уточни НДС/);
+  const original = (await getMissions())[0];
   click('Вернуть и приостановить');
-  await wait(() => button('Продолжить') && panel().textContent.includes('В первой смете уточни НДС'), 'first revision');
-  click('Вернуть на доработку');
-  type(one('dialog .dots-field textarea'), 'Не округляй время');
+  await wait(() => ready('Продолжить') && panel().textContent.includes(oneNote), 'first revision');
+  assert.deepEqual(requests.find(r => r.action === 'return'), { area: 'assignments', action: 'return', missionId: original.id,
+    expectedRevision: original.revision, stepIndex: 0, guidance: oneNote, chatDraft: true });
+  const revised = (await getMissions())[0];
+  assert.deepEqual(revised.assignment.revisionNotes, { 0: oneNote });
+  type(revise(1), twoNote);
   click('Вернуть и приостановить');
-  await wait(() => button('Продолжить') && panel().textContent.includes('Не округляй время'), 'second revision');
+  await wait(() => ready('Продолжить') && panel().textContent.includes(twoNote), 'second revision');
+  assert.deepEqual(requests.filter(r => r.action === 'return').map(r => [r.stepIndex, r.guidance]), [[0, oneNote], [1, twoNote]]);
+  assert.doesNotMatch(JSON.stringify(requests), /Unsent (first|second|before|other)/);
   assert.match(panel().textContent, /В первой смете уточни НДС/);
   click('Продолжить');
-  await wait(() => button('Выполнить шаг'), 'resume revisions');
+  await wait(() => ready('Выполнить шаг'), 'resume revisions');
   click('Выполнить шаг');
   await wait(() => calls.length === 3 && button('Выполнить шаг') && !button('Выполнить шаг').disabled, 'first revised');
   assert.match(calls[2].prompt, /В первой смете уточни НДС/);
   assert.doesNotMatch(calls[2].prompt, /Не округляй время/);
   click('Выполнить шаг');
-  await wait(() => button('Принять результат'), 'revised assignment');
+  await wait(() => ready('Принять результат'), 'revised assignment');
   assert.match(calls[3].prompt, /Не округляй время/);
   assert.doesNotMatch(calls[3].prompt, /В первой смете уточни НДС/);
   click('Принять результат');
-  await wait(() => panel().textContent.includes('Принято'), 'accepted');
+  await wait(() => ready('Закрыть') && panel().textContent.includes('Принято'), 'accepted');
   assert.equal((await getMissions())[0].status, 'completed');
   click('Закрыть');
 
@@ -238,11 +313,11 @@ try {
   click('Проверить условия');
   const confirm = button('Подтвердить запуск');
   flushSync(() => { confirm.click(); confirm.click(); });
-  await wait(() => button('Отменить поручение'), 'schedule');
+  await wait(() => ready('Отменить поручение'), 'schedule');
   assert.equal((await getMissions()).length, 2);
   click('Отменить поручение');
   click('Подтвердить отмену');
-  await wait(() => panel().textContent.includes('Отменено'), 'cancel');
+  await wait(() => ready('Закрыть') && panel().textContent.includes('Отменено'), 'cancel');
   await autonomy.assignments.tick();
   await autonomy.assignments.idle();
   assert.equal(calls.length, 4);
@@ -334,7 +409,7 @@ try {
   assert.equal(sent.length, 0);
   assert.equal(calls.length, 4);
   click('Подтвердить запуск');
-  await wait(() => button('Отменить поручение'), 'schedule with selected deadline');
+  await wait(() => ready('Отменить поручение'), 'schedule with selected deadline');
   const scheduled = (await getMissions()).find(m => m.objective === brief);
   assert.equal(requests.filter(r => r.action === 'create').length, count + 1);
   assert.equal(scheduled.status, 'active');
@@ -368,13 +443,15 @@ try {
   assert.equal(composer().value, '');
   assert.equal(panel(), null);
   assert.deepEqual(unexpected, []);
-  console.log(JSON.stringify({ kind: 'React production + jsdom, owner HTTP, simulated worker', requests: requests.map(r => r.action),
+  console.log(JSON.stringify({ kind: 'React production + jsdom, loopback HTTP, simulated worker', requests: requests.map(r => r.action),
     calls: calls.length, assignments: (await getMissions()).map(m => m.status), chats: sent.length,
     deadline: { start: scheduled.nextCheckAt, end: scheduled.deadlineAt, cadenceMinutes: scheduled.assignment.cadenceMinutes } }));
 } finally {
   flushSync(() => root.unmount());
   store.dispose();
   off();
+  await new Promise(resolve => server.close(resolve));
+  unregister();
   w.close();
   await runtime.dispose();
   await rm(dataDir, { recursive: true, force: true });
