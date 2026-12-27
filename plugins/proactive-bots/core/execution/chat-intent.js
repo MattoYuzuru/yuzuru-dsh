@@ -9,13 +9,18 @@ export function chatIntent(prompt, attachments = []) {
   const ru = /[А-Яа-яЁё]/u.test(text);
   const describe = (kind, en, localized) => ({ kind, label: ru ? localized : en });
   if (attachments.length) return describe('attachment', 'Reviewing attachments…', 'Изучаю вложения…');
-  if (/^(?:(?:пожалуйста|please),?\s+)?(?:(?:проверь|загляни|посмотри)\s+(?:в\s+)?(?:тг|телеграм[еа]?|telegram)|(?:check|inspect|look\s+(?:at|in))\s+telegram)(?=$|[\s,.!?])/iu.test(text)) {
-    return { ...describe('telegram', 'Checking Telegram…', 'Проверяю Telegram…'),
-      acknowledgment: ru ? 'Секунду, проверю Telegram.' : 'One moment, I’ll check Telegram.' };
-  }
   if (COMPLEX.test(text)) return describe('analysis', 'Analyzing the task…', 'Разбираю задачу…');
   if (WEB.test(text) && !NEGATIVE.test(text)) return describe('web', 'Checking sources…', 'Проверяю источники…');
   return null;
+}
+
+// Describe an explicit request without altering admission or tool access.
+export function localChatActivity(prompt) {
+  const text = String(prompt ?? '').trim();
+  if (!/^(?:(?:пожалуйста|please),?\s+)?(?:(?:проверь|загляни|посмотри)\s+(?:в\s+)?(?:тг|телеграм[еа]?|telegram)|(?:check|inspect|look\s+(?:at|in))\s+telegram)(?=$|[\s,.!?])/iu.test(text)) return null;
+  return /[А-Яа-яЁё]/u.test(text)
+    ? { label: 'Проверяю Telegram…', acknowledgment: 'Секунду, проверю Telegram.' }
+    : { label: 'Checking Telegram…', acknowledgment: 'One moment, I’ll check Telegram.' };
 }
 
 // A reference to a website in a writing task is not an explicit live lookup.

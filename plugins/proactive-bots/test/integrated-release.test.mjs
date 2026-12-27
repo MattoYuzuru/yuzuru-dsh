@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createProactiveBotsRuntime } from '../index.js';
 import { ChatLatency } from '../core/execution/chat-latency.js';
-import { chatIntent, isWebRead, requiresLiveSearch } from '../core/execution/chat-intent.js';
+import { chatIntent, isWebRead, localChatActivity, requiresLiveSearch } from '../core/execution/chat-intent.js';
 import { ModelRouter } from '../core/execution/model-router.js';
 
 const botId = 'bot_prime';
@@ -49,11 +49,11 @@ test('explicit web claims require an approved lookup, including wrapped tools an
     assert.equal(requiresLiveSearch(q), true, q);
   }
   assert.equal(requiresLiveSearch('Не ищи в интернете, просто переведи эту фразу'), false);
-  assert.equal(chatIntent('Проверь Telegram и сделай таблицу').label, 'Проверяю Telegram…');
-  assert.equal(chatIntent('Please check Telegram').kind, 'telegram');
+  assert.equal(localChatActivity('Проверь Telegram и сделай таблицу').label, 'Проверяю Telegram…');
+  assert.equal(localChatActivity('Please check Telegram').label, 'Checking Telegram…');
   assert.equal(chatIntent('Загляни в ТГ', [{}]).kind, 'attachment');
-  assert.equal(chatIntent('Не проверяй Telegram'), null);
-  assert.equal(chatIntent('Translate: Check Telegram'), null);
+  assert.equal(localChatActivity('Не проверяй Telegram'), null);
+  assert.equal(localChatActivity('Translate: Check Telegram'), null);
   assert.equal(chatIntent('Спроектируй архитектуру очереди').kind, 'analysis');
   assert.equal(chatIntent('Открой сайт', [{}]).kind, 'attachment');
   assert.equal(isWebRead('mcp__mcp__call', { tool: 'search_web' }), true);

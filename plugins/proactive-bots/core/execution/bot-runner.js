@@ -7,7 +7,7 @@ import { presetReplyRule } from '../domain/preset-language.js';
 import { historyReceipt } from '../autonomy/history-receipts.js';
 import { historyQuestion, historySystem, datedHistoryLine } from './history-answer.js';
 import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
-import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
+import { chatIntent, isWebRead, localChatActivity, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { hasToolFrame } from './tool-frame.js';
 import { reflexDeadline } from './reflex-deadline.js';
@@ -2770,9 +2770,10 @@ export class BotRunner {
       }
 
       if (twoBeatEnabled) {
-        const cleanAck = stripLeakedControlJson(beat1?.text || intent?.acknowledgment || intent?.label || defaultAck(prompt));
+        const activity = intent || localChatActivity(prompt);
+        const cleanAck = stripLeakedControlJson(beat1?.text || activity?.acknowledgment || activity?.label || defaultAck(prompt));
         priorAckText = this.redactor ? this.redactor.scrubString(cleanAck) : cleanAck;
-        typingStatusLabel = beat1?.statusLabel || intent?.label || typingStatusLabel;
+        typingStatusLabel = beat1?.statusLabel || activity?.label || typingStatusLabel;
         if (priorAckText && live() && typeof this.repository?.appendChatMessage === 'function') {
           const ackMsg = await this.repository.appendChatMessage({
             botId: bot.id,
