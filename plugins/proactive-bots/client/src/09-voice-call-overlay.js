@@ -637,16 +637,18 @@
         if (!holdEffective) pipelineRef.current?.setHold(false);
       }, [call.callId, call.muted, call.onHold, call.pttActive, longPauses]);
 
+      // Only a confirmed hold may open input while Space is down.
+      const holdReady = !call.holdControl || call.holdControl.phase === 'confirmed';
       // Release PTT even when focus moves to an input or leaves the window.
       useEffect(() => {
-        if (!call.active || !call.callId || call.voiceInChat || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
+        if (!call.active || !call.callId || call.voiceInChat || !call.onHold || !holdReady || call.muted || call.minimized || typeof window === 'undefined') return;
         const press = e => {
           const live = store.state.call;
           const tag = e.target?.tagName?.toLowerCase();
           if (e.code !== 'Space' || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
             || ['input', 'textarea', 'select', 'button'].includes(tag) || e.target?.isContentEditable
             || live.callId !== call.callId || !live.active || live.minimized || live.voiceInChat || live.changingChannel
-            || !live.onHold || live.muted || live.pttActive) return;
+            || !live.onHold || (live.holdControl && live.holdControl.phase !== 'confirmed') || live.muted || live.pttActive) return;
           e.preventDefault();
           store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
           pipelineRef.current?.setHold(false);
@@ -670,28 +672,54 @@
           window.removeEventListener('blur', release);
           release();
         };
-      }, [call.active, call.callId, call.minimized, call.onHold, call.muted, call.voiceInChat]);
+      }, [call.active, call.callId, call.minimized, call.onHold, holdReady, call.muted, call.voiceInChat]);
 
       if (!call.active) return null;
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
       const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
-      const stateLabel = hasFloor && !call.muted && !inputOff ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
+      const stateLabel = call.muted || !holdReady ? t('call.state.muted')
+        : call.onHold && !call.pttActive ? t('call.state.hold')
+        : hasFloor && !inputOff ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
         ? dotsText(t, 'Text only', 'Только текст')
-        : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
+        : t(`call.state.${call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
 
       const transcribing = awaitingStt.some(id => !call.transcript?.some(row =>
         row.turnId === id && row.role === 'user' && !row.isPartial));
       const windowStatus = liveWindow?.view ? h(DotsDiveLiveStatus, { live:liveWindow, t,
         compact:!!(call.minimized || call.voiceInChat) }) : null;
-      const pauseCapture = action => {
+      const pauseCapture = (action, extra) => {
         if (store.state.call.callId !== call.callId) return;
+        if (action === 'mute') pipelineRef.current?.setMuted(true);
+        if (action === 'hold') pipelineRef.current?.setHold(true);
         void liveWindow?.stop('paused');
         setSharing(false);
         if (action === 'hangup') return store.endCall();
-        return store.sendCallControl(action);
+        return store.sendCallControl(action, extra);
       };
+      const muteTitle = call.muteControl?.phase === 'pending' && !call.muteControl.target
+        ? dotsText(t, 'Keep microphone off', 'Оставить микрофон выключенным')
+        : call.muted ? t('call.unmute') : t('call.mute');
+      const exitPtt = call.muted ? dotsText(t, 'Exit PTT', 'Выйти из PTT')
+        : dotsText(t, 'Exit PTT and listen continuously', 'Выйти из PTT и включить постоянный микрофон');
+      const holdTitle = call.holdControl?.phase === 'pending' && !call.holdControl.target
+        ? dotsText(t, 'Keep PTT on', 'Оставить PTT включённым') : call.onHold ? exitPtt : t('call.hold');
+      const inputStatus = ['mute','hold'].map(action => {
+        const request = call[action + 'Control'];
+        if (!request || request.phase === 'confirmed') return null;
+        const mute = action === 'mute';
+        const label = mute ? t(request.target ? 'call.mute' : 'call.unmute')
+          : request.target ? dotsText(t, 'Enable PTT', 'Включить PTT') : exitPtt;
+        return h('div', { key:action, role:'status', className:'dots-hint', style:{ paddingInline:12 } },
+          request.phase === 'pending'
+            ? dotsText(t, 'Waiting for confirmation', 'Жду подтверждения') + ' · ' + label
+            : h(Fragment, null,
+                dotsText(t, 'No confirmation. Microphone off.', 'Нет подтверждения. Микрофон выключен.'), ' ',
+                h('button', { type:'button', className:'dots-btn dots-btn-sm',
+                  onClick:() => void pauseCapture(action, { [mute ? 'muted' : 'held']:request.target }) },
+                  dotsText(t, 'Retry', 'Повторить') + ' · ' + label)));
+      });
       const changeChannel = async toChat => {
         if (!call.callId || store.state.call.callId !== call.callId || store.state.call.changingChannel) return;
         if (toChat) void liveWindow?.stop('paused');
@@ -769,6 +797,7 @@
         return h('div', { className: 'dots-overlay dots-call-pill', 'data-dots-theme': theme, role: 'region', 'aria-label': t('call.title'),
           style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 32px)' } },
           windowStatus,
+          ...inputStatus,
           h('button', {
             type: 'button',
             className: 'dots-call-pill-main',
@@ -781,7 +810,7 @@
           h('button', {
             type: 'button',
             className: 'dots-icon-btn dots-icon-btn-xs',
-            title: call.muted ? t('call.unmute') : t('call.mute'),
+            title:muteTitle, 'aria-label':muteTitle, disabled:!call.callId,
             onClick: () => void pauseCapture('mute'),
           }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 13 })),
           h('button', {
@@ -906,6 +935,7 @@
               onClick: () => store.setCallMinimized(true),
             }, h(SmallIcon, { kind: 'minimize', size: 15 })))),
 
+        ...inputStatus,
         soundIssue ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
           dotsText(t, 'Audio stopped. Follow the text below.', 'Звук прервался. Ответ можно прочитать ниже.'), ' ',
           h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:async () => {
@@ -985,7 +1015,7 @@
             onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
             onRetry: () => void pipelineRef.current?.retryInput().catch(() => {}),
           }),
-          call.onHold && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+          call.onHold && holdReady && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
 
         // Dual-Track Live Transcript
         h(CallTranscript, { call, store, t }),
@@ -1093,15 +1123,19 @@
             h('button', {
               type: 'button',
               className: `dots-dock-btn${call.muted ? ' is-active' : ''}`,
-              title: call.muted ? t('call.unmute') : t('call.mute'),
+              title:muteTitle, 'aria-label':muteTitle, disabled:!call.callId,
               'aria-pressed': call.muted,
-              onClick: () => void pauseCapture('mute'),
+              onClick: event => {
+                if (event.detail && call.onHold) event.currentTarget.blur();
+                void pauseCapture('mute');
+              },
             }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 15 })),
 
             h('button', {
               type: 'button',
               className: `dots-dock-btn${call.onHold ? ' is-active' : ''}`,
-              title: t('call.hold'),
+              title:holdTitle, 'aria-label':holdTitle,
+              disabled:!call.callId,
               'aria-pressed': call.onHold,
               onClick: event => {
                 if (event.detail) event.currentTarget.blur();

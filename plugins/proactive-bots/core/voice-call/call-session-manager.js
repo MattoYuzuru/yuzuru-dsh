@@ -498,6 +498,8 @@ export class CallSessionManager {
       state: nextState,
       muted: session.muted,
       held: session.held,
+      muteSeq: session.muteSeq,
+      holdSeq: session.holdSeq,
       ...extra,
     });
   }
@@ -747,6 +749,8 @@ export class CallSessionManager {
       autoDeep: autoDeep !== false,
       muted: false,
       held: false,
+      muteSeq: 0,
+      holdSeq: 0,
       ended: false,
       abortController: new AbortController(),
       synthesisFinished: false,
@@ -2656,11 +2660,22 @@ export class CallSessionManager {
       return { ok: true, action, record, deepKeptRunning: session.activeDeepControllers.size > 0 };
     }
 
+    // The two controls are independent. In particular a late unmute must
+    // not undo a newer mute, even if the earlier HTTP request was aborted.
+    if (action === 'mute' || action === 'hold') {
+      const key = action === 'mute' ? 'muteSeq' : 'holdSeq';
+      const seq = params.inputSeq ?? session[key] + 1;
+      if (!Number.isSafeInteger(seq) || seq <= session[key]) {
+        return { ok:true, action, stale:true, inputSeq:session[key] };
+      }
+      session[key] = seq;
+    }
+
     if (action === 'mute') {
       session.muted = params.muted !== undefined ? Boolean(params.muted) : !session.muted;
       if (session.muted) pauseCapture(session);
-      this._emit('call.config.updated', { callId, muted: session.muted });
-      return { ok: true, action, muted: session.muted };
+      this._emit('call.config.updated', { callId, muted: session.muted, muteSeq:session.muteSeq });
+      return { ok: true, action, muted: session.muted, inputSeq:session.muteSeq };
     }
 
     if (action === 'hold') {
@@ -2676,7 +2691,7 @@ export class CallSessionManager {
       } else if (session.state === CALL_STATES.HOLD) {
         this._setState(session, CALL_STATES.LISTENING);
       }
-      return { ok: true, action, held: session.held, state: session.state };
+      return { ok: true, action, held: session.held, state: session.state, inputSeq:session.holdSeq };
     }
 
     if (action === 'switch_voice') {

@@ -17,6 +17,32 @@
       return fallback;
     }
 
+    // Broadcasts can close an input, but only a successful response to this
+    // tab's latest explicit request can open it. Never replay a stale pause.
+    function remoteCaptureStops(call, payload) {
+      const stops = {};
+      for (const [action, flag, value] of [
+        ['mute', 'muted', payload.muted], ['hold', 'onHold', payload.held ?? payload.onHold],
+      ]) {
+        const key = action + 'Control';
+        const seq = payload[action + 'Seq'] ?? 0;
+        if (typeof value !== 'boolean' || !Number.isSafeInteger(seq) || seq <= (call[key]?.seq ?? -1)) continue;
+        if (!value) {
+          // A newer release from another surface only advances our sequence.
+          // Keep the owner's stop and allow one explicit retry to reconcile it.
+          if (seq > 0) {
+            stops[key] = { seq, target:call[flag], phase:call[flag] ? 'failed' : 'confirmed' };
+            if (call[flag]) stops.pttActive = false;
+          }
+          continue;
+        }
+        stops[flag] = true;
+        stops[key] = { seq, target:true, phase:'confirmed' };
+        stops.pttActive = false;
+      }
+      return stops;
+    }
+
     function formatBrainId(brain, fallback) {
       if (!brain) return fallback;
       if (typeof brain === 'string') return brain;
@@ -1585,16 +1611,15 @@
         }
 
         if (type === 'call.state') {
+          const next = normalizeCallState(payload.state, this.state.call.state);
           this.setState(prev => ({
             ...prev,
             call: {
               ...prev.call,
-              state: normalizeCallState(payload.state, prev.call.state),
+              // Capture indicators are derived from the local gates below.
+              state: next === 'hold' || next === 'muted' ? 'listening' : next,
               ttfaMs: typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs,
-              muted: typeof payload.muted === 'boolean' ? payload.muted : prev.call.muted,
-              onHold: typeof payload.held === 'boolean'
-                ? payload.held
-                : (typeof payload.onHold === 'boolean' ? payload.onHold : prev.call.onHold),
+              ...remoteCaptureStops(prev.call, payload),
             },
           }));
           return;
@@ -1820,7 +1845,7 @@
               ttsFallbackReason: nextEngine ? (payload.tts?.lastActual?.fallbackReason ?? payload.ttsFallbackReason ?? null) : prev.call.ttsFallbackReason,
               fastBrain: formatBrainId(payload.fastBrain, prev.call.fastBrain),
               deepBrain: formatBrainId(payload.deepBrain, prev.call.deepBrain),
-              muted: typeof payload.muted === 'boolean' ? payload.muted : prev.call.muted,
+              ...remoteCaptureStops(prev.call, payload),
               autoDeepEnabled: typeof payload.autoDeep === 'boolean'
                 ? payload.autoDeep
                 : (typeof payload.autoDeepEnabled === 'boolean' ? payload.autoDeepEnabled : prev.call.autoDeepEnabled),
@@ -1832,6 +1857,9 @@
         if (type === 'call.ended') {
           this.callAttempt = null;
           this._callWatch?.stop();
+          this._inputRequests?.mute?.abort();
+          this._inputRequests?.hold?.abort();
+          this._inputRequests = null;
           this.releaseCallAudio?.(payload.callId);
           const rec = payload.callRecord ?? null;
           const sumMsg = payload.summaryMessage ?? null;
@@ -3901,20 +3929,54 @@
         }
       }
 
+      async _setCapture(action, extra) {
+        const call = this.state.call;
+        if (!call.active || !call.callId || call.voiceInChat || call.changingChannel) return null;
+        const field = action === 'mute' ? 'muted' : 'onHold';
+        const wire = action === 'mute' ? 'muted' : 'held';
+        const key = action + 'Control';
+        const prior = call[key];
+        const target = Boolean(extra[wire] ?? extra[field] ??
+          !(prior?.phase === 'pending' ? prior.target : call[field]));
+        const seq = (prior?.seq ?? 0) + 1;
+        const controller = new AbortController();
+        this._inputRequests ??= {};
+        this._inputRequests[action]?.abort();
+        this._inputRequests[action] = controller;
+        const pending = { target, seq, phase:'pending' };
+        // Stay closed on both edges, including any network error or timeout.
+        // The other control has its own independent gate and request.
+        this.setState(prev => ({ ...prev, call:{ ...prev.call, [field]:true,
+          [key]:pending, pttActive:false } }));
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        timer?.unref?.();
+        const cancelled = new Promise(resolve => {
+          controller.signal.addEventListener('abort', () => resolve(null), { once:true });
+        });
+        const result = await Promise.race([cancelled, this.api(API.CALL_CONTROL, {
+          method:'POST', signal:controller.signal,
+          body:{ callId:call.callId, action, [wire]:target, inputSeq:seq },
+        }).catch(() => null)]);
+        clearTimeout(timer);
+        if (this._inputRequests?.[action] === controller) delete this._inputRequests[action];
+        if (this.state.call.callId !== call.callId || this.state.call[key] !== pending) return null;
+        const confirmed = result?.ok === true && !result.stale && result[wire] === target &&
+          (result.inputSeq == null || result.inputSeq === seq);
+        const latest = Number.isSafeInteger(result?.inputSeq) ? Math.max(seq, result.inputSeq) : seq;
+        this.setState(prev => ({ ...prev, call:{ ...prev.call,
+          [field]:confirmed ? target : true,
+          [key]:{ target, seq:latest, phase:confirmed ? 'confirmed' : 'failed' },
+          ...(confirmed && !target && ['muted', 'hold'].includes(prev.call.state) ? { state:'listening' } : {}),
+        } }));
+        return confirmed ? result : null;
+      }
+
       async sendCallControl(action, extra = {}) {
+        if (action === 'mute' || action === 'hold') return this._setCapture(action, extra);
         const callId = this.state.call.callId;
         const wireExtra = { ...extra };
         // Optimistic local state update for zero-lag UX
-        if (action === 'mute') {
-          const muted = extra.muted !== undefined ? Boolean(extra.muted) : !this.state.call.muted;
-          wireExtra.muted = muted;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, pttActive: false, state: muted ? 'muted' : 'listening' } }));
-        } else if (action === 'hold') {
-          const onHold = extra.held !== undefined ? Boolean(extra.held) : (extra.onHold !== undefined ? Boolean(extra.onHold) : !this.state.call.onHold);
-          wireExtra.held = onHold;
-          wireExtra.onHold = onHold;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, pttActive: false, state: onHold ? 'hold' : 'listening' } }));
-        } else if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
+        if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
           const engineId = extra.engineId ?? extra.ttsEngineId;
           wireExtra.engineId = engineId;
           wireExtra.ttsEngineId = engineId;

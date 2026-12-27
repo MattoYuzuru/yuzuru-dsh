@@ -87,6 +87,10 @@ async function setup(t) {
     cancel() { for (const utt of utterances) utt.canceled = true; },
   });
   const tr = key => plugin.LOCALES.en[key] ?? key;
+  const capture = {
+    answer: body => ({ ok:true, muted:body.muted, held:body.held, inputSeq:body.inputSeq }),
+    async respond(body) { return this.answer(body); },
+  };
   const store = new plugin.DotsClientStore({ t:tr, fetchImpl:async (path, opts) => {
     const body = JSON.parse(opts.body ?? '{}');
     requests.push(body);
@@ -96,6 +100,7 @@ async function setup(t) {
       return ok({ callId:'call-' + ++session, state:'listening' });
     }
     if (path === plugin.API.CALL_CONTROL) {
+      if (body.action === 'mute' || body.action === 'hold') return ok(await capture.respond(body));
       if (body.action === 'chat_handoff') { epoch++; return ok({ delivered:true }); }
       if (body.action === 'resume_voice') return ok({ voiceEpoch:epoch });
       return ok();
@@ -145,7 +150,7 @@ async function setup(t) {
   }));
   const finals = () => requests.filter(r => r.audioBase64 && !r.isPartial);
   await start();
-  return { w, tr, media, store, tracks, contexts, requests, nodes, sources, utterances, start, button, click, select, route, speak, chunk, finals };
+  return { w, tr, media, store, tracks, contexts, requests, nodes, sources, utterances, start, button, click, select, route, speak, chunk, finals, capture };
 }
 
 test('live microphone replacement keeps both sides of one utterance and one playback clock', async t => {
@@ -241,6 +246,72 @@ test('pagehide closes the graph before the page can freeze, a fresh call owns it
   assert.deepEqual(f.requests.filter(r => r.action === 'hangup').map(r => r.callId), ['call-1', 'call-2']);
 });
 
+test('mute survives a lost request, stale broadcasts and a headset swap until explicit unmute succeeds', async t => {
+  const f = await setup(t);
+  const frame = (type, payload) => f.store.applyFrame({ type, payload:{ callId:'call-1', ...payload } });
+  f.capture.respond = () => { throw Error('offline'); };
+  f.click(f.tr('call.mute'));
+  assert.equal(f.tracks[0].enabled, false);
+  await until('mute failure', () => f.button('Retry · Mute'));
+  frame('call.state', { state:'LISTENING', muted:false });
+  frame('call.config.updated', { muted:false });
+  assert.equal(f.store.state.call.muted, true);
+  assert.equal(f.button(f.tr('call.unmute')).getAttribute('aria-pressed'), 'true');
+  f.capture.respond = f.capture.answer;
+  f.click('Retry · Mute');
+  await until('mute confirmed', () => f.store.state.call.muteControl.phase === 'confirmed');
+  const delayed = Promise.withResolvers();
+  f.capture.respond = async body => { await delayed.promise; return f.capture.answer(body); };
+  f.click(f.tr('call.unmute'));
+  frame('call.config.updated', { muted:false, muteSeq:3 });
+  f.select('bt-one');
+  assert.equal(f.tracks[0].readyState, 'ended');
+  assert.equal(f.tracks.length, 1);
+  assert.ok(f.button('Keep microphone off'));
+  delayed.reject(Error('response lost'));
+  await until('can explicitly retry opening', () => f.button('Retry · Unmute'));
+  assert.equal(f.tracks.length, 1);
+  f.capture.respond = f.capture.answer;
+  f.click('Retry · Unmute');
+  await until('new mic after confirmation', () => f.tracks[1]?.enabled);
+  assert.equal(f.tracks[1].label, 'bt-one');
+  frame('call.config.updated', { muted:true, muteSeq:2 });
+  assert.equal(f.store.state.call.muted, false);
+});
+
+test('Space cannot open a pending or failed hold and late unmute cannot undo a second mute', async t => {
+  const f = await setup(t);
+  const gate = Promise.withResolvers();
+  f.capture.respond = async body => { await gate.promise; return f.capture.answer(body); };
+  const press = () => f.w.dispatchEvent(new f.w.KeyboardEvent('keydown', { code:'Space', bubbles:true }));
+  f.click(f.tr('call.hold'));
+  press();
+  assert.equal(f.tracks[0].enabled, false);
+  gate.reject(Error('offline'));
+  await until('hold failure', () => f.button('Retry · Enable PTT'));
+  press();
+  assert.equal(f.tracks[0].enabled, false);
+  f.capture.respond = f.capture.answer;
+  f.click('Retry · Enable PTT');
+  await until('confirmed PTT', () => f.w.document.body.textContent.includes(f.tr('call.pttHint')));
+  press();
+  await until('live PTT', () => f.tracks[0].enabled);
+  f.click(f.tr('call.mute'));
+  assert.equal(f.tracks[0].enabled, false);
+  await until('mute applied', () => f.store.state.call.muteControl.phase === 'confirmed');
+  const unmute = Promise.withResolvers();
+  f.capture.respond = async body => { if (body.muted === false) await unmute.promise; return f.capture.answer(body); };
+  f.click(f.tr('call.unmute'));
+  f.click('Keep microphone off');
+  f.click('Exit PTT');
+  await until('out of PTT', () => f.store.state.call.onHold === false);
+  unmute.resolve();
+  await sleep(10);
+  assert.equal(f.store.state.call.muted, true);
+  assert.equal(f.tracks[0].enabled, false);
+  assert.equal(f.finals().length, 0);
+});
+
 test('PTT cancels the previous speaker even on delayed packets during and after Space', async t => {
   const f = await setup(t);
   f.chunk('talking', speech);
@@ -248,6 +319,7 @@ test('PTT cancels the previous speaker even on delayed packets during and after 
   assert.ok(f.utterances[0].canceled);
   assert.equal(f.tracks[0].enabled, false);
   const key = type => f.w.dispatchEvent(new f.w.KeyboardEvent(type, { code:'Space', bubbles:true }));
+  await until('PTT confirmed', () => f.w.document.body.textContent.includes(f.tr('call.pttHint')));
   key('keydown');
   await until('PTT enabled', () => f.tracks[0].enabled);
   f.chunk('talking');
@@ -257,8 +329,8 @@ test('PTT cancels the previous speaker even on delayed packets during and after 
   assert.equal(f.tracks[0].enabled, false);
   assert.equal(f.finals().length, 1);
   assert.equal(f.finals()[0].pushToTalk, true);
-  f.click(f.tr('call.hold'));
-  await until('PTT transcript', () => f.button('To chat')?.disabled === false);
+  f.click('Exit PTT and listen continuously');
+  await until('PTT transcript', () => !f.store.state.call.onHold && f.button('To chat')?.disabled === false);
   f.chunk('talking');
   assert.equal(f.sources.length, 0);
   f.chunk('new');

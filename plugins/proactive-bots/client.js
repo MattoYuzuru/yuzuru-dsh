@@ -6566,6 +6566,32 @@ window.__ModuleLoader__.load({
       return fallback;
     }
 
+    // Broadcasts can close an input, but only a successful response to this
+    // tab's latest explicit request can open it. Never replay a stale pause.
+    function remoteCaptureStops(call, payload) {
+      const stops = {};
+      for (const [action, flag, value] of [
+        ['mute', 'muted', payload.muted], ['hold', 'onHold', payload.held ?? payload.onHold],
+      ]) {
+        const key = action + 'Control';
+        const seq = payload[action + 'Seq'] ?? 0;
+        if (typeof value !== 'boolean' || !Number.isSafeInteger(seq) || seq <= (call[key]?.seq ?? -1)) continue;
+        if (!value) {
+          // A newer release from another surface only advances our sequence.
+          // Keep the owner's stop and allow one explicit retry to reconcile it.
+          if (seq > 0) {
+            stops[key] = { seq, target:call[flag], phase:call[flag] ? 'failed' : 'confirmed' };
+            if (call[flag]) stops.pttActive = false;
+          }
+          continue;
+        }
+        stops[flag] = true;
+        stops[key] = { seq, target:true, phase:'confirmed' };
+        stops.pttActive = false;
+      }
+      return stops;
+    }
+
     function formatBrainId(brain, fallback) {
       if (!brain) return fallback;
       if (typeof brain === 'string') return brain;
@@ -8134,16 +8160,15 @@ window.__ModuleLoader__.load({
         }
 
         if (type === 'call.state') {
+          const next = normalizeCallState(payload.state, this.state.call.state);
           this.setState(prev => ({
             ...prev,
             call: {
               ...prev.call,
-              state: normalizeCallState(payload.state, prev.call.state),
+              // Capture indicators are derived from the local gates below.
+              state: next === 'hold' || next === 'muted' ? 'listening' : next,
               ttfaMs: typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs,
-              muted: typeof payload.muted === 'boolean' ? payload.muted : prev.call.muted,
-              onHold: typeof payload.held === 'boolean'
-                ? payload.held
-                : (typeof payload.onHold === 'boolean' ? payload.onHold : prev.call.onHold),
+              ...remoteCaptureStops(prev.call, payload),
             },
           }));
           return;
@@ -8369,7 +8394,7 @@ window.__ModuleLoader__.load({
               ttsFallbackReason: nextEngine ? (payload.tts?.lastActual?.fallbackReason ?? payload.ttsFallbackReason ?? null) : prev.call.ttsFallbackReason,
               fastBrain: formatBrainId(payload.fastBrain, prev.call.fastBrain),
               deepBrain: formatBrainId(payload.deepBrain, prev.call.deepBrain),
-              muted: typeof payload.muted === 'boolean' ? payload.muted : prev.call.muted,
+              ...remoteCaptureStops(prev.call, payload),
               autoDeepEnabled: typeof payload.autoDeep === 'boolean'
                 ? payload.autoDeep
                 : (typeof payload.autoDeepEnabled === 'boolean' ? payload.autoDeepEnabled : prev.call.autoDeepEnabled),
@@ -8381,6 +8406,9 @@ window.__ModuleLoader__.load({
         if (type === 'call.ended') {
           this.callAttempt = null;
           this._callWatch?.stop();
+          this._inputRequests?.mute?.abort();
+          this._inputRequests?.hold?.abort();
+          this._inputRequests = null;
           this.releaseCallAudio?.(payload.callId);
           const rec = payload.callRecord ?? null;
           const sumMsg = payload.summaryMessage ?? null;
@@ -10450,20 +10478,54 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async _setCapture(action, extra) {
+        const call = this.state.call;
+        if (!call.active || !call.callId || call.voiceInChat || call.changingChannel) return null;
+        const field = action === 'mute' ? 'muted' : 'onHold';
+        const wire = action === 'mute' ? 'muted' : 'held';
+        const key = action + 'Control';
+        const prior = call[key];
+        const target = Boolean(extra[wire] ?? extra[field] ??
+          !(prior?.phase === 'pending' ? prior.target : call[field]));
+        const seq = (prior?.seq ?? 0) + 1;
+        const controller = new AbortController();
+        this._inputRequests ??= {};
+        this._inputRequests[action]?.abort();
+        this._inputRequests[action] = controller;
+        const pending = { target, seq, phase:'pending' };
+        // Stay closed on both edges, including any network error or timeout.
+        // The other control has its own independent gate and request.
+        this.setState(prev => ({ ...prev, call:{ ...prev.call, [field]:true,
+          [key]:pending, pttActive:false } }));
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        timer?.unref?.();
+        const cancelled = new Promise(resolve => {
+          controller.signal.addEventListener('abort', () => resolve(null), { once:true });
+        });
+        const result = await Promise.race([cancelled, this.api(API.CALL_CONTROL, {
+          method:'POST', signal:controller.signal,
+          body:{ callId:call.callId, action, [wire]:target, inputSeq:seq },
+        }).catch(() => null)]);
+        clearTimeout(timer);
+        if (this._inputRequests?.[action] === controller) delete this._inputRequests[action];
+        if (this.state.call.callId !== call.callId || this.state.call[key] !== pending) return null;
+        const confirmed = result?.ok === true && !result.stale && result[wire] === target &&
+          (result.inputSeq == null || result.inputSeq === seq);
+        const latest = Number.isSafeInteger(result?.inputSeq) ? Math.max(seq, result.inputSeq) : seq;
+        this.setState(prev => ({ ...prev, call:{ ...prev.call,
+          [field]:confirmed ? target : true,
+          [key]:{ target, seq:latest, phase:confirmed ? 'confirmed' : 'failed' },
+          ...(confirmed && !target && ['muted', 'hold'].includes(prev.call.state) ? { state:'listening' } : {}),
+        } }));
+        return confirmed ? result : null;
+      }
+
       async sendCallControl(action, extra = {}) {
+        if (action === 'mute' || action === 'hold') return this._setCapture(action, extra);
         const callId = this.state.call.callId;
         const wireExtra = { ...extra };
         // Optimistic local state update for zero-lag UX
-        if (action === 'mute') {
-          const muted = extra.muted !== undefined ? Boolean(extra.muted) : !this.state.call.muted;
-          wireExtra.muted = muted;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, pttActive: false, state: muted ? 'muted' : 'listening' } }));
-        } else if (action === 'hold') {
-          const onHold = extra.held !== undefined ? Boolean(extra.held) : (extra.onHold !== undefined ? Boolean(extra.onHold) : !this.state.call.onHold);
-          wireExtra.held = onHold;
-          wireExtra.onHold = onHold;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, pttActive: false, state: onHold ? 'hold' : 'listening' } }));
-        } else if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
+        if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
           const engineId = extra.engineId ?? extra.ttsEngineId;
           wireExtra.engineId = engineId;
           wireExtra.ttsEngineId = engineId;
@@ -26986,16 +27048,18 @@ function DotsPerformanceSettings({ store, t }) {
         if (!holdEffective) pipelineRef.current?.setHold(false);
       }, [call.callId, call.muted, call.onHold, call.pttActive, longPauses]);
 
+      // Only a confirmed hold may open input while Space is down.
+      const holdReady = !call.holdControl || call.holdControl.phase === 'confirmed';
       // Release PTT even when focus moves to an input or leaves the window.
       useEffect(() => {
-        if (!call.active || !call.callId || call.voiceInChat || !call.onHold || call.muted || call.minimized || typeof window === 'undefined') return;
+        if (!call.active || !call.callId || call.voiceInChat || !call.onHold || !holdReady || call.muted || call.minimized || typeof window === 'undefined') return;
         const press = e => {
           const live = store.state.call;
           const tag = e.target?.tagName?.toLowerCase();
           if (e.code !== 'Space' || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
             || ['input', 'textarea', 'select', 'button'].includes(tag) || e.target?.isContentEditable
             || live.callId !== call.callId || !live.active || live.minimized || live.voiceInChat || live.changingChannel
-            || !live.onHold || live.muted || live.pttActive) return;
+            || !live.onHold || (live.holdControl && live.holdControl.phase !== 'confirmed') || live.muted || live.pttActive) return;
           e.preventDefault();
           store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
           pipelineRef.current?.setHold(false);
@@ -27019,28 +27083,54 @@ function DotsPerformanceSettings({ store, t }) {
           window.removeEventListener('blur', release);
           release();
         };
-      }, [call.active, call.callId, call.minimized, call.onHold, call.muted, call.voiceInChat]);
+      }, [call.active, call.callId, call.minimized, call.onHold, holdReady, call.muted, call.voiceInChat]);
 
       if (!call.active) return null;
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
       const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
-      const stateLabel = hasFloor && !call.muted && !inputOff ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
+      const stateLabel = call.muted || !holdReady ? t('call.state.muted')
+        : call.onHold && !call.pttActive ? t('call.state.hold')
+        : hasFloor && !inputOff ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
         ? dotsText(t, 'Text only', 'Только текст')
-        : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
+        : t(`call.state.${call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
 
       const transcribing = awaitingStt.some(id => !call.transcript?.some(row =>
         row.turnId === id && row.role === 'user' && !row.isPartial));
       const windowStatus = liveWindow?.view ? h(DotsDiveLiveStatus, { live:liveWindow, t,
         compact:!!(call.minimized || call.voiceInChat) }) : null;
-      const pauseCapture = action => {
+      const pauseCapture = (action, extra) => {
         if (store.state.call.callId !== call.callId) return;
+        if (action === 'mute') pipelineRef.current?.setMuted(true);
+        if (action === 'hold') pipelineRef.current?.setHold(true);
         void liveWindow?.stop('paused');
         setSharing(false);
         if (action === 'hangup') return store.endCall();
-        return store.sendCallControl(action);
+        return store.sendCallControl(action, extra);
       };
+      const muteTitle = call.muteControl?.phase === 'pending' && !call.muteControl.target
+        ? dotsText(t, 'Keep microphone off', 'Оставить микрофон выключенным')
+        : call.muted ? t('call.unmute') : t('call.mute');
+      const exitPtt = call.muted ? dotsText(t, 'Exit PTT', 'Выйти из PTT')
+        : dotsText(t, 'Exit PTT and listen continuously', 'Выйти из PTT и включить постоянный микрофон');
+      const holdTitle = call.holdControl?.phase === 'pending' && !call.holdControl.target
+        ? dotsText(t, 'Keep PTT on', 'Оставить PTT включённым') : call.onHold ? exitPtt : t('call.hold');
+      const inputStatus = ['mute','hold'].map(action => {
+        const request = call[action + 'Control'];
+        if (!request || request.phase === 'confirmed') return null;
+        const mute = action === 'mute';
+        const label = mute ? t(request.target ? 'call.mute' : 'call.unmute')
+          : request.target ? dotsText(t, 'Enable PTT', 'Включить PTT') : exitPtt;
+        return h('div', { key:action, role:'status', className:'dots-hint', style:{ paddingInline:12 } },
+          request.phase === 'pending'
+            ? dotsText(t, 'Waiting for confirmation', 'Жду подтверждения') + ' · ' + label
+            : h(Fragment, null,
+                dotsText(t, 'No confirmation. Microphone off.', 'Нет подтверждения. Микрофон выключен.'), ' ',
+                h('button', { type:'button', className:'dots-btn dots-btn-sm',
+                  onClick:() => void pauseCapture(action, { [mute ? 'muted' : 'held']:request.target }) },
+                  dotsText(t, 'Retry', 'Повторить') + ' · ' + label)));
+      });
       const changeChannel = async toChat => {
         if (!call.callId || store.state.call.callId !== call.callId || store.state.call.changingChannel) return;
         if (toChat) void liveWindow?.stop('paused');
@@ -27118,6 +27208,7 @@ function DotsPerformanceSettings({ store, t }) {
         return h('div', { className: 'dots-overlay dots-call-pill', 'data-dots-theme': theme, role: 'region', 'aria-label': t('call.title'),
           style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 32px)' } },
           windowStatus,
+          ...inputStatus,
           h('button', {
             type: 'button',
             className: 'dots-call-pill-main',
@@ -27130,7 +27221,7 @@ function DotsPerformanceSettings({ store, t }) {
           h('button', {
             type: 'button',
             className: 'dots-icon-btn dots-icon-btn-xs',
-            title: call.muted ? t('call.unmute') : t('call.mute'),
+            title:muteTitle, 'aria-label':muteTitle, disabled:!call.callId,
             onClick: () => void pauseCapture('mute'),
           }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 13 })),
           h('button', {
@@ -27255,6 +27346,7 @@ function DotsPerformanceSettings({ store, t }) {
               onClick: () => store.setCallMinimized(true),
             }, h(SmallIcon, { kind: 'minimize', size: 15 })))),
 
+        ...inputStatus,
         soundIssue ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
           dotsText(t, 'Audio stopped. Follow the text below.', 'Звук прервался. Ответ можно прочитать ниже.'), ' ',
           h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:async () => {
@@ -27334,7 +27426,7 @@ function DotsPerformanceSettings({ store, t }) {
             onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
             onRetry: () => void pipelineRef.current?.retryInput().catch(() => {}),
           }),
-          call.onHold && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+          call.onHold && holdReady && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
 
         // Dual-Track Live Transcript
         h(CallTranscript, { call, store, t }),
@@ -27442,15 +27534,19 @@ function DotsPerformanceSettings({ store, t }) {
             h('button', {
               type: 'button',
               className: `dots-dock-btn${call.muted ? ' is-active' : ''}`,
-              title: call.muted ? t('call.unmute') : t('call.mute'),
+              title:muteTitle, 'aria-label':muteTitle, disabled:!call.callId,
               'aria-pressed': call.muted,
-              onClick: () => void pauseCapture('mute'),
+              onClick: event => {
+                if (event.detail && call.onHold) event.currentTarget.blur();
+                void pauseCapture('mute');
+              },
             }, h(SmallIcon, { kind: call.muted ? 'mic-off' : 'mic', size: 15 })),
 
             h('button', {
               type: 'button',
               className: `dots-dock-btn${call.onHold ? ' is-active' : ''}`,
-              title: t('call.hold'),
+              title:holdTitle, 'aria-label':holdTitle,
+              disabled:!call.callId,
               'aria-pressed': call.onHold,
               onClick: event => {
                 if (event.detail) event.currentTarget.blur();

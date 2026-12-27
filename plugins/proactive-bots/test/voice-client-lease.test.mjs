@@ -70,8 +70,9 @@ function fixture(t) {
       await tick();
     };
     const pulse = async ms => {
-      assert.deepEqual([...timers.values()], [ms]);
-      await [...timers.keys()][0]();
+      const callbacks = [...timers].filter(([, delay]) => delay === ms);
+      assert.equal(callbacks.length, 1);
+      await callbacks[0][0]();
     };
     const closed = () => {
       assert.equal(store.state.call.active, false);
@@ -188,4 +189,70 @@ test('a frozen tab that missed the end event closes locally on visibility restor
   await a.show(false);
   a.closed();
   assert.equal(f.unloads(), 1);
+});
+
+for (const [action, field, wire] of [['mute','muted','muted'], ['hold','onHold','held']]) {
+  test(action + ': reversed request delivery cannot open this input or change a second tab', async t => {
+    const f = fixture(t), a = f.tab(), b = f.tab();
+    await a.store.startCall('alpha');
+    await b.store.startCall('alpha');
+    const id = a.store.state.call.callId;
+    const set = value => a.store.sendCallControl(action, { [wire]:value });
+    await set(true);
+    const original = a.store.fetchImpl;
+    const wait = Promise.withResolvers(), late = Promise.withResolvers();
+    a.store.fetchImpl = async (path, init) => {
+      if (JSON.parse(init.body)[wire] === false) {
+        await wait.promise;
+        // An already-sent request may reach the server after local cancellation.
+        const res = await original(path, { ...init, signal:undefined });
+        late.resolve(await res.clone().json());
+        return res;
+      }
+      return original(path, init);
+    };
+    const opening = set(false);
+    assert.equal(a.store.state.call[field], true);
+    assert.equal((await set(true))[wire], true);
+    wait.resolve();
+    assert.equal((await late.promise).stale, true);
+    assert.equal(await opening, null);
+    assert.equal(a.store.state.call[field], true);
+    assert.equal(f.manager.getState(id)[wire], true);
+    assert.equal(b.store.state.call[field], false);
+    assert.equal(f.manager.getState(b.store.state.call.callId)[wire], false);
+    a.store.fetchImpl = original;
+    await set(false);
+    assert.equal(a.store.state.call[field], false);
+    assert.equal(f.manager.getState(id)[wire], false);
+    await f.manager.handleControl({ callId:id, action, [wire]:true });
+    await f.manager.handleControl({ callId:id, action, [wire]:false });
+    // Another control surface may request silence, never reopen this mic.
+    assert.equal(a.store.state.call[field], true);
+    assert.equal(a.store.state.call[action + 'Control'].phase, 'failed');
+    await set(false);
+    assert.equal(a.store.state.call[field], false);
+  });
+}
+
+test('a stuck unmute times out closed and its late answer cannot reopen the next call', async t => {
+  const f = fixture(t), a = f.tab();
+  await a.store.startCall('alpha');
+  await a.store.sendCallControl('mute', { muted:true });
+  const original = a.store.fetchImpl;
+  const delayed = Promise.withResolvers();
+  a.store.fetchImpl = () => delayed.promise;
+  const unmute = a.store.sendCallControl('mute', { muted:false });
+  await a.pulse(10_000);
+  assert.equal(await unmute, null);
+  assert.equal(a.store.state.call.muted, true);
+  assert.equal(a.store.state.call.muteControl.phase, 'failed');
+  a.store.fetchImpl = original;
+  await a.store.endCall();
+  await a.store.startCall('alpha');
+  await a.store.sendCallControl('mute', { muted:true });
+  delayed.resolve(Response.json({ ok:true, muted:false, inputSeq:2 }));
+  await tick();
+  assert.equal(a.store.state.call.muted, true);
+  assert.equal(a.store.state.call.muteControl.phase, 'confirmed');
 });
