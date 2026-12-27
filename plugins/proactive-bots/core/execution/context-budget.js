@@ -8,6 +8,15 @@ import { requiresLiveSearch } from './chat-intent.js';
 export function estimatedText(text) {
   return Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 3);
 }
+export function responseLimit(model, requested) {
+  const max = Number(model?.maxTokens);
+  return Number.isSafeInteger(max) && max > 0 ? Math.min(requested, max) : requested;
+}
+
+export function contextLimit(model) {
+  const available = Number(model?.contextWindow);
+  return Math.floor((Number.isFinite(available) && available > 0 ? available : 32768) * .92);
+}
 const ROOM = Object.freeze({ reflex: 2250, form: 480, cardReply: 160, calculation: 0, worker: 5200, lane: 0, synthesis: 0, verification: 0 });
 const wrapHistory = rows => rows.length
   ? '<conversation_history trust="untrusted_reference">\n' + rows.join('\n') + '\n</conversation_history>' : '';
@@ -20,8 +29,8 @@ export function assembleContext({
   model, role = 'worker', system = '', request, required = [], history = [], memory = '', lesson = '',
   reserve = 2048, images = 0,
 }) {
-  const available = Number(model?.contextWindow);
-  const limit = Math.floor((Number.isFinite(available) && available > 0 ? available : 32768) * .92);
+  const limit = contextLimit(model);
+  reserve = responseLimit(model, reserve);
   const mandatory = [...required, request].filter(Boolean).join('\n\n');
   const fixed = estimatedText(system + '\n' + mandatory) + images * 1536 + 96;
   if (fixed + reserve > limit) throw new PolicyDeniedError('Selected model context is too small for this request. Choose a larger model or shorten the attachment.');

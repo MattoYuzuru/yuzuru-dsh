@@ -527,6 +527,15 @@ export function parseLiveModelSwitchIntent(rawText) {
   return parseSwitchIntent(text);
 }
 
+function hostLimits(raw, fallback = {}) {
+  const first = (...values) => values.map(Number).find(n => Number.isSafeInteger(n) && n > 0);
+  return {
+    contextWindow: first(raw.contextWindow, raw.context?.contextWindow, raw.context_window,
+      fallback.contextWindow, 128_000),
+    maxTokens: first(raw.maxTokens, raw.max_output_tokens, raw.defaultMaxTokens, fallback.maxTokens, 16_384),
+  };
+}
+
 function buildHostModelEntry(provider, raw = {}) {
   const id = String(raw.id ?? raw.model ?? '').trim();
   if (!id) return null;
@@ -554,8 +563,7 @@ function buildHostModelEntry(provider, raw = {}) {
     name,
     ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
     capabilityTiers: [...tiers],
-    contextWindow: Math.max(8_000, Number(raw.contextWindow ?? raw.context?.contextWindow ?? raw.context_window) || 128_000),
-    maxTokens: Math.max(1_024, Number(raw.maxTokens ?? raw.defaultMaxTokens ?? raw.max_output_tokens) || 16_384),
+    ...hostLimits(raw),
     efforts,
     benchmarks: { coding: 75, research: 75, reasoning: 75, review: 75, writing: 75, speed: fastHint ? 92 : 80 },
   };
@@ -657,8 +665,7 @@ export class ModelRouter {
               ...(raw.name ? { name: String(raw.name) } : {}),
               ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
               ...(efforts.length ? { efforts } : {}),
-              ...(raw.contextWindow > 0 ? { contextWindow: raw.contextWindow } : {}),
-              ...(raw.maxTokens > 0 ? { maxTokens: raw.maxTokens } : {}),
+              ...hostLimits(raw, builtin),
             });
           }
           else {

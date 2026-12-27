@@ -8,7 +8,7 @@ import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
 import { canReuseChatMessage, chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
-import { assembleContext, estimatedText, interactiveRequest } from './context-budget.js';
+import { assembleContext, estimatedText, interactiveRequest, responseLimit } from './context-budget.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
 import { compactSurfaceText } from '../surfaces/protocol.js';
@@ -887,6 +887,7 @@ export class BotRunner {
 
   async _collectDirect({ route, purpose, noTools = false, system, userText, maxTokens = 1024, extraContentBlocks = [],
     signal, clock, usage, beforeStream, onDispatch }) {
+    maxTokens = responseLimit(this.modelRouter?.findModel?.(route.provider, route.model), maxTokens);
     // Both the host's initial controls and its returned configuration may
     // contain tools or private workspace defaults. Scope each boundary.
     const carry = purpose === 'carry';
@@ -944,6 +945,7 @@ export class BotRunner {
     onDispatch?.();
     for await (const chunk of prepared.stream({
       ...(isolated ? limited(prepared.config) : prepared.config),
+      maxTokens: responseLimit(prepared.config, maxTokens),
       system,
       messages: [{ role: 'user', content: userContent }],
       signal,
@@ -1115,7 +1117,7 @@ export class BotRunner {
     if (!isRoutePermittedByBillingPolicy(fastRoute, bot.modelRouting, { userPinned: Boolean(directPin) })) return null;
     const { system, userMessage, clipped } = await buildPromptForRoute(fastRoute);
     signal?.throwIfAborted();
-    const maxTokens = mustEscalate ? 260 : 600;
+    const maxTokens = responseLimit(this.modelRouter.findModel?.(fastRoute.provider, fastRoute.model), mustEscalate ? 260 : 600);
     const estimatedInput = estimatedText(system + '\n' + userMessage) + 32;
     const resv = reserveCashGuard(this.cashGuard, {
       route: fastRoute, policy: bot.modelRouting, inputTokens: Math.max(1500, estimatedInput),
@@ -1388,9 +1390,10 @@ export class BotRunner {
       rawJson || isolatedEvidence ? '' : selfAwareness,
       isolatedEvidence ? '' : accessHint,
     ].filter(Boolean).join('\n\n'));
-    const replyTokens = calculation ? 960 : surfaceDirective ? 850 : replyToCard ? 400 : 2048;
+    const selectedModel = this.modelRouter?.findModel?.(route.provider, route.model);
+    const replyTokens = responseLimit(selectedModel, calculation ? 960 : surfaceDirective ? 850 : replyToCard ? 400 : 2048);
     const packed = assembleContext({
-      role: blind ? 'verification' : purpose, model: this.modelRouter?.findModel?.(route.provider, route.model),
+      role: blind ? 'verification' : purpose, model: selectedModel,
       system: soulHeader, request: prompt, memory: memoryBlock, lesson: demonstration, history: historyLines,
       required: [userAttachmentNote, remoteEvidence, sourceId ? 'Current sourceMessageId for a reviewed handoff: ' + sourceId : ''],
       images: trustedAttachments.filter(a => a.kind === 'image').length, reserve: replyTokens,
