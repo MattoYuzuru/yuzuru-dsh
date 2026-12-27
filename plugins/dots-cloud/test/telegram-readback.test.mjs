@@ -23,7 +23,7 @@ async function until(fn) {
   assert.fail('Timed out waiting for a synthetic owner interaction')
 }
 
-async function setup(t, { enabled = true, timeoutMs } = {}) {
+async function setup(t, { enabled = true, timeoutMs, ttlMs, cleanupDelayMs = 50 } = {}) {
   const config = { telegramRemote: {
     enabled: true, ownerId: owner.id, routeIds: ['first', 'second'],
     bots: [{ id: 'dot', prompt: 'SYSTEM ONLY' }, { id: 'other' }], web: true,
@@ -32,7 +32,7 @@ async function setup(t, { enabled = true, timeoutMs } = {}) {
   const vault = new VaultBroker()
   vault.setSecret('telegram_bot_token', me.id + ':' + randomUUID())
   const now = Date.now()
-  const peer = { cards: [], voices: [], speech: [], methods: [], requests: [], events: [], now, reply,
+  const peer = { cards: [], edits: [], voices: [], speech: [], methods: [], requests: [], events: [], now, reply,
     menu: commands('cloud', { readback: !enabled }) }
   const updates = []
   let sequence = 0, message = 0, cursor = 0
@@ -53,8 +53,17 @@ async function setup(t, { enabled = true, timeoutMs } = {}) {
       case 'setMyCommands': peer.menu = body.commands; return ok(true)
       case 'deleteMyCommands': return ok(true)
       case 'getUpdates': cursor = body.offset; return ok(updates.filter(update => update.update_id >= body.offset))
-      case 'sendChatAction':
-      case 'answerCallbackQuery': return ok(true)
+      case 'sendChatAction': return ok(true)
+      case 'answerCallbackQuery':
+        if (peer.ack) await peer.ack()
+        return ok(true)
+      case 'editMessageReplyMarkup': {
+        peer.edits.push(body)
+        if (peer.edit) return peer.edit(body, init.signal)
+        const card = peer.cards.findLast(c => c.message_id === body.message_id)
+        card.reply_markup = body.reply_markup
+        return ok(card)
+      }
       case 'sendMessage':
       case 'editMessageText': {
         const card = { ...body, message_id: body.message_id ?? ++message }
@@ -81,7 +90,7 @@ async function setup(t, { enabled = true, timeoutMs } = {}) {
   }
   const app = createDotsCloudServer({ config, vault, llmClient, nowFn: () => peer.now,
     telegramRemoteOverrides: { fetchImpl, claimDelayMs: 1, onDelivery: row => peer.events.push(row),
-      ...(enabled && { createReadback: options => telegramReadback({ ...options, synthesize, timeoutMs }) }) } })
+      ...(enabled && { createReadback: options => telegramReadback({ ...options, synthesize, timeoutMs, ttlMs, cleanupDelayMs }) }) } })
   t.after(() => app.close())
   await app.listen({ host: '127.0.0.1', port: 0 })
   const status = () => app.telegramRemote?.status()
@@ -95,7 +104,7 @@ async function setup(t, { enabled = true, timeoutMs } = {}) {
     assert.ok(control)
     updates.push({ update_id: ++sequence, callback_query: {
       id: String(sequence), data: control.callback_data, from: owner,
-      message: { chat, from: me, message_id: card.message_id }, ...fields,
+      message: { chat, from: me, message_id: card.message_id, reply_markup: structuredClone(card.reply_markup) }, ...fields,
     } })
   }
   const settled = () => until(() => cursor > sequence && !status().running && !status().reading)
@@ -149,7 +158,7 @@ test('One explicit owner request posts one protected Ogg upload anchored to the 
 
 test('Old buttons, threads, forwarded, wrong owner, quote, caption and arbitrary text inputs never synthesize', async t => {
   const f = await setup(t)
-  const old = await f.next('Первый')
+  const old = structuredClone(await f.next('Первый'))
   f.reply = 'Свежий ответ. '.repeat(100)
   const english = { ...owner, language_code: 'en-US' }
   const current = await f.next('Второй', { from: english })
@@ -268,4 +277,126 @@ test('No fallback, retry or disclosure after a deadline, ambiguous upload, or bo
   await f.next('/listen')
   assert.equal(f.voices.length, 1)
   assert.equal(f.requests.length, 3)
+})
+
+test('Button and command retire exactly the Listen row; original menu and model callbacks stay live', async t => {
+  const f = await setup(t)
+  for (const action of ['button', '/голос', '/listen']) {
+    const card = await f.next('Расписание')
+    const original = structuredClone(card)
+    const before = f.edits.length
+    if (action === 'button') f.click(card)
+    else f.send(action)
+    f.click(original)
+    await f.settled()
+    await until(() => f.edits.length > before)
+    assert.equal(f.voices.length, before + 1)
+    assert.equal(f.edits.length, before + 1)
+    assert.deepEqual(f.edits.at(-1), {
+      chat_id: String(owner.id), message_id: card.message_id,
+      reply_markup: { inline_keyboard: [original.reply_markup.inline_keyboard[0]] },
+    })
+    assert.deepEqual(keys(card).map(b => b.text), ['Меню', 'Модель'])
+    f.click(original)
+    f.click(card, keys(card)[0])
+    await f.settled()
+    assert.match(f.cards.at(-1).text, /На связи/)
+    f.click(card, keys(card)[1])
+    await f.settled()
+    assert.match(f.cards.at(-1).text, /Модель ответа/)
+    assert.equal(f.edits.length, before + 1)
+    assert.equal(f.voices.length, before + 1)
+  }
+  assert.equal(f.requests.length, 3)
+})
+
+test('Next ordinary reply invalidates only the previous Listen button; expiry removes the last one without an update', async t => {
+  const f = await setup(t, { ttlMs: 1200 })
+  const first = await f.next('Вчера')
+  const original = structuredClone(first)
+  const second = await f.next('Сегодня')
+  await until(() => f.edits.length === 1)
+  assert.ok(!button(first) && button(second))
+  f.click(original)
+  await f.settled()
+  assert.equal(f.voices.length, 0)
+  assert.ok(button(second))
+  await until(() => f.edits.length === 2)
+  assert.deepEqual(f.edits.map(e => e.message_id), [first.message_id, second.message_id])
+  assert.ok(!button(second))
+  await f.next('/listen')
+  assert.equal(f.voices.length, 0)
+  assert.equal(f.speech.length, 0)
+  assert.equal(f.requests.length, 2)
+})
+
+test('Observed keyboard changes are never overwritten, including changes noticed via a different button', async t => {
+  const f = await setup(t)
+  const first = await f.next('Есть вопрос')
+  first.reply_markup.inline_keyboard.unshift([{ text: 'Другой контрол', callback_data: 'different' }])
+  f.click(first)
+  await f.settled()
+  const second = await f.next('Ещё вопрос')
+  second.reply_markup.inline_keyboard[0][0].text = 'Новая кнопка'
+  f.click(second, keys(second)[0])
+  await f.settled()
+  await f.next('/listen')
+  await sleep(150)
+  assert.equal(f.voices.length, 2)
+  assert.equal(f.edits.length, 0)
+  assert.equal(f.requests.length, 2)
+})
+
+test('A stalled keyboard edit is single-shot, never gates another answer, and stops on disposal', async t => {
+  const f = await setup(t)
+  let signal
+  f.edit = async (data, guard) => {
+    signal = guard
+    await sleep(10000, null, { signal: guard })
+  }
+  const first = await f.next('Один')
+  f.click(first)
+  await f.settled()
+  await until(() => signal)
+  assert.equal(f.voices.length, 1)
+  assert.ok(f.methods.indexOf('sendVoice') < f.methods.indexOf('editMessageReplyMarkup'))
+  const next = await f.next('Два')
+  assert.ok(button(next))
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.edits.length, 1)
+  assert.ok(!signal.aborted)
+  await f.app.close()
+  assert.ok(signal.aborted)
+})
+
+test('No cleanup retries on Telegram 429; duplicates cannot restart the voice job', async t => {
+  const f = await setup(t)
+  f.edit = () => Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 })
+  const card = await f.next('Вопрос')
+  f.click(card)
+  await f.settled()
+  await until(() => f.status().delivery.waitMs > 0)
+  f.click(card)
+  await f.settled()
+  await sleep(1150)
+  assert.equal(f.edits.length, 1)
+  assert.equal(f.voices.length, 1)
+  assert.equal(f.requests.length, 1)
+})
+
+test('Expiry while a callback acknowledgement is pending cannot start synthesis or post another notice', async t => {
+  const f = await setup(t, { ttlMs: 650 })
+  const card = await f.next('Вопрос')
+  const count = f.cards.length
+  const ack = Promise.withResolvers()
+  f.ack = () => ack.promise
+  f.click(card)
+  await until(() => f.methods.includes('answerCallbackQuery'))
+  await until(() => f.edits.length === 1)
+  ack.resolve()
+  await f.settled()
+  assert.equal(f.cards.length, count)
+  assert.equal(f.speech.length, 0)
+  assert.equal(f.voices.length, 0)
+  assert.ok(!button(card))
 })

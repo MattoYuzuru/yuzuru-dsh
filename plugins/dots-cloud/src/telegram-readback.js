@@ -2,7 +2,8 @@ import { readbackText } from './cloud-readback.js'
 
 // This one-shot capability belongs to a confirmed, ordinary answer. The
 // previous body and all control state are deliberately absent after restart.
-export function telegramReadback({ synthesize, ownerId, now, ready, send, notice, recording, timeoutMs = 45_000 }) {
+export function telegramReadback({ synthesize, ownerId, now, ready, send, notice, recording, retire,
+  timeoutMs = 45_000, ttlMs = 300_000, cleanupDelayMs = 1200 }) {
   let slot, timer, active
   const stale = en => en
     ? 'No recent reply to read. Ask a regular question and use /listen once within 5 minutes.'
@@ -12,9 +13,36 @@ export function telegramReadback({ synthesize, ownerId, now, ready, send, notice
       return !!item && ready() && now() >= item.since && now() < item.until && item.check(ownerId) === true
     } catch { return false }
   }
+  // Revoke locally now. Edit just the old keyboard once, after a quiet
+  // interval. A burst can discard cosmetic work, never an answer or upload.
+  const pending = []
+  let cleanup, editing = false, disposed = false
+  function afterDelivery() {
+    clearTimeout(cleanup)
+    if (disposed || editing || !pending.length) return
+    cleanup = setTimeout(async () => {
+      if (active || !ready()) return // The next delivery will resume cleanup.
+      const edit = pending.shift()
+      editing = true
+      try { await edit() } catch { /* deleted, changed or no longer reachable */ }
+      finally { editing = false; afterDelivery() }
+    }, cleanupDelayMs)
+    cleanup.unref?.()
+  }
+  function detach() {
+    const item = slot
+    slot = undefined
+    const edit = item && retire?.(item.messageId)
+    if (edit && !disposed) {
+      if (pending.length >= 4) pending.shift()
+      pending.push(edit)
+      afterDelivery()
+    }
+    return item
+  }
   const clear = () => {
     clearTimeout(timer)
-    slot = undefined
+    detach()
     active?.controller.abort()
   }
 
@@ -52,9 +80,12 @@ export function telegramReadback({ synthesize, ownerId, now, ready, send, notice
   }
 
   return {
-    clear,
+    clear, afterDelivery,
     get busy() { return Boolean(active && !active.controller.signal.aborted) },
     async dispose() {
+      disposed = true
+      pending.length = 0
+      clearTimeout(cleanup)
       clear()
       await active?.done
     },
@@ -71,8 +102,8 @@ export function telegramReadback({ synthesize, ownerId, now, ready, send, notice
     remember(item, messageId) {
       clear()
       const since = now()
-      slot = { ...item, messageId, since, until: since + 300_000 }
-      timer = setTimeout(clear, 300_000)
+      slot = { ...item, messageId, since, until: since + ttlMs }
+      timer = setTimeout(clear, ttlMs)
       timer.unref?.()
     },
     // Never queue a voice request or re-issue an ambiguous sendVoice.
@@ -81,11 +112,13 @@ export function telegramReadback({ synthesize, ownerId, now, ready, send, notice
       if (!valid(slot)) { clear(); return stale(en) }
       if (buttonId ? slot.messageId !== buttonId
         : messageId <= slot.messageId || date < Math.floor(slot.since / 1000)) return stale(en)
-      const item = slot
-      slot = undefined
+      const item = detach()
       const job = active = { controller: new AbortController() }
       job.done = run(item, job, en).catch(() => {}).finally(() => {
-        if (active === job) { active = undefined; clearTimeout(timer) }
+        if (active !== job) return
+        active = undefined
+        if (!slot) clearTimeout(timer)
+        afterDelivery()
       })
     },
   }

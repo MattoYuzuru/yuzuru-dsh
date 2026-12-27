@@ -61,6 +61,17 @@ async function cancellable(signal, work) {
   try { return await Promise.race([work(), stop.promise]); }
   finally { signal.removeEventListener('abort', abort); }
 }
+// Telegram replaces the entire inline keyboard. Never overwrite an
+// observed change to labels, callback IDs, layout or extra button fields.
+function sameKeyboard(expected, markup) {
+  const rows = markup?.inline_keyboard;
+  return Array.isArray(rows) && rows.length === expected.length && expected.every((row, i) =>
+    Array.isArray(rows[i]) && row.length === rows[i].length && row.every((button, j) => {
+      const current = rows[i][j];
+      return current && Object.keys(current).every(key => Object.hasOwn(button, key)) &&
+        Object.keys(button).every(key => button[key] === current[key]);
+    }));
+}
 const sameCommands = (a, b) => Array.isArray(a) && a.length === b.length
   && a.every((row, i) => row.command === b[i].command && row.description === b[i].description);
 
@@ -141,6 +152,7 @@ export class TelegramRemote {
       this.#desktop = desktopProtocol(token, this.ownerId);
       this.#readback = options.createReadback?.({
         ownerId: this.ownerId, now: this.now,
+        retire: id => this.#retireListen(id),
         ready: () => this.#connected && !this.#life.signal.aborted && !this.#record.revoked
           && !this.#record.carry && !this.#job && !this.#delivery.wait(),
         notice: (text, signal) => this.#deliver(text, [], undefined, signal, undefined, true),
@@ -525,6 +537,10 @@ export class TelegramRemote {
     if (cb) {
       const entry = this.#buttons.get(cb.data);
       const fresh = entry && entry.messageId === msg.message_id && entry.expires > this.now();
+      if (this.#readback && Object.hasOwn(msg, 'reply_markup')) {
+        const card = [...this.#buttons.values()].find(b => b.messageId === msg.message_id)?.answerKeyboard;
+        if (card && !sameKeyboard(card.rows, msg.reply_markup)) card.changed = true;
+      }
       const wait = Math.ceil(this.#delivery.wait() / 1000);
       const hint = fresh && this.#choices.hint(entry.command);
       const toast = !fresh ? 'Откройте свежее меню через /start'
@@ -537,8 +553,12 @@ export class TelegramRemote {
       // Stopping a paid request cannot depend on the cosmetic callback toast.
       if (fresh && entry.command.action !== 'cancel') await ack;
       if (!fresh || hint) return;
+      if (entry.command.action === 'listen') {
+        // Expiry can revoke this exact callback while the toast is in flight.
+        if (this.#buttons.get(cb.data) !== entry) return;
+        return this.#listen(msg, sender, true);
+      }
       if (!entry.command.preserve || entry.command.once) this.#buttons.delete(cb.data);
-      if (entry.command.action === 'listen') return this.#listen(msg, sender, true);
       if (entry.command.action === 'choice') return this.#choose(entry.command, msg.message_id, enterChoice);
       this.#choices.clear();
       return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id, stop, enterProject);
@@ -1112,6 +1132,29 @@ export class TelegramRemote {
     return { text: this.scrub(text), command, style, id: randomBytes(12).toString('base64url') };
   }
 
+  #retireListen(messageId) {
+    const found = [...this.#buttons].find(([, entry]) => entry.messageId === messageId && entry.command.action === 'listen');
+    if (!found) return;
+    const [id, { answerKeyboard: card }] = found;
+    this.#buttons.delete(id);
+    if (!card || card.changed || this.#life.signal.aborted || !this.#connected || this.#delivery.wait()) return;
+    const inline_keyboard = card.rows.map(row => row.filter(b => b.callback_data !== id)).filter(row => row.length);
+    return () => {
+      if (card.changed || this.#life.signal.aborted || !this.#connected || this.#record.revoked ||
+          this.#job || this.#delivery.wait() || !inline_keyboard.length) return;
+      const controls = inline_keyboard.flat();
+      const bound = [...this.#buttons.values()].filter(b => b.messageId === messageId);
+      if (bound.length !== controls.length || controls.some(b => {
+        const current = this.#buttons.get(b.callback_data);
+        return current?.answerKeyboard !== card || current.expires <= this.now();
+      })) return;
+      const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(1800)]);
+      return this.#delivery.send(() => this.#call('editMessageReplyMarkup', {
+        chat_id: this.ownerId, message_id: messageId, reply_markup: { inline_keyboard },
+      }, signal), { signal, mode: 'pulse', messageId });
+    };
+  }
+
   async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo, strict = false, options = {}) {
     if (messageId && !options.project && this.tasks?.beforeEdit) await this.tasks.beforeEdit(messageId);
     const bindings = [];
@@ -1154,9 +1197,13 @@ export class TelegramRemote {
     signal.throwIfAborted();
     const target = response?.message_id || messageId;
     this.#forgetControls(target);
+    const answerKeyboard = mode === 'answer' && bindings.some(([, cmd]) => cmd.action === 'listen') &&
+      { rows: inline_keyboard, changed: Object.hasOwn(response, 'reply_markup') && !sameKeyboard(inline_keyboard, response.reply_markup) };
     for (const [id, command] of bindings) {
-      this.#buttons.set(id, { command, messageId: target, expires: this.now() + 15 * 60_000 });
+      this.#buttons.set(id, { command, messageId: target, expires: this.now() + 15 * 60_000,
+        ...(answerKeyboard && { answerKeyboard }) });
     }
+    this.#readback?.afterDelivery();
     while (this.#buttons.size > 200) this.#buttons.delete(this.#buttons.keys().next().value);
     this.#saveStops();
     return target;
@@ -1305,7 +1352,10 @@ export class TelegramRemote {
         const target = await this.#deliver(output[i], footer, i ? undefined : messageId, delivery, msg.messageId, false, { mode: 'answer', check });
         delivered++;
         if (!i) this.#receipt(messageId);
-        if (offer && !delivery.aborted && !this.#waiting.length && !this.#record.carry) this.#readback.remember(listen, target);
+        if (offer && !delivery.aborted && !this.#record.carry) {
+          this.#readback.remember(listen, target);
+          if (this.#waiting.length) this.#readback.clear();
+        }
       }
       mark('delivered');
     } catch (error) {
