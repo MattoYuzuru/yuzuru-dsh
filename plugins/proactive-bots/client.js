@@ -14986,6 +14986,22 @@ window.__ModuleLoader__.load({
       return { phase: 'ready', excerpts, omitted: Math.max(data.omitted, count - excerpts.length) };
     }
 
+    // Opening the sources changes the height of the last bubble. Keep the
+    // disclosure button and the panel above the floating Latest Messages
+    // control. Do nothing if the reader scrolled away during the request.
+    function dotsFitHistory(trigger) {
+      const parent = trigger?.closest?.('.dots-history-read');
+      const stream = parent?.closest?.('.dots-chat-stream');
+      if (!stream) return;
+      const bounds = stream.getBoundingClientRect();
+      const head = trigger.getBoundingClientRect();
+      if (head.bottom <= bounds.top || head.top >= bounds.bottom) return;
+      const bottom = parent.getBoundingClientRect().bottom;
+      const room = Math.floor(head.top - bounds.top - 6);
+      const delta = Math.ceil(bottom + 52 - bounds.bottom);
+      if (delta > 0 && room > 0) stream.scrollTop += Math.min(delta, room);
+    }
+
     function DotsHistoryRead({ store, t, message, summary, messagesById, reader, onJump, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const { id: messageId, botId } = message;
@@ -14993,6 +15009,7 @@ window.__ModuleLoader__.load({
       const selectedOnly = summary.selection === true;
       const [view, setView] = useState(null);
       const trigger = useRef(null);
+      const jumpAfterClose = useRef(null);
       const session = useRef(null);
       const panelId = 'dots-history-' + botId + '-' + messageId;
       const release = () => {
@@ -15009,6 +15026,14 @@ window.__ModuleLoader__.load({
       const close = () => { release(); setView(null); };
       const useReleaseEffect = React.useLayoutEffect ?? useEffect;
       useReleaseEffect(() => release, [store, botId, messageId]);
+      useReleaseEffect(() => {
+        if (view) dotsFitHistory(trigger.current);
+        else if (jumpAfterClose.current) {
+          const id = jumpAfterClose.current;
+          jumpAfterClose.current = null;
+          onJump(id);
+        }
+      }, [view]);
 
       // No request from render or effects, including Strict Mode replays.
       // A late response cannot reopen a closed panel, even across A → B → A.
@@ -15090,7 +15115,9 @@ window.__ModuleLoader__.load({
             h('span', null, kind),
             item.date ? h('time', { dateTime: item.date }, stamp(item.date)) : tr('Undated', 'Без даты'),
             jump ? h('button', { type: 'button', 'aria-label': tr('Jump to message for excerpt ', 'Перейти к сообщению из выдержки ') + (index + 1), onClick: () => {
-              close(); onJump(target.id);
+              // Finish collapsing before changing the stream's scroll position.
+              jumpAfterClose.current = target.id;
+              close();
             } }, tr('Jump to message', 'Перейти'), h(SmallIcon, { kind: 'arrow-up', size: 12 })) : null),
           line(item.user, tr('You', 'Вы'), true), line(item.assistant, tr('Bot', 'Бот')), line(item.body));
       };
@@ -16199,12 +16226,12 @@ function DotsPerformanceSettings({ store, t }) {
   border-block: 1px solid var(--dsw-alias-border-l1);
 }
 .dots-excerpts-list li + li { border-top: 1px solid var(--dsw-alias-border-l1); }
-.dots-excerpts-list label { display: flex; align-items: flex-start; gap: 9px; padding: 10px 6px; cursor: pointer; }
+.dots-excerpts-list label { display: flex; align-items: flex-start; gap: 9px; padding: 10px; font-size: 14px; cursor: pointer; }
 .dots-excerpts-list input { flex: none; margin: 1px 0 0; width: 17px; height: 17px; accent-color: var(--dots-accent); }
 .dots-excerpts-list bdi { display: block; white-space: pre-wrap; unicode-bidi: plaintext; margin-top: 3px; }
 .dots-excerpts-list label > span { min-width: 0; }
 .dots-excerpts-list label:has(:disabled) { cursor: default; }
-.dots-excerpts-list li:has(:checked) { background: color-mix(in srgb, var(--dots-accent) 9%, transparent); }
+.dots-excerpts-list li:has(:checked) { box-shadow: inset 3px 0 var(--dots-accent); background: color-mix(in srgb, var(--dots-accent) 9%, transparent); }
 .dots-excerpts-list li:focus-within { outline: 2px solid var(--dots-accent); outline-offset: -2px; }
 .dots-excerpts-list .dots-btn { margin: -5px 12px 5px 25px; color: var(--dots-accent-text); }
 .dots-excerpts-empty { margin: auto; text-align: center; max-width: 36ch; }
@@ -16218,7 +16245,7 @@ function DotsPerformanceSettings({ store, t }) {
 @container dots-main (max-width: 440px) {
   .dots-excerpts { padding: 0; }
   .dots-excerpts .dots-card { padding: 10px; gap: 7px; border: 0; }
-  .dots-excerpts-actions .dots-btn { flex: 1 1 auto; }
+  .dots-excerpts-actions .dots-btn-primary { flex: 1 1 auto; }
 }
 `;
 
@@ -16252,7 +16279,8 @@ function DotsPerformanceSettings({ store, t }) {
       // space never drops earlier choices or selects a hidden result.
       const normalize = s => s.toLowerCase().replace(/ё/gu, 'е');
       const words = normalize(filter.trim()).split(/\s+/u);
-      const visible = items.filter(row => picked.has(row.id) || words.every(word => normalize(row.text).includes(word)));
+      const matches = row => words.every(word => normalize(row.text).includes(word));
+      const visible = items.filter(row => picked.has(row.id) || matches(row));
       const selected = items.filter(row => picked.has(row.id));
       const bytes = selected.reduce((total, row) => total + row.bytes, 0);
       let free = limitBytes - bytes;
@@ -16262,7 +16290,7 @@ function DotsPerformanceSettings({ store, t }) {
         add.push(row.id);
         free -= row.bytes;
       }
-      return { visible, selected, bytes, add };
+      return { visible, selected, bytes, add, retained: selected.some(row => !matches(row)) };
     }
 
     function DotsExcerptRow({ row, checked, blocked, onChange, t, zone }) {
@@ -16275,7 +16303,6 @@ function DotsPerformanceSettings({ store, t }) {
           h('input', { type: 'checkbox', checked, onChange, disabled: blocked }),
           h('span', null,
             h('small', null, h('time', { dateTime: row.date }, stamp),
-              ' · ', row.bytes + tr(' B', ' Б'),
               row.shortened && tr(' · shortened excerpt', ' · сокращённая выдержка'),
               blocked && tr(' · exceeds remaining space', ' · не помещается в лимит')),
             h('bdi', { dir: 'auto' }, full || short === row.text ? row.text : short + '…'))),
@@ -16425,7 +16452,7 @@ function DotsPerformanceSettings({ store, t }) {
                   : filter ? tr('Select matches', 'Выбрать найденные') : tr('Select all', 'Выбрать все'))),
             filter && h('small', { role: 'status' },
               !plan.visible.length ? tr('No matches', 'Совпадений нет')
-                : tr('Shown · ', 'Показано · ') + plan.visible.length + (count ? tr(' including all checked messages', ', включая все отмеченные') : '')),
+                : tr('Shown · ', 'Показано · ') + plan.visible.length + (plan.retained ? tr(' including checked messages', ', включая уже выбранные') : '')),
             h('ol', { className: 'dots-excerpts-list', ref: list, 'aria-label': tr('Your messages', 'Ваши сообщения'),
               onKeyDown: e => dotsMoveBetweenButtons(e, 'input[type=checkbox]') },
               ...plan.visible.map(row => {
@@ -16440,9 +16467,10 @@ function DotsPerformanceSettings({ store, t }) {
                 });
               })),
             h('div', { className: 'dots-excerpts-actions' },
-              h('small', { role: 'status' }, tr('Selected ', 'Выбрано ') + count + '/' + page.items.length +
-                ' · ' + plan.bytes + '/' + page.limitBytes + tr(' B', ' Б')),
-              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: !count,
+              h('small', { role: 'status' }, tr('Selected ', 'Выбрано ') + count + tr(' of ', ' из ') + page.items.length,
+                plan.bytes === page.limitBytes ? tr(' · Limit reached', ' · Лимит исчерпан')
+                : fill ? tr(' · Some messages won’t fit', ' · Не все сообщения поместятся') : null),
+              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: !count, style: count ? undefined : { visibility: 'hidden' },
                 onClick: () => change({ picked: new Set() }) }, tr('Clear all', 'Снять все'))))
             : h('div', { className: 'dots-excerpts-empty' },
                 h('div', { role: ['error', 'unknown', 'expired'].includes(page.phase) ? 'alert' : 'status' }, status[page.phase]),
@@ -16454,7 +16482,7 @@ function DotsPerformanceSettings({ store, t }) {
           h('p', null, tr('The model may run in the cloud. It sees only your question and checked excerpts, with no other messages or tools. The question and answer stay in this chat.',
             'Модель может быть облачной. Она увидит только вопрос и отмеченные выдержки, без других сообщений и инструментов. Вопрос и ответ останутся в этом чате.')),
           h('div', { className: 'dots-excerpts-actions' },
-            h('small', { role: question.length > 1800 ? 'alert' : undefined }, question.length + '/1800'),
+            h('small', { role: question.length > 1800 ? 'alert' : undefined }, question.length >= 1500 ? question.length + '/1800' : null),
             busy && !sending && h('small', { role: 'status' }, tr('Wait for the current reply', 'Дождитесь ответа бота')),
             h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: !count || !valid || busy,
               onClick: ask }, h(SmallIcon, { kind: 'send', size: 14 }), tr('Ask', 'Спросить')))));
@@ -20044,7 +20072,7 @@ function DotsPerformanceSettings({ store, t }) {
           targetEl.tabIndex = -1;
           targetEl.focus?.({ preventScroll: true });
         }
-        targetEl.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+        targetEl.scrollIntoView?.({ behavior: moveFocus ? 'instant' : reduced ? 'auto' : 'smooth', block: 'center' });
         setHighlightedMsgId(id);
         clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = setTimeout(() => {

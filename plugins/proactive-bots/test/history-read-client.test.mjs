@@ -53,3 +53,17 @@ test('expired or malformed history responses cannot smuggle text into the panel'
     assert.throws(() => result({ ...valid, ...patch }, 1));
   }
 });
+
+test('an expanded receipt clears the floating button, unless the reader has moved away', () => {
+  const fit = runInNewContext(source + '\ndotsFitHistory');
+  const stream = { scrollTop: 40, getBoundingClientRect: () => ({ top: 50, bottom: 600 }) };
+  const panel = { closest: () => stream, getBoundingClientRect: () => ({ bottom: 786 }) };
+  const trigger = top => ({ closest: () => panel, getBoundingClientRect: () => ({ top, bottom: top + 36 }) });
+  fit(trigger(415));
+  assert.equal(stream.scrollTop, 40 + 786 + 52 - 600);
+  fit(trigger(-10));
+  fit(trigger(611));
+  assert.equal(stream.scrollTop, 278);
+  fit(trigger(105));
+  assert.equal(stream.scrollTop, 278 + 105 - 50 - 6);
+});

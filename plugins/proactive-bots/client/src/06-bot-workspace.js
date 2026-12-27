@@ -1045,7 +1045,7 @@
           targetEl.tabIndex = -1;
           targetEl.focus?.({ preventScroll: true });
         }
-        targetEl.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+        targetEl.scrollIntoView?.({ behavior: moveFocus ? 'instant' : reduced ? 'auto' : 'smooth', block: 'center' });
         setHighlightedMsgId(id);
         clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = setTimeout(() => {

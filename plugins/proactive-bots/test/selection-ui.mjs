@@ -179,7 +179,8 @@ for (const [width, language] of [[320, 'ru'], [390, 'en'], [768, 'ru'], [1440, '
     assert.ok(row()[0].checked && row()[19].checked);
     click(aggregate());
     assert.equal(checked(), 20);
-    assert.ok(panel().textContent.includes('9000/9000'));
+    assert.ok(panel().textContent.includes(tr('Limit reached', 'Лимит исчерпан')));
+    assert.ok(!panel().textContent.includes('9000'));
     assert.ok(ask().disabled);
     click(one('.dots-excerpts-actions button'));
     assert.equal(checked(), 0);

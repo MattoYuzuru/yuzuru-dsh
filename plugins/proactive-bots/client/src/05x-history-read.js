@@ -80,6 +80,22 @@
       return { phase: 'ready', excerpts, omitted: Math.max(data.omitted, count - excerpts.length) };
     }
 
+    // Opening the sources changes the height of the last bubble. Keep the
+    // disclosure button and the panel above the floating Latest Messages
+    // control. Do nothing if the reader scrolled away during the request.
+    function dotsFitHistory(trigger) {
+      const parent = trigger?.closest?.('.dots-history-read');
+      const stream = parent?.closest?.('.dots-chat-stream');
+      if (!stream) return;
+      const bounds = stream.getBoundingClientRect();
+      const head = trigger.getBoundingClientRect();
+      if (head.bottom <= bounds.top || head.top >= bounds.bottom) return;
+      const bottom = parent.getBoundingClientRect().bottom;
+      const room = Math.floor(head.top - bounds.top - 6);
+      const delta = Math.ceil(bottom + 52 - bounds.bottom);
+      if (delta > 0 && room > 0) stream.scrollTop += Math.min(delta, room);
+    }
+
     function DotsHistoryRead({ store, t, message, summary, messagesById, reader, onJump, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const { id: messageId, botId } = message;
@@ -87,6 +103,7 @@
       const selectedOnly = summary.selection === true;
       const [view, setView] = useState(null);
       const trigger = useRef(null);
+      const jumpAfterClose = useRef(null);
       const session = useRef(null);
       const panelId = 'dots-history-' + botId + '-' + messageId;
       const release = () => {
@@ -103,6 +120,14 @@
       const close = () => { release(); setView(null); };
       const useReleaseEffect = React.useLayoutEffect ?? useEffect;
       useReleaseEffect(() => release, [store, botId, messageId]);
+      useReleaseEffect(() => {
+        if (view) dotsFitHistory(trigger.current);
+        else if (jumpAfterClose.current) {
+          const id = jumpAfterClose.current;
+          jumpAfterClose.current = null;
+          onJump(id);
+        }
+      }, [view]);
 
       // No request from render or effects, including Strict Mode replays.
       // A late response cannot reopen a closed panel, even across A → B → A.
@@ -184,7 +209,9 @@
             h('span', null, kind),
             item.date ? h('time', { dateTime: item.date }, stamp(item.date)) : tr('Undated', 'Без даты'),
             jump ? h('button', { type: 'button', 'aria-label': tr('Jump to message for excerpt ', 'Перейти к сообщению из выдержки ') + (index + 1), onClick: () => {
-              close(); onJump(target.id);
+              // Finish collapsing before changing the stream's scroll position.
+              jumpAfterClose.current = target.id;
+              close();
             } }, tr('Jump to message', 'Перейти'), h(SmallIcon, { kind: 'arrow-up', size: 12 })) : null),
           line(item.user, tr('You', 'Вы'), true), line(item.assistant, tr('Bot', 'Бот')), line(item.body));
       };
