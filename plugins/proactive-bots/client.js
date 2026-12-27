@@ -12089,14 +12089,17 @@ window.__ModuleLoader__.load({
       };
       const change = async action => {
         if (pending) return;
+        const generation = store.generation;
         setPending(true);
         setError(false);
         try {
           if (!(await post(item, action))?.saved) throw new Error();
-          if (ticket.current === item.receipt) {
+          if (!store.disposed && store.generation === generation && ticket.current === item.receipt) {
             clear();
             store.setState(prev => ({ ...prev, initiativeRevision: (prev.initiativeRevision || 0) + 1 }));
-            rootRef.current?.querySelector('.dots-today-link')?.focus?.({ preventScroll: true });
+            if (store.state.selectedBotId === item.botId && store.state.activeView === 'bot') {
+              rootRef.current?.querySelector('.dots-today-link')?.focus?.({ preventScroll: true });
+            }
           }
         } catch { if (ticket.current === item.receipt) setError(true); }
         finally { setPending(false); }
@@ -12126,7 +12129,7 @@ window.__ModuleLoader__.load({
           onClick: () => void alert.change('snooze_alert') }, tr('Snooze 2 h', 'Отложить на 2 ч')),
         h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost', disabled: alert.pending,
           title: tr('Hide this suggestion until it changes', 'Скрыть подсказку до изменений'),
-          onClick: () => void alert.change('hide') }, tr('Hide', 'Скрыть')));
+          onClick: () => void alert.change('hide_alert') }, tr('Hide', 'Скрыть')));
     }
 
     const assignmentCss = `
@@ -13023,8 +13026,8 @@ window.__ModuleLoader__.load({
                 onChange: ev => void save(p, { action: 'set_alerts', enabled: ev.target.checked }) }),
               tr('Warn me in Dots', 'Предупреждать в Dots')),
             p.style !== 'off' && p.alertsAvailable && h('div', { className: 'dots-hint' }, tr(
-              'In this Dot’s chat or as a dot on Today. Only while Dots is visible, outside quiet hours. Up to two alerts per Dot and three in total per 24 h.',
-              'В чате бота или отметкой на «Сегодня», когда Dots открыт и виден. В тихие часы предупреждений нет. За сутки до двух от бота, до трёх от всех.')),
+              'In this chat or as a dot on Today for a blocker, a schedule risk, a result to review or a deadline within 6 h. Only when Dots is visible, outside quiet hours. Up to two per Dot and three in total per 24 h.',
+              'Если нужна помощь, мало времени, готов результат или до срока не больше 6 часов. В чате бота или отметкой на «Сегодня», когда Dots виден. В тихие часы предупреждений нет. За сутки до двух от бота, до трёх от всех.')),
             p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
               type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
               onClick: () => void save(p, { action: 'restore' }) },
