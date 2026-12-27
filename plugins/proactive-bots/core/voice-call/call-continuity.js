@@ -32,9 +32,13 @@ export function handoffText(session, turns) {
     ...recent.map(t => {
       const who = t.role === 'user' ? (en ? 'You' : 'Вы') : session.bot.name;
       const text = t.text.trim().replace(/\s+/gu, ' ');
-      return who + ' · ' + (text.length > 560 ? text.slice(0, 559) + '…' : text);
+      const state = t.interrupted ? (en ? ' (reply interrupted)' : ' (ответ прерван)') : '';
+      return who + state + ' · ' + (text.length > 560 ? text.slice(0, 559).replace(/[\uD800-\uDBFF]$/u, '') + '…' : text);
     }),
-    ...(session.deepLanes.size ? [en ? 'Background work continues.' : 'Фоновая работа продолжается.'] : []),
+    ...(!session.ended && recent.at(-1)?.role === 'user' && recent.at(-1).turnId === session.activeTurnId
+      ? [en ? 'Reply in progress.' : 'Ответ ещё готовится.'] : []),
+    ...(!session.ended && (session.deepLanes.size || [...(session.reviewWork?.values() ?? [])].includes('running'))
+      ? [en ? 'Background work continues.' : 'Фоновая работа продолжается.'] : []),
   ].join('\n');
 }
 

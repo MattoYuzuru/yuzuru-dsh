@@ -227,3 +227,187 @@ test('overlay -> review -> manager -> summary: final user IDs only, stale contro
   const message = (await f.chat()).at(-1);
   assert.equal(client().DotsVoiceFollowup({ message:{ ...message, metadata:{ localOnly:true } } }), null);
 });
+
+test('handoff during generation, immediate return to voice, late answer delivered exactly once and never spoken', { timeout:3000 }, async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = await fixture(t, { fast:input => {
+    if (input.turnId !== 'slow') return basic;
+    started.resolve();
+    return release.promise;
+  } });
+  const slow = f.post('slow', 'Уточни срок сдачи');
+  await started.promise;
+  await f.control('chat_handoff');
+  const before = (await f.chat()).at(-1);
+  assert.match(before.text, /Ответ ещё готовится/);
+  await f.control('resume_voice');
+  const audio = [];
+  f.eventBus.subscribe(frame => { if (frame.type === 'call.tts.chunk') audio.push(frame.payload.turnId); });
+  release.resolve('{"track":"fast_only"}\nДо конца марта.');
+  await slow;
+  assert.equal((await f.chat()).filter(row => row.text.includes('До конца марта.')).length, 1);
+  assert.equal(audio.length, 0);
+  await f.post('next', 'А во сколько?');
+  assert.match(JSON.stringify(f.prompts.at(-1).messages), /До конца марта/);
+  assert.ok(audio.includes('next'));
+  await f.control('chat_handoff');
+  assert.equal((await f.chat()).filter(row => row.text.includes('До конца марта.')).length, 1);
+});
+
+test('call closes during a background operation: keep requests, flag unknown effects and offer a draft without re-execution', { timeout:3000 }, async t => {
+  const f = await fixture(t, { fast:() => background, deep:({ signal }) =>
+    new Promise(resolve => signal.addEventListener('abort', () => resolve({ spokenAmendment:'Ложный успех' }), { once:true })) });
+  await f.post('d', 'Отметь решение — остаёмся на месте');
+  const turn = await f.post('task', 'Сравни транспорт и гостиницы');
+  assert.ok(turn.deepSpawned);
+  await f.control('chat_handoff');
+  assert.match((await f.chat()).at(-1).text, /Фоновая работа продолжается/);
+  const { callRecord } = await f.end();
+  const message = (await f.chat()).at(-1);
+  assert.match(callRecord.summary, /Сравни транспорт и гостиницы/);
+  assert.match(callRecord.summary, /Решение · остаёмся на месте/);
+  assert.match(callRecord.summary, /Проверьте|проверить/);
+  assert.doesNotMatch(callRecord.summary, /Ложный успех|продолжается/);
+  assert.equal(message.callMeta.unfinished, true);
+  let target, draft;
+  const store = { state:{ selectedBotId:botId }, setReplyTarget(_, value) { target = value; } };
+  const followup = client().DotsVoiceFollowup({ message, store, onDraft:value => { draft = value; } });
+  followup.children.find(item => item?.children.includes('Revisit request')).props.onClick();
+  const reply = await resolveChatReply(f.repository, botId, target);
+  assert.match(reply.quote, /Сравни транспорт/);
+  assert.match(draft, /do not repeat|without repeating/iu);
+  assert.equal(f.prompts.length, 1);
+});
+
+test('interrupted response is explicitly incomplete in the handoff and summary; no next answer invented', async t => {
+  const f = await fixture(t);
+  await f.post('ask', 'Где встретимся?');
+  const receipt = await f.control('barge_in', { turnId:'ask', spokenCharOffset:7 });
+  assert.equal(receipt.record.spokenText, 'Детали');
+  await f.control('chat_handoff');
+  assert.match((await f.chat()).at(-1).text, /ответ прерван/iu);
+  const { callRecord } = await f.end();
+  assert.match(callRecord.summary, /ответ прерван/iu);
+  assert.match(callRecord.summary, /Где встретимся/);
+  assert.doesNotMatch(callRecord.summary, /завтра/);
+});
+
+test('an earlier interruption followed by a complete new answer does not create a ghost task', async t => {
+  const f = await fixture(t);
+  await f.post('ask', 'Уточни детали');
+  await f.control('barge_in', { turnId:'ask', spokenCharOffset:4 });
+  await f.post('more', 'Изменим условия');
+  await f.control('playback_ended', { turnId:'more' });
+  await f.end();
+  assert.ok(!(await f.chat()).at(-1).callMeta.unfinished);
+});
+
+test('fast stream stalls after partial audio, releases the turn, reports status to chat, ignores late output and recovers', { timeout:3000 }, async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = await fixture(t, { fast:async function* (input) {
+    if (input.turnId !== 'slow') { yield basic; return; }
+    yield '{"track":"fast_only"}\nХочу уточнить одну деталь. Подождите, пожалуйста. ';
+    started.resolve(input.signal);
+    await release.promise;
+    yield 'Опоздавшая часть.';
+  } });
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  const emitted = [];
+  f.eventBus.subscribe(frame => emitted.push(frame));
+  const pending = f.post('slow', 'Сколько материалов осталось?');
+  const signal = await started.promise;
+  await tick();
+  assert.ok(emitted.some(evt => evt.type === 'call.tts.chunk'));
+  await f.control('chat_handoff');
+  t.mock.timers.tick(17999);
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(2);
+  await tick();
+  assert.equal(signal.aborted, true);
+  const stopped = await pending;
+  assert.equal(stopped.failed, true);
+  assert.match(stopped.spokenText, /не дождался/iu);
+  assert.match((await f.chat()).at(-1).text, /не дождался/iu);
+  await f.control('resume_voice');
+  assert.equal((await f.post('save', 'Сохрани последний ответ в чат.')).noteSaved, false);
+  await f.post('ok', 'Поменяем тему');
+  const n = emitted.length;
+  release.resolve();
+  await tick();
+  assert.equal(emitted.length, n);
+  const { callRecord } = await f.end();
+  assert.doesNotMatch(JSON.stringify(callRecord), /Опоздавшая часть|Хочу уточнить/);
+  assert.match(JSON.stringify(callRecord), /Детали уточним/);
+});
+
+test('first-token stall releases promptly on hangup, with no tool launch or late events, even for an uncooperative provider',
+  { timeout:3000 }, async t => {
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const f = await fixture(t, { fast:({ signal }) => { started.resolve(signal); return release.promise; } });
+    const output = [];
+    f.eventBus.subscribe(frame => output.push(frame));
+    const request = f.post('untouched', 'Покажи время встречи');
+    const signal = await started.promise;
+    const completion = await f.end();
+    assert.ok(signal.aborted);
+    assert.equal((await request).aborted, true);
+    assert.match(completion.callRecord.summary, /Ответ не получен · Покажи время встречи/);
+    const n = output.length;
+    release.resolve(background);
+    await tick();
+    assert.equal(output.length, n);
+  });
+
+test('visible progress renews the idle deadline, with a hard bound on endless trickles', { timeout:3000 }, async t => {
+  const started = Promise.withResolvers();
+  let next = Promise.withResolvers();
+  const f = await fixture(t, { fast:async function* (input) {
+    yield '{"track":"fast_only"}\nВ начале';
+    started.resolve(input.signal);
+    while (!input.signal.aborted) {
+      const part = await next.promise;
+      next = Promise.withResolvers();
+      yield part;
+    }
+  } });
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  const result = f.post('progress', 'Выбери удобное время');
+  const signal = await started.promise;
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(16_000);
+    next.resolve(' следующего');
+    await tick();
+    assert.equal(signal.aborted, false, 'word ' + i);
+  }
+  t.mock.timers.tick(1001);
+  assert.equal(signal.aborted, true);
+  assert.equal((await result).failed, true);
+  next.resolve(' календарного месяца');
+  await f.end();
+});
+
+test('one stalled answer after a handoff does not imply the separate task failed, nor duplicate it', { timeout:3000 }, async t => {
+  const release = Promise.withResolvers(), delayed = Promise.withResolvers(), deepStarted = Promise.withResolvers();
+  let runs = 0;
+  const f = await fixture(t, {
+    fast:async function* () { yield background + ' По очереди проверю каждый из критериев. '; await delayed.promise; },
+    deep:async () => { runs++; deepStarted.resolve(); return release.promise; },
+  });
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  const question = f.post('progress', 'Сравни красный и синий варианты');
+  await deepStarted.promise;
+  await f.control('chat_handoff');
+  t.mock.timers.tick(18_001);
+  const stopped = await question;
+  release.resolve({ spokenAmendment:'Выбран синий.' });
+  await stopped.deepPromise;
+  delayed.resolve();
+  await f.end();
+  assert.ok(stopped.failed);
+  assert.match(stopped.spokenText, /работа продолжается/iu);
+  assert.doesNotMatch(stopped.spokenText, /повтор/iu);
+  const messages = await f.chat();
+  assert.equal(runs, 1);
+  assert.equal(messages.filter(m => m.role === 'assistant' && m.text.includes('Выбран синий')).length, 1);
+  assert.ok(!messages.at(-1).callMeta.unfinished);
+});

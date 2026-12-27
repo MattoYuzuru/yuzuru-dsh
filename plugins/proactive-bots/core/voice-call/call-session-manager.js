@@ -42,7 +42,7 @@ import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { answerWindow, stopWindow, windowControl } from './window-session.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
-import { reviewControl, reviewLines, reviewRestriction } from './call-review.js';
+import { reviewControl, reviewLines, reviewRestriction, unfinishedReview } from './call-review.js';
 import { handoffText, matchesPlayback, voiceChatContext } from './call-continuity.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
@@ -58,6 +58,46 @@ async function optionalWithin(task, timeoutMs, fallback) {
       new Promise(resolve => { timer = setTimeout(() => resolve(fallback), timeoutMs); }),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+// Some adapters ignore abort while preparing a stream, or leave one read
+// unresolved indefinitely. Bound both the HTTP wait and any later callbacks.
+// The clock follows visible words, not stream heartbeats or control headers.
+async function fastReply(orchestrator, request) {
+  if (request.signal.aborted) return { aborted:true };
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([request.signal, deadline.signal]);
+  const cancellation = Promise.withResolvers();
+  const abort = () => cancellation.resolve(deadline.signal.aborted
+    ? { failed:true, timedOut:true } : { aborted:true });
+  signal.addEventListener('abort', abort, { once:true });
+  const expire = () => deadline.abort();
+  const limit = setTimeout(expire, 65_000);
+  let idle = setTimeout(expire, 18_000);
+  let finished = false;
+  try {
+    return await Promise.race([
+      cancellation.promise,
+      orchestrator.runFastTurn({
+        ...request, signal,
+        onControl: value => { if (!finished && !signal.aborted) return request.onControl?.(value); },
+        onClause: value => { if (!finished && !signal.aborted) return request.onClause?.(value); },
+        onDelta: (delta, text) => {
+          if (finished || signal.aborted) return;
+          if (delta?.trim()) {
+            clearTimeout(idle);
+            idle = setTimeout(expire, 18_000);
+          }
+          return request.onDelta?.(delta, text);
+        },
+      }),
+    ]);
+  } finally {
+    finished = true;
+    clearTimeout(idle);
+    clearTimeout(limit);
+    signal.removeEventListener('abort', abort);
+  }
 }
 
 // localVoice takes its cancellation signal as a second argument. Also release
@@ -655,6 +695,7 @@ export class CallSessionManager {
       chatMode: false,
       storedBot: Boolean(storedBot),
       reviewMarks: new Map(),
+      reviewWork: new Map(),
       handoffCursor: 0,
       handoffQueue: Promise.resolve(),
       playbackAbort: new AbortController(),
@@ -1004,7 +1045,7 @@ export class CallSessionManager {
     if (session.activeDeepControllers.size >= MAX_CONCURRENT_DEEP_LANES) {
       const oldestKey = session.activeDeepControllers.keys().next().value;
       if (oldestKey) {
-        session.activeDeepControllers.get(oldestKey)?.abort();
+        session.activeDeepControllers.get(oldestKey)?.abort('superseded');
         session.activeDeepControllers.delete(oldestKey);
         session.deepLanes.delete(oldestKey);
       }
@@ -1016,6 +1057,13 @@ export class CallSessionManager {
       else session.abortController.signal.addEventListener('abort', onCallEnd, { once: true });
     }
     session.activeDeepControllers.set(turnId, deepAc);
+    session.reviewWork.set(turnId, 'running');
+    const outcome = state => {
+      if (session.reviewWork.get(turnId) === 'running') session.reviewWork.set(turnId, state);
+    };
+    deepAc.signal.addEventListener('abort', () => {
+      if (!session.ended) outcome(deepAc.signal.reason === 'superseded' ? 'failed' : 'cancelled');
+    }, { once:true });
 
     const promise = (async () => {
       try {
@@ -1048,6 +1096,7 @@ export class CallSessionManager {
         });
 
         if (deepAc.signal.aborted || deepResult.cancelled || !this._isCallActive(session)) {
+          if (!deepAc.signal.aborted) outcome('failed');
           return deepResult;
         }
 
@@ -1068,6 +1117,8 @@ export class CallSessionManager {
         // Always commit completed deep result to fullTranscript (even when queued or card-only!) so nothing is ever dropped
         const amendmentId = decision.amendment?.amendmentId ?? `${turnId}:amd`;
         const cleanAmendText = stripNonSpokenContent(deepResult.spokenAmendment ?? '').trim();
+        outcome(deepResult.freeOnlyUnavailable || deepResult.policyUnavailable ||
+          (!cleanAmendText && !deepResult.visualCard) ? 'failed' : 'done');
         if (cleanAmendText && !session.committedAmendmentIds?.has(amendmentId)) {
           session.committedAmendmentIds?.add(amendmentId);
           session.conversationHistory.push({
@@ -1120,6 +1171,7 @@ export class CallSessionManager {
         return { deepResult, decision };
       } catch (error) {
         if (!deepAc.signal.aborted && session.state !== CALL_STATES.ENDED) {
+          outcome('failed');
           session.deepLanes.delete(turnId);
           if (session.fullTranscript.some(row => row.turnId === turnId + ':amendment')) {
             // The result was delivered. A voice outage is not a failed task.
@@ -1398,7 +1450,7 @@ export class CallSessionManager {
 
     // Interpret only the final utterance, before tools, model routing and prewarm.
     const command = parseCallCommand(transcript, session.bot?.name);
-    if (inputWindow && !['hangup','chat_handoff'].includes(command?.kind) &&
+    if (inputWindow && !['hangup','chat_handoff','private'].includes(command?.kind) &&
         !(isExplicitCancelIntent(transcript) && session.activeDeepControllers.size > 0)) {
       const stop = /^(?:(?:останови|заверши|прекрати|выключи) (?:показ|трансляцию|демонстрацию)(?: окна| экрана)?|stop (?:sharing|showing)(?: (?:the |my )?(?:window|screen))?)[.!?]*$/iu.test(transcript.trim());
       return await answerWindow(this, session, finalTurnId, transcript, { stop });
@@ -1528,7 +1580,7 @@ export class CallSessionManager {
     };
 
     if (!ephemeral) this._prepareRealtime(session, finalTurnId, fastAc.signal);
-    const fastResult = await this.orchestrator.runFastTurn({
+    const fastResult = await fastReply(this.orchestrator, {
       callId,
       turnId: finalTurnId,
       bot: session.bot,
@@ -1605,8 +1657,15 @@ export class CallSessionManager {
       session.browserReceipt = null;
       session.incompleteReply = true;
       this._finishPlayback(session, finalTurnId);
-      const retry = session.language === 'ru' ? 'Ответ прервался. Повтори, пожалуйста.' : 'The reply was interrupted. Please try again.';
+      const retry = session.reviewWork.get(finalTurnId) === 'running'
+        ? (session.language === 'ru' ? 'Голосовой ответ прервался. Фоновая работа продолжается.' : 'The voice reply stopped. Background work continues.')
+        : fastResult.timedOut
+        ? (session.language === 'ru' ? 'Не дождался ответа модели. Можно продолжить разговор.' : 'The model timed out. You can keep talking.')
+        : (session.language === 'ru' ? 'Ответ прервался. Повтори, пожалуйста.' : 'The reply was interrupted. Please try again.');
       this._emit('call.fast.delta', { callId, turnId: finalTurnId, fullText: retry, done: true, failed: true });
+      if (!ephemeral && (session.chatMode || session.parkedTurnId === finalTurnId)) {
+        await this._publishHandoff(session, { notice:retry });
+      }
       return { callId, turnId: finalTurnId, failed: true, aborted: !!fastResult.aborted, text: transcript, spokenText: retry, deepSpawned, deepPromise };
     }
     if (fastResult.spokenText) {
@@ -1685,7 +1744,8 @@ export class CallSessionManager {
       if (!ephemeral) {
         session.incompleteReply = false;
         session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
-        session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString() });
+        session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString(),
+          ...(fastResult.policyUnavailable || fastResult.freeOnlyUnavailable ? { unavailable:true } : {}) });
       }
     }
     if (session.conversationHistory.length > 24) {
@@ -1711,7 +1771,9 @@ export class CallSessionManager {
       }
     }
 
-    if (session.chatMode) await this._publishHandoff(session);
+    // A reply parked in chat remains silent even after an immediate resume.
+    // Deliver that text once to the channel the owner chose for this turn.
+    if (session.chatMode || session.parkedTurnId === finalTurnId) await this._publishHandoff(session);
     return {
       callId,
       turnId: finalTurnId,
@@ -1800,9 +1862,10 @@ export class CallSessionManager {
       // It never reads suppressed history or asks a model for a draft.
       const redactedLiteral = redacted && command.source === 'literal' && /\[redacted\]/iu.test(command.text)
         && !shouldSkipMemory(command.text.replace(/\[redacted\]/giu, ''));
-      if ((restricted && !redactedLiteral) || !active()) throw new PolicyDeniedError('Private call');
+      const localLiteral = redactedLiteral || (restricted === 'local' && command.source === 'literal' && !shouldSkipMemory(command.text));
+      if ((restricted && !localLiteral) || !active()) throw new PolicyDeniedError('Private call');
       if (command.source === 'compose') {
-        const draft = await this.orchestrator.runFastTurn({
+        const draft = await fastReply(this.orchestrator, {
           callId, turnId, bot: session.bot, transcript: command.text, autoDeep: false,
           chatDraft: true, conversationHistory: session.conversationHistory,
           policy: session.routingPolicy, fastOverride: session.fastOverride, signal: ac.signal,
@@ -1821,7 +1884,7 @@ export class CallSessionManager {
       }
       if (!active()) return { callId, turnId, aborted: true };
       note = String(note ?? '').trim();
-      if (!redactedLiteral && (shouldSkipMemory(note) || await this._reviewRestriction(session))) throw new PolicyDeniedError('Private call');
+      if (!localLiteral && (shouldSkipMemory(note) || await this._reviewRestriction(session))) throw new PolicyDeniedError('Private call');
       if (!active()) return { callId, turnId, aborted: true };
       if (!note) {
         response = ru ? 'Что именно записать в чат?' : 'What would you like me to save in chat?';
@@ -2114,17 +2177,17 @@ export class CallSessionManager {
 
   // Serialize delivery so a deep result racing the handoff does not disappear
   // between the snapshot and the chat write. Advance the cursor only on receipt.
-  _publishHandoff(session) {
+  _publishHandoff(session, { notice } = {}) {
     const deliver = async () => {
       const restricted = await this._reviewRestriction(session);
       if (!this._isCallActive(session)) return { delivered: false };
       if (restricted) return { delivered:true, empty:true, restricted:true };
       const end = session.fullTranscript.length;
-      const text = handoffText(session, session.fullTranscript.slice(session.handoffCursor, end));
+      const text = [handoffText(session, session.fullTranscript.slice(session.handoffCursor, end)), notice].filter(Boolean).join('\n');
       if (!text) return { delivered: true, empty: true };
       const { botId, callId } = session;
       const saved = await this.repository?.appendChatMessage?.({
-        id: 'vh_' + callId + '_' + session.handoffCursor, callId, botId, role: 'assistant',
+        id: 'vh_' + callId + '_' + session.handoffCursor + (notice ? '_notice_' + session.turnIndex : ''), callId, botId, role: 'assistant',
         text: this.redactor?.scrubString?.(text) ?? text,
         createdAt: this.clock().toISOString(),
         metadata: { source: 'voice_handoff', tainted: true, trustTier: 'T3_EXTERNAL_UNTRUSTED' },
@@ -2184,6 +2247,7 @@ export class CallSessionManager {
         session.chatMode = true;
         pauseCapture(session);
         session.quietTurn = session.activeTurnId;
+        session.parkedTurnId = session.activeTurnId;
         session.playbackAbort.abort();
         session.playbackAbort = new AbortController();
         session.browserReceipt = null;
@@ -2691,8 +2755,11 @@ export class CallSessionManager {
       const ttsActual = session.ttsRouter.getLastRuntimeMeta?.() ?? null;
       let restricted = await this._reviewRestriction(session);
       let summary;
+      let unfinished;
       if (!restricted) {
-        summary = reviewLines(session).join('\n');
+        const marks = reviewLines(session);
+        unfinished = unfinishedReview(session, marks);
+        summary = [...marks, unfinished].filter(Boolean).join('\n');
         if (!summary) {
           summary = await this._summarizeCall(session).catch(() => '') || handoffText(session, session.fullTranscript).slice(-520);
           restricted = await this._reviewRestriction(session) || (shouldSkipMemory(summary) ? 'private' : null);
@@ -2745,6 +2812,7 @@ export class CallSessionManager {
           createdAt: session.endedAt,
           callMeta: {
             callId,
+            ...(!restricted && unfinished ? { unfinished:true } : {}),
             durationSec,
             turnCount: session.turnIndex,
             sttModelId: session.sttModelId,

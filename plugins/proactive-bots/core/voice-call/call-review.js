@@ -85,3 +85,32 @@ export function reviewLines(session) {
   }
   return lines;
 }
+
+// A request is not a result. In particular a fast "I'll check" can precede
+// a slow tool run, a cancellation, or even an already applied side effect.
+export function unfinishedReview(session, marks) {
+  const en = session.language === 'en';
+  const turns = session.fullTranscript.filter(row => row.role === 'user' && !row.callCommand);
+  const recent = turns.at(-1);
+  if (!recent) return '';
+  const work = session.reviewWork;
+  const pending = turns.filter(row => ['running', 'failed'].includes(work.get(row.turnId)));
+  const lastReply = session.fullTranscript.findLast(row => row.role === 'assistant' && row.turnId === recent.turnId);
+  let title = '';
+  let items = pending;
+  if (pending.length) {
+    title = en ? 'Unconfirmed work. Check results' : 'Работа без подтверждения. Проверьте результат';
+    if (pending.length > 1) title += ' (' + pending.length + ')';
+  } else if (!work.has(recent.turnId)) {
+    if (lastReply?.interrupted || session.bargeInCommittedTurns.has(recent.turnId)) {
+      title = en ? 'Reply interrupted' : 'Ответ прерван';
+    } else if (!lastReply?.text?.trim() || lastReply.unavailable) {
+      title = en ? 'No confirmed answer' : 'Ответ не получен';
+    }
+    items = [recent];
+  }
+  if (!title) return '';
+  const line = title + ' · ' + items.slice(-3).reverse().map(t => normalize(t.text)).join(' • ');
+  const room = 480 - marks.join('\n').length - (marks.length ? 1 : 0);
+  return line.length > room ? line.slice(0, room - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…' : line;
+}

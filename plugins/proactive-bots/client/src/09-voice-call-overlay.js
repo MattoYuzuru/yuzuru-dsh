@@ -304,7 +304,12 @@
           onClick: () => reply(dotsText(t,
             'Turn the call decisions into next steps. Separate open questions and flag missing owners or dates.',
             'Составь план по итогам звонка. Выдели открытые вопросы и отметь, где мы не договорились об ответственных или сроках.')) },
-          dotsText(t, 'Draft next steps', 'Наметить шаги')) : null);
+          dotsText(t, 'Draft next steps', 'Наметить шаги')) : null,
+        onDraft && message.callMeta?.unfinished ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+          onClick: () => reply(dotsText(t,
+            'Revisit the unfinished request. Explain what is known, what remains unclear and how to verify it. Do not repeat actions or start tools.',
+            'Вернёмся к незавершённому запросу. Что уже известно, что осталось неясным и как это проверить? Не повторяй действия и не запускай инструменты.')) },
+          dotsText(t, 'Revisit request', 'Вернуться к вопросу')) : null);
     }
 
     function VoiceCallOverlay({ store, t }) {
