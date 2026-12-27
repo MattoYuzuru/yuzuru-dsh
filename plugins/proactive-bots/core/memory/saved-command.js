@@ -72,29 +72,38 @@ function verifiedFact(memory, requester, local, runId, episodeId, fact) {
 // a single, complete, same-bot assertion can be the source of a correction.
 // Do not guess from the assistant's answer, join several turns, amend a
 // private graph entry via a more permissive episode, or scan old chat logs.
-function priorEpisode(memory, bot, requester, local, slot, at) {
+function priorEpisode(memory, requester, local, { slot, action }, at, previousEdge) {
+  const { botId } = requester;
   const store = memory.sqliteStore;
-  const graph = store.listEdgesRaw({ fromEntityId: 'ent_user_self', relation: 'stated_fact' });
-  if (graph.some(edge => edge.provenance?.botId === bot.id && edge.status === 'confirmed'
-      && !edge.expiredAt && exactClaim(edge.summaryText)?.slot === slot)) return;
+  const graph = previousEdge || store.listEdgesRaw({ fromEntityId: 'ent_user_self', relation: 'stated_fact' })
+    .find(edge => edge.provenance?.botId === botId && edge.status === 'confirmed'
+      && !edge.expiredAt && exactClaim(edge.summaryText)?.slot === slot);
+  if (graph && !previousEdge && action !== 'save') return;
   const limit = 128;
   const terms = slot.split('|')[0].split(' ').slice(1);
-  const rows = store.listBotMemoriesRaw(bot.id, { layer: 'episodic_run', promptOnly: true,
-    allowedCompartments: ['PERSONAL_PRIVATE'], isLocalRoute: local, recallTerms: terms, limit });
-  if (rows.length === limit) return;
+  // When the graph already has this slot, only guard against a competing
+  // same-time or later statement. Never use a turn to bypass a graph ACL.
+  const rows = store.listBotMemoriesRaw(botId, { layer: 'episodic_run', promptOnly: true,
+    allowedCompartments: ['PERSONAL_PRIVATE'], isLocalRoute: local, recallTerms: terms, limit,
+    createdFrom: graph ? at : null });
+  if (rows.length === limit) return { ambiguous: true };
   let previous;
   for (const row of rows) {
-    if (row.botId !== bot.id || !row.sourceRunId || row.tainted || row.trustTier !== 'T1_VERIFIED_LOCAL'
+    if (row.botId !== botId || !row.sourceRunId || row.tainted || row.trustTier !== 'T1_VERIFIED_LOCAL'
         || !row.tags.includes('conversation_turn') || !row.tags.includes('user_chat')
-        || row.tags.includes('disowned_revision') || row.createdAt >= at
-        || !permitted(row, requester, local, memory.clock()) || memory.isHistorySuppressed(bot.id, row.sourceRunId)) continue;
+        || row.tags.includes('disowned_revision') || !permitted(row, requester, local, memory.clock())) continue;
     const user = row.content.match(/^\[[^\]\n]+\] \(user_chat\)\nUser: ([^\n]+)(?:\nDot: [\s\S]*)?$/u)?.[1];
-    if (!user || ownerObservations(user) !== user || memory._scrub(user) !== user) continue;
     const claim = exactClaim(user);
-    if (claim?.slot !== slot) continue;
-    if (previous || claim.amended || claim.text !== user || user.length > 240
+    if (claim?.slot !== slot || memory.isHistorySuppressed(botId, row.sourceRunId)
+        || ownerObservations(user) !== user || memory._scrub(user) !== user) continue;
+    // A delayed edit cannot skip a newer assertion to reach an older one.
+    // A fresh save can supersede an explicit withdrawal, but never silently
+    // change a different value. Require the owner's correction in that case.
+    if (row.createdAt >= at || previous) return { ambiguous: true };
+    const retired = action === 'save' && row.tags.includes('verified_withdrawal') && withdrawalSlot(user) === slot;
+    if ((claim.amended && !retired) || claim.text !== user || user.length > 240
         || !/^[\p{L}\d][\p{L}\d —-]*[.!]?$/u.test(user) || extractUserFacts(user).length) return;
-    previous = row;
+    previous = { row, value: retired ? null : user.replace(/[.!]$/u, '').toLowerCase() };
   }
   return previous;
 }
@@ -124,14 +133,16 @@ export function savedStatementCommand(prompt) {
 
     const at = now.toISOString();
     const previous = action !== 'save' && findSavedStatement(memory, bot, route, slot, at);
-    const earlier = action === 'edit' && !previous && priorEpisode(memory, bot, requester, local, slot, at);
-    if (action !== 'save' && !previous && !earlier) return {
+    const priorTurn = slot && (fact || previous) && priorEpisode(memory, requester, local, command, at, previous?.edge);
+    const earlier = priorTurn?.row;
+    if (priorTurn?.ambiguous || (action !== 'save' && !previous && !earlier)) return {
       changed: false, text: ru ? 'Не удалось однозначно определить запись. Ничего не изменил.'
         : 'I could not identify a single saved entry. Nothing changed.',
     };
     if (slot && fact) {
       const target = autoEntityId(bot.id, fact, 'T0_USER_EXPLICIT');
-      if (action === 'save' && matchingStatements(memory, bot, route, slot).some(edge => edge.toEntityId !== target)) {
+      if (action === 'save' && ((priorTurn?.value && priorTurn.value !== fact.summaryText.toLowerCase())
+          || matchingStatements(memory, bot, route, slot).some(edge => edge.toEntityId !== target))) {
         return { changed: false, text: ru ? 'Для этого предмета есть другое значение. Чтобы заменить его, начните с «Поправка».'
           : 'There is a different value for this item. Start with “Correction” to replace it.' };
       }
@@ -147,7 +158,7 @@ export function savedStatementCommand(prompt) {
       && !memory.isHistorySuppressed(bot.id, runId));
     if (fact) {
       const current = verifiedFact(memory, requester, local, runId, episode.id, fact);
-      if (action === 'edit') addTag(store, episode, 'verified_correction');
+      if (earlier || action === 'edit') addTag(store, episode, 'verified_correction');
       if (earlier) {
         addTag(store, earlier, 'superseded_observation');
         // This revision has no predecessor edge. Keep its origin across

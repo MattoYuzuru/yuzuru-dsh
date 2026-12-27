@@ -308,3 +308,107 @@ for (const scope of ['global', 'bot', 'preserveTurns']) {
     assert.equal((await history()).markdown, '');
   });
 }
+
+for (const source of ['saved', 'plain']) {
+  test('a late correction of a ' + source + ' fact cannot skip a newer or simultaneous plain observation', async t => {
+    const f = setup(t);
+    if (source === 'plain') await tell(f, 'Мой абонемент Лира — серебряный.', 'first');
+    else assert.ok(f.send(save, { runId: 'first' }).changed);
+    f.advance(0.1);
+    const before = f.store.listEdgesRaw();
+    const queued = f.memory.clock();
+    f.advance(0.1);
+    const simultaneous = f.memory.clock();
+    await tell(f, 'Мой абонемент Лира — бронзовый.', 'newer');
+    for (const now of [queued, simultaneous]) {
+      assert.equal(f.send(edit, { now }).changed, false);
+      assert.equal(f.send(cancel, { now }).changed, false);
+      assert.deepEqual(f.store.listEdgesRaw(), before);
+      assert.equal(f.memory.isHistorySuppressed(f.bot.id, 'first'), false);
+      assert.equal(f.memory.isHistorySuppressed(f.bot.id, 'newer'), false);
+      assert.doesNotMatch((await f.ask(question)).markdown, /золотой/);
+    }
+  });
+}
+
+test('a different value needs an explicit correction even for a plain statement, and dated history respects TTL', async t => {
+  const f = setup(t);
+  await tell(f, 'Мой абонемент Лира — серебряный.', 'original');
+  f.advance(1);
+  assert.equal(f.send(edit.replace('Поправка', 'Запомни')).changed, false);
+  assert.match((await f.ask(question)).markdown, /серебряный/);
+  assert.ok(f.send(edit).changed);
+  const byDay = day => f.ask('Поищи в нашей переписке за 2026-10-0' + day + ' про абонемент Лира.');
+  const old = await byDay(3);
+  assert.match(old.markdown, /серебряный/);
+  assert.doesNotMatch(old.markdown, /золотой/);
+  const updated = await byDay(4);
+  assert.match(updated.markdown, /золотой/);
+  assert.doesNotMatch(updated.markdown, /серебряный/);
+  assert.ok(f.send(cancel).changed);
+  assert.ok(f.send(save).changed);
+  f.advance(1);
+  f.reopen();
+  assert.equal((await byDay(3)).markdown, '');
+  const latest = await f.ask(question);
+  assert.match(latest.markdown, /серебряный/);
+  assert.doesNotMatch(latest.markdown, /золотой|больше не действует/);
+});
+
+for (const [label, original, saved, correction, withdrawn, replacement, query, history, old, updated, retired, fresh] of [
+  ['ru', 'Мой абонемент Лира — серебряный.', save, edit, cancel, 'Запомни: мой абонемент Лира — бронзовый.',
+    question, 'Поищи в нашей переписке про абонемент Лира.', /серебряный/, /золотой/, /больше не действует/, /бронзовый/],
+  ['en', 'My Birch pass is Amber.', 'Remember: my Birch pass is Amber.', 'Correction: my Birch pass is Jade.',
+    'My Birch pass is no longer valid.', 'Remember: my Birch pass is Rose.', 'What is my current Birch pass?',
+    'Search our chat history about my Birch pass.', /Amber/, /Jade/, /no longer valid/, /Rose/],
+]) {
+  test(label + ' a fresh save after explicit withdrawal leaves the prior status only in permitted history', async t => {
+    const f = setup(t);
+    await tell(f, original, 'original');
+    assert.ok(f.send(saved).changed);
+    assert.ok(f.send(correction).changed);
+    assert.ok(f.send(withdrawn).changed);
+    const snapshot = f.store.createSnapshot('inactive');
+    const prior = await f.ask(query);
+    assert.match(prior.markdown, retired);
+    assert.ok(f.send(replacement).changed);
+    for (const restore of [false, true]) {
+      f.reopen();
+      if (restore) f.store.restoreSnapshot(snapshot.snapshotId);
+      const current = await f.ask(query);
+      assert.match(current.markdown, fresh);
+      for (const value of [old, updated, retired]) assert.doesNotMatch(current.markdown, value);
+      const earlier = await f.ask(history);
+      assert.match(earlier.markdown, retired);
+      assert.match(earlier.markdown, old);
+    }
+    assert.ok(f.send(correction).changed);
+    f.advance(3);
+    const last = await f.ask(query);
+    assert.match(last.markdown, updated);
+    for (const value of [old, fresh, retired]) assert.doesNotMatch(last.markdown, value);
+  });
+}
+
+test('one-turn opt-outs leave the previous correction unchanged across reopen and cannot be replayed as a new save', async t => {
+  const f = setup(t);
+  await tell(f, 'Мой абонемент Лира — серебряный.', 'original');
+  assert.ok(f.send(edit).changed);
+  const current = f.store.listEdgesRaw();
+  for (const [index, userText] of [
+    'Без памяти. ' + cancel, cancel + ' Не сохраняй.', edit + ' Не запоминай.',
+    'Запомни: мой абонемент Лира — белый. Без памяти.',
+  ].entries()) {
+    const runId = 'private' + index;
+    assert.equal(savedStatementCommand(userText), null);
+    const turn = await f.memory.ingestTurn({ bot: f.bot, trustedUserText: true, source: 'user_chat', runId, userText });
+    assert.equal(turn.skipped, 'private_turn');
+    f.reopen();
+    assert.equal((await f.ask('Без памяти. ' + question)).markdown, '');
+    assert.throws(() => f.send(cancel, { runId }), /unverified/);
+    assert.deepEqual(f.store.listEdgesRaw(), current);
+    assert.match((await f.ask(question)).markdown, /золотой/);
+    assert.doesNotMatch((await f.ask('Поищи в нашей переписке про абонемент Лира.')).markdown, /белый|больше не действует/);
+  }
+  assert.ok(f.send(cancel).changed);
+});
