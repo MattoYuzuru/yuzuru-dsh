@@ -36,8 +36,10 @@ export async function exerciseGuide({ mount, until, countProviderCalls, requests
     const page = mount(ru ? '?lang=ru&compact=320' : '?lang=en&dark');
     const { w, find, d } = page;
     const click = async selector => (await until(() => find(selector), selector)).click();
+    const key = (node, key) => node.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }));
+    const more = '.dots-chat-topbar-right .dots-popover-anchor > button';
     const menu = async () => {
-      await click('.dots-chat-topbar-right .dots-popover-anchor > button');
+      await click(more);
       await click('.dots-menu-pop .dots-open-try');
       return until(() => find('.dots-try-toggle[aria-expanded=true]'), 'guide from chat');
     };
@@ -71,6 +73,30 @@ export async function exerciseGuide({ mount, until, countProviderCalls, requests
       assert.equal(d.activeElement, input);
       const text = ru ? 'Мой черновик' : 'My draft';
       enter(page, input, text);
+      await click(more);
+      const botSettings = await until(() => find('.dots-menu-pop .dots-menu-item'), 'bot settings');
+      assert.equal(botSettings.textContent, ru ? 'Настройки бота' : 'Bot settings');
+      assert.ok([...d.querySelectorAll('.dots-menu-item')].some(item => item.textContent === (ru ? 'Настройки Dots' : 'Dots settings')));
+      botSettings.focus();
+      key(botSettings, 'ArrowDown');
+      assert.notEqual(d.activeElement, botSettings);
+      key(d.activeElement, 'Escape');
+      await until(() => !find('.dots-menu-pop'), 'escape from the menu');
+      assert.equal(d.activeElement, find(more));
+      await click(more);
+      await click('.dots-menu-pop .dots-menu-item');
+      const tabs = '.dots-profile-pills [role=tab]';
+      const selected = await until(() => find(tabs + '[aria-selected=true]'), 'profile settings');
+      assert.equal(selected.textContent, ru ? 'Настройки' : 'Settings');
+      selected.focus();
+      key(selected, 'Home');
+      await until(() => find(tabs).getAttribute('aria-selected') === 'true', 'activity tab');
+      assert.equal(d.activeElement, find(tabs));
+      key(d.activeElement, 'ArrowRight');
+      await until(() => find(tabs + '[aria-selected=true]')?.textContent === (ru ? 'Память' : 'Memory'), 'memory tab');
+      await click('.dots-rpanel-head button:last-child');
+      await until(() => !find(tabs), 'closed profile');
+      assert.equal(input.value, text);
       await menu();
       assert.equal(find('.dots-try-command'), null);
       await click('[data-try=return]');
@@ -97,4 +123,5 @@ export async function exerciseGuide({ mount, until, countProviderCalls, requests
   assert.equal(writes(), before);
   assert.equal(countProviderCalls(), calls);
   stats[enter ? 'upgradeGuide' : 'firstChatGuide'] = { languages: ['ru', 'en'], writes: 0, providerCalls: 0 };
+  if (enter) stats.chatMenuKeyboard = ['ru', 'en'];
 }

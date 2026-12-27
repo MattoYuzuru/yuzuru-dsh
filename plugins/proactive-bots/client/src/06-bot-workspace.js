@@ -514,6 +514,20 @@
         })));
     }
 
+    function dotsMoveBetweenButtons(event, selector, select = false) {
+      const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
+      if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      const buttons = [...event.currentTarget.querySelectorAll(selector)].filter(el => !el.disabled);
+      const index = buttons.indexOf(event.target);
+      if (index < 0) return;
+      event.preventDefault();
+      const direction = ['ArrowUp', 'ArrowLeft'].includes(event.key) ? -1 : 1;
+      const next = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1)
+        : buttons[(index + direction + buttons.length) % buttons.length];
+      next.focus();
+      if (select) next.click();
+    }
+
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
@@ -527,7 +541,7 @@
       const [dragActive, setDragActive] = useState(false);
       const [moreOpen, setMoreOpen] = useState(false);
       const [switcherOpen, setSwitcherOpen] = useState(false);
-      const [startersOpen, setStartersOpen] = useState(false);
+      const examplesRef = useRef(null);
       const [dictState, setDictState] = useState({ phase: 'idle', seconds: 0, level: 0 });
       const [selectionReply, setSelectionReply] = useState(null);
       const [highlightedMsgId, setHighlightedMsgId] = useState(null);
@@ -575,7 +589,6 @@
         setTransfer(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
-        setStartersOpen(false);
         setSelectionReply(null);
         setHighlightedMsgId(null);
         clearTimeout(highlightTimerRef.current);
@@ -600,8 +613,12 @@
         clearTimeout(highlightTimerRef.current);
       }, []);
 
-      useDismissibleLayer(switcherOpen, switcherRef, () => setSwitcherOpen(false));
-      useDismissibleLayer(moreOpen, moreRef, () => setMoreOpen(false));
+      const dismissPopover = (event, anchor, close) => {
+        if (event?.key === 'Escape') anchor.current?.querySelector('button')?.focus();
+        close(false);
+      };
+      useDismissibleLayer(switcherOpen, switcherRef, event => dismissPopover(event, switcherRef, setSwitcherOpen));
+      useDismissibleLayer(moreOpen, moreRef, event => dismissPopover(event, moreRef, setMoreOpen));
 
       const detail = snap.botDetailsById[bot.id] ?? null;
       const manifest = detail?.manifest ?? bot;
@@ -1050,7 +1067,6 @@
         followsLatest.current = true;
         setShowLatest(false);
         setSelectionReply(null);
-        setStartersOpen(false);
         try {
           await store.triggerBot(sendBotId, {
             promptOverride: text,
@@ -1096,7 +1112,9 @@
         });
       };
 
-      const canSend = Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
+      const examplesOpen = !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
+        dictState.phase === 'idle' && promptText === '/' && typeof dotsSurfaceExamples === 'function';
+      const canSend = !examplesOpen && Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
 
       // Composer input, dictation and worker heartbeats don't change the transcript.
       // Keep mounted controls and their drafts live while reusing unchanged elements.
@@ -1337,7 +1355,11 @@
               onClick: startCall,
             }, h(SmallIcon, { kind: 'phone', size: 16 })),
 
-            h('div', { ref: moreRef, className: 'dots-popover-anchor' },
+            h('div', { ref: moreRef, className: 'dots-popover-anchor',
+              onBlur: e => {
+                if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setMoreOpen(false);
+              },
+            },
               h('button', {
                 type: 'button',
                 className: 'dots-bare-icon',
@@ -1346,40 +1368,36 @@
                 onClick: () => { setMoreOpen(v => !v); setSwitcherOpen(false); },
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
-                ? h('div', { className: 'dots-popover dots-menu-pop' },
+                ? h('div', {
+                    className: 'dots-popover dots-menu-pop', role: 'group', 'aria-label': t('panel.moreActions'),
+                    onKeyDown: e => dotsMoveBetweenButtons(e, 'button'),
+                  },
+                    h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
+                    }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
                       onClick: () => openTransfer(),
                     }, h(SmallIcon, { kind: 'send', size: 14 }), dotsText(t, 'Transfer discussion', 'Перенести диалог')),
                     h('button', {
-                      type: 'button', className: 'dots-menu-item',
-                      onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
-                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
-                    tryGuide('dots-menu-item'),
+                      type: 'button', className: 'dots-menu-item', disabled: isRunning || isPaused,
+                      onClick: () => { setMoreOpen(false); void store.triggerBot(bot.id, { dryRun: true }).catch(() => {}); },
+                    }, h(SmallIcon, { kind: 'play', size: 14 }), t('actions.dryRun')),
                     !isPaused ? h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
                     }, h(SmallIcon, { kind: 'pause', size: 14 }), dotsText(t, 'Pause this bot', 'Приостановить бота')) : null,
+                    h('div', { className: 'dots-menu-sep' }),
                     h('button', {
-                      type: 'button',
-                      className: 'dots-menu-item',
-                      onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
-                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize')),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-menu-item',
-                      disabled: isRunning,
-                      onClick: () => { setMoreOpen(false); void store.triggerBot(bot.id, { dryRun: true }).catch(() => {}); },
-                    }, h(SmallIcon, { kind: 'play', size: 14 }), t('actions.dryRun')),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-menu-item',
+                      type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
-                    isPrime && timelineItems.length > 0 ? h('button', {
+                    tryGuide('dots-menu-item'),
+                    h('button', {
                       type: 'button', className: 'dots-menu-item',
-                      onClick: () => { setMoreOpen(false); setStartersOpen(v => !v); },
-                    }, h(SmallIcon, { kind: 'sparkles', size: 14 }), t('composer.starterPrompts')) : null,
+                      onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
+                    }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
                     h('div', { className: 'dots-menu-sep' }),
                     h('button', {
                       type: 'button',
@@ -1437,7 +1455,7 @@
                             key: i,
                             type: 'button',
                             className: 'dots-suggestion-chip',
-                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
+                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); inputRef.current?.focus?.(); },
                           }, sug)))
                     : null)
               : renderedHistory)),
@@ -1513,27 +1531,23 @@
               : null,
 
             // Inserting an example only edits the composer. Never replace an existing draft.
-            !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
-              (promptText === '/' || (startersOpen && !promptText)) && typeof dotsSurfaceExamples === 'function'
-              ? h('div', { className: 'dots-starters-pop', role: 'group', 'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки') },
-                  ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
-                    type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
-                    title: code, onClick: () => {
-                      setPromptText(previous => !previous || previous === '/' ? code : previous);
-                      setStartersOpen(false);
-                      inputRef.current?.focus?.();
-                    },
-                  }, h('code', null, code.split(' ')[0]), ' ', title)))
-              : null,
-            startersOpen
-              ? h('div', { className: 'dots-starters-pop' },
-                  ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
-                    h('button', {
-                      key: i,
-                      type: 'button',
-                      className: 'dots-suggestion-chip',
-                      onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
-                    }, sug)))
+            examplesOpen
+              ? h('div', {
+                  className: 'dots-starters-pop', ref: examplesRef, role: 'group',
+                  'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки'),
+                  onKeyDown: e => {
+                    if (e.key !== 'Escape') return dotsMoveBetweenButtons(e, 'button');
+                    e.preventDefault();
+                    setPromptText('');
+                    inputRef.current?.focus();
+                  },
+                }, ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
+                  type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
+                  title: code, onClick: () => {
+                    setPromptText(previous => previous === '/' ? code : previous);
+                    inputRef.current?.focus?.();
+                  },
+                }, h('code', null, code.split(' ')[0]), ' ', title)))
               : null,
 
             (stagedAttachments.length > 0 || uploadingCount > 0)
@@ -1592,6 +1606,8 @@
                 ref: inputRef,
                 rows: 1,
                 className: 'dots-composer-input',
+                'aria-description': examplesOpen ? dotsText(t, 'Use the arrow keys to choose a card. Escape closes the list.',
+                  'Выберите карточку стрелками. Escape закроет список.') : undefined,
                 'aria-label': tpl(t('panel.sendPlaceholder'), { name: displayName }),
                 placeholder: dictState.phase === 'recording'
                   ? t('dictation.listening')
@@ -1601,6 +1617,13 @@
                 onChange: e => setPromptText(e.target.value),
                 onPaste: handlePaste,
                 onKeyDown: (e) => {
+                  if (e.isComposing || e.nativeEvent?.isComposing) return;
+                  if (examplesOpen && !e.shiftKey && ['Enter', 'ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) {
+                    e.preventDefault();
+                    if (e.key === 'Escape') setPromptText('');
+                    else examplesRef.current?.querySelector(e.key === 'ArrowUp' ? 'button:last-child' : 'button')?.focus();
+                    return;
+                  }
                   if (e.key === 'Escape') {
                     if (selectionReply) {
                       e.preventDefault();
@@ -1613,7 +1636,7 @@
                       return;
                     }
                   }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing && (promptText.trim() || stagedAttachments.length > 0)) {
+                  if (e.key === 'Enter' && !e.shiftKey && (promptText.trim() || stagedAttachments.length > 0)) {
                     e.preventDefault();
                     void sendPrompt(null, false);
                   }
@@ -2341,7 +2364,8 @@
         h('div', { className: 'dots-profile-hero' },
           h(BotMascotAvatar, { bot: manifest, size: 74 }),
           h('h3', { className: 'dots-profile-name' }, displayName),
-          h('div', { className: 'dots-profile-pills', role: 'tablist' },
+          h('div', { className: 'dots-profile-pills', role: 'tablist', 'aria-label': displayName,
+            onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
             ...[
               { id: 'activity', label: t('panel.profileTabActivity') },
               { id: 'memory', label: t('panel.profileTabMemory') },
@@ -2350,7 +2374,7 @@
               key: tab.id,
               type: 'button',
               role: 'tab',
-              'aria-selected': snap.profileTab === tab.id,
+              'aria-selected': snap.profileTab === tab.id, tabIndex: snap.profileTab === tab.id ? 0 : -1,
               className: `dots-profile-pill${snap.profileTab === tab.id ? ' is-active' : ''}`,
               onClick: () => store.setProfileTab(tab.id),
             }, tab.label)))),

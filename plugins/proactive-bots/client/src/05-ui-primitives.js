@@ -18,7 +18,7 @@
           if (ev.key === 'Escape') {
             ev.preventDefault?.();
             ev.stopPropagation?.();
-            onCloseRef.current?.();
+            onCloseRef.current?.(ev);
           }
         };
         document.addEventListener('pointerdown', onPointerOutside, true);

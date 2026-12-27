@@ -18,6 +18,23 @@ async function exerciseCommands({ stats, mount, until, countProviderCalls, comma
     const composer = await until(() => page.find('.dots-composer-input'), 'the composer');
     const previousCalls = countProviderCalls();
     const posts = () => requests.filter(req => req.method === 'POST' && req.path.endsWith('/bots')).length;
+    const key = (node, key) => node.dispatchEvent(new page.w.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }));
+    const previousPosts = posts();
+    composer.focus();
+    enter(page, composer, '/');
+    const first = await until(() => page.find('.dots-card-example'), 'card suggestions');
+    assert.equal(page.find('.dots-send-dsh:not(.is-stop)').disabled, true);
+    key(composer, 'Enter');
+    assert.equal(page.d.activeElement, first);
+    key(first, 'ArrowRight');
+    const second = page.d.querySelectorAll('.dots-card-example')[1];
+    assert.equal(page.d.activeElement, second);
+    key(second, 'Escape');
+    await until(() => !page.find('.dots-card-example'), 'dismissed examples');
+    assert.equal(page.d.activeElement, composer);
+    assert.equal(composer.value, '');
+    assert.equal(posts(), previousPosts);
+    stats.commandKeyboard = true;
     for (const [command, label] of [['/опрос', 'Как ответить?'], ['/места', 'Северный ветер']]) {
       const before = posts();
       enter(page, composer, '/');

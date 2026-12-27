@@ -1593,9 +1593,16 @@
 /* More Dropdown Menu */
 .dots-menu-pop {
   right: 0;
-  width: 210px;
+  width: min(220px, calc(100vw - 90px));
+  max-height: min(440px, 67vh);
+  overscroll-behavior: contain;
   padding: 6px;
   gap: 2px;
+}
+.dots-menu-pop > * { flex-shrink: 0; }
+.dots-menu-item:focus-visible, .dots-card-example:focus-visible, .dots-profile-pill:focus-visible {
+  outline: 2px solid var(--dots-accent);
+  outline-offset: -2px;
 }
 .dots-menu-item {
   display: flex;
