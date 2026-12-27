@@ -68,7 +68,7 @@ async function measure(sample) {
         queryText: 'Recall our conversation. ' + item.question, maxTokens: budget });
       const ids = block.evidenceIds;
       const lines = block.markdown.split('\n').filter(line => line.startsWith('- '));
-      if (ids.length > 8 || ids.length !== lines.length || block.stats.tokenEstimate > budget
+      if (block.stats.memoryUnavailable || ids.length > 8 || ids.length !== lines.length || block.stats.tokenEstimate > budget
         || ids.some(id => !messages.has(id)) || (ids.length && !block.stats.tainted)) throw new Error('Recall invariant failed');
       const gold = new Set(item.evidence);
       if (item.category === 5) {

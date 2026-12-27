@@ -39,7 +39,9 @@ async function run(lang, index, budget) {
         queryText: queryText.replaceAll('@', x).replaceAll('#', other) });
       const sources = [...new Set(block.evidenceIds.map(id => runIds.get(id)
         ?? sqliteStore.getEdgeRaw(id)?.provenance?.runId))];
-      if (sources.includes(undefined) || block.tokenEstimate > budget) throw new Error('Bad source mapping or budget');
+      if (block.stats.memoryUnavailable || sources.includes(undefined) || block.tokenEstimate > budget) {
+        throw new Error('Unavailable memory, bad source mapping or budget');
+      }
       const groupStats = result.byGroup[group] ??= counters();
       for (const stats of [result.all, groupStats]) {
         stats.questions++;

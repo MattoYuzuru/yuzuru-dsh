@@ -46,7 +46,7 @@ const totals = { questions: data.length, futureQuestions: 0, pairs: 0, futurePai
   abstention: 0, abstentionWithEvidence: 0, abstentionReturned: 0, abstentionTokens: 0, noPastGold: 0 };
 const byType = {};
 const all = counters();
-const roleStats = () => ({ marked: 0, overStorageLimit: 0, storedWhole: 0,
+const roleStats = () => ({ marked: 0, over600: 0, over1600: 0, storedWhole: 0,
   found: 0, renderedExcerpt: 0, renderedWhole: 0, partnerOnly: 0 });
 const byMarkedRole = { user: roleStats(), assistant: roleStats() };
 function counters() {
@@ -97,6 +97,7 @@ async function measure(item) {
     }
     now = queryAt;
     const block = await ingestor.buildPromptMemoryBlock({ bot, route, queryText: item.question });
+    if (block.stats.memoryUnavailable) throw new Error('Memory unavailable');
     if (block.stats.tokenEstimate > 1400 || block.evidenceIds.length > 8) throw new Error('Prompt overflow');
     // Count each source pair at most once, even when both fact and episode appear.
     const sources = block.evidenceIds.map(id => runIds.get(id) ?? sqliteStore.getEdgeRaw(id)?.provenance?.runId);
@@ -126,7 +127,8 @@ async function measure(item) {
         const other = source[partner] && normalized(source[partner].content);
         const stats = byMarkedRole[role];
         stats.marked++;
-        stats.overStorageLimit += Number(original.length > 600);
+        stats.over600 += Number(original.length > 600);
+        stats.over1600 += Number(original.length > 1600);
         stats.storedWhole += Number(Boolean(text && episode && normalized(episode.content).includes(text)));
         if (!visible.length) continue;
         const hit = Boolean(text && visible.some(line => containsExcerpt(line, text)));

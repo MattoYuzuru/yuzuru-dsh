@@ -1,0 +1,107 @@
+[
+  {
+    "file": "cv-0-0.json",
+    "path": "core_benchmark/evidence_questions/user_evidence/1_evidence/278c493a-a393-42ad-97bf-d048bb6e4456_Solutions_Engineer__Presales_Consultant.json",
+    "sha256": "e0b6de6b6485cc952abf47146a17bdd532df1ea14de0dc06dbc3279fca7a9a69"
+  },
+  {
+    "file": "cv-0-1.json",
+    "path": "core_benchmark/evidence_questions/user_evidence/1_evidence/93d538e9-70b9-4373-87e5-855fc8d19a8e_Product_Support_Specialist.json",
+    "sha256": "76183d9e15559b6b931fa496fe6ae3b68ab6044e59eadc85ca69d5634ca2d064"
+  },
+  {
+    "file": "cv-0-2.json",
+    "path": "core_benchmark/evidence_questions/user_evidence/1_evidence/9de59a19-fc3c-469d-a94a-0fe79e7a78be_Escalation_Manager.json",
+    "sha256": "63d12065eebbbe501a71b6299e38ba5766fe94ef26c26c5c9683e277c184e133"
+  },
+  {
+    "file": "cv-1-0.json",
+    "path": "core_benchmark/evidence_questions/assistant_facts_evidence/1_evidence/35b7843a-b12e-433b-8a9e-84e4374648aa_Chief_Revenue_Officer_CRO.json",
+    "sha256": "6a93a018ee63138770a04e99115b0725653b8035cea3fd3f168cd5ab85e23bf4"
+  },
+  {
+    "file": "cv-1-1.json",
+    "path": "core_benchmark/evidence_questions/assistant_facts_evidence/1_evidence/765856c0-4793-4138-9173-fa513a46dc85_Executive_Sponsor.json",
+    "sha256": "d89aefc1223b43e8459c0c13f5ed4962627e0d710016adc5e7f1543cedec6ccb"
+  },
+  {
+    "file": "cv-1-2.json",
+    "path": "core_benchmark/evidence_questions/assistant_facts_evidence/1_evidence/e7ebf6f5-8924-4a67-991e-64690054acb4_Director_of_Customer_Success.json",
+    "sha256": "d5979c9f53fe0392ecb9c95325999ecc35d27fde9ea0ed6762babf63a797b332"
+  },
+  {
+    "file": "cv-2-0.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/4308b9d3-abb6-439b-94d5-246da7e0c420_IT_Project_Manager.json",
+    "sha256": "b37fe7cc518ddc011b32173d6c73218e3677e6493fe086f5f782c73c16eca3d3"
+  },
+  {
+    "file": "cv-2-1.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/cb9f2178-1e15-4893-962b-b99cfbbe3763_Billing_Support_Specialist.json",
+    "sha256": "81a4c2d4d4b68cf142000e9d0f2e658162c5153d9e9ff89e11446b5faa7c7ea5"
+  },
+  {
+    "file": "cv-2-2.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/91a1fb6d-c285-4b65-a1bf-33a74d06e4fc_Business_Development_Manager_BDM.json",
+    "sha256": "0092c166755fdc2ef4592777ba0f6d7f3c36015e01d15ea27efa7d5b15f1c0a2"
+  },
+  {
+    "file": "cv-3-0.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/35b7843a-b12e-433b-8a9e-84e4374648aa_Chief_Revenue_Officer_CRO.json",
+    "sha256": "27670faa81e073eb5d9933e4015f50e16996ab272fc67f4637a117a67437964f"
+  },
+  {
+    "file": "cv-3-1.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/5bcaabf7-e488-405a-b7a0-8fde2d6a727a_Customer_Service_Representative_CSR.json",
+    "sha256": "d11feda1ec51b5e5034f39d549844c41dcf6fdf50295aeb3c6dda961a29dafd2"
+  },
+  {
+    "file": "cv-3-2.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/06f8095e-9b97-4230-bf08-2b75ef6b0708_Data_Quality_Steward.json",
+    "sha256": "3e1f9e45634f78a2d2b9cadf0dc5cca29b498fff1c41ea2c6cd83027f3888844"
+  },
+  {
+    "file": "cv-4-0.json",
+    "path": "core_benchmark/evidence_questions/user_evidence/3_evidence/488705b9-6156-463a-b99b-07677f63db83_Market_Research_Analyst.json",
+    "sha256": "983c634fb0418eef794ac6d271147ecd55fa48c2d8eab2a890d0fa882de9e1b2"
+  },
+  {
+    "file": "cv-4-1.json",
+    "path": "core_benchmark/evidence_questions/user_evidence/3_evidence/581a7aa3-5c47-4995-98b8-bfc97915f8b5_Marketing_Coordinator_at_a_NonProfit.json",
+    "sha256": "b925db3f93bcece62683ed9fd7e63e20d4ba1c0cf2cab78c89edad2eb8a4f380"
+  },
+  {
+    "file": "cv-4-2.json",
+    "path": "core_benchmark/evidence_questions/user_evidence/3_evidence/26dfecae-3263-42be-9ed1-4d520830dd0b_Internal_Auditor.json",
+    "sha256": "3d28bf1c9c636bb03d8cbbb84ca873560949eb3cda22b9fe4939ba6628e32e0b"
+  },
+  {
+    "file": "cv-5-0.json",
+    "path": "core_benchmark/evidence_questions/implicit_connection_evidence/1_evidence/46c13060-46dd-448f-b6c7-5e932c5e8a06_SEOSEM_Specialist.json",
+    "sha256": "234d17ac019ec81af748b0b54edca2991f41030fb03df9888560d0a2a43ec2dd"
+  },
+  {
+    "file": "cv-5-1.json",
+    "path": "core_benchmark/evidence_questions/implicit_connection_evidence/1_evidence/82fde922-64ed-403b-88e2-a669da2fae54_IT_Help_Desk_Technician.json",
+    "sha256": "dec9086c6cc3f1084ee67d86064615979efd2b589411a877d51cf14ba30dd60a"
+  },
+  {
+    "file": "cv-5-2.json",
+    "path": "core_benchmark/evidence_questions/implicit_connection_evidence/1_evidence/4a8730ba-6eb1-4e6c-b2d2-009f50070cfe_Revenue_Operations_RevOps_Manager.json",
+    "sha256": "4babc4b433ee54099f4805122ec516e5f61920d50333e9953a2c82082a78724c"
+  },
+  {
+    "file": "cv-6-0.json",
+    "path": "core_benchmark/evidence_questions/preference_evidence/1_evidence/38e5f5f7-b664-4ac2-b728-f07ae4d81730_Ecommerce_Store_Manager.json",
+    "sha256": "ae1cf6d9d0d5688faf9c4a42e535c379a64078466e4da48f054288b4f810d303"
+  },
+  {
+    "file": "cv-6-1.json",
+    "path": "core_benchmark/evidence_questions/preference_evidence/1_evidence/0ca7f1fa-ba51-4f86-9c09-21a6ff295db2_Onboarding_Specialist_Support.json",
+    "sha256": "d43ce71509292f4d179a4b1796fa79425204fd99a956e722acb85e881ce6b572"
+  },
+  {
+    "file": "cv-6-2.json",
+    "path": "core_benchmark/evidence_questions/preference_evidence/1_evidence/0050e213-5032-42a0-8041-b5eef2f8ab91_Telemarketer.json",
+    "sha256": "d1cc1965065d69ea85dac687f6595e0d62d37e96eb2fbdfaed96f7067dc7fe62"
+  }
+]
