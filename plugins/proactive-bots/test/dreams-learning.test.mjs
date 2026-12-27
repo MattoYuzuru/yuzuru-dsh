@@ -434,6 +434,19 @@ test('Bilingual owner panel routes format consent, live review and undo to the s
   assert.equal((await f.get()).history[0].state, 'undone');
   await press('Turn off', 'en');
   assert.equal((await f.get()).enabled, false);
+  assert.equal(render('ru').find(n => n?.type === 'select'), undefined);
+  f.bot.memoryScope.allowedCompartments.push('PERSONAL_PRIVATE');
+  await press('Обновить');
+  const scope = render('ru').find(n => n?.type === 'select');
+  assert.equal(scope.props.value, 'format');
+  scope.props.onChange({ target: { value: 'full' } });
+  assert.equal((await f.get()).formatOnly, true);
+  await press('Включить сны');
+  assert.equal((await f.get()).formatOnly, false);
+  render('ru').find(n => n?.type === 'select').props.onChange({ target: { value: 'format' } });
+  assert.equal((await f.get()).formatOnly, false);
+  await press('Сохранить');
+  assert.equal((await f.get()).formatOnly, true);
 });
 
 test('clock rollback cannot apply a review before the recorded decision', async t => {
@@ -446,6 +459,78 @@ test('clock rollback cannot apply a review before the recorded decision', async 
   f.advance(-1000);
   f.open();
   assert.doesNotMatch((await f.recall(query)).markdown, /Tentative pattern/);
+  assert.ok((await f.get()).history.every(r => r.scopePaused));
   f.advance(1000);
   assert.match((await f.recall(query)).markdown, /Tentative pattern/);
+});
+
+test('one slow nightly reviewer cannot make a different bot miss the last minute of its local day', async t => {
+  const f = harness(t);
+  const second = { ...f.bot, id: 'dot-b' };
+  const state = () => f.dreams.handle({ method: 'GET', query: new URLSearchParams({ botId: second.id }) });
+  f.config.defaultTimezone = 'Asia/Kathmandu';
+  for (const bot of [f.bot, second]) {
+    await f.enable({ botId: bot.id, dailyTime: '23:59' });
+    await f.say('Compare desks in a table', { bot });
+    await f.say('Compare lamps in a table', { bot });
+  }
+  f.advance(DAY);
+  for (const bot of [f.bot, second]) await f.say('Compare chairs in a table', { bot });
+  const held = Promise.withResolvers();
+  f.reviewer = async args => {
+    if (args.botId === f.bot.id && args.role === 'analyst') await held.promise;
+    return responses(args);
+  };
+  f.advance(Date.parse('2026-03-27T18:14:55Z') - +f.clock());
+  await f.dreams.start();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.get()).busy, true);
+    assert.equal((await state()).digest?.applied, 2);
+    assert.equal((await state()).digest?.trigger, 'daily');
+  } finally {
+    f.advance(10_000);
+    held.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await f.tick();
+  assert.equal((await f.get()).digest.applied, 2);
+  assert.equal(f.calls.length, 4);
+  assert.equal((await state()).history.length, 2);
+});
+
+test('one daily review across the autumn fold, first valid minute after the spring gap, no catch-up on pause', async t => {
+  for (const [first, next, other] of [
+    ['2026-03-29T00:59:00Z', '2026-03-29T01:00:00Z', '2026-03-29T01:30:00Z'],
+    ['2026-10-25T00:29:00Z', '2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'],
+  ]) {
+    const f = harness(t);
+    f.config.defaultTimezone = 'Europe/Berlin';
+    f.advance(Date.parse(first) - +f.clock() - DAY);
+    await f.enable({ dailyTime: '02:30' });
+    await f.learn();
+    await f.dreams.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.get()).digest, null);
+    f.advance(Date.parse(next) - +f.clock());
+    await f.tick();
+    const view = await f.get();
+    assert.equal(view.digest.applied, 2);
+    f.advance(Date.parse(other) - +f.clock());
+    f.open();
+    await f.dreams.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual((await f.get()).digest, view.digest);
+    assert.equal(f.calls.length, 2);
+    f.config.globalPaused = true;
+    f.advance(3 * DAY);
+    await f.tick();
+    assert.deepEqual((await f.get()).digest, view.digest);
+    f.config.globalPaused = false;
+    await f.tick();
+    const now = await f.get();
+    assert.equal(now.digest.at, f.clock().toISOString());
+    assert.equal(now.digest.state, 'empty');
+    assert.equal(f.calls.length, 2);
+  }
 });

@@ -81,13 +81,14 @@ export function createDreams(services, overrides = {}) {
       id: row.id, code: row.rule, kind: DREAM_RULES[row.rule]?.kind, reviewedAt: row.reviewed_at,
       state: row.status === 'applied' && row.expires_at <= now ? 'expired' : row.status,
       expiresAt: row.expires_at, undoneAt: row.undone_at, localOnly: Boolean(row.local_only),
-      scopePaused: mode !== row.review_mode || !canLearn(bot, mode),
+      scopePaused: mode !== row.review_mode || !canLearn(bot, mode) || row.reviewed_at > now,
       proof: JSON.parse(row.proof), votes: JSON.parse(row.votes),
     }));
     return {
       botId: bot.id, enabled: Boolean(plan?.enabled), dailyTime: plan?.daily_time ?? '03:15',
       localOnly: bot.locality === 'LocalBound' || Boolean(plan?.local_only), localBound: bot.locality === 'LocalBound',
       timezone: config.defaultTimezone || 'UTC', eligible: canLearn(bot, mode), formatOnly: mode === 'format',
+      canLearnTopics: canLearn(bot, 'full'),
       paused: Boolean(paused(bot, config)),
       available: typeof reviewer() === 'function', busy: running.has(bot.id),
       digest: plan?.digest ? JSON.parse(plan.digest) : null, history,
@@ -194,21 +195,29 @@ export function createDreams(services, overrides = {}) {
     ticking = true;
     const generation = epoch;
     try {
+      // Observe all due days on the same tick, even when a reviewer takes
+      // us across midnight. Keep independent bots moving with bounded fan-out.
+      const observedAt = clock();
       const plans = db.prepare('SELECT bot_id FROM dream_schedules WHERE enabled=1').all();
-      for (const { bot_id: id } of plans) {
-        try {
-          if (disposed || epoch !== generation) return;
-          const config = await settings();
-          check(generation);
-          const slot = localSlot(clock(), config.defaultTimezone || 'UTC');
-          const plan = schedule(id);
-          if (!plan?.enabled || slot.time < plan.daily_time || plan.last_day >= slot.day) continue;
-          const bot = await services.repository.getBot(id);
-          check(generation);
-          if (!paused(bot, config) && schedule(id)?.daily_time === plan.daily_time)
-            await run(bot, config, { day: slot.day });
-        } catch { /* A pause, cancellation or unavailable bot must not block other schedules. */ }
-      }
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < plans.length) {
+          const id = plans[cursor++].bot_id;
+          try {
+            if (disposed || epoch !== generation) return;
+            const config = await settings();
+            check(generation);
+            const slot = localSlot(observedAt, config.defaultTimezone || 'UTC');
+            const plan = schedule(id);
+            if (!plan?.enabled || slot.time < plan.daily_time || plan.last_day >= slot.day) continue;
+            const bot = await services.repository.getBot(id);
+            check(generation);
+            if (!paused(bot, config) && schedule(id)?.daily_time === plan.daily_time)
+              await run(bot, config, { day: slot.day });
+          } catch { /* One unavailable bot must not block other schedules. */ }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(2, plans.length) }, worker));
     } finally { ticking = false; }
   }
 

@@ -30,6 +30,7 @@
       const [view, setView] = useState(null);
       const [time, setTime] = useState('');
       const [local, setLocal] = useState(false);
+      const [formatOnly, setFormatOnly] = useState(true);
       const [busy, setBusy] = useState('');
       const [failed, setFailed] = useState(false);
       const seq = useRef(0);
@@ -47,6 +48,7 @@
           setView(result);
           setTime(result.dailyTime);
           setLocal(result.localOnly);
+          setFormatOnly(result.formatOnly);
         } catch {
           if (generation === seq.current) setFailed(true);
         } finally {
@@ -72,9 +74,9 @@
           : loading ? tr('Reviewers are checking the evidence…', 'Рецензенты проверяют наблюдения…')
             : busy ? tr('Updating…', 'Обновляю…') : null);
       if (!view) return h('div', { className: 'dream-line' }, status, failed && refresh);
-      const configure = enabled => ({ action: 'configure', enabled, formatOnly: view.formatOnly,
+      const configure = enabled => ({ action: 'configure', enabled, formatOnly,
         dailyTime: enabled ? time : view.dailyTime, localOnly: enabled ? local : view.localOnly });
-      const dirty = time !== view.dailyTime || local !== view.localOnly;
+      const dirty = time !== view.dailyTime || local !== view.localOnly || formatOnly !== view.formatOnly;
       const digest = view.digest;
       const date = value => new Date(value).toLocaleString(tr('en-US', 'ru-RU'), {
         timeZone: view.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -134,7 +136,13 @@
         h('div', { className: 'dots-hint' }, tr(
           'After you enable Dreams, three different requests across two days can form a pattern. Two reviewers must agree before a temporary hint is applied. Your current request takes priority.',
           'После включения нужны три разных запроса за два дня или дольше. Временная подсказка появится, если оба рецензента согласны. Текущий запрос важнее.')),
-        view.formatOnly && h('div', { className: 'dots-hint' }, tr(
+        view.canLearnTopics && h('div', { className: 'dream-line' },
+          h('label', null, tr('Learn from', 'Что учитывать'),
+            h('select', { className: 'dots-select', disabled: !!busy, value: formatOnly ? 'format' : 'full',
+              onChange: e => setFormatOnly(e.target.value === 'format') },
+              h('option', { value: 'format' }, tr('Answer format only', 'Только формат ответа')),
+              h('option', { value: 'full' }, tr('Topics and answer format', 'Темы и формат ответа'))))),
+        formatOnly && h('div', { className: 'dots-hint' }, tr(
           'Format only. New requests can signal a table, steps, a short summary or sources. Reviews use counters without reading your private memory.',
           'Только формат. В новых запросах учитываются просьбы о таблице, шагах, кратком выводе или ссылках. Проверка использует счётчики без чтения личной памяти.')),
         h('div', { className: 'dream-line' },
@@ -149,7 +157,7 @@
             : tr('Allowed providers may receive pattern categories, counts and generic hints. No chat excerpts are sent for review.',
               'Разрешённые провайдеры могут получить категории, счётчики и типовые подсказки. Цитаты из чата на проверку не передаются.')),
         h('div', { className: 'dream-line' },
-          button(view.enabled ? tr('Turn off', 'Выключить') : view.formatOnly
+          button(view.enabled ? tr('Turn off', 'Выключить') : formatOnly
             ? tr('Learn formats only', 'Запоминать только формат') : tr('Enable Dreams', 'Включить сны'), configure(!view.enabled),
             !view.enabled && (!view.eligible || !time)),
           view.enabled && dirty && button(tr('Save', 'Сохранить'), configure(true), !time || !view.eligible),
