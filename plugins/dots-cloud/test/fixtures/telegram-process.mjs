@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createDotsCloudServer } from '../../src/server.js'
 import { VaultBroker } from '../../src/vault.js'
 
-let app, now
+let app, now, scheduled = 0
 async function start({ token, key, dbPath, port, ownerId }) {
   const config = {
     telegramRemote: { enabled: true, ownerId, routeIds: ['flash'], web: true,
@@ -28,6 +28,13 @@ async function start({ token, key, dbPath, port, ownerId }) {
   }
   app = createDotsCloudServer({ config, vault, dbPath, nowFn: () => now,
     telegramRemoteOverrides: { fetchImpl, claimDelayMs: 1 } })
+  // Let the supervisor release a busy foreground turn only once the project
+  // is definitely in the real shared API queue.
+  const complete = app.llmClient.completeRemote.bind(app.llmClient)
+  app.llmClient.completeRemote = request => {
+    if (request.project) scheduled++
+    return complete(request)
+  }
   app.llmClient.fetchFn = (url, init) => {
     if (url !== 'https://api.deepseek.com/chat/completions') throw new Error('test model')
     return forward('model', init)
@@ -44,7 +51,7 @@ process.on('message', async request => {
     if (app.telegramRemote?.status().lastPollAt !== now) throw new Error('poll')
     if (request.op === 'advance') await app.telegramRemote.tasks.tick()
     const rows = app.store.db.prepare("SELECT count(*) n FROM kv_state WHERE key LIKE 'telegram_history:%'").get().n
-    process.send({ id: request.id, spent: app.llmClient.spentCashTodayUsd, rows, running: app.telegramRemote.status().running })
+    process.send({ id: request.id, spent: app.llmClient.spentCashTodayUsd, rows, scheduled, running: app.telegramRemote.status().running })
   } catch { process.send({ id: request.id, failed: true }) }
 })
 process.on('SIGTERM', async () => {

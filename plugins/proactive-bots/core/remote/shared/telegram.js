@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
 import { sourceLink, webIntent } from './public-web.js';
-import { telegramCarry } from './carry-telegram.js';
+import { isCarryExit, telegramCarry } from './carry-telegram.js';
 import { isProjectPacket, projectResult } from './carry.js';
 import { choiceCommand, telegramChoices } from './choices.js';
 import { deliveryMonitor } from './delivery.js';
@@ -151,6 +151,9 @@ export class TelegramRemote {
       adapter, scrub: this.scrub, now: this.now, channelId: this.#record.channelId,
       locked: () => Boolean(this.#record.carry),
       lock: value => {
+        // A transfer can be locked before its preview, while an ordinary
+        // answer is still in flight. Leaving must not cancel that queue.
+        if (!value && this.#job && !this.#job.carry) return this.#save({ carry: false });
         this.#abortJob();
         this.#job = null;
         this.#save({ carry: value, waiting: 0, inFlight: false });
@@ -180,6 +183,7 @@ export class TelegramRemote {
         channelId: this.#record.channelId,
         online: () => this.#taskReady && this.#connected && !this.#life.signal.aborted && !this.#record.revoked
           && this.now() - this.#lastPoll < 35_000,
+        processingUpdates: () => !this.#taskReady && this.#connected && !this.#life.signal.aborted && !this.#record.revoked,
         probe: signal => this.#menu({ signal }),
         button: this.#button.bind(this),
         projectUpdates: {
@@ -327,8 +331,9 @@ export class TelegramRemote {
           // crash during the very first preview cannot open the next message
           // as an ordinary chat turn.
           const startCarry = entry && this.ownerId && !entry.cb && typeof entry.msg.text === 'string' &&
-            /^\s*\/carry(?:@(\w+))?\s+\S/i.exec(entry.msg.text);
-          const lock = startCarry && (!startCarry[1] || startCarry[1].toLowerCase() === this.username.toLowerCase());
+            /^\s*\/carry(?:@(\w+))?\s+(\S[\s\S]*)/i.exec(entry.msg.text);
+          const lock = startCarry && !isCarryExit(startCarry[2]) &&
+            (!startCarry[1] || startCarry[1].toLowerCase() === this.username.toLowerCase());
           const button = entry?.cb && this.#buttons.get(entry.cb.data);
           if (!this.#record.carry && !this.#job && button &&
               button.messageId === entry.msg.message_id && button.expires > this.now()) {
@@ -973,7 +978,7 @@ export class TelegramRemote {
     const { action, choice } = cmd;
     if (action === 'carry' || action.startsWith('carry_') || action === 'project_discuss' ||
       (this.#record.carry && !['cancel', 'disconnect', 'unlink'].includes(action) && !taskStop(this.tasks, action, choice))) {
-      if (this.#job && !this.#job.carry) {
+      if (this.#job && !this.#job.carry && !(action === 'carry' && isCarryExit(choice))) {
         return this.#show({ action: 'status', notice: problem('busy') + (this.#record.carry
           ? ' Повторите /carry с текстом после ответа или выйдите через /carry стоп.' : '') });
       }

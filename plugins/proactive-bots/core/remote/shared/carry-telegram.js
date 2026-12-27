@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { html, problem } from './panels.js';
 import { carryFailure, carryText, temporaryThread, transferText } from './carry.js';
 
+export const isCarryExit = value => typeof value === 'string' && /^(?:стоп|stop|конец|удалить)$/iu.test(value.trim());
+
 function excerptLabel(value) {
   const text = value.replace(/\s+/gu, ' ').trim();
   const characters = Array.from(text);
@@ -114,9 +116,10 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
   }
   async function handle(cmd, view, signal) {
     live();
-    if (cmd.action === 'carry_end' || (cmd.action === 'carry' && !cmd.projectUntil && /^(?:стоп|stop|конец|удалить)$/iu.test(cmd.choice))) {
+    if (cmd.action === 'carry_end' || (cmd.action === 'carry' && !cmd.projectUntil && isCarryExit(cmd.choice))) {
       if (cmd.action === 'carry_end' && thread?.id !== cmd.id) return card('Кнопка устарела.');
       clear();
+      if (!locked()) return { text: 'Временный диалог не открыт. Обычная переписка продолжается.', rows: [] };
       lock(false);
       return { text: 'Временный диалог удалён из Dots. Теперь открыт обычный чат. Сообщения Telegram останутся.',
         rows: [[button('В меню', { action: 'status' }), button('Модель', { action: 'model' })]] };

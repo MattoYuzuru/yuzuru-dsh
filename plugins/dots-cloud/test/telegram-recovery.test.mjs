@@ -84,6 +84,7 @@ async function fixture(t) {
           if (peer.holdEdit) { peer.stalled = 'edit'; return }
         }
         records.push(card)
+        if (peer.holdStatus && card.text.includes('Отвечаю…')) await new Promise(resolve => { peer.releaseStatus = resolve })
         if (peer.holdChat && card.text.includes('Ответ обычного чата.')) { peer.stalled = 'chat'; return }
         if (peer.holdResult && card.text.includes(result)) { peer.stalled = 'result'; return }
         return reply(card)
@@ -506,6 +507,55 @@ test('Busy answers and /carry never reset ordinary history in response to /new',
   await f.next('/carry стоп', /удалён из Dots/)
   await f.next('/history', /Мой вопрос/)
   assert.equal(f.requests.length, 2)
+})
+
+test('Redundant /carry stop during ordinary chat leaves both the queue and later questions usable', timeout, async t => {
+  const f = await fixture(t)
+  f.peer.holdModel = true
+  f.push('Первый вопрос')
+  await waitFor(() => f.peer.releaseModel, 'active foreground turn')
+  await f.next('Второй вопрос', /В очереди/)
+  await f.next('/carry стоп', /Временный диалог не открыт/)
+  await f.next('/carry Текст с компьютера', /дождитесь ответа/)
+  await f.next('/carry@' + me.username + ' STOP  ', /удалён из Dots/)
+  f.peer.holdModel = false
+  f.peer.releaseModel()
+  await waitFor(async () => !(await f.state()).running, 'queue drained')
+  assert.equal(f.requests.length, 2)
+  const answer = await f.next('Третий вопрос', /Ответ обычного чата|Временный диалог/)
+  assert.match(answer.text, /Ответ обычного чата/)
+  assert.equal(f.requests.length, 3)
+})
+
+for (const cancel of [false, true]) test('A /status update overlapping queued dispatch ' +
+  (cancel ? 'still drains a subsequent stop before paying' : 'does not pause the project'), timeout, async t => {
+  const f = await fixture(t)
+  await f.begin()
+  f.peer.holdModel = true
+  f.push('Долгий вопрос')
+  await waitFor(() => f.peer.releaseModel, 'active foreground turn')
+  const queued = f.advance()
+  await waitFor(async () => (await f.state()).scheduled === 1, 'queued draft')
+  f.peer.holdStatus = true
+  f.push('/status')
+  if (cancel) f.push('/project стоп')
+  await waitFor(() => f.peer.releaseStatus, 'Telegram processing the owner update')
+  f.peer.holdModel = false
+  f.peer.releaseModel()
+  await queued
+  assert.equal(f.requests.length, 1)
+  f.peer.releaseStatus()
+  const card = await f.next('/project', /План проекта|Попыток · 0 из 4|Пришлите задачу/)
+  if (cancel) assert.match(card.text, /Пришлите задачу/)
+  else assert.match(card.text, /В работе/)
+  await f.advance()
+  assert.equal(f.requests.length, cancel ? 1 : 2)
+  if (!cancel) {
+    assert.match(f.requests.at(-1).messages[0].content, /черновик/)
+    for (let n = 0; n < 3; n++) await f.advance()
+    assert.equal(f.requests.length, 4)
+    assert.equal(f.records.filter(m => m.text.includes(result)).length, 1)
+  }
 })
 
 test('SIGKILL with a saved answer and no Telegram receipt repairs only that exact existing message once', timeout, async t => {

@@ -23,7 +23,8 @@ function interrupted(p, reason) {
   else Object.assign(p, { status: 'interrupted', reason })
 }
 
-export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button, scrub, projectUpdates }) {
+export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button, scrub,
+  projectUpdates, processingUpdates }) {
   const remote = config.telegramRemote
   const settings = remote.tasks.projects
   const owner = remote.ownerId
@@ -258,6 +259,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     const { controller } = current
     const timeout = AbortSignal.timeout(Math.max(1, Math.min(70_000, p.until - nowFn(), p.window - nowFn())))
     const signal = AbortSignal.any([controller.signal, timeout, runner.atc.stopSignal].filter(Boolean))
+    let waitForUpdates = false
     const valid = () => !closed && !fault && p === data.active && p.rev === current.rev
     const authorize = () => {
       signal.throwIfAborted()
@@ -312,7 +314,13 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
         // Fence the attempt inside the shared queue, before any reservation
         // or network access. A queued step has not yet spent an attempt.
         const request = { routeId: p.modelId, signal, authorize, beforeSend() {
-          if (!online() || !payable(p, cost)) throw new Error('access')
+          // A normal owner update closes the dispatch gate briefly. Leave
+          // this unpaid step queued until stops in the batch have drained.
+          if (!online()) {
+            waitForUpdates = processingUpdates?.() === true
+            throw new Error('offline')
+          }
+          if (!payable(p, cost)) throw new Error('access')
           p.used += cost
           if (!reading) p.calls++
           p.status = 'working'
@@ -349,7 +357,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       } else p.status = 'queue'
       save()
     } catch (error) {
-      if (!valid()) return
+      if (!valid() || waitForUpdates) return
       if (p.status === 'sending') {
         // Only an explicit rejection may repeat the notification. Unknown
         // outcomes still require the owner to open the saved copy.
