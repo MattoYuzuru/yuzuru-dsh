@@ -21,6 +21,7 @@ import { assignmentContext } from './assignment-context.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
 import { observeNativeUsage } from './native-usage.js';
+import { restrictResearch } from './native-research.js';
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
@@ -1694,7 +1695,15 @@ export class BotRunner {
     const mcpScopeServiceName = this.servicesRef?.integrations?.mcp?.scopeServiceName || 'localMcpScope';
     const localMcpScope = getOptionalService(this.ctx, mcpScopeServiceName);
     const hasMcp = Array.isArray(bot.capabilities?.mcpServers) && bot.capabilities.mcpServers.length > 0;
-
+    const hasSetAgentPolicy = typeof localMcpScope?.setAgentPolicy === 'function';
+    const hasRunWithPolicy = typeof localMcpScope?.runWithPolicy === 'function';
+    const withoutScope = !hasSetAgentPolicy && !hasRunWithPolicy;
+    // A calculation / review of supplied data needs no workspace, MCP or
+    // subagent at all. Preserve dry-run policy and never silently grant
+    // tools to an external CLI when the scope service is absent.
+    if (!noTools && effectiveReadOnly && !effectiveDryRun && !webRequired && withoutScope
+      && (blind || assignmentStep || purpose === 'lane' || purpose === 'synthesis' || trustedAttachments.length)
+      && !isExternalCliProvider(route.provider) && typeof llm?.prepareCall === 'function') noTools = true;
 
     if (!noTools && subagents && typeof subagents.startActivation === 'function' && parent?.id) {
       const needsMcpEnforcement = Boolean(
@@ -1702,10 +1711,10 @@ export class BotRunner {
         || effectiveDryRun
         || (hasMcp && mcpPolicy.mode !== 'full'),
       );
-      const hasSetAgentPolicy = Boolean(localMcpScope && typeof localMcpScope.setAgentPolicy === 'function');
-      const hasRunWithPolicy = Boolean(localMcpScope && typeof localMcpScope.runWithPolicy === 'function');
-      if (needsMcpEnforcement && !hasSetAgentPolicy && !hasRunWithPolicy) {
-        // C2: Fail closed when MCP policy enforcement is required but @local/dsh-mcp-router scope hook is unavailable!
+      const restrictedWeb = withoutScope && effectiveReadOnly && webRequired && !effectiveDryRun && !blind
+        && !remoteChannel && !screenShare && !trustedAttachments.length && !isExternalCliProvider(route.provider);
+      if (needsMcpEnforcement && withoutScope && !restrictedWeb) {
+        // Only a confirmed web-only composition may run without MCP policy.
         throw new PolicyDeniedError('mcp_policy_enforcement_unavailable', { botId: bot.id, runId });
       }
 
@@ -1799,7 +1808,7 @@ export class BotRunner {
           wallAc.abort(new PolicyDeniedError(guard.reason));
         }
         if (typeof next === 'function') {
-          return { kind: 'deny', reason: guard.reason, info: { code: 'PROACTIVE_POLICY_DENIED' } };
+          return { kind: 'deny', reason: guard.reason, info: { name: 'PolicyDeniedError', code: 'PROACTIVE_POLICY_DENIED' } };
         }
         throw new PolicyDeniedError(guard.reason);
       };
@@ -1808,7 +1817,7 @@ export class BotRunner {
       let disposePreExec = null;
       let disposeToolsGuard = null;
       const executeActivation = async () => {
-        let activation = null, accepted = false;
+        let activation = null, research = null, accepted = false;
         const trace = effectiveDryRun ? null : this.servicesRef?.features?.performance?.begin?.(blind ? 'verification' : purpose);
         const meter = observeNativeUsage(this.ctx, activationAgentId, route, attempt);
         try {
@@ -1822,13 +1831,19 @@ export class BotRunner {
               if (guard.reason?.startsWith('runaway_loop') || guard.reason?.startsWith('max_steps')) {
                 wallAc.abort(new PolicyDeniedError(guard.reason));
               }
-              return { kind: 'deny', reason: guard.reason, info: { code: 'PROACTIVE_POLICY_DENIED' } };
+              return { kind: 'deny', reason: guard.reason, info: { name: 'PolicyDeniedError', code: 'PROACTIVE_POLICY_DENIED' } };
             });
           }
           if (hasSetAgentPolicy) {
             for (const key of policyKeys) {
               localMcpScope.setAgentPolicy(key, mcpPolicy);
             }
+          }
+          if (restrictedWeb) {
+            research = await restrictResearch({
+              ctx: this.ctx, childId: activationAgentId, signal: wallAc.signal, disabled: webDisabled,
+              authorize: (toolName, toolArgs) => evaluateManifestToolCall({ bot, toolName, toolArgs }).allowed,
+            });
           }
           wallAc.signal.throwIfAborted();
           const pending = Promise.resolve(subagents.startActivation({
@@ -1873,6 +1888,7 @@ export class BotRunner {
           const completion = activation?.result ?? activation?.wait?.();
           const result = await awaitWithSignal(completion, effectiveDryRun ? signal : wallAc.signal);
           const receipt = meter.finish(result?.usage);
+          if (research && result?.stopReason !== 'completed') throw new Error('Web research did not complete');
           // M10: Treat activation error/ok:false/failed status explicitly as a failed run!
           signal?.throwIfAborted();
           if (wallAc.signal.aborted && !(effectiveDryRun && wallAc.signal.reason instanceof PolicyDeniedError)) {
@@ -1899,6 +1915,7 @@ export class BotRunner {
             ...receipt,
             tainted: Boolean(result?.tainted || runtimeTainted),
             webRequested,
+            ...(research && { webVerified: research.verified() }),
             ...(result?.rawEvidence ? { rawEvidence: result.rawEvidence } : {}),
             toolCallCount,
             abortedByLoopBreaker: false,
@@ -1907,6 +1924,7 @@ export class BotRunner {
           // A cancelled DSH child may still publish its last attempt while
           // stopping. Keep both policy guards and accounting until it stops.
           try { await activation?.dispose?.(); } catch {}
+          try { research?.close(); } catch {}
           if (typeof disposeToolsGuard === 'function') {
             try { disposeToolsGuard(); } catch {}
           } else if (disposeToolsGuard && typeof disposeToolsGuard.dispose === 'function') {
@@ -3064,6 +3082,11 @@ export class BotRunner {
       };
       // A tool request is not proof of success. With no observed request at all,
       // suppress unsupported answers (and account for the model call above).
+      if (webRequired && execResult.webVerified === false && execResult.webRequested) {
+        throw new Error(/[А-Яа-яЁё]/u.test(prompt)
+          ? 'Веб-поиск недоступен. Не получено подтверждённых источников.'
+          : 'Live search unavailable. No sources could be confirmed.');
+      }
       if (webRequired && !execResult.webRequested) {
         throw new Error(/[А-Яа-яЁё]/u.test(prompt)
           ? 'Модель не вызвала веб-поиск. Данные не проверены. Выбери модель с поддержкой инструментов.'

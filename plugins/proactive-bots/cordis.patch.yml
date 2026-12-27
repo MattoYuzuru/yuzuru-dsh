@@ -24,6 +24,10 @@
         name: Dots Web Research
         description: Read-only web lookups for explicitly requested online research.
         plugins:
+          - id: proactive-research-tools
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: [web_search, web_fetch]
           - id: proactive-research-web
             name: '@deepseek-ai/dsh-tool-web'
     - id: proactive-worker-preset

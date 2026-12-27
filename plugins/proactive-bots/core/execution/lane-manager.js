@@ -740,7 +740,7 @@ export class LaneManager {
       }
       signal.throwIfAborted();
       if (!this._isGroupLive(group)) throw new Error('Group invalidated');
-      if (needsSearch() && !out?.webRequested) {
+      if (needsSearch() && (!out?.webRequested || out.webVerified === false)) {
         if (lane) lane.blockedBy = 'lookup';
         throw new Error(/[А-Яа-яЁё]/u.test(request)
           ? 'Поиск в этом потоке не выполнялся. Данные не проверены.'
