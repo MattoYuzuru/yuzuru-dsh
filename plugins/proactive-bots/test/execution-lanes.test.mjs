@@ -317,6 +317,57 @@ test('short plans observe model and effort pins even at synthesis', async () => 
   }
 });
 
+test('four short calculation lanes retain the exact question, two solutions and two focused checks', async () => {
+  for (const [originalPrompt, expected] of [
+    [shortBill.replace('два', 'четыре'), ['Расчёт', 'Независимая проверка', 'Условия', 'Границы']],
+    ['Use four agents. What do 5 packs at $4 cost with a 10% discount?', ['Calculation', 'Independent check', 'Conditions', 'Boundaries']],
+    [shortBill, null],
+    [shortBill.replace('два', 'три'), null],
+  ]) {
+    const lanes = explicitParallelPlan(originalPrompt).lanes;
+    const { manager, calls } = setup(() => ({ text: 'result' }), { modelRouter: new ModelRouter() });
+    const { group, donePromise } = await manager.launchGroup({ bot, ...simpleTask, originalPrompt, lanes });
+    assert.equal(group.parallelCalculation, true);
+    assert.deepEqual(group.lanes.map(lane => lane.title), expected || lanes.map(lane => lane.title));
+    assert.equal((await donePromise).status, 'completed');
+    assert.equal(calls.length, lanes.length + 1);
+    for (const { prompt } of calls.slice(0, -1)) {
+      assert.ok(prompt.includes(originalPrompt));
+      assert.equal(prompt.includes('at most 40 words'), !!expected);
+    }
+    assert.ok(calls.slice(0, -1).every(({ prompt }) => group.lanes.some(lane => prompt.includes(lane.objective))));
+    assert.doesNotMatch(calls.at(-1).prompt, /at most 40 words/);
+  }
+});
+
+test('owner-defined plans and late corrections do not receive the four-way shortcut', async () => {
+  const originalPrompt = shortBill.replace('два', 'четыре');
+  const lanes = explicitParallelPlan(originalPrompt).lanes;
+  const manual = lanes.map((lane, i) => i !== 3 ? lane : { ...lane, title: 'Проверка условий', objective: 'Сверь со списком пожеланий' });
+  const a = setup(() => ({ text: 'ready' }), { modelRouter: new ModelRouter() });
+  const own = await a.manager.launchGroup({ bot, ...simpleTask, originalPrompt, lanes: manual });
+  assert.equal(own.group.parallelCalculation, false);
+  assert.equal(own.group.lanes.at(-1).objective, manual.at(-1).objective);
+  assert.equal((await own.donePromise).status, 'completed');
+  assert.ok(a.calls.every(c => !c.prompt.includes('at most 40 words')));
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  const { manager, calls } = setup(async args => {
+    if (args.runId.includes('_L1_')) { entered.resolve(); await gate.promise; }
+    return { text: 'ready' };
+  }, { modelRouter: new ModelRouter() });
+  const { group, donePromise } = await manager.launchGroup({
+    ...simpleTask, bot: { ...bot, modelRouting: { maxParallelWorkers: 1 } }, originalPrompt, lanes,
+  });
+  await entered.promise;
+  await manager.steer({ groupId: group.groupId, botId: bot.id, instruction: 'Проверь изменения подробно.' });
+  gate.resolve();
+  await donePromise;
+  assert.match(calls[0].prompt, /at most 40 words/);
+  assert.ok(calls.length >= 5);
+  assert.ok(calls.slice(1).every(c => !c.prompt.includes('at most 40 words')));
+  assert.ok(calls.slice(1, -1).every(c => c.prompt.includes('Проверь изменения подробно.')));
+});
+
 test('an edit, addition, cancellation or partial result keeps synthesis on the research plan', async () => {
   for (const action of ['steer','add','cancel','fail']) {
     const gate = Promise.withResolvers(), entered = Promise.withResolvers(), choices = [];

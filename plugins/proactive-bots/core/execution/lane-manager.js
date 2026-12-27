@@ -37,8 +37,35 @@ const INDEPENDENT_TASK_RE = /(?:какая\s+(?:сейчас\s+)?погода|п
 
 const GROUP_WEB_STOP = /^(?:(?:пожалуйста|please)[, ]+)?(?:останови|отмени|прекрати|выключи|не (?:ищи|гугли|используй|проверяй|смотри|открывай)|без (?:интернета|веб[- ]?поиска)|веб[- ]?поиск не нужен|stop|cancel|disable|do not|don['’]t|no web|stay offline)/iu;
 
+// On a four-way calculation, two lanes solve independently and two
+// check the interpretation. Asking all four for complete solutions wastes
+// time and invites invented alternatives when the data is already complete.
+function fourWayChecks(ru) {
+  const part = (title, objective) => ({ title, objective });
+  return ru ? [
+    part('Расчёт', 'Найди все запрошенные величины. Дай короткий расчёт с единицами.'),
+    part('Независимая проверка', 'Реши независимо. Дай итог и одно равенство для проверки.'),
+    part('Условия', 'Только переведи условия в выражения с числами и единицами. Не решай задачу целиком.'),
+    part('Границы', 'Проверь только границы, включение концов и округление. Назови решающую проверку. Не решай задачу целиком.'),
+  ] : [
+    part('Calculation', 'Compute all quantities requested. Give a compact calculation with units.'),
+    part('Independent check', 'Solve independently. Give the result and one equation to check it.'),
+    part('Conditions', 'Only translate the constraints into expressions with quantities and units. Do not solve the whole task.'),
+    part('Boundaries', 'Only check boundaries, inclusivity and rounding. Give the decisive check. Do not solve the whole task.'),
+  ];
+}
+
 function lanePrompt(group, lane) {
   const notes = group.steeringNotes.filter(n => !n.laneId || n.laneId === lane.laneId);
+  if (group.parallelCalculation && group.initialLaneCount === 4 && !group.steeringSeq &&
+      !group.tainted && !notes.length && lane.webMode !== 'online') {
+    return [
+      'This is one part of a calculation. Use only the supplied data. No tools or delegation.',
+      `Task: ${group.originalPrompt}`,
+      `Your part only: ${lane.objective}`,
+      'Give only the requested findings in at most 40 words. No introduction or extra scenarios.',
+    ].join('\n');
+  }
   return [
     `## Parallel Research Lane ${lane.index}: ${lane.title}`,
     `Overall mission: ${group.originalPrompt}`,
@@ -872,7 +899,8 @@ export class LaneManager {
     const webMode = ownerInput ? searchMode(common) : null;
     const calculation = perLane && !listed && !tainted && !attachments.length && request === originalPrompt &&
       webMode !== 'online' && simpleParallelCalculation(request, normalized);
-    const groupLanes = normalized.map((item, idx) => ({
+    const parts = calculation && normalized.length === 4 ? fourWayChecks(/[а-яё]/iu.test(request)) : normalized;
+    const groupLanes = parts.map((item, idx) => ({
       laneId: `lane_${idx + 1}`,
       index: idx + 1,
       title: item.title,
