@@ -1496,7 +1496,10 @@ export class CallSessionManager {
       latencyMs: sttMeta.latencyMs,
     });
 
-    if (practiceCommand) return await answerPractice(this, session, finalTurnId, transcript, inputPractice);
+    if (practiceCommand) {
+      session.hadPractice = true;
+      return await answerPractice(this, session, finalTurnId, transcript, inputPractice);
+    }
 
     // Interpret only the final utterance, before tools, model routing and prewarm.
     const command = parseCallCommand(transcript, session.bot?.name);
@@ -1513,7 +1516,11 @@ export class CallSessionManager {
     }
     if (command) {
       if (inputWindow) stopWindow(session, 'paused');
-      session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, callCommand: true, ts: this.clock().toISOString() });
+      // A call used solely as a practice remote has nothing to summarize.
+      // Preserve the usual end reason for calls that did contain conversation.
+      if (command.kind !== 'hangup' || !session.hadPractice || session.fullTranscript.length) {
+        session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, callCommand: true, ts: this.clock().toISOString() });
+      }
       if (command.kind === 'mark' || command.kind === 'private') {
         return await this._reviewCommand(session, finalTurnId, command);
       }

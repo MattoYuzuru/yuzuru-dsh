@@ -83,3 +83,15 @@ test('a permission change during STT or between fragments does not redirect an u
   assert.equal(h.fast.length + h.calls.length, 0);
   assert.deepEqual(h.session.fullTranscript, []);
 });
+
+test('after purely local practice, hangup leaves no dummy chat message or memory', async t => {
+  const h = await setup(t);
+  const a = await h.speak('Дибдев, дальше.', 'one');
+  assert.match(a.spokenText, /Шаг 2/);
+  await h.speak('Практика, стоп.', 'two');
+  assert.equal(h.dive.practiceVoice(h), null);
+  const r = await h.speak('Заверши звонок.', 'three');
+  assert.equal(r.ended, true);
+  assert.deepEqual(await h.services.repository.listChatMessages(h.botId), []);
+  assert.equal((await h.services.repository.listCallRecords({ botId:h.botId })).length, 0);
+});
