@@ -148,6 +148,21 @@ test('out-of-scope applications, secret footer, OCR substitutions and malformed 
   }
 });
 
+test('a closed window explains its cause without speaking screen data or calling the model', async t => {
+  for (const [reason, match] of [
+    ['private', /личных данных/u], ['display', /экранов/u], ['changed', /Окно изменилось/u],
+    ['offline', /Связь/u], ['timeout', /истекло/u], ['capture', /прочитать окно/u],
+    ['budget', /Лимит расходов/u], ['route', /модель/u],
+  ]) {
+    const h = await setup(t, { read(_, target) { target.state('idle', reason); } });
+    await h.open('guide');
+    const result = await h.speak('Где фильтр?', 'one');
+    assert.match(result.spokenText, match);
+    assert.equal(h.events('call.tts.chunk').length,0);
+    assert.equal(h.calls.length + h.fast.length + h.deep.length,0);
+  }
+});
+
 test('a late native result cannot substitute for another turn and an interruption does not start a worker', async t => {
   const h = await setup(t, { read(){} });
   const target = await h.open('cloud');

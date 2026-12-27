@@ -550,6 +550,7 @@ func send(_ message: [String: Any]) {
     }
 }
 
+Recognition.enterWorker()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments
@@ -569,7 +570,7 @@ if arguments.contains("--self-test") {
     ("Export Report" as NSString).draw(at: NSPoint(x: 80, y: 120), withAttributes: [.font: NSFont.systemFont(ofSize: 64), .foregroundColor: NSColor.black])
     image.unlockFocus()
     let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
-    let sample = try VisionAnalysis.scan(cg, exclusions: [], picture: false)
+    guard let sample = try? Recognition.check(cg) else { exit(1) }
     let privateTerms = ["Private Window", "Incognito", "Ввести пароль", "Confidential", "1Password", "Two-factor"]
     let privacy = privateTerms.allSatisfy { Guardrail.sensitive($0, exclusions: ["Confidential"]) }
     let artwork = species.count == 11 && swatches.count == 8 && species.keys.allSatisfy { avatarImage(style: $0, palette: "sapphire") != nil }

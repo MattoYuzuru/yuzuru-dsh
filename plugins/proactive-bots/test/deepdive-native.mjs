@@ -24,9 +24,9 @@ try {
   const test = join(dir, 'video-fixture');
   await run('/usr/bin/xcrun', [
     'swiftc', '-parse-as-library', '-O', '-swift-version', '5', '-target', (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx15.2',
-    'native/deepdive/Capture.swift', 'native/deepdive/VoiceWindow.swift', 'test/deepdive-native.swift', '-o', test,
+    'native/deepdive/Capture.swift', 'native/deepdive/Recognition.swift', 'native/deepdive/VoiceWindow.swift', 'test/deepdive-native.swift', '-o', test,
   ]);
-  const { frames, privateScreenBlocked, forbiddenCases, samplingMs } = JSON.parse((await run(test, [])).stdout);
+  const { frames, privateScreenBlocked, forbiddenCases, samplingMs, recoveredMs, cancelledMs } = JSON.parse((await run(test, [])).stdout);
   assert.equal(privateScreenBlocked,true);
   assert.equal(forbiddenCases,17);
   assert.equal(frames.length,8);
@@ -48,7 +48,7 @@ try {
   const steps = skill.version.steps.map(s => s.text);
   const known = [/Найти/, /фильтр/, /Сверить/, /экспорт/];
   const inferred = known.filter((pattern,i) => pattern.test(steps[i])).length;
-  console.log(JSON.stringify({ checks, privateScreenBlocked, forbiddenCases, samplingMs,
+  console.log(JSON.stringify({ checks, privateScreenBlocked, forbiddenCases, samplingMs, recoveredMs, cancelledMs,
     frameDelaysMs:frames.map(f => f.durationMs), labels:frames.map(f => f.labels),
     steps, observations:skill.observations, identifiedActions:inferred }, null, 2));
   assert.equal(inferred,4);

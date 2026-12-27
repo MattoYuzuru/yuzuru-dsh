@@ -54,6 +54,18 @@ function guidance(language, reason) {
     slow:['Please leave a second between requests.', 'Сделайте паузу в секунду между вопросами.'],
     picking:['Choose a window first.', 'Сначала выберите окно.'],
     empty:['No text was readable in the selected window.', 'Не получилось прочитать текст в выбранном окне.'],
+    private:['Sharing stopped to protect private content.', 'Показ остановлен для защиты личных данных.'],
+    changed:['The selected window changed. Choose it again.', 'Окно изменилось. Выберите его заново.'],
+    hidden:['Bring the selected window to the front and choose it again.', 'Верните выбранное окно на передний план и выберите его заново.'],
+    display:['The display changed. Choose a window again.', 'Конфигурация экранов изменилась. Выберите окно заново.'],
+    offline:['Lost connection to the call. Reconnect and choose the window again.', 'Связь со звонком прервалась. Подключитесь и снова выберите окно.'],
+    timeout:['Window sharing timed out. Choose a window to resume.', 'Время показа истекло. Чтобы продолжить, выберите окно заново.'],
+    limit:['Sharing stopped after 60 reads. Choose a window to resume.', 'Показ остановлен после 60 просмотров. Чтобы продолжить, выберите окно заново.'],
+    paused:['Resume the call and choose the window again.', 'Возобновите звонок и снова выберите окно.'],
+    route:['The chosen model changed or is unavailable. Try local guidance.', 'Выбранная модель сменилась или недоступна. Попробуйте локальные подсказки.'],
+    budget:['The spending limit was reached. Try local guidance.', 'Лимит расходов исчерпан. Попробуйте локальные подсказки.'],
+    capture:['Could not read the window. Choose it again and check sharing permissions.', 'Не получилось прочитать окно. Выберите его заново и проверьте разрешение на показ.'],
+    cancelled:['Window selection cancelled.', 'Выбор окна отменён.'],
     stopped:['Window sharing stopped.', 'Показ окна завершён.'],
   };
   return (messages[reason] ?? ['Window sharing stopped. Choose the window again.', 'Показ остановлен. Выберите окно заново.'])[language === 'en' ? 0 : 1];

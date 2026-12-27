@@ -55,6 +55,19 @@ enum FixtureFailure: Error { case writer, buffer, privacy, missing }
     }
 
     @MainActor static func main() async throws {
+        // One synthetic stall in this test executable only. No pixels or
+        // recognised text go to files. The retry must not consume a new frame.
+        let executable = Bundle.main.executableURL!
+        let stall = executable.appendingPathExtension("stall")
+        let busy = executable.appendingPathExtension("busy")
+        let files = FileManager.default
+        if CommandLine.arguments.dropFirst().first == "--recognize", files.fileExists(atPath: stall.path) {
+            _ = try FileHandle.standardInput.readToEnd()
+            try files.moveItem(at: stall, to: busy)
+            sleep(9)
+            _exit(70)
+        }
+        Recognition.enterWorker()
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         // Fixture metadata only. Never enumerate running applications.
@@ -89,6 +102,29 @@ enum FixtureFailure: Error { case writer, buffer, privacy, missing }
         let privateScreen = dir.appendingPathComponent("protected.mov")
         try await movie(at:good, words:captions)
         try await movie(at:privateScreen, words:["Password"])
+        let asset = AVURLAsset(url: good)
+        let frame = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+        let recovery = Date()
+        try Data().write(to: stall, options: .withoutOverwriting)
+        let retried = try await VisionAnalysis.inspect(frame, exclusions: [], picture: false)
+        let recoveredMs = Int(Date().timeIntervalSince(recovery) * 1000)
+        guard retried.labels.contains(where: { $0.contains("Find report") }), files.fileExists(atPath:busy.path),
+              recoveredMs >= 1000 && recoveredMs < 4300 else { throw FixtureFailure.missing }
+        try files.removeItem(at: busy)
+        try Data().write(to: stall, options: .withoutOverwriting)
+        let pending = Task { try await VisionAnalysis.inspect(frame, exclusions: [], picture: false, voice:true) }
+        let starting = Date()
+        while !files.fileExists(atPath: busy.path) {
+            if Date().timeIntervalSince(starting) > 1 { throw FixtureFailure.missing }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let cancel = Date()
+        pending.cancel()
+        do { _ = try await pending.value; throw FixtureFailure.privacy }
+        catch is CancellationError {}
+        let cancelledMs = Int(Date().timeIntervalSince(cancel) * 1000)
+        guard cancelledMs < 800 else { throw FixtureFailure.privacy }
+        try files.removeItem(at: busy)
         var samples = [[String:Any]]()
         let start = Date()
         var last = start
@@ -104,7 +140,7 @@ enum FixtureFailure: Error { case writer, buffer, privacy, missing }
         } catch AnalysisError.sensitive { blocked = true }
         guard !leaked && blocked else { throw FixtureFailure.privacy }
         guard samples.count == captions.count else { throw FixtureFailure.missing }
-        let output:[String:Any] = ["frames":samples, "privateScreenBlocked":blocked, "forbiddenCases":forbidden.count, "samplingMs":Int(last.timeIntervalSince(start) * 1000)]
+        let output:[String:Any] = ["frames":samples, "recoveredMs":recoveredMs, "cancelledMs":cancelledMs, "privateScreenBlocked":blocked, "forbiddenCases":forbidden.count, "samplingMs":Int(last.timeIntervalSince(start) * 1000)]
         let result = try JSONSerialization.data(withJSONObject:output)
         FileHandle.standardOutput.write(result)
     }

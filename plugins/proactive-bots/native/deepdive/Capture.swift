@@ -38,18 +38,18 @@ enum Guardrail {
     }
 }
 
-struct Sample {
+struct Sample: Codable {
     let labels: [String]
     let jpeg: String?
     let audit: String?
     let rows: [VoiceRow]
 }
-struct VoiceRow {
+struct VoiceRow: Codable {
     let text: String
     let x: Double
     let y: Double
 }
-enum AnalysisError: Error { case sensitive, video }
+enum AnalysisError: Error { case sensitive, video, capture }
 
 enum VisionAnalysis {
     static func scan(_ image: CGImage, exclusions: [String], picture: Bool, voice: Bool = false) throws -> Sample {
@@ -92,8 +92,7 @@ enum VisionAnalysis {
     }
 
     static func inspect(_ image: CGImage, exclusions: [String], picture: Bool, voice: Bool = false) async throws -> Sample {
-        try Task.checkCancellation()
-        return try autoreleasepool { try scan(image, exclusions: exclusions, picture: picture, voice: voice) }
+        try await Recognition.inspect(image, exclusions: exclusions, picture: picture, voice: voice)
     }
 
     static func video(_ url: URL, exclusions: [String], picture: Bool,
@@ -115,7 +114,7 @@ enum VisionAnalysis {
             try Task.checkCancellation()
             let frame = try await generator.image(at: CMTime(seconds: Double(i) * step, preferredTimescale: 600))
             try Task.checkCancellation()
-            let sample = try autoreleasepool { try scan(frame.image, exclusions: exclusions, picture: picture) }
+            let sample = try await inspect(frame.image, exclusions: exclusions, picture: picture)
             await deliver(sample, Int(frame.actualTime.seconds * 1000))
         }
     }
