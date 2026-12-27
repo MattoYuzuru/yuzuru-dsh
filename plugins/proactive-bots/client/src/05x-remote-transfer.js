@@ -4,7 +4,7 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       const title = tr('Transfer discussion', 'Перенести диалог');
       const [step, setStep] = useState(initial ? 'paste' : 'home');
-      const [value, setValue] = useState(initial.replace(/^\s*\/carry(?:\s+|$)/i, ''));
+      const [value, setValue] = useState(initial.replace(/^\s*\/carry(?:@\w+)?(?:\s+|$)/i, ''));
       const [items, setItems] = useState([]);
       const [selected, setSelected] = useState([]);
       const [session, setSession] = useState(null);
@@ -48,9 +48,13 @@
             return;
           }
           if (!result) throw new Error();
-          receive(result);
+          await receive(result);
         } catch (error) {
           if (id !== sequence.current) return;
+          if (step === 'copy') {
+            go(session ? 'chat' : 'home');
+            if (!session) setItems([]);
+          }
           const errors = {
             transfer_expired: tr('This discussion expired. Close and start again.', 'Срок истёк. Закройте окно и начните заново.'),
             transfer_private: tr('Use plain text without secrets, links or private data.', 'Нужен обычный текст без секретов, ссылок и закрытых данных.'),
@@ -84,10 +88,11 @@
         });
       };
       const cancel = () => { void api('cancel', { sessionId: live.current }).catch(() => {}); };
-      const prepare = () => run(session ? 'copy' : 'export', session
-        ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) },
-        result => { setCommand(result.command); setStep('copy'); });
-      const copy = async () => {
+      const checked = receive => run(session ? 'copy' : 'export', session
+        ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) }, receive);
+      const prepare = () => checked(result => { setCommand(result.command); setStep('copy'); });
+      const copy = () => checked(async result => {
+        if (result.command !== command) throw new Error('transfer_selection');
         try {
           await navigator.clipboard.writeText(command);
           setNotice(tr('Copied. Paste into your private Telegram bot chat.', 'Скопировано. Вставьте в личный чат своего бота в Telegram.'));
@@ -96,7 +101,7 @@
           output.current?.select();
           setNotice(tr('Copy the selected text manually.', 'Скопируйте выделенный текст вручную.'));
         }
-      };
+      });
       const button = (text, click, primary = false, disabled = false, usable = false) => h('button', {
         type: 'button', className: 'dots-btn dots-btn-sm ' + (primary ? 'dots-btn-primary' : 'dots-btn-ghost'),
         style: { maxWidth: '100%', whiteSpace: 'normal', height: 'auto', minHeight: 34 },

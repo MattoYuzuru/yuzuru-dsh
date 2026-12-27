@@ -7,16 +7,22 @@ export const carryTime = 20 * 60_000;
 const privateText = /(?:\[(?:redacted|masked|secret)|\b(?:sk-[\w-]{10,}|gh[pours]_[\w-]{12,}|[xg]ox[baprs]-\S+|\d{4,16}:[\w-]{25,}|eyJ[\w-]{6,}\.[\w-]{5,}\.[\w-]+|bearer\s+\S+)|-----BEGIN [^-]+KEY-----|(?:^|[^\d])(?:\d[ -]?){13,19}(?!\d)|(?:ключ\s+(?:api|доступа)|пароль|секрет|токен|код\s+(?:входа|из смс|подтверждения)|пин[- ]?код|password|passphrase|authorization|set-cookie|cookie|secret|api[_ -]?key|access[_ -]?key|seed phrase|one.time code|token|otp)(?:\s+is|\s+это)?[\s:="']+\S+)/iu;
 const blocked = /(?:[\p{Cf}\p{Cs}\u0000-\u0008\u000b-\u001f\u007f]|<!--|<\/?(?:script|style|details|thinking|system|assistant|tool_call|reasoning|hidden|think)\b|\[[^\n\]]*?\]\(|(?:https?|file|javascript|data|ssh|tg):\/\/|\/(?:Users|private|home|var|mnt)\/|[A-Za-z]:\\(?:Users|Windows)\\|(?:^|\s)\/carry\b|(?:не\s+(?:запоминай|сохраняй|используй память)|без памяти|off.the.record|do not (?:remember|store|save|use memory))|(?:^|\s)(?:DeepDive|SECRET_NO_MEMORY|CONFIDENTIAL_NDA)\b)/iu;
 
+// Telegram can recognize bare addresses, tags and links even when HTML
+// formatting and previews are disabled. Keep the transfer plain text.
+const contact = /(?:\b(?:mailto|tel|sms|javascript|ftp|data|blob|intent|magnet):\S|@[\p{L}\d_]{2,}|(?:^|[^\p{L}\d-])(?:[\p{L}\d-]{1,63}\.){1,8}(?:[\p{L}]{2,24}|xn--[a-z0-9-]{2,59})(?![\p{L}\d_-])|\b(?:\d{1,3}\.){3}\d{1,3}\b)/iu;
+const privateCredential = /\b(?:glpat-[\w-]{12,}|github_pat_[\w-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{30,}|basic\s+[a-z0-9+/]{12,}={0,2})/iu;
+
 export function carryText(value, scrub = s => s, max = carryLimit) {
   if (typeof value !== 'string' || value.length > max || !value.isWellFormed()) return '';
   const text = value.replace(/\r\n/g, '\n').trim();
   const normalized = text.normalize('NFKC');
-  if (!text || privateText.test(normalized) || blocked.test(normalized) || scrub(text) !== text || scrub(normalized) !== normalized) return '';
+  if (!text || privateText.test(normalized) || privateCredential.test(normalized) || contact.test(normalized) ||
+      blocked.test(normalized) || scrub(text) !== text || scrub(normalized) !== normalized) return '';
   return text;
 }
 
 export function importText(value, scrub) {
-  return typeof value === 'string' ? carryText(value.trim().replace(/^\/carry(?:\s+|$)/i, ''), scrub) : '';
+  return typeof value === 'string' ? carryText(value.trim().replace(/^\/carry(?:@\w+)?(?:\s+|$)/i, ''), scrub) : '';
 }
 
 export function transferText(rows, scrub, en = false) {

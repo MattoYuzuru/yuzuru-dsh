@@ -134,7 +134,8 @@ test('Secret checks, usage caps and elapsed deadlines block the model. Reset abo
   const secret = randomUUID();
   f.services.redactor.registerSecret('probe', secret);
   for (const value of [secret, token, 'password: nope', 'токен доступа', 'Bearer ' + randomUUID(), '[text](url)', '<!--hidden-->',
-    'https://example.org/', 'Не запоминай это', 'DeepDive · local excerpt', 'a'.repeat(2801)]) {
+    'https://example.org/', 'example.org', 'пример.рф', 'text@example.org', 'data:image/png;base64,abc',
+    '@account', '127.0.0.1', 'glpat-' + randomUUID(), 'Не запоминай это', 'DeepDive · local excerpt', 'a'.repeat(2801)]) {
     await assert.rejects(f.api('review', { text: value }), /private|size/);
   }
   const action = await f.start(text);
@@ -477,7 +478,12 @@ test('Localized owner dialog selects only visible rows, copies once after previe
   assert.equal(editor.find('textarea').props.value, '/carry\nВы · ' + text);
   await editor.click('Скопировать команду');
   assert.deepEqual(editor.writes, ['/carry\nВы · ' + text]);
-  assert.deepEqual(editor.ops, ['list', 'export']);
+  assert.deepEqual(editor.ops, ['list', 'export', 'export']);
+  f.services.sqliteStore.suppressHistory(botId, 'normal');
+  await editor.click('Скопировать команду');
+  assert.equal(editor.writes.length, 1);
+  assert.match(editor.state(), /Реплики изменились/);
+  assert.equal(editor.find('textarea'), undefined);
   const chat = await transferWindow(f, 'en', editor.writes[0]);
   assert.equal(chat.find('textarea').props.value, 'Вы · ' + text);
   await chat.click('Review');
