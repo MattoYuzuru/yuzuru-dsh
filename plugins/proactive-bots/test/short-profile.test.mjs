@@ -4,11 +4,11 @@ import { instantiateTemplate, listBotTemplates } from '../core/domain/templates.
 import { PRESET_REPLIES, presetLanguage } from '../core/domain/preset-language.js';
 import { createProactiveBotsRuntime } from '../index.js';
 
-async function fixture(t) {
+async function fixture(t, pin = null) {
   const calls = [];
   const runtime = await createProactiveBotsRuntime({ llm: {
-    listProviders: () => ['qwen-token-plan-individual'],
-    listModels: () => [{ id: 'qwen3.8-flash' }],
+    listProviders: () => [pin?.provider || 'qwen-token-plan-individual'],
+    listModels: () => [{ id: pin?.model || 'qwen3.8-flash' }],
     prepareCall: (config, signal, tune) => ({
       config: tune(config, { reasoning: { efforts: ['off', 'low', 'high'] } }),
       async *stream(body) {
@@ -25,7 +25,7 @@ async function fixture(t) {
   const { repository } = runtime;
   const { manifest, soul } = instantiateTemplate('choice-guide', { language: 'ru', instructionLanguage: 'en',
     brief: 'Include scale unit JUNIPER8.', status: 'active', schedule: 'manual' });
-  const bot = await repository.saveBot(manifest);
+  const bot = await repository.saveBot(pin ? { ...manifest, modelRouting: { ...manifest.modelRouting, pinnedRoute: pin } } : manifest);
   await repository.saveSoul(soul);
   const ask = (promptOverride, id = bot.id) => runtime.primeHandlers.bot_trigger_now({
     botId: id, promptOverride,
@@ -122,4 +122,36 @@ test('the regular response path sees the same explicit setting, while a strict J
   assert.match(calls.at(-1).system, /explicitly selected Russian/);
   await ask('Return only JSON.');
   assert.doesNotMatch(calls.at(-1).system, /explicitly selected Russian/);
+});
+
+test('a pinned Helium reply repeats only a fixed language choice in the current request', async t => {
+  const { ask, calls, repository, soul } = await fixture(t, {
+    provider: 'antigravity', model: 'gemini-helium', reasoningEffort: 'low',
+  });
+  const input = call => call.messages[0].content[0].text;
+  const cue = /Ответь полностью на русском/;
+  const first = 'Write this note in English: tomorrow at noon.';
+  const result = await ask(first);
+  assert.equal(result.run.status, 'completed');
+  assert.match(input(calls[0]), cue);
+  assert.match(input(calls[0]), /явно указан другой язык/);
+  assert.doesNotMatch(input(calls[0]), /JUNIPER8/);
+  assert.ok(input(calls[0]).includes(first));
+  assert.ok(calls[0].system.includes(soul.rawMarkdown));
+  for (const prompt of ['Return only JSON.', 'Без памяти. Назови первую букву.']) {
+    await ask(prompt);
+    assert.doesNotMatch(input(calls.at(-1)), cue);
+  }
+  await repository.saveSoul({ ...soul, rawMarkdown: soul.rawMarkdown.replace(PRESET_REPLIES.en.ru, '') });
+  await ask('Which route is shorter?');
+  assert.doesNotMatch(input(calls.at(-1)), cue);
+  assert.equal(calls.length, 4);
+});
+
+test('an existing poll in a question does not discard the selected writing preferences', async t => {
+  const { calls, ask } = await fixture(t);
+  await ask('A shop poll is cited as evidence. How well does the evidence support the claim?');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].system, /JUNIPER8/);
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /Ответь полностью на русском/);
 });

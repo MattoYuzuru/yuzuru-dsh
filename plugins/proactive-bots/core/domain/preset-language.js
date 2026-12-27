@@ -46,3 +46,10 @@ export function presetReplyRule(text) {
     ', even when the question is in another language. Preserve required output formats, quotations and translations. ' +
     'Switch only for an explicit request in the current turn.';
 }
+
+/** A short, fixed cue for models that prefer the question's language. No profile text. */
+export function presetQuestion(text, lang) {
+  if (lang === 'ru') return 'Ответь полностью на русском, включая сам текст письма или заметки. Если в задании явно указан другой язык, выбери его. Соблюдай ограничения из настроек ответа. Сохрани нужные цитаты, команды и переводы.\n\nЗадание\n' + text;
+  if (lang === 'en') return 'Write your entire answer in English, including any drafted or rewritten text, unless the task explicitly requests another language. Follow the output preferences from the profile. Preserve required quotes, code and translations.\n\nTask\n' + text;
+  return text;
+}
