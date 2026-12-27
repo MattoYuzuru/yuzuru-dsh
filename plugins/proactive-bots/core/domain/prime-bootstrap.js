@@ -331,7 +331,8 @@ export async function createCompanionFromOnboarding(
       allowMultiLane: true,
     },
     voiceConfig: {
-      ttsEngineId: String(payload?.ttsEngineId ?? currentSettings.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech',
+      // Inherit future fleet changes unless the owner chose a voice for this bot.
+      ...(payload?.ttsEngineId ? { ttsEngineId: String(payload.ttsEngineId).trim() } : {}),
       ...(payload?.voice ? { voice: String(payload.voice).trim() } : {}),
       ...(payload?.voiceStyle ? { style: String(payload.voiceStyle).trim() } : {}),
       ...(payload?.sttModelId ? { sttModelId: String(payload.sttModelId).trim() } : {}),

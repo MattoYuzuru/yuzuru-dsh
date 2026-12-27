@@ -379,7 +379,8 @@ export class TtsRouter {
     if (preferredEngineId && preferredEngineId !== 'auto' && getTtsEngineMeta(preferredEngineId)) {
       ordered.push(preferredEngineId);
     }
-    for (const id of this.callFallbacks ?? FALLBACK_CHAIN) {
+    const candidates = preferredEngineId === 'auto' ? CALL_FALLBACKS : (this.callFallbacks ?? FALLBACK_CHAIN);
+    for (const id of candidates) {
       if (!ordered.includes(id)) ordered.push(id);
     }
     const nowMs = Date.now();

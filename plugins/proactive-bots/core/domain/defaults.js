@@ -362,6 +362,7 @@ export const DEFAULT_FLEET_SETTINGS = Object.freeze({
   allowUrgentBreakthrough: false,
   dreamerCron: '15 3 * * *',
   defaultTtsEngineId: 'browser-webspeech',
+  defaultTtsVoice: '',
   defaultFastBrain: '',
   defaultDeepBrain: '',
   autoDeepDefault: true,

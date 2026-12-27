@@ -1376,55 +1376,34 @@ export function createPrimeToolHandlers(services) {
         changes.push(`model=${sw.resolved?.selected ? `${sw.resolved.selected.provider}/${sw.resolved.selected.model}` : sw.policy.billingPolicy}`);
       }
 
-      // 2. Live TTS / Voice / STT preference hot-swap (updates both bot manifest & live TtsRouter + active call!)
-      if (args.ttsEngineId || args.voice !== undefined || args.style !== undefined || args.speed !== undefined || args.sttModelId) {
-        const nextVoiceCfg = {
-          ...(updatedManifest.voiceConfig ?? {}),
-          ...(args.ttsEngineId ? { ttsEngineId: String(args.ttsEngineId) } : {}),
-          ...(args.voice !== undefined ? { voice: String(args.voice) } : {}),
-          ...(args.style !== undefined ? { style: String(args.style) } : {}),
-          ...(args.sttModelId ? { sttModelId: String(args.sttModelId) } : {}),
-        };
-        updatedManifest = { ...updatedManifest, voiceConfig: nextVoiceCfg };
-        if (isAgentTool && args.ttsEngineId) {
-        const meta = getTtsEngineMeta(String(args.ttsEngineId));
-        if (!meta || meta.location === 'cloud') {
+      // 2. Per-bot preferences must not mutate another bot's active socket or
+      // the global TTS router. Live switches happen only after a successful save.
+      const ttsChange = args.ttsEngineId ? String(args.ttsEngineId) : '';
+      const previousVoice = updatedManifest.voiceConfig ?? {};
+      if (args.inheritVoice === true) {
+        if (isAgentTool || ttsChange || args.voice !== undefined) throw new PolicyDeniedError('Only the owner can restore the default voice');
+        const { ttsEngineId, voice, style, ...remaining } = previousVoice;
+        updatedManifest = { ...updatedManifest, voiceConfig: remaining };
+        changes.push('inherit_voice');
+      } else if (ttsChange || args.voice !== undefined || args.style !== undefined || args.speed !== undefined || args.sttModelId) {
+        const meta = getTtsEngineMeta(ttsChange || previousVoice.ttsEngineId);
+        if (isAgentTool && ttsChange && (!meta || meta.location === 'cloud')) {
           throw new PolicyDeniedError('Agent self-configure cannot switch to a paid/cloud or unknown TTS engine; ask the owner');
         }
-      }
-      if (args.ttsEngineId && services.ttsRouter) {
-          services.ttsRouter.setEngine(String(args.ttsEngineId), {
-            voice: args.voice,
-            style: args.style,
-            speed: args.speed,
-          });
-          changes.push(`tts=${args.ttsEngineId}`);
+        if (ttsChange && !meta) throw new ValidationError('Unknown voice engine');
+        const nextVoiceCfg = { ...previousVoice };
+        if (ttsChange) {
+          if (ttsChange !== nextVoiceCfg.ttsEngineId) {
+            delete nextVoiceCfg.voice;
+            delete nextVoiceCfg.style;
+          }
+          nextVoiceCfg.ttsEngineId = ttsChange;
+          changes.push(`tts=${ttsChange}`);
         }
-        const activeCall = services.callManager?.getState?.()?.activeCall;
-        if (activeCall?.callId && args.ttsEngineId) {
-          await services.callManager.handleControl({
-            callId: activeCall.callId,
-            action: 'switch_voice',
-            engineId: String(args.ttsEngineId),
-            voice: args.voice,
-            style: args.style,
-            speed: args.speed,
-          }).catch(() => {});
-        }
-      }
-
-      // 3. Active call Fast/Deep brain hot-swap
-      if (args.fastBrain || args.deepBrain) {
-        const activeCall = services.callManager?.getState?.()?.activeCall;
-        if (activeCall?.callId) {
-          await services.callManager.handleControl({
-            callId: activeCall.callId,
-            action: 'switch_brain',
-            ...(args.fastBrain ? { fastBrain: args.fastBrain } : {}),
-            ...(args.deepBrain ? { deepBrain: args.deepBrain } : {}),
-          }).catch(() => {});
-          changes.push('call_brains_updated');
-        }
+        if (args.voice !== undefined) nextVoiceCfg.voice = String(args.voice);
+        if (args.style !== undefined) nextVoiceCfg.style = String(args.style);
+        if (args.sttModelId) nextVoiceCfg.sttModelId = String(args.sttModelId);
+        updatedManifest = { ...updatedManifest, voiceConfig: nextVoiceCfg };
       }
 
       // 4. Safe persona / appearance / chat UX updates (name, description, avatarSeed, avatarStyle, accentColor, twoBeatChat)
@@ -1441,7 +1420,25 @@ export function createPrimeToolHandlers(services) {
       if (args.avatarStyle !== undefined) { updatedManifest = { ...updatedManifest, avatarStyle: String(args.avatarStyle) }; changes.push('avatarStyle'); }
       if (args.accentColor !== undefined) { updatedManifest = { ...updatedManifest, accentColor: String(args.accentColor) }; changes.push('accentColor'); }
 
-      const saved = await repository.saveBot(updatedManifest);
+      const saved = await repository.saveBot(updatedManifest, { expectedRevision: bot.revision });
+      let liveSwitch;
+      if (!isAgentTool && (ttsChange || args.fastBrain || args.deepBrain)) {
+        const state = services.callManager?.getState?.();
+        const active = (state?.calls ?? [state?.activeCall]).find(c => c?.botId === bot.id && c.callId && c.state !== 'ended');
+        if (active && ttsChange) {
+          const applied = await services.callManager.handleControl({
+            callId: active.callId, action: 'switch_voice', engineId: ttsChange,
+            voice: args.voice, style: args.style, speed: args.speed, persist: false,
+          }).catch(() => null);
+          liveSwitch = !!applied && applied.ok !== false;
+        }
+        if (active && (args.fastBrain || args.deepBrain)) {
+          const applied = await services.callManager.handleControl({
+            callId: active.callId, action: 'switch_brain', fastBrain: args.fastBrain, deepBrain: args.deepBrain,
+          }).catch(() => null);
+          if (applied && applied.ok !== false) changes.push('call_brains_updated');
+        }
+      }
       let savedSoul = null;
       if (args.soul && typeof args.soul === 'object') {
         const curSoul = await repository.getSoul(bot.id);
@@ -1466,7 +1463,7 @@ export function createPrimeToolHandlers(services) {
       eventBus?.publish?.('bot/updated', { bot: saved });
 
       const runtime = await collectBotRuntimeSnapshot({ bot: saved, services });
-      return { ok: true, botId: bot.id, changes, manifest: saved, soul: savedSoul, runtime };
+      return { ok: true, botId: bot.id, changes, manifest: saved, soul: savedSoul, runtime, ...(liveSwitch !== undefined ? { liveSwitch } : {}) };
     },
 
     async bot_self_repair(args = {}, opts = {}) {

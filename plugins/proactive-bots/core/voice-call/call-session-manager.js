@@ -644,21 +644,28 @@ export class CallSessionManager {
       ? (explicitLang.startsWith('en') ? 'en' : 'ru')
       : ((bot?.locale === 'en' || settings?.locale === 'en') ? 'en' : 'ru');
 
+    const fleetVoice = requestedTts === settings?.defaultTtsEngineId &&
+      getTtsEngineMeta(requestedTts)?.voices.includes(settings?.defaultTtsVoice)
+      ? settings.defaultTtsVoice : undefined;
+    const requestedVoice = voice ?? (requestedTts === bot?.voiceConfig?.ttsEngineId ||
+      !bot?.voiceConfig?.ttsEngineId ? bot?.voiceConfig?.voice : undefined) ?? fleetVoice;
     if (requestedTts && requestedTts !== 'auto') {
       ttsRouter.setEngine(requestedTts, {
-        voice: voice ?? bot?.voiceConfig?.voice,
+        voice: requestedVoice,
         style: style ?? bot?.voiceConfig?.style,
         speed,
         callId,
         language: initialLanguage,
       });
     } else if (typeof ttsRouter.resolveBestAvailableEngine === 'function') {
-      const bestId = await optionalWithin(() => ttsRouter.resolveBestAvailableEngine(routerPref?.engineId ?? ttsRouter.activeEngineId, {
+      // Automatic mode is deliberately local, irrespective of the engine
+      // previously configured for the router or the existence of paid keys.
+      const bestId = await optionalWithin(() => ttsRouter.resolveBestAvailableEngine('auto', {
         sttModelId: resolvedSttModelId,
       }), 500, 'browser-webspeech');
       if (bestId) {
         ttsRouter.setEngine(bestId, {
-          voice: voice ?? bot?.voiceConfig?.voice,
+          voice: requestedVoice,
           style: style ?? bot?.voiceConfig?.style,
           speed,
           callId,

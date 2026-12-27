@@ -1252,6 +1252,10 @@ export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, {
   const softCap = clamp(src.globalSoftCapDailyUsd, 0, 10_000, fb.globalSoftCapDailyUsd);
   const hardCap = clamp(src.globalMaxUsdPerDay, softCap, 50_000, Math.max(softCap, fb.globalMaxUsdPerDay));
 
+  const defaultTtsEngineId = String(src.defaultTtsEngineId ?? fb.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech';
+  const voice = src.defaultTtsVoice ?? (defaultTtsEngineId === fb.defaultTtsEngineId ? fb.defaultTtsVoice : '');
+  const defaultTtsVoice = typeof voice === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(voice) ? voice : '';
+
   return {
     schemaVersion: 1,
     globalPaused: typeof src.globalPaused === 'boolean' ? src.globalPaused : fb.globalPaused,
@@ -1269,7 +1273,8 @@ export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, {
     quietHoursEnd: assertHHMM(src.quietHoursEnd, fb.quietHoursEnd, 'settings.quietHoursEnd'),
     allowUrgentBreakthrough: typeof src.allowUrgentBreakthrough === 'boolean' ? src.allowUrgentBreakthrough : fb.allowUrgentBreakthrough,
     dreamerCron: String(src.dreamerCron ?? fb.dreamerCron).trim() || fb.dreamerCron,
-    defaultTtsEngineId: String(src.defaultTtsEngineId ?? fb.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech',
+    defaultTtsEngineId,
+    defaultTtsVoice,
     defaultFastBrain: String(src.defaultFastBrain ?? fb.defaultFastBrain ?? '').trim().slice(0, 240),
     defaultDeepBrain: String(src.defaultDeepBrain ?? fb.defaultDeepBrain ?? '').trim().slice(0, 240),
     autoDeepDefault: typeof src.autoDeepDefault === 'boolean' ? src.autoDeepDefault : (fb.autoDeepDefault !== false),
