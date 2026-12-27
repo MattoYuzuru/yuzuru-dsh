@@ -12510,6 +12510,84 @@ window.__ModuleLoader__.load({
         status, ...cards);
     }
 
+    // The server returns only eligible ids and categories. Render words from
+    // this live transcript; never post a transcript, a model answer or an image.
+    function DotsCallReview({ store, call, t }) {
+      const { callId, botId } = call;
+      const [view, setView] = useState(null);
+      const [writing, setWriting] = useState(false);
+      const [notice, setNotice] = useState('');
+      const current = useRef({ active:false, seq:0, saving:false });
+      const latest = call.transcript.findLast(row => !row.isPartial)?.id;
+      const owns = () => {
+        const live = store.state.call;
+        return current.current.active && live?.active && live.callId === callId && live.botId === botId &&
+          !live.voiceInChat && !live.changingChannel && !live.onHold;
+      };
+      const request = async (turnId, mark) => {
+        if (!owns() || current.current.saving) return;
+        const seq = ++current.current.seq;
+        if (turnId) {
+          current.current.saving = true;
+          setWriting(true);
+          setNotice('');
+        }
+        let result;
+        try {
+          result = turnId
+            ? await store.sendCallControl('mark_turn', { botId, role:'user', turnId, mark })
+            : await store.sendCallControl('mark_options', { botId });
+        } catch { /* Leave an explicit retry. */ }
+        if (turnId) {
+          current.current.saving = false;
+          if (current.current.active) setWriting(false);
+        }
+        if (!owns() || seq !== current.current.seq) return;
+        if (!result?.ok || result.botId !== botId || result.callId !== callId || !Array.isArray(result.rows)) {
+          setNotice(dotsText(t, 'Could not verify the selection. Refresh and try again.', 'Не удалось проверить отметку. Обновите список и попробуйте ещё раз.'));
+          return;
+        }
+        setView(result);
+        if (turnId) setNotice(result.reason === 'full'
+          ? dotsText(t, 'Remove one item first.', 'Сначала снимите одну отметку.')
+          : !result.enabled ? '' : mark
+            ? dotsText(t, 'Marked for the summary.', 'Отмечено для итогов.')
+            : dotsText(t, 'Mark removed.', 'Отметка снята.'));
+      };
+      useEffect(() => {
+        current.current.active = true;
+        return () => { current.current.active = false; current.current.seq++; };
+      }, [callId, botId]);
+      useEffect(() => { if (!writing) void request(); }, [callId, botId, latest, writing]);
+      const count = view?.rows.filter(row => row.mark).length ?? 0;
+      const option = (value, en, ru) => h('option', { value }, dotsText(t, en, ru));
+      return h('section', { style:{ padding:'0 12px 8px', overflowY:'auto', maxHeight:'42%', flexShrink:0 },
+        'aria-label':dotsText(t, 'Call summary', 'Итоги звонка') },
+        h('div', { style:{ display:'flex', alignItems:'center', gap:6 } },
+          h('strong', { style:{ flex:1 } }, dotsText(t, 'Include in summary', 'Добавить в итоги'),
+            view?.enabled ? ' · ' + count + '/' + view.capacity : ''),
+          h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:writing, onClick:() => { setNotice(''); void request(); } },
+            dotsText(t, 'Refresh', 'Обновить'))),
+        h('div', { role:'status', className:'dots-hint' }, notice || (!view ? dotsText(t, 'Checking…', 'Проверяю…') :
+          view.enabled ? '' : dotsText(t, 'Marks are unavailable in this mode.', 'В этом режиме отметки недоступны.'))),
+        view?.enabled ? h('div', { className:'dots-hint', style:{ padding:'4px 0' } },
+          dotsText(t, 'Mark a short phrase or say “Mark decision: Friday”. Marked items replace the automatic summary in this chat when the call ends. No tasks start.',
+            'Отметьте короткую фразу или скажите «Отметь решение — в пятницу». При завершении звонка эти пункты заменят автосводку в чате. Задачи не запускаются.')) : null,
+        view?.enabled ? [...view.rows].reverse().map(({ turnId, mark }, i) => {
+          const text = call.transcript.find(row => row.turnId === turnId && row.role === 'user' && !row.isPartial)?.text;
+          if (!text && !mark) return null;
+          const label = text || dotsText(t, 'Earlier phrase ', 'Ранняя реплика ') + (view.rows.length - i);
+          return h('label', { key:turnId, style:{ display:'flex', alignItems:'center', gap:6, padding:'4px 0' } },
+            h('span', { style:{ flex:1, fontSize:12, overflowWrap:'anywhere' } }, label),
+            h('select', { className:'dots-input', value:mark || '', disabled:writing, style:{ maxWidth:'46%', width:'auto' },
+              onChange:e => void request(turnId, e.target.value || null) },
+              option('', 'Unmarked', 'Без отметки'), option('decision', 'Decision', 'Решение'),
+              option('question', 'Open question', 'Вопрос'), option('step', 'Next step', 'Следующий шаг')));
+        }) : null,
+        view?.enabled && !view.rows.length ? h('div', { className:'dots-hint' },
+          dotsText(t, 'Your recent phrases will appear here. Character limit: ', 'Здесь появятся ваши недавние реплики. Лимит знаков — ') + view.limit) : null);
+    }
+
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
     function DotsDiveLearning({ store, t, botId, refreshKey }) {
@@ -22155,7 +22233,8 @@ function DotsPerformanceSettings({ store, t }) {
     // Call summaries are references. A click sets an editable reply in this
     // Dot's composer, never an automatic task or an external message.
     function DotsVoiceFollowup({ store, t, message, onDraft }) {
-      if (!message?.id || !message.botId || !message.text?.trim()) return null;
+      if (!message?.id || !message.botId || !message.text?.trim() || message.metadata?.localOnly ||
+          message.metadata?.source === 'deepdive' || message.callMeta?.private) return null;
       const reply = text => {
         if (store.state.selectedBotId && store.state.selectedBotId !== message.botId) return;
         const quote = message.text.slice(0, 480).replace(/[\uD800-\uDBFF]$/u, '');
@@ -22552,7 +22631,11 @@ function DotsPerformanceSettings({ store, t }) {
         if (failed) store.showToast(dotsText(t,
           'Could not switch. The microphone stays off. Try again.',
           'Не удалось переключиться. Микрофон выключен. Попробуйте ещё раз.'), 'error');
-        if (toChat && !failed) store.selectBot(call.botId);
+        if (toChat && !failed) {
+          store.selectBot(call.botId);
+          if (res.restricted) store.showToast(dotsText(t, 'Microphone off. Private conversation kept out of chat.',
+            'Микрофон выключен. Частные реплики остались за пределами чата.'));
+        }
       };
 
       const handleUiRequest = result => {
@@ -22755,9 +22838,13 @@ function DotsPerformanceSettings({ store, t }) {
               'Перенести последние реплики в чат и выключить микрофон') },
             transcribing ? dotsText(t, 'Transcribing…', 'Распознаю…') : dotsText(t, 'To chat', 'В чат')),
           typeof DotsDiveShare === 'function' && !liveWindow?.active ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
-            disabled:!call.callId || call.onHold, 'aria-expanded':!!sharing,
-            onClick:() => { liveWindow?.dismiss(); setSharing(v => v ? false : 'once'); } },
+            disabled:!call.callId || call.onHold, 'aria-expanded':!!sharing && sharing !== 'review',
+            onClick:() => { liveWindow?.dismiss(); setSharing(v => v && v !== 'review' ? false : 'once'); } },
             dotsText(t, 'Window', 'Окно')) : null,
+          typeof DotsCallReview === 'function' && !liveWindow?.active ? h('button', { type:'button',
+            className:'dots-btn dots-btn-sm', 'aria-expanded':sharing === 'review', disabled:!call.callId || call.onHold,
+            onClick:() => setSharing(v => v === 'review' ? false : 'review') },
+            dotsText(t, 'Highlights', 'В итоги')) : null,
           h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:call.onHold,
             'aria-pressed':longPauses, onClick:() => setLongPauses(v => !v),
             title:dotsText(t, 'Wait 1.5 seconds before answering', 'Ждать 1,5 секунды тишины перед ответом') },
@@ -22769,7 +22856,9 @@ function DotsPerformanceSettings({ store, t }) {
               call.transcript.findLast(row => row.role === 'bot')?.turnId) },
             dotsText(t, 'Interrupt', 'Перебить')) : null),
         windowStatus,
-        sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
+        sharing === 'review' && typeof DotsCallReview === 'function' && !liveWindow?.active
+          ? (!call.onHold && h(DotsCallReview, { key:call.callId, call, store, t }))
+        : sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
           ? h('div', { style:{ overflowY:'auto', maxHeight:'48%', padding:'0 12px 8px' } },
               liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
                 style:{ display:'flex', gap:6, marginBottom:8 } },
