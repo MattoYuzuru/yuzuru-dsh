@@ -15,6 +15,7 @@ const failed = 'Не удалось прочитать или сохранить
 const elapsed = 'Срок проекта истёк. Материалы удалены. Сообщения, которые успели прийти, остались в Telegram.'
 const remaining = p => orderFor(p).filter(step => step !== 'source' && !p.parts[step]).length
 const hasRoom = p => p.calls + remaining(p) <= maxCalls
+const needsFormat = p => p.checkpoint && p.step === 'final'
 
 function interrupted(p, reason) {
   if (p.step === 'source') Object.assign(p, { status: 'failed', reason: 'source' })
@@ -65,7 +66,13 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     data = storage.read() ?? { active: null, starts: [] }
     clean()
     const p = data.active
-    if (p && ['arming', 'working', 'sending'].includes(p.status)) {
+    if (p?.status === 'queue' && needsFormat(p)) {
+      // Older versions could queue a final after an interrupted review
+      // notification. Ask again when no format approval was recorded.
+      p.status = 'question'
+      p.rev++
+      save()
+    } else if (p && ['arming', 'working', 'sending'].includes(p.status)) {
       if (p.status === 'arming') Object.assign(p, { status: 'paused', reason: 'noReceipt' })
       if (p.status === 'working') interrupted(p, 'restart')
       if (p.status === 'sending') p.status = 'uncertain'
@@ -224,10 +231,20 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     const format = action === 'project_format' && p.status === 'question' && ['short', 'long'].includes(cmd.format)
     const revise = action === 'project_revise' && p.status === 'result' && p.calls < maxCalls && !p.revision
     if (!resume && !format && !revise) return show(expired)
+    if (resume && needsFormat(p)) {
+      // Resuming a paused notification is not consent to pay for the final.
+      p.status = 'question'
+      p.rev++
+      save()
+      return show()
+    }
     if ((p.step || revise) && (!selected(view, p) || !payable(p, nextCost(p)))) {
       return show('Верните исходную модель и проверьте дневной бюджет.')
     }
-    if (format) p.format = cmd.format
+    if (format) {
+      p.format = cmd.format
+      p.checkpoint = false
+    }
     if (revise) {
       p.revision = true
       p.step = 'revise'
@@ -323,15 +340,23 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       const order = orderFor(p)
       p.step = order[order.indexOf(p.step) + 1] ?? null
       p.next = nowFn() + 2000
-      if (!p.step || (p.step === 'final' && p.checkpoint)) {
+      if (!p.step || needsFormat(p)) {
         p.status = 'notice'
         p.target = p.step ? 'question' : 'result'
+        p.noticeRetries = 0
       } else p.status = 'queue'
       save()
     } catch (error) {
       if (!valid()) return
-      if (p.status === 'sending') p.status = 'uncertain'
-      else if (p.status === 'working') {
+      if (p.status === 'sending') {
+        // Only an explicit rejection may repeat the notification. Unknown
+        // outcomes still require the owner to open the saved copy.
+        if (error?.code === 'rate' && error.retrySeconds > 0 && (p.noticeRetries || 0) < 2) {
+          p.noticeRetries = (p.noticeRetries || 0) + 1
+          p.next = nowFn() + error.retrySeconds * 1000
+          p.status = 'notice'
+        } else p.status = 'uncertain'
+      } else if (p.status === 'working') {
         if (error?.code === 'project_usage') Object.assign(p, { status: 'failed', reason: 'usage' })
         else interrupted(p, 'failure')
         p.alert = !signal.aborted && online() && allowed(p)

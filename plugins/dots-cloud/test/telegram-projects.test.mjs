@@ -797,3 +797,60 @@ test('Project start limits reject invalid values, follow elapsed hours over DST 
   f.create()
   assert.equal(f.requests.length, 0)
 })
+
+for (const cause of ['pause', 'probe']) test('Checkpoint survives ' + cause + ' before the review notification, including a restart', async t => {
+  const f = await fixture(t)
+  const plan = f.create(goal, true)
+  await f.advance()
+  await f.advance()
+  if (cause === 'pause') f.act(control(plan, 'Пауза'))
+  else {
+    f.stub.probe = () => { throw new Error('Telegram offline') }
+    await f.advance()
+    f.stub.probe = null
+  }
+  await f.reopen()
+  const resume = f.act(control(f.act('project'), 'Продолжить'))
+  resume.receipt?.(true)
+  await f.reopen()
+  await f.advance()
+  await f.advance()
+  assert.equal(f.requests.length, 2, 'No final may run before the owner picks a format')
+  const review = f.act('project')
+  assert.match(review.text, /Какой итог/)
+  const short = control(review, 'Краткий')
+  f.publish(short)
+  assert.match(f.act(short).text, /устарела/)
+  await f.reopen()
+  await f.advance()
+  await f.advance()
+  assert.equal(f.requests.length, 3)
+  assert.match(f.requests.at(-1).body.messages[0].content, /Краткий/)
+  assert.match(f.act('project').text, /Жду приёмки/)
+})
+
+test('A rate-limited checkpoint and result deliver once after restart without rerunning the paid steps', async t => {
+  const f = await fixture(t)
+  f.create(goal, true)
+  await f.advance()
+  await f.advance()
+  for (const calls of [2, 3]) {
+    f.stub.send = () => { throw Object.assign(new Error('rate'), { code: 'rate', retrySeconds: 36 }) }
+    await f.advance()
+    const attempts = f.sent.length
+    await f.reopen()
+    f.stub.send = null
+    await f.advance(35_999)
+    assert.equal(f.sent.length, attempts)
+    await f.advance(1)
+    await f.reopen()
+    await f.advance()
+    assert.equal(f.sent.length, attempts + 1)
+    assert.equal(f.requests.length, calls)
+    if (calls === 2) {
+      f.publish(control(f.act('project'), 'Подробный'))
+      await f.advance()
+    }
+  }
+  assert.match(f.act('project').text, /Жду приёмки/)
+})
