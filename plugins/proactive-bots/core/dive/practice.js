@@ -6,6 +6,7 @@ import { practiceHint } from './visual-cues.js';
 
 const duration = 600_000;
 const ownerTimeout = 16_000;
+const hintLifetime = 12_000;
 const invalid = () => new ValidationError('dive_input');
 const denied = () => new PolicyDeniedError('dive_denied');
 const stale = () => new ConflictError('dive_changed');
@@ -36,7 +37,9 @@ export function createPractice({ services, learning, active, native, supported, 
   function stop(s, reason = 'stopped') {
     if (!s || current !== s) return;
     current = null;
-    ended = { id:s.id, botId:s.botId, reason };
+    const receipt = { id:s.id, botId:s.botId, reason };
+    ended = receipt;
+    setTimeout(() => { if (ended === receipt) ended = null; }, ownerTimeout).unref?.();
     clearTimeout(s.timer);
     clearTimeout(s.heartbeat);
     clearTimeout(s.readTimer);
@@ -44,7 +47,7 @@ export function createPractice({ services, learning, active, native, supported, 
     s.abort.abort();
     s.bridge?.close();
     s.pending?.resolve();
-    s.bridge = s.pending = s.view = s.binding = s.options = s.app = null;
+    s.bridge = s.pending = s.binding = s.options = s.app = s.hint = null;
   }
   function heartbeat(s) {
     clearTimeout(s.heartbeat);
@@ -90,6 +93,7 @@ export function createPractice({ services, learning, active, native, supported, 
   }
   function show(s, { template, trial }) {
     check(s);
+    if (s.hint && now() >= s.hintUntil) s.hint = '';
     const step = trial.steps[s.index];
     const activeStep = s.phase === 'active';
     const target = activeStep && step ? practiceTarget(template.steps[s.index]) : null;
@@ -103,10 +107,13 @@ export function createPractice({ services, learning, active, native, supported, 
       app:activeStep ? step?.app || '' : '', text:activeStep ? step?.text ?? trial.outcome : '',
       hint:activeStep ? s.hint : '',
     };
-    s.view = view;
     s.target = canRead ? target : null;
-    if (s.bridge && ['active','paused'].includes(s.phase)) {
+    // Polling rechecks approval and liveness but should not continually
+    // copy private instructions down the pipe or refresh native controls.
+    const renderKey = [s.version, view.reading, !!view.hint].join('/');
+    if (s.bridge && ['active','paused'].includes(s.phase) && s.rendered !== renderKey) {
       try {
+        s.rendered = renderKey;
         s.bridge.send({ cmd:'card', version:s.version, step:view.step, total:view.total, result:view.result,
           text:view.text, app:view.app, paused:s.phase === 'paused', hint:view.hint, reading:view.reading,
           canRead, differentApp:view.differentApp, reads:view.reads });
@@ -122,7 +129,7 @@ export function createPractice({ services, learning, active, native, supported, 
     resolve();
     try { s.bridge?.send({ cmd:'cancel', request }); } catch { stop(s, 'capture'); }
   }
-  async function hint(s, plan, signal) {
+  async function hint(s, plan, signal, fromCall) {
     if (!s.target || s.pending || now() - s.last < 1000) throw stale();
     const request = randomUUID();
     const pending = { request, ...Promise.withResolvers() };
@@ -141,9 +148,10 @@ export function createPractice({ services, learning, active, native, supported, 
       try { s.bridge.send({ cmd:'read', request }); } catch { stop(s, 'capture'); }
       const result = await pending.promise;
       const refreshed = await verify(s);
-      if (signal?.aborted || s.pending !== pending || !result) throw stale();
+      if (signal?.aborted || s.pending !== pending || !result || (fromCall && !voiceAllowed(s))) throw stale();
       s.hint = result.slow ? (s.options.language === 'ru' ? 'Подождите секунду.' : 'Wait a second.')
         : practiceHint(result.cues, target, s.options.language);
+      s.hintUntil = now() + hintLifetime;
       clearTimeout(s.readTimer);
       s.pending = null;
       s.version++;
@@ -153,19 +161,20 @@ export function createPractice({ services, learning, active, native, supported, 
       if (current === s && s.pending === pending) cancelRead(s);
     }
   }
-  async function act(s, action, version, signal) {
+  async function act(s, action, version, signal, fromCall = false) {
     check(s);
     if (action === 'stop') { stop(s); return null; }
     const plan = await verify(s);
     check(s);
     signal?.throwIfAborted();
+    if (fromCall && !voiceAllowed(s)) throw denied();
     if (action === 'status') return show(s, plan);
     if (version !== s.version || !['active','paused'].includes(s.phase)) throw stale();
     if (s.phase === 'paused') {
       if (action !== 'resume') throw stale();
       s.phase = 'active';
     } else if (action === 'pause') s.phase = 'paused';
-    else if (action === 'hint') return hint(s, plan, signal);
+    else if (action === 'hint') return hint(s, plan, signal, fromCall);
     else if (action === 'back' && s.index > 0) s.index--;
     else if (action === 'next' && s.index < plan.trial.steps.length) s.index++;
     else if (action === 'finish' && s.index === plan.trial.steps.length) { stop(s, 'finished'); return null; }
@@ -188,7 +197,7 @@ export function createPractice({ services, learning, active, native, supported, 
         const ru = s.options.language === 'ru';
         const say = (en, russian) => ({ text:ru ? russian : en });
         try {
-          const view = await act(s, action || 'status', s.version, signal);
+          const view = await act(s, action || 'status', s.version, signal, true);
           if (!view) return say('Practice stopped.', 'Практика остановлена.');
           if (current !== s || !voiceAllowed(s) || signal?.aborted || view.version !== s.version) return { aborted:true };
           if (!action) return say('Say DeepDive, then next, back, pause, resume, hint, which step or stop.',
@@ -199,7 +208,7 @@ export function createPractice({ services, learning, active, native, supported, 
           if (view.result) return say('Check the expected result.', 'Сверьте ожидаемый результат.');
           return say('Step ' + view.step + ' of ' + view.total + '.', 'Шаг ' + view.step + ' из ' + view.total + '.');
         } catch {
-          return current === s && !signal?.aborted
+          return current === s && voiceAllowed(s) && !signal?.aborted
             ? say('Check the practice panel.', 'Проверьте панель практики.') : { aborted:true };
         }
       },

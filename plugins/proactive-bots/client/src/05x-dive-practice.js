@@ -103,7 +103,7 @@
         hint(tr('Up to 10 minutes, on this device. You perform each step. Use fictional values or leave fields empty. Closing this view clears progress.',
           'До 10 минут на этом устройстве. Действия выполняете вы. Укажите вымышленные значения или оставьте поля пустыми. При выходе прогресс сбросится.')),
         ...skill.version.params.map(key => h('label', { key, className:'dots-label' }, key,
-          h('input', { className:'dots-input', value:params[key] || '', maxLength:100, autoComplete:'off', disabled:busy,
+          h('input', { className:'dots-input', value:Object.hasOwn(params, key) ? params[key] : '', maxLength:100, autoComplete:'off', disabled:busy,
             'aria-label':key, onChange:e => setParams({ ...params, [key]:e.target.value }) }))),
         practice.native && h('label', { className:'dots-label' }, name,
           h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,

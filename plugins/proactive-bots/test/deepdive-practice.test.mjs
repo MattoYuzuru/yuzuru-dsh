@@ -199,6 +199,8 @@ test('the notch requests only the current app and step, shows closed cues, and n
 });
 
 test('nonmatching apps and steps without a clear, safe control are manual only', async t => {
+  assert.equal(practiceTarget({ text:'Сохранить как {{имя}}', origin:'edit' }), 'save as');
+  assert.equal(practiceTarget({ text:'Save As {{file}}', origin:'note' }), 'save as');
   for (const text of ['Удалить файл', 'Сверить список', 'Отправить', 'Save and export', 'Save before deletion', 'Do not delete']) {
     assert.equal(practiceTarget({ text, origin:'note' }), null);
   }
@@ -269,4 +271,72 @@ test('revoking while native launch is in flight cannot reopen practice', async t
   await waitFor(() => bridge.closed);
   assert.equal(bridge.messages.length, 0);
   assert.equal(await status(), null);
+});
+
+test('muting or handing off during an async policy check fences the pending voice command', async t => {
+  const { start, call, learning } = await fixture(t);
+  const { bridge, status, link } = await start({ ...share, ...voice });
+  const practice = learning.practice.bind(learning);
+  for (const [mode, text] of [['muted', 'DeepDive hint'], ['chatMode', 'Практика, дальше'], ['held', 'Дипдайв пауза']]) {
+    const gate = Promise.withResolvers(), began = Promise.withResolvers();
+    learning.practice = async data => { began.resolve(); await gate.promise; return practice(data); };
+    const pending = link.answer({ text });
+    await began.promise;
+    call[mode] = true;
+    gate.resolve();
+    assert.ok((await pending).aborted);
+    call[mode] = false;
+    learning.practice = practice;
+    const view = await status();
+    assert.equal(view.step, 1);
+    assert.equal(view.phase, 'active');
+    assert.equal(bridge.messages.some(m => m.cmd === 'read'), false);
+  }
+});
+
+test('one-shot cues expire without resampling or repeated card updates; stale and ambiguous observations do not imply success', async t => {
+  let screen = [row('Filter applied')];
+  const { start, advance } = await fixture(t, { read:bridge => bridge.frame(screen) });
+  const { status, bridge, link } = await start({ ...share, ...voice });
+  const say = async () => (await link.answer({ text:'Практика, подсказка.' })).text;
+  assert.equal(await say(), 'В кадре «Фильтр применён» вверху справа.');
+  const sent = bridge.messages.length;
+  for (let i=0; i<3; i++) {
+    advance(3000);
+    assert.equal((await status()).step, 1);
+    assert.equal(bridge.messages.length, sent);
+  }
+  advance(3001);
+  assert.equal((await status()).hint, '');
+  assert.equal(bridge.messages.length, sent + 1);
+  assert.equal(bridge.messages.at(-1).hint, '');
+  assert.equal(bridge.messages.filter(m => m.cmd === 'read').length, 1);
+  screen = [row('Save'), row('Export')];
+  assert.equal(await say(), 'Не различаю нужную подпись.');
+  advance(1200);
+  screen = [row('Filter'), row('Filter', 0.1, 0.1)];
+  assert.equal(await say(), 'Несколько совпадений. Сверьте вручную.');
+  advance(1200);
+  screen = [row('Filter (disabled)')];
+  assert.equal(await say(), 'В кадре «Фильтр» вверху справа (недоступно).');
+  assert.equal((await status()).step, 1);
+});
+
+test('the 60-read cap applies to all interactions and the list still works when the window budget is spent', async t => {
+  const { start, advance } = await fixture(t, { read:bridge => bridge.frame([row('Filter')]) });
+  const { status, bridge, link } = await start({ ...share, ...voice });
+  for (let i=0; i<60; i++) {
+    assert.match((await link.answer({ text:'Дипдайв, подсказка' })).text, /Фильтр/);
+    if (!i) await link.answer({ text:'Дипдайв, подсказка' });
+    advance(1200);
+    if (i%10 === 0) await status();
+  }
+  const done = await status();
+  assert.equal(done.canRead, false);
+  assert.equal(done.reads, 60);
+  await link.answer({text:'DeepDive hint'});
+  await link.answer({text:'DeepDive next'});
+  assert.equal((await status()).step, 2);
+  assert.equal((await status()).canRead, false);
+  assert.equal(bridge.messages.filter(m => m.cmd === 'read').length, 60);
 });

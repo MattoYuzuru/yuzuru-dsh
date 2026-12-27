@@ -60,6 +60,7 @@ export function practiceTarget({ text, origin }) {
   const key = generated?.[0] ?? (['note', 'edit'].includes(origin) &&
     !/(?:^| )(?:and|or|then|before|after|not|и|или|потом|затем|до|после|перед|не)(?: |$)|[›»→>|,;:]/iu.test(instruction)
     ? classify(instruction)[0] : null);
+  if (key === 'save' && /^(?:save as|сохранить как)(?: |$)/u.test(controlLabel(instruction))) return 'save as';
   if (key === 'review') return generated ? 'preview' : null;
   return ['search', 'filter', 'export', 'import', 'save', 'open', 'download', 'create', 'copy', 'paste'].includes(key) ? key : null;
 }
