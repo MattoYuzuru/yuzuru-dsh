@@ -15,7 +15,7 @@ binaries, model aliases, or timezones are baked into the source.
 | Create a specialist | Pick one of [ten presets](docs/presets-and-progress.ru.md), choose the reply language and format, and try the editable example. |
 | Choose with a click | Send `/poll Which format? \| Short \| Step by step` or `/seats`. [A2UI cards](docs/interactive-cards.md) include a review before submitting. The theater uses simulated inventory. |
 | Set a goal for several days | Open **More → Assignments** and define [what counts as done](docs/assignments.ru.md). Check Today for deadline risk, progress and acceptance. |
-| Find an earlier message | Start with “Search our chat history.” Open “What the bot saw” below the answer. Use “Don’t search our chat history” to opt out for a turn. See [recall results](docs/memory-chat-results.ru.md). |
+| Find an earlier message | Start with “Search our chat history.” Open “What the bot saw” below the answer. Use “Don’t search our chat history” to opt out for a turn. Type `/excerpts` to [choose up to 20 of your saved messages](docs/memory-episodes.ru.md). See [recall results](docs/memory-chat-results.ru.md). |
 | Teach by showing | Open **Settings → DeepDive** on macOS and try the example before sharing a window. Review a proposed skill, then type `/practice` or [walk through it by voice](docs/deepdive-practice.ru.md). |
 | Call a bot | Preview and pin a voice, interrupt it or ask it to save a note. Review [voice measurements](docs/voice-comparison.ru.md) and [Silero setup](docs/silero-setup.md). |
 | Grant access | Review [Mac and MCP](docs/access.ru.md), [a separate browser](docs/browser-access.md) and [API credentials](docs/api-vault.ru.md). Enter secrets only through the dedicated controls. |

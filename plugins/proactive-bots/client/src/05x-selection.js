@@ -65,15 +65,20 @@
       return /^\s*\/(?:excerpts|выдержки)(?:\s+|$)([\s\S]*)$/iu.exec(text)?.[1] ?? null;
     }
 
-    function dotsSelectionPage(data, now) {
+    function dotsSelectionPage(data, now, earlier = null) {
       const key = value => typeof value === 'string' && value.length <= 512 && value.trim() !== '';
       const timestamp = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|\+00:00)$/u.test(value)
         && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value.slice(0, 10);
-      if (data?.ok !== true || !Array.isArray(data.items) || data.items.length > 20) throw new Error();
+      const expanded = Boolean(earlier);
+      const more = data?.more ?? 0;
+      if (data?.ok !== true || !Array.isArray(data.items) || data.items.length > (expanded ? 200 : 20) ||
+          Boolean(data.expanded) !== expanded || !Number.isInteger(more) || more < 0 || more > 180 ||
+          (more && data.items.length !== 20) || (expanded && (!earlier.more || more || data.items.length <= 20 ||
+          data.ticket === earlier.ticket || data.limitBytes !== earlier.limitBytes))) throw new Error();
       if (!data.items.length) return { phase: 'empty' };
       const { ticket, limitBytes, expiresAt } = data;
       if (!key(ticket) || !timestamp(expiresAt) || !Number.isInteger(limitBytes) || limitBytes < 1 || limitBytes > 9000) throw new Error();
-      const until = Math.min(now + 600_000, Date.parse(expiresAt));
+      const until = Math.min(earlier?.until ?? now + 600_000, Date.parse(expiresAt));
       if (until <= now) return { phase: 'expired' };
       const ids = new Set();
       const items = data.items.map(({ id, date, bytes, shortened, text }) => {
@@ -83,7 +88,12 @@
         ids.add(id);
         return { id, date, bytes, shortened, text };
       });
-      return { phase: 'ready', ticket, until, limitBytes, items, picked: new Set(), filter: '' };
+      // Only a verified extension of the same preview can inherit a checked
+      // row. No question, filter, text or individual selection goes upstream.
+      if (expanded && earlier.items.some((row, i) => row.id !== items[i].id || row.text !== items[i].text ||
+          row.bytes !== items[i].bytes || row.date !== items[i].date || row.shortened !== items[i].shortened)) throw new Error();
+      return { phase: 'ready', ticket, until, limitBytes, items, more, expanded,
+        picked: new Set(earlier?.picked), filter: earlier?.filter ?? '' };
     }
 
     function dotsSelectionPlan({ items, picked, filter, limitBytes }) {
@@ -92,17 +102,20 @@
       const normalize = s => s.toLowerCase().replace(/ё/gu, 'е');
       const words = normalize(filter.trim()).split(/\s+/u);
       const matches = row => words.every(word => normalize(row.text).includes(word));
-      const visible = items.filter(row => picked.has(row.id) || matches(row));
+      const matchesFilter = items.filter(matches);
+      const matching = new Set(matchesFilter.map(row => row.id));
+      const visible = items.filter(row => picked.has(row.id) || matching.has(row.id));
       const selected = items.filter(row => picked.has(row.id));
       const bytes = selected.reduce((total, row) => total + row.bytes, 0);
       let free = limitBytes - bytes;
       const add = [];
       for (const row of visible) {
+        if (picked.size + add.length >= 20) break;
         if (picked.has(row.id) || row.bytes > free) continue;
         add.push(row.id);
         free -= row.bytes;
       }
-      return { visible, selected, bytes, add, retained: selected.some(row => !matches(row)) };
+      return { visible, selected, bytes, add, found: matching.size, retained: visible.length - matching.size };
     }
 
     function DotsExcerptRow({ row, checked, blocked, onChange, t, zone }) {
@@ -116,7 +129,7 @@
           h('span', null,
             h('small', null, h('time', { dateTime: row.date }, stamp),
               row.shortened && tr(' · shortened excerpt', ' · сокращённая выдержка'),
-              blocked && tr(' · exceeds remaining space', ' · не помещается в лимит')),
+              blocked && tr(' · exceeds selection limit', ' · не помещается в лимит')),
             h('bdi', { dir: 'auto' }, full || short === row.text ? row.text : short + '…'))),
         short !== row.text && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost',
           'aria-expanded': full, onClick: () => setFull(v => !v) },
@@ -130,6 +143,7 @@
       const pane = useRef(null);
       const list = useRef(null);
       const pending = useRef(null);
+      const filterField = useRef(null);
       const active = useRef(false);
       const timer = useRef(null);
       const current = () => {
@@ -153,11 +167,12 @@
         clear();
         setPage({ phase: 'expired' });
       };
-      // Only a click on Ask can consume a ticket. A lost acknowledgement
-      // drops the ticket too. Never queue another send or retry automatically.
+      // Expansion rotates the ticket. Only Ask can start a model call.
+      // A lost acknowledgement drops the ticket too. Never retry automatically.
       const post = async fields => {
         if (!current() || pending.current || document.hidden) return;
         const ask = fields.action === 'ask';
+        const expand = fields.action === 'expand';
         clear();
         const request = new AbortController();
         pending.current = request;
@@ -178,7 +193,7 @@
             close(true);
             return;
           }
-          const next = dotsSelectionPage(data, Date.now());
+          const next = dotsSelectionPage(data, Date.now(), expand ? page : null);
           clear();
           if (next.phase === 'ready') timer.current = setTimeout(expire, Math.max(0, next.until - Date.now()));
           setPage(next);
@@ -207,6 +222,10 @@
         };
       }, [store, botId, generation]);
 
+      usePreviewEffect(() => {
+        if (page.expanded && current()) filterField.current?.focus({ preventScroll: true });
+      }, [page.expanded]);
+
       const ready = page.phase === 'ready';
       const sending = page.phase === 'sending';
       const plan = ready && dotsSelectionPlan(page);
@@ -214,7 +233,7 @@
       const valid = question.length <= 1800 && !!question.trim();
       const ask = () => {
         if (!current() || !ready || !count || busy || store.state.runningBotIds?.[botId] ||
-            !valid || plan.bytes > page.limitBytes || pending.current) return;
+            !valid || count > 20 || plan.bytes > page.limitBytes || pending.current) return;
         if (Date.now() >= page.until) return expire();
         void post({ action: 'ask', ticket: page.ticket, ids: plan.selected.map(row => row.id), question: question.trim() });
       };
@@ -228,7 +247,8 @@
         unknown: tr('Could not confirm sending. Check the chat before selecting again.',
           'Не удалось подтвердить отправку. Проверьте чат, прежде чем выбрать сообщения заново.'),
         expired: tr('Preview expired. Refresh and select again.', 'Срок просмотра истёк. Обновите список и выберите сообщения заново.'),
-        empty: tr('No saved messages from you here yet.', 'В этом чате пока нет ваших сохранённых сообщений.'),
+        empty: tr('No eligible saved messages. Check this bot’s personal memory access and retention period.',
+          'Подходящих сохранённых сообщений нет. Проверьте доступ бота к личной памяти и срок хранения.'),
       };
       const title = tr('Ask about messages', 'Спросить по сообщениям');
       const closeLabel = tr('Close', 'Закрыть');
@@ -246,12 +266,12 @@
           h('div', { className: 'dots-excerpts-head' },
             h('div', null, h('strong', null, title),
               h('div', { className: 'dots-hint' }, h('bdi', { dir: 'auto' }, name),
-                tr(' · Up to 20 of your latest saved messages', ' · До 20 ваших последних сохранённых реплик'))),
+                tr(' · Select up to 20 saved messages', ' · Выберите до 20 своих сохранённых реплик'))),
             h('button', { type: 'button', className: 'dots-icon-btn', 'aria-label': closeLabel,
               title: closeLabel, onClick: () => close() }, h(SmallIcon, { kind: 'close', size: 16 }))),
           ready ? h(Fragment, null,
             h('div', { className: 'dots-excerpts-tools' },
-              h('input', { type: 'search', className: 'dots-input', value: page.filter, 'aria-label': search,
+              h('input', { type: 'search', ref: filterField, className: 'dots-input', value: page.filter, 'aria-label': search,
                 maxLength: 100, autoComplete: 'off', spellCheck: false, placeholder: search,
                 onChange: e => { change({ filter: e.target.value }); if (list.current) list.current.scrollTop = 0; },
                 onKeyDown: e => {
@@ -262,15 +282,18 @@
                 onClick: () => change({ picked: new Set([...page.picked, ...plan.add]) }) },
                 fill && plan.add.length ? tr('Add ', 'Добавить ') + plan.add.length + tr(' that fit', ' по лимиту')
                   : filter ? tr('Select matches', 'Выбрать найденные') : tr('Select all', 'Выбрать все'))),
+            page.more > 0 && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-excerpts-older',
+              onClick: () => { if (Date.now() >= page.until) return expire(); void post({ action: 'expand', ticket: page.ticket }); } },
+              tr('Include older messages', 'Показать более ранние') + ' · +' + page.more),
             filter && h('small', { role: 'status' },
-              !plan.visible.length ? tr('No matches', 'Совпадений нет')
-                : tr('Shown · ', 'Показано · ') + plan.visible.length + (plan.retained ? tr(' including checked messages', ', включая уже выбранные') : '')),
+              plan.found ? tr('Matches · ', 'Найдено · ') + plan.found : tr('No matches', 'Совпадений нет'),
+              plan.retained ? tr(' · Selected outside the filter · ', ' · Выбрано вне фильтра · ') + plan.retained : null),
             h('ol', { className: 'dots-excerpts-list', ref: list, 'aria-label': tr('Your messages', 'Ваши сообщения'),
               onKeyDown: e => dotsMoveBetweenButtons(e, 'input[type=checkbox]') },
               ...plan.visible.map(row => {
                 const checked = page.picked.has(row.id);
                 return h(DotsExcerptRow, { key: row.id, row, t, zone, checked,
-                  blocked: !checked && row.bytes + plan.bytes > page.limitBytes,
+                  blocked: !checked && (count >= 20 || row.bytes + plan.bytes > page.limitBytes),
                   onChange: () => {
                     const picked = new Set(page.picked);
                     if (checked) picked.delete(row.id); else picked.add(row.id);
@@ -280,7 +303,7 @@
               })),
             h('div', { className: 'dots-excerpts-actions' },
               h('small', { role: 'status' }, tr('Selected ', 'Выбрано ') + count + tr(' of ', ' из ') + page.items.length,
-                plan.bytes === page.limitBytes ? tr(' · Limit reached', ' · Лимит исчерпан')
+                count === 20 || plan.bytes === page.limitBytes ? tr(' · Limit reached', ' · Лимит исчерпан')
                 : fill ? tr(' · Some messages won’t fit', ' · Не все сообщения поместятся') : null),
               h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: !count, style: count ? undefined : { visibility: 'hidden' },
                 onClick: () => change({ picked: new Set() }) }, tr('Clear all', 'Снять все'))))

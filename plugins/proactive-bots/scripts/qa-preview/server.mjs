@@ -79,6 +79,13 @@ if (selectionPreview) {
     tr('I can bring tea to the picnic too. We meet on Sunday at four by the pond.',
       'На пикник ещё могу взять чай. Встречаемся в воскресенье в четыре у пруда.'),
   ];
+  if (process.argv.includes('--older')) {
+    messages.unshift(
+      tr('I booked the rowing club cabin for Tuesday.', 'Я забронировал домик у лодочной станции на вторник.'),
+      ...Array.from({ length: 42 }, (_, i) => tr('I marked a rest stop on the itinerary map, number ',
+        'Отметил на карте маршрута ещё одну остановку для отдыха, номер ') + (i + 1) + '.'),
+    );
+  }
   for (const [i, userText] of messages.entries()) {
     const now = new Date(+runtime.clock() - (messages.length - i) * 7 * 3_600_000);
     const runId = 'preview_selection_' + i;
@@ -195,7 +202,7 @@ const server = createServer(async (req, res) => {
           }));
         }
         if (selectionPreview && (area === 'selection' || area === 'history')) {
-          if (input.botId !== 'bot_prime' || (area === 'selection' ? !['list', 'ask'].includes(action)
+          if (input.botId !== 'bot_prime' || (area === 'selection' ? !['list', 'expand', 'ask'].includes(action)
             : typeof input.messageId !== 'string' || Object.keys(input).length !== 3)) return error(403);
         } else if (alertPreview && area === 'initiative') {
           if (input.botId !== 'bot_prime' || !initiativePosts.has(action)) return error(403);

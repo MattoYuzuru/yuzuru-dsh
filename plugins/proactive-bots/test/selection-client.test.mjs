@@ -81,3 +81,29 @@ test('only selection answers disclose up to 20 owner excerpts with no other cont
   assert.equal(result.omitted, 1);
   assert.doesNotMatch(JSON.stringify(result), /private/);
 });
+
+test('the filter and checks survive verified expansion, but never allow 21 short messages', () => {
+  const rows = Array.from({ length: 200 }, (_, i) => ({ ...item, bytes: 94, id: 'm' + i, text: 'Чай ' + i }));
+  const base = { ...packet, items: rows.slice(0, 20), more: 180 };
+  const existing = page(base, now);
+  existing.filter = 'чай 127';
+  existing.picked.add('m2');
+  const all = { ...packet, items: rows, expanded: true, ticket: 'next' };
+  const expanded = page(all, now + 60_000, existing);
+  assert.equal(expanded.phase, 'ready');
+  assert.equal(expanded.until, existing.until);
+  assert.deepEqual([...plan(expanded).visible].map(x => x.id), ['m2', 'm127']);
+  assert.deepEqual([...expanded.picked], ['m2']);
+  expanded.filter = '';
+  assert.equal(plan(expanded).add.length, 19);
+  for (const id of plan(expanded).add) expanded.picked.add(id);
+  assert.equal(plan(expanded).add.length, 0);
+  assert.equal(plan(expanded).selected.length, 20);
+  for (const patch of [{ limitBytes: 8000 }, { expanded: false }, { ticket: 'ticket' }, { items: rows.slice(0, 20) },
+    { items: [{ ...rows[0], text: 'different' }, ...rows.slice(1)] }, { items: rows.concat({ ...item, id: 'm220' }) }]) {
+    assert.throws(() => page({ ...all, ...patch }, now, existing));
+  }
+  assert.throws(() => page(all, now));
+  assert.throws(() => page({ ...base, more: 181 }, now));
+  assert.equal(page(all, now + 600_000, existing).phase, 'expired');
+});

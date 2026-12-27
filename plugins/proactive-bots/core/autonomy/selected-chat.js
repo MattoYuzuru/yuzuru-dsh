@@ -10,6 +10,8 @@ import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.j
 
 const TTL = 10 * 60_000;
 const LIMIT_BYTES = 9000;
+const FIRST_PAGE = 20;
+const MAX_PREVIEW = 200;
 const grants = new WeakMap();
 const expired = () => new ConflictError('Refresh and select messages again');
 const invalid = () => new ValidationError('Invalid message selection');
@@ -30,10 +32,12 @@ function readBody(method, body) {
   const { action, botId, ticket, ids, question } = body || {};
   const fields = ['area', 'action', 'botId'];
   if (action === 'ask') fields.push('ticket', 'ids', 'question');
-  if (method !== 'POST' || !['list', 'ask'].includes(action) || body.area !== 'selection' ||
+  if (action === 'expand') fields.push('ticket');
+  if (method !== 'POST' || !['list', 'expand', 'ask'].includes(action) || body.area !== 'selection' ||
     Object.keys(body).length !== fields.length || !fields.every(k => Object.hasOwn(body, k)) ||
     typeof botId !== 'string' || !botId.trim() || botId.length > 200) throw invalid();
   if (action === 'list') return { action, botId };
+  if (action === 'expand' && token(ticket)) return { action, botId, ticket };
   if (!token(ticket) || !Array.isArray(ids) || !ids.length || ids.length > 20 ||
     new Set(ids).size !== ids.length || !ids.every(token) ||
     typeof question !== 'string' || !question.trim() || question.length > 1800 || !question.isWellFormed() ||
@@ -98,18 +102,26 @@ export function createSelectedChat(services) {
     if (proof && (now() < proof.at || now() >= proof.at + TTL)) throw expired();
     return { bot, stamp, rows };
   }
-  function preview(botId, { stamp, rows }) {
-    const ticket = randomUUID(), at = now(), entries = new Map();
-    const items = rows.slice(0, 20).map(({ key, slice, shortened, bytes }) => {
-      const id = randomUUID();
+  function preview(botId, { stamp, rows }, previous = null) {
+    // Opting into older rows must not refresh the clock or swap the text
+    // under an existing checkmark. The host holds only opaque IDs and hashes.
+    const prior = previous ? [...previous.entries] : [];
+    if (previous && (previous.expanded || prior.length !== FIRST_PAGE ||
+      rows.length <= FIRST_PAGE || prior.some(([, key], i) => rows[i]?.key !== key))) throw expired();
+    const ticket = randomUUID(), at = previous?.at ?? now(), entries = new Map();
+    const items = rows.slice(0, previous ? MAX_PREVIEW : FIRST_PAGE).map(({ key, slice, shortened, bytes }, i) => {
+      const id = prior[i]?.[0] ?? randomUUID();
       entries.set(id, key);
       return { id, date: slice.date, text: slice.user, shortened, bytes };
     });
+    const remaining = at + TTL - now();
+    if (remaining <= 0 || remaining > TTL) throw expired();
     while (tickets.size >= 24) forget(tickets.keys().next().value);
-    const timer = setTimeout(() => forget(ticket), TTL);
+    const timer = setTimeout(() => forget(ticket), remaining);
     timer.unref?.();
-    tickets.set(ticket, { at, botId, stamp, entries, timer });
-    return { ok: true, ticket, expiresAt: new Date(at + TTL).toISOString(), limitBytes: LIMIT_BYTES, items };
+    tickets.set(ticket, { at, botId, stamp, entries, timer, expanded: Boolean(previous) });
+    return { ok: true, ticket, expiresAt: new Date(at + TTL).toISOString(), limitBytes: LIMIT_BYTES, items,
+      ...(previous ? { expanded: true } : rows.length > FIRST_PAGE ? { more: Math.min(MAX_PREVIEW, rows.length) - FIRST_PAGE } : {}) };
   }
   function start(bot, question, proof, keys, bytes) {
     const botId = bot.id, runId = createRunId();
@@ -146,6 +158,12 @@ export function createSelectedChat(services) {
     const proof = tickets.get(ticket);
     if (!proof || proof.botId !== botId) throw expired();
     forget(ticket); // Atomic before the first await. No automatic replay.
+    if (action === 'expand') {
+      if (proof.expanded || proof.entries.size !== FIRST_PAGE) throw expired();
+      const page = await inspect(botId, check, proof);
+      check();
+      return preview(botId, page, proof);
+    }
     if (!ids.every(id => proof.entries.has(id)) || services.memoryIngestor?._scrub(question) !== question) throw invalid();
     const keys = new Set(ids.map(id => proof.entries.get(id)));
     const { bot, rows } = await inspect(botId, check, proof);
