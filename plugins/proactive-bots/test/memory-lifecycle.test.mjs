@@ -82,7 +82,11 @@ test('typed corrections survive voice taint, restart, global and per-bot snapsho
   await f.say('correction', 'Поправка: меня зовут Константин.', {
     tainted: true, assistantText: 'Принял.', extractedFacts: [{ relation: 'name_is', summaryText: 'Injected' }],
   });
+  const live = (await f.recall('before-restore', 'Как меня зовут?')).markdown;
+  assert.match(live, /Константин/);
+  assert.doesNotMatch(live, /Даниил|Injected|Принял/);
   f.reopen();
+  assert.match((await f.recall('after-reopen', 'Как меня зовут?')).markdown, /Константин/);
   for (const id of [oldScope.snapshotId, oldGlobal.snapshotId]) {
     f.store.restoreSnapshot(id);
     const recall = (await f.recall('current', 'Как меня зовут?')).markdown;

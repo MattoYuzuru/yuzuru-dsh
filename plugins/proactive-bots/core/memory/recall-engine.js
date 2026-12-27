@@ -480,8 +480,11 @@ function candidates(ingestor, requester, local, intent, now, claims) {
       // The independent lifetime of a graph fact can exceed chat retention.
       if (source?.sourceKind === 'user_chat' && source.botId === botId && source.episodicId) {
         const origin = ingestor.sqliteStore?.getBotMemoryRaw?.(source.episodicId, { botId });
+        // A trusted owner statement can be paired with an untrusted reply.
+        // Only the independently confirmed edge can survive that pairing.
         if (origin && (origin.botId !== botId || origin.sourceRunId !== source.runId
-            || propagateTaint([origin]) || (!local && (origin.syncPolicy === 'mac_only' || origin.compartment === 'CONFIDENTIAL_NDA'))
+            || (propagateTaint([origin]) && !(edge.trustTier === 'T0_USER_EXPLICIT' && origin.tags?.includes('verified_user_input')))
+            || (!local && (origin.syncPolicy === 'mac_only' || origin.compartment === 'CONFIDENTIAL_NDA'))
             || !allowedCompartments.includes(origin.compartment)
             || hasBorrowedSpeech(origin.content?.match(/^User: (.+)$/mu)?.[1]))) continue;
       }
