@@ -34,7 +34,7 @@ export async function exerciseCustomBots({ stats, mount, until, countProviderCal
       if (['cron', 'heartbeat', 'back-to-manual'].includes(mode)) {
         change(schedule, 'scheduled');
         await until(builder, 'schedule editor');
-        if (mode === 'cron') change(builder().querySelector('input[type=time]'), '08:45');
+        if (mode === 'cron') change(builder().querySelector('input[type=time]'), '08:30');
         else await click('.dots-modal .dots-rhythm-builder .dots-react-pill:nth-child(4)');
         if (mode === 'back-to-manual') {
           change(schedule, 'manual');
@@ -52,8 +52,14 @@ export async function exerciseCustomBots({ stats, mount, until, countProviderCal
         saved.set(bot.id, triggers);
         assert.equal(triggers.length, 1);
         assert.equal(triggers[0].kind, mode);
-        if (mode === 'cron') assert.equal(triggers[0].cron.expression, '45 8 * * *');
-        else assert.equal(triggers[0].heartbeat.baseIntervalMs, 7_200_000);
+        if (mode === 'cron') {
+          assert.equal(triggers[0].cron.expression, '30 8 * * *');
+          assert.equal(triggers[0].cron.exactTime, true);
+          const now = new Date('2026-03-28T05:00:00Z');
+          const fire = runtime.scheduler.computeNextFire(triggers[0], { now });
+          const clock = new Intl.DateTimeFormat('en-GB', { timeZone: triggers[0].cron.timezone, hour: '2-digit', minute: '2-digit' });
+          assert.equal(clock.format(new Date(fire)), '08:30');
+        } else assert.equal(triggers[0].heartbeat.baseIntervalMs, 7_200_000);
       } else {
         assert.equal(bot.horizon, 'H0_reactive');
         assert.deepEqual(triggers, []);

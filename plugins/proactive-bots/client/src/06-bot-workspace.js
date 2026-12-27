@@ -2770,7 +2770,9 @@
         setBusy(true);
         try {
           const triggers = !scheduled ? [] : triggerKind === 'cron'
-            ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
+            ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon,
+                cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC', exactTime: true },
+                promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
             : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
             name: name.trim(),

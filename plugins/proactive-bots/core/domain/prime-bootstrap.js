@@ -444,6 +444,8 @@ export async function createCompanionFromOnboarding(
       cron: {
         expression: cronExpr,
         timezone: String(r.timezone || tz).trim() || tz,
+        // The owner picked a displayed wall-clock time during onboarding.
+        exactTime: true,
       },
       promptTemplate,
     }));

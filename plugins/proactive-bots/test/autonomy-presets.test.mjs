@@ -93,6 +93,19 @@ test('owner time survives anti-herd scheduling and a daylight-saving boundary', 
   ]) assert.throws(() => instantiateTemplate('choice-guide', patch), ValidationError);
 });
 
+test('preset clock choices are exact while unmarked background triggers retain their spread', () => {
+  const now = new Date('2026-03-28T05:00:00Z');
+  const scheduler = new AdaptiveScheduler();
+  const [picked] = instantiateTemplate('morning-chief', { schedule: 'preset' }).triggers;
+  assert.equal(picked.cron.exactTime, true);
+  assert.equal(scheduler.computeNextFire(picked, { now }), '2026-03-28T08:23:00.000Z');
+  const [background] = instantiateTemplate('morning-chief', { triggers: [{
+    kind: 'cron', cron: { expression: '30 8 * * *', timezone: 'UTC' }, promptTemplate: 'Check for updates.',
+  }] }).triggers;
+  assert.equal(background.cron.exactTime, undefined);
+  assert.match(scheduler.computeNextFire(background, { now }), /^2026-03-28T08:(?:3[1-9]|4\d|5[0-8]):00\.000Z$/);
+});
+
 test('all ten preset previews match the saved Markdown regardless of response language', () => {
   for (const item of listBotTemplates()) {
     for (const instructionLanguage of ['ru', 'en']) {

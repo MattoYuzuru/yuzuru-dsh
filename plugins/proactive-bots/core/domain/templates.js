@@ -52,7 +52,7 @@ function preset({ id, name, description, outcome, setup, example, suggestion, ic
     triggers: !schedule ? [] : schedule === 'heartbeat' ? [{
       ...trigger, kind: 'heartbeat',
       heartbeat: { baseIntervalMs: 900_000, minIntervalMs: 300_000, maxIntervalMs: 3_600_000, adaptiveSlowdownAfterNoAction: 4 },
-    }] : [{ ...trigger, kind: 'cron', cron: { expression: schedule, timezone: 'UTC' } }],
+    }] : [{ ...trigger, kind: 'cron', cron: { expression: schedule, timezone: 'UTC', exactTime: true } }],
     modelRouting: { tier, billingPolicy: 'subscription_first' },
     capabilities: {},
     governance: {
