@@ -17,10 +17,13 @@ const commands = new Map([
   ['стоп', 'stop'], ['stop', 'stop'],
 ]);
 
-const wake = text => typeof text === 'string' && /^\s*(?:deep[\s-]*dive|дип[\s-]*дайв)/iu.test(text);
+// The Russian recognizer can transcribe the name as «Дибдев». Only
+// intercept the common noun «Практика» for a complete navigation command.
+const wake = text => typeof text === 'string' && (/^\s*(?:deep[\s-]*dive|дип[\s-]*дайв|дибдев)/iu.test(text)
+  || (/^\s*практика/iu.test(text) && !!command(text)));
 function command(text) {
   if (typeof text !== 'string' || text.length > 90) return;
-  const match = /^(?:deep[ -]?dive|дип[ -]?дайв)[,.:!]? +([a-zа-яё ]+?)[.!?]*$/u.exec(
+  const match = /^(?:deep[ -]?dive|дип[ -]?дайв|дибдев|практика)[,.:!]? +([a-zа-яё ]+?)[.!?]*$/u.exec(
     text.toLowerCase().trim().replace(/ +/gu, ' '));
   return match && commands.get(match[1]);
 }
@@ -189,7 +192,7 @@ export function createPractice({ services, learning, active, native, supported, 
           if (!view) return say('Practice stopped.', 'Практика остановлена.');
           if (current !== s || !voiceAllowed(s) || signal?.aborted || view.version !== s.version) return { aborted:true };
           if (!action) return say('Say DeepDive, then next, back, pause, resume, hint, which step or stop.',
-            'После слова Дипдайв скажите дальше, назад, пауза, продолжить, подсказка, какой шаг или стоп.');
+            'После слова «Практика» скажите дальше, назад, пауза, продолжить, подсказка, какой шаг или стоп.');
           if (view.phase === 'paused') return say('Practice paused.', 'Практика на паузе.');
           if (view.phase !== 'active') return say('Preparing the panel.', 'Готовлю панель.');
           if (action === 'hint') return { text:view.hint };

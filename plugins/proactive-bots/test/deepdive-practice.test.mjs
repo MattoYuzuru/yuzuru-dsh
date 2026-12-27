@@ -135,7 +135,8 @@ test('voice requires a linked live call, an explicit prefix and exact commands; 
   assert.strictEqual(link, dive.practiceVoice({ botId, callId }));
   assert.equal(dive.practiceVoice({ botId:'bot_other', callId }), null);
   assert.equal(dive.practiceVoice({ botId, callId:'call_other' }), null);
-  for (const text of ['дальше', 'что дальше?', 'скажи дипдайв дальше', 'next step']) {
+  for (const text of ['дальше', 'что дальше?', 'скажи дипдайв дальше', 'next step', 'Практика',
+    'Практика, что дальше?', 'Практика, дальше будет сложнее.', 'Моя практика, назад']) {
     assert.equal(link.matches(text), false);
     assert.equal((await answer(text)).aborted, true);
   }
@@ -144,6 +145,13 @@ test('voice requires a linked live call, an explicit prefix and exact commands; 
     assert.match((await answer(text)).text, /После слова/);
   }
   assert.equal((await status()).step, 1);
+  for (const prefix of ['Дибдев, ', 'Практика, ', 'Дип дайв. ', 'Дип-дайв, ']) {
+    for (const action of ['дальше','назад','какой шаг','подсказка','пауза','продолжить','стоп']) {
+      assert.equal(link.matches(prefix + action + '.'), true);
+    }
+    assert.equal((await answer(prefix + 'Следующий шаг.')).text, 'Шаг 2 из 3.');
+    assert.equal((await answer(prefix + 'предыдущий шаг')).text, 'Шаг 1 из 3.');
+  }
   assert.equal((await answer('Дип Дайв, какой шаг?')).text, 'Шаг 1 из 3.');
   assert.equal((await answer('DeepDive, next.')).text, 'Шаг 2 из 3.');
   assert.equal((await answer('дипдайв пауза')).text, 'Практика на паузе.');
