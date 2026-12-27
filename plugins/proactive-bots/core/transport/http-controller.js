@@ -587,6 +587,7 @@ export class ProactiveBotsHttpController {
       }
       if (action === 'steer_lane' && this.services.laneManager) {
         return jsonOk(await this.services.laneManager.steer({
+          ownerInput: true,
           botId: body.botId ?? null,
           groupId: body.groupId ?? null,
           laneId: body.laneId ?? null,
@@ -1809,7 +1810,7 @@ export class ProactiveBotsHttpController {
           : await resolvePrimaryCompanionBot(this.services.repository).catch(() => null);
         if (!bot) throw new ValidationError('Bot not found for lane launch');
         const res = await lm.launchGroup({
-          bot,
+          bot, ownerInput: true, ownerLanes: true,
           originalPrompt: String(body.originalPrompt ?? body.objective ?? ''),
           ackText: body.ackText ?? '',
           lanes: Array.isArray(body.lanes) ? body.lanes : [],
@@ -1828,6 +1829,7 @@ export class ProactiveBotsHttpController {
       if (action === 'steer') {
         const steerBotId = body.botId ?? (await resolvePrimaryCompanionBot(this.services.repository).catch(() => null))?.id ?? null;
         return jsonOk(await lm.steer({
+          ownerInput: true,
           botId: body.botId ?? null,
           groupId: body.groupId ?? null,
           laneId: body.laneId ?? null,
@@ -1845,6 +1847,7 @@ export class ProactiveBotsHttpController {
       }
       if (action === 'add_lane') {
         return jsonOk(await lm.addLane({
+          ownerInput: true,
           botId: body.botId ?? null,
           groupId: body.groupId ?? null,
           title: body.title,

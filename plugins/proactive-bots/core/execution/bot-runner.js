@@ -1255,6 +1255,7 @@ export class BotRunner {
     tainted = false,
     priorAckText = '',
     webRequired = false,
+    webDisabled = null,
     blind = false,
     progress = null,
     attachments = [],
@@ -1447,6 +1448,7 @@ export class BotRunner {
     let runtimeTainted = Boolean(tainted || demonstration || memBlockRes?.tainted || trustedAttachments.length > 0 || historyHasUntrustedSummary);
 
     const onToolCall = (toolName, args = {}) => {
+      if (webDisabled?.() && isWebRead(toolName, args)) return { abort: true, reason: 'web_lookup_cancelled' };
       if ((effectiveReadOnly || effectiveDryRun) && isMutatingToolCall(toolName, args)) {
         return { abort: true, reason: `read_only_tool_blocked:${toolName}` };
       }
@@ -2377,6 +2379,7 @@ export class BotRunner {
             originalPrompt: withChatReply(prompt, replyTo),
             ackText: scrubbedAck,
             lanes: beat1.lanes ?? [],
+            ownerInput: Boolean(directUserRequest && trustedUserText), ownerLanes: Boolean(ownerPlan),
             attachments: trustedAttachments,
             parentRunId: runId,
             startEpoch,

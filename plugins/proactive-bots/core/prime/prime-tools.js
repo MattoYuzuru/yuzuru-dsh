@@ -1563,6 +1563,7 @@ export function createPrimeToolHandlers(services) {
         const bot = await resolveBotOrDefault(repository, { botId: args.botId });
         if (!bot) throw new NotFoundError(`Bot not found: ${args.botId ?? 'primary'}`);
         const res = await laneManager.launchGroup({
+          ownerInput: false,
           bot, signal, dryRun: Boolean(readOnly || args.dryRun),
           originalPrompt: String(args.objective ?? args.instruction ?? 'Parallel research'),
           lanes: Array.isArray(args.lanes) ? args.lanes : [],
@@ -1579,6 +1580,7 @@ export function createPrimeToolHandlers(services) {
       }
       if (action === 'steer') {
         return await laneManager.steer({
+          ownerInput: false,
           botId: args.botId ?? null,
           groupId: args.groupId ?? null,
           laneId: args.laneId ?? null,
@@ -1587,6 +1589,7 @@ export function createPrimeToolHandlers(services) {
       }
       if (action === 'add_lane') {
         return await laneManager.addLane({
+          ownerInput: false,
           botId: args.botId ?? null,
           groupId: args.groupId ?? null,
           title: args.title,
