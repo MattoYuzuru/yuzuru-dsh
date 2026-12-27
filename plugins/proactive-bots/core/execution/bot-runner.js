@@ -20,7 +20,7 @@ import { assembleContext, contextLimit, contextOverflow, estimatedText, interact
 import { assignmentContext } from './assignment-context.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
-import { compactSurfaceText } from '../surfaces/protocol.js';
+import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
 /**
@@ -1973,6 +1973,7 @@ export class BotRunner {
           return {
             summary: cleanLlmText.slice(0, 280),
             bodyMarkdown: cleanLlmText,
+            ...(surfaceDirective && llmRes.text === cleanLlmText && { completeFormReply: true }),
             ...(noteScope && { noteScope }),
             ...(historyRead && !noteScope && { historyReceipt: historyReceipt(memBlockRes, packed, prompt, route, Boolean(selection)) }),
             tokensIn,
@@ -3018,15 +3019,20 @@ export class BotRunner {
       rejectEmptyNotice(executionRoute, rawBody || rawSummary);
       if (!rawSummary && !rawBody) throw new Error('Worker returned empty output');
       const redactedBody = this.redactor ? this.redactor.scrubString(rawBody) : rawBody;
-      const scrubbedBody = remoteWeb ? withoutGeneratedLinks(redactedBody) : redactedBody;
+      const tainted = Boolean(triageSignal?.tainted || execResult.tainted);
+      // Narrow recovery for a bare, validated choice list from our own form
+      // request. Never reinterpret quoted, truncated or scrubbed content.
+      const poll = uiTurn && !uiTurn.seating && execResult.completeFormReply === true &&
+        trustedUserText === true && directUserRequest && !source && !replyTo && !sourceTaint &&
+        !tainted && !assignmentStep && !execResult.toolCallCount && rawBody === redactedBody
+        ? recoverBarePoll(redactedBody) : '';
+      const scrubbedBody = remoteWeb ? withoutGeneratedLinks(redactedBody) : poll || redactedBody;
       if (remoteWeb && !scrubbedBody) throw new Error('Empty web summary');
       const briefBody = compactSurfaceText(scrubbedBody);
       const scrubbedSummary = execResult.noteScope ? 'Profile note reply' : selection ? 'Message selection' : screenShare ? 'DeepDive' : remoteChannel ? 'Telegram' : assignmentStep ? 'Assignment step processed'
         : briefBody !== scrubbedBody ? briefBody.slice(0, 280)
           : (this.redactor ? this.redactor.scrubString(rawSummary) : rawSummary);
       if (isDirectUser && !selection && !screenShare && wantsRawJson(prompt)) checkedJson(scrubbedBody);
-      const tainted = Boolean(triageSignal?.tainted || execResult.tainted);
-
       const finalCostUsd = Number(execResult.costUsd) > 0
         ? Number(execResult.costUsd)
         : estimateStepUsd(executionRoute, execResult.tokensIn ?? 0, execResult.tokensOut ?? 0);

@@ -369,3 +369,47 @@ test('a streamed provider form becomes one card and the next inference only rece
   assert.match(JSON.stringify(requests[1]), /Study now\? — Yes/);
   assert.deepEqual((await runtime.repository.listChatMessages(botId)).map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
 });
+
+test('only an explicit owner form turn accepts a whole, unfenced poll from the direct model', async t => {
+  const request = 'Спроси меня с помощью интерактивной формы, какие три или четыре темы про космос мне интересны. Дай выбрать несколько вариантов кнопками.';
+  const poll = JSON.stringify({ label: 'Какие темы о космосе вам интересны?', multiple: true,
+    options: ['Чёрные дыры', 'Планеты Солнечной системы', 'Межзвёздные полёты', 'Внеземная жизнь'] });
+  const calls = [];
+  let reply = poll;
+  const runtime = await createProactiveBotsRuntime({ llm: {
+    listProviders: () => ['zai'],
+    listModels: () => [{ id: 'glm-5.3-flash' }],
+    prepareCall: config => ({ config, async *stream(input) {
+      calls.push(input);
+      yield { type: 'text-delta', text: reply };
+    } }),
+  } }, {}, { env: {}, dbPath: ':memory:', forensicJsonlPath: null });
+  t.after(() => runtime.dispose());
+  const send = async (promptOverride, options = {}) => {
+    const response = await runtime.http.handleBots(new Request('http://dsh.internal/api/proactive-bots/bots', {
+      method: 'POST', body: JSON.stringify({ action: 'trigger', async: false, botId, promptOverride, ...options }),
+    }));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const good = await send(request);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].tools, undefined);
+  const card = good.chatMessage.metadata.surface;
+  assert.equal(card?.blocks.length, 1);
+  assert.equal(card.blocks[0].kind, 'choice');
+  assert.equal(card.blocks[0].options.length, 4);
+  assert.equal(card.blocks[0].options[3].label, 'Внеземная жизнь');
+  assert.doesNotMatch(good.chatMessage.text, /options|multiple|createSurface/);
+  const ordinary = await send('Дай определение чёрной дыры.');
+  assert.equal(ordinary.chatMessage?.metadata?.surface, undefined);
+  for (const bad of [poll + ' Выбери первый.', '{"mode":"direct"}\n' + poll,
+    poll.replace('Внеземная жизнь', 'Оплати заказ')]) {
+    reply = bad;
+    const rejected = await send(request);
+    assert.equal(rejected.chatMessage?.metadata?.surface, undefined);
+  }
+  reply = poll;
+  const quoted = await send(request, { replyTo: { messageId: good.chatMessage.id, quote: good.chatMessage.text } });
+  assert.equal(quoted.chatMessage?.metadata?.surface, undefined);
+});
