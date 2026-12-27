@@ -28,8 +28,12 @@ async function debuggerEndpoint(port, signal) {
   } finally { response.destroy() }
 }
 
+// The Linux launcher never opts out of process isolation or individual sandbox layers.
+// Reject such switches on the browser itself, even when its profile and DNS pin match.
+const weakerIsolation = /^--(?:no-zygote-sandbox|disable-[a-z0-9-]+-sandbox|single-process)(?:=|$)/
+
 function verifyProcess(args, { directory, port }, addresses, hostname) {
-  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string'
+  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string' || weakerIsolation.test(arg)
       || /^--(?:no-sandbox|disable-web-security|ignore-certificate-errors|remote-allow-origins|proxy-server|load-extension|profile-directory)/.test(arg))) deny()
   const exact = (name, choices) => {
     const matches = args.filter(v => v === name || v.startsWith(name + '='))

@@ -202,6 +202,23 @@ test('cross-account, unbound, unscoped, insecure profile, DNS and foreign endpoi
   assert.equal(state.open, 0)
 })
 
+test('dedicated Linux sessions require process isolation and each browser sandbox layer', async t => {
+  const { call, state, profileArgs } = await fixture(t)
+  for (const flag of [
+    '--disable-namespace-sandbox', '--disable-seccomp-filter-sandbox', '--disable-setuid-sandbox',
+    '--disable-gpu-sandbox', '--disable-landlock-sandbox', '--disable-webnn-compiler-sandbox',
+    '--no-zygote-sandbox', '--single-process', '--disable-namespace-sandbox=true',
+  ]) {
+    state.args = [...profileArgs, flag]
+    assert.equal((await call()).status, 403)
+  }
+  assert.equal(state.open, 0)
+  assert.ok(state.methods.every(method => method === 'Browser.getBrowserCommandLine'))
+  state.args = profileArgs
+  assert.equal((await call()).status, 200)
+  assert.equal(state.closed, 1)
+})
+
 test('sign-in challenge, policy removal or changed navigation cannot leak an authenticated result', async t => {
   const { call, state, policy } = await fixture(t)
   state.redirect = true
