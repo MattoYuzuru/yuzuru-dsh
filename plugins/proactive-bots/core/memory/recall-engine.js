@@ -363,7 +363,7 @@ function evidence(item, intent, summaryDay = null) {
   const score = matches.length * 10 + Number(attribute) * 4 + Number(intent.history && episode) * 3
     + Number(item.trustTier === 'T0_USER_EXPLICIT') * 2 + Number(graph) + Number(item.pinned) * 0.5
     - Number(tainted) * 4 - Number(mixedQuestion);
-  const label = graph ? item.relation : layer;
+  const label = graph ? item.relation : item.profileNote ? 'Saved profile note' : layer;
   const source = summaryDay ? 'nrem_summary' : item.provenance?.sourceKind ?? (episode && tags[0]);
   // Denote the UTC instant near day boundaries rather than presenting it as
   // the user's local date. Compacted summaries carry day-level provenance.
@@ -475,8 +475,9 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
           if (row) rows.set(item.id + ':' + index, row);
         }
       } else if (!summariesOnly) {
-        const row = evidence(item, intent);
-        if (row && personalNotesOnly && item.compartment === 'PERSONAL_PRIVATE') {
+        const profileNote = personalNotesOnly && item.compartment === 'PERSONAL_PRIVATE';
+        const row = evidence({ ...item, profileNote }, intent);
+        if (row && profileNote) {
           row.privateNote = sha256Hex([item.id, item.createdAt, item.updatedAt,
             item.title, item.content, item.syncPolicy, item.pinned]);
         }
@@ -668,7 +669,10 @@ export async function buildRecallBlock(ingestor, {
   // A prior answer can carry the note verbatim. It may follow its evidence
   // only if this turn independently selected the same notes under the same grant.
   const bound = used.map(row => row.privateNote).filter(Boolean).sort();
-  if (bound.length) result.noteScope = sha256Hex(['dots:note:v1', bot.id, bot.createdAt, bot.ownMemoryGrant, bound]);
+  if (bound.length) {
+    result.noteScope = sha256Hex(['dots:note:v1', bot.id, bot.createdAt, bot.ownMemoryGrant, bound]);
+    result.profileNotesOnly = bound.length === used.length;
+  }
   if (historyOnly && intent?.explicitSearch) {
     result.historySlices = used.map((row, i) => historySlice(row, rankedRecallLines[i]));
   }

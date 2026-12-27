@@ -276,7 +276,10 @@ for (const twoBeat of [false, true]) {
   ]) test('repeat can reuse the last valid exchange (twoBeat=' + twoBeat + '), ' + prompt, async t => {
     const { ask, revoke, current, runtime, botId } = await echoNotes(t, twoBeat);
     await ask();
-    assert.match(await ask(prompt), /Ответ из записи Клевер/);
+    const repeated = await ask(prompt);
+    assert.match(repeated, /Ответ из записи Клевер/);
+    assert.match(repeated, /Команда по геометрии называется Клевер/);
+    assert.match(repeated, /Saved profile note/);
     const reply = (await runtime.repository.listChatMessages(botId)).at(-1);
     assert.equal(reply.metadata.source, 'profile_note');
     await revoke(await current());
