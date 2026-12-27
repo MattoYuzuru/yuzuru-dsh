@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ByteLengthQueuingStrategy, ReadableStream } from 'node:stream/web';
 
 /**
@@ -11,6 +12,7 @@ export const OPENAI_SPEECH_VOICES = Object.freeze([
   'marin', 'cedar', 'coral', 'alloy', 'ash', 'ballad', 'echo', 'sage', 'shimmer', 'verse',
 ]);
 
+export const OPENAI_SPEECH_ENGINE = 'openai-' + OPENAI_SPEECH_MODEL;
 const URL = `wss://api.openai.com/v1/realtime?model=${OPENAI_SPEECH_MODEL}`;
 const RATE = 24000;
 const MAX_PENDING_BYTES = RATE * 2 * 30;
@@ -41,39 +43,69 @@ function cancelled() {
   return new DOMException('Speech cancelled', 'AbortError');
 }
 
-export async function* streamOpenAiSpeech({
-  apiKey, engineId, text, voice, speed = 1, signal, timeoutMs = 30000,
-  webSocketImpl: Socket = globalThis.WebSocket,
-}) {
+// A capability held only by its call's router. Never expose the socket,
+// credentials or speech events on a serializable object or a shared provider.
+const prepared = new WeakMap();
+const credentialTag = key => createHash('sha256').update(key).digest('hex');
+const rateFor = speed => Number.isFinite(speed) ? Math.min(1.5, Math.max(0.25, speed)) : 1;
+
+function validate(apiKey, voice, signal) {
   if (signal?.aborted) throw cancelled();
-  if (typeof text !== 'string' || !text.trim()) return;
   if (!OPENAI_SPEECH_VOICES.includes(voice)) throw failure('unsupported voice');
   if (typeof apiKey !== 'string' || !apiKey || /\s/.test(apiKey)) throw failure('invalid credential');
-  const rate = Number.isFinite(speed) ? Math.min(1.5, Math.max(0.25, speed)) : 1;
+}
 
-  let socket;
+function openSocket(Socket, apiKey) {
   try {
     // Node's built-in WebSocket supports Undici WebSocketInit headers. Never
     // place the project key in a URL, message, or negotiated subprotocol.
-    socket = new Socket(URL, { headers: { Authorization: `Bearer ${apiKey}` } });
+    return new Socket(URL, { headers: { Authorization: `Bearer ${apiKey}` } });
   } catch {
     throw failure('could not start WebSocket');
   }
+}
 
+// Opening a WebSocket and configuring audio must never itself request a
+// response. A prepared connection owns no text, queue or playback state.
+export function prepareOpenAiSpeech({
+  apiKey, engineId, callId, voice, speed = 1, signal, timeoutMs = 12000,
+  webSocketImpl: Socket = globalThis.WebSocket,
+}) {
+  validate(apiKey, voice, signal);
+  if (engineId !== OPENAI_SPEECH_ENGINE || typeof callId !== 'string' || !callId.trim() || !signal) {
+    throw failure('active call required');
+  }
+  const rate = rateFor(speed);
+  const started = performance.now();
+  const session = openSession(openSocket(Socket, apiKey), { voice, rate, started, signal });
+  const deadlineMs = timeoutMs > 0 && timeoutMs < 12000 ? timeoutMs : 12000;
+  session.deadline(deadlineMs);
+  const handle = Object.freeze({ ready: session.ready, done: session.done, close: session.close,
+    get active() { return session.active; } });
+  prepared.set(handle, { session, key: credentialTag(apiKey), engineId, callId, voice, rate, Socket, signal });
+  session.done.then(() => prepared.delete(handle));
+  return handle;
+}
+
+function openSession(socket, { voice, rate, started, signal }) {
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
+  const ready = Promise.withResolvers();
+  const done = Promise.withResolvers();
   let output;
-  const pcm = new ReadableStream({
-    start(controller) { output = controller; },
-  }, new ByteLengthQueuingStrategy({ highWaterMark: MAX_PENDING_BYTES }));
-
+  let request;
+  let withdrawn = false;
+  let opened, configured, submitted, firstPcm;
   let state = 'connecting';
   let responseId;
   let received = false;
   let carry = null;
+  let timeout;
   const send = event => socket.send(JSON.stringify(event));
-  const timeout = setTimeout(() => stop(failure('timed out', 'TTS_TIMEOUT')),
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000);
+  function deadline(ms) {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => stop(failure('timed out', 'TTS_TIMEOUT')), ms);
+  }
 
   function stop(error) {
     if (state === 'closed') return;
@@ -84,8 +116,12 @@ export async function* streamOpenAiSpeech({
       try { send({ type: 'response.cancel', response_id: responseId }); } catch { /* disconnected */ }
     }
     try { socket.close(); } catch { /* disconnected */ }
-    if (error) output.error(error);
-    else output.close();
+    ready.resolve(false);
+    done.resolve();
+    request = null;
+    if (error) output?.error(error);
+    else output?.close();
+    output = null;
   }
 
   function acceptAudio(delta) {
@@ -99,6 +135,7 @@ export async function* streamOpenAiSpeech({
     const frame = chunk.subarray(0, chunk.length - chunk.length % 2);
     if (frame.length > output.desiredSize) return stop(failure('audio buffer exceeded'));
     if (frame.length) {
+      if (!received) firstPcm = performance.now();
       received = true;
       output.enqueue(frame);
     }
@@ -109,6 +146,7 @@ export async function* streamOpenAiSpeech({
   function matchesOutput(config) {
     const output = config?.audio?.output;
     return (output?.voice == null || output.voice === voice)
+      && (output?.speed == null || output.speed === rate)
       && (output?.format?.type == null || output.format.type === 'audio/pcm')
       && (output?.format?.rate == null || output.format.rate === RATE);
   }
@@ -120,17 +158,10 @@ export async function* streamOpenAiSpeech({
         case 'session.updated':
           if (state !== 'configuring') return stop(failure('unexpected session update'));
           if (!matchesOutput(data.session)) return stop(failure('unexpected audio configuration'));
-          state = 'requested';
-          send({
-            type: 'response.create',
-            response: {
-              conversation: 'none',
-              input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
-              instructions: READ_ONLY,
-              output_modalities: ['audio'],
-              tools: [], tool_choice: 'none',
-            },
-          });
+          configured = performance.now();
+          state = 'ready';
+          ready.resolve(true);
+          request?.();
           break;
         case 'response.created':
           if (state !== 'requested' || typeof data.response?.id !== 'string' || !data.response.id) {
@@ -166,6 +197,43 @@ export async function* streamOpenAiSpeech({
     }
   }
 
+  function attach({ text, signal: speechSignal, timeoutMs, reasoningEffort, authorize }) {
+    if (state === 'closed') throw failure('prepared session unavailable');
+    deadline(Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000);
+    const pcm = new ReadableStream({
+      start(controller) { output = controller; },
+    }, new ByteLengthQueuingStrategy({ highWaterMark: MAX_PENDING_BYTES }));
+    if (speechSignal !== signal) speechSignal?.addEventListener('abort', () => stop(cancelled()), options);
+    const submit = allowed => {
+      if (state !== 'ready') return;
+      if (allowed !== true || signal?.aborted || speechSignal?.aborted) return stop(cancelled());
+      state = 'requested';
+      submitted = performance.now();
+      try {
+        send({
+          type: 'response.create',
+          response: {
+            conversation: 'none',
+            input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
+            instructions: READ_ONLY,
+            output_modalities: ['audio'],
+            tools: [], tool_choice: 'none',
+            ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+          },
+        });
+      } catch {
+        stop(failure('request failed'));
+      }
+    };
+    request = () => {
+      request = null;
+      if (!authorize) return submit(true);
+      Promise.resolve().then(() => authorize()).then(submit, () => stop(cancelled()));
+    };
+    if (state === 'ready') request();
+    return pcm;
+  }
+
   try {
     signal?.addEventListener('abort', () => stop(cancelled()), options);
     socket.addEventListener('error', () => stop(failure('connection failed')), options);
@@ -173,6 +241,7 @@ export async function* streamOpenAiSpeech({
     socket.addEventListener('message', onMessage, options);
     socket.addEventListener('open', () => {
       state = 'configuring';
+      opened = performance.now();
       try {
         send({
           type: 'session.update',
@@ -188,10 +257,64 @@ export async function* streamOpenAiSpeech({
         stop(failure('configuration failed'));
       }
     }, { ...options, once: true });
+  } catch {
+    stop(failure('configuration failed'));
+    throw failure('configuration failed');
+  }
 
+  return {
+    attach, deadline, ready: ready.promise, done: done.promise,
+    close() { withdrawn = true; stop(cancelled()); },
+    get withdrawn() { return withdrawn; },
+    get active() { return state !== 'closed'; },
+    timings(textReady, wasPrepared) {
+      return {
+        prepared: wasPrepared, configuredBeforeText: configured <= textReady,
+        openMs: Math.round(opened - started), configureMs: Math.round(configured - opened),
+        waitForReadyMs: Math.round(Math.max(0, configured - textReady)),
+        authorizationMs: Math.round(submitted - Math.max(configured, textReady)),
+        generationMs: Math.round(firstPcm - submitted), firstPcmMs: Math.round(firstPcm - textReady),
+      };
+    },
+  };
+}
+
+export async function* streamOpenAiSpeech({
+  apiKey, engineId, callId, text, voice, speed = 1, signal, timeoutMs = 30000,
+  webSocketImpl: Socket = globalThis.WebSocket, warm, reasoningEffort, authorize, onTiming,
+  textReady = performance.now(),
+}) {
+  const slot = warm && prepared.get(warm);
+  if (warm) {
+    if (!slot) throw failure('invalid or consumed preparation');
+    prepared.delete(warm);
+  }
+  let session = slot?.session;
+  try {
+    if (signal?.aborted) throw cancelled();
+    if (typeof text !== 'string' || !text.trim()) return;
+    validate(apiKey, voice, signal);
+    const rate = rateFor(speed);
+    if (slot && (slot.key !== credentialTag(apiKey) || slot.callId !== callId || slot.voice !== voice ||
+      slot.rate !== rate || slot.engineId !== engineId || slot.Socket !== Socket)) {
+      throw failure('prepared session does not match');
+    }
+    if (reasoningEffort !== undefined && !['minimal', 'low'].includes(reasoningEffort)) {
+      throw failure('invalid reasoning effort');
+    }
+    if (!session) {
+      const started = performance.now();
+      session = openSession(openSocket(Socket, apiKey), { voice, rate, started, signal });
+    }
+    const pcm = session.attach({ text, signal, timeoutMs, reasoningEffort, authorize });
     let chunkIndex = 0;
     for await (const frame of pcm) {
-      if (signal?.aborted) throw cancelled();
+      // Even if response.done beat a slow consumer, explicit cancellation
+      // invalidates any remaining PCM that is buffered on this host.
+      if (signal?.aborted || slot?.signal.aborted || session.withdrawn) throw cancelled();
+      if (!chunkIndex && typeof onTiming === 'function') {
+        try { onTiming(session.timings(textReady, Boolean(slot))); } catch { /* diagnostics only */ }
+      }
       yield {
         audioBase64: frame.toString('base64'), format: 'pcm16', sampleRate: RATE, channels: 1,
         chunkIndex: chunkIndex++, durationMs: Math.max(1, Math.round(frame.length * 1000 / (RATE * 2))),
@@ -199,6 +322,6 @@ export async function* streamOpenAiSpeech({
       };
     }
   } finally {
-    stop(cancelled());
+    session?.close();
   }
 }

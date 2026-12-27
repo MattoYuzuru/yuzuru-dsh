@@ -36,6 +36,7 @@ import { DualBrainOrchestrator, isExplicitCancelIntent } from './dual-brain-orch
 import { RamGuard } from './ram-guard.js';
 import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
+import { OPENAI_SPEECH_ENGINE } from './tts/openai-speech.js';
 import { TtsRouter } from './tts/tts-router.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { answerWindow, stopWindow, windowControl } from './window-session.js';
@@ -83,6 +84,7 @@ async function transcribeAudio(localVoice, request, session) {
 }
 
 function pauseCapture(session) {
+  session.ttsRouter.discardPreparation?.(session.callId);
   stopWindow(session, 'paused');
   session.inputEpoch++;
   session.speechUntil = 0;
@@ -743,6 +745,7 @@ export class CallSessionManager {
     session.ttsBlocked = !ramCheck.allowed && !ttsRouter.failedEngines;
 
     this._setState(session, CALL_STATES.LISTENING);
+    if (!session.ttsUnavailable) this._prepareRealtime(session);
 
     const snapshot = this._publicSessionState(session);
     this._emit('call.started', {
@@ -766,6 +769,40 @@ export class CallSessionManager {
     if (saved && session.voiceEpoch === epoch && saved.voiceConfig?.ttsEngineId === engineId && saved.voiceConfig?.voice === voice) session.bot = saved;
   }
 
+  _prepareRealtime(session, turnId = null, turnSignal) {
+    if (session.ttsConfig.activeEngineId !== OPENAI_SPEECH_ENGINE || session.liveWindow || session.held ||
+        session.chatMode || session.muted || session.voiceSwitching || (turnId && session.quietTurn === turnId)) return;
+    const epoch = session.voiceEpoch;
+    const signals = [session.playbackAbort.signal, session.abortController.signal];
+    if (turnSignal) signals.push(turnSignal);
+    void session.ttsRouter.prepareRealtime?.({
+      callId: session.callId, turnId, signal: AbortSignal.any(signals),
+      authorize: () => this._realtimeAllowed(session, turnId, epoch),
+    });
+  }
+
+  // Re-read policy at both ends of a speculative handshake. A voice epoch,
+  // paused Dot, handoff or a newly local-only fleet must revoke permission
+  // before the approved clause can leave the host.
+  async _realtimeAllowed(session, turnId, epoch) {
+    const allowed = () => this._isCallActive(session) && session.voiceEpoch === epoch &&
+      !session.held && !session.chatMode && !session.ttsBlocked && (!turnId || session.quietTurn !== turnId) &&
+      session.ttsConfig.activeEngineId === OPENAI_SPEECH_ENGINE && !session.ttsRouter.localOnly &&
+      session.routingPolicy.billingPolicy !== 'free_only';
+    if (!allowed()) return false;
+    try {
+      this._assertRunning(session.botId);
+      const [settings, bot] = await optionalWithin(() => Promise.all([
+        this.repository?.getSettings ? this.repository.getSettings() : session.fleetLimits,
+        this.repository?.getBot ? this.repository.getBot(session.botId) : session.bot,
+      ]), 900, []);
+      this._assertRunning(session.botId);
+      return Boolean(allowed() && settings && !settings.globalPaused && bot?.id === session.botId &&
+        !['paused', 'archived'].includes(bot.status) &&
+        applyFleetLimits(bot.modelRouting, settings).billingPolicy !== 'free_only');
+    } catch { return false; }
+  }
+
   /**
    * Stream audio chunks for a single clause to the renderer via `call.tts.chunk`.
    * Passes per-session TTS engine/voice and notifies UI immediately if a runtime fallback activates!
@@ -786,6 +823,9 @@ export class CallSessionManager {
     const chunks = session.ttsRouter.synthesizeClause({
       text,
       engineId: reqEngineId,
+      ...(reqEngineId === OPENAI_SPEECH_ENGINE ? {
+        authorizeRealtime: () => this._realtimeAllowed(session, turnId, epoch),
+      } : {}),
       voice: reqVoice,
       style: reqStyle,
       speed: reqSpeed,
@@ -1461,6 +1501,7 @@ export class CallSessionManager {
       });
     };
 
+    if (!reviewedExcerpt) this._prepareRealtime(session, finalTurnId, fastAc.signal);
     const fastResult = await this.orchestrator.runFastTurn({
       callId,
       turnId: finalTurnId,
@@ -1564,6 +1605,7 @@ export class CallSessionManager {
     if (!fastResult.failed && !fastResult.aborted) startDeep(fastResult.spokenText);
 
     await ttsChain;
+    session.ttsRouter.discardPreparation?.(callId, finalTurnId);
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
     }
@@ -2017,6 +2059,9 @@ export class CallSessionManager {
     if (action !== 'hangup' && !this._isCallActive(session)) {
       throw new ValidationError('Call has ended');
     }
+    if (['window_start','share_context','switch_voice','switch_brain','retry_local_voice'].includes(action)) {
+      session.ttsRouter.discardPreparation?.(callId);
+    }
     if (['window_options','window_start','window_status','window_stop'].includes(action)) {
       return windowControl(this, session, action, params);
     }
@@ -2028,6 +2073,11 @@ export class CallSessionManager {
         || params.seq <= session.speechSeq) return { ok: true, ignored: true };
       session.speechSeq = params.seq;
       session.lastUserActivityMs = this.clock().getTime();
+      // One reservation on the rising edge, never on a timer or transcript.
+      // Repeated onsets during a short pause adopt the same unspent session.
+      if (params.active === true && !session.ttsUnavailable && session.speechUntil <= session.lastUserActivityMs) {
+        this._prepareRealtime(session);
+      }
       session.speechUntil = params.active === true ? session.lastUserActivityMs + 32_000 : 0;
       return { ok: true };
     }
@@ -2291,10 +2341,16 @@ export class CallSessionManager {
       }
       const selection = (session.voiceSelection ?? 0) + 1;
       session.voiceSelection = selection;
-      const ramCheck = await this.ramGuard.check({
-        ttsEngineId: requestedEngineId,
-        sttModelId: session.sttModelId,
-      });
+      session.voiceSwitching = selection;
+      let ramCheck;
+      try {
+        ramCheck = await this.ramGuard.check({
+          ttsEngineId: requestedEngineId,
+          sttModelId: session.sttModelId,
+        });
+      } finally {
+        if (session.voiceSwitching === selection) session.voiceSwitching = null;
+      }
       if (!this._isCallActive(session) || session.voiceSelection !== selection) return { ok: false, stale: true };
       if (!ramCheck.allowed) {
         decision?.('blocked', previous, requestedEngineId);
@@ -2324,7 +2380,7 @@ export class CallSessionManager {
         if (params.voice !== undefined) session.ttsConfig.preferredVoice = params.voice;
         else session.ttsConfig.preferredVoice = tts.voice;
         if (params.style !== undefined) session.ttsConfig.preferredStyle = params.style;
-        if (params.speed !== undefined && Number.isFinite(params.speed)) session.ttsConfig.preferredSpeed = Number(params.speed);
+        if (params.speed !== undefined && Number.isFinite(params.speed)) session.ttsConfig.preferredSpeed = tts.speed;
         session.ttsConfig.activeEngineId = tts.engineId;
         session.ttsConfig.activeVoice = tts.voice;
         session.ttsConfig.fallbackFrom = null;

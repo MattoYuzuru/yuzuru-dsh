@@ -16,10 +16,24 @@
 import { audioEvents } from './audio-events.js';
 import { getTtsEngineMeta } from '../tts-catalog.js';
 import { resolveTtsApiKey } from '../credential-resolver.js';
-import { streamOpenAiSpeech } from '../openai-speech.js';
+import { OPENAI_SPEECH_ENGINE, prepareOpenAiSpeech, streamOpenAiSpeech } from '../openai-speech.js';
 
 const SAMPLE_RATE = 24000;
 const BYTES_PER_SAMPLE = 2; // 16-bit signed LE mono
+
+async function realtimeAllowed(check, signal) {
+  if (typeof check !== 'function' || signal?.aborted) return false;
+  const cancelled = Promise.withResolvers();
+  const stop = () => cancelled.resolve(false);
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    return await Promise.race([check(), cancelled.promise]) === true && !signal?.aborted;
+  } catch {
+    return false;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}
 
 function pcmDurationMs(byteLength, sampleRate = SAMPLE_RATE) {
   return Math.max(1, Math.round((byteLength / (sampleRate * BYTES_PER_SAMPLE)) * 1000));
@@ -200,6 +214,18 @@ export class CloudTtsProvider {
     return res;
   }
 
+  // No request text, session history, prompts or audio enters preparation.
+  // The provider is shared by routers, so it must never cache a connection.
+  async prepareRealtime({ callId, voice, speed, signal, authorize }) {
+    if (!signal || !await realtimeAllowed(authorize, signal)) return null;
+    const { apiKey } = await this._requireKey(OPENAI_SPEECH_ENGINE, signal);
+    if (!await realtimeAllowed(authorize, signal)) return null;
+    signal.throwIfAborted();
+    return prepareOpenAiSpeech({
+      engineId: OPENAI_SPEECH_ENGINE, callId, apiKey, voice, speed, signal, webSocketImpl: this.webSocketImpl,
+    });
+  }
+
   async *synthesizeStream({
     text,
     engineId,
@@ -208,27 +234,46 @@ export class CloudTtsProvider {
     style = null,
     speed = 1.0,
     signal = undefined,
+    callId, warm, prepareAuthorization, authorizeRealtime, onRealtimeTiming,
   }) {
     signal?.throwIfAborted?.();
     const cleanText = String(text ?? '').trim();
     if (!cleanText) return;
+
+    if (engineId === OPENAI_SPEECH_ENGINE) {
+      const textReady = performance.now();
+      const cancel = () => warm?.close();
+      if (warm) signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const raw = typeof voice === 'string' ? voice.trim() : '';
+        const meta = getTtsEngineMeta(engineId);
+        const exact = raw && meta.voices.find(v => v.toLowerCase() === raw.toLowerCase());
+        if (raw && !exact) throw Object.assign(new Error('Unsupported Realtime voice'), { code: 'TTS_INVALID_VOICE' });
+        if (warm && !await warm.ready) throw new Error('Realtime preparation unavailable');
+        signal?.throwIfAborted?.();
+        const check = prepareAuthorization ?? authorizeRealtime;
+        if ((warm || check) && !await realtimeAllowed(check, signal)) throw new Error('Cloud speech disabled');
+        // Always resolve the key anew. The socket's private binding is checked
+        // after configuration, including when a clause outruns the handshake.
+        const { apiKey } = await this._requireKey(engineId, signal);
+        signal?.throwIfAborted?.();
+        yield* streamOpenAiSpeech({
+          apiKey, engineId, text: cleanText, voice: exact || meta.defaultVoice, speed, signal,
+          callId, warm, authorize: authorizeRealtime ?? check, webSocketImpl: this.webSocketImpl,
+          textReady, onTiming: onRealtimeTiming, reasoningEffort: callId ? 'minimal' : undefined,
+        });
+      } finally {
+        if (warm) signal?.removeEventListener('abort', cancel);
+        cancel();
+      }
+      return;
+    }
 
     const { meta, apiKey } = await this._requireKey(engineId, signal);
     signal?.throwIfAborted?.();
     const strictVoiceEngines = new Set(['openai-gpt-4o-mini-tts', 'yandex-speechkit-v3', 'inworld-tts-2-flash']);
     const rawVoice = typeof voice === 'string' ? voice.trim() : '';
     const exactMatch = rawVoice ? (meta.voices ?? []).find(v => v.toLowerCase() === rawVoice.toLowerCase()) : null;
-    if (engineId === 'openai-gpt-realtime-2.1-mini') {
-      if (rawVoice && !exactMatch) {
-        throw Object.assign(new Error('Unsupported Realtime voice'), { code: 'TTS_INVALID_VOICE' });
-      }
-      // Keep style prompts, conversation history and all audio input off this connection.
-      yield* streamOpenAiSpeech({
-        apiKey, engineId, text: cleanText, voice: exactMatch ?? meta.defaultVoice,
-        speed, signal, webSocketImpl: this.webSocketImpl,
-      });
-      return;
-    }
     const chosenVoice = exactMatch
       || (!strictVoiceEngines.has(engineId) && rawVoice ? rawVoice : meta.defaultVoice);
 
