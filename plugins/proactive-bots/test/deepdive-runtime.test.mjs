@@ -349,3 +349,36 @@ test('discard from the native review cancels a running analysis and releases all
   await assert.rejects(pending);
   await assert.rejects(post('review', { id }), /changed/);
 });
+
+test('notes must produce a valid step before a save can erase the recording', async t => {
+  const { post, start, state } = harness(t);
+  const { handle, id } = await start();
+  handle.frame(['Export'], { marked:true });
+  const invalid = ['Find {{month', 'Find {{constructor}}', 'Find ' + '«period» '.repeat(32),
+    Array.from({ length:13 }, (_, i) => '{{slot' + i + '}}').join(' ')];
+  for (const note of invalid) await assert.rejects(post('note', { id, note }), /dive_note_template/);
+  assert.equal((await state()).count, 1);
+  handle.phase('review');
+  for (const note of invalid) {
+    await assert.rejects(post('save', { id, selected:[0], notes:[note] }), /dive_note_template/);
+    assert.equal((await post('review', { id })).events[0].kind, 'mark');
+  }
+  const saved = await post('save', { id, selected:[0], notes:['Find {{month}}'] });
+  assert.equal(saved.drafts, 1);
+  assert.equal(saved.ignored, 0);
+  assert.equal(await state(), null);
+});
+
+test('the draft cap cannot silently erase the last annotation in a reviewed selection', async t => {
+  const { post, f } = harness(t);
+  const { session:{ id } } = await post('demo');
+  const notes = Array.from({ length:13 }, (_, n) =>
+    Array.from({ length:12 }, (_, i) => '{{param' + n + '_' + i + '}}').join(' '));
+  await assert.rejects(post('save', { id, selected:[], notes }), /dive_incomplete/);
+  const { skills } = await f.handle({ method:'GET', query:new URLSearchParams({ skills:'1', botId }) });
+  assert.deepEqual(skills, []);
+  assert.equal((await post('review', { id })).events.length, 4);
+  const saved = await post('save', { id, selected:[], notes:notes.slice(0, 12) });
+  assert.equal(saved.drafts, 12);
+  assert.equal(saved.ignored, 0);
+});

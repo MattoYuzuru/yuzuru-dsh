@@ -141,12 +141,15 @@ export function createLearning(services = {}, overrides = {}) {
       });
     },
 
-    ingest({ events, source, botId, locale, signal }) {
+    ingest({ events, source, botId, locale, signal, requireAll = false }) {
       return serial(async () => {
         signal?.throwIfAborted();
         scope(botId);
         if (!await active(botId)) throw new PolicyDeniedError('Dot paused or unavailable');
         const { candidates, ignored } = inferRecording(events, source, redactor, locale);
+        // The owner review will be erased after a successful save. Do not
+        // acknowledge partial output when the selection still needs a fix.
+        if (requireAll && ignored) throw new ValidationError('dive_incomplete');
         const result = { drafts: 0, updated: 0, ignored, ids: [] };
         if (!candidates.length) return result;
         const skills = await store.load();

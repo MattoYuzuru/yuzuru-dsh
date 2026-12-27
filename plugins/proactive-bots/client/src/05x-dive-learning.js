@@ -72,13 +72,13 @@
 
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
-    function DotsDiveLearning({ store, t, botId, refreshKey, practice }) {
+    function DotsDiveLearning({ store, t, botId, refreshKey, practice, editing, setEditing }) {
       if (!botId) return h('div', { className: 'dots-hint' },
         dotsText(t, 'Choose a Dot to review skills.', 'Выберите бота для просмотра навыков.'));
-      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t, practice });
+      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t, practice, editing, setEditing });
     }
 
-    function DotsDiveLibrary({ store, t, botId, refreshKey, practice }) {
+    function DotsDiveLibrary({ store, t, botId, refreshKey, practice, editing, setEditing }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [skills, setSkills] = useState(null);
       const [selected, setSelected] = useState(null);
@@ -129,30 +129,31 @@
         return data;
       };
       const current = skills?.find(s => s.id === selected);
+      const locked = !!editing || !!practice?.active;
       const status = s => !s.approved ? tr('Draft', 'Черновик') : s.cloud
         ? tr('Approved · cloud allowed', 'Одобрен · облако разрешено')
         : tr('Approved · local only', 'Одобрен · только локально');
       return h('section', { className: 'dots-card', style: { overflowWrap: 'anywhere' } },
         h('div', { className: 'dots-card-head' },
           h('strong', { className: 'dots-card-title' }, tr('Learned skills', 'Навыки по примерам'), skills ? ' · ' + skills.length : ''),
-          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: load }, tr('Refresh', 'Обновить'))),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: load, disabled:locked }, tr('Refresh', 'Обновить'))),
         error ? h('div', { role: 'alert', className: 'dots-hint' }, error) : null,
         !skills ? (error ? null : h('div', { role: 'status' }, tr('Loading…', 'Загрузка…')))
           : !skills.length ? h('div', { className: 'dots-hint' }, tr(
             'Record a demonstration or add a step. Quoted examples become parameters. Drafts stay out of chat until approved.',
             'Покажите задачу или добавьте шаг. Примеры в кавычках станут параметрами. Черновики не попадут в чат без одобрения.'))
           : h('label', { className: 'dots-field dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
-            h('select', { ref:picker, className:'dots-select', style:{ minWidth:0, maxWidth:'100%' }, value: current?.id ?? '',
-              onChange:e => { opened.current = refreshKey; setSelected(e.target.value); } },
+            h('select', { ref:picker, className:'dots-select', style:{ minWidth:0, maxWidth:'100%' }, value: current?.id ?? '', disabled:locked,
+              onChange:e => { if (!locked) { opened.current = refreshKey; setSelected(e.target.value); } } },
               h('option', { value: '' }, tr('Select a skill…', 'Выберите навык…')),
               ...skills.map(s => h('option', { key: s.id, value: s.id },
                 (s.source === 'demo' ? tr('Demo · ', 'Демо · ') : '')
                 + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : diveSkillGuide(s, t).title) + ' · ' + status(s)
                 + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
-        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post, practice }) : null);
+        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post, practice, setEditing }) : null);
     }
 
-    function DotsDiveSkill({ skill, status, post, t, practice }) {
+    function DotsDiveSkill({ skill, status, post, t, practice, setEditing }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const v = skill.version;
       const [mode, setMode] = useState('');
@@ -163,6 +164,12 @@
       const [cloud, setCloud] = useState(false);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
+      const [confirmCancel, setConfirmCancel] = useState(false);
+      useEffect(() => {
+        if (mode !== 'edit') return;
+        setEditing?.(true);
+        return () => setEditing?.(false);
+      }, [mode, setEditing]);
       const run = async (action, extra = {}) => {
         if (busy) return;
         setBusy(true);
@@ -181,7 +188,13 @@
       };
       const btn = (label, onClick, style = '', disabled = false) => h('button',
         { type: 'button', className: 'dots-btn dots-btn-sm ' + style, onClick, disabled: busy || disabled }, label);
-      const close = btn(tr('Cancel', 'Отмена'), () => { setError(''); setTrial(null); setParams({}); setCloud(false); setEdit(v); setMode(''); });
+      const cancel = () => {
+        setError(''); setTrial(null); setParams({}); setCloud(false); setEdit(v); setMode(''); setConfirmCancel(false);
+      };
+      const close = btn(tr('Cancel', 'Отмена'), () => {
+        if (mode === 'edit' && JSON.stringify(edit) !== JSON.stringify(v)) setConfirmCancel(true);
+        else cancel();
+      });
       const hint = text => h('div', { className: 'dots-hint' }, text);
       const row = (...items) => h('div', { className: 'dots-actions' }, ...items);
       if (skill.withheld) return h(Fragment, null,
@@ -221,8 +234,8 @@
         hint([status, 'v' + v.number, skill.source === 'demo' ? tr('Demonstration', 'Демонстрация') : tr('Window', 'Окно'),
           tr('Observations ', 'Наблюдений ') + skill.observations].join(' · ')),
         mode === 'edit' ? h(Fragment, null,
-          hint(tr('Use {{name}} for a variable, up to 12 names. Saving creates a private draft and disables recall until approved again.',
-            'Подставляйте {{имя}} для переменных, до 12 имён. После сохранения бот сможет использовать навык только после нового одобрения.')),
+          hint(tr('Use {{name}} for a variable, up to 12 names. Save before leaving DeepDive. The new draft needs approval again.',
+            'Обозначайте переменные как {{имя}}, до 12 имён. Сохраните изменения перед выходом из DeepDive. Новый черновик нужно одобрить заново.')),
           input(tr('Title', 'Название'), edit.title, 100, title => setEdit({ ...edit, title })),
           input(tr('Use when', 'Когда применять'), edit.trigger, 180, trigger => setEdit({ ...edit, trigger })),
           ...edit.steps.map((s, i) => h('div', { key: i, className: 'dots-card' },
@@ -233,7 +246,12 @@
               btn(tr('Remove', 'Убрать'), () => setEdit({ ...edit, steps: edit.steps.filter((_, j) => i !== j) }), '', edit.steps.length === 1)))),
           row(btn(tr('Add step', 'Добавить шаг'), () => setEdit({ ...edit, steps: [...edit.steps, { app: '', text: '' }] }), '', edit.steps.length >= 24)),
           input(tr('Expected result', 'Ожидаемый результат'), edit.outcome, 180, outcome => setEdit({ ...edit, outcome })),
-          row(btn(tr('Save draft', 'Сохранить черновик'), () => run('edit', { template: edit }), 'dots-btn-primary', invalid), close))
+          invalid && hint(tr('Fill in the title, when to use the skill, each step and the expected result.',
+            'Заполните название, условие применения, все шаги и ожидаемый результат.')),
+          confirmCancel ? row(tr('Discard unsaved changes?', 'Отменить несохранённые правки?'),
+            btn(tr('Keep editing', 'Продолжить правку'), () => setConfirmCancel(false)),
+            btn(tr('Discard changes', 'Отменить правки'), cancel, 'dots-btn-danger'))
+            : row(btn(tr('Save draft', 'Сохранить черновик'), () => run('edit', { template: edit }), 'dots-btn-primary', invalid), close))
         : mode === 'history' ? h(Fragment, null,
           hint(tr('Up to six versions. Restoring creates an unapproved copy.', 'До шести версий. Восстановленная копия потребует одобрения.')),
           ...history.map(prior => {

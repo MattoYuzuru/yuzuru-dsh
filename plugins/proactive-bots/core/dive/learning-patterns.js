@@ -148,6 +148,17 @@ function abstractNotes(steps) {
   return steps.map(s => ({ ...s, text: s.text.replace(/\{\{[^{}]+\}\}|["«“‘„][^"«»“”‘’„{}]+["»”’“]|\b\d{1,4}[-./]\d{1,2}[-./]\d{1,4}\b|\b\d+(?:[.,]\d+)?\b/gu, hole) }));
 }
 
+// Owner-written notes must survive parameter extraction on their own.
+// Validate before acknowledging the note, while it can still be corrected.
+export function checkNoteTemplate(note, redactor) {
+  const [{ text }] = abstractNotes([{ text:note }]);
+  const params = new Set(variables(text));
+  if (!safeText(text, 300, redactor) || unsafeTemplate.test(text.replace(SLOT, '')) ||
+      params.size > 12 || [...params].some(name => reserved.has(name))) {
+    throw new ValidationError('dive_note_template');
+  }
+}
+
 // A repeated run must have distinct states and disjoint occurrences. Prefer
 // coverage first, then support, to avoid picking two copies of a shorter loop.
 function repeatedRun(steps) {

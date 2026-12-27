@@ -95,3 +95,31 @@ test('after purely local practice, hangup leaves no dummy chat message or memory
   assert.deepEqual(await h.services.repository.listChatMessages(h.botId), []);
   assert.equal((await h.services.repository.listCallRecords({ botId:h.botId })).length, 0);
 });
+
+test('voice finish releases practice for an ordinary turn and a new call with its own window', async t => {
+  const h = await setup(t);
+  await h.speak('Практика, готово.', 'early');
+  assert.equal((await h.status()).step, 1);
+  await h.speak('Практика, дальше.', 'first');
+  await h.speak('Практика, дальше.', 'second');
+  assert.match((await h.speak('Практика, дальше.', 'third')).spokenText, /Практика, готово/);
+  assert.equal((await h.status()).result, true);
+  await h.speak('Практика, готово.', 'finish');
+  assert.equal(h.dive.practiceVoice(h), null);
+  assert.equal(await h.status(), null);
+  assert.equal(h.fast.length + h.deep.length + h.calls.length, 0);
+  assert.equal(h.session.state, 'LISTENING');
+  assert.match((await h.speak('Как дела?', 'again')).spokenText, /Обычный/);
+  assert.doesNotMatch(JSON.stringify(h.fast[0].messages), /Pineapple|Reports|Практика/iu);
+  await h.manager.endCall(h.callId);
+  const { callId } = await h.manager.startCall({ botId:h.botId, language:'ru' });
+  assert.notEqual(callId, h.callId);
+  assert.equal(h.dive.practiceVoice({ botId:h.botId, callId }), null);
+  const control = (action, data) => h.manager.handleControl({ callId, action, ...data });
+  assert.ok(!(await control('window_options')).sourceBusy);
+  await control('window_start', { mode:'guide', route:'', consent:true });
+  await waitFor(async () => (await control('window_status')).visual?.phase === 'ready');
+  await control('window_stop');
+  assert.equal(h.physical.at(-1).closed, true);
+  await h.manager.endCall(callId);
+});

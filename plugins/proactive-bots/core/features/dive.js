@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { createLearning } from '../dive/learning.js';
-import { safeText } from '../dive/learning-patterns.js';
+import { checkNoteTemplate, safeText } from '../dive/learning-patterns.js';
 import { analyze, analysisRoute } from '../dive/analysis.js';
 import { createCallWindows } from '../dive/call-window.js';
 import { createPractice } from '../dive/practice.js';
@@ -51,7 +51,15 @@ export function createFeature(services = {}, overrides = {}) {
   let current = null, disposed = false;
   const windows = createCallWindows({ services, native, supported, now, active, config, privateText, local:overrides.localModel });
   const practice = createPractice({ services, learning, active, native, supported, now, config, privateText,
-    busy:() => !!current || windows.busy() });
+    checkSource(body, replace = false) {
+      if (windows.busy()) throw conflict();
+      if (!current) return;
+      // Only replace the same Dot's empty panel. A picker opened in the
+      // meantime wins even if the request carries the old idle panel ID.
+      if (current.phase !== 'idle' || current.botId !== body.botId ||
+          current.id !== body.idleId || current.events.length) throw conflict();
+      if (replace) stop(current);
+    } });
 
   function paused(id) {
     return disposed || !!(services.killSwitch?.isGlobalPaused?.() || services.killSwitch?.isBotPaused?.(id) ||
@@ -344,6 +352,7 @@ export function createFeature(services = {}, overrides = {}) {
       if (action === 'note' && (s.phase === 'recording' || s.phase === 'paused') && s.source === 'window') {
         const note = safeText(body.note, 300, services.redactor);
         if (!note || privateText(note, s.exclusions) || s.events.length >= 120) throw invalid();
+        checkNoteTemplate(note, services.redactor);
         s.events.push({ kind: 'note', atMs: now() - s.startedAt, note, labels: [], app: '' });
         s.bridge?.send({ cmd: 'note' });
         if (s.events.length >= 120) s.bridge?.send({ cmd: 'stop' });
@@ -380,12 +389,14 @@ export function createFeature(services = {}, overrides = {}) {
         for (const raw of notes) {
           const note = safeText(raw, 300, services.redactor);
           if (!note || privateText(note, s.exclusions)) throw invalid();
+          checkNoteTemplate(note, services.redactor);
           events.push({ kind: 'note', app: '', labels: [], note, atMs: now() - s.startedAt });
         }
         s.saving = true;
         try {
           const result = await learning.ingest({
             events, source: s.source === 'demo' ? 'demo' : 'window', botId: s.botId, locale: s.language, signal: bound,
+            requireAll:true,
           });
           check(s);
           if (!result.drafts && !result.updated) throw invalid();

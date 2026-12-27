@@ -15,6 +15,7 @@ const commands = new Map([
   ['назад', 'back'], ['предыдущий шаг', 'back'], ['back', 'back'], ['previous step', 'back'],
   ['пауза', 'pause'], ['pause', 'pause'], ['продолжить', 'resume'], ['resume', 'resume'],
   ['подсказка', 'hint'], ['hint', 'hint'], ['какой шаг', 'status'], ['which step', 'status'],
+  ['готово', 'finish'], ['завершить', 'finish'], ['finish', 'finish'], ['done', 'finish'],
   ['стоп', 'stop'], ['stop', 'stop'],
 ]);
 
@@ -31,7 +32,7 @@ function command(text) {
 
 // Exactly one owner-held, non-resumable session. The unguessable id is
 // returned only to the initiating component, never in the feature snapshot.
-export function createPractice({ services, learning, active, native, supported, now, config, privateText, busy }) {
+export function createPractice({ services, learning, active, native, supported, now, config, privateText, checkSource }) {
   let current = null;
   let ended = null;
   function stop(s, reason = 'stopped') {
@@ -198,18 +199,24 @@ export function createPractice({ services, learning, active, native, supported, 
         const say = (en, russian) => ({ text:ru ? russian : en });
         try {
           const view = await act(s, action || 'status', s.version, signal, true);
-          if (!view) return say('Practice stopped.', 'Практика остановлена.');
+          if (!view) return action === 'finish' ? say('Practice complete.', 'Практика завершена.')
+            : say('Practice stopped.', 'Практика остановлена.');
           if (current !== s || !voiceAllowed(s) || signal?.aborted || view.version !== s.version) return { aborted:true };
-          if (!action) return say('Say DeepDive, then next, back, pause, resume, hint, which step or stop.',
-            'После слова «Практика» скажите дальше, назад, пауза, продолжить, подсказка, какой шаг или стоп.');
+          if (!action) return say('Say DeepDive, then next, back, pause, resume, hint, which step, finish or stop.',
+            'После слова «Практика» скажите дальше, назад, пауза, продолжить, подсказка, какой шаг, готово или стоп.');
           if (view.phase === 'paused') return say('Practice paused.', 'Практика на паузе.');
           if (view.phase !== 'active') return say('Preparing the panel.', 'Готовлю панель.');
           if (action === 'hint') return { text:view.hint };
-          if (view.result) return say('Check the expected result.', 'Сверьте ожидаемый результат.');
+          if (view.result) return say('Check the result, then say “DeepDive, finish”.',
+            'Сверьте результат и скажите «Практика, готово».');
           return say('Step ' + view.step + ' of ' + view.total + '.', 'Шаг ' + view.step + ' из ' + view.total + '.');
         } catch {
-          return current === s && voiceAllowed(s) && !signal?.aborted
-            ? say('Check the practice panel.', 'Проверьте панель практики.') : { aborted:true };
+          if (current !== s || !voiceAllowed(s) || signal?.aborted) return { aborted:true };
+          if (s.phase === 'paused') return say('Say “DeepDive, resume”.', 'Скажите «Практика, продолжить».');
+          if (action === 'finish') return say('Complete the steps first.', 'Сначала пройдите все шаги.');
+          if (action === 'hint' && !s.target) return say('No window hint for this step.',
+            'Для этого шага нет подсказки по окну.');
+          return say('Check the practice panel.', 'Проверьте панель практики.');
         }
       },
     };
@@ -261,7 +268,7 @@ export function createPractice({ services, learning, active, native, supported, 
   }
   async function begin(body, signal) {
     const { botId, id, revision, params = {}, surface = 'list', callId, voiceConsent } = body;
-    if (current || busy()) throw stale();
+    if (current) throw stale();
     if (!['list','island','window'].includes(surface) || !id || !Number.isSafeInteger(revision) ||
         body.mode && body.mode !== 'local' || body.multiple || body.continuous || body.cloudConsent) throw invalid();
     if (surface !== 'list' && !supported) throw new ValidationError('dive_mac');
@@ -273,6 +280,7 @@ export function createPractice({ services, learning, active, native, supported, 
       phase:surface === 'list' ? 'active' : 'starting', index:0, version:1, reads:0, last:-Infinity, hint:'',
     };
     if (s.callId && !voiceAllowed(s)) throw denied();
+    checkSource(body);
     current = s;
     s.timer = setTimeout(() => stop(s, 'timeout'), duration);
     s.timer.unref?.();
@@ -281,6 +289,9 @@ export function createPractice({ services, learning, active, native, supported, 
       s.release = services.killSwitch?.registerActuatorRelease?.('deepdive:practice:' + s.id, () => stop(s, 'revoked'), { botId });
       const plan = await verify(s);
       signal?.throwIfAborted();
+      // Approval checks await storage. Recheck the panel before replacing
+      // it, and keep it open if either the skill or the request was stale.
+      checkSource(body, true);
       const practice = show(s, plan);
       if (s.callId) s.voice = voice(s);
       if (surface !== 'list') void launch(s);

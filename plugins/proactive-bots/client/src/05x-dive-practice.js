@@ -46,6 +46,7 @@
         try {
           const data = await post({ action:'practice.start', id:skill.id, revision:skill.revision,
             ...practice.options, surface, consent:windowMode && consent, params,
+            ...(practice.idleId ? { idleId:practice.idleId } : {}),
             ...(voice ? { voiceConsent:true, callId:voiceId } : {}) });
           if (epoch.current !== token) { release(data?.practice?.id); return; }
           if (!data?.practice?.id) throw new Error();
@@ -122,14 +123,27 @@
         practice.callId && check(tr('Use “DeepDive” commands in this call only. Other speech stays in the normal call. Spoken hints require a local voice.',
           'Принимать команды «Практика, дальше» и «Дипдайв, назад» в этом звонке. Остальные фразы идут в обычный разговор. Для озвучки подсказок нужен локальный голос.'),
           voice, checked => setVoiceId(checked ? practice.callId : null)),
-        !practice.enabled && !busy && hint(tr('Activate the Dot and close the current DeepDive session first.',
-          'Включите бота и закройте текущий сеанс DeepDive.')),
+        !practice.callId && hint(tr('For voice commands, start a call with this Dot and unmute before starting practice.',
+          'Для голосовых команд до начала практики откройте звонок с этим ботом и включите микрофон.')),
+        practice.idleId && !busy && hint(tr('Starting practice will close the empty Mac panel.',
+          'При запуске практики пустая панель Mac закроется.')),
+        !practice.enabled && !busy && hint(practice.badFilter
+          ? tr('Check the exclusions above first.', 'Сначала проверьте исключения выше.')
+          : tr('Activate the Dot and close the current DeepDive session first.',
+            'Включите бота и закройте текущий сеанс DeepDive.')),
         row(btn(windowMode ? tr('Choose one window', 'Выбрать одно окно') : tr('Start practice', 'Начать практику'), start,
           'dots-btn-primary', !practice.enabled || (windowMode && !consent)),
           btn(tr('Cancel', 'Отмена'), onClose), revoke));
       const waiting = ['starting','picking'].includes(view.phase);
       const paused = view.phase === 'paused';
       const step = tr('Step ', 'Шаг ') + view.step + ' / ' + view.total;
+      const commands = [
+        !waiting && (paused ? tr('resume', 'продолжить') : view.result ? tr('finish', 'готово') : tr('next', 'дальше')),
+        !waiting && !paused && (view.result || view.step > 1) && tr('back', 'назад'),
+        !waiting && !paused && tr('pause', 'пауза'),
+        view.canRead && !view.reading && tr('hint', 'подсказка'),
+        !waiting && tr('which step', 'какой шаг'), tr('stop', 'стоп'),
+      ].filter(Boolean);
       return h('div', { style:diveStack },
         h('div', { role:'status', style:diveStack },
           h('strong', null, waiting ? tr('Opening the panel on your Mac…', 'Открываю панель Mac…') :
@@ -146,8 +160,8 @@
             view.hint && hint(view.hint))),
         windowMode && hint(tr('Use the panel without leaving the selected window. Hint reads it once.',
           'Управляйте шагами на панели, оставаясь в выбранном окне. «Где?» прочитает его один раз.')),
-        view.voice && hint(tr('Say “DeepDive”, then next, back, pause, resume, which step, hint or stop.',
-          'Скажите «Практика» или «Дипдайв», затем «дальше», «назад», «пауза», «продолжить», «какой шаг», «подсказка» или «стоп».')),
+        view.voice && voice && hint(tr('Say “DeepDive”, then ', 'Скажите «Практика» или «Дипдайв», затем ') +
+          commands.map(word => tr('“', '«') + word + tr('”', '»')).join(', ') + '.'),
         row(!waiting && !windowMode && (paused
           ? btn(tr('Resume', 'Продолжить'), () => update('resume'), 'dots-btn-primary')
           : h(Fragment, null,

@@ -182,3 +182,29 @@ test('expired review clears a visible picture and typed notes even when polling 
   assert.ok(expired.every(el => !['img','textarea','dialog'].includes(el.type)));
   assert.ok(expired.includes('Время проверки истекло. Начните новую запись.'));
 });
+
+test('review reports note and selection limits before save, and lets the owner trim in place', async t => {
+  const events = Array.from({ length:120 }, () => ({ app:'Reports', kind:'frame', labels:['Export'] }));
+  const { render, find, click, settle } = controls(t, 'DotsDiveReview', {
+    session:{ id:'review', mode:'local', botId:'bot_fixture' },
+    store:{ api:async () => ({ events }) },
+  });
+  await settle();
+  const enter = value => find('textarea').onChange({ target:{ value } });
+  const canSave = () => !find('button','Создать локальный черновик').disabled;
+  const message = () => render().filter(s => typeof s === 'string').join(' ');
+  assert.ok(canSave());
+  enter('Дополнительный шаг');
+  assert.ok(!canSave());
+  assert.match(message(), /Сверх лимита 1/);
+  await click('Снять выбор');
+  assert.ok(canSave());
+  enter('Шаг\n' + 'я'.repeat(301));
+  assert.ok(!canSave());
+  assert.match(message(), /пояснение №2 до 300/);
+  enter('Шаг\n'.repeat(25));
+  assert.ok(!canSave());
+  assert.match(message(), /до 24 пояснений/);
+  enter('Шаг\n'.repeat(24));
+  assert.ok(canSave());
+});

@@ -340,3 +340,60 @@ test('the 60-read cap applies to all interactions and the list still works when 
   assert.equal((await status()).canRead, false);
   assert.equal(bridge.messages.filter(m => m.cmd === 'read').length, 60);
 });
+
+test('practice replaces only an explicitly identified idle panel and preserves a concurrent recording', async t => {
+  const { post, handles, start, dive, learning } = await fixture(t);
+  const panel = async () => {
+    const { session } = await post('show');
+    const helper = handles.at(-1);
+    return { helper, idleId:session.id };
+  };
+  const { helper, idleId } = await panel();
+  await assert.rejects(start(), /changed/);
+  await assert.rejects(start({ idleId:'wrong' }), /changed/);
+  await assert.rejects(start({ idleId, botId:'bot_other' }), /changed/);
+  await assert.rejects(start({ idleId, revision:1 }), /changed/);
+  assert.equal(helper.closed, false);
+  const allowed = learning.practice.bind(learning);
+  const begun = Promise.withResolvers(), resume = Promise.withResolvers();
+  learning.practice = async data => { begun.resolve(); await resume.promise; return allowed(data); };
+  const pending = start({ idleId });
+  await begun.promise;
+  helper.emit({ kind:'state', phase:'picking', source:'window' });
+  resume.resolve();
+  await assert.rejects(pending, /changed/);
+  learning.practice = allowed;
+  await assert.rejects(start({ idleId }), /changed/);
+  helper.emit({ kind:'state', phase:'recording', source:'window' });
+  await assert.rejects(start({ idleId }), /changed/);
+  helper.emit({ kind:'frame', app:'Reports', labels:['Export'], marked:true });
+  helper.emit({ kind:'state', phase:'review', source:'window' });
+  await assert.rejects(start({ idleId }), /changed/);
+  assert.equal(helper.closed, false);
+  assert.equal((await post('review', { id:idleId })).events.length, 1);
+  await post('discard', { id:idleId });
+  const next = await panel();
+  const { act } = await start({ idleId:next.idleId });
+  assert.equal(next.helper.closed, true);
+  assert.equal((await dive.handle({ method:'GET' })).session, null);
+  await act('stop');
+});
+
+test('English voice completion is exact, requires the final result and cannot advance a paused step', async t => {
+  const { start } = await fixture(t);
+  const { link, status, act } = await start({ ...voice, language:'en' });
+  const say = text => link.answer({ text:'DeepDive, ' + text });
+  assert.match((await say('finish')).text, /Complete the steps/);
+  assert.equal((await status()).step, 1);
+  assert.match((await say('hint')).text, /No window hint/);
+  for (let n = 0; n < 3; n++) await say('next');
+  assert.equal((await status()).result, true);
+  await say('pause');
+  assert.match((await say('done')).text, /resume/);
+  assert.match((await say('resume')).text, /DeepDive, finish/);
+  await say('finish my work');
+  assert.ok(link.matches('DeepDive, done!') && !link.signal.aborted);
+  await say('done!');
+  assert.equal(link.signal.aborted, true);
+  assert.deepEqual(await act('status'), { practice:null, reason:'finished' });
+});

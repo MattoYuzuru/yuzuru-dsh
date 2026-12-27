@@ -30,6 +30,10 @@
         case 'display': return tr('Display disconnected. Check the window before continuing.', 'Монитор отключён. Проверьте окно перед продолжением.');
         case 'cancelled': return tr('Selection cancelled.', 'Выбор отменён.');
         case 'timeout': return tr('Session time limit reached.', 'Время сеанса истекло.');
+        case 'sleep': return tr('Recording stopped when the Mac went to sleep. Choose the window again.',
+          'Запись остановилась при переходе Mac в режим сна. Выберите окно заново.');
+        case 'hidden': return tr('Recording stopped. Keep the Mac panel visible during the demonstration.',
+          'Запись остановилась. Оставьте панель Mac видимой во время показа.');
         case 'video': return tr('Choose a local MP4, M4V or MOV up to 15 minutes long.', 'Выберите локальный MP4, M4V или MOV длительностью до 15 минут.');
         case 'empty': return tr('No steps captured. Mark a visible step before stopping.', 'Нет шагов. Отметьте видимый шаг перед остановкой.');
         case 'dive_route': return tr('The model changed or is unavailable. Reopen review to verify the route.', 'Модель изменилась или недоступна. Откройте проверку заново.');
@@ -38,6 +42,12 @@
         case 'dive_shorter': return tr('Select fewer steps for the on-device model.', 'Выберите меньше шагов для модели на Mac.');
         case 'dive_analysis': return tr('The model returned no usable steps. Continue with local analysis.', 'Модель не вернула подходящие шаги. Доступен локальный разбор.');
         case 'dive_input': return tr('Check the length and remove personal data, links and secrets.', 'Проверьте длину. Уберите личные данные, ссылки и секреты.');
+        case 'dive_note_template': return tr('Shorten the note or split it up. Use up to 12 fields per step, written as {{name}}.',
+          'Сократите пояснение или разбейте его на части. В каждом шаге допустимо до 12 полей вида {{имя}}.');
+        case 'dive_incomplete': return tr('Some steps could not be saved. Check app names, reduce the number of fields or select fewer steps. The recording is still available for review.',
+          'Не все шаги удалось сохранить. Проверьте названия приложений, сократите число полей или выберите меньше шагов. Запись пока доступна для проверки.');
+        case 'DeepDive storage full': return tr('The local skill library is full. Free up space in the library and retry before the review expires.',
+          'В библиотеке навыков закончилось место. Освободите место и повторите сохранение до конца проверки.');
         default: return err?.status === 409
           ? tr('Another session is open or this one expired. Check DeepDive settings.', 'Уже идёт другой сеанс или истекло время. Проверьте настройки DeepDive.')
           : err?.status === 403 ? tr('The Dot is paused or access was denied.', 'Бот на паузе или доступ запрещён.')
@@ -56,7 +66,9 @@
       const [automatic, setAutomatic] = useState(false);
       const [multiple, setMultiple] = useState(false);
       const [exclude, setExclude] = useState('');
-      const [note, setNote] = useState('');
+      const [pendingNote, setPendingNote] = useState(null);
+      const [discardId, setDiscardId] = useState(null);
+      const [editing, setEditing] = useState(false);
       const [result, setResult] = useState(null);
       const [practicing, setPracticing] = useState(false);
       const sequence = useRef(0);
@@ -64,9 +76,22 @@
       const bot = bots.find(b => b.id === (s?.botId || choice)) ?? bots.find(b => b.status === 'active') ?? bots[0];
       const id = s?.botId || bot?.id;
       const saved = result?.botId === id && !s ? result : null;
-      const canStart = !!id && !busy && bot?.status === 'active' && !snap.settings?.globalPaused;
+      const canStart = !!id && !busy && !editing && bot?.status === 'active' && !snap.settings?.globalPaused;
+      const exclusions = exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+      const badFilter = exclusions.length > 16 || exclusions.some(s => s.length > 60 || /[\p{Cc}\p{Cf}]/u.test(s));
       const live = s && ['picking', 'recording', 'paused', 'starting'].includes(s.phase);
       const frozen = s?.phase === 'review';
+      const idle = s?.phase === 'idle' && !s.count;
+      const writing = s?.source === 'window' && ['recording','paused'].includes(s.phase);
+      const empty = idle && s.reason === 'empty';
+      // The panel may be reused for a different take without changing its ID.
+      // Keep unfinished text local and transfer it only to this take's review.
+      const take = s && s.id + '/' + s.startedAt;
+      const note = take && pendingNote?.take === take ? pendingNote.text : '';
+      useEffect(() => {
+        if ((!writing && !empty) || pendingNote?.take !== take) setPendingNote(null);
+        if (!frozen) setDiscardId(null);
+      }, [take, writing, empty, frozen]);
       const poll = async () => {
         const n = ++sequence.current;
         try {
@@ -84,7 +109,7 @@
         };
         void next();
         return () => { sequence.current++; cancelled = true; clearTimeout(timer); };
-      }, [store, busy, s?.id, live]);
+      }, [store, busy, s?.id, live, practicing]);
       const run = async (action, extra = {}) => {
         if (busy) return;
         sequence.current++;
@@ -93,11 +118,11 @@
         try {
           const setup = ['demo', 'show', 'window', 'video'].includes(action) ? {
             ...diveOptions(bot, t), mode, continuous: automatic, consent: automatic, multiple: mode === 'local' && multiple,
-            exclusions: exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean),
+            exclusions,
           } : {};
           const data = await divePost(store, { botId: id, id: s?.id, action, ...setup, ...extra });
           if (Object.hasOwn(data, 'session')) setState(data);
-          if (action === 'note' || action === 'discard' || action === 'save') setNote('');
+          if (action === 'note' || action === 'discard' || action === 'save') setPendingNote(null);
           if (action === 'save') setChoice(id);
           setResult(action === 'save' ? { ...data, botId:id } : null);
           if (action === 'window') setAutomatic(false);
@@ -117,22 +142,38 @@
             h('div', { style: diveRow }, h(BotMascotAvatar, { bot, size: 38 }),
               h('div', null, h('strong', { className: 'dots-card-title' }, 'DeepDive'),
                 h('div', { className: 'dots-hint' }, tr('Teach a Dot by example', 'Обучение на вашем примере')))),
-            h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing,
+            h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing || editing,
               'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => { setResult(null); setChoice(e.target.value); } },
               ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id)))),
           error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error' }, error,
             diveButton(tr('Refresh', 'Обновить'), () => { setError(''); void poll(); })),
-          s && h('div', { role: 'status', className: 'dots-banner' },
+          s && !(practicing && idle) && h('div', { role: 'status', className: 'dots-banner' },
             h('div', { style: diveRow }, h(StatusDot, { status: s.phase === 'paused' ? 'paused' : 'active', pulse: s.phase === 'recording' }),
               label[s.phase], s.source === 'demo' && tr(' · sample', ' · пример'),
               s.count > 0 && tr(' · Steps ', ' · Шагов ') + s.count),
             live && s.phase !== 'starting' && btn(tr('Stop', 'Стоп'), 'stop', 'stop', 'dots-btn-danger'),
-            !live && btn(frozen ? tr('Discard', 'Удалить запись') : tr('Hide', 'Скрыть'), 'discard', frozen ? 'trash' : 'close')),
+            !live && (!frozen ? btn(tr('Hide', 'Скрыть'), 'discard', 'close')
+              : discardId !== s.id ? diveButton(tr('Discard', 'Удалить запись'), () => setDiscardId(s.id), { icon:'trash', disabled:!!busy })
+              : h('div', { style:diveRow },
+                tr('Discard all steps and notes?', 'Удалить все шаги и пояснения?'),
+                btn(tr('Discard permanently', 'Удалить безвозвратно'), 'discard', 'trash', 'dots-btn-danger'),
+                diveButton(tr('Keep reviewing', 'Продолжить проверку'), () => setDiscardId(null))))),
           s?.reason && !frozen && h('div', { className: 'dots-hint' }, diveError(t, s.reason === 'start' ? 'dive_start' : s.reason)),
+          empty && note && h('label', { className:'dots-field dots-label' },
+            tr('No steps recorded. Copy this unsaved note before closing or restarting the panel.',
+              'Шагов нет. Скопируйте несохранённое пояснение до закрытия панели или нового показа.'),
+            h('input', { className:'dots-input', readOnly:true, value:note, autoComplete:'off' })),
           busy && ['show','window','video'].includes(busy) && h('div', { role: 'status', className: 'dots-hint' },
             tr('Preparing the native panel. First launch can take a minute.', 'Готовлю панель macOS. Первый запуск может занять минуту.')),
           !state && !error && h('div', { role: 'status' }, tr('Checking availability…', 'Проверяю доступность…')),
-          state && !live && !frozen && !practicing && !saved && h(Fragment, null,
+          state && !live && !frozen && !practicing && !editing && !saved && h(Fragment, null,
+            !canStart && !busy && h('div', { role:'status', className:'dots-hint' }, snap.settings?.globalPaused
+              ? tr('Resume Dots to start a demonstration.', 'Снимите общую паузу в Dots, чтобы начать показ.')
+              : tr('Choose an active Dot to start.', 'Чтобы начать, выберите активного бота.')),
+            h('div', { className: 'dots-card-head' },
+              h('span', { className: 'dots-hint' }, tr('Try four steps with a sample report. No screen access needed.',
+                'Попробуйте четыре шага с учебным отчётом. Доступ к экрану не нужен.')),
+              diveButton(tr('Try sample', 'Открыть пример'), () => run('demo'), { disabled: !canStart || badFilter })),
             state.supported ? h(Fragment, null,
               h('div', { className: 'dots-card-head' },
                 h('span', { className: 'dots-label' }, tr('How to analyze', 'Где разбирать')),
@@ -147,8 +188,11 @@
                 : tr('Up to six frames stay in memory for review. Only selected images and text go to the named model after confirmation.',
                   'До шести кадров остаются в памяти для проверки. Только выбранные кадры и текст уйдут указанной модели после подтверждения.')),
               h('label', { className: 'dots-field dots-label' }, tr('Exclude apps and words, separated by commas', 'Исключить приложения и слова через запятую'),
-                h('input', { className: 'dots-input', value: exclude, maxLength: 300, autoComplete: 'off',
+                h('input', { className: 'dots-input', value: exclude, maxLength: 300, autoComplete: 'off', 'aria-invalid':badFilter,
                   placeholder: tr('For example, Calendar, Personnel', 'Например, Календарь, Кадры'), onChange: e => setExclude(e.target.value) })),
+              badFilter && h('div', { role:'alert', className:'dots-hint' }, tr(
+                'Use up to 16 exclusions, up to 60 characters each. Remove invisible characters.',
+                'Укажите до 16 исключений по 60 символов. Уберите невидимые символы.')),
               mode === 'local' && h('label', { style: diveRow, className: 'dots-label' },
                 h('input', { type:'checkbox', checked:multiple, disabled:!!busy, onChange:e => setMultiple(e.target.checked) }),
                 tr('Select up to six windows together. Local only.', 'Выбрать до шести окон одновременно. Только на Mac.')),
@@ -162,44 +206,53 @@
                   'Выберите источник. После каждого действия нажимайте «Шаг» на панели. Звук и нажатия клавиш не записываются.')),
               h('div', { style: diveRow },
                 diveButton(automatic ? tr('Record changes', 'Записать изменения') : multiple && mode === 'local' ? tr('Choose windows', 'Выбрать окна') : tr('Choose window', 'Выбрать окно'), () => run('window'),
-                  { icon: 'play', css: 'dots-btn-primary', disabled: !canStart }),
-                diveButton(tr('Video up to 15 min', 'Видео до 15 мин'), () => run('video'), { icon: 'file', disabled: !canStart }),
+                  { icon: 'play', css: 'dots-btn-primary', disabled: !canStart || badFilter }),
+                diveButton(tr('Video up to 15 min', 'Видео до 15 мин'), () => run('video'), { icon: 'file', disabled: !canStart || badFilter }),
                 diveButton(s?.native ? tr('Update island', 'Обновить панель') : tr('Show island', 'Показать панель'), () => run('show'),
-                  { icon: 'sparkles', disabled: !canStart })))
-              : h('div', { className: 'dots-hint' }, diveError(t, 'dive_mac')),
-            h('div', { className: 'dots-card-head' },
-              h('span', { className: 'dots-hint' }, tr('Try a sample without screen access.', 'Можно попробовать без доступа к экрану.')),
-              diveButton(tr('Try sample', 'Открыть пример'), () => run('demo'), { disabled: !canStart }))),
-          live && s.source === 'window' && ['recording','paused'].includes(s.phase) && h(Fragment, null,
+                  { icon: 'sparkles', disabled: !canStart || badFilter })))
+              : h('div', { className: 'dots-hint' }, diveError(t, 'dive_mac'))),
+          writing && h(Fragment, null,
+            h('div', { className:'dots-hint' }, s.phase === 'paused'
+              ? tr('You can add a note while paused. Resume and return to the selected window to continue.',
+                'На паузе можно добавить пояснение. Нажмите «Продолжить» и вернитесь к выбранному окну.')
+              : !s.manual ? tr('Changes are recorded automatically. Mark important steps on the Mac panel. Stop to review.',
+                'Изменения записываются автоматически. Отмечайте важные шаги на панели Mac. Для проверки нажмите «Стоп».')
+              : tr('Mark the result of each action on the Mac panel. Stop to review the steps.',
+                'Отмечайте результат каждого действия кнопкой «Шаг» на панели Mac. Для проверки нажмите «Стоп».')),
+            snap.call?.active && snap.call.botId === id && h('div', { className:'dots-hint' }, tr(
+              'You can keep talking. To include an explanation in the steps, type it below.',
+              'Можно продолжать разговор. Если пояснение должно попасть в шаги, напишите его ниже.')),
             h('div', { style: diveRow },
               s.phase === 'recording' ? btn(tr('Mark step', 'Отметить шаг'), 'mark', 'plus', 'dots-btn-primary') : null,
               s.phase === 'recording' ? btn(tr('Pause', 'Пауза'), 'pause', 'pause') : btn(tr('Resume', 'Продолжить'), 'resume', 'play')),
             h('label', { className: 'dots-field dots-label' }, tr('Explain a step', 'Поясните шаг'),
-              h('input', { className: 'dots-input', value: note, maxLength: 300, autoComplete: 'off',
-                onChange: e => setNote(e.target.value), placeholder: tr('Filter the “June” report', 'Отфильтровать отчёт за «июнь»') })),
+              h('input', { className: 'dots-input', value: note, maxLength: 300, autoComplete: 'off', disabled:!!busy,
+                onChange: e => setPendingNote({ take, text:e.target.value }), placeholder: tr('Filter the “June” report', 'Отфильтровать отчёт за «июнь»') })),
             diveButton(tr('Add note', 'Добавить пояснение'), () => run('note', { note }), { disabled: !!busy || !note.trim() })),
           frozen && (s.source === 'snapshot'
             ? h('div', { className: 'dots-hint' }, tr('Review in chat or call. No data has been sent yet.', 'Проверьте в чате или звонке. Данные ещё не отправлены.'))
-            : h(DotsDiveReview, { key: s.id, session: s, t, store, busy, onSave: args => run('save', args) })),
+            : h(DotsDiveReview, { key: take, session: s, t, store, busy, unfinished:note, editing, onSave: args => run('save', args) })),
           saved && !practicing && h('div', { className:'dots-card-head' },
             h('span', { role:'status', className:'dots-hint' },
               tr('Saved locally', 'Сохранено локально') + (saved.drafts + saved.updated > 1
                 ? tr(' · Skills ', ' · Навыков ') + (saved.drafts + saved.updated) : ''),
               saved.ignored > 0 ? tr(' · Skipped ', ' · Пропущено ') + saved.ignored : null),
-            diveButton(tr('New demonstration', 'Новая демонстрация'), () => setResult(null)))),
-        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: saved,
-          practice: { enabled:!!state && canStart && !s, native:state?.supported, setPracticing,
-            options:{ ...diveOptions(bot, t), exclusions:exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean) },
+            diveButton(tr('New demonstration', 'Новая демонстрация'), () => setResult(null), { disabled:editing }))),
+        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: saved, editing, setEditing,
+          practice: { enabled:!!state && canStart && (!s || idle) && !badFilter, native:state?.supported, setPracticing,
+            active:practicing, idleId:idle ? s.id : undefined, badFilter,
+            options:{ ...diveOptions(bot, t), exclusions },
             callId:snap.call?.active && snap.call.botId === id && !snap.call.muted && !snap.call.onHold &&
               !snap.call.voiceInChat && !snap.call.changingChannel ? snap.call.callId : null } }));
     }
 
-    function DotsDiveReview({ store, t, session, busy, onSave }) {
+    function DotsDiveReview({ store, t, session, busy, unfinished = '', editing, onSave }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [data, setData] = useState(null);
       const [selected, setSelected] = useState([]);
       const [error, setError] = useState('');
-      const [notes, setNotes] = useState('');
+      const [notes, setNotes] = useState(unfinished);
+      const [carried] = useState(!!unfinished.trim());
       const [consent, setConsent] = useState(false);
       const [analyzing, setAnalyzing] = useState(false);
       const [attempt, setAttempt] = useState(0);
@@ -248,6 +301,15 @@
         finally { setConsent(false); setAnalyzing(false); }
       };
       const extra = notes.split('\n').map(line => line.trim()).filter(Boolean);
+      const invalidLine = extra.findIndex(line => line.length > 300);
+      const total = selected.length + extra.length;
+      const issue = invalidLine >= 0
+        ? tr('Shorten note ', 'Сократите пояснение №') + (invalidLine + 1) + tr(' to 300 characters or split it into steps.',
+          ' до 300 символов или разбейте его на шаги.')
+        : extra.length > 24 ? tr('Keep up to 24 extra steps. Current count ', 'Оставьте до 24 пояснений. Сейчас их ') + extra.length + '.'
+        : total > 120 ? tr('Up to 120 steps including notes. Deselect or remove ', 'До 120 шагов вместе с пояснениями. Снимите отметки или удалите лишнее. Сверх лимита ') + (total - 120) + '.'
+        : editing ? tr('Save or cancel the skill edit below first.', 'Сначала сохраните или отмените правки навыка ниже.') : '';
+      const minutes = expiresAt && Math.max(0, Math.ceil((expiresAt - Date.now()) / 60000));
       const choose = next => { setSelected(next.sort((a, b) => a - b)); setConsent(false); };
       const photos = selected.filter(i => data?.events[i].jpeg).length;
       const isCloud = session.mode === 'cloud';
@@ -272,8 +334,10 @@
             diveButton(selected.length ? tr('Clear selection', 'Снять выбор') : tr('Select all', 'Выбрать всё'),
               () => choose(selected.length ? [] : data.events.map((_, i) => i)), { disabled: analyzing })),
           h('div', { className: 'dots-hint' }, tr(
-            'Remove private or irrelevant steps. The original evidence expires in 10 minutes and is discarded on save.',
-            'Исключите личное и лишнее. Исходные данные удалятся при сохранении или через 10 минут.')),
+            'Remove private or irrelevant steps. The recording is deleted when you save or time runs out.',
+            'Исключите личное и лишнее. Запись удалится при сохранении или по истечении времени.'),
+            !!minutes && h('strong', null, minutes === 1 ? tr(' Less than a minute left.', ' Осталось меньше минуты.')
+              : tr(' About ', ' Осталось около ') + minutes + tr(' min left.', ' мин.'))),
           h('div', { style: { ...diveStack, maxHeight: 360, overflowY: 'auto', padding: 2 } },
             ...data.events.map((event, i) => h('div', { key: i, className: 'dots-banner', style: { flex: 'none', alignItems: 'start' } },
               h('div', { style: { ...diveStack, flex: 1, overflowWrap: 'anywhere' } },
@@ -310,12 +374,16 @@
               { icon: 'cloud', disabled: busy || analyzing || !consent || !!selectionHint }))
             : h('div', { className: 'dots-hint' }, tr('No compatible direct model. Local review is still available.',
               'Нет подходящей модели с прямым доступом. Шаги можно разобрать на Mac.'))),
+          carried && h('div', { className:'dots-hint', role:'status' }, tr(
+            'Your unfinished note was moved here. Edit or remove it before saving. It is not sent for analysis.',
+            'Сюда перенесено незавершённое пояснение. Исправьте или удалите его перед сохранением. На анализ оно не отправляется.')),
           h('label', { className: 'dots-field dots-label' },
             tr('Extra steps or model suggestions. Edit before saving, one step per line.', 'Пояснения и подсказки модели. Исправьте до сохранения, по шагу на строку.'),
-            h('textarea', { className: 'dots-textarea', rows: 3, value: notes, maxLength: 7200, autoComplete: 'off',
+            h('textarea', { className: 'dots-textarea', rows: 3, value: notes, maxLength: 7223, autoComplete: 'off', disabled:!!busy,
               placeholder: tr('Check the “June” total', 'Проверить итог за «июнь»'), onChange: e => setNotes(e.target.value) })),
+          issue && h('div', { role:'alert', className:'dots-hint' }, issue),
           diveButton(tr('Create local draft', 'Создать локальный черновик'), () => onSave({ selected, notes: extra }),
-            { disabled: busy || analyzing || !(selected.length + extra.length), icon: 'check', css: 'dots-btn-primary' })));
+            { disabled: busy || analyzing || !!issue || !total, icon: 'check', css: 'dots-btn-primary' })));
     }
 
     function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare }) {
