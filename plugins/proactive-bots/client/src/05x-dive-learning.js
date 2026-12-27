@@ -36,14 +36,17 @@
       const readable = (text, gap) => text.replace(/\{\{([\p{L}][\p{L}\d_]{0,23})\}\}/gu,
         (_, key) => key === gap ? '___' : '[' + (labels.get(key) || key) + ']');
       const title = sample ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
-      return { sample, title, labels, readable };
+      const check = sample && tr('Check the file format. Compare the name, period and total with the original report.',
+        'Проверьте формат файла. Сверьте название, период и итог с исходным отчётом.');
+      return { sample, title, labels, readable, check };
     }
 
     function DotsDiveFields({ version, guide, t, params, change, disabled }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       if (!version.params.length) return null;
       const fields = version.params.map(key => {
-        const includes = text => text.includes('{{' + key + '}}');
+        const slot = '{{' + key + '}}';
+        const includes = text => text.includes(slot);
         const steps = version.steps.flatMap((step, i) => includes(step.text) ? [i + 1] : []);
         const source = steps.length ? version.steps[steps[0] - 1].text
           : [version.title, version.trigger, version.outcome].find(includes);
@@ -51,7 +54,7 @@
           : includes(version.title) ? tr('Title', 'Название') : includes(version.trigger)
             ? tr('Use when', 'Когда применять') : tr('Expected result', 'Ожидаемый результат');
         const context = guide.readable(source, key);
-        const at = context.indexOf('___');
+        const at = guide.readable(source.slice(0, source.indexOf(slot))).length;
         const excerpt = (at > 52 ? '…' : '') + context.slice(Math.max(0, at - 52), at + 55) + (context.length > at + 55 ? '…' : '');
         const name = guide.labels.get(key);
         return h('label', { key, className:'dots-field dots-label', style:{ overflowWrap:'anywhere' } },
@@ -205,7 +208,8 @@
         (!display.sample || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
         steps(data, display),
         h('div', { className:'dots-field' }, h('strong', { className:'dots-label' }, tr('Expected result', 'Ожидаемый результат')),
-          h('span', null, display.readable(data.outcome))));
+          h('span', null, display.readable(data.outcome)),
+          display.check && hint(display.check)));
       const patchStep = (i, patch) => setEdit({ ...edit, steps: edit.steps.map((s, j) => i === j ? { ...s, ...patch } : s) });
       const move = (i, by) => {
         const copy = edit.steps.slice();

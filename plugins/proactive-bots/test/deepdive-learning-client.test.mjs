@@ -96,3 +96,24 @@ test('partial demos and edited samples get no default values, including slots ou
   assert.equal(find('input','период').props['aria-label'], 'период · Ожидаемый результат · Готов отчёт за ___');
   assert.equal(find('input','период').props.value, '');
 });
+
+test('only generated controls get named translations; a long owner instruction centers the actual gap', async () => {
+  const engine = createLearning();
+  const botId = 'bot_prime';
+  const { ids:[id] } = await engine.ingest({ source:'window', botId, locale:'ru', events:[
+    { kind:'frame', app:'Editor', labels:['Найти', 'synthetic label'] },
+    { kind:'note', app:'Numbers', note:'Строка ___ в начале. ' + 'Проверить материалы. '.repeat(5)
+      + 'Сверить раздел «весна» с группой {{format}}' },
+  ] });
+  const { click, select, render, find } = library(engine, botId);
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  select(id);
+  await click('Пробный прогон');
+  const label = key => find('input', key).props['aria-label'];
+  assert.equal(label('query'), 'Поисковый запрос · Шаг 1 · Найти ___ и проверить совпадения');
+  assert.match(label('value1'), /^Поле 1 · Шаг 2 · ….*Сверить раздел ___ с группой \[format\]$/u);
+  assert.match(label('format'), /^format · Шаг 2 · ….*Сверить раздел \[Поле 1\] с группой ___$/u);
+  assert.equal(find('input','value1').props.value, '');
+  assert.doesNotMatch(render().filter(v => typeof v === 'string').join(' '), /synthetic label|весна/);
+});

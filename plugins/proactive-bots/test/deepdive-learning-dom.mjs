@@ -82,6 +82,7 @@ for (const [width, language] of [[320,'ru'], [390,'en'], [768,'ru'], [1440,'en']
     const approve = tr('Review approval','К одобрению');
     const practice = tr('Practice step by step','Пройти по шагам');
     const next = tr('Next','Дальше');
+    const check = tr('Check the file format.', 'Проверьте формат файла.');
     await until('sample', () => button(sample));
     await until('library', () => all('select').some(el => [...el.options].some(o => o.value === previous)));
     assert.equal(button(trial), undefined);
@@ -106,6 +107,7 @@ for (const [width, language] of [[320,'ru'], [390,'en'], [768,'ru'], [1440,'en']
     click(tr('Preview steps','Показать шаги'));
     await until('preview', () => button(approve));
     assert.ok(d.body.textContent.includes(tr('Filter by June', 'Выбрать период июнь')));
+    assert.ok(d.body.textContent.includes(check));
     click(approve);
     assert.ok(!d.body.textContent.includes(month));
     assert.equal(all('input[type="checkbox"]').filter(el => !el.closest('[hidden]')).some(el => el.checked), false);
@@ -116,12 +118,14 @@ for (const [width, language] of [[320,'ru'], [390,'en'], [768,'ru'], [1440,'en']
     click(tr('Start practice','Начать практику'));
     await until('active step', () => button(next));
     const outcome = tr('Expected result','Ожидаемый результат');
-    assert.ok(all('summary').some(node => node.textContent === outcome));
+    const detail = all('summary').find(node => node.textContent === outcome)?.parentElement;
+    assert.ok(detail && !detail.open && detail.textContent.includes(check));
     for (let i=1; i<=4; i++) {
       assert.equal(d.querySelector('progress').value, i);
       click(next);
       await until('next step', () => i === 4 ? button(tr('Finish','Готово')) : d.querySelector('progress')?.value === i+1);
     }
+    assert.ok(!d.body.contains(detail) && d.body.textContent.includes(check));
     click(tr('Finish','Готово'));
     await until('finished', () => fields().length);
     checkFields();
@@ -143,6 +147,7 @@ for (const [width, language] of [[320,'ru'], [390,'en'], [768,'ru'], [1440,'en']
     click(trial);
     assert.deepEqual(fields().map(el => el.value), ['']);
     assert.ok(fields()[0].getAttribute('aria-label').includes(tr('Find articles on ___', 'Найти статьи по теме ___')));
+    assert.equal(d.body.textContent.includes(check), false);
     assert.equal(button(practice), undefined);
     assert.deepEqual(unexpected, []);
     results.push({ width, language, steps:4, selectedSecond:true, focused:true, prefilled:3, otherSkillBlank:true,
