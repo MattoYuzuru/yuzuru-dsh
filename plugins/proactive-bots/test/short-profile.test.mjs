@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { instantiateTemplate, listBotTemplates } from '../core/domain/templates.js';
-import { PRESET_REPLIES, presetLanguage } from '../core/domain/preset-language.js';
+import { PRESET_REPLIES, presetLanguage, presetReplyRule } from '../core/domain/preset-language.js';
 import { createProactiveBotsRuntime } from '../index.js';
 
 async function fixture(t, pin = null) {
@@ -154,4 +154,22 @@ test('an existing poll in a question does not discard the selected writing prefe
   assert.equal(calls.length, 1);
   assert.match(calls[0].system, /JUNIPER8/);
   assert.doesNotMatch(JSON.stringify(calls[0].messages), /Ответь полностью на русском/);
+});
+
+test('automatic onboarding language follows the owner turn, never a quote, a deleted line or the previous locale', () => {
+  const ru = '## Стиль общения\nГовори спокойно и уверенно, без спешки. Отвечай на языке пользователя, русском или английском.';
+  const en = "## Tone & Voice\nWarm, grounded, attentive partner without cheesy sycophancy. Bilingual RU/EN matching the user's language.";
+  const rule = presetReplyRule(ru);
+  assert.match(rule, /current user request/);
+  assert.equal(presetReplyRule(en), rule);
+  assert.equal(presetLanguage(ru), '');
+  assert.equal(presetLanguage(en), '');
+  for (const body of [ru, en]) {
+    assert.equal(presetReplyRule('~~~\n' + body + '\n~~~'), '');
+    assert.equal(presetReplyRule('## Owner preferences\n' + body), '');
+    assert.equal(presetReplyRule(body.split('\n')[1]), '');
+    assert.equal(presetReplyRule(body.slice(0, -6)), '');
+    assert.doesNotMatch(rule, /спешки|sycophancy/);
+  }
+  assert.match(presetReplyRule('## Response\n' + PRESET_REPLIES.en.en), /explicitly selected English/);
 });

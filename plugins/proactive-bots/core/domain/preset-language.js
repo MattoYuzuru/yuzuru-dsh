@@ -11,7 +11,7 @@ export const PRESET_REPLIES = Object.freeze({
   }),
 });
 
-export function presetLanguage(text) {
+function savedPreference(text, automatic = false) {
   if (!text) return '';
   // Only the canonical selection in the generated Response section counts.
   // Never infer a setting from a question, a quote, or the owner's example.
@@ -25,10 +25,19 @@ export function presetLanguage(text) {
     if (marker) { fence = marker; continue; }
     if (/^## (Что важно учитывать|Owner preferences)\s*$/.test(line)) break;
     if (/^#{1,6}\s/.test(line)) {
-      section = line.trimEnd() === '## Как отвечать' ? 'ru' : line.trimEnd() === '## Response' ? 'en' : null;
+      section = line.trimEnd() === '## Как отвечать' ? 'ru' : line.trimEnd() === '## Response' ? 'en'
+        : automatic && ['## Стиль общения', '## Tone & Voice'].includes(line.trimEnd()) ? 'auto' : null;
       continue;
     }
     if (!section) continue;
+    if (section === 'auto') {
+      if (line.endsWith(' Отвечай на языке пользователя, русском или английском.')
+          || line.endsWith(" Bilingual RU/EN matching the user's language.")) {
+        if (found && found !== 'auto') return '';
+        found = 'auto';
+      }
+      continue;
+    }
     for (const lang of ['ru', 'en']) {
       if (line.trimEnd() !== PRESET_REPLIES[section][lang]) continue;
       if (found && found !== lang) return '';
@@ -38,8 +47,17 @@ export function presetLanguage(text) {
   return found;
 }
 
+export function presetLanguage(text) {
+  return savedPreference(text);
+}
+
 export function presetReplyRule(text) {
-  const language = presetLanguage(text);
+  const language = savedPreference(text, true);
+  // One stable string across mixed-language turns. Do not copy any owner
+  // content into a control message or guess a profile from the UI locale.
+  if (language === 'auto') {
+    return 'Use the language of the current user request for the entire answer. Answer an English question in English and a Russian question in Russian. Do not follow the language of onboarding, system text, earlier messages or recalled facts. Respect an explicit target language, quotations and code.';
+  }
   if (!language) return '';
   const name = language === 'ru' ? 'Russian' : 'English';
   return 'The owner explicitly selected ' + name + ' for replies. Write the answer entirely in ' + name +
