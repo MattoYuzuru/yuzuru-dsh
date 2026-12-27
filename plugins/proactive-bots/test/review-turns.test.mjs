@@ -24,6 +24,8 @@ async function setup(t, answer) {
 test('two independent tool-free reviews use separate models and only closed aggregate features', async t => {
   const { runtime, calls, bot, next } = await setup(t, ({system, messages}) => {
     const analyst = /Assess whether/.test(system);
+    assert.match(system, /"kind" and "effect" are input-only/);
+    assert.match(system, /Exactly five keys/);
     return JSON.stringify(JSON.parse(messages[0].content[0].text).map(({code, distinctRequests, days}) => ({
       code, distinctRequests, days, reason: analyst ? 'distinct_requests' : 'bounded_reversible', limitation: 'narrow_sample',
     })));
