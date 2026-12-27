@@ -390,9 +390,9 @@ export class CloudLlmClient {
           : (inputBound * route.costPer1kIn + maxTokens * route.costPer1kOut) / 1000
         if (project && (!(reserve <= project.maxUsd) || !(inputBound <= project.maxInput))) throw remoteFailure('budget')
         if (spent + reserve > this.dailyCashBudgetUsd) throw remoteFailure('budget')
-        // Transfers can lose consent while preparing the request. Do not
-        // charge for them until the last synchronous check before transport.
-        if (beforeDispatch) pendingSpend = spent + reserve
+        // A transfer can lose consent and ASR can fail local decoding.
+        // Reserve once immediately before the first outbound request.
+        if (beforeDispatch || isDeepSeekSpeech(route)) pendingSpend = spent + reserve
         else persist(spent + reserve)
       }
 
@@ -401,15 +401,18 @@ export class CloudLlmClient {
         strictCompletion: Boolean(project), signal: AbortSignal.any([signal, timeout]) }
       const target = { ...route, baseUrl: this._validateRouteEndpoint(route) }
       let result, admitted = false
+      const admit = () => {
+        beforeDispatch?.()
+        if (pendingSpend != null) persist(pendingSpend)
+        admitted = true
+      }
       try {
         result = await beforeAbort(options.signal, () => {
-          beforeDispatch?.()
-          admitted = true
-          if (pendingSpend != null) persist(pendingSpend)
-          if (project) authorize()
           if (isDeepSeekSpeech(route)) return speech({
-            fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize,
+            fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize, beforeUpload: admit,
           })
+          admit()
+          if (project) authorize()
           if (audio) return this._transcribe(target, apiKey, audio, options.signal)
           if (route.protocol === 'gemini') return this._callGemini(target, apiKey, safe, options)
           return this._callOpenAiCompatible(target, apiKey, safe, options)
@@ -417,6 +420,7 @@ export class CloudLlmClient {
       } catch (error) {
         signal.throwIfAborted()
         if (timeout.aborted) throw remoteFailure('timeout')
+        if (!admitted && isDeepSeekSpeech(route) && error?.code === 'decoder') throw remoteFailure('decoder')
         if (beforeDispatch && !admitted) throw error
         throw remoteFailure(audio ? 'transcription' : photo ? 'vision' : 'unavailable')
       }

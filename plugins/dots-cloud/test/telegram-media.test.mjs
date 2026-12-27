@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { createCloudAdapter } from '../src/cloud-adapter.js'
+import { parseConfigYaml } from '../src/config.js'
+import { createDotsCloudServer } from '../src/server.js'
+import { VaultBroker } from '../src/vault.js'
 import { TelegramRemote } from '../src/remote-shared/telegram.js'
 import { commands } from '../src/remote-shared/panels.js'
 
@@ -10,14 +17,14 @@ const me = { id: 91006009, is_bot: true, username: 'test_media_dot' }
 const media = {
   video_note: ['video_notes/circle.mp4', Buffer.from('0000ftypmp4-recording')],
   photo: ['photos/large.jpg', Buffer.from([255, 216, 255, 224, 1, 2, 3, 255, 217])],
-  voice: ['voice/recording.oga', Buffer.from('OggS-recording')],
+  voice: ['voice/recording.oga', Buffer.from('OggS-OpusHead-recording')],
 }
 
-async function fixture(t, kind, partial) {
+async function fixture(t, kind, partial, { adapter, duration = 3 } = {}) {
   const token = me.id + ':' + randomUUID()
   const [path, data] = media[kind]
   const calls = [], cards = [], updates = []
-  const file = { file_id: 'synthetic_media', duration: 3, ...(kind !== 'voice' && { file_size: data.length }) }
+  const file = { file_id: 'synthetic_media', duration, ...(kind !== 'voice' && { file_size: data.length }) }
   const now = Date.now()
   const msg = { date: Math.floor(now / 1000), message_id: 7, from: owner,
     chat: { type: 'private', id: owner.id }, [kind]: kind === 'photo' ? [file] : file }
@@ -25,7 +32,7 @@ async function fixture(t, kind, partial) {
   const options = {
     token, ownerId: owner.id, mode: 'cloud', nowFn: () => now,
     state: { read: () => saved, write: next => { saved = structuredClone(next) } },
-    adapter: {
+    adapter: adapter ?? {
       describe: () => ({ bots: [], models: [], botId: 'dot', modelId: 'example' }),
       ask: ({ media }) => { calls.push(media.bytes); return { text: 'Обработано' } },
     },
@@ -100,4 +107,38 @@ test('Two truncated video notes never reach transcription. The owner can retry m
   assert.match(f.firstTry.card.text, /загрузить файл из Telegram. Модель не вызывалась/)
   assert.equal(f.downloads, 3)
   assert.deepEqual(f.calls, [f.data])
+})
+
+test('DeepSeek ASR without a decoder explains missing video and long voice support before spending', async t => {
+  const config = parseConfigYaml(readFileSync(new URL('../config/telegram-deepseek.example.yaml', import.meta.url), 'utf8'))
+  Object.assign(config.telegramRemote, { enabled: true, ownerId: String(owner.id), transcriptionRouteId: 'speech' })
+  config.llm.allowCashFallback = true
+  const missingDecoder = join(tmpdir(), randomUUID(), 'ffmpeg')
+  config.llm.routes.find(r => r.id === 'speech').ffmpegPath = missingDecoder
+  const vault = new VaultBroker()
+  vault.setSecret('deepseek_api_key', randomUUID())
+  const app = createDotsCloudServer({ config, vault })
+  t.after(() => app.close())
+  const adapter = createCloudAdapter({ ...app, config })
+  const requests = []
+  app.llmClient.fetchFn = async (target, options) => {
+    requests.push(target.split('/').at(-1))
+    if (target.endsWith('/asr')) {
+      assert.equal(options.body.get('file').type, 'audio/ogg')
+      return Response.json({ text: 'Вопрос', duration_ms: 1000 })
+    }
+    return Response.json({ choices: [{ message: { content: 'Короткий ответ' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 10 } })
+  }
+  for (const [kind, duration] of [['video_note', 4], ['voice', 121]]) {
+    const { card } = (await fixture(t, kind, 0, { adapter, duration })).firstTry
+    assert.match(card.text, /FFmpeg/)
+    assert.ok(!card.text.includes(missingDecoder))
+    assert.doesNotMatch(card.text, /может снова израсходовать/)
+    assert.equal(app.llmClient.spentCashTodayUsd, 0)
+    assert.deepEqual(requests, [])
+  }
+  const { card } = (await fixture(t, 'voice', 0, { adapter })).firstTry
+  assert.match(card.text, /Короткий ответ/)
+  assert.deepEqual(requests, ['asr', 'completions'])
 })

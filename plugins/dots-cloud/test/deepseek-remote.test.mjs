@@ -107,6 +107,27 @@ test('DeepSeek native ASR: explicit same-key mode and per-started-second account
   assert.equal(requests.length, 2)
 })
 
+test('A long Ogg reserves once before either ASR upload and keeps the reserve on an ambiguous second response', {
+  skip: executable ? false : 'Optional FFmpeg not installed',
+}, async t => {
+  const { adapter, app } = fixture(t)
+  const bytes = execFileSync(executable, [
+    '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '121',
+    '-threads', '1', '-c:a', 'libopus', '-f', 'ogg', 'pipe:1',
+  ], { env: {}, timeout: 15000, maxBuffer: 8 * 1024 * 1024 })
+  const reserve = 182 * 0.116 / 3600
+  const requests = []
+  app.llmClient.fetchFn = async (target, options) => {
+    requests.push([target.split('/').at(-1), options.body.get('file').type, app.llmClient.spentCashTodayUsd])
+    if (requests.length === 2) throw new Error('test connection failed')
+    return Response.json({ text: 'Часть ответа', duration_ms: 60500 })
+  }
+  const media = { kind: 'voice', duration: 121, bytes, mime: 'audio/ogg' }
+  await assert.rejects(adapter.ask({ ...turn, media }), { code: 'transcription' })
+  assert.deepEqual(requests, [['asr', 'audio/wav', reserve], ['asr', 'audio/wav', reserve]])
+  assert.equal(app.llmClient.spentCashTodayUsd, reserve)
+})
+
 test('Cloud video notes send WAV only to ASR and opt-in bounded JPEGs only to visual Flash', {
   skip: executable ? false : 'Optional FFmpeg not installed',
 }, async t => {

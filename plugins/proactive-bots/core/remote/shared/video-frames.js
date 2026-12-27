@@ -28,8 +28,8 @@ async function inputProtocol(binary, cwd, signal) {
 }
 
 async function convert({ bytes, signal, ffmpegPath }, { format, codecs, output, maxBytes, video }) {
+  if (typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath)) throw failure('decoder');
   if (!Buffer.isBuffer(bytes) || bytes.length < 12 || bytes.length > MAX_INPUT ||
-      typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath) ||
       (format === 'mov' ? bytes.toString('latin1', 4, 8) !== 'ftyp'
         : format !== 'ogg' || bytes.toString('latin1', 0, 4) !== 'OggS')) throw failure('media');
   const deadline = AbortSignal.timeout(20_000);
@@ -38,7 +38,8 @@ async function convert({ bytes, signal, ffmpegPath }, { format, codecs, output, 
   let writer, reader;
   try {
     stop.throwIfAborted();
-    const protocol = await inputProtocol(ffmpegPath, dir, stop);
+    // Distinguish a missing or incompatible binary from a bad recording.
+    const protocol = await inputProtocol(ffmpegPath, dir, stop).catch(() => { throw failure('decoder'); });
     const file = path.join(dir, 'input');
     writer = await open(file, 'wx', 0o600);
     reader = await open(file, 'r');
@@ -72,8 +73,8 @@ async function convert({ bytes, signal, ffmpegPath }, { format, codecs, output, 
         resolve(Buffer.concat(chunks, size));
       });
     });
-  } catch {
-    throw failure(stop.aborted ? 'timeout' : 'media');
+  } catch (error) {
+    throw failure(stop.aborted ? 'timeout' : error?.code === 'decoder' ? 'decoder' : 'media');
   } finally {
     await Promise.allSettled([reader?.close(), writer?.close()]);
     await rm(dir, { recursive: true, force: true });

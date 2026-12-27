@@ -389,7 +389,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
           fail(['browser_busy', 'browser_denied', 'browser_timeout', 'browser_read_failed', 'budget', 'paused', 'incomplete']
             .includes(error?.code) ? error.code : 'browser_failed')
         }
-        fail(['paused', 'transcription', 'vision', 'media', 'budget', 'timeout', 'incomplete',
+        fail(['paused', 'transcription', 'decoder', 'vision', 'media', 'budget', 'timeout', 'incomplete',
           'web', 'web_input', 'web_unsupported', 'plan_login', 'plan_permission', 'plan_limit', 'plan_text'].includes(error?.code)
           ? error.code : 'unavailable')
       } finally {

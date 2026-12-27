@@ -50,7 +50,7 @@ async function prepare(audio, signal, ffmpegPath) {
   return files
 }
 
-export async function speech({ fetchFn, route, apiKey, audio, signal, authorize }) {
+export async function speech({ fetchFn, route, apiKey, audio, signal, authorize, beforeUpload }) {
   if (!isOfficial(route) || !isDeepSeekSpeech(route)) throw new Error('transcription')
   const files = await prepare(audio, signal, route.ffmpegPath ?? '/usr/bin/ffmpeg')
   const texts = []
@@ -60,6 +60,7 @@ export async function speech({ fetchFn, route, apiKey, audio, signal, authorize 
     signal.throwIfAborted()
     const body = new FormData()
     body.set('file', file, file.type === 'audio/ogg' ? 'note.ogg' : 'note.wav')
+    if (file === files[0]) beforeUpload?.()
     const response = await fetchFn(origin + '/v1/tools/asr', {
       method: 'POST', redirect: 'error', body, signal,
       headers: { authorization: 'Bearer ' + apiKey },

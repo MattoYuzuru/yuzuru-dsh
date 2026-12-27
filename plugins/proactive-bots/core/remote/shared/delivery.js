@@ -5,7 +5,7 @@ import { failure } from './bot-api.js';
 
 const codes = new Set([
   'rate', 'timeout', 'network', 'request', 'blocked', 'conflict', 'token', 'menu', 'webhook', 'storage',
-  'cancelled', 'expired', 'paused', 'speech_timeout', 'media', 'transcription', 'vision', 'budget', 'incomplete',
+  'cancelled', 'expired', 'paused', 'speech_timeout', 'media', 'transcription', 'decoder', 'vision', 'budget', 'incomplete',
 ]);
 const codeOf = error => codes.has(error?.code) ? error.code : 'unavailable';
 const blocked = error => error?.code === 'rate' && error.retrySeconds > 0;
