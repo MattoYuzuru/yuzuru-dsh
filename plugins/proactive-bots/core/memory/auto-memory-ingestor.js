@@ -30,7 +30,7 @@ function clip(text, maxLen = 240) {
 
 // Only retain a larger, two-ended window for authenticated, untainted chat.
 // Check the complete scrubbed turn for opt-out and secrets BEFORE shortening.
-function turnWindow(text, trusted) {
+export function turnWindow(text, trusted) {
   if (!trusted) return clip(text, 600);
   const clean = text.replace(/\s+/gu, ' ').trim();
   if (clean.length <= 1600) return clean;

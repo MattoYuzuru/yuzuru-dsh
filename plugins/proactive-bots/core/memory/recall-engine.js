@@ -205,7 +205,7 @@ function analyze(query, now, zone, raw, reading) {
     updates: topics.size ? updateIntent(query, owner) : null, owner: !history && owner };
 }
 
-function permitted(item, requester, local, now) {
+export function permitted(item, requester, local, now) {
   if (!visibleInPrompt(item) || item.status === 'disputed' || item.expiredAt) return false;
   if (item.createdAt && Date.parse(item.createdAt) > now.getTime()) return false;
   if (item.expiresAt && Date.parse(item.expiresAt) <= now.getTime()) return false;

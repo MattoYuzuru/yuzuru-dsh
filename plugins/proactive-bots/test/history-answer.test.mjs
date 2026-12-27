@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProactiveBotsRuntime } from '../index.js';
+import { fixture, provider, model } from './fixtures/history-host.mjs';
 import { historyQuestion, datedHistoryLine } from '../core/execution/history-answer.js';
 
 const prefix = 'Поищи в нашей переписке. ';
@@ -26,35 +26,6 @@ test('an explicit history reader isolates the topic including web citations and 
   assert.equal(datedHistoryLine({ createdAt: '2026-03-01T01:40:00+03:00' }, 'a'), '[2026-02-28T22:40Z] a');
   assert.equal(datedHistoryLine({ createdAt: 'missing' }, 'b'), 'b');
 });
-
-const provider = 'qwen-token-plan-individual';
-const model = 'qwen3.8-flash';
-
-async function fixture(t, toolAttempt = false) {
-  const calls = [];
-  const time = { value: '2026-10-24T11:00:00Z' };
-  const runtime = await createProactiveBotsRuntime({ llm: {
-    listProviders: () => [provider], listModels: () => [{ id: model }],
-    prepareCall: (cfg, _, tune) => ({
-      config: { ...tune({ ...cfg, tools: ['host'] }, { reasoning: { efforts: ['off', 'low', 'high'] } }),
-        tools: ['host'], cwd: '/host-context' },
-      async *stream(body) {
-        calls.push(body);
-        if (toolAttempt) yield { type: 'tool-call', name: 'test' };
-        yield { type: 'text-delta', text: 'Тестовый ответ.' };
-        yield { type: 'usage', usage: { inputTokens: 194, outputTokens: 18, totalTokens: 212 } };
-        yield { type: 'finish', reason: { kind: 'stop' } };
-      },
-    }),
-  } }, {}, { clock: () => new Date(time.value), env: {}, dbPath: ':memory:',
-    forensicJsonlPath: null, fetchImpl: async () => { throw Error('offline'); } });
-  t.after(() => runtime.dispose());
-  const botId = 'bot_prime';
-  const ask = promptOverride => runtime.primeHandlers.bot_trigger_now({ botId, promptOverride },
-    { _callerContext: { kind: 'http_owner' } });
-  const bot = await runtime.repository.getBot(botId);
-  return { runtime, botId, ask, bot, calls, time };
-}
 
 test('direct owner chat uses one dated, metered, no-tool call without consuming reminders or reinforcing its own answer', async t => {
   const { runtime, botId, ask, bot, calls } = await fixture(t);

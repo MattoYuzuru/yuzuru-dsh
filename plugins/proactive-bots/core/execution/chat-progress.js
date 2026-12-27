@@ -242,7 +242,7 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
 async function inspectStatus(runner, botId, replyTo, ru) {
   const { repository, servicesRef } = runner;
   const messages = (await repository.listChatMessages(botId, { limit: 400, contextChannel: null }))
-    .filter(m => m.botId === botId && !m.metadata?.channelId && !['telegram', 'deepdive'].includes(m.metadata?.source));
+    .filter(m => m.botId === botId && !m.metadata?.channelId && !['telegram', 'deepdive', 'selection'].includes(m.metadata?.source));
   const target = replyTo && messages.find(m => m.id === replyTo.messageId);
   const factoryId = target?.metadata?.factoryMessageId ?? (target?.metadata?.factory && target.id);
   if (replyTo && !factoryId) return inspectChat(runner, botId, replyTo, ru, messages, target);

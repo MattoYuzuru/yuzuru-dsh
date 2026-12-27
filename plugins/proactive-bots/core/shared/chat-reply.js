@@ -3,7 +3,7 @@ import { ValidationError } from './errors.js';
 function matchesContext(meta, channel) {
   if (meta?.localOnly) return false;
   return channel ? meta?.source === 'telegram' && meta.channelId === channel
-    : !meta?.channelId && !['telegram', 'deepdive'].includes(meta?.source);
+    : !meta?.channelId && !['telegram', 'deepdive', 'selection'].includes(meta?.source);
 }
 
 // Owner history can contain private material that should never be copied into

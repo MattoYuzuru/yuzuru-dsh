@@ -1,3 +1,4 @@
+import { createSelectedChat } from '../autonomy/selected-chat.js';
 import { createHistoryReceipts } from '../autonomy/history-receipts.js';
 import { createAssignments } from '../autonomy/assignments.js';
 import { createInitiative } from '../autonomy/initiative.js';
@@ -10,6 +11,7 @@ export function createFeature(services, overrides = {}) {
   const history = createHistoryReceipts(services);
   const areas = new Map([
     ['history', history],
+    ['selection', createSelectedChat(services)],
     ['assignments', assignments],
     ['dreams', createDreams(services, overrides)],
     ['sources', createSources(services)],
