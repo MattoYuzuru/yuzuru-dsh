@@ -967,7 +967,7 @@ export class BotRunner {
   }
 
   async _collectDirect({ route, purpose, noTools = false, allowJson, system, userText, maxTokens = 1024, extraContentBlocks = [],
-    signal, clock, usage, beforeStream, onDispatch, onPartial }) {
+    signal, clock, usage, beforeStream, onDispatch, onPartial, onGenerating }) {
     maxTokens = responseLimit(this.modelRouter?.findModel?.(route.provider, route.model), maxTokens);
     // Both the host's initial controls and its returned configuration may
     // contain tools or private workspace defaults. Scope each boundary.
@@ -1038,6 +1038,10 @@ export class BotRunner {
       }
       if (isolated && /^tool[-_]/i.test(String(chunk?.type))) {
         throw new PolicyDeniedError(carry ? 'transfer_tool_not_allowed' : 'isolated_tool_not_allowed');
+      }
+      if (onGenerating && chunk?.type === 'reasoning-delta') {
+        onGenerating();
+        onGenerating = undefined;
       }
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
         if (chunk.text.trim()) clock?.delta();
@@ -1115,6 +1119,7 @@ export class BotRunner {
     selfAwareness = '',
     replyProfile = '',
     onPartial,
+    onGenerating,
     attachments = [],
     settings = null,
     signal,
@@ -1150,6 +1155,15 @@ export class BotRunner {
         });
       }
     }
+
+    const thinkingPin = Boolean(onGenerating && directPin &&
+      ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(pinnedRoute.reasoningEffort));
+    const fastModel = this.modelRouter.findModel?.(fastRoute.provider, fastRoute.model);
+    // Thinking shares the output limit with the final answer. A truncated
+    // stream would discard both, then repeat the same model on the worker.
+    const extraRoom = thinkingPin && contextLimit(fastModel) >= 8192 &&
+      (bot.governance?.budgets?.maxTokensPerRun ?? Infinity) >= 4096;
+    const maxTokens = responseLimit(fastModel, mustEscalate ? 260 : extraRoom ? 960 : 600);
 
     let fastTainted = false;
     // Ordinary prior assistant replies are normal conversation, not untrusted external input.
@@ -1200,7 +1214,7 @@ export class BotRunner {
       const packed = assembleContext({
         model: this.modelRouter.findModel?.(destRoute.provider, destRoute.model), role: 'reflex',
         system, request: userContent, memory: memoryBlock, lesson: wrapRecalledMemory(lesson),
-        history: bypassMemory ? [] : recentHistory.slice(-10), reserve: mustEscalate ? 260 : 600,
+        history: bypassMemory ? [] : recentHistory.slice(-10), reserve: maxTokens,
       });
       return {
         system: confirmPromptCues(this.servicesRef?.memoryIngestor, bot.id, runId, destRoute, memBlockRes, packed),
@@ -1211,7 +1225,6 @@ export class BotRunner {
     if (!isRoutePermittedByBillingPolicy(fastRoute, bot.modelRouting, { userPinned: Boolean(directPin) })) return null;
     const { system, userMessage, clipped } = await buildPromptForRoute(fastRoute);
     signal?.throwIfAborted();
-    const maxTokens = responseLimit(this.modelRouter.findModel?.(fastRoute.provider, fastRoute.model), mustEscalate ? 260 : 600);
     const estimatedInput = estimatedText(system + '\n' + userMessage) + 96;
     const resv = reserveCashGuard(this.cashGuard, {
       route: fastRoute, policy: bot.modelRouting, inputTokens: Math.max(1500, estimatedInput),
@@ -1229,7 +1242,8 @@ export class BotRunner {
       const invocation = typeof this.fastChatInvoker === 'function'
         ? this.fastChatInvoker({ bot, route: fastRoute, system, prompt: userMessage, forceDeep: mustEscalate, attachments, signal })
         : this._streamDirectLlm({ route: fastRoute, purpose: 'reflex', clipped, system, userText: userMessage,
-          maxTokens, signal, onPartial: mustEscalate ? undefined : onPartial });
+          maxTokens, signal, onPartial: mustEscalate ? undefined : onPartial,
+          onGenerating: thinkingPin ? onGenerating : undefined });
       const res = await awaitWithSignal(invocation, signal);
       signal?.throwIfAborted();
       if (res instanceof RejectedToolFrame) {
@@ -2472,6 +2486,7 @@ export class BotRunner {
               bot, runId, prompt, replyTo, replyProfile, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
               selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
               attachments: trustedAttachments, settings: effectiveSettings, signal: deadline.signal, onPartial,
+              onGenerating: onPartial ? deadline.generating : undefined,
             }), deadline.signal).catch(() => null);
             reflexTimedOut = deadline.timedOut;
           } finally {

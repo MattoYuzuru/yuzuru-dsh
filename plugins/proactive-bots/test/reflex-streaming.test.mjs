@@ -50,7 +50,7 @@ async function setup(t, respond, timeout = 500) {
       config: tune(config, { reasoning: { efforts: ['off', 'low', 'high'] } }),
       async *stream(body) {
         const reflex = body.system.includes('Dot Two-Beat Mode');
-        calls.push({ reflex, signal });
+        calls.push({ reflex, signal, maxTokens: body.maxTokens });
         if (reflex) yield* respond(body);
         else yield delta('Готовый ответ');
         yield { type: 'usage', usage };
@@ -173,3 +173,44 @@ test('a calculation and a history answer have their own clocks and never inflate
   assert.equal(chat.worker.count, 0);
   assert.equal(chat.feedback.count, 2);
 });
+
+test('provider activity permits one fixed wait, never an unbounded extension or a late revival', () => {
+  for (const [first, stop] of [[350, 3750], [2550, 2500]]) {
+    let ms = 0;
+    const d = reflexDeadline(new AbortController().signal, 2500, () => ms);
+    ms = first;
+    d.generating();
+    ms = Math.max(first + 1, stop - 25);
+    d.generating();
+    ms = Math.max(first + 2, stop);
+    assert.equal(d.progress(), false);
+    assert.equal(d.timedOut, true);
+    d.close();
+  }
+});
+
+for (const pin of ['low', 'off', null]) {
+  test('a provider generation event is not reply text or a new turn, owner effort ' + pin, async t => {
+    const f = await setup(t, async function* (body) {
+      // No handler may look inside a reasoning block.
+      yield { type: 'reasoning-delta', get text() { throw Error('private block'); } };
+      await pause(645, undefined, { signal: body.signal });
+      yield delta(header + 'Уже здесь.');
+    }, 550);
+    if (pin) {
+      const current = await f.runtime.repository.getBot(botId);
+      await f.runtime.repository.saveBot({ ...current, modelRouting: { ...current.modelRouting,
+        pinnedRoute: { provider: 'qwen-token-plan-individual', model: 'qwen3.8-flash', reasoningEffort: pin } } });
+    }
+    const result = await f.ask();
+    const waiting = pin === 'low';
+    assert.equal(result.chatMessage.text, waiting ? 'Уже здесь.' : 'Готовый ответ');
+    assert.equal(f.calls.length, waiting ? 1 : 2);
+    assert.equal(f.calls[0].maxTokens, waiting ? 960 : 600);
+    assert.equal(f.metrics().chat.timedOut, waiting ? 0 : 1);
+    assert.equal(f.metrics().timings.firstText.failed, waiting ? 0 : 1);
+    assert.equal(f.writing().length, waiting ? 1 : 0);
+    if (waiting) assert.ok(f.metrics().timings.firstText.p50Ms >= 600);
+    assert.doesNotMatch(JSON.stringify(f.events), /private block|reasoning-delta/);
+  });
+}
