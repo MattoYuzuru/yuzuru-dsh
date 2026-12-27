@@ -11,7 +11,7 @@
 import { ValidationError } from '../shared/errors.js';
 import { propagateTaint } from './dendrem-service.js';
 import { observeDreamTurn } from './dream-patterns.js';
-import { hasBorrowedSpeech } from './attribution.js';
+import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
 import { buildRecallBlock, unavailableRecall } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { recordEvidence, retireMemory } from './memory-lineage.js';
@@ -266,6 +266,7 @@ export class AutoMemoryIngestor {
     if (unverifiedSpeaker) tainted = true;
     const isUserOrigin = source === 'user_chat' && !unverifiedSpeaker
       && (trustedUserText ?? !tainted) === true && Boolean(userClean);
+    const learnFromUser = isUserOrigin && !disownedRevision(userClean);
     const cueKey = this._cueKey(botId, runId, route);
     const prepared = this._preparedCues.get(cueKey);
     const deliveredEdgeIds = runId ? prepared?.prospectiveEdgeIds ?? [] : undefined;
@@ -279,7 +280,7 @@ export class AutoMemoryIngestor {
       return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
     }
     const graphEnabled = bot?.memoryScope?.lifeGraphWritePolicy !== 'disabled';
-    const autoFacts = isUserOrigin && graphEnabled ? this.extractFacts(userClean) : [];
+    const autoFacts = learnFromUser && graphEnabled ? this.extractFacts(userClean) : [];
     const commitment = autoFacts.some(f => f.relation === 'commitment');
 
     if (!hasExplicitFacts && !deliveredEdgeIds?.length && this._isTrivialTurn(userClean, assistantClean)) {
@@ -307,6 +308,7 @@ export class AutoMemoryIngestor {
           content,
           tags: [source, dayKey, 'conversation_turn', ...(commitment ? ['contextual_commitment'] : []),
             ...(tainted ? ['tainted'] : []),
+            ...(isUserOrigin && !learnFromUser ? ['disowned_revision'] : []),
             ...(tainted && isUserOrigin && trustedUserText === true ? ['verified_user_input'] : [])],
           compartment: 'PERSONAL_PRIVATE',
           trustTier: tainted ? 'T3_EXTERNAL_UNTRUSTED' : 'T1_VERIFIED_LOCAL',
@@ -319,7 +321,7 @@ export class AutoMemoryIngestor {
           createdAt: nowIso,
         }, { workingCoreTokenBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000, caller: 'agent' });
         episodicId = rec.id;
-        if (isUserOrigin && trustedUserText === true && !tainted) {
+        if (learnFromUser && trustedUserText === true && !tainted) {
           observeDreamTurn(this.sqliteStore, bot, rec, userClean);
         }
       } catch {
@@ -361,7 +363,7 @@ export class AutoMemoryIngestor {
     if (this.isHistorySuppressed(botId, runId)) {
       return { skipped: 'superseded_turn', episodicId, extractedCount, digestUpdated: false };
     }
-    if (isUserOrigin) {
+    if (learnFromUser) {
       trackCommitments({
         store: this.sqliteStore, dendrem: this.dendrem, bot, edges,
         userText: userClean, route, deliveredEdgeIds, now: nowDate,

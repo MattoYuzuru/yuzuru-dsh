@@ -18,3 +18,13 @@ export function hasBorrowedSpeech(text) {
   }
   return false;
 }
+
+// Keep the full turn for explicit history. Splitting off only its middle
+// sentence would present a hypothetical or withdrawn edit as authoritative.
+const EDIT = /(?:^|[\s:])(?:correction|update|поправка|уточнение|исправление|обновление)(?:\s|[.:,—!-])/iu;
+const EXAMPLE = /(?:^|[.!?]\s+)(?:suppose|imagine|pretend|for example|what if|например|представь|допустим|что если)(?!\p{L})/iu;
+const DISOWNED = /(?:^|[.!?]\s+)(?:ignore that|disregard that|i take (?:that|it) back|это ошибка|не учитывай это|отзываю поправку|беру (?:слова|это) обратно)(?:[,!.?]|$)/iu;
+
+export function disownedRevision(text) {
+  return EDIT.test(text) && (EXAMPLE.test(text) || DISOWNED.test(text));
+}

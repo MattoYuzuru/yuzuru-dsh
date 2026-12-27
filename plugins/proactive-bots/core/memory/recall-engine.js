@@ -3,7 +3,7 @@
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
 import { dreamHints } from './dream-patterns.js';
-import { hasBorrowedSpeech } from './attribution.js';
+import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
 import { shouldBypassMemory } from './fact-extractor.js';
 import { deadlineSlot, requestedDeadline } from './named-deadline.js';
 import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence, recallsAdvice, priorSpeech,
@@ -293,6 +293,7 @@ function evidence(item, intent, summaryDay = null) {
   // is history only, never an assertion or a correction by the owner.
   const pasted = user && hasBorrowedSpeech(user);
   if (pasted && (!intent.history || intent.speech)) return;
+  if (!intent.history && (tags.includes('disowned_revision') || (user && disownedRevision(user)))) return;
   if (intent.advice && (chat ? !assistant || chat[1] !== 'user_chat' : tainted || !episode)) return;
   if (intent.speech) {
     if (!user || chat[1] !== 'user_chat' || tainted) return;
@@ -482,11 +483,12 @@ function candidates(ingestor, requester, local, intent, now, claims) {
         const origin = ingestor.sqliteStore?.getBotMemoryRaw?.(source.episodicId, { botId });
         // A trusted owner statement can be paired with an untrusted reply.
         // Only the independently confirmed edge can survive that pairing.
+        const assertion = origin?.content?.match(/^User: (.+)$/mu)?.[1];
         if (origin && (origin.botId !== botId || origin.sourceRunId !== source.runId
             || (propagateTaint([origin]) && !(edge.trustTier === 'T0_USER_EXPLICIT' && origin.tags?.includes('verified_user_input')))
             || (!local && (origin.syncPolicy === 'mac_only' || origin.compartment === 'CONFIDENTIAL_NDA'))
             || !allowedCompartments.includes(origin.compartment)
-            || hasBorrowedSpeech(origin.content?.match(/^User: (.+)$/mu)?.[1]))) continue;
+            || hasBorrowedSpeech(assertion) || disownedRevision(assertion))) continue;
       }
       const row = evidence({ ...edge, summaryText: scrub(ingestor, edge.summaryText) }, intent);
       if (row) rows.set('edge:' + edge.id, row);

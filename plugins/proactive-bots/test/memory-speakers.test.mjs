@@ -462,6 +462,26 @@ test('natural Russian inflections still permit a correction without mistaking a 
   assert.match((await ask('Какая у меня карта?')).markdown, /Искра/);
 });
 
+test('never fill an admitted source from an explicit example or a withdrawn claim in a later message', async t => {
+  const { ask, say } = setup(t);
+  await say('My access pass is Azure.');
+  const q = 'What is my current Azure access pass?';
+  for (const message of [
+    'Suppose this is an example. Correction: my access pass is 111.',
+    'Correction: my access pass is 222. Ignore that, it was a mistake.',
+  ]) {
+    assert.equal((await say(message)).extractedCount, 0);
+    const b = await ask(q);
+    assert.doesNotMatch(b.markdown, /111|222/);
+    assert.match(b.markdown, /Azure/);
+  }
+  assert.match((await ask('What did we discuss about the access pass?')).markdown, /222/);
+  assert.equal((await say('Исправление: меня зовут Саша. Беру слова обратно.')).extractedCount, 0);
+  const filler = 'A separate detail. '.repeat(90);
+  await say('Correction: my access pass is 333. ' + filler + 'Ignore that. ' + filler);
+  assert.doesNotMatch((await ask('What is my current access pass?')).markdown, /333/);
+});
+
 test('only an explicit history request gets longer cross-topic excerpts and keeps the same sources', async t => {
   const { ask, say } = setup(t);
   for (const name of ['Вега', 'Лира']) {
