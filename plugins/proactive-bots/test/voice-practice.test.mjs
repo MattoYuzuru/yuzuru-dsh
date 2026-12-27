@@ -88,6 +88,9 @@ test('after purely local practice, hangup leaves no dummy chat message or memory
   const h = await setup(t);
   const a = await h.speak('Дибдев, дальше.', 'one');
   assert.match(a.spokenText, /Шаг 2/);
+  const back = await h.speak('Дибэв назад.', 'back');
+  assert.match(back.spokenText, /Шаг 1/);
+  assert.equal(h.fast.length + h.deep.length, 0);
   await h.speak('Практика, стоп.', 'two');
   assert.equal(h.dive.practiceVoice(h), null);
   const r = await h.speak('Заверши звонок.', 'three');
@@ -102,9 +105,9 @@ test('voice finish releases practice for an ordinary turn and a new call with it
   assert.equal((await h.status()).step, 1);
   await h.speak('Практика, дальше.', 'first');
   await h.speak('Практика, дальше.', 'second');
-  assert.match((await h.speak('Практика, дальше.', 'third')).spokenText, /Практика, готово/);
+  assert.match((await h.speak('Практика, дальше.', 'third')).spokenText, /Практика, завершить/);
   assert.equal((await h.status()).result, true);
-  await h.speak('Практика, готово.', 'finish');
+  await h.speak('Практика, завершить.', 'finish');
   assert.equal(h.dive.practiceVoice(h), null);
   assert.equal(await h.status(), null);
   assert.equal(h.fast.length + h.deep.length + h.calls.length, 0);

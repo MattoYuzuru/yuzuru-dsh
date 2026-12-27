@@ -19,14 +19,21 @@ const commands = new Map([
   ['стоп', 'stop'], ['stop', 'stop'],
 ]);
 
-// The Russian recognizer can transcribe the name as «Дибдев». Only
-// intercept the common noun «Практика» for a complete navigation command.
+// During owner-enabled practice, reserve the wake word even for an
+// incomplete command. Recognizer variants and the common word «Практика»
+// are local only when the entire phrase is one navigation command.
 const wake = text => typeof text === 'string' && (/^\s*(?:deep[\s-]*dive|дип[\s-]*дайв|дибдев)/iu.test(text)
-  || (/^\s*практика/iu.test(text) && !!command(text)));
+  || Boolean(command(text)));
 function command(text) {
   if (typeof text !== 'string' || text.length > 90) return;
-  const match = /^(?:deep[ -]?dive|дип[ -]?дайв|дибдев|практика)[,.:!]? +([a-zа-яё ]+?)[.!?]*$/u.exec(
-    text.toLowerCase().trim().replace(/ +/gu, ' '));
+  const normalized = text.toLowerCase().trim().replace(/ +/gu, ' ');
+  // GigaAM sometimes moves the last «в» to the next word or merges
+  // adjacent words at a high speech rate. Limit repairs to the name and
+  // one complete Russian command. Never approximate the action itself.
+  const clipped = /^(?:дип[ -]?д(?:ай|ы)(?: в)?|дип[ -]?д[еэ]в|дибэв|дип[ -]?дайф|ди[пк][ -]?д[аеэ]йв|deep[ -]?dave)(?:[,.:!] +| ?[-–—] ?| +)([а-яё ]+?)[.!?]*$/u.exec(normalized)
+    || /^дип[ -]?дев(пауза|стоп)[.!?]*$/u.exec(normalized);
+  if (clipped) return commands.get(clipped[1]);
+  const match = /^(?:deep[ -]?dive|дип[ -]?дайв|дибдев|практика)(?:[,.:!] +| ?[-–—] ?| +)([a-zа-яё ]+?)[.!?]*$/u.exec(normalized);
   return match && commands.get(match[1]);
 }
 
@@ -203,12 +210,12 @@ export function createPractice({ services, learning, active, native, supported, 
             : say('Practice stopped.', 'Практика остановлена.');
           if (current !== s || !voiceAllowed(s) || signal?.aborted || view.version !== s.version) return { aborted:true };
           if (!action) return say('Say DeepDive, then next, back, pause, resume, hint, which step, finish or stop.',
-            'После слова «Практика» скажите дальше, назад, пауза, продолжить, подсказка, какой шаг, готово или стоп.');
+            'После слова «Практика» скажите дальше, назад, пауза, продолжить, подсказка, какой шаг, завершить или стоп.');
           if (view.phase === 'paused') return say('Practice paused.', 'Практика на паузе.');
           if (view.phase !== 'active') return say('Preparing the panel.', 'Готовлю панель.');
           if (action === 'hint') return { text:view.hint };
           if (view.result) return say('Check the result, then say “DeepDive, finish”.',
-            'Сверьте результат и скажите «Практика, готово».');
+            'Сверьте результат и скажите «Практика, завершить».');
           return say('Step ' + view.step + ' of ' + view.total + '.', 'Шаг ' + view.step + ' из ' + view.total + '.');
         } catch {
           if (current !== s || !voiceAllowed(s) || signal?.aborted) return { aborted:true };
