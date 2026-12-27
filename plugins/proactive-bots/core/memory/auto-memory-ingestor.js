@@ -99,6 +99,16 @@ export class AutoMemoryIngestor {
     return JSON.stringify([botId, runId, route?.provider, route?.model]);
   }
 
+  // The final model window can be smaller than the retrieval budget.
+  // Only narrow the very same selection, never add or reassign a cue.
+  retainPreparedCues({ botId, runId, route, stats, positions }) {
+    if (!runId || !stats?.prospectiveEdgeIds?.length) return;
+    const key = this._cueKey(botId, runId, route);
+    if (this._preparedCues.get(key) !== stats) return;
+    const ids = stats.prospectiveEdgeIds.filter((_, i) => positions.includes(i));
+    this._preparedCues.set(key, { ...stats, prospectiveCount: ids.length, prospectiveEdgeIds: ids });
+  }
+
   async buildPromptMemoryBlock(options = {}) {
     const { bot, route, runId, queryText = '' } = options;
     let result;

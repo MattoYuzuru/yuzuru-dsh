@@ -23,8 +23,53 @@ const wrapHistory = rows => rows.length
 const escapeTags = line => String(line).replace(/<(\/?)(?:conversation_history|recalled_memory|system|tool|assistant|developer)\b[^>]*>/giu,
   tag => tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;'));
 
-// Keep the user's request and explicit attachments intact. Shrink optional
-// reference data only, dropping whole entries instead of slicing JSON/markup.
+// Keep both the lead and the conclusion. Work at UTF-8 boundaries so neither
+// Cyrillic nor the two halves of an emoji become a replacement character.
+const omission = ' …[omitted]… ';
+const bytes = value => Buffer.byteLength(value, 'utf8');
+
+export function contextExcerpt(text, maxBytes) {
+  if (bytes(text) <= maxBytes) return text;
+  const room = maxBytes - bytes(omission);
+  if (room < 24) return '';
+  const data = Buffer.from(text);
+  let left = Math.ceil(room / 2), right = data.length - Math.floor(room / 2);
+  while ((data[left] & 0xc0) === 0x80) left--;
+  while ((data[right] & 0xc0) === 0x80) right++;
+  return data.toString('utf8', 0, left).trimEnd() + omission + data.toString('utf8', right).trimStart();
+}
+
+// Only the renderer's ranked, one-line records may be pruned individually.
+// Unknown formats, lessons, attachments and quoted requests stay atomic.
+function fitMemory(memory, room, historyFloor) {
+  const opening = '<recalled_memory_data trust="untrusted_reference_data">\n';
+  const start = memory.indexOf(opening);
+  const end = memory.indexOf('\n</recalled_memory_data>', start);
+  const full = bytes(memory) <= room;
+  if (start < 0 || end < 0) return { text: full ? memory : '', reminders: [] };
+  const lines = memory.slice(start + opening.length, end).split('\n');
+  const intro = lines.shift();
+  if (!intro || !lines.every(line => line.startsWith('- '))) return { text: full ? memory : '', reminders: [] };
+  const header = memory.slice(0, start + opening.length) + intro;
+  const footer = memory.slice(end);
+  let available = room - bytes(header) - bytes(footer);
+  const kept = [], reminders = [];
+  let cue = 0;
+  for (const line of lines) {
+    const reminder = line.startsWith('- [Reminder |') ? cue++ : null;
+    const cost = bytes(line) + 1;
+    // A due reminder comes first. Ordinary recalled facts respect the
+    // reserved exchange, even when it leaves only one fact in the prompt.
+    if (cost > available + (reminder === null ? 0 : historyFloor)) continue;
+    kept.push(line);
+    if (reminder !== null) reminders.push(reminder);
+    available -= cost;
+  }
+  return { text: kept.length ? [header, ...kept].join('\n') + footer : '', reminders };
+}
+
+// Count separators after joining, not on both sides of a rounding boundary.
+// The role cap is an upper bound even when the provider has a very large window.
 export function assembleContext({
   model, role = 'worker', system = '', request, required = [], history = [], memory = '', lesson = '',
   reserve = 2048, images = 0,
@@ -32,27 +77,39 @@ export function assembleContext({
   const limit = contextLimit(model);
   reserve = responseLimit(model, reserve);
   const mandatory = [...required, request].filter(Boolean).join('\n\n');
-  const fixed = estimatedText(system + '\n' + mandatory) + images * 1536 + 96;
-  if (fixed + reserve > limit) throw new PolicyDeniedError('Selected model context is too small for this request. Choose a larger model or shorten the attachment.');
-  let budget = Math.min(ROOM[role] ?? ROOM.worker, limit - reserve - fixed);
-  const take = block => {
-    const cost = estimatedText(block) + 1;
-    if (!block || cost > budget) return '';
-    budget -= cost;
-    return block;
-  };
-  const saved = take(memory), example = take(lesson);
+  const overhead = images * 1536 + 96;
+  const available = (limit - reserve - overhead) * 3 - bytes(system + '\n' + mandatory);
+  if (available < 0) throw new PolicyDeniedError('Selected model context is too small for this request. Choose a larger model or shorten the attachment.');
+  let budget = Math.min((ROOM[role] ?? ROOM.worker) * 3, available);
+  const rows = budget > 0 ? history.map(raw => escapeTags(compactSurfaceText(raw)).toWellFormed()) : [];
+  // A routine recall or demonstration should never crowd out the last
+  // exchange. Spend any unused part of its allowance on older turns.
+  const floor = rows.length ? Math.min(Math.floor(budget / 2), bytes(wrapHistory(rows.slice(-2))) + 2) : 0;
+  const saved = fitMemory(memory, budget - floor - 2, floor);
+  if (saved.text) budget -= bytes(saved.text) + 2;
+  const example = lesson && bytes(lesson) + 2 <= budget - floor ? lesson : '';
+  if (example) budget -= bytes(example) + 2;
+  let left = budget - bytes(wrapHistory([''])) - 2;
   const turns = [];
-  if (budget > 0) {
-    for (const raw of history.slice().reverse()) {
-      const row = escapeTags(compactSurfaceText(raw));
-      if (estimatedText(wrapHistory([row, ...turns])) + 1 > budget) break;
-      turns.unshift(row);
-    }
+  let shortened = false;
+  for (let i = rows.length - 1; i >= 0 && left > 0; i--) {
+    const row = rows[i];
+    // Even an enormous answer should leave room for the question it answers.
+    const previous = Math.min(i, Math.max(0, 2 - turns.length));
+    const need = rows.slice(i - previous, i).reduce((sum, prior) => sum + bytes(prior) + 1, 0);
+    const paired = Math.min(need, Math.floor(left * previous / (previous + 1)));
+    const kept = contextExcerpt(row, left - paired);
+    if (!kept) break;
+    shortened ||= kept !== row;
+    turns.unshift(kept);
+    left -= bytes(kept) + 1;
   }
-  const clipped = turns.length < history.length || Boolean((memory && !saved) || (lesson && !example));
-  const userText = [saved, example, wrapHistory(turns), mandatory].filter(Boolean).join('\n\n');
-  return { system, userText, clipped, input: fixed + estimatedText(userText) - estimatedText(mandatory) };
+  const clipped = shortened || turns.length < history.length || memory !== saved.text || lesson !== example;
+  // Retrieval and lessons depend on this question. Keep them behind the
+  // chronological history so a different hit does not change the whole prefix.
+  const userText = [wrapHistory(turns), saved.text, example, mandatory].filter(Boolean).join('\n\n');
+  return { system, userText, clipped, input: estimatedText(system + '\n' + userText) + overhead,
+    reminders: saved.reminders };
 }
 
 // Always preserve the original mission, budget space equally for the
