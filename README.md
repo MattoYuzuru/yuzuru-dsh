@@ -29,7 +29,7 @@
 
 ## Plugins
 
-Every DSH bundle below targets `engines.dsh: ^0.3.0-rc.1` and was checked against DeepSeek Harness `0.3.0-rc.4`. Each plugin folder contains `README.md` (English) and `README.ru.md` (Russian).
+The DSH bundles support `^0.3.0-rc.1`. Dots also supports `^0.4.0-rc.1`. Each plugin folder contains `README.md` (English) and `README.ru.md` (Russian).
 
 ### Visual UI and daily flow
 
@@ -61,7 +61,7 @@ Every DSH bundle below targets `engines.dsh: ^0.3.0-rc.1` and was checked agains
 | --- | --- | --- |
 | [`web-smart`](plugins/web-smart) `0.3.2` | `0.3.x` | Hardened web search, fetch, and focused extraction with DNS-pinned SSRF protection, caching, document adapters, and a standalone MCP bridge. |
 | [`mcp-router`](plugins/mcp-router) `0.1.0` | `0.3.x` | Progressive meta-MCP gateway that collapses large tool schemas into three static tools with lazy pooling and scope guards. |
-| [`proactive-bots`](plugins/proactive-bots) `0.2.0` | `0.3.x` | Dots: proactive bots with DendrEM memory, an initiative governor, budget-aware routing, encrypted vault, and portable settings for browser, LMS, cloud, and MCP integrations. |
+| [`proactive-bots`](plugins/proactive-bots) `0.4.0` | `0.3.x`, `0.4.x` | Dots combines voice, DeepDive, interactive forms, long-running assignments and memory controls. Its optional cloud companion works with Telegram. |
 
 ### Cloud and audio
 

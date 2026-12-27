@@ -59,7 +59,7 @@ See the [research notes](docs/research.ru.md) for the reasoning behind these cho
 
 ## Requirements
 
-- DeepSeek Harness `^0.3.0-rc.1` (tested on `0.3.0-rc.4`), Node.js `>=24`.
+- DeepSeek Harness `^0.3.0-rc.1 || ^0.4.0-rc.1` and Node.js `>=24`. Tested on `0.3.0-rc.4` and `0.4.0-rc.1`. Dots has its own version range. Optional plugins may need their own updates.
 - Optional companion plugins, auto-detected when present:
   - `@local/dsh-mcp-router` exposes the `localMcpScope` Cordis service used by workers for MCP
     call policy. The plugin fails closed when a run requires MCP policy enforcement and no scope
