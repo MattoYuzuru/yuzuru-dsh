@@ -193,10 +193,112 @@ export async function exerciseInteractive({ plugin, runtime, stats, requests, mo
     const [trigger] = await runtime.repository.getTriggers(created.id);
     if (full) {
       assert.equal(trigger.cron.expression, '15 10 * * 1-5');
-      assert.match(trigger.promptTemplate, /Понедельник и пятница/);
-      assert.match(trigger.promptTemplate, /Use English/);
+      const { rawMarkdown } = await runtime.repository.getSoul(created.id);
+      assert.match(rawMarkdown, /Понедельник и пятница/);
+      assert.match(rawMarkdown, /Отвечай на английском/);
+      assert.doesNotMatch(trigger.promptTemplate, /Понедельник и пятница/);
     }
     stats.preset = { created: true, schedule: trigger.cron.expression };
   } finally { presets.close(); }
+}
+
+export async function exercisePresetEditing({ stats, mount, until, countProviderCalls, requests, runtime }) {
+  const calls = countProviderCalls();
+  const posts = () => requests.filter(r => r.method === 'POST');
+  for (const lang of ['ru', 'en']) {
+    const ru = lang === 'ru';
+    const page = mount('?view=presets&lang=' + lang + (ru ? '&compact=320' : '&dark'));
+    const { find, d } = page;
+    const click = async selector => (await until(() => find(selector), selector)).click();
+    const before = posts().length;
+    try {
+      await until(() => find('.dots-preset-card'), 'preset list');
+      const ids = [...d.querySelectorAll('.dots-preset-card')].map(button => button.dataset.preset);
+      assert.equal(ids.length, 10);
+      const filter = find('.dots-presets input[type=search]');
+      enter(page, filter, ru ? 'почта' : 'email');
+      await until(() => d.querySelectorAll('.dots-preset-card').length === 1, 'find by task');
+      assert.equal(find('.dots-preset-card').dataset.preset, 'inbox-radar');
+      enter(page, filter, '');
+      await until(() => d.querySelectorAll('.dots-preset-card').length === 10, 'clear search');
+      const start = () => click('[data-preset=learning-guide]');
+      await start();
+      const brief = await until(() => find('.dots-preset-detail textarea'), 'optional preferences');
+      const text = ru ? 'Один пример.' : 'One example.';
+      enter(page, brief, text);
+      await click('.dots-preset-example button');
+      await until(() => brief.value.startsWith(text + '\n'), 'added only after a click');
+      await click('.dots-preset-example button');
+      await until(() => brief.value === text, 'undo preserves other text');
+      await click('.dots-preset-detail .dots-rpanel-back');
+      for (const id of ids) {
+        await click('[data-preset="' + id + '"]');
+        await click('.dots-preset-document summary');
+        const document = find('.dots-preset-document');
+        assert.ok(document.open);
+        assert.match(document.textContent, ru ? /Как работать/ : /How to work/);
+        const example = find('.dots-preset-starter').textContent.split(ru ? '«' : '“')[1].slice(0, -1);
+        assert.ok(!document.textContent.includes(example));
+        assert.equal(find('.dots-preset-schedule').value, 'manual');
+        await click('.dots-preset-detail .dots-rpanel-back');
+      }
+      await start();
+      await until(() => find('.dots-preset-detail textarea')?.value === text, 'draft restored after comparing presets');
+      const name = ru ? 'Проверка редактора' : 'Editing test';
+      enter(page, find('.dots-preset-detail input[type=text]'), name);
+      enter(page, find('.dots-preset-language'), ru ? 'en' : 'ru');
+      await click('.dots-preset-document summary');
+      await click('.dots-preset-document button');
+      const editor = await until(() => find('.dots-instruction-editor'), 'all instructions editable');
+      assert.match(editor.value, ru ? /Отвечай на английском/ : /Use Russian/);
+      assert.ok(editor.value.includes(text));
+      assert.equal(d.activeElement, editor);
+      const original = editor.value;
+      enter(page, editor, '');
+      await until(() => find('.dots-preset-create:disabled'), 'blank instructions rejected');
+      await click('.dots-preset-revert');
+      await until(() => find('.dots-preset-detail textarea')?.value === text, 'restored preference fields');
+      assert.equal(find('.dots-preset-language').value, ru ? 'en' : 'ru');
+      let expected = original;
+      if (ru) {
+        await click('.dots-preset-document summary');
+        await click('.dots-preset-document button');
+        const editable = await until(() => find('.dots-instruction-editor'), 'edit restored document');
+        assert.equal(editable.value, original);
+        expected = '## Проверка\n\n- Покажи **один** пример.';
+        enter(page, editable, expected);
+        await click('.dots-preset-tools button');
+        await until(() => find('.dots-preset-document strong.dots-md-strong') || find('.dots-preset-document .dots-settings-markdown strong'), 'Markdown preview');
+      }
+      assert.equal(posts().length, before);
+      await click('.dots-preset-create');
+      await until(() => find('.dots-center-identity-name')?.textContent === name, 'created bot');
+      const bot = (await runtime.repository.listBots()).find(b => b.name === name);
+      assert.equal((await runtime.repository.getSoul(bot.id)).rawMarkdown, expected);
+      assert.deepEqual(await runtime.repository.getTriggers(bot.id), []);
+      await click('.dots-center-identity');
+      await click('.dots-profile-pill:nth-child(2)');
+      const edit = '.dots-profile-block:has(.dots-soul-preview) .dots-card-head button:enabled';
+      await click(edit);
+      const input = await until(() => find('.dots-instruction-editor'), 'profile editor');
+      assert.equal(input.value, expected);
+      enter(page, input, 'discard');
+      await click('.dots-preset-tools .dots-btn-ghost');
+      await click(edit);
+      const again = await until(() => find('.dots-instruction-editor'), 'cancelled edit');
+      assert.equal(again.value, expected);
+      assert.equal(posts().length, before + 1);
+      const next = ru ? '## Задача\n\nТеперь два примера.' : '## Task\n\nNow two examples.';
+      enter(page, again, next);
+      await click('.dots-preset-tools .dots-btn-primary:enabled');
+      await until(() => find('.dots-soul-preview')?.textContent.includes(ru ? 'Теперь два' : 'Now two'), 'saved Markdown');
+      const saved = await runtime.repository.getSoul(bot.id);
+      assert.equal(saved.rawMarkdown, next);
+      assert.equal(saved.version, 2);
+      assert.equal(posts().length, before + 2);
+      assert.equal(countProviderCalls(), calls);
+      stats[lang + 'PresetEditing'] = { inspected: ids.length, providerCalls: 0, writes: ['create', 'save'] };
+    } finally { page.close(); }
+  }
 }
 

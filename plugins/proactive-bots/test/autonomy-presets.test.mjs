@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import { instantiateTemplate, listBotTemplates } from '../core/domain/templates.js';
 import { AdaptiveScheduler } from '../core/governor/scheduler.js';
 import { ValidationError } from '../core/shared/errors.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const clientDocument = runInNewContext(readFileSync(new URL('../client/src/05x-presets.js', import.meta.url), 'utf8') +
+  '\ndotsPresetDocument');
 
 test('every preset explains input and output in both languages and keeps examples separate', () => {
   const list = listBotTemplates();
   assert.equal(new Set(list.map(t => t.id)).size, 10);
   for (const tpl of list) {
-    for (const key of ['name', 'description', 'outcome', 'example', 'setup']) {
+    for (const key of ['name', 'description', 'outcome', 'example', 'setup', 'suggestion']) {
       assert.ok(tpl[key].length > 5);
       assert.match(tpl[key + 'Ru'], /[А-Яа-яё]/);
     }
@@ -19,7 +24,11 @@ test('every preset explains input and output in both languages and keeps example
     assert.notEqual(a.manifest.slug, b.manifest.slug);
     assert.equal(a.triggers.length, 0);
     assert.match(a.soul.rawMarkdown, /Для новичка без опыта/);
-    assert.match(a.soul.rawMarkdown, /numbered/);
+    assert.match(a.soul.rawMarkdown, /пронумерованные шаги/);
+    assert.match(a.soul.rawMarkdown, /## Ограничения/);
+    assert.doesNotMatch(a.soul.rawMarkdown, /[A-Za-z]{3,}/);
+    assert.ok(!a.soul.rawMarkdown.includes(tpl.suggestionRu));
+    assert.ok(!b.soul.rawMarkdown.includes(tpl.suggestion));
     assert.ok(!JSON.stringify(a).includes(tpl.exampleRu));
     assert.ok(!JSON.stringify(b).includes(tpl.example));
     assert.doesNotMatch(b.soul.rawMarkdown, /Для новичка/);
@@ -37,12 +46,48 @@ test('owner time survives anti-herd scheduling and a daylight-saving boundary', 
     const b = instantiateTemplate('choice-guide', { schedule, localTime: '09:00', format: 'table', brief: 'Use comparable units.' },
       { timezone: 'Europe/Berlin' });
     const trigger = b.triggers[0];
-    assert.match(trigger.promptTemplate, /comparable units/);
-    assert.match(trigger.promptTemplate, /comparison table/);
+    assert.match(b.soul.rawMarkdown, /comparable units/);
+    assert.match(b.soul.rawMarkdown, /comparison table/);
+    assert.match(trigger.promptTemplate, /current instructions/);
+    assert.doesNotMatch(trigger.promptTemplate, /comparable units|comparison table/);
     assert.equal(new AdaptiveScheduler().computeNextFire(trigger, { now }), expected);
   }
   for (const patch of [
     { schedule: 'weekly', localTime: '27:30' }, { schedule: 'holiday' }, { language: 'ru?' },
     { format: '__proto__' }, { brief: 'password=xyz' }, { brief: 'a'.repeat(451) },
+    { instructionLanguage: 'ru?' }, { instructions: ' ' }, { instructions: 'a'.repeat(12001) },
+    { instructions: 'password=xyz' }, { instructions: ['text'] },
   ]) assert.throws(() => instantiateTemplate('choice-guide', patch), ValidationError);
+});
+
+test('all ten preset previews match the saved Markdown regardless of response language', () => {
+  for (const item of listBotTemplates()) {
+    for (const instructionLanguage of ['ru', 'en']) {
+      for (const language of ['ru', 'en']) {
+        for (const format of ['steps', 'concise', 'table']) {
+          const brief = '  One rule.\n- Вторая строка  ';
+          const preview = clientDocument(item.instructions[instructionLanguage], format, language, brief);
+          const created = instantiateTemplate(item.id, { instructionLanguage, format, language, brief });
+          assert.equal(created.soul.rawMarkdown, preview);
+          assert.equal(created.soul.coreDirectives.length, 0);
+          assert.equal(created.soul.toneAndVoice, '');
+          assert.equal(created.manifest.name, instructionLanguage === 'ru' ? item.nameRu : item.name);
+          assert.equal(preview.split('One rule.').length, 2);
+          assert.ok(!JSON.stringify(created.triggers).includes('One rule.'));
+        }
+      }
+    }
+  }
+});
+
+test('owner Markdown takes full effect without duplicating earlier guidance in automatic checks', () => {
+  const instructions = '## Моя задача\n\n- Используй **две** колонки.';
+  const { soul, triggers } = instantiateTemplate('inbox-radar', {
+    instructionLanguage: 'ru', instructions, format: 'concise', language: 'en', brief: 'old preference',
+  });
+  assert.equal(soul.rawMarkdown, instructions);
+  assert.doesNotMatch(JSON.stringify({ soul, triggers }), /old preference|Use English/);
+  assert.match(triggers[0].promptTemplate, /текущей инструкции/);
+  const custom = instantiateTemplate('inbox-radar', { instructions, triggers: [{ ...triggers[0], promptTemplate: 'My check.' }] });
+  assert.equal(custom.triggers[0].promptTemplate, 'My check.');
 });

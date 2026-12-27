@@ -8,6 +8,7 @@
  * Append --surfaces for forms, Today and presets, or --all-tracks for an
  * integrated checkout. Add --commands to exercise the local command route.
  * Run --empty [--english] separately for the onboarding-to-guide route.
+ * Run --presets separately to exercise the bilingual editor without a model.
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -221,7 +222,10 @@ async function exerciseSettings(lang) {
 }
 
 try {
-  if (process.argv.includes('--empty')) {
+  if (process.argv.includes('--presets')) {
+    const { exercisePresetEditing } = await import('./interactive.mjs');
+    await exercisePresetEditing({ stats, mount, until, countProviderCalls, requests, runtime });
+  } else if (process.argv.includes('--empty')) {
     const { exerciseOnboardingGuide } = await import('./try-guide.mjs');
     await exerciseOnboardingGuide({ stats, mount, until, countProviderCalls, requests,
       lang: process.argv.includes('--english') ? 'en' : 'ru' });

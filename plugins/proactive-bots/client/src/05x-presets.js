@@ -11,6 +11,26 @@
         ' · ' + hour.padStart(2, '0') + ':' + minute.padStart(2, '0') : '';
     }
 
+    function dotsPresetDocument(parts, format, language, brief) {
+      if (!parts) return '';
+      return [parts.base, parts.formats[format], parts.replies[language], brief.trim() && parts.brief + brief.trim()]
+        .filter(Boolean).join('\n\n');
+    }
+
+    // Search by the owner's task as well as by the name of the helper.
+    const DOTS_PRESET_SEARCH = {
+      'morning-chief': 'утро задачи дела планирование календарь расписание встречи день agenda calendar schedule meetings time blocking',
+      'inbox-radar': 'почта сообщения письма электронная переписка ответы разобрать письма email mail messages reply inbox',
+      'research-scout': 'источники ссылки проверить факты исследование статьи сравнить отчёты verify sources citations research fact check',
+      'market-monitor': 'цены скидки покупки товар следить за ценой подешевело sale discount prices shopping track changes',
+      'habit-coach': 'неделя прогресс привычки цели результаты рефлексия привычка habit goals progress reflection weekly',
+      'devops-guardian': 'тесты сборка ошибки код падения журнал логи ci cd build failed tests errors logs regression',
+      'learning-guide': 'учиться учёба обучение объяснить урок экзамен подготовка разобраться learn teach explain study exam tutor',
+      'choice-guide': 'выбрать сравнить варианты тарифы решение что лучше таблица choose comparison alternatives decide plans',
+      'writing-editor': 'текст сократить редактура правка переписать статья письмо стиль draft revise rewrite shorten style',
+      'meeting-notes': 'встреча совещание созвон протокол конспект расшифровка итоги звонка transcript minutes recap call summary',
+    };
+
     function DotsPresetPicker({ store, snap, t, busy, onCreate }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [selected, setSelected] = useState(null);
@@ -21,8 +41,12 @@
       const [localTime, setTime] = useState('09:00');
       const [name, setName] = useState('');
       const [query, setQuery] = useState('');
+      const [custom, setCustom] = useState(null);
+      const [preview, setPreview] = useState(false);
+      const drafts = useRef(new Map());
       const title = useRef(null);
       const filter = useRef(null);
+      const documentToggle = useRef(null);
       const template = snap.templates.find(item => item.id === selected);
       const localized = (item, key) => tr(item[key] || '', item[key + 'Ru'] || item[key] || '');
       const zone = snap.settings?.defaultTimezone || 'UTC';
@@ -31,18 +55,23 @@
         else filter.current?.focus?.();
       }, [selected]);
       const open = item => {
+        const draft = drafts.current.get(item.id);
         setSelected(item.id);
-        setName(localized(item, 'name'));
-        setBrief('');
-        setSchedule('manual');
-        setFormat('concise');
-        setLanguage(tr('en', 'ru'));
-        setTime('09:00');
+        setName(draft?.name ?? localized(item, 'name'));
+        setBrief(draft?.brief ?? '');
+        setSchedule(draft?.schedule ?? 'manual');
+        setFormat(draft?.format ?? item.format ?? 'concise');
+        setLanguage(draft?.language ?? tr('en', 'ru'));
+        setTime(draft?.localTime ?? '09:00');
+        setCustom(draft?.custom ?? null);
+        setPreview(false);
       };
       if (!template) {
-        const words = query.toLowerCase().trim().split(/\s+/);
+        const words = query.toLowerCase().replaceAll('ё', 'е').trim().split(/\s+/);
         const matching = snap.templates.filter(item => {
-          const content = [item.name, item.nameRu, item.outcome, item.outcomeRu, item.description, item.descriptionRu].join(' ').toLowerCase();
+          const content = [item.name, item.nameRu, item.outcome, item.outcomeRu, item.description, item.descriptionRu,
+            item.setup, item.setupRu, item.example, item.exampleRu, item.suggestion, item.suggestionRu, DOTS_PRESET_SEARCH[item.id]]
+            .join(' ').toLowerCase().replaceAll('ё', 'е');
           return words.every(word => content.includes(word));
         });
         return h('div', { className: 'dots-presets' },
@@ -68,51 +97,87 @@
       const field = (label, child) => h('label', { className: 'dots-field' }, h('span', null, label), child);
       const example = localized(template, 'example');
       const setup = localized(template, 'setup');
-      const valid = name.trim() && (!timed || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(localTime));
+      const suggestion = localized(template, 'suggestion');
+      const included = brief.split('\n').includes(suggestion);
+      const nextBrief = included ? brief.split('\n').filter(line => line !== suggestion).join('\n')
+        : (brief ? brief + '\n' : '') + suggestion;
+      const instructionLanguage = tr('en', 'ru');
+      const generated = dotsPresetDocument(template.instructions?.[instructionLanguage], format, language, brief);
+      const manual = custom !== null;
+      const valid = name.trim() && (!manual || custom.trim()) && (!timed || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(localTime));
+      const back = () => {
+        drafts.current.set(template.id, { name, brief, format, language, localTime, schedule, custom });
+        setSelected(null);
+      };
       const launch = () => {
         if (!valid || busy) return;
         const slugs = new Set(snap.bots.filter(b => b.status !== 'archived').map(b => b.slug));
         let slug = template.slug || template.id;
         for (let i = 2; slugs.has(slug); i++) slug = template.id.slice(0, 40) + '-' + i;
-        onCreate(template.id, { name: name.trim(), slug, brief: brief.trim(), format, language,
+        onCreate(template.id, { name: name.trim(), slug, instructionLanguage,
+          ...(manual ? { instructions: custom.trim() } : { brief: brief.trim(), format, language }),
           schedule, ...(timed ? { localTime } : {}) });
       };
       return h('div', { className: 'dots-preset-detail' },
-        h('button', { type: 'button', className: 'dots-rpanel-back', disabled: busy, ref: title, onClick: () => setSelected(null) },
+        h('button', { type: 'button', className: 'dots-rpanel-back', disabled: busy, ref: title, onClick: back },
           h(SmallIcon, { kind: 'back' }), tr('All presets', 'Все шаблоны')),
         h('div', { className: 'dots-preset-hero' },
           h(BotMascotAvatar, { bot: template, size: 52 }),
           h('div', null, h('strong', null, localized(template, 'name')),
             h('div', null, localized(template, 'description')),
-            setup && h('div', { className: 'dots-hint' }, setup))),
+            setup && h('div', { className: 'dots-hint' }, setup),
+            example && h('div', { className: 'dots-preset-starter' }, tr('First message · “', 'Первое сообщение · «'), example, tr('”', '»')))),
         field(tr('Bot name', 'Имя бота'), h('input', { type: 'text', className: 'dots-input', maxLength: 80, value: name,
           onChange: e => setName(e.target.value), disabled: busy })),
-        field(tr('What should it keep in mind?', 'Что важно учитывать?'), h('textarea', {
+        !manual && field(tr('What should it always keep in mind?', 'Что учитывать в каждом ответе?'), h('textarea', {
           className: 'dots-textarea', rows: 3, maxLength: 450, value: brief, disabled: busy,
           onChange: e => setBrief(e.target.value), placeholder: tr('Optional details, sources or limits', 'Необязательные детали, источники или ограничения'),
         })),
-        example && h('div', { className: 'dots-preset-example' },
-          h('span', { className: 'dots-hint' }, tr('Example', 'Пример')), h('span', null, example),
-          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy || brief === example || (brief.length + example.length + 1 > 450),
-            onClick: () => setBrief(prev => prev ? prev + '\n' + example : example) }, tr('Use example', 'Подставить пример'))),
+        !manual && suggestion && h('div', { className: 'dots-preset-example' },
+          h('span', { className: 'dots-hint' }, tr('Idea', 'Идея')), h('span', null, suggestion),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy || nextBrief.length > 450,
+            onClick: () => setBrief(nextBrief) }, included ? tr('Remove', 'Убрать') : tr('Add', 'Добавить'))),
         h('div', { className: 'dots-preset-controls' },
-          field(tr('Answer format', 'Формат ответа'), h('select', {
+          !manual && field(tr('Answer format', 'Формат ответа'), h('select', {
             className: 'dots-select', value: format, disabled: busy, onChange: e => setFormat(e.target.value),
           }, h('option', { value: 'concise' }, tr('Short answer', 'Кратко')),
           h('option', { value: 'steps' }, tr('Step by step', 'По шагам')), h('option', { value: 'table' }, tr('Table', 'В таблице')))),
           field(tr('Schedule', 'Расписание'), h('select', {
-            className: 'dots-select', value: schedule, disabled: busy, onChange: e => setSchedule(e.target.value),
+            className: 'dots-select dots-preset-schedule', value: schedule, disabled: busy, onChange: e => setSchedule(e.target.value),
           }, h('option', { value: 'manual' }, tr('Only when I ask', 'Только по запросу')),
           scheduleLabel && h('option', { value: 'preset' }, scheduleLabel),
           h('option', { value: 'daily' }, tr('Every day', 'Каждый день')),
           h('option', { value: 'weekdays' }, tr('Weekdays', 'По будням')),
           h('option', { value: 'weekly' }, tr('On Mondays', 'По понедельникам')))),
-          field(tr('Reply language', 'Язык ответа'), h('select', {
+          !manual && field(tr('Reply language', 'Язык ответа'), h('select', {
             className: 'dots-select dots-preset-language', value: language, disabled: busy, onChange: e => setLanguage(e.target.value),
           }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский'))),
           timed && field(tr('Start time', 'Время запуска'), h('input', {
             type: 'time', className: 'dots-input', value: localTime, disabled: busy, onChange: e => setTime(e.target.value),
           }))),
+        generated && !manual && h('details', { className: 'dots-preset-document' },
+          h('summary', { ref: documentToggle }, tr('Full instructions · Markdown', 'Вся инструкция · Markdown')),
+          h('div', { className: 'dots-preset-tools' },
+            h('span', { className: 'dots-hint' }, tr('Includes your preferences. Edit here or later in Profile → Memory.',
+              'Уже с вашими настройками. Текст можно изменить здесь или позже в профиле на вкладке «Память».')),
+            h('button', { type: 'button', disabled: busy, className: 'dots-btn dots-btn-sm',
+              onClick: () => { setCustom(generated); setPreview(false); } }, tr('Edit text', 'Изменить текст'))),
+          h(SettingsMarkdown, { text: generated, t })),
+        manual && h('div', { className: 'dots-preset-document is-custom' },
+          h('div', { className: 'dots-preset-tools' },
+            h('strong', null, tr('Your instructions · Markdown', 'Ваша инструкция · Markdown')),
+            h('button', { type: 'button', disabled: busy, className: 'dots-btn dots-btn-sm',
+              onClick: () => setPreview(p => !p) }, preview ? tr('Edit', 'Изменить') : tr('Preview', 'Просмотр'))),
+          h('div', { className: 'dots-hint' }, tr('Edit the reply language, format and preferences directly in this text.',
+            'Язык ответа, формат и пожелания теперь можно менять прямо в тексте.')),
+          preview ? h(SettingsMarkdown, { text: custom, t })
+            : h('textarea', { className: 'dots-textarea dots-instruction-editor', autoFocus: true, rows: 13,
+                'aria-label': tr('Your instructions', 'Ваша инструкция'), maxLength: 12000,
+                disabled: busy, value: custom, onChange: e => setCustom(e.target.value) }),
+          !custom.trim() && h('div', { role: 'status' }, tr('Enter instructions or undo the edit.', 'Введите текст или отмените правки.')),
+          h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost dots-preset-revert', disabled: busy,
+            onClick: () => { setCustom(null); setPreview(false); requestAnimationFrame(() => documentToggle.current?.focus()); } },
+            tr('Undo edits and return to fields', 'Отменить правки и вернуться к полям'))),
         h('div', { className: 'dots-preset-actions' },
           h('span', { className: 'dots-hint' }, schedule === 'manual'
             ? tr('No automatic runs. Send the first message in chat.', 'Без автозапуска. Напишите первое сообщение в чате.')
@@ -166,6 +231,19 @@
 .dots-preset-card > span > span { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.45; }
 .dots-preset-card strong, .dots-preset-hero strong { font-weight: 600; }
 .dots-preset-hero strong { font-size: 16px; }
+.dots-preset-hero > div { min-width: 0; display: grid; gap: 4px; }
+.dots-preset-starter { font-size: 12.5px; line-height: 1.4; }
+.dots-preset-document { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.dots-preset-document summary { cursor: pointer; color: var(--dots-accent-text); padding-block: 4px; font-weight: 550; }
+.dots-preset-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 8px; }
+.dots-preset-tools > :first-child { flex: 1 1 180px; }
+.dots-preset-document .dots-btn { white-space: normal; height: auto; min-height: 30px; max-width: 100%; }
+.dots-preset-document .dots-settings-markdown {
+  background: var(--dots-surface-layer); border-radius: 12px; padding: 12px; margin-block: 8px;
+}
+.dots-preset-document .dots-instruction-editor {
+  min-height: 16em; width: 100%; margin-block: 8px; padding: 12px; line-height: 1.5;
+}
 .dots-preset-detail > button { justify-self: start; }
 .dots-preset-detail .dots-textarea { min-height: 68px; resize: vertical; font: inherit; }
 .dots-preset-detail label, .dots-preset-detail select { min-width: 0; }

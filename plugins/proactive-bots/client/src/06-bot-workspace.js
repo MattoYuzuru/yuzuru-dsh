@@ -1772,18 +1772,18 @@
 
     function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t }) {
       const [layer, setLayer] = useState('working_core');
-      const [soulText, setSoulText] = useState(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
+      const savedText = detail?.soul?.rawMarkdown || detail?.soul?.identity || '';
+      const [draft, setDraft] = useState(null);
+      const soulText = draft?.text ?? savedText;
+      const conflict = draft && draft.base !== savedText;
+      const dirty = soulText.trim() !== savedText;
+      const editButton = useRef(null);
       const [previewSoul, setPreviewSoul] = useState(true);
       const [savingSoul, setSavingSoul] = useState(false);
       const [addingNote, setAddingNote] = useState(false);
       const [noteTitle, setNoteTitle] = useState('');
       const [noteContent, setNoteContent] = useState('');
       const [clearArmed, setClearArmed] = useState(false);
-
-      useEffect(() => {
-        setSoulText(detail?.soul?.rawMarkdown || detail?.soul?.identity || '');
-        setPreviewSoul(true);
-      }, [bot.id, detail?.soul?.version]);
 
       useEffect(() => {
         void store.queryMemory({ scope: 'bot_memory', botId: bot.id }).catch(() => {});
@@ -1794,10 +1794,16 @@
       const filtered = useMemo(() => records.filter(r => r.layer === layer), [records, layer]);
 
       const saveSoul = async () => {
+        if (savingSoul || conflict || !dirty || !soulText.trim()) return;
         setSavingSoul(true);
         try {
-          await store.updateBot(bot.id, { soul: { identity: soulText.slice(0, 320), rawMarkdown: soulText } }, manifest.revision);
+          const soul = { rawMarkdown: soulText.trim() };
+          if (!detail?.soul?.identity) soul.identity = bot.name;
+          const result = await store.updateBot(bot.id, { soul }, manifest.revision);
+          if (result?.requiresApproval) return;
+          setDraft(null);
           setPreviewSoul(true);
+          editButton.current?.focus();
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
@@ -1830,18 +1836,26 @@
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('config.soulTitle')),
-            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => setPreviewSoul(v => !v) },
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', ref: editButton,
+              disabled: !detail || savingSoul, onClick: () => setPreviewSoul(v => !v) },
               previewSoul ? dotsText(t, 'Edit', 'Изменить') : dotsText(t, 'Preview', 'Просмотр'))),
           previewSoul
-            ? h('div', { className: 'dots-soul-preview' }, h(SettingsMarkdown, { text: soulText || t('config.soulHint'), t }))
+            ? h('div', { className: 'dots-soul-preview', tabIndex: 0 }, h(SettingsMarkdown, { text: soulText || t('config.soulHint'), t }))
             : h('textarea', {
-                className: 'dots-textarea', 'aria-label': t('config.soulTitle'),
-                style: { minHeight: 156, fontFamily: 'inherit' },
-                value: soulText, onChange: e => setSoulText(e.target.value),
+                className: 'dots-textarea dots-instruction-editor', 'aria-label': t('config.soulTitle'),
+                autoFocus: true, rows: 13, disabled: savingSoul, style: { minHeight: 200, fontFamily: 'inherit', lineHeight: 1.5 },
+                value: soulText, onChange: e => setDraft({ text: e.target.value, base: draft?.base ?? savedText }),
               }),
-          soulText !== (detail?.soul?.rawMarkdown || detail?.soul?.identity || '')
-            ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
-                disabled: savingSoul, onClick: saveSoul }, t('actions.save')) : null),
+          conflict ? h('div', { role: 'alert', className: 'dots-hint' },
+            dotsText(t, 'The saved instructions changed. Copy your edits before cancelling to see the latest text.',
+              'Сохранённая инструкция изменилась. Скопируйте свои правки и отмените их, чтобы увидеть новую версию.'))
+            : dirty && !soulText.trim() && h('div', { role: 'status', className: 'dots-hint' },
+                dotsText(t, 'Instructions cannot be blank.', 'Инструкция не может быть пустой.')),
+          (!previewSoul || dirty || conflict) && h('div', { className: 'dots-preset-tools' },
+            h('button', { type: 'button', disabled: savingSoul, className: 'dots-btn dots-btn-sm dots-btn-ghost',
+              onClick: () => { setDraft(null); setPreviewSoul(true); editButton.current?.focus(); } }, dotsText(t, 'Cancel', 'Отмена')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+              disabled: savingSoul || !dirty || Boolean(conflict) || !soulText.trim(), onClick: saveSoul }, t('actions.save')))),
 
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
@@ -2319,7 +2333,7 @@
         h('div', { className: 'dots-rpanel-scroll' },
           snap.profileTab === 'activity' && typeof DotsAssignments === 'function' ? h(DotsAssignments, { store, snap, t, botId: bot.id }) : null,
           snap.profileTab === 'activity' ? h(RightProfileActivityTab, { bot, detail, store, snap, t }) : null,
-          snap.profileTab === 'memory' ? h(RightProfileMemoryTab, { bot, detail, manifest, store, snap, t }) : null,
+          snap.profileTab === 'memory' ? h(RightProfileMemoryTab, { key: bot.id, bot, detail, manifest, store, snap, t }) : null,
           snap.profileTab === 'customize' ? h(RightProfileCustomizeTab, { bot, detail, manifest, store, snap, t }) : null),
       );
     }
@@ -2390,11 +2404,11 @@
       useEffect(() => {
         if (typeof document === 'undefined') return;
         const onKey = (ev) => {
-          if (ev.key === 'Escape') store.setNewBotModalOpen(false);
+          if (ev.key === 'Escape' && !ev.isComposing && !busy) store.setNewBotModalOpen(false);
         };
         document.addEventListener('keydown', onKey, true);
         return () => document.removeEventListener('keydown', onKey, true);
-      }, [store]);
+      }, [store, busy]);
 
       const launchTemplate = async (tplId, overrides) => {
         if (creating.current) return;
@@ -2403,7 +2417,10 @@
         try {
           await store.createFromTemplate(tplId, { ...overrides, status: 'active' });
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          store.showToast(err?.status === 400 ? dotsText(t,
+            'Check the name, schedule and instructions. Leave out passwords and access keys.',
+            'Проверьте имя, расписание и инструкцию. Уберите пароли и ключи доступа.')
+            : tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
           creating.current = false;
           setBusy(false);
@@ -2440,7 +2457,7 @@
 
       return h('div', {
         className: 'dots-backdrop',
-        onClick: (e) => { if (e.target === e.currentTarget) store.setNewBotModalOpen(false); },
+        onClick: (e) => { if (!busy && e.target === e.currentTarget) store.setNewBotModalOpen(false); },
       },
         h('div', { className: 'dots-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('creator.title') },
           h('div', { className: 'dots-modal-head' },
@@ -2452,9 +2469,9 @@
                   { value: 'templates', label: t('creator.tabTemplates') },
                   { value: 'custom', label: t('creator.tabCustom') },
                 ],
-                onChange: setTab,
+                onChange: next => { if (!busy) setTab(next); },
               })),
-            h('button', { type: 'button', className: 'dots-bare-icon', onClick: () => store.setNewBotModalOpen(false), 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 15 }))),
+            h('button', { type: 'button', disabled: busy, className: 'dots-bare-icon', onClick: () => store.setNewBotModalOpen(false), 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 15 }))),
 
           h('div', { className: 'dots-modal-body' },
             tab === 'templates'
