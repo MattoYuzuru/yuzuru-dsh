@@ -28,7 +28,7 @@ export async function answerLocalMemory(runner, {
   const stale = { run: null, skipped: true, invalidated: true, envelope: null };
   const botId = bot.id;
   const ru = /[а-яё]/iu.test(prompt);
-  let reply;
+  let reply, sourceVerified = false;
   try {
     // The async HTTP handler has already written the user row. The sync
     // handler hands it to us directly. Neither path writes a second copy.
@@ -37,7 +37,8 @@ export async function answerLocalMemory(runner, {
     const current = await repository.getBot(botId);
     if (!live()) return stale;
     const policy = current && runner.policyGate?.evaluate?.(current, { riskTier: 'L1', actionType: 'bot.tick', tainted: false, dryRun: false });
-    if (!ownerRow(source, botId, runId, prompt) || current?.id !== botId || current.createdAt !== bot.createdAt
+    sourceVerified = ownerRow(source, botId, runId, prompt);
+    if (!sourceVerified || current?.id !== botId || current.createdAt !== bot.createdAt
       || (policy && (!policy.allowed || policy.requiresApproval || policy.simulated || policy.lifeGraphWriteForcedProposed))
       || !writable(bot, memory) || !writable(current, memory) || memory.isHistorySuppressed(botId, runId)
       || shouldBypassMemory(prompt) || shouldSkipMemory(prompt) || memory._scrub(prompt) !== prompt
@@ -61,6 +62,13 @@ export async function answerLocalMemory(runner, {
       : 'I could not confirm the change. Please check Memory.' };
   }
   if (!live()) return stale;
+  // A declined amendment is still visible to its sender but must not be
+  // interpreted as an accepted personal fact by the next model turn. Do
+  // not suppress a valid stored turn on a replay or an ID mismatch.
+  const store = memory?.sqliteStore ?? runner.servicesRef?.sqliteStore;
+  if (!reply.changed && sourceVerified && store && !store.findTurn(botId, runId)) {
+    store.suppressHistory(botId, runId);
+  }
   if (reply.changed) eventBus?.publish?.('memory/updated', { botId });
   const durationMs = Date.now() - startMs;
   const run = await repository.saveRun(validateRunRecord({

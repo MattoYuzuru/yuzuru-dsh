@@ -95,3 +95,26 @@ test('owner chat cannot confirm a saved fact after its write policy is disabled'
   await f.open();
   assert.equal(await f.recall(), '');
 });
+
+test('unapplied memory requests are not promoted to current facts through short chat history', async t => {
+  const f = await setup(t);
+  const recent = async () => (await f.runtime.repository.listChatMessages(botId)).filter(row => row.role === 'user');
+  const held = async row => f.runtime.memoryIngestor.isHistorySuppressed(botId, row.runId);
+  assert.match(await f.ask(update), /Ничего не изменил/u);
+  const [unapplied] = await recent();
+  assert.ok(await held(unapplied));
+  assert.equal(await f.recall(), '');
+  assert.match(await f.ask(save), /Сохранил/u);
+  const accepted = (await recent()).find(row => row.text === save);
+  assert.equal(await held(accepted), false);
+  const different = 'Запомни: мой абонемент Лира — бронзовый.';
+  assert.match(await f.ask(different), /другое значение/u);
+  assert.equal((await recent()).length, 3);
+  const refused = (await recent()).find(row => row.text === different);
+  await f.open();
+  assert.ok(await held(refused));
+  assert.ok(await held(unapplied));
+  assert.equal(await held(accepted), false);
+  assert.match(await f.recall(), /серебряный/u);
+  assert.doesNotMatch(await f.recall(), /бронзовый|золотой/u);
+});
