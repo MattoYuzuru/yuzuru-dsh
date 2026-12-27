@@ -12,6 +12,7 @@ export function createFeature(services) {
     if (disposed || signal.aborted) throw new DisposedError();
   }
   async function submit(body, signal) {
+    const started = Date.now();
     const { botId, messageId, surfaceId, answers } = body;
     const bot = await repository.getBot(botId);
     if (!bot || bot.id !== botId || bot.status !== 'active') throw new PolicyDeniedError('This conversation is unavailable');
@@ -20,7 +21,7 @@ export function createFeature(services) {
     const surface = target?.metadata?.surface;
     if (!surface || surface.surfaceId !== surfaceId || target.role !== 'assistant' || target.dryRun ||
         !localSurfaceOrigin(target.metadata) || target.streaming || target.partial ||
-        typeof target.text !== 'string' || typeof botRunner?.executeTick !== 'function') {
+        typeof target.text !== 'string' || (target.metadata.localSurface !== true && typeof botRunner?.executeTick !== 'function')) {
       throw new ValidationError('The original card is unavailable');
     }
     const now = services.clock?.() ?? new Date();
@@ -56,6 +57,14 @@ export function createFeature(services) {
     active(signal);
     if (!userMessage?.id) throw new ConflictError('The answer could not be saved');
     eventBus?.publish?.('chat/message', userMessage);
+    // Server-created examples and literal choices have no pending model
+    // question. The validated, durable user turn is their entire answer.
+    // The browser cannot supply this flag. No typing indicator, paid turn,
+    // agent job or memory update is needed to repeat a selection.
+    if (target.metadata.localSurface === true) {
+      services.features?.performance?.elapsed?.('localReceipt', Date.now() - started, true);
+      return { userMessage, event: resolved.event, chatMessage: null, interrupted: false };
+    }
     eventBus?.publish?.('bot/activity', { botId, runId, phase: 'typing', startedAtMs: now.getTime() });
     try {
       // Only visible text enters the model. The action envelope stays at the

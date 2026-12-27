@@ -16183,6 +16183,7 @@ function DotsPerformanceSettings({ store, t }) {
         [tr('Short answer', 'Короткий ответ'), data?.chat?.direct],
         [tr('Full answer', 'Развёрнутый ответ'), data?.chat?.worker],
         [tr('Local card', 'Карточка без модели'), data?.timings?.local],
+        [tr('Save a local choice', 'Сохранение выбора без модели'), data?.timings?.localReceipt],
         [tr('Generated card', 'Карточка от модели'), data?.timings?.form],
         [tr('First model text', 'Первый текст от модели'), data?.timings?.firstText],
         [tr('Longest quiet interval', 'Пауза между обновлениями'), data?.timings?.silence],

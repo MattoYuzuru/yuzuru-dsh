@@ -166,7 +166,7 @@ test('bounded, stable model prompts do not interpolate the request', () => {
   }
 });
 
-test('local dates and offers do not run a model until submission, which includes only the selected quote', async t => {
+test('local dates and offers remain local on submission, which includes only the selected quote', async t => {
   const calls = [];
   const runtime = await createProactiveBotsRuntime({ llm: {
     listProviders: () => ['zai'], listModels: () => [{ id: 'glm-5.3-flash' }],
@@ -189,8 +189,8 @@ test('local dates and offers do not run a model until submission, which includes
     action: 'submit', botId, messageId: chatMessage.id, surfaceId: 'pick', answers: { root: ['o2'] },
   } });
   assert.equal(result.interrupted, false);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].tools, undefined);
-  assert.match(JSON.stringify(calls[0]), /14\.95 EUR/);
-  assert.doesNotMatch(JSON.stringify(calls[0]), /example\.com|param=fixture|87041|OfferPicker|@path|createSurface/);
+  assert.equal(calls.length, 0);
+  assert.equal(result.chatMessage, null);
+  assert.match(result.userMessage.text, /14\.95 EUR/);
+  assert.doesNotMatch(result.userMessage.text, /example\.com|param=fixture|87041|OfferPicker|@path|createSurface/);
 });

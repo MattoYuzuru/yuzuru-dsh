@@ -201,8 +201,9 @@ test('continuation after an A2UI selection retains the accepted price and exclud
     action: 'submit', botId, messageId: chatMessage.id, surfaceId: 'pick', answers: { root: ['o2'] },
   } });
   assert.equal(answer.interrupted, false);
+  assert.equal(inputs.length, 0, 'local selection stays in chat until the next question');
   await ask('Какой вариант я выбрал?');
-  assert.equal(inputs.length, 2);
+  assert.equal(inputs.length, 1);
   for (const body of inputs) {
     assert.match(read(body), /Premium · 14\.95 EUR/);
     assert.doesNotMatch(read(body), /unused-marker|example\.com|surfaceId|@path|createSurface/);

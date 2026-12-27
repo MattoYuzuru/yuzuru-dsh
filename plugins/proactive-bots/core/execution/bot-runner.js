@@ -55,7 +55,7 @@ import { createEnvelopeId, createRunId } from '../shared/ids.js';
 import { computeStateHash } from '../shared/hash.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { validateDeliveryEnvelope, validateRunRecord } from '../domain/schemas.js';
-import { chatFailure } from './chat-failure.js';
+import { chatFailure, routeGuidance } from './chat-failure.js';
 import { PolicyDeniedError } from '../shared/errors.js';
 import { DEFAULT_DENIED_PATHS, FORBIDDEN_FS_ROOTS, RESPONSE_TONE_MODES } from '../domain/defaults.js';
 import {
@@ -2295,7 +2295,7 @@ export class BotRunner {
       return true;
     };
 
-    const reportBlocked = async result => {
+    const reportBlocked = async (result, needsModels = false) => {
       if (!isDirectUser || !live()) return result;
       const run = result.run;
       if (typeof this.repository?.appendChatMessage === 'function') {
@@ -2304,7 +2304,7 @@ export class BotRunner {
           botId: bot.id, role: 'assistant', runId, dryRun: effectiveDryRun,
           text: run.status === 'failed' ? reason
             : (/[А-Яа-яЁё]/u.test(promptOverride) ? '⚠️ Запрос приостановлен. ' : '⚠️ Request paused. ') + reason,
-          metadata: { error: true, status: run.status, ...originMeta, ...(origin ? { tainted: true } : {}) }, createdAt: this.clock().toISOString(),
+          metadata: { error: true, status: run.status, ...(needsModels ? { needsModels: true } : {}), ...originMeta, ...(origin ? { tainted: true } : {}) }, createdAt: this.clock().toISOString(),
         }).catch(() => null);
         if (message && live()) {
           this.eventBus?.publish?.('chat/message', message);
@@ -2941,15 +2941,12 @@ export class BotRunner {
           dryRun: effectiveDryRun,
           status: localOnly ? 'failed' : 'awaiting_approval',
           metrics: attemptUsage() ?? undefined,
-          summary: localOnly
-            ? windowUnavailable(prompt)
-            : needsVision
-            ? (/[А-Яа-яЁё]/u.test(prompt) ? 'Выбери доступную модель с поддержкой фото или включи Авто.' : 'Select an available vision model or switch to Auto.')
-            : routeRes.reason || 'Paused by CashGuard/QuotaGuard — no permitted route available',
+          summary: localOnly ? windowUnavailable(prompt) : routeGuidance(routeRes, prompt, needsVision),
           startedAt: now.toISOString(),
           finishedAt: this.clock().toISOString(),
         }, { now }));
-        return await reportBlocked({ run: pausedRun, skipped: false, decision, cashGuardBlocked: true, envelope: null });
+        return await reportBlocked({ run: pausedRun, skipped: false, decision, cashGuardBlocked: true, envelope: null },
+          !localOnly && !origin && routeRes.failoverStage === 'no_host_models');
       }
 
       const selectedModel = this.modelRouter.findModel?.(routeRes.selected.provider, routeRes.selected.model);

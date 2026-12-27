@@ -41,6 +41,28 @@ function classify(error) {
   return 'response_unavailable';
 }
 
+// The policy engine keeps internal reason codes for diagnostics. A missing
+// catalog, a pinned route and a spending constraint need different remedies.
+export function routeGuidance(route, prompt, needsVision) {
+  const ru = /[А-Яа-яЁё]/u.test(prompt);
+  if (route?.failoverStage === 'no_host_models') return ru
+    ? 'Подключите модель в настройках Harness в разделе «Модели» и отправьте вопрос ещё раз.'
+    : 'Open Harness settings, add a provider under Models, and send your question again.';
+  if (needsVision) return ru ? 'Выберите модель с поддержкой фото или включите «Авто».'
+    : 'Select an available vision model or switch to Auto.';
+  if (route?.failoverStage === 'pinned_unavailable') return ru
+    ? 'Эта модель сейчас недоступна для запроса. Выберите другую модель или включите «Авто».'
+    : 'This model is unavailable for this request. Choose another model or switch to Auto.';
+  if (route?.failoverStage === 'free_only_blocked') return ru
+    ? 'В режиме без оплаты эта модель недоступна. Выберите бесплатную модель в разделе «Модели и расходы».'
+    : 'This model is unavailable in free-only mode. Choose a free model under Models and costs.';
+  if (route?.failoverStage === 'pause_and_ask') return ru
+    ? 'Нет подходящей модели в пределах текущих лимитов. Проверьте раздел «Модели и расходы».'
+    : 'No model is available within the current limits. Check Models and costs.';
+  return route?.reason || (ru ? 'Нет доступной модели. Проверьте раздел «Модели и расходы».'
+    : 'No model is available. Check Models and costs.');
+}
+
 export function chatFailure(error, prompt, { cancelled = false, privateSource = false } = {}) {
   let code = cancelled ? 'cancelled' : classify(error);
   if (privateSource && !['cancelled', 'timeout'].includes(code)) code = 'response_unavailable';
