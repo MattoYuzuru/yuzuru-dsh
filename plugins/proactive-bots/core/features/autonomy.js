@@ -1,3 +1,4 @@
+import { createHistoryReceipts } from '../autonomy/history-receipts.js';
 import { createAssignments } from '../autonomy/assignments.js';
 import { createInitiative } from '../autonomy/initiative.js';
 import { createSources } from '../autonomy/sources.js';
@@ -6,7 +7,9 @@ import { ValidationError } from '../shared/errors.js';
 
 export function createFeature(services, overrides = {}) {
   const assignments = createAssignments(services, overrides);
+  const history = createHistoryReceipts(services);
   const areas = new Map([
+    ['history', history],
     ['assignments', assignments],
     ['dreams', createDreams(services, overrides)],
     ['sources', createSources(services)],
@@ -16,7 +19,7 @@ export function createFeature(services, overrides = {}) {
     await Promise.all([...areas.values()].map(area => area[name]?.()));
   };
   return {
-    assignments,
+    assignments, history,
     manageMission: assignments.manageMission,
     start: () => lifecycle('start'),
     reset: () => lifecycle('reset'),

@@ -57,19 +57,20 @@ function fitMemory(memory, room, historyFloor) {
   const header = memory.slice(0, start + opening.length) + intro;
   const footer = memory.slice(end);
   let available = room - bytes(header) - bytes(footer);
-  const kept = [], reminders = [];
+  const kept = [], reminders = [], positions = [];
   let cue = 0;
-  for (const line of lines) {
+  for (const [pos, line] of lines.entries()) {
     const reminder = line.startsWith('- [Reminder |') ? cue++ : null;
     const cost = bytes(line) + 1;
     // A due reminder comes first. Ordinary recalled facts respect the
     // reserved exchange, even when it leaves only one fact in the prompt.
     if (cost > available + (reminder === null ? 0 : historyFloor)) continue;
     kept.push(line);
+    positions.push(pos);
     if (reminder !== null) reminders.push(reminder);
     available -= cost;
   }
-  return { text: kept.length ? [header, ...kept].join('\n') + footer : '', reminders };
+  return { text: kept.length ? [header, ...kept].join('\n') + footer : '', reminders, positions };
 }
 
 // Count separators after joining, not on both sides of a rounding boundary.
@@ -116,6 +117,7 @@ export function assembleContext({
   // chronological history so a different hit does not change the whole prefix.
   const userText = [wrapHistory(turns), saved.text, example, mandatory].filter(Boolean).join('\n\n');
   return { system, userText, clipped, input: estimatedText(system + '\n' + userText) + overhead,
+    ...(role === 'historyAnswer' && { excerpts: saved.positions ?? [], recent: turns.length }),
     reminders: saved.reminders };
 }
 

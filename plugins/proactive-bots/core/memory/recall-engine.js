@@ -2,6 +2,7 @@
  * Select prompt evidence before rendering it. Search scores nominate candidates,
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
+import { historySlice } from './history-slice.js';
 import { enrichHistory } from './history-context.js';
 import { historyIntent } from './history-intent.js';
 import { semanticEligible } from './semantic-ranker.js';
@@ -416,7 +417,8 @@ function evidence(item, intent, summaryDay = null) {
   } else if (chat && !tainted && content.length > width) {
     context ??= content;
   }
-  const prefix = '[' + provenance + '] ' + (title ? clip(title, 82) + ': ' : '');
+  const header = '[' + provenance + '] ';
+  const prefix = header + (title ? clip(title, 82) + ': ' : '');
   if (claim) claim.line = prefix + claim.text;
   // Only rank the scrubbed words of the verified participant. In history
   // mode, the assistant can share the rendered row but cannot earn a bonus.
@@ -425,7 +427,9 @@ function evidence(item, intent, summaryDay = null) {
     ? { text: intent.history ? user : content, at, compartment: item.compartment, syncPolicy: item.syncPolicy }
     : undefined;
   return {
-    layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matches, titleOnly, pin,
+    layer, score, at, tainted, id: item.id, relation: item.relation,
+    mixedQuestion, matches, titleOnly, pin,
+    ...(intent.explicitSearch && { header, observed, sourceRunId: item.sourceRunId ?? item.provenance?.runId }),
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
     change, claim, userObservation, ownerTerms, semantic,
     ...(passage && { passage: { ...passage, prefix } }),
@@ -594,7 +598,11 @@ export async function buildRecallBlock(ingestor, {
   const injectPlan = markdown ? buildInjectPlan({
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
   }) : null;
-  return recallResult(used, markdown, injectPlan);
+  const result = recallResult(used, markdown, injectPlan);
+  if (historyOnly && intent?.explicitSearch) {
+    result.historySlices = used.map((row, i) => historySlice(row, rankedRecallLines[i]));
+  }
+  return result;
 }
 
 export function unavailableRecall() {

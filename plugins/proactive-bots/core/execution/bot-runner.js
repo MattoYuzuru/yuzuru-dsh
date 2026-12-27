@@ -3,6 +3,7 @@ import { localWindowCandidate, localWindowReply, windowUnavailable } from '../di
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
 import { ChatLatency } from './chat-latency.js';
 import { quantityQuestion } from './quantitative.js';
+import { historyReceipt } from '../autonomy/history-receipts.js';
 import { historyQuestion, historySystem, datedHistoryLine } from './history-answer.js';
 import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
 import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
@@ -1796,6 +1797,7 @@ export class BotRunner {
           return {
             summary: cleanLlmText.slice(0, 280),
             bodyMarkdown: cleanLlmText,
+            ...(historyRead && { historyReceipt: historyReceipt(memBlockRes, packed, prompt, route) }),
             tokensIn,
             tokensOut,
             costUsd,
@@ -2909,6 +2911,7 @@ export class BotRunner {
             route: `${executionRoute.provider}/${executionRoute.model}`,
             reasoningEffort: executionRoute.reasoningEffort,
             beat: priorAckText ? 'deep' : 'single',
+            ...(historyRead && execResult.historyReceipt && { historyRead: execResult.historyReceipt.metadata }),
             ...originMeta,
             durationMs: Date.now() - startMs,
             ...(tainted ? { tainted: true } : {}),
@@ -2916,6 +2919,7 @@ export class BotRunner {
           createdAt: this.clock().toISOString(),
         }).catch(() => null);
         if (assistantChatMsg && live()) {
+          if (historyRead) this.servicesRef?.features?.autonomy?.history?.remember?.(assistantChatMsg, execResult.historyReceipt);
           this.eventBus?.publish?.('chat/message', assistantChatMsg);
           if (uiTurn) uiTurn.rendered = Boolean(assistantChatMsg.metadata?.surface);
           measure('worker');
