@@ -542,7 +542,7 @@ function prospectiveRows(cues, ingestor) {
 }
 
 export async function buildRecallBlock(ingestor, {
-  bot, queryText = '', route = null, maxTokens = 1400, botSoul = null, activePlan = '', prospectiveCues = [],
+  bot, queryText = '', route = null, maxTokens = 1400, botSoul = null, activePlan = '', prospectiveCues = [], historyOnly = false,
 } = {}) {
   const requester = memoryRequester(bot);
   const now = ingestor.clock?.() ?? new Date();
@@ -551,7 +551,7 @@ export async function buildRecallBlock(ingestor, {
   let used = [], intent;
   if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
-    const rows = prospectiveRows(prospectiveCues, ingestor);
+    const rows = historyOnly ? [] : prospectiveRows(prospectiveCues, ingestor);
     const claims = [];
     if (needsPersonalMemory(query) || GREETING.test(query)) {
       intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
@@ -562,7 +562,7 @@ export async function buildRecallBlock(ingestor, {
       }
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims));
     }
-    rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
+    if (!historyOnly) rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
     for (const row of rows) {
       if (used.some(r => r.key === row.key || (r.layer === 'prospective' && r.id === row.id))) continue;
       row.line = scrub(ingestor, row.line);

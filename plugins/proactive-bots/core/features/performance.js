@@ -5,7 +5,7 @@ import { summary } from '../execution/chat-latency.js';
 import { TARGETS } from '../domain/performance-targets.js';
 export { TARGETS };
 const WINDOW = 128;
-const ROLES = new Set(['reflex', 'worker', 'calculation', 'carry', 'form', 'cardReply', 'triage', 'review', 'lane', 'synthesis', 'verification']);
+const ROLES = new Set(['reflex', 'worker', 'calculation', 'historyAnswer', 'carry', 'form', 'cardReply', 'triage', 'review', 'lane', 'synthesis', 'verification']);
 const isCount = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e9;
 const count = v => isCount(v) ? v : 0;
 

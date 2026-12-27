@@ -35,7 +35,7 @@ function DotsPerformanceSettings({ store, t }) {
       ];
       const titles = {
         reflex: tr('Quick reply', 'Быстрый ответ'), worker: tr('Main request', 'Основной запрос'),
-        calculation: tr('Calculation', 'Расчёт'),
+        calculation: tr('Calculation', 'Расчёт'), historyAnswer: tr('Chat history', 'Поиск в переписке'),
         carry: tr('Transferred chat', 'Перенесённый диалог'),
         form: tr('Card', 'Генерация карточки'), cardReply: tr('Selection', 'Ответ на выбор'),
         lane: tr('Subtask', 'Подзадача'), synthesis: tr('Synthesis', 'Общий ответ'),

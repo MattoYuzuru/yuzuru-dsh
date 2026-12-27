@@ -830,7 +830,7 @@ export class ModelRouter {
   resolveRoute({
     policy = DEFAULT_MODEL_ROUTING_POLICY,
     tier = null,
-    taskDomain = 'hybrid', // 'coding' | 'research' | 'writing' | 'orchestrator' | 'hybrid' | 'calculation'
+    taskDomain = 'hybrid', // 'coding' | 'research' | 'writing' | 'orchestrator' | 'hybrid' | 'calculation' | 'history'
     voiceFastTrack = false,
     preferDirectApi = false, // Soft preference inside a ladder step. CLI remains eligible.
     requireExactTier = false,
@@ -1081,7 +1081,7 @@ export class ModelRouter {
       reasoningEffort = matchSupportedEffort(requested, winner.entry.efforts);
     } else if (targetTier === 'T0_REFLEX') {
       reasoningEffort = automaticEffort('off', winner.entry.efforts);
-    } else if (taskDomain === 'calculation') {
+    } else if (taskDomain === 'calculation' || taskDomain === 'history') {
       reasoningEffort = automaticEffort('low', winner.entry.efforts);
     } else if (prompt != null) {
       reasoningEffort = selectDynamicEffort(prompt, null, { supportedEfforts: winner.entry.efforts });

@@ -118,7 +118,7 @@ export class AutoMemoryIngestor {
     let result;
     try {
       if (!bot?.id || typeof bot.id !== 'string' || !bot.id.trim()) return unavailableRecall();
-      const prospectiveCues = shouldBypassMemory(queryText) ? [] : recallCommitments({
+      const prospectiveCues = options.historyOnly || shouldBypassMemory(queryText) ? [] : recallCommitments({
         store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(),
       });
       result = await buildRecallBlock(this, { ...options, prospectiveCues });
@@ -127,7 +127,8 @@ export class AutoMemoryIngestor {
       // Replacing a previous cue selection for this run prevents false delivery.
       result = unavailableRecall();
     }
-    if (runId) {
+    // A read-only chat search does not ingest the turn or deliver cues.
+    if (runId && !options.historyOnly) {
       this._preparedCues.set(this._cueKey(bot?.id, runId, route), result.stats);
       while (this._preparedCues.size > 256) this._preparedCues.delete(this._preparedCues.keys().next().value);
     }
