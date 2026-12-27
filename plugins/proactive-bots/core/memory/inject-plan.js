@@ -16,6 +16,7 @@
 import { estimateTokens, sha256Hex } from '../shared/hash.js';
 import { visibleInPrompt } from './dendrem-service.js';
 import { shouldBypassMemory } from './fact-extractor.js';
+import { explicitlySearchesHistory, recallsAdvice } from './recall-policy.js';
 
 const VOLATILE_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g;
 const VOLATILE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -23,13 +24,14 @@ const VOLATILE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 // JavaScript's \b treats Cyrillic letters as non-word characters. Require whole
 // words on both sides so "работает" does not request personal data via "бот".
 const PERSONAL_SCOPE = /(?:^|[^\p{L}\p{N}])(?:my|mine|our|ours|we|remember|recall|remind|discussed|last time|yesterday|мо(?:й|я|е|и|его|ему|ей|ю|их|им|ем|ими)|меня|мной|мы|нас|нам|наш(?:а|е|и|у|ей|им|их|его|ему|ем|ими)?|вспомн[а-я]*|напомн[а-я]*|помнишь|обсуждали|говорили|позавчера|вчера|в прошлый раз)(?![\p{L}\p{N}])/u;
-const GENERAL_REQUEST = /^(?:(?:please|пожалуйста)[, ]+)?(?:translate|переведи|перевод|calculate|посчитай|вычисли|define|синтаксис|syntax of)(?:\s|$)/u;
+const GENERAL_REQUEST = /^(?:(?:please|пожалуйста)[, ]+)?(?:translate|переведи|перевод|calculate|посчитай|вычисли|define|синтаксис|syntax of)(?:[\s,:—-]|$)/u;
 const EXPLANATION = /^(?:(?:please|пожалуйста)[, ]+)?(?:explain|how (?:can|do) i|what is|who is|tell me about|объясни|как (?:мне|работает)|что такое|кто такой|расскажи мне (?:о|про))(?:\s|$)/u;
 
 export function needsPersonalMemory(query) {
   const text = String(query ?? '').trim().toLowerCase().replaceAll('ё', 'е');
   if (!text || GENERAL_REQUEST.test(text)) return false;
-  if (PERSONAL_SCOPE.test(text) || /(?:about me|обо мне)/u.test(text)) return true;
+  if (PERSONAL_SCOPE.test(text) || /(?:about me|обо мне)/u.test(text) || recallsAdvice(text)
+      || explicitlySearchesHistory(text)) return true;
   // Politeness markers ("explain to me") alone do not imply a personal request.
   if (EXPLANATION.test(text)) return false;
   return /(?:^|[^\p{L}\p{N}])(?:me|i|я|мне|this topic|этой теме)(?![\p{L}\p{N}])/u.test(text)

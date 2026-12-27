@@ -11,7 +11,7 @@
 import { ValidationError } from '../shared/errors.js';
 import { propagateTaint } from './dendrem-service.js';
 import { observeDreamTurn } from './dream-patterns.js';
-import { buildRecallBlock } from './recall-engine.js';
+import { buildRecallBlock, unavailableRecall } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { recordEvidence, retireMemory } from './memory-lineage.js';
 import { recallCommitments, trackCommitments } from '../governor/contextual-reminders.js';
@@ -24,6 +24,19 @@ function clip(text, maxLen = 240) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (s.length <= maxLen) return s;
   return `${s.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+// Only retain a larger, two-ended window for authenticated, untainted chat.
+// Check the complete scrubbed turn for opt-out and secrets BEFORE shortening.
+function turnWindow(text, trusted) {
+  if (!trusted) return clip(text, 600);
+  const clean = text.replace(/\s+/gu, ' ').trim();
+  if (clean.length <= 1600) return clean;
+  const head = clean.slice(0, 960).replace(/\S+$/u, '');
+  const tail = clean.slice(-630).replace(/^\S+/u, '');
+  // Avoid joining two clauses or cropping through a number. For very long
+  // unbroken strings omit the clipped word rather than preserving a suffix.
+  return head + ' […] ' + tail;
 }
 
 export class AutoMemoryIngestor {
@@ -57,9 +70,10 @@ export class AutoMemoryIngestor {
 
   _scrub(text) {
     const s = String(text ?? '');
-    return this.redactor && typeof this.redactor.scrubString === 'function'
-      ? this.redactor.scrubString(s)
-      : s;
+    if (!this.redactor) return s;
+    const safe = this.redactor.scrubString?.(s);
+    if (typeof safe !== 'string') throw new ValidationError('Memory redaction unavailable');
+    return safe;
   }
 
   _isTrivialTurn(userText, assistantText) {
@@ -86,10 +100,18 @@ export class AutoMemoryIngestor {
 
   async buildPromptMemoryBlock(options = {}) {
     const { bot, route, runId, queryText = '' } = options;
-    const prospectiveCues = shouldBypassMemory(queryText) ? [] : recallCommitments({
-      store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(),
-    });
-    const result = await buildRecallBlock(this, { ...options, prospectiveCues });
+    let result;
+    try {
+      if (!bot?.id || typeof bot.id !== 'string' || !bot.id.trim()) return unavailableRecall();
+      const prospectiveCues = shouldBypassMemory(queryText) ? [] : recallCommitments({
+        store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(),
+      });
+      result = await buildRecallBlock(this, { ...options, prospectiveCues });
+    } catch {
+      // Memory is optional. Do not retry with weaker scope or raw content.
+      // Replacing a previous cue selection for this run prevents false delivery.
+      result = unavailableRecall();
+    }
     if (runId) {
       this._preparedCues.set(this._cueKey(bot?.id, runId, route), result.stats);
       while (this._preparedCues.size > 256) this._preparedCues.delete(this._preparedCues.keys().next().value);
@@ -267,8 +289,9 @@ export class AutoMemoryIngestor {
     const dayKey = nowIso.slice(0, 10);
 
     const summaryParts = [];
-    if (userClean) summaryParts.push(`User: ${clip(userClean, 600)}`);
-    if (assistantClean) summaryParts.push(`Dot: ${clip(assistantClean, 600)}`);
+    const trustedTurn = isUserOrigin && trustedUserText === true && !tainted;
+    if (userClean) summaryParts.push('User: ' + turnWindow(userClean, trustedTurn));
+    if (assistantClean) summaryParts.push('Dot: ' + turnWindow(assistantClean, trustedTurn));
     const content = `[${nowIso}] (${source})\n${summaryParts.join('\n')}`;
     const title = clip(`${dayKey} ${source}: ${userClean || assistantClean}`, 96);
 

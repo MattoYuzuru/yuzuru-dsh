@@ -5,11 +5,13 @@
 import { dreamHints } from './dream-patterns.js';
 import { shouldBypassMemory } from './fact-extractor.js';
 import { deadlineSlot, requestedDeadline } from './named-deadline.js';
-import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence } from './recall-policy.js';
+import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence, recallsAdvice, priorSpeech,
+  explicitlySearchesHistory, requestsHistoryDetail } from './recall-policy.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
 import { isLocalFreeRoute, memoryRequester } from './route-policy.js';
+import { statedChange, selectRevisions, updateIntent } from './recall-updates.js';
 
 const MAX_RECORDS = 8;
 const DAY_MS = 86_400_000;
@@ -21,14 +23,15 @@ const FOOD_PREFERENCE = /(?:не ем|веган|вегетариан|диет|�
 const PROFILE = /(?:обо мне|про меня|about me|кто я|who am i)/u;
 const STOP_WORDS = new Set((`
   i me mine my our ours us we you your what s whats who which whose when where how why that this these it the a an
-  did do does have had is am are was were been be to at of from in on for by and about with can could would please
+  did do does have has had is am are was were been be to at of from in on for by and about with can could would please
   tell show give check update remind recall remember know earlier last time week day today yesterday before talked
   talk said discuss discussed conversation decided previously recently current currently recent again there don not
   я у меня мне мой моя мою мои моих моим моими моего моей моем мое моему мной мы наш наши наша наше нашу нашем
   наших нашего нас нам ты тебе что чему о об обо чем кто как какой какая какие какое какую где когда это этот
-  этого по из про с со для или и на не то же в за к ли было был были есть там сейчас еще пожалуйста расскажи
+  этого по из про с со для или и на не то же в за к ли было была был были есть там сейчас еще пожалуйста расскажи
   знаешь напомни вспомни помнишь покажи проверь обнови вчера позавчера сегодня раньше недавно последний прошлый
   раз прошлой неделе говорили говорил говорила разговаривали обсуждали обсуждение решили текущий текущему текущем
+  тогда ранее точно именно ведь уже какого котором которой каких каким снова теперь также
 `).trim().split(/\s+/));
 
 // Keep structural attributes separate from named topics. In "my project Aurora",
@@ -56,13 +59,23 @@ function words(text) {
   return normalize(text).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+function attributeWord(word, prefix) {
+  if (prefix === 'work') return /^(?:work|works|worked|working)$/u.test(word);
+  return word.startsWith(prefix);
+}
+
 function stem(word) {
   if (word.startsWith('вотчлист')) return 'watchlist';
+  if (/^[a-z]{5,}$/u.test(word)) {
+    if (word.endsWith('s') && !/(?:ss|us|is)$/u.test(word)) return word.slice(0, -1);
+    if (word.length >= 6 && word.endsWith('ed')) return word.slice(0, -2);
+    if (word.length >= 7 && word.endsWith('ing')) return word.slice(0, -3);
+  }
   // Nouns ending in a vowel + й change that й in oblique cases
   // (чай/чая, музей/музея). Match the nominative rather than a 2-letter prefix.
   const oblique = /^([а-я]+[аеоу])(?:я|ю|ем)$/u.exec(word);
   if (oblique && oblique[1].length >= 2) return oblique[1] + 'й';
-  const base = word.replace(/(?:иями|ами|ями|ыми|ого|ому|ой|ах|ях|ов|ей|ом|ем|ам|ям|ую|ая|ия|а|е|у|ы|и|ю)$/u, '');
+  const base = word.replace(/(?:иями|ами|ями|ыми|ими|ого|его|ому|ему|ой|ах|ях|ов|ев|ей|ом|ем|ам|ям|ую|ая|яя|ия|ии|ию|ие|ые|ый|ий|ое|ее|ых|их|ым|им|а|е|у|ы|и|ю|я|ь)$/u, '');
   return base.length >= 4 ? base : word;
 }
 
@@ -108,13 +121,19 @@ function analyze(query, now, zone, raw) {
     return { topics: new Set(), attributes: new Set(), terms: [], pins: true };
   }
   const window = timeWindow(query, now, zone);
-  const history = Boolean(window || HISTORY.test(query) || /what did i promise|что я обещал|(?:did you|you previously) (?:say|recommend|suggest|tell|give)|ты (?:посоветовал|сказал|дал|предложил)/u.test(query));
+  const advice = recallsAdvice(query);
+  const speech = !advice && priorSpeech(query);
+  const search = explicitlySearchesHistory(query);
+  const history = Boolean(window || HISTORY.test(query) || advice || speech || search || /what did i promise|что я обещал/u.test(query));
   const pendingReminders = !history && /напоминани|reminders?|pending|активн/u.test(query);
   const attributes = new Set();
   const topics = new Set();
   for (const word of words(query.replace(/\d{4}-\d{2}-\d{2}/gu, ' '))) {
     if (STOP_WORDS.has(word) || word.length < 2) continue;
-    const attr = Object.keys(ATTRIBUTES).find(key => ATTRIBUTES[key].some(prefix => word.startsWith(prefix)));
+    if (search && /^(?:поищи|посмотри|найди|загляни|переписк|чат|сообщени|истори)/u.test(word)) continue;
+    if (advice && /^(?:recommend|suggest|advise|advice|mention|say|give|send|ответ|совет|рекоменд|посовет|предлож|предлага|сказа|упомина|дал|присла|раньше|тогда)/u.test(word)) continue;
+    if (speech && /^(?:ask|write|wrote|told|mention|say|describe|спраш|спрос|проси|расска|сказал|писал|упомина|сообщал|написал)/u.test(word)) continue;
+    const attr = Object.keys(ATTRIBUTES).find(key => ATTRIBUTES[key].some(prefix => attributeWord(word, prefix)));
     if (attr) attributes.add(attr);
     else topics.add(stem(word));
     if (topics.size >= 12) break;
@@ -130,6 +149,15 @@ function analyze(query, now, zone, raw) {
     for (const word of topics) if (/^(?:активн|незакрыт|открыт|остал|pending|active|outstanding)/u.test(word)) topics.delete(word);
   }
   if (attributes.has('relationship')) attributes.delete('name_is');
+  // "My tutor's name" and "notes for my project" are scoped questions about
+  // another noun. A general profile slot alone cannot establish their answer.
+  const thirdPartyName = attributes.has('name_is') && topics.size > 0
+    && /(?:как зовут (?:моего|мою|нашего|нашу)|имя (?:моего|моей|нашего|нашей)|name of (?:my|our)|(?:my|our) [\p{L}-]+['’]s name)/u.test(query);
+  if (thirdPartyName) attributes.delete('name_is');
+  if (attributes.has('works_on') && topics.size > 1
+      && /(?:по проекту |для проекта |в проекте |(?:for|in) (?:my |our )?project )/u.test(query)) {
+    attributes.delete('works_on');
+  }
   const profile = PROFILE.test(query);
   const meal = !history && MEAL.test(query);
   if (meal) {
@@ -149,8 +177,10 @@ function analyze(query, now, zone, raw) {
     const token = stem(normalize(match[0]));
     if (topics.has(token) && token.length > 1) names.add(token);
   }
-  return { topics, names, attributes, terms, profile, pins, history, window, pendingReminders,
-    owner: !history && aboutOwner(query) };
+  const owner = !thirdPartyName && aboutOwner(query);
+  return { topics, names, attributes, terms, profile, pins, history, window, pendingReminders, advice, speech,
+    historyDetail: history && !speech && !advice && (search || requestsHistoryDetail(query)),
+    updates: topics.size ? updateIntent(query, owner) : null, owner: !history && owner };
 }
 
 function permitted(item, requester, local, now) {
@@ -170,9 +200,29 @@ function clip(value, maxLength) {
 function excerpt(text, matches, size = 360) {
   const clean = String(text).replace(/\s+/gu, ' ').trim();
   if (clean.length <= size || !matches.length) return clip(clean, size);
-  const normalized = normalize(clean);
-  const positions = matches.map(term => normalized.indexOf(term)).filter(pos => pos >= 0);
-  const start = positions.length ? Math.max(0, Math.min(...positions) - Math.floor(size / 3)) : 0;
+  // Prefer a passage with multiple distinct anchors over an isolated early
+  // mention in an introduction. On ties keep the later statement so a
+  // correction at the end can survive even a small prompt.
+  const positions = [], counts = new Map();
+  let left = 0, start = 0, best = 0;
+  for (const token of clean.matchAll(/[\p{L}\p{N}]+/gu)) {
+    const term = stem(normalize(token[0]));
+    if (!matches.includes(term)) continue;
+    positions.push({ index: token.index, term });
+    counts.set(term, (counts.get(term) ?? 0) + 1);
+    const end = token.index + token[0].length;
+    while (left < positions.length - 1 && (end - positions[left].index > size - 20
+        || counts.get(positions[left].term) > 1)) {
+      const { term: old } = positions[left++];
+      if (counts.get(old) === 1) counts.delete(old);
+      else counts.set(old, counts.get(old) - 1);
+    }
+    if (counts.size < best) continue;
+    best = counts.size;
+    start = Math.max(0, end - size + 8, positions[left].index - Math.floor(size / 3));
+  }
+  start = Math.min(start, Math.max(0, clean.length - size + 1));
+  if (start && /[\uDC00-\uDFFF]/u.test(clean[start])) start--;
   return clip((start ? '…' : '') + clean.slice(start), size);
 }
 
@@ -184,6 +234,16 @@ function observations(text) {
     .filter(part => !part.includes('?') && !/[«»"“”]/u.test(part)
       && !/^(?:what|when|who|why|where|how|if|suppose|представь|если|что|как|где|когда)\s/iu.test(part))
     .join(' ');
+}
+
+// A secret known to the redactor can straddle the edge of an excerpt.
+// Sanitize the complete authorized field before shortening it, as well as
+// the resulting prompt line. Never fall back to raw input on service failure.
+function scrub(ingestor, text) {
+  if (text == null) return text;
+  const clean = ingestor._scrub ? ingestor._scrub(text) : text;
+  if (typeof clean !== 'string' || (text && !clean.trim())) throw new Error('Memory redaction unavailable');
+  return clean;
 }
 
 function evidence(item, intent, summaryDay = null) {
@@ -200,25 +260,39 @@ function evidence(item, intent, summaryDay = null) {
   }
   if (tags.includes('contextual_commitment') && !intent.history) return;
   if (item.relation === 'commitment' && !intent.attributes.has('commitment')) return;
-  if (graph && !intent.history && !intent.topics.size && (intent.attributes.has(item.relation) || intent.profile)
+  if (graph && !intent.history && (!intent.topics.size || intent.owner) && (intent.attributes.has(item.relation) || intent.profile)
       && !['ent_user_self', 'ent_user', 'owner', 'user'].includes(item.fromEntityId)) return;
+  // A chat turn about a friend may also have an authorized relationship
+  // edge. Filtering only the episode would still attribute that friend's
+  // observation to the owner via the graph.
+  if (graph && intent.owner && !intent.profile && item.relation === 'relationship'
+      && !intent.attributes.has('relationship')) return;
 
   const tainted = propagateTaint([item]);
   if (intent.meal && (!graph || tainted || item.trustTier !== 'T0_USER_EXPLICIT'
       || !intent.attributes.has(item.relation)
       || (item.relation !== 'diet_is' && !FOOD_PREFERENCE.test(normalize(item.summaryText))))) return;
   let content = item.summaryText ?? item.content;
+  if (graph && intent.owner && item.relation === 'stated_fact' && !ownerObservations(content)) return;
   // Generated episodes contain both sides of a turn. An assistant answer or a
   // question about a fact is not evidence that the user asserted that fact.
   const chat = episode && /^\[[^\]]+\] \(([^)]+)\)\n/u.exec(content);
   // Keep the distinction after reload, also for older tainted turns with
   // no speaker metadata. Voice transcription is not proof of authorship.
-  if (!intent.history && tainted && (chat || summaryDay || tags.includes('conversation_turn')
+  if (!intent.history && tainted && (chat || summaryDay || (intent.owner && episode) || tags.includes('conversation_turn')
       || tags.includes('voice_call'))) return;
   let mixedQuestion = false;
   let context;
-  const user = chat && content.match(/^User: (.+)$/mu)?.[1];
-  const assistant = chat && content.match(/^Dot: (.+)$/mu)?.[1];
+  let user = chat && content.match(/^User: (.+)$/mu)?.[1];
+  const assistant = !intent.speech && chat && content.match(/^Dot: (.+)$/mu)?.[1];
+  if (intent.advice && (chat ? !assistant || chat[1] !== 'user_chat' : tainted || !episode)) return;
+  if (intent.speech) {
+    if (!user || chat[1] !== 'user_chat' || tainted) return;
+    user = intent.speech === 'question'
+      ? user.split(/(?<=[.!?])\s+/u).filter(part => part.includes('?')).join(' ')
+      : observations(user);
+    if (!user) return;
+  }
   if (chat && !intent.history) {
     // A previous assertion in the transcript can outlive a retracted graph fact.
     if (intent.attributes.size || chat[1] !== 'user_chat') return;
@@ -236,6 +310,9 @@ function evidence(item, intent, summaryDay = null) {
     content = [user, assistant].filter(Boolean).join(' ');
   }
   const title = chat ? '' : item.title;
+  const speaker = episode && title && /^\p{Lu}[\p{L}'’-]{1,39}$/u.test(title)
+    ? stem(normalize(title)) : undefined;
+  const firstPerson = Boolean(speaker && /(?:^|[^\p{L}])(?:i|me|my|we|our|я|мы|мне|меня|мой|моя|наш)(?!\p{L})/iu.test(content));
   const text = [title, content, ...(chat ? [] : tags)].filter(Boolean).join(' ');
   const tokens = words(text);
   const stems = new Set(tokens.map(stem));
@@ -243,7 +320,7 @@ function evidence(item, intent, summaryDay = null) {
   const titleOnly = title && matches.length && !words(content).some(word => intent.topics.has(stem(word)));
   const attribute = graph && Object.hasOwn(ATTRIBUTES, item.relation)
     ? intent.attributes.has(item.relation)
-    : [...intent.attributes].some(a => ATTRIBUTES[a].some(prefix => tokens.some(token => token.startsWith(prefix))));
+    : [...intent.attributes].some(a => ATTRIBUTES[a].some(prefix => tokens.some(token => attributeWord(token, prefix))));
   const pin = intent.pins && layer === 'working_core' && item.pinned;
   if (!pin) {
     if (intent.topics.size && !matches.length) return;
@@ -260,25 +337,56 @@ function evidence(item, intent, summaryDay = null) {
   const source = summaryDay ? 'nrem_summary' : item.provenance?.sourceKind ?? (episode && tags[0]);
   // Denote the UTC instant near day boundaries rather than presenting it as
   // the user's local date. Compacted summaries carry day-level provenance.
-  const observed = (intent.window || (chat && intent.history)) && !summaryDay ? at : at?.slice(0, 10);
+  const typed = user && chat[1] === 'user_chat' && tags.includes('conversation_turn')
+    && item.sourceRunId && item.trustTier === 'T1_VERIFIED_LOCAL';
+  // An explicit correction may also have an authorized graph copy from
+  // which the prefix was removed. It must not reintroduce the old value.
+  const stated = graph && item.relation === 'stated_fact' && item.fromEntityId === 'ent_user_self'
+    && item.trustTier === 'T0_USER_EXPLICIT' && source === 'user_chat';
+  const userObservation = Boolean(!tainted && (typed || stated));
+  const change = userObservation && intent.updates ? statedChange(typed ? user : content) : null;
+  let ownerTerms;
+  if (userObservation && matches.length >= 2 && (intent.updates?.current || intent.updates?.present)) {
+    const self = ownerObservations(observations(typed ? user : content))
+      .split(/(?<=[.!?;])\s+/u).filter(s => aboutOwner(normalize(s))).join(' ');
+    const asserted = new Set(words(self).map(stem));
+    ownerTerms = matches.filter(term => asserted.has(term) && !/^(?:от|для|около|под|подо|возле|при|перед|позади)$/u.test(term));
+  }
+  const precise = intent.window || (chat && intent.history) || change || ownerTerms?.length >= 2
+    || (userObservation && intent.updates?.current);
+  const observed = precise && !summaryDay ? at : at?.slice(0, 10);
   const provenance = [observed, label, source, item.trustTier, tainted && 'TAINTED', item.id]
     .filter(Boolean).map(s => clip(s, 48)).join(' | ');
-  let value = excerpt(content, matches);
+  const width = intent.narrow && chat ? 208 : 360;
+  let value = excerpt(content, matches, width);
   if (chat && intent.history) {
-    const speaker = tainted ? 'Unverified speaker: ' : 'User: ';
-    const lines = (a, b) => [a && speaker + a, b && 'Dot: ' + b].filter(Boolean).join(' ');
-    const share = user && assistant ? Math.min(150, user.length) : 360;
-    value = lines(user && excerpt(user, matches, share),
-      assistant && excerpt(assistant, matches, user ? 360 - share : 360));
-    if (!tainted) context = lines(user, assistant);
-  } else if (chat && !tainted && content.length > 360) {
+    const role = tainted ? 'Unverified speaker: ' : 'User: ';
+    const lines = (a, b) => [a && role + a, b && 'Dot: ' + b].filter(Boolean).join(' ');
+    const portions = (total, initial) => {
+      const question = user && assistant ? Math.min(user.length, Math.max(initial, total - assistant.length))
+        : user ? total : 0;
+      return lines(user && excerpt(user, matches, question),
+        assistant && excerpt(assistant, matches, total - question));
+    };
+    value = portions(width, intent.narrow ? 88 : 150);
+    if (!tainted) {
+      // On an explicit request for advice allow up to a full stored reply.
+      // In an ordinary history question share excess space between speakers.
+      context = intent.advice ? portions(1780, 180)
+        : intent.historyDetail ? portions(1200, 600) : portions(760, 380);
+    }
+  } else if (chat && !tainted && content.length > width) {
     context ??= content;
   }
   const prefix = '[' + provenance + '] ' + (title ? clip(title, 82) + ': ' : '');
   return {
     layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matches, titleOnly, pin,
-    key: normalize(value), line: prefix + value,
-    expanded: context && context.length > value.length && context.length <= 1220 ? prefix + context : undefined,
+    speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
+    change, userObservation, ownerTerms,
+    requireOverlap: intent.history && !intent.speech && !intent.advice && !intent.historyDetail,
+    key: (speaker && intent.history ? speaker + '|' : '') + normalize(value), line: prefix + value,
+    expanded: context && context.length > value.length && context.length <= (intent.advice ? 1800 : 1220)
+      ? prefix + context : undefined,
   };
 }
 
@@ -290,8 +398,9 @@ function candidates(ingestor, requester, local, intent, now) {
     const records = ingestor.sqliteStore
       ? ingestor.sqliteStore.listBotMemoriesRaw(botId, { ...options, ...filter })
       : ingestor.botMemory?.list(botId, { ...options, ...filter }) ?? [];
-    for (const item of records) {
-      if (item.botId !== botId || !permitted(item, requester, local, now)) continue;
+    for (const record of records) {
+      if (record.botId !== botId || !permitted(record, requester, local, now)) continue;
+      const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
       if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
         // A nightly summary may span unrelated topics and days. The per-line
         // date is the observation day. The row timestamp is the compaction day.
@@ -319,23 +428,17 @@ function candidates(ingestor, requester, local, intent, now) {
   if (ingestor.dendrem && (intent.terms.length || intent.profile || intent.meal)) {
     const automatic = { ...requester, automaticRecall: true };
     const graphQuery = intent.topics.size ? intent.terms : [...intent.attributes, ...intent.terms];
-    let hits = [];
-    try {
-      hits = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
-        limit: 32, promptOnly: true, isLocalRoute: local, now, exclusivityKey: intent.deadlineKey,
-      });
-      if (intent.deadlineKey && !hits.length) {
-        // Older profiles lack slot keys. Keep the same access checks, avoid
-        // mutating the profile and never guess between competing old dates.
-        const older = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
-          limit: 100, promptOnly: true, isLocalRoute: local, now,
-        }).filter(({ edge }) => !edge.exclusivityKey && edge.relation === 'academic_event'
-          && edge.trustTier === 'T0_USER_EXPLICIT' && deadlineSlot(edge.summaryText) === intent.deadlineKey);
-        if (older.length === 1) hits = older;
-      }
-    } catch (error) {
-      // Keep separately authorized bot records if the graph index is unavailable.
-      if (error.code !== 'ERR_SQLITE_ERROR') throw error;
+    let hits = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
+      limit: 32, promptOnly: true, isLocalRoute: local, now, exclusivityKey: intent.deadlineKey,
+    });
+    if (intent.deadlineKey && !hits.length) {
+      // Older profiles lack slot keys. Keep the same access checks, avoid
+      // mutating the profile and never guess between competing old dates.
+      const older = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
+        limit: 100, promptOnly: true, isLocalRoute: local, now,
+      }).filter(({ edge }) => !edge.exclusivityKey && edge.relation === 'academic_event'
+        && edge.trustTier === 'T0_USER_EXPLICIT' && deadlineSlot(edge.summaryText) === intent.deadlineKey);
+      if (older.length === 1) hits = older;
     }
     // A user asking for pending reminders should not be shown a cancelled,
     // completed or expired intention merely because its original fact still exists.
@@ -353,7 +456,7 @@ function candidates(ingestor, requester, local, intent, now) {
       if (edge.relation === 'commitment' && activeCommitments && !activeCommitments.has(edge.id)) continue;
       if (!permitted(edge, requester, local, now) || !ingestor.dendrem.canRead(requester, edge)) continue;
       if (requester.lifeGraphReadSlices?.length === 0 && edge.compartment !== 'PUBLIC') continue;
-      const row = evidence(edge, intent);
+      const row = evidence({ ...edge, summaryText: scrub(ingestor, edge.summaryText) }, intent);
       if (row) rows.set('edge:' + edge.id, row);
     }
   }
@@ -365,11 +468,11 @@ function candidates(ingestor, requester, local, intent, now) {
   return rankEvidence(direct ? current : ranked, intent);
 }
 
-function prospectiveRows(cues) {
+function prospectiveRows(cues, ingestor) {
   return cues.filter(cue => cue?.edgeId && cue.summaryText && visibleInPrompt(cue)).slice(0, 3).map(cue => ({
     layer: 'prospective', id: cue.edgeId, tainted: propagateTaint([cue]),
-    key: normalize(clip(cue.summaryText, 360)),
-    line: `[Reminder | ${clip(cue.ceilingLevel, 16)} | ${clip(cue.edgeId, 48)}] ${clip(cue.cueSignature, 80)} — ${clip(cue.summaryText, 360)}`,
+    key: normalize(clip(scrub(ingestor, cue.summaryText), 360)),
+    line: `[Reminder | ${clip(cue.ceilingLevel, 16)} | ${clip(cue.edgeId, 48)}] ${clip(scrub(ingestor, cue.cueSignature), 80)} — ${clip(scrub(ingestor, cue.summaryText), 360)}`,
   }));
 }
 
@@ -380,23 +483,26 @@ export async function buildRecallBlock(ingestor, {
   const now = ingestor.clock?.() ?? new Date();
   const query = normalize(String(queryText).slice(0, 4096)).trim();
   const budget = Math.max(0, Math.floor(Number(maxTokens) || 0));
-  const used = [];
+  let used = [];
   if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
-    const rows = prospectiveRows(prospectiveCues);
+    const rows = prospectiveRows(prospectiveCues, ingestor);
+    let intent;
     if (needsPersonalMemory(query) || GREETING.test(query)) {
-      const intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
+      intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
         String(queryText).slice(0, 4096).trim());
+      intent.narrow = budget <= 300;
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now));
     }
     rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
     for (const row of rows) {
       if (used.some(r => r.key === row.key || (r.layer === 'prospective' && r.id === row.id))) continue;
-      row.line = ingestor._scrub?.(row.line) ?? row.line;
+      row.line = scrub(ingestor, row.line);
       const block = formatRecallBlock([...used.map(r => r.line), row.line]);
       if (estimateTokens(block) <= budget) used.push(row);
       if (used.length >= MAX_RECORDS) break;
     }
+    used = selectRevisions(used, intent);
   }
 
   const rankedRecallLines = used.map(r => r.line);
@@ -404,15 +510,25 @@ export async function buildRecallBlock(ingestor, {
   // displaces neither a reminder nor another already admitted record.
   for (const [index, row] of used.entries()) {
     if (!row.expanded) continue;
-    rankedRecallLines[index] = ingestor._scrub?.(row.expanded) ?? row.expanded;
+    if (row.requireOverlap && index > 0 && !row.matches.some(term => used[0].matches?.includes(term))) continue;
+    rankedRecallLines[index] = scrub(ingestor, row.expanded);
     if (estimateTokens(formatRecallBlock(rankedRecallLines)) > budget) rankedRecallLines[index] = row.line;
   }
   const markdown = formatRecallBlock(rankedRecallLines);
   const injectPlan = markdown ? buildInjectPlan({
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
   }) : null;
+  return recallResult(used, markdown, injectPlan);
+}
+
+export function unavailableRecall() {
+  return recallResult([], '', null, true);
+}
+
+function recallResult(used, markdown, injectPlan, unavailable = false) {
   const count = layer => used.filter(r => r.layer === layer).length;
   const stats = {
+    ...(unavailable ? { memoryUnavailable: true } : {}),
     workingCoreCount: count('working_core'), episodicCount: count('episodic_run'),
     lifeGraphCount: count('life_graph'), semanticCount: count('semantic_note'),
     proceduralCount: count('procedural_skill'), prospectiveCount: count('prospective'),
