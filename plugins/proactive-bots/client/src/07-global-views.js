@@ -112,7 +112,11 @@
           if (!store.state.approvals.some(ap => ap.id === id && dotsNeedsDecision(ap))) return;
           await store.decideApproval(id, decision, notes[id] || '', { stepUpToken });
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          const message = err?.status === 409 && err?.message === 'ACCESS_CHANGED'
+            ? dotsText(t, 'Permissions changed. Ask the bot to request access again.',
+              'Права бота изменились. Попросите его запросить доступ заново.')
+            : err.message;
+          store.showToast(tpl(t('toast.error'), { msg: message }), 'error');
           // A decision can succeed even if applying the operation failed.
           await store.loadApprovals().catch(() => {});
         } finally {
