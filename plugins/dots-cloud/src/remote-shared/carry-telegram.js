@@ -150,5 +150,6 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
     if (!live()) throw carryFailure('expired');
     return thread.ask(text, signal);
   }
-  return { live, clear, handle, ask, card, endProject() { if (fromProject) clear(); } };
+  return { live, clear, handle, ask, card, get signal() { return thread?.signal; },
+    endProject() { if (fromProject) clear(); } };
 }

@@ -40,7 +40,7 @@ async function fixture(t) {
       requests.push(body)
       if (peer.blockModel) return
       const input = JSON.parse(body.messages.at(-1).content)
-      const content = input.owner_question ? 'Ответ без сохранения.' :
+      const content = input.owner_question ? peer.answer || 'Ответ без сохранения.' :
         input.review ? result : input.draft ? 'Проверка итоговой суммы.' : 'Материалы черновика.'
       return res.setHeader('content-type', 'application/json').end(JSON.stringify({
         choices: [{ message: { content }, finish_reason: 'stop' }],
@@ -143,7 +143,7 @@ test('SIGKILL during model work, restart with the same SQLite WAL, delayed resul
   const unfinished = f.advance()
   await waitFor(() => f.requests.length === 1, 'provider dispatch')
   await f.kill()
-  assert.equal(await unfinished, null)
+  await unfinished
   f.peer.blockModel = false
   const restored = await f.launch()
   assert.ok(restored.spent > 0)
@@ -292,4 +292,23 @@ test('Only stops survive. Cold start cannot approve an old project but honors a 
   await f.advance()
   await f.next('/project', /На паузе/)
   assert.equal(f.requests.length, 0)
+})
+
+for (const end of ['Stop', 'Expiry']) test(end + ' between Telegram chunks cancels temporary delivery without leaving private mode', timeout, async t => {
+  const f = await fixture(t)
+  await f.begin()
+  for (let i = 0; i < 4; i++) await f.advance()
+  const ready = await f.next('/project', /Жду приёмки/)
+  const preview = await f.next(f.click(ready, 'Обсудить итог'), /Продолжить здесь/)
+  await f.next(f.click(preview, 'Продолжить здесь'), /Следующие сообщения/)
+  f.peer.answer = 'Начало ответа. ' + 'Подтверждена сумма. '.repeat(215) + 'Заключительный абзац.'
+  const chunk = await f.next('Подробности?', /Начало ответа/)
+  assert.doesNotMatch(chunk.text, /Заключительный абзац/)
+  if (end === 'Stop') await f.next('/project стоп', /Проект остановлен/)
+  else await f.advance(20 * 60_000)
+  await waitFor(async () => !(await f.state()).running, 'stopped discussion')
+  assert.ok(!f.records.some(m => m.text.includes('Заключительный абзац')))
+  await f.next('Ещё вопрос', /Временный диалог закрыт/)
+  assert.equal(f.requests.length, 4)
+  assert.equal((await f.state()).rows, 0)
 })

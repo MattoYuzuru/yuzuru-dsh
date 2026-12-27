@@ -118,5 +118,6 @@ export function temporaryThread({ adapter, scrub, now = Date.now, route, context
       if (now() >= deadline) clear();
     }
   }
-  return { id, deadline, route, ask, live, clear, rows, revalidate, get version() { return version; }, cancel: () => pending?.abort() };
+  return { id, deadline, signal: controller.signal, route, ask, live, clear, rows, revalidate,
+    get version() { return version; }, cancel: () => pending?.abort() };
 }

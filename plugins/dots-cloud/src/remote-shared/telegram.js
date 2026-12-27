@@ -659,7 +659,10 @@ export class TelegramRemote {
     const { view, text, msg } = item;
     const deadline = AbortSignal.timeout(this.taskTimeoutMs);
     const speech = new AbortController();
-    const signal = AbortSignal.any([this.#life.signal, job.controller.signal, deadline, speech.signal]);
+    // Keep the original discussion's lifetime through Telegram delivery too.
+    // Ending the project must cancel pending chunks and rate-limit retries.
+    const discussion = item.carry ? this.#carry.signal : null;
+    const signal = AbortSignal.any([this.#life.signal, job.controller.signal, deadline, speech.signal, discussion].filter(Boolean));
     const title = titleFor(view.bots, view.botId, 'Dots');
     let messageId = item.ack ? await item.ack : item.messageId;
     const cancel = this.#button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger');
@@ -715,6 +718,7 @@ export class TelegramRemote {
         if (i > 0) await sleep(1050, undefined, { signal });
         const current = await this.#view(undefined, signal);
         if (current.paused || current.botId !== view.botId) throw failure('paused');
+        if (item.carry && !this.#carry.live()) throw failure('expired');
         const footer = i !== output.length - 1 ? [] : item.carry
           ? [[this.#button('Перенести или выйти', { action: 'carry', preserve: true })]]
           : [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]];
@@ -723,13 +727,13 @@ export class TelegramRemote {
     } catch (error) {
       await stopIndicators();
       if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
-      const code = job.controller.signal.aborted ? 'cancelled' : speech.signal.aborted ? 'speech_timeout'
+      const code = job.controller.signal.aborted ? 'cancelled' : discussion?.aborted ? 'expired' : speech.signal.aborted ? 'speech_timeout'
         : deadline.aborted ? 'timeout' : errCode(error);
       const buttons = item.carry ? [this.#button('Перенести или выйти', { action: 'carry', preserve: true })]
         : [this.#button('Меню', { action: 'status' }), this.#button('Модель', { action: 'model' })];
       let description = problem(code);
       if (job.cleared) description += ' Убрано из очереди · ' + job.cleared + '.';
-      if (completed && !['cancelled', 'paused'].includes(code)) {
+      if (completed && !['cancelled', 'paused', 'expired'].includes(code)) {
         description = completed.saved === false
           ? 'Не удалось доставить весь ответ. Он не сохранён в Dots.'
           : 'Не удалось доставить весь ответ. Проверьте /history.';
