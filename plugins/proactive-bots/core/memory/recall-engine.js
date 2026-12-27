@@ -2,6 +2,7 @@
  * Select prompt evidence before rendering it. Search scores nominate candidates,
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
+import { enrichHistory } from './history-context.js';
 import { historyIntent } from './history-intent.js';
 import { semanticEligible } from './semantic-ranker.js';
 import { dreamHints } from './dream-patterns.js';
@@ -191,7 +192,7 @@ function analyze(query, now, zone, raw) {
   }
   const owner = !thirdPartyName && aboutOwner(query);
   return { topics, names, attributes, terms, profile, pins, history, window, pendingReminders, advice, speech,
-    historyTopic: request.topic, literalTerms,
+    historyTopic: request.topic, explicitSearch: search, literalTerms,
     historyDetail: history && !speech && !advice && (search || requestsHistoryDetail(query)),
     updates: topics.size ? updateIntent(query, owner) : null, owner: !history && owner };
 }
@@ -389,6 +390,7 @@ function evidence(item, intent, summaryDay = null) {
   const provenance = [observed, label, source, item.trustTier, tainted && 'TAINTED', item.id]
     .filter(Boolean).map(s => clip(s, 48)).join(' | ');
   const width = intent.narrow && chat ? 208 : 360;
+  let passage;
   let value = excerpt(content, matches, width);
   if (chat && intent.history) {
     const role = tainted || pasted ? 'Unverified speaker: ' : 'User: ';
@@ -396,15 +398,20 @@ function evidence(item, intent, summaryDay = null) {
     const portions = (total, initial) => {
       const question = user && assistant ? Math.min(user.length, Math.max(initial, total - assistant.length))
         : user ? total : 0;
-      return lines(user && excerpt(user, matches, question),
-        assistant && excerpt(assistant, matches, total - question));
+      return [user && excerpt(user, matches, question),
+        assistant && excerpt(assistant, matches, total - question)];
     };
-    value = portions(width, intent.narrow ? 88 : 150);
+    const initial = portions(width, intent.narrow ? 88 : 150);
+    value = lines(...initial);
     if (!tainted) {
       // On an explicit request for advice allow up to a full stored reply.
       // In an ordinary history question share excess space between speakers.
-      context = intent.advice ? portions(1780, 180)
+      const detail = intent.advice ? portions(1780, 180)
         : intent.historyDetail ? portions(1200, 600) : portions(760, 380);
+      context = lines(...detail);
+      if (intent.explicitSearch && typed && !pasted && !tags.includes('disowned_revision') && !disownedRevision(user)) {
+        passage = { user, reply: assistant, initial, detail };
+      }
     }
   } else if (chat && !tainted && content.length > width) {
     context ??= content;
@@ -421,6 +428,7 @@ function evidence(item, intent, summaryDay = null) {
     layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matches, titleOnly, pin,
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
     change, claim, userObservation, ownerTerms, semantic,
+    ...(passage && { passage: { ...passage, prefix } }),
     requireOverlap: intent.history && !intent.speech && !intent.advice && !intent.historyDetail,
     key: (speaker && intent.history ? speaker + '|' : '') + normalize(value), line: prefix + value,
     expanded: context && context.length > value.length && context.length <= (intent.advice ? 1800 : 1220)
@@ -540,12 +548,11 @@ export async function buildRecallBlock(ingestor, {
   const now = ingestor.clock?.() ?? new Date();
   const query = normalize(String(queryText).slice(0, 4096)).trim();
   const budget = Math.max(0, Math.floor(Number(maxTokens) || 0));
-  let used = [];
+  let used = [], intent;
   if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = prospectiveRows(prospectiveCues, ingestor);
     const claims = [];
-    let intent;
     if (needsPersonalMemory(query) || GREETING.test(query)) {
       intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
         String(queryText).slice(0, 4096).trim());
@@ -579,6 +586,10 @@ export async function buildRecallBlock(ingestor, {
     rankedRecallLines[index] = scrub(ingestor, row.expanded);
     if (estimateTokens(formatRecallBlock(rankedRecallLines)) > budget) rankedRecallLines[index] = row.line;
   }
+  if (intent?.explicitSearch) enrichHistory(rankedRecallLines, used, {
+    budget, now, intent, scrub: line => scrub(ingestor, line),
+    zone: isLocalFreeRoute(route) ? bot?.initiative?.quietHours?.timezone : null,
+  });
   const markdown = formatRecallBlock(rankedRecallLines);
   const injectPlan = markdown ? buildInjectPlan({
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
