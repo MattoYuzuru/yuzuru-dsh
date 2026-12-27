@@ -15205,6 +15205,73 @@ function DotsPerformanceSettings({ store, t }) {
       return { title, zone, time, bots, pending, running, active, review, next, changes };
     }
 
+    // A guide can only prepare a draft in the chat the owner would return to.
+    // Recheck the live snapshot on click in case a reply or upload just arrived.
+    function dotsTryChat(snap) {
+      const live = snap.bots.filter(b => b.status !== 'archived');
+      const bot = live.find(b => b.id === snap.selectedBotId) || live.find(b => b.role === 'chief_meta') || live[0];
+      if (!bot) return {};
+      const id = bot.id;
+      const draft = snap.draftByBot?.[id];
+      if (draft?.text || draft?.attachments?.length || snap.replyTargetByBot?.[id] || snap.uploadsByBot?.[id]) {
+        return { bot, blocked: 'draft' };
+      }
+      if (snap.settings?.dotsEnabled === false || snap.globalPaused || snap.pausedBots?.includes(id) || bot.status === 'paused') {
+        return { bot, blocked: 'paused' };
+      }
+      return { bot, blocked: snap.runningBotIds?.[id] || snap.botActivityByBot?.[id] ? 'busy' : '' };
+    }
+
+    function DotsTryGuide({ store, snap, t, onAssignment, onKeyDown }) {
+      const say = (a, b) => dotsText(t, a, b);
+      const { bot, blocked } = dotsTryChat(snap);
+      const examples = typeof dotsSurfaceExamples === 'function' && bot ? dotsSurfaceExamples(t) : [];
+      const draft = code => {
+        const live = dotsTryChat(store.state);
+        if (store.state.activeView !== 'today' || live.bot?.id !== bot.id || live.blocked) return;
+        store.setBotDraft(bot.id, { text: code, attachments: [] });
+        store.setActiveView('bot', { view: 'try-draft', id: bot.id });
+      };
+      const path = (id, icon, title, note, onClick) => h('button', {
+        type: 'button', className: 'dots-today-row', 'data-try': id,
+        onClick: onClick || (() => store.openDotsSettings(id)),
+      }, h(SmallIcon, { kind: icon, size: 17 }),
+        h('span', { className: 'dots-today-copy' }, h('strong', null, title), h('span', null, note)),
+        h(SmallIcon, { kind: 'chevron-right', size: 13 }));
+      return h('section', { className: 'dots-try-guide', onKeyDown, 'aria-label': say('What to try', 'Что попробовать') },
+        h('div', { className: 'dots-today-heading' },
+          h('h3', null, say('Try Dots 0.4', 'Попробуйте Dots 0.4'))),
+        examples.length > 0 && h('div', { className: 'dots-try-examples', role: 'group',
+          'aria-label': say('Interactive cards', 'Интерактивные карточки') },
+          h('span', null, h('strong', null, bot.name || bot.id), ' · ',
+            blocked === 'draft' ? say('Finish your message before trying a card.', 'Сначала закончите сообщение в чате.')
+            : blocked === 'paused' ? say('Resume the chat to try a card.', 'Чтобы попробовать карточки, снимите паузу.')
+            : blocked === 'busy' ? say('Wait for a reply to try a card.', 'Дождитесь ответа, чтобы попробовать карточки.')
+            : say('Pick a card to draft a message. Edit and send it when ready.',
+              'Выберите карточку. В чате появится черновик, который можно изменить перед отправкой.')),
+          h('div', { className: 'dots-suggestion-row' },
+            blocked ? h('button', { type: 'button', className: 'dots-suggestion-chip', 'data-try': 'return',
+              onClick: () => store.setActiveView('bot') }, say('Return to chat', 'Вернуться в чат'))
+            : examples.map(({ title, code }) => h('button', {
+                type: 'button', key: code, title: code, className: 'dots-suggestion-chip dots-try-command',
+                onClick: () => draft(code),
+              }, title)))),
+        h('div', { className: 'dots-try-paths' },
+          path('presets', 'plus', say('Pick a helper', 'Подобрать помощника'),
+            say('Templates for learning, writing and planning', 'Шаблоны для учёбы, текстов и планирования'),
+            () => store.setNewBotModalOpen(true)),
+          onAssignment && path('assignment', 'clock', say('Plan an assignment', 'Поручение со сроком'),
+            say('Set a deadline and define a good result', 'Задайте срок и опишите нужный результат'), onAssignment),
+          typeof DotsDiveSettings === 'function' && path('dive', 'brain', say('Teach by example', 'Обучить на примере'),
+            say('DeepDive has a sample that needs no screen access', 'В DeepDive есть пример без доступа к экрану')),
+          path('voice', 'phone', say('Set up calls', 'Настроить звонки'),
+            say('Choose how your bot speaks', 'Выберите, как будет звучать бот')),
+          typeof DotsRemoteSettings === 'function' && path('remote', 'cloud', say('Connect Telegram', 'Подключить Telegram'),
+            say('Continue a conversation on your phone', 'Продолжайте диалог с телефона')),
+          typeof DotsTrustSettings === 'function' && path('trust', 'shield', say('Review access', 'Проверить доступ'),
+            say('Check which sites a bot can open', 'Узнайте, какие сайты может открывать бот'))));
+    }
+
     function DotsTodayView({ store, snap, t }) {
       const say = (a, b) => dotsText(t, a, b);
       const now = useDotsTodayClock();
@@ -15213,10 +15280,24 @@ function DotsPerformanceSettings({ store, t }) {
       const [createRequest, setCreateRequest] = useState(0);
       const [focusMissionId, setFocus] = useState(null);
       const assignments = useRef(null);
+      const fromChat = snap.dotsTodayFocus?.view === 'try';
+      const [guide, setGuide] = useState(fromChat);
+      const toggle = useRef(null);
+      useEffect(() => { if (fromChat) toggle.current?.focus(); }, [fromChat]);
+      const dismissGuide = event => {
+        if (!guide || event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setGuide(false);
+        toggle.current?.focus();
+      };
       const chat = bots.get(snap.selectedBotId) || bots.values().next().value;
       const go = (view, id) => {
         if (view === 'assignment') {
           if (!assignments.current) return;
+          // A second entry point must not replace an assignment being edited.
+          const editing = !id && assignments.current.querySelector?.('.dots-assignments > .da-stack input');
+          if (editing) { editing.focus(); return; }
           setFocus(id || null);
           if (!id) setCreateRequest(n => n + 1);
           assignments.current.focus({ preventScroll: true });
@@ -15277,7 +15358,14 @@ function DotsPerformanceSettings({ store, t }) {
             h('div', { className: 'dots-today-date' },
               h('span', null, title),
               h('button', { type: 'button', title: t('settings.timezone'), onClick: () => openSettings('alerts') },
-                h(SmallIcon, { kind: 'clock', size: 12 }), zone)),
+                h(SmallIcon, { kind: 'clock', size: 12 }), zone),
+              h('button', {
+                type: 'button', className: 'dots-try-toggle', ref: toggle, 'aria-expanded': guide,
+                onClick: () => setGuide(open => !open), onKeyDown: dismissGuide,
+              }, h(SmallIcon, { kind: 'sparkles', size: 14 }), say('What to try', 'Что попробовать'),
+                h(SmallIcon, { kind: 'chevron', size: 12 }))),
+            guide && h(DotsTryGuide, { store, snap, t, onKeyDown: dismissGuide,
+              onAssignment: hasAssignments ? () => go('assignment') : null }),
             h('section', { className: 'dots-today-lead' },
               h(BotMascotAvatar, { bot: snap.botDetailsById[mascot?.id]?.manifest || mascot, size: 54 }),
               h('div', { className: 'dots-today-copy' },
@@ -15405,6 +15493,50 @@ function DotsPerformanceSettings({ store, t }) {
 }
 .dots-today .dots-today-date > span::first-letter { text-transform: uppercase; }
 .dots-today .dots-today-date button { padding: 3px 4px; font-size: 12px; }
+.dots-today .dots-today-date > span { margin-inline-end: auto; }
+.dots-today .dots-try-toggle {
+  min-height: 32px;
+  color: var(--dots-accent-text);
+  font-weight: 550;
+  white-space: normal;
+}
+.dots-try-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.dots-try-guide {
+  padding: clamp(12px, 2cqw, 18px);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 16px;
+  background: var(--dots-surface-layer);
+}
+.dots-try-examples {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 14px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1.45;
+  font-size: 13px;
+}
+.dots-try-examples .dots-suggestion-chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--dots-accent-text);
+}
+.dots-try-paths {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  column-gap: 12px;
+}
+.dots-try-paths .dots-today-row { white-space: normal; }
+.dots-try-paths .dots-today-copy > :is(strong, span) { display: block; }
+.dots-root .dots-open-try.dots-suggestion-chip {
+  color: var(--dots-accent-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dots-msg-bubble > .dots-open-try { margin-top: 8px; }
+.dots-root .dots-menu-pop:has(.dots-open-try) { max-height: min(460px, 75vh); overflow-y: auto; }
 .dots-today .dots-today-lead {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -16688,6 +16820,13 @@ function DotsPerformanceSettings({ store, t }) {
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
+      const tryGuide = className => !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle'
+        ? h('button', {
+            type: 'button', className: className + ' dots-open-try',
+            onClick: () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); },
+          }, className === 'dots-menu-item' && h(SmallIcon, { kind: 'compass', size: 14 }),
+            dotsText(t, 'What to try in 0.4', 'Что попробовать в 0.4'))
+        : null;
 
       // Restore before the first paint. A passive effect could clear a menu
       // just opened by the owner, or briefly show another chat's draft.
@@ -16713,6 +16852,8 @@ function DotsPerformanceSettings({ store, t }) {
         followsLatest.current = true;
         setShowLatest(false);
         if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
+        const target = store.state.dotsTodayFocus;
+        if (nextText && target?.view === 'try-draft' && target.id === currentBotId) inputRef.current?.focus();
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
           if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && store.state.bots.some(b => b.id === currentBotId)) {
@@ -17334,6 +17475,7 @@ function DotsPerformanceSettings({ store, t }) {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
                     }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
+                    tryGuide('dots-menu-item'),
                     !isPaused ? h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
@@ -17409,7 +17551,8 @@ function DotsPerformanceSettings({ store, t }) {
                     h(SettingsMarkdown, { text: dotsEmptyChatDescription(bot, manifest, snap.templates, t), t })),
                   isPrime
                     ? h('div', { className: 'dots-suggestion-row', style: { justifyContent: 'center', marginTop: 8 } },
-                        ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
+                        tryGuide('dots-suggestion-chip'),
+                        ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2')].map((sug, i) =>
                           h('button', {
                             key: i,
                             type: 'button',
@@ -17531,6 +17674,8 @@ function DotsPerformanceSettings({ store, t }) {
                       surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
                         surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
                       }) : null,
+                      isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
+                        ? tryGuide('dots-suggestion-chip') : null,
                       h('div', { className: 'dots-msg-foot' },
                         m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
