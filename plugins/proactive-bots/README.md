@@ -64,8 +64,7 @@ See the [research notes](docs/research.ru.md) for the reasoning behind these cho
   - `@local/dsh-mcp-router` exposes the `localMcpScope` Cordis service used by workers for MCP
     call policy. The plugin fails closed when a run requires MCP policy enforcement and no scope
     service is available. The service name can be changed in settings.
-  - `@local/dsh-voice-whisper` (`localVoice`) for host dictation/STT; otherwise composer
-    dictation falls back to `ctx.speechToText` if the host provides one.
+  - `@local/dsh-voice-whisper` supplies local recognition. When absent, Dots can use an existing [verified GigaAM-v4 installation](core/voice-call/stt/README.ru.md) on Apple Silicon. It starts on demand. No model downloads occur. The chat composer also supports the selected DSH speech provider, with a choice before recording.
   - A model-quota plugin exposing `localModelQuota` for quota-aware routing (optional).
 - No sibling plugin is required for the core UI, memory, scheduling, vault, or security plane.
 
@@ -327,5 +326,4 @@ browser CLI installation.
 - Cloud reads of public pages require a separately configured Dots Cloud service and an isolated Steel browser. Login sessions stay local. Treat third-party web and MCP content as untrusted.
 - `localMcpScope` enforcement comes from `@local/dsh-mcp-router`; without it, workers fail closed
   when MCP/read-only policy enforcement is required.
-- Platform-specific local TTS sidecars (MLX/Silero) and local STT engines are optional; the
-  plugin works without them using `browser-webspeech` and host STT fallbacks.
+- Live microphone calls require a local recognizer. Browser speech is a separate output choice. Selecting a voice and engine keeps the output pinned across the call. If the chosen engine becomes unavailable, inspect the voice controls.
