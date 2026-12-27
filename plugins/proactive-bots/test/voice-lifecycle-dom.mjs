@@ -307,6 +307,29 @@ test('interrupted input graph gives feedback before any playback and recovers wi
   assert.equal(f.tracks.length, 1);
 });
 
+test('a long graph pause unlocks chat before retry and drops even the unfinished worklet block', async t => {
+  const f = await setup(t);
+  f.speak(10, 0.125);
+  f.nodes[0].capture.process([[new f.w.Float32Array(128).fill(0.125)]]);
+  const ctx = f.contexts[0];
+  ctx.change('interrupted');
+  await until('paused while speaking', () => f.button('Retry') && f.button('To chat')?.disabled);
+  await sleep(3050);
+  await until('chat enabled while paused', () => f.button('To chat')?.disabled === false);
+  assert.equal(ctx.state, 'interrupted');
+  assert.equal(f.tracks[0].readyState, 'live');
+  assert.deepEqual(f.requests.filter(r => r.action === 'speech_activity').map(r => r.active), [true, false]);
+  assert.equal(f.finals().length, 0);
+  f.click('Retry');
+  await until('same input resumed', () => ctx.state === 'running' && !f.button('Retry'));
+  f.speak(10, 0.25);
+  f.speak(20, 0);
+  assert.equal(f.finals().length, 1);
+  assert.equal(Buffer.from(f.finals()[0].audioBase64, 'base64').readInt16LE(44), 8192);
+  assert.equal(f.tracks.length, 1);
+  assert.equal(f.contexts.length, 1);
+});
+
 test('a late permission grant from before chat cannot replace the resumed call or open a second graph', async t => {
   const f = await setup(t);
   const grant = Promise.withResolvers();

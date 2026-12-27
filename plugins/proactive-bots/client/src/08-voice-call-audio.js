@@ -1632,18 +1632,20 @@
             return;
           }
           if (!this.track) return;
+          this._expireInputIfNeeded();
           if (this.track.muted) {
             this._clearAudio();
             this._notify('interrupted');
           } else if (this._graphPaused()) {
             // External audio interruptions can stop graph callbacks while
             // leaving the microphone track live and unmuted.
+            if (this.processor) this._armInputTimeout();
             this.onMicLevel(0);
             this._notify('interrupted');
           } else if (this.active && !this.processor && !this.muted && !this.onHold) {
             this._syncInput();
           } else if (this.active) {
-            this._cancelSwitchTimeout();
+            this._cancelInputTimeout();
             this._notify('ready');
           }
         };
@@ -1683,6 +1685,7 @@
       }
 
       flushSegment() {
+        this._expireInputIfNeeded();
         const seg = this.segmenter.flush();
         this._setFloor(false);
         if (!seg) return null;
@@ -1951,16 +1954,25 @@
         node.connect(this.sink);
       }
 
-      _cancelSwitchTimeout() {
-        globalThis.clearTimeout?.(this._switchTimeout);
-        this._switchTimeout = null;
+      _armInputTimeout() {
+        // Share one grace period across device changes and graph pauses.
+        // Discard the worklet's unfinished block too, but keep a live track
+        // and the shared playback context for the next running state.
+        if (this._inputDeadline != null) return;
+        const graceMs = 3000;
+        this._inputDeadline = callMonotonicMs() + graceMs;
+        this._inputTimeout = globalThis.setTimeout?.(() => this._clearAudio(), graceMs);
+        this._inputTimeout?.unref?.();
       }
 
-      _discardSpeech() {
-        this._cancelSwitchTimeout();
-        this.segmenter.reset();
-        this._setFloor(false);
-        this.remainder = new Float32Array(0);
+      _cancelInputTimeout() {
+        globalThis.clearTimeout?.(this._inputTimeout);
+        this._inputTimeout = this._inputDeadline = null;
+      }
+
+      _expireInputIfNeeded() {
+        // A background tab may deliver resume or PTT release before an overdue timer.
+        if (this._inputDeadline != null && callMonotonicMs() >= this._inputDeadline) this._clearAudio();
       }
 
       _clearAudio({ switching = false } = {}) {
@@ -1979,11 +1991,13 @@
         // Already captured speech, turn ID and partial sequence belong to
         // the conversation. Do not join unrelated phrases after a long gap,
         // or keep the floor indefinitely while a permission dialog is open.
-        if (!switching || !this.segmenter.inUtterance || this.muted || this.onHold) {
-          this._discardSpeech();
-        } else if (this._switchTimeout == null) {
-          this._switchTimeout = globalThis.setTimeout?.(() => this._discardSpeech(), 3000);
-          this._switchTimeout?.unref?.();
+        if (switching && this.segmenter.inUtterance && !this.muted && !this.onHold) {
+          this._armInputTimeout();
+        } else {
+          this._cancelInputTimeout();
+          this.segmenter.reset();
+          this._setFloor(false);
+          this.remainder = new Float32Array(0);
         }
         this.playbackEngine?.echo?.resetPath?.();
         this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
@@ -2076,6 +2090,13 @@
 
       ingestSamples(rawSamples) {
         if (!this.active || this._graphPaused() || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
+        // Audio and statechange use separate task queues. A block from the
+        // old processor can arrive first when a suspended tab wakes up.
+        if (this._inputDeadline != null) {
+          const node = this.processor;
+          this._trackState();
+          if (this.processor !== node) return;
+        }
         if (this.muted || this.onHold) {
           this.onMicLevel(0);
           return;

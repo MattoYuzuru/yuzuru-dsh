@@ -57,13 +57,15 @@ function fixture(t) {
       createBufferSource() {
         return { ...node(), start() { sources.push(this); }, stop() { this.stopped = true; } };
       }
-      async close() { this.state = 'closed'; this.dispatchEvent(new Event('statechange')); }
+      change(state) { this.state = state; this.dispatchEvent(new Event('statechange')); }
+      async close() { this.change('closed'); }
     },
   });
   const playback = new CallPlaybackEngine({ onPlaybackIssue:issue => issues.push(issue) });
   const pipe = new CallAudioPipeline({ playbackEngine:playback, onSegment:seg => chunks.push(seg) });
-  function advance(ms) {
+  function advance(ms, runTimers = true) {
     time += ms;
+    if (!runTimers) return;
     for (const [id, { fn, at }] of [...timers]) if (at <= time && timers.delete(id)) fn();
   }
   function speak(n, amp) {
@@ -113,6 +115,78 @@ for (const order of ['ended first', 'devicechange first']) {
     assert.equal(wav.readInt16LE(44 + 45 * 1024), 8192);
   });
 }
+
+for (const state of ['interrupted', 'suspended']) {
+  test('a live input releases speech after three seconds ' + state + ' without requesting another track', async t => {
+    const f = fixture(t);
+    await f.pipe.start();
+    const ctx = f.contexts[0];
+    f.speak(10, 0.125);
+    ctx.change(state);
+    f.advance(2999);
+    assert.equal(f.pipe.hasFloor, true);
+    ctx.change(state); // A second notification must not restart the deadline.
+    f.advance(1);
+    assert.equal(f.pipe.hasFloor, false);
+    assert.equal(f.pipe.status, 'interrupted');
+    assert.equal(f.tracks[0].readyState, 'live');
+    assert.equal(f.chunks.length, 0);
+    ctx.change('running');
+    f.speak(10, 0.25);
+    const wav = Buffer.from(f.pipe.flushSegment().wavBytes);
+    assert.equal(wav.length, 44 + 10 * 1024);
+    assert.equal(wav.readInt16LE(44), 8192);
+    assert.deepEqual(f.requests, ['system']);
+  });
+}
+
+test('audio arriving before a delayed timeout and statechange cannot revive an expired turn', async t => {
+  const f = fixture(t);
+  await f.pipe.start();
+  f.speak(45, 0.125);
+  const ctx = f.contexts[0];
+  ctx.change('interrupted');
+  f.advance(3100, false);
+  ctx.state = 'running';
+  f.speak(1, 0.125); // Queued by the old processor.
+  assert.equal(f.pipe.hasFloor, false);
+  ctx.change('running');
+  f.speak(10, 0.25);
+  f.advance(0);
+  const final = f.pipe.flushSegment();
+  assert.notEqual(final.turnId, f.chunks[0].turnId);
+  assert.equal(final.seq, 1);
+  assert.equal(final.wavBytes.length, 44 + 10 * 1024);
+});
+
+test('a late PTT release during suspension discards speech even if the timer is throttled', async t => {
+  const f = fixture(t);
+  f.pipe.segmenter.manualEndpoint = true;
+  await f.pipe.start();
+  f.speak(10, 0.125);
+  f.contexts[0].change('suspended');
+  f.advance(3100, false);
+  f.pipe.setHold(true, { flush:true });
+  assert.equal(f.pipe.hasFloor, false);
+  assert.equal(f.chunks.length, 0);
+});
+
+test('a brief input pause preserves partial speech and cancels its deadline on resume', async t => {
+  const f = fixture(t);
+  await f.pipe.start();
+  f.speak(45, 0.125);
+  f.contexts[0].change('suspended');
+  f.advance(2500);
+  f.contexts[0].change('running');
+  f.speak(10, 0.25);
+  f.advance(600);
+  assert.equal(f.pipe.hasFloor, true);
+  const final = f.pipe.flushSegment();
+  assert.equal(final.turnId, f.chunks[0].turnId);
+  assert.equal(final.seq, 2);
+  assert.equal(final.wavBytes.length, 44 + 55 * 1024);
+  assert.deepEqual(f.requests, ['system']);
+});
 
 test('replug after the grace period never appends a different phrase to a lost input', async t => {
   const f = fixture(t);
