@@ -8,7 +8,7 @@ const EXTERNAL = /(?:^|\s)(?:telegram|телеграм\p{L}*|ватсап\p{L}*|
 const GENERATE = /^(?:(?:a|an|the|short|brief|quick|simple|detailed|коротк\p{L}*|кратк\p{L}*|подробн\p{L}*|небольш\p{L}*)\s+){0,3}(?:план|список|чек[- ]?лист|инструкци[ию]|письмо|стих\p{L}*|пример|рецепт|шаги|ответ на|что[- ]нибудь|что[- ]то|как|почему|checklist|plan|list|steps|message about|poem|recipe|instructions|example|something|how|why)(?=$|[\s,.!?])/iu;
 const SUMMARY = /^(?:(?:кратк\p{L}*|коротк\p{L}*|a|the|quick|short|brief)\s+){0,3}(?:резюме|итог[и]?|саммари|конспект|выжимк[ау]|сводк[ау]|о ч[её]м (?:мы )?говорили|что (?:мы )?обсудили|summary|recap|what we discussed)(?:\s+(?:(?:нашего|этого|по|по нашему|of|the|our|this)\s+){0,3}(?:звонк[ау]|разговор[ау]|созвон[ау]|беседы|call|conversation|discussion))?$/iu;
 
-export function parseCallCommand(value, botName = '') {
+export function parseCallCommand(value, botName = '', { allowShortHangup = false } = {}) {
   let text = String(value ?? '').trim();
   if (!text || text.length > 32_000) return null;
   text = text.replace(/[ \t]+/gu, ' ');
@@ -23,7 +23,7 @@ export function parseCallCommand(value, botName = '') {
   }
   const bare = text.replace(/[\s.,!?…]+$/u, '').replace(/(?:[\s,]+(?:пожалуйста|сейчас|спасибо|please|now|thanks)){1,3}$/iu, '');
   const direct = bare.replace(/[, ]+пожалуйста[, ]+/iu, ' ');
-  if (HANGUP.test(direct)) return { kind: 'hangup' };
+  if (HANGUP.test(direct) || (allowShortHangup && /^заверши$/iu.test(direct))) return { kind: 'hangup' };
   if (/^(?:без памяти(?:,? не сохраняй(?: детали| разговор)?)?|не (?:сохраняй|запоминай|записывай)(?: (?:этот |наш )?(?:разговор|звонок|это))?|off the record|do not (?:save|store|remember)(?: this(?: call)?)?)$/iu.test(direct)) {
     return { kind:'private' };
   }
@@ -34,6 +34,7 @@ export function parseCallCommand(value, botName = '') {
   }
   // Only surface the local controls. A transcript can never approve a window,
   // capture a screen, choose an external chat or turn the microphone back on.
+  if (/^в чат$/iu.test(direct)) return { kind:'chat_handoff' };
   if (/^(?:(?:перейди|перейд[её]м|вернись|верн[её]мся|переключись|продолжим|продолжи) (?:в|на) (?:(?:этот|наш|текстовый) )?чат(?:е)?|(?:switch to|move to|continue in|go back to) (?:the |our )?(?:text )?chat)$/iu.test(direct)) {
     return { kind: 'chat_handoff' };
   }
