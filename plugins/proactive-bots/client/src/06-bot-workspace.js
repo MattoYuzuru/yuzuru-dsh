@@ -561,6 +561,7 @@
       const moreRef = useRef(null);
       const selectionPopRef = useRef(null);
       const highlightTimerRef = useRef(null);
+      const historyReader = useRef(null);
       const followsLatest = useRef(true);
       const [showLatest, setShowLatest] = useState(false);
       const dictCaptureRef = useRef(null);
@@ -1193,6 +1194,8 @@
             const m = item.data;
             const isUser = m.role === 'user';
             const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
+            const history = m.metadata?.historyRead && typeof dotsHistorySummary === 'function'
+              ? dotsHistorySummary(m, bot.id) : null;
             const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
               !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
               m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
@@ -1272,6 +1275,10 @@
               }) : null,
               isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
                 ? tryGuide('dots-suggestion-chip') : null,
+              history ? h(DotsHistoryRead, {
+                key: bot.id + ':' + m.id, message: m, summary: history, store, t,
+                reader: historyReader, messagesById, onJump: jumpToMessage,
+              }) : null,
               h('div', { className: 'dots-msg-foot' },
                 m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                 isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
@@ -1314,6 +1321,7 @@
         onDragLeave: handleDragLeave,
         onDrop: handleDrop,
       },
+        typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
         assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id, chat: {

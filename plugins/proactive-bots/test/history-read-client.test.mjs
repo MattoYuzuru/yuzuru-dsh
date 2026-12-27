@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+
+const source = await readFile(new URL('../client/src/05x-history-read.js', import.meta.url), 'utf8');
+const { dotsHistorySummary: summary, dotsHistoryResult: result } = runInNewContext(
+  source + '\n({ dotsHistorySummary, dotsHistoryResult })');
+const botId = 'bot_prime';
+const info = { v: 1, excerpts: 2, recent: 3, clipped: false, unavailable: false };
+const row = { botId, id: 'm1', role: 'assistant', metadata: { historyRead: info } };
+
+test('only completed assistant replies in the right conversation can offer a bounded history disclosure', () => {
+  assert.equal(summary(row, botId), info);
+  assert.equal(summary(row, 'another'), null);
+  for (const patch of [{ role: 'user' }, { role: 'call_summary' }, { id: '' }, { partial: true }, { optimistic: true },
+    { pending: true }, { dryRun: true }, { streaming: true }, { metadata: null }]) {
+    assert.equal(summary({ ...row, ...patch }, botId), null);
+  }
+  for (const patch of [{ channelId: 'other' }, { source: 'telegram' }, { beat: 'progress' }, { beat: 'ack' }]) {
+    assert.equal(summary({ ...row, metadata: { ...row.metadata, ...patch } }, botId), null);
+  }
+  for (const patch of [{ v: 2 }, { recent: 15 }, { recent: 0.1 }, { excerpts: -1 }, { excerpts: 9 },
+    { excerpts: '1' }, { clipped: 1 }, { unavailable: null }]) {
+    assert.equal(summary({ ...row, metadata: { historyRead: { ...info, ...patch } } }, botId), null);
+  }
+});
+
+test('expired or malformed history responses cannot smuggle text into the panel', () => {
+  const valid = { expired: false, omitted: 0, excerpts: [] };
+  const chat = { kind: 'chat', date: '2026-10-24T11:00Z', user: 'question', messageId: 'source' };
+  const ready = result({ ...valid, excerpts: [
+    { ...chat, text: 'extra', debug: 'extra' }, { ...chat, kind: 'note', user: 'extra', text: 'note', date: 'bad' },
+    { kind: 'fact', text: 'plan', date: '2026-10-23', assistant: 'extra' },
+    { kind: 'other', text: 'extra' }, { kind: 'chat', user: { text: 'extra' } },
+  ] }, 5);
+  assert.equal(ready.excerpts.length, 3);
+  assert.equal(ready.excerpts[0].date, chat.date);
+  assert.equal(ready.excerpts[1].date, null);
+  assert.equal(ready.excerpts[2].date, '2026-10-23');
+  assert.equal(ready.omitted, 2);
+  assert.doesNotMatch(JSON.stringify(ready), /extra|debug|bad/);
+  const old = result({ ...valid, expired: true, excerpts: [chat] }, 1);
+  assert.equal(old.phase, 'expired');
+  assert.equal(old.excerpts, undefined);
+  for (const patch of [{ expired: 1 }, { omitted: -1 }, { omitted: '2' }, { excerpts: null }, { excerpts: [chat, chat] }]) {
+    assert.throws(() => result({ ...valid, ...patch }, 1));
+  }
+});
