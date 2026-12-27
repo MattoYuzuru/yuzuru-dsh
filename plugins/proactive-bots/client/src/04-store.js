@@ -228,6 +228,7 @@
         this.toastTimer = null;
         this._dictationRetryTimers = [];
         this._attachmentQueues = new Map();
+        this._memoryReads = new Map();
         this.surfaceDrafts = new DotsSurfaceDrafts();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
@@ -448,6 +449,7 @@
 
       dispose() {
         this.disposed = true;
+        this._memoryReads.clear();
         this.surfaceDrafts.clear();
         clearTimeout(this.toastTimer);
         for (const tid of this._dictationRetryTimers ?? []) clearTimeout(tid);
@@ -1134,6 +1136,7 @@
         if (type === 'bot.created' || type === 'bot.updated') {
           const bot = payload.bot ?? payload.manifest ?? payload;
           if (bot?.id) {
+            if (bot.revision < this.state.botDetailsById[bot.id]?.manifest?.revision) return;
             this.setState(prev => ({
               ...prev,
               bots: sortBotsPrimeFirst(upsertById(prev.bots, bot)),
@@ -2137,6 +2140,7 @@
           const data = await this.api(`${API.BOTS}?botId=${encodeURIComponent(botId)}`);
           if (!data || this.disposed) return null;
           this.setState((prev) => {
+            if (data.manifest?.revision < prev.botDetailsById[botId]?.manifest?.revision) return prev;
             const incomingMsgs = Array.isArray(data.chatMessages) ? data.chatMessages : null;
             let mergedMsgs = prev.chatMessagesByBot[botId];
             if (incomingMsgs) {
@@ -2874,7 +2878,9 @@
             approvals: upsertById(prev.approvals, data.approval),
             ...(data.bot?.id ? { bots: sortBotsPrimeFirst(upsertById(prev.bots, data.bot)) } : {}),
           }));
-          this.showToast(tpl(this.t('toast.approvalDecided'), { decision }), 'success');
+          if (data.approval.actionType === 'memory.own_read') {
+            if (data.applied && data.bot?.id) this.applyFrame({ type: 'bot/updated', payload: { bot: data.bot } });
+          } else this.showToast(tpl(this.t('toast.approvalDecided'), { decision }), 'success');
         }
         return data;
       }
@@ -2903,12 +2909,22 @@
       }
 
       async queryMemory({ scope = 'life_graph', q = '', botId = null } = {}) {
+        const own = scope === 'bot_memory' && botId;
+        const read = own && Symbol();
+        const before = own && this.state.memory.botRecordsByBotId[botId];
+        if (own) this._memoryReads.set(botId, read);
         const params = new URLSearchParams();
         if (scope) params.set('scope', scope);
         if (q) params.set('q', q);
         if (botId) params.set('botId', botId);
         const data = await this.api(`${API.MEMORY}?${params.toString()}`);
         if (!data) return null;
+        if (own) {
+          if (this.disposed || this._memoryReads.get(botId) !== read) return data;
+          this._memoryReads.delete(botId);
+          // A slow profile load must not erase a just-saved note or undo a pin.
+          if (before !== this.state.memory.botRecordsByBotId[botId]) return this.queryMemory({ scope, q, botId });
+        }
         this.setState((prev) => {
           const memory = { ...prev.memory };
           if (scope === 'life_graph') {
@@ -2979,21 +2995,18 @@
         return data;
       }
 
-      async addBotMemoryNote({ botId, layer = 'working_core', title = '', content = '', pinned = false } = {}) {
+      async addBotMemoryNote({ botId, layer = 'working_core', title = '', content = '', pinned = false, expectedRevision, expectedCreatedAt } = {}) {
         if (!botId || !String(content).trim()) return null;
         const data = await this.api(API.MEMORY, {
           method: 'POST',
-          body: { action: 'add_note', botId, layer, title: String(title || '').trim(), content: String(content).trim(), pinned: Boolean(pinned) },
+          body: { action: 'add_note', botId, layer, title: String(title || '').trim(), content: String(content).trim(), pinned: Boolean(pinned),
+            expectedRevision, expectedCreatedAt },
         });
-        const record = data?.record ?? {
-          id: `mem_${Date.now()}`,
-          botId,
-          layer,
-          title: String(title || content).trim().slice(0, 48),
-          content: String(content).trim(),
-          pinned: Boolean(pinned),
-          createdAt: new Date().toISOString(),
-        };
+        const record = data?.record;
+        if (!record?.id || record.botId !== botId || record.layer !== layer || record.compartment !== 'PERSONAL_PRIVATE') {
+          throw new Error(dotsText(this.t, 'Could not confirm the save. Check the notes before retrying.',
+            'Не удалось подтвердить сохранение. Проверьте заметки перед повторной попыткой.'));
+        }
         this.setState(prev => ({
           ...prev,
           memory: {
@@ -3128,6 +3141,7 @@
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
         this.generation++;
+        this._memoryReads.clear();
         this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();

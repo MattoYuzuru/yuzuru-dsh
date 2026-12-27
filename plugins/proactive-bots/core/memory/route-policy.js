@@ -8,6 +8,22 @@ export function isLocalFreeRoute(route) {
   return LOCAL_PROVIDERS.has(provider);
 }
 
+// Only for the owner's excerpt picker and manual note lookup. Never pass this
+// requester to the graph, cross-bot protocol, agent tools or background jobs.
+export function ownMemoryRequester(bot, base = memoryRequester(bot)) {
+  if (!bot?.ownMemoryGrant || bot.role !== 'specialist' || bot.immutableSystemBot || bot.status !== 'active' ||
+      base.allowedCompartments.includes('PERSONAL_PRIVATE')) return base;
+  return { ...base, allowedCompartments: [...base.allowedCompartments, 'PERSONAL_PRIVATE'], scopedPersonal: true };
+}
+
+export async function currentOwnMemoryGrant(repository, bot) {
+  if (!bot?.ownMemoryGrant) return false;
+  const live = await repository.getBot(bot.id);
+  return live?.id === bot.id && live.createdAt === bot.createdAt && live.status === 'active' &&
+    live.role === 'specialist' && !live.immutableSystemBot && live.governance?.defaultMode !== 'dry_run' &&
+    live.ownMemoryGrant === bot.ownMemoryGrant;
+}
+
 export function memoryRequester(bot) {
   const scope = bot?.memoryScope ?? {};
   const allowed = Array.isArray(scope.allowedCompartments) ? scope.allowedCompartments : ['PUBLIC', 'INTERNAL'];

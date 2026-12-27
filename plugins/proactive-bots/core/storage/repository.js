@@ -216,6 +216,8 @@ export class MemoryProactiveRepository extends ProactiveRepository {
         const nextRev = existing ? existing.revision + 1 : (manifest.revision ?? 1);
         const validated = validateBotManifest({
           ...manifest,
+          // Only the owner's atomic patch can change this. Ignore copies, imports and stale saves.
+          ownMemoryGrant: existing?.ownMemoryGrant,
           revision: nextRev,
           createdAt: existing?.createdAt ?? manifest.createdAt,
           updatedAt: this.clock().toISOString(),

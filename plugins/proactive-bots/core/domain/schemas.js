@@ -613,6 +613,9 @@ export function validateBotManifest(raw, { now = new Date() } = {}) {
         maxWallClockMs: clampInt(bud.maxWallClockMs, 5_000, 3_600_000, DEFAULT_GOVERNANCE.budgets.maxWallClockMs),
       },
     },
+    // Owner-approved scoped reads are deliberately separate from the shared graph/tool ACL.
+    ownMemoryGrant: typeof raw.ownMemoryGrant === 'string' && /^apr_[a-z0-9]{26}$/u.test(raw.ownMemoryGrant)
+      ? raw.ownMemoryGrant : null,
     memoryScope: {
       lifeGraphReadSlices: uniqueStrings(mem.lifeGraphReadSlices, 120),
       allowedCompartments: Array.isArray(mem.allowedCompartments) && mem.allowedCompartments.length > 0

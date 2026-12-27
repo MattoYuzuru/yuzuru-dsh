@@ -16,7 +16,7 @@ import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence, recall
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
-import { isLocalFreeRoute, memoryRequester } from './route-policy.js';
+import { isLocalFreeRoute, memoryRequester, ownMemoryRequester } from './route-policy.js';
 import { exactClaim, refreshClaim, statedChange, selectRevisions, updateIntent } from './recall-updates.js';
 
 const MAX_RECORDS = 8;
@@ -448,16 +448,19 @@ function evidence(item, intent, summaryDay = null) {
   };
 }
 
-function candidates(ingestor, requester, local, intent, now, claims, reading) {
+function candidates(ingestor, requester, local, intent, now, claims, reading, notes) {
   const { botId, allowedCompartments } = requester;
-  const options = { promptOnly: true, isLocalRoute: local, allowedCompartments };
+  const personalNotesOnly = notes.scopedPersonal === true;
+  const options = { promptOnly: true, isLocalRoute: local, allowedCompartments: notes.allowedCompartments, personalNotesOnly };
   const rows = new Map();
   function load(filter, summariesOnly = false) {
     const records = ingestor.sqliteStore
       ? ingestor.sqliteStore.listBotMemoriesRaw(botId, { ...options, ...filter })
       : ingestor.botMemory?.list(botId, { ...options, ...filter }) ?? [];
     for (const record of records) {
-      if (record.botId !== botId || !permitted(record, requester, local, now)) continue;
+      if (record.botId !== botId || !permitted(record, notes, local, now)) continue;
+      if (personalNotesOnly && record.compartment === 'PERSONAL_PRIVATE' &&
+        (record.trustTier !== 'T0_USER_EXPLICIT' || record.sourceRunId || propagateTaint([record]))) continue;
       if (reading && record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId)) continue;
       const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
       if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
@@ -597,13 +600,15 @@ function prospectiveRows(cues, ingestor) {
 
 export async function buildRecallBlock(ingestor, {
   bot, queryText = '', route = null, maxTokens = 1400, botSoul = null, activePlan = '', prospectiveCues = [], historyOnly = false,
+  ownerNotes = false,
 } = {}) {
   const requester = memoryRequester(bot);
+  const notes = ownerNotes === true ? ownMemoryRequester(bot, requester) : requester;
   const now = ingestor.clock?.() ?? new Date();
   const query = normalize(String(queryText).slice(0, 4096)).trim();
   const budget = Math.max(0, Math.floor(Number(maxTokens) || 0));
   let used = [], intent, support;
-  if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
+  if (budget && notes.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = historyOnly ? [] : prospectiveRows(prospectiveCues, ingestor);
     const claims = [];
@@ -614,7 +619,7 @@ export async function buildRecallBlock(ingestor, {
       if (ingestor.semanticRanker?.enabled && semanticEligible(intent) && String(queryText).length <= 512) {
         intent.semanticQuery = scrub(ingestor, intent.historyTopic ?? String(queryText));
       }
-      const { ordered, initial } = candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims, historyOnly);
+      const { ordered, initial } = candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims, historyOnly, notes);
       rows.push(...ordered);
       if (historyOnly && intent.explicitSearch && !intent.narrow && intent.topics.size &&
           !intent.pins && !intent.profile && !intent.advice && !intent.speech && !intent.deadlineKey) support = initial;

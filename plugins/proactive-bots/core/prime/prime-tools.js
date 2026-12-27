@@ -283,7 +283,11 @@ export function createPrimeToolHandlers(services) {
       return result;
     },
 
-    async bot_create(args = {}) {
+    async bot_create(args = {}, opts = {}) {
+      const compartments = args.memoryScope?.allowedCompartments;
+      if (opts._callerContext?.kind === 'agent_tool' && Array.isArray(compartments) && compartments.includes('PERSONAL_PRIVATE')) {
+        throw new PolicyDeniedError('Personal memory access must be enabled by the owner');
+      }
       // Explicitly validate riskOverrides first so L4: 'autonomous' ALWAYS throws SecurityInvariantError
       if (args.governance?.riskOverrides) {
         validateRiskOverrides(args.governance.riskOverrides);
@@ -708,6 +712,7 @@ export function createPrimeToolHandlers(services) {
       // explicitly through an L3/L4 approval request.
       const clonedManifest = validateBotManifest({
         ...source,
+        ownMemoryGrant: null,
         id: newId,
         slug: newSlug,
         name: args.newName || `${source.name} (Copy)`,
@@ -733,6 +738,7 @@ export function createPrimeToolHandlers(services) {
         },
         memoryScope: {
           ...source.memoryScope,
+          allowedCompartments: source.memoryScope.allowedCompartments.filter(c => c !== 'PERSONAL_PRIVATE'),
           crossBotReadGrants: [],
           lifeGraphWritePolicy: 'propose_only',
         },
@@ -767,7 +773,7 @@ export function createPrimeToolHandlers(services) {
       if (args.copyProceduralSkills === true && botMemory) {
         const skills = botMemory.list(source.id, { layer: 'procedural_skill' });
         for (const sk of skills) {
-          if (!sk.tainted) {
+          if (!sk.tainted && sk.compartment !== 'PERSONAL_PRIVATE') {
             botMemory.upsert({ ...sk, id: undefined, botId: saved.id });
           }
         }

@@ -79,7 +79,8 @@
           Boolean(data.expanded) !== expanded || !Number.isInteger(more) || more < 0 || more > 180 ||
           (more && data.items.length !== 20) || (expanded && (!earlier.more || more || data.items.length <= 20 ||
           data.ticket === earlier.ticket || data.limitBytes !== earlier.limitBytes))) throw new Error();
-      if (!data.items.length) return { phase: 'empty' };
+      if (!data.items.length) return data.reason === 'personal_memory_off'
+        ? { phase: 'restricted', canRequest: data.canRequest === true } : { phase: 'empty' };
       const { ticket, limitBytes, expiresAt } = data;
       if (!key(ticket) || !timestamp(expiresAt) || !Number.isInteger(limitBytes) || limitBytes < 1 || limitBytes > 9000) throw new Error();
       const until = Math.min(earlier?.until ?? now + 600_000, Date.parse(expiresAt));
@@ -194,7 +195,7 @@
           full ? tr('Show less', 'Свернуть') : tr('Read full excerpt', 'Показать всю выдержку')));
     }
 
-    function DotsSelection({ store, botId, name, generation, t, zone, initial, busy, onClose }) {
+    function DotsSelection({ store, botId, name, generation, t, zone, initial, busy, onClose, grant }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [question, setQuestion] = useState(initial);
       const [page, setPage] = useState({ phase: 'loading' });
@@ -278,7 +279,7 @@
           document.removeEventListener('visibilitychange', hide);
           window.removeEventListener('pagehide', leave);
         };
-      }, [store, botId, generation]);
+      }, [store, botId, generation, grant]);
 
       usePreviewEffect(() => {
         if (page.expanded && current()) filterField.current?.focus({ preventScroll: true });
@@ -305,8 +306,10 @@
         unknown: tr('Could not confirm sending. Check the chat before selecting again.',
           'Не удалось подтвердить отправку. Проверьте чат, прежде чем выбрать сообщения заново.'),
         expired: tr('Preview expired. Refresh and select again.', 'Срок просмотра истёк. Обновите список и выберите сообщения заново.'),
-        empty: tr('No eligible saved messages. Check this bot’s personal memory access and retention period.',
-          'Подходящих сохранённых сообщений нет. Проверьте доступ бота к личной памяти и срок хранения.'),
+        restricted: tr('This bot cannot read personal memory. Selecting messages requires access.',
+          'Боту закрыт доступ к личной памяти. Для выбора сообщений нужно разрешить чтение.'),
+        empty: tr('No eligible saved messages yet. Send a text in this chat without a quote or attachment. Expired and private turns are excluded.',
+          'Пока нет подходящих сообщений. Напишите в этот чат без цитаты и вложений. Скрытые сообщения и записи с истёкшим сроком хранения в список не попадают.'),
       };
       const title = tr('Ask about messages', 'Спросить по сообщениям');
       const closeLabel = tr('Close', 'Закрыть');
@@ -370,6 +373,13 @@
                 onClick: () => change({ picked: new Set() }) }, tr('Clear all', 'Снять все'))))
             : h('div', { className: 'dots-excerpts-empty' },
                 h('div', { role: ['error', 'unknown', 'expired'].includes(page.phase) ? 'alert' : 'status' }, status[page.phase]),
+                page.canRequest && h('div', null, h('button', { type: 'button', className: 'dots-btn dots-btn-primary',
+                  'data-dots-open': 'panel', onClick: () => {
+                    if (!current()) return;
+                    store.openBotProfile(botId, 'memory');
+                    queueMicrotask(() => pane.current?.closest('.dots-root')?.querySelector('[data-dots-memory-access]')?.focus());
+                  } },
+                  tr('Review access in profile', 'Настроить доступ в профиле'))),
                 !sending && page.phase !== 'loading' && h('button', { type: 'button', className: 'dots-btn',
                   onClick: refresh }, tr('Refresh', 'Обновить'))),
           h('textarea', { className: 'dots-input', value: question, rows: 2, readOnly: sending,

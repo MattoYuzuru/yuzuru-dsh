@@ -1,6 +1,7 @@
 import { withoutGeneratedLinks } from '../remote/local-links.js';
 import { localWindowCandidate, localWindowReply, windowUnavailable } from '../dive/local-window-chat.js';
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
+import { currentOwnMemoryGrant } from '../memory/route-policy.js';
 import { ChatLatency } from './chat-latency.js';
 import { quantityQuestion } from './quantitative.js';
 import { presetLanguage, presetQuestion, presetReplyRule } from '../domain/preset-language.js';
@@ -1140,6 +1141,7 @@ export class BotRunner {
    */
   async runChatFastBeat({
     bot,
+    ownerNotes = false,
     prompt,
     replyTo = null,
     runId = null,
@@ -1207,6 +1209,7 @@ export class BotRunner {
     const buildPromptForRoute = async (destRoute) => {
       const memBlockRes = bypassMemory ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
         bot, runId,
+        ownerNotes: ownerNotes && await currentOwnMemoryGrant(this.repository, bot),
         queryText: String(prompt ?? ''),
         route: destRoute ? { provider: destRoute.provider, model: destRoute.model } : undefined,
       }).catch(() => null);
@@ -1344,6 +1347,7 @@ export class BotRunner {
 
   async _invokeWorkerWithinBudget({
     bot,
+    ownerNotes = false,
     runId,
     parent,
     prompt,
@@ -1481,6 +1485,7 @@ export class BotRunner {
     const bypassMemory = isolatedEvidence || shouldBypassMemory(prompt);
     const memBlockRes = selection ? await selection.resolve(route) : bypassMemory || blind || (noTools && !historyRead) || remoteChannel ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
       bot, runId, historyOnly: Boolean(historyRead),
+      ownerNotes: ownerNotes && !effectiveDryRun && !isExternalCliProvider(route.provider) && await currentOwnMemoryGrant(this.repository, bot),
       queryText: String(prompt ?? ''),
       route: route ? { provider: route.provider, model: route.model } : undefined,
     }).catch(() => null);
@@ -2138,10 +2143,12 @@ export class BotRunner {
     // 2. Register with KillSwitch
     const runController = new AbortController();
     const unregisterKill = this.killSwitch?.registerRunController(runId, bot.id, runController);
+    let stopMemoryWatch;
     const onExternalAbort = () => runController.abort(externalSignal.reason);
     if (externalSignal?.aborted) onExternalAbort();
     else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const unregister = () => {
+      stopMemoryWatch?.();
       externalSignal?.removeEventListener('abort', onExternalAbort);
       unregisterKill?.();
     };
@@ -2476,6 +2483,15 @@ export class BotRunner {
         && !restricted && !source && !externalTaint && !sourceTaint && !effectiveDryRun && !trustedAttachments.length
         && !assignmentStep && !missionId && !wantsRawJson(prompt) && !requiresLiveSearch(prompt);
       const ownerText = ownerPrompt && !isExternalCliProvider(pin?.provider);
+      // This separate grant is for a typed owner question in this chat only.
+      const ownerNotes = Boolean(bot.ownMemoryGrant && triggerKind === 'user_chat' && !selection && !replyTo &&
+        !shouldBypassMemory(prompt) && (ownerText || historyRead));
+      if (bot.ownMemoryGrant && (ownerNotes || selection)) {
+        // Revocation interrupts only turns relying on this grant, never unrelated jobs.
+        stopMemoryWatch = this.eventBus?.subscribeTopic?.('bot/updated', ({ payload }) => {
+          if (payload.bot?.id === bot.id && payload.bot.ownMemoryGrant !== bot.ownMemoryGrant) runController.abort();
+        });
+      }
       // The subscription transport can ignore the response language in the
       // system section. Only repeat a fixed enum, never the owner's brief.
       const ownerLanguageCue = ownerPrompt && !replyTo && !shouldBypassMemory(prompt)
@@ -2559,7 +2575,7 @@ export class BotRunner {
           } : undefined;
           try {
             beat1 = await awaitWithSignal(this.runChatFastBeat({
-              bot, runId, prompt, replyTo, replyProfile, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
+              bot, runId, prompt, replyTo, replyProfile, ownerNotes, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
               selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
               attachments: trustedAttachments, settings: effectiveSettings, signal: deadline.signal, onPartial,
               onGenerating: onPartial ? deadline.generating : undefined, attempt: fastAttempt,
@@ -2894,7 +2910,7 @@ export class BotRunner {
           assignmentStep: Boolean(assignmentStep),
           noTools,
           surfaceDirective: uiTurn?.directive,
-          ownerLanguageCue, replyProfile: numeric ? replyProfile : '',
+          ownerLanguageCue, ownerNotes, replyProfile: numeric ? replyProfile : '',
           attempt: activeReservation?.attempt,
           purpose: historyRead ? 'historyAnswer' : numeric ? 'calculation' : uiTurn ? 'form' : origin === 'surface' ? 'cardReply' : 'worker',
           remoteChannel,

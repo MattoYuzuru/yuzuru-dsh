@@ -6,7 +6,7 @@ import { propagateTaint } from './dendrem-service.js';
 import { shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { formatRecallBlock } from './inject-plan.js';
 import { permitted } from './recall-engine.js';
-import { memoryRequester } from './route-policy.js';
+import { currentOwnMemoryGrant, ownMemoryRequester } from './route-policy.js';
 
 const overhead = Buffer.byteLength(formatRecallBlock([''])) - 3;
 const clean = text => text.replace(/\s+/gu, ' ').trim();
@@ -28,10 +28,11 @@ function ownerTurn(row, botId, memory, now) {
 export async function selectionCandidates(services, bot, local) {
   const memory = services.memoryIngestor;
   const store = memory?.sqliteStore;
-  const requester = memoryRequester(bot);
+  const requester = ownMemoryRequester(bot);
   if (!store?.listBotMemoriesRaw || !memory.isHistorySuppressed || !memory._scrub ||
     !requester.allowedCompartments.includes('PERSONAL_PRIVATE')) return [];
   const rows = await services.repository.listChatMessages(bot.id, { limit: 400, contextChannel: null });
+  if (bot.ownMemoryGrant && !(await currentOwnMemoryGrant(services.repository, bot))) return [];
   const now = services.clock();
   const records = store.listBotMemoriesRaw(bot.id, {
     layer: 'episodic_run', promptOnly: true, isLocalRoute: local, limit: 500,

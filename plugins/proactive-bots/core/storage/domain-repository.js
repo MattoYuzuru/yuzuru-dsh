@@ -322,6 +322,8 @@ export class DomainProactiveRepository extends ProactiveRepository {
         }
         const validated = validateBotManifest({
           ...manifest,
+          // Only the owner's atomic patch can change this. Ignore copies, imports and stale saves.
+          ownMemoryGrant: existing?.ownMemoryGrant,
           revision: existing ? existing.revision + 1 : (manifest.revision ?? 1),
           createdAt: existing?.createdAt ?? manifest.createdAt,
           updatedAt: this.clock().toISOString(),

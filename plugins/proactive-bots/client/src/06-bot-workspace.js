@@ -1446,7 +1446,8 @@
       },
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
         excerptsOpen && h(DotsSelection, { key: 'excerpts-' + bot.id, store, botId: bot.id, name: displayName,
-          generation: excerpts.generation, t, zone, initial: excerpts.initial, busy: isRunning, onClose: closeExcerpts }),
+          generation: excerpts.generation, t, zone, initial: excerpts.initial, busy: isRunning, onClose: closeExcerpts,
+          grant: manifest.ownMemoryGrant ?? null }),
         practiceOpen && h(DotsDiveEntry, { key:bot.id, botId:bot.id, store, snap, t, initial:practice.query,
           onClose:() => { setPractice(null); queueMicrotask(() => practice.origin?.focus?.()); },
           onLearn:!promptText && !stagedAttachments.length && !replyTarget && !uploadingCount && !snap.call?.active
@@ -2058,6 +2059,10 @@
       const [addingNote, setAddingNote] = useState(false);
       const [noteTitle, setNoteTitle] = useState('');
       const [noteContent, setNoteContent] = useState('');
+      const [savingNote, setSavingNote] = useState(false);
+      const accessKnown = Boolean(manifest?.id === bot.id && manifest.createdAt && Number.isInteger(manifest.revision) &&
+        Array.isArray(manifest.memoryScope?.allowedCompartments));
+      const canReadNotes = accessKnown && (Boolean(manifest.ownMemoryGrant) || manifest.memoryScope.allowedCompartments.includes('PERSONAL_PRIVATE'));
       const [clearArmed, setClearArmed] = useState(false);
 
       useEffect(() => {
@@ -2091,12 +2096,18 @@
       };
 
       const saveNote = async () => {
-        if (!noteContent.trim()) return;
+        if (!noteContent.trim() || !accessKnown || savingNote) return;
+        setSavingNote(true);
         try {
-          await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent });
-        } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent,
+            expectedRevision: manifest.revision, expectedCreatedAt: manifest.createdAt });
+        } catch {
+          await store.loadBotDetail(bot.id);
+          store.showToast(dotsText(t, 'Check the notes and access before retrying. Your draft is still here.',
+            'Проверьте заметки и доступ перед повторной попыткой. Черновик сохранён в редакторе.'), 'error');
           return;
+        } finally {
+          setSavingNote(false);
         }
         setNoteTitle('');
         setNoteContent('');
@@ -2111,6 +2122,10 @@
       };
 
       return h('div', { className: 'dots-profile-stack' },
+        accessKnown ? h(DotsOwnMemory, { store, manifest, t,
+          paused: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes(bot.id) })
+          : h('button', { className: 'dots-btn dots-btn-sm', type: 'button', onClick: () => void store.loadBotDetail(bot.id) },
+              dotsText(t, 'Load memory permissions', 'Загрузить права на чтение памяти')),
         h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [], t }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
@@ -2176,6 +2191,7 @@
                 h('input', {
                   className: 'dots-input',
                   placeholder: t('botMem.noteTitle'),
+                  disabled: savingNote,
                   value: noteTitle,
                   onChange: e => setNoteTitle(e.target.value),
                 }),
@@ -2183,11 +2199,20 @@
                   className: 'dots-textarea',
                   style: { minHeight: 62, fontFamily: 'inherit' },
                   placeholder: t('botMem.noteContent'),
+                  disabled: savingNote, maxLength: 32000,
                   value: noteContent,
                   onChange: e => setNoteContent(e.target.value),
                 }),
+                h('div', { className: 'dots-hint', role: 'status' },
+                  !accessKnown ? dotsText(t, 'Load permissions before saving.', 'Перед сохранением загрузите права на чтение.')
+                  : canReadNotes ? dotsText(t, 'A cloud model may see this note when it is relevant.',
+                    'Если заметка подойдёт к вопросу, её может увидеть облачная модель.')
+                  : dotsText(t, 'The note stays in this profile. The bot cannot read it while access is off.',
+                    'Заметка останется в профиле. Пока доступ выключен, бот её не прочитает.')),
                 h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6 } },
-                  h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary', disabled: !noteContent.trim(), onClick: () => void saveNote() }, t('actions.save'))))
+                  h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+                    disabled: !accessKnown || savingNote || !noteContent.trim(), onClick: () => void saveNote() },
+                    accessKnown && !canReadNotes ? dotsText(t, 'Save without access', 'Сохранить без доступа') : t('actions.save'))))
             : null,
 
           filtered.length === 0

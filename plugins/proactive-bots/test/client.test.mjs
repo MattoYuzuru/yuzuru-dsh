@@ -339,6 +339,26 @@ test('mountDots registers all required DSH slots, conflict-free Cmd+Shift+P shor
 // 3. DotsClientStore Fleet + Cloud + Voice Call Stream & REST State Transitions
 // -----------------------------------------------------------------------------
 
+test('a late memory read cannot erase an acknowledged private note and failed writes cannot invent one', async () => {
+  const { plugin } = await instantiateClient();
+  const slow = Promise.withResolvers();
+  const record = { id: 'm1', layer: 'working_core', compartment: 'PERSONAL_PRIVATE', botId: 'oak', content: 'Note' };
+  let reads = 0, writes = 0;
+  const store = new plugin.DotsClientStore({ fetchImpl: (_url, init) => {
+    if (init.method === 'POST') return Response.json(++writes === 1 ? { record } : {});
+    return ++reads === 1 ? slow.promise : Response.json({ records: [record] });
+  } });
+  try {
+    const pending = store.queryMemory({ scope: 'bot_memory', botId: record.botId });
+    await store.addBotMemoryNote(record);
+    slow.resolve(Response.json({ records: [] }));
+    await pending;
+    await assert.rejects(store.addBotMemoryNote(record));
+    assert.equal(reads, 2);
+    assert.deepEqual(store.state.memory.botRecordsByBotId.oak, [record]);
+  } finally { store.dispose(); }
+});
+
 test('DotsClientStore handles fleet REST actions, reaction fallback, cloud sync, and full Voice Call stream lifecycle', async () => {
   const { plugin } = await instantiateClient();
   const requests = [];

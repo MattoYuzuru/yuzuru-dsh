@@ -12,6 +12,7 @@ import { listContextualReminders } from '../governor/contextual-reminders.js';
 import { isLocalSurfaceCommand } from '../surfaces/local.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
+import { changeOwnMemory, grantOwnMemory } from '../memory/own-access.js';
 import { resolveChatReply, chatExtras, normalizeChatPrompt, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -666,6 +667,14 @@ export class ProactiveBotsHttpController {
             const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
             return jsonOk({ approval, applied: true, result });
           }
+          if (pendingOp.kind === 'own_memory_read') {
+            const bot = await applyApprovedGrant(this.services, decided, pendingOp,
+              current => grantOwnMemory(this.services, current, decided));
+            if (bot?.ownMemoryGrant !== decided.id) throw new ConflictError('ACCESS_CHANGED');
+            this.services.eventBus?.publish?.('bot/updated', { bot });
+            const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
+            return jsonOk({ approval, applied: true, bot });
+          }
           if (pendingOp.kind === 'apply_bot_capabilities' && pendingOp.botId) {
             const applyPatch = (bot) => {
               const nextCaps = pendingOp.capabilitiesPatch
@@ -916,6 +925,10 @@ export class ProactiveBotsHttpController {
         return jsonOk({ ...res, snapshots, postcards });
       }
       const body = await readJsonBody(request);
+      if (body.action === 'request_own_memory' || body.action === 'revoke_own_memory') {
+        if (request.method !== 'POST') throw new ValidationError('POST required');
+        return jsonOk(await changeOwnMemory(this.services, body));
+      }
       if (body.action === 'cancel_reminder') {
         const { botId, id, expiresAt } = body;
         if (typeof botId !== 'string' || !SAFE_BOT_ID_RE.test(botId) || typeof id !== 'string' || !expiresAt) {
@@ -1021,6 +1034,11 @@ export class ProactiveBotsHttpController {
         const primary = !body.botId ? await resolvePrimaryCompanionBot(this.services.repository).catch(() => null) : null;
         const targetBotId = body.botId ?? primary?.id;
         if (!targetBotId) throw new ValidationError('add_bot_memory requires botId');
+        if (body.expectedRevision !== undefined || body.expectedCreatedAt !== undefined) {
+          const current = await this.services.repository.getBot(targetBotId);
+          if (current?.id !== targetBotId || current.revision !== body.expectedRevision ||
+              current.createdAt !== body.expectedCreatedAt) throw new ConflictError('ACCESS_CHANGED');
+        }
         const rawRec = body.record ?? {
           layer: body.layer ?? 'working_core',
           title: String(body.title || body.content || 'Note').trim().slice(0, 80),

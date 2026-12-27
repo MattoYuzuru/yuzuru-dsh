@@ -30,6 +30,7 @@ See the [research notes](docs/research.ru.md) for the reasoning behind these cho
 
 - Pick English or Russian in Settings. Each bot has a silhouette, palette, tone and reply length. Help text and instruction previews support Markdown.
 - Paste a photo or drop up to four images into chat. Choose a vision-capable model for analysis.
+- A new preset bot cannot read personal notes by default. Saving or pinning a note keeps that setting. Open **Profile → Memory → Review access** to allow relevant notes you added to this profile in direct chat, including earlier ones. **Ask about messages** sends only the question and checked excerpts. A cloud model may receive this data. **Revoke access** in the same profile stops future reads without deleting notes or recalling data already sent. The shared graph, other bots, tools and background jobs gain no access.
 - Ask “When we discuss Japan, remind me to check my passport.” Cancel it under Memory → Topic reminders. [Memory design and deletion limits (Russian)](./docs/memory.ru.md).
 - During a call, try “Save your last answer to chat” or “Hang up.” Losing an explicitly selected microphone pauses capture until reconnection or a new selection.
 - On macOS, open a separate Chrome instance from site access settings. Bind a login to one bot and an exact site. [Sign in, use the vault and revoke access](./docs/browser-access.md).

@@ -84,7 +84,7 @@ export function createHistoryReceipts(services) {
     const block = selection ? {
       historySlices: (await selectionCandidates(services, bot, isLocalFreeRoute(proof.route))).map(row => row.slice),
     } : await memory.buildPromptMemoryBlock({
-      bot, queryText: query.text, route: proof.route, historyOnly: true,
+      bot, queryText: query.text, route: proof.route, historyOnly: true, ownerNotes: Boolean(bot.ownMemoryGrant),
     });
     if (!alive()) return expired();
     const available = new Map((block?.historySlices ?? []).filter(Boolean).map(s => [digest(s), s]));

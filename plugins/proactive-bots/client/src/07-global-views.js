@@ -192,7 +192,8 @@
                               className: 'dots-btn dots-btn-primary',
                               disabled: Boolean(busy) || (needsStepUp && !stepUpAcked),
                               onClick: () => void decide(ap.id, 'approved', { needsStepUp }),
-                            }, h(SmallIcon, { kind: 'check', size: 13 }), t('actions.approveOnce')),
+                            }, h(SmallIcon, { kind: 'check', size: 13 }), ap.actionType === 'memory.own_read'
+                              ? dotsText(t, 'Allow until revoked', 'Разрешить до отзыва') : t('actions.approveOnce')),
                             h('button', {
                               type: 'button',
                               className: 'dots-btn dots-btn-danger',

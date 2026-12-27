@@ -4,7 +4,7 @@ import { ConflictError, PolicyDeniedError, ValidationError } from '../shared/err
 import { sha256Hex } from '../shared/hash.js';
 import { createRunId } from '../shared/ids.js';
 import { applyFleetLimits, isExternalCliProvider } from '../execution/model-router.js';
-import { isLocalFreeRoute } from '../memory/route-policy.js';
+import { isLocalFreeRoute, ownMemoryRequester } from '../memory/route-policy.js';
 import { selectionBlock, selectionCandidates } from '../memory/selected-excerpts.js';
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
 
@@ -94,7 +94,7 @@ export function createSelectedChat(services) {
       (localOnly && ((pin && !isLocalFreeRoute(pin)) || (route && !isLocalFreeRoute(route))))) {
       throw new PolicyDeniedError('Unavailable route for message selection');
     }
-    const stamp = sha256Hex([bot.id, bot.role, bot.locality, bot.memoryScope, policy, bot.governance]);
+    const stamp = sha256Hex([bot.id, bot.createdAt, bot.role, bot.locality, bot.memoryScope, bot.ownMemoryGrant, policy, bot.governance]);
     if (proof && proof.stamp !== stamp) throw expired();
     const local = route ? isLocalFreeRoute(route) : localOnly || isLocalFreeRoute(pin);
     const rows = await selectionCandidates(services, bot, local);
@@ -102,7 +102,10 @@ export function createSelectedChat(services) {
     if (proof && (now() < proof.at || now() >= proof.at + TTL)) throw expired();
     return { bot, stamp, rows };
   }
-  function preview(botId, { stamp, rows }, previous = null) {
+  function preview(botId, { bot, stamp, rows }, previous = null) {
+    if (!previous && !rows.length && !ownMemoryRequester(bot).allowedCompartments.includes('PERSONAL_PRIVATE')) {
+      return { ok: true, items: [], reason: 'personal_memory_off', canRequest: bot.role === 'specialist' && !bot.immutableSystemBot };
+    }
     // Opting into older rows must not refresh the clock or swap the text
     // under an existing checkmark. The host holds only opaque IDs and hashes.
     const prior = previous ? [...previous.entries] : [];

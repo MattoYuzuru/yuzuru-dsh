@@ -1329,6 +1329,7 @@ export class SqliteDendremStore {
   listBotMemoriesRaw(botId = null, {
     layer = null, recallTerms = null, limit = null, allowedCompartments = null, isLocalRoute = true,
     promptOnly = false, pinnedOnly = false, createdFrom = null, createdBefore = null, includeSuppressed = false,
+    personalNotesOnly = false,
   } = {}) {
     const match = Array.isArray(recallTerms) ? escapeFtsQuery(recallTerms.join(' ')) : '';
     // The creation-time guard can lead SQLite to scan the entire bot/date
@@ -1359,6 +1360,8 @@ export class SqliteDendremStore {
     }
     if (!includeSuppressed) sql += " AND NOT EXISTS (SELECT 1 FROM memory_suppressions s WHERE s.kind='record' AND s.target_id=m.id)";
     if (pinnedOnly) sql += ' AND m.pinned = 1';
+    // Exclude automatic episodes before ranking and LIMIT, even on a broad text match.
+    if (personalNotesOnly) sql += " AND (m.compartment != 'PERSONAL_PRIVATE' OR (m.trust_tier = 'T0_USER_EXPLICIT' AND m.source_run_id IS NULL AND m.tainted = 0))";
     if (!isLocalRoute) sql += " AND m.sync_policy != 'mac_only' AND m.compartment NOT IN ('CONFIDENTIAL_NDA','SECRET_NO_MEMORY')";
     if (promptOnly) {
       sql += " AND m.trust_tier != 'T2_PROPOSED' AND m.compartment != 'SECRET_NO_MEMORY' AND (m.expires_at IS NULL OR m.expires_at > ?)";

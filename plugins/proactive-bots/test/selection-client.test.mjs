@@ -30,6 +30,10 @@ test('one-use preview validates counts, IDs, dates and size before exposing any 
   assert.equal(clean.until, now + 600_000);
   assert.equal(page({ ...packet, expiresAt: stamp(999_999) }, now).until, now + 600_000);
   assert.equal(page({ ...packet, items: [] }, now).phase, 'empty');
+  const off = page({ ok: true, items: [], reason: 'personal_memory_off', canRequest: true }, now);
+  assert.equal(off.phase, 'restricted');
+  assert.equal(off.canRequest, true);
+  assert.equal(page({ ok: true, items: [], reason: 'unrelated', canRequest: true }, now).phase, 'empty');
   const stale = page({ ...packet, expiresAt: stamp(0) }, now);
   assert.equal(stale.phase, 'expired');
   assert.equal(stale.items, undefined);
