@@ -213,3 +213,80 @@ test('muting forgets the room model, keeps scheduled output, and discards a pend
   assert.equal(echo.predictTail(), null);
   assert.equal(echo.pages.size, 1);
 });
+
+test('noise crossing the opening threshold still calibrates and releases the floor after a spoken turn', () => {
+  const { CallAudioPipeline } = client();
+  const turns = [];
+  const pipe = new CallAudioPipeline({
+    onSegment(turn) { if (!turn.isPartial) turns.push(turn); },
+  });
+  pipe.active = true;
+  let seed = 294;
+  const noise = () => {
+    for (let t = 0; t < 32; t++) {
+      const frame = Float32Array.from({ length: 512 }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 2147483648 - 1;
+      });
+      const rms = Math.sqrt(frame.reduce((sum, x) => sum + x * x, 0) / frame.length);
+      const scale = gain(t % 2 ? -42.4 : -41.6) / rms;
+      pipe.ingestSamples(frame.map(x => x * scale));
+    }
+  };
+  noise();
+  assert.ok(Math.abs(pipe.vad.noiseFloorDb + 42) < 1);
+  assert.equal(pipe.segmenter.inUtterance, false);
+  for (let t = 0; t < 10; t++) {
+    pipe.ingestSamples(Float32Array.from({ length: 512 }, (_, i) => 0.1 * sine(t * 512 + i, 194)));
+  }
+  noise();
+  assert.equal(turns.length, 1);
+  assert.equal(pipe.segmenter.inUtterance, false);
+});
+
+test('a brief gap permits a second within-phrase pause but the allowance expires and never stacks', () => {
+  const f = room({ noise: -60, withPlayback: false });
+  const words = n => f.send(n, gain(-20));
+  f.send(16);
+  words(8);
+  f.send(3);
+  words(6);
+  f.send(14);
+  assert.equal(f.turns.length, 0);
+  words(8);
+  f.send(27);
+  assert.equal(f.turns.length, 1);
+  assert.equal(f.turns[0].endpointMs, 864);
+
+  words(8);
+  f.send(4);
+  words(7);
+  f.send(16);
+  assert.equal(f.turns.length, 1);
+  f.send(1);
+  assert.equal(f.turns.length, 2);
+  assert.equal(f.turns[1].endpointMs, 544);
+
+  words(8);
+  f.send(3);
+  words(20);
+  f.send(14);
+  assert.equal(f.turns.length, 3);
+  assert.equal(f.turns[2].endpointMs, 448);
+
+  // Check each actual ASR input separately. Joining WAVs would hide a split.
+  const patterns = f.turns.map(turn => {
+    const wav = Buffer.from(turn.wavBytes);
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wav.readUInt32LE(24), 16000);
+    assert.equal(wav.readUInt32LE(40), wav.length - 44);
+    const voiced = [];
+    for (let offset = 44; offset < wav.length; offset += 1024) {
+      let peak = 0;
+      for (let i = 0; i < 1024; i += 2) peak = Math.max(peak, Math.abs(wav.readInt16LE(offset + i)));
+      voiced.push(peak > 2000 ? '1' : '0');
+    }
+    return voiced.join('').split(/0+/).filter(Boolean).map(run => run.length);
+  });
+  assert.deepEqual(patterns, [[8, 6, 8], [8, 7], [8, 20]]);
+});

@@ -156,7 +156,10 @@
         // A fan or hiss can be above the initial speech threshold. Learn a
         // step up only from steady, non-periodic frames. Don't calibrate away
         // a sustained vowel (or the opening words of a quiet speaker).
-        if (db > -29 || db < this.normalMinDb || db < this.noiseFloorDb + 4) {
+        // The floor can straddle the opening threshold. Counting only its
+        // louder frames can keep a turn open until the hard cap. Include the
+        // softer continuation range when checking for stationary noise.
+        if (db > -29 || db < this.normalMinDb - 6 || db < this.noiseFloorDb + 4) {
           this.noiseStreak = 0;
           return false;
         }
@@ -352,6 +355,7 @@
             // was already buffered and should count for a short response.
             this.voicedFrames = confirmedPair && this.preRoll.length ? 2 : 1;
             this.silentFrames = 0;
+            this.briefPauseAt = 0;
             this.peakFrameRms = computeRms(copy);
             this.framesSinceLastPartial = 1;
             this.extraLeadFrames = Math.max(0, this.preRoll.length - this.preRollFrames);
@@ -376,6 +380,8 @@
           if (this.silentFrames >= 6) {
             this.lastVoicedFrame = this.activeFrames.length;
             this.extraPauseFrames = 0;
+          } else if (this.silentFrames >= 2) {
+            this.briefPauseAt = this.voicedFrames;
           }
           this.voicedFrames += 1;
           this.silentFrames = 0;
@@ -429,9 +435,13 @@
         // A speaker who has just resumed after hesitating gets extra room.
         // PTT release is the endpoint in manual mode (the hard cap still applies).
         const recentPause = this.lastVoicedFrame && this.activeFrames.length - this.lastVoicedFrame < 65;
+        // After a 2–5 frame pause, allow an extra 96 ms for a second gap
+        // within the next 18 voiced frames. No change to longer timeouts.
+        const recentGap = this.probePauses && this.briefPauseAt && this.voicedFrames - this.briefPauseAt <= 18;
+        const baseFrames = this.activeFrames.length - this.extraLeadFrames - this.silentFrames <= this.shortPhraseLimitFrames
+          ? this.shortEouFrames : this.eouFrames;
         const requiredSilence = Math.max(
-          this.activeFrames.length - this.extraLeadFrames - this.silentFrames <= this.shortPhraseLimitFrames
-            ? this.shortEouFrames : this.eouFrames,
+          baseFrames + (recentGap ? Math.round(96 / this.frameMs) : 0),
           this.framesSinceLastPartial < Math.ceil(1800 / this.frameMs) ? this.extraPauseFrames : 0,
           recentPause ? Math.ceil(850 / this.frameMs) : 0,
           this.longPauses ? Math.ceil(1500 / this.frameMs) : 0,
