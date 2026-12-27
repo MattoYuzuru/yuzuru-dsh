@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 
 // Render the two stateful components against the actual owner handler, with
 // keyed state and effect cleanup but no browser, profile or live server.
-export function library(engine, botId, api = null) {
+export function library(engine, botId, api = null, call = null) {
   const calls = [], components = new Map();
   let active, index;
   const ui = {
@@ -31,7 +31,10 @@ export function library(engine, botId, api = null) {
     },
   };
   runInNewContext(readFileSync(new URL('../client/src/05x-dive-learning.js', import.meta.url), 'utf8'), ui);
-  if (api) runInNewContext(readFileSync(new URL('../client/src/05x-dive.js', import.meta.url), 'utf8'), ui);
+  if (api) {
+    runInNewContext(readFileSync(new URL('../client/src/05x-dive.js', import.meta.url), 'utf8'), ui);
+    runInNewContext(readFileSync(new URL('../client/src/05x-dive-practice.js', import.meta.url), 'utf8'), ui);
+  }
   const store = { api: api || (async (target, options = {}) => {
     const url = new URL(target, 'http://localhost');
     assert.equal(url.pathname, '/api/proactive-bots/dive');
@@ -50,7 +53,7 @@ export function library(engine, botId, api = null) {
     }
     return [node, ...(node.children ?? []).flatMap(walk)];
   };
-  const snap = { selectedBotId:botId, bots:[{ id:botId, status:'active' }] };
+  const snap = { selectedBotId:botId, bots:[{ id:botId, status:'active' }], call };
   const render = (t = 'ru') => walk(api ? ui.h(ui.DotsDiveSettings, { store, snap, t }) : ui.DotsDiveLearning({ store, t, botId }));
   const find = (type, label) => {
     const hit = render().find(node => node.type === type && !node.props?.disabled

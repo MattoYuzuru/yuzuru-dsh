@@ -1,12 +1,12 @@
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
-    function DotsDiveLearning({ store, t, botId, refreshKey }) {
+    function DotsDiveLearning({ store, t, botId, refreshKey, practice }) {
       if (!botId) return h('div', { className: 'dots-hint' },
         dotsText(t, 'Choose a Dot to review skills.', 'Выберите бота для просмотра навыков.'));
-      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t });
+      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t, practice });
     }
 
-    function DotsDiveLibrary({ store, t, botId, refreshKey }) {
+    function DotsDiveLibrary({ store, t, botId, refreshKey, practice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [skills, setSkills] = useState(null);
       const [selected, setSelected] = useState(null);
@@ -54,10 +54,10 @@
               ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · '
                 + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title)
                 + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
-        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post }) : null);
+        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post, practice }) : null);
     }
 
-    function DotsDiveSkill({ skill, status, post, t }) {
+    function DotsDiveSkill({ skill, status, post, t, practice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const v = skill.version;
       const [mode, setMode] = useState('');
@@ -139,6 +139,10 @@
             h('summary', { style: { cursor: 'pointer' } }, 'v' + prior.number + ' · ' + prior.title),
             plan(prior), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })))),
           row(close))
+        : mode === 'practice' ? h(DotsDivePractice, {
+          key:skill.id + '-' + skill.revision, skill, practice, post, t, onClose:() => setMode(''),
+          onRevoke:() => run('revoke'), revoking:busy,
+        })
         : mode === 'trial' ? h(Fragment, null,
           hint(tr('Local preview only. Use fictional inputs. Values are not saved and no actions run.',
             'Локальный просмотр. Укажите вымышленные значения. Параметры не сохраняются, действия не выполняются.')),
@@ -161,7 +165,9 @@
           : h(Fragment, null,
             hint(tr('Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
               'Гипотезы основаны на видимых элементах. Отметка фиксирует момент и не подтверждает нажатие.')),
-            row(btn(tr('Dry run', 'Пробный прогон'), () => setMode('trial')),
+            row(skill.approved && practice && typeof DotsDivePractice === 'function'
+              ? btn(tr('Practice step by step', 'Пройти по шагам'), () => setMode('practice'), 'dots-btn-primary') : null,
+              btn(tr('Dry run', 'Пробный прогон'), () => setMode('trial')),
               btn(tr('Edit', 'Изменить'), () => setMode('edit')),
               skill.versionCount > 1 ? btn(tr('History', 'История'), () => run('history')) : null,
               skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke'))

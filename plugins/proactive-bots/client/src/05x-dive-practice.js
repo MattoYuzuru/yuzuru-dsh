@@ -1,0 +1,151 @@
+    // One component owns the entire run. No parameters or active steps in
+    // the shared store. Switching skills, bots or views releases the panel.
+    function DotsDivePractice({ skill, practice, post, t, onClose, onRevoke, revoking }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [surface, setSurface] = useState('list');
+      const [params, setParams] = useState({});
+      const [consent, setConsent] = useState(false);
+      const [voiceId, setVoiceId] = useState(null);
+      const [view, setView] = useState(null);
+      const [message, setMessage] = useState('');
+      const [busy, setBusy] = useState(false);
+      const owner = useRef(null);
+      const epoch = useRef(0);
+      const windowMode = surface === 'window';
+      const voice = !!practice.callId && voiceId === practice.callId;
+      const release = id => { if (id) void post({ action:'practice.stop', id }).catch(() => {}); };
+      const clear = () => {
+        epoch.current++;
+        const id = owner.current;
+        owner.current = null;
+        release(id);
+        practice.setPracticing(false);
+      };
+      useEffect(() => clear, []);
+      const end = reason => {
+        clear();
+        setView(null); setBusy(false); setParams({}); setVoiceId(null); setConsent(false);
+        const reasons = {
+          finished:tr('Practice complete. Check your result independently.', 'Практика завершена. Сверьте результат самостоятельно.'),
+          stopped:tr('Practice stopped.', 'Практика остановлена.'),
+          private:tr('Privacy check stopped practice.', 'Сработал фильтр приватности. Практика остановлена.'),
+          changed:tr('The selected window changed or lost focus.', 'Окно изменилось или потеряло фокус.'),
+          revoked:tr('Access changed. Refresh the skill list.', 'Доступ изменился. Обновите список навыков.'),
+          start:diveError(t, 'dive_start'), cancelled:diveError(t, 'cancelled'), timeout:diveError(t, 'timeout'),
+          capture:diveError(t, 'capture'), display:diveError(t, 'display'),
+        };
+        setMessage(reasons[reason] || tr('Practice ended. Check your connection and start again.',
+          'Практика прервалась. Проверьте подключение и начните заново.'));
+      };
+      const start = async () => {
+        if (busy || !practice.enabled || (windowMode && !consent)) return;
+        const token = ++epoch.current;
+        setBusy(true);
+        setMessage('');
+        practice.setPracticing(true);
+        try {
+          const data = await post({ action:'practice.start', id:skill.id, revision:skill.revision,
+            ...practice.options, surface, consent:windowMode && consent, params,
+            ...(voice ? { voiceConsent:true, callId:voiceId } : {}) });
+          if (epoch.current !== token) { release(data?.practice?.id); return; }
+          if (!data?.practice?.id) throw new Error();
+          owner.current = data.practice.id;
+          setView(data.practice);
+          setParams({});
+        } catch (e) {
+          if (epoch.current !== token) return;
+          practice.setPracticing(false);
+          setConsent(false);
+          setVoiceId(null);
+          setMessage(e?.status === 400 ? diveError(t, 'dive_input') : e?.status === 409
+            ? tr('Close other DeepDive sessions and refresh this skill.', 'Закройте другие сеансы DeepDive и обновите список навыков.')
+            : diveError(t, e));
+        } finally { if (epoch.current === token) setBusy(false); }
+      };
+      const update = async action => {
+        const id = owner.current;
+        if (!id || view?.id !== id) return;
+        const token = epoch.current;
+        if (action !== 'status') setBusy(true);
+        try {
+          const data = await post({ action:'practice.' + action, id, version:view.version });
+          if (token !== epoch.current) return;
+          if (!data.practice) { end(data.reason); return; }
+          if (data.practice.id !== id || data.practice.expiresAt <= Date.now()) { end('timeout'); return; }
+          setView(prev => prev && data.practice.version >= prev.version ? data.practice : prev);
+        } catch (e) {
+          if (token !== epoch.current) return;
+          // A voice or notch command may have won the same step. Refresh
+          // instead of replaying the owner's previous action on the new step.
+          if (action !== 'status' && e?.status === 409) await update('status');
+          else end(e?.status === 403 ? 'revoked' : 'offline');
+        } finally { if (token === epoch.current && action !== 'status') setBusy(false); }
+      };
+      useEffect(() => {
+        if (!view) return;
+        const timer = setTimeout(() => { void update('status'); }, view.phase === 'starting' ? 850 : 2000);
+        const remaining = view.expiresAt - Date.now();
+        const expiry = setTimeout(() => end(remaining <= 16000 ? 'timeout' : 'offline'), Math.max(0, Math.min(16000, remaining)));
+        return () => { clearTimeout(timer); clearTimeout(expiry); };
+      }, [view]);
+
+      const hint = text => h('div', { className:'dots-hint' }, text);
+      const row = (...items) => h('div', { style:diveRow }, ...items);
+      const btn = (label, action, css, disabled = false) => diveButton(label, action,
+        { css, disabled:busy || revoking || disabled });
+      const check = (label, checked, onChange) => h('label', { style:{ ...diveRow, flexWrap:'nowrap', alignItems:'start' }, className:'dots-label' },
+        h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), disabled:busy, 'aria-label':label }), label);
+      const name = tr('Practice view', 'Где проходить шаги');
+      const revoke = btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
+      if (!view) return h('div', { style:diveStack },
+        h('strong', null, skill.version.title),
+        message && h('div', { role:'status', className:'dots-banner' }, message),
+        hint(tr('Up to 10 minutes, on this device. You perform each step. Use fictional values or leave fields empty. Closing this view clears progress.',
+          'До 10 минут на этом устройстве. Действия выполняете вы. Укажите вымышленные значения или оставьте поля пустыми. При выходе прогресс сбросится.')),
+        ...skill.version.params.map(key => h('label', { key, className:'dots-label' }, key,
+          h('input', { className:'dots-input', value:params[key] || '', maxLength:100, autoComplete:'off', disabled:busy,
+            'aria-label':key, onChange:e => setParams({ ...params, [key]:e.target.value }) }))),
+        practice.native && h('label', { className:'dots-label' }, name,
+          h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
+            onChange:e => { setSurface(e.target.value); setConsent(false); } },
+            h('option', { value:'list' }, tr('Here, no screen access', 'Здесь, без доступа к экрану')),
+            h('option', { value:'island' }, tr('Mac panel, no screen access', 'Панель Mac без доступа к экрану')),
+            h('option', { value:'window' }, tr('Mac panel with window hints', 'Панель Mac с подсказками по окну')))),
+        windowMode && h(Fragment, null,
+          hint(tr('Stay in the selected window. Switching away stops practice. A label cannot verify the result.',
+            'Оставайтесь в выбранном окне. При переходе в другое окно практика остановится. Надпись не подтверждает результат.')),
+          check(tr('Allow a single frame on this Mac per hint request, up to 60. No images or recognized text are saved.',
+            'Разрешаю читать один кадр выбранного окна на Mac по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.'), consent, setConsent)),
+        practice.callId && check(tr('Use “DeepDive” commands in this call only. Other speech stays in the normal call. Spoken hints require a local voice.',
+          'Принимать команды «Практика, дальше» и «Дипдайв, назад» в этом звонке. Остальные фразы идут в обычный разговор. Для озвучки подсказок нужен локальный голос.'),
+          voice, checked => setVoiceId(checked ? practice.callId : null)),
+        !practice.enabled && !busy && hint(tr('Activate the Dot and close the current DeepDive session first.',
+          'Включите бота и закройте текущий сеанс DeepDive.')),
+        row(btn(windowMode ? tr('Choose one window', 'Выбрать одно окно') : tr('Start practice', 'Начать практику'), start,
+          'dots-btn-primary', !practice.enabled || (windowMode && !consent)),
+          btn(tr('Cancel', 'Отмена'), onClose), revoke));
+      const waiting = ['starting','picking'].includes(view.phase);
+      const paused = view.phase === 'paused';
+      const step = tr('Step ', 'Шаг ') + view.step + ' / ' + view.total;
+      return h('div', { style:diveStack },
+        h('div', { role:'status', style:diveStack },
+          h('strong', null, waiting ? tr('Opening the panel on your Mac…', 'Открываю панель Mac…') :
+            paused ? tr('Practice paused', 'Практика на паузе') :
+            view.result ? tr('Check the expected result', 'Сверьте ожидаемый результат') : step + (view.app ? ' · ' + view.app : '')),
+          !waiting && !paused && h(Fragment, null,
+            h('progress', { style:{ width:'100%', height:6, accentColor:'var(--dots-accent)' },
+              max:view.total, value:view.step, 'aria-label':step }),
+            h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, view.text),
+            view.hint && hint(view.hint))),
+        windowMode && hint(tr('Use the panel without leaving the selected window. Hint reads it once.',
+          'Управляйте шагами на панели, оставаясь в выбранном окне. «Где?» прочитает его один раз.')),
+        view.voice && hint(tr('Say “DeepDive”, then next, back, pause, resume, which step, hint or stop.',
+          'Скажите «Практика» или «Дипдайв», затем «дальше», «назад», «пауза», «продолжить», «какой шаг», «подсказка» или «стоп».')),
+        row(!waiting && !windowMode && (paused
+          ? btn(tr('Resume', 'Продолжить'), () => update('resume'), 'dots-btn-primary')
+          : h(Fragment, null,
+            btn(tr('Back', 'Назад'), () => update('back'), '', view.step === 1 && !view.result),
+            btn(view.result ? tr('Finish', 'Готово') : tr('Next', 'Дальше'), () => update(view.result ? 'finish' : 'next'), 'dots-btn-primary'),
+            btn(tr('Pause', 'Пауза'), () => update('pause')))),
+          diveButton(tr('Stop practice', 'Остановить практику'), () => end('stopped')), revoke));
+    }
