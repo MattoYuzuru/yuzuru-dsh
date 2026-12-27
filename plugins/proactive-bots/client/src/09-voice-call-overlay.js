@@ -543,7 +543,7 @@
         pipeline.segmenter.manualEndpoint = Boolean(call.onHold);
         pipelineRef.current = pipeline;
 
-        const offTts = store.onTtsChunk((chunk) => {
+        const offTts = store.onTtsChunk((chunk, markPlaying) => {
           if (!isCurrent()) return;
           if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
           if (playback.acceptsPacket?.(chunk) === false) return;
@@ -558,6 +558,7 @@
             interrupt(chunk?.turnId);
             return;
           }
+          markPlaying?.();
           if (!store.state.call.voiceLocked && chunk?.engineId !== 'browser-webspeech') {
             store.setState(prev => ({ ...prev, call: { ...prev.call, voiceLocked: true } }));
           }
@@ -688,6 +689,7 @@
         const parked = toChat || failed;
         store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: parked,
           minimized: parked, changingChannel: false, handoffFailed: failed && toChat,
+          state: prev.call.state === 'speaking' ? 'listening' : prev.call.state,
           resumeVoiceEpoch: res?.voiceEpoch ?? prev.call.resumeVoiceEpoch } }));
         if (failed) store.showToast(dotsText(t,
           'Could not switch. The microphone stays off. Try again.',

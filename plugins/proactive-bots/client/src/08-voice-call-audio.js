@@ -1351,7 +1351,9 @@
         this._scan = 0;
         this._deviceChange = () => void this.refreshDevices(true);
         this._ended = () => {
-          this._releaseInput();
+          // A system route can end the old track just before devicechange.
+          // Keep the 16 kHz utterance while looking for its replacement.
+          this._releaseInput({ switching: !this.deviceId });
           this._notify('missing');
           void this.refreshDevices(!this.deviceId);
         };
@@ -1462,7 +1464,10 @@
         this._deviceChangePending ||= changed;
         const scan = ++this._scan;
         const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
-        if (scan !== this._scan || this._disposed || !devices) return;
+        if (scan !== this._scan || this._disposed) return;
+        // Only the newest scan can conclude there's no route to resume.
+        if (this.status === 'missing' && !devices?.inputs.length && this.segmenter.inUtterance) this._clearAudio();
+        if (!devices) return;
         changed = this._deviceChangePending;
         this._deviceChangePending = false;
         const { inputs, systemDefault } = devices;
@@ -1490,7 +1495,7 @@
           return;
         }
         if (changed && this.status === 'missing' && (this.deviceId ? found : inputs.length > 0)) {
-          void this.start().catch(() => {});
+          void this.start({ restart: true }).catch(() => {});
           return;
         }
         this._notify();
@@ -1505,7 +1510,7 @@
       async start({ restart = false } = {}) {
         if (this._disposed) return false;
         if (this.active && !restart) return true;
-        this._releaseInput();
+        this._releaseInput({ switching: restart });
         const token = this._startToken;
         const current = () => !this._disposed && token === this._startToken;
         const media = this.env.navigator?.mediaDevices;
@@ -1623,7 +1628,7 @@
         node.connect(this.sink);
       }
 
-      _clearAudio() {
+      _clearAudio({ switching = false } = {}) {
         const node = this.processor;
         this.processor = null;
         if (node?.port) {
@@ -1635,11 +1640,16 @@
         }
         try { this.source?.disconnect(); } catch {}
         try { node?.disconnect(); } catch {}
-        this.segmenter.reset();
-        this._setFloor(false);
+        // A live input switch replaces the device graph and its calibration.
+        // Already captured speech, turn ID and partial sequence belong to
+        // the conversation. Mute, hold, errors and disposal still discard it.
+        if (!switching || !this.segmenter.inUtterance || this.muted || this.onHold) {
+          this.segmenter.reset();
+          this._setFloor(false);
+          this.remainder = new Float32Array(0);
+        }
         this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
         this.bargeInActive = false;
-        this.remainder = new Float32Array(0);
         this._resampleWeight = 0;
         this._resampleSum = 0;
         this.onMicLevel(0);
@@ -1667,7 +1677,7 @@
         this._notify();
       }
 
-      _releaseInput() {
+      _releaseInput({ switching = false } = {}) {
         this._startToken++;
         this._reopenDefault = false;
         this.active = false;
@@ -1677,7 +1687,7 @@
         for (const track of this.stream?.getTracks?.() ?? []) {
           try { track.stop(); } catch {}
         }
-        this._clearAudio();
+        this._clearAudio({ switching });
         try { this.sink?.disconnect(); } catch {}
         this.source = this.sink = this.track = this.stream = null;
       }

@@ -1,0 +1,218 @@
+// Optional client integration, using the same external dependencies as scripts/qa-preview/history.mjs.
+// npm run build:client && node --test test/voice-lifecycle-dom.mjs (set DOTS_QA_DEPS to the external directory)
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Script, runInNewContext } from 'node:vm';
+
+process.env.NODE_ENV = 'production';
+const require = createRequire(resolve(process.env.DOTS_QA_DEPS, 'package.json'));
+const { JSDOM } = require('jsdom');
+const source = new Script(await readFile(new URL('../client.js', import.meta.url), 'utf8'), { filename:'client.js' });
+const until = async (label, fn) => {
+  for (let i = 0; i < 120; i++) { await sleep(5); if (fn()) return; }
+  assert.fail('timeout waiting for ' + label);
+};
+const input = (deviceId, label = deviceId, groupId = deviceId) => ({ kind:'audioinput', deviceId, label, groupId });
+const pcm = { engineId:'fixture', voice:'Fixture PCM', audioBase64:Buffer.alloc(6400, 7).toString('base64'), sampleRate:16000 };
+const speech = { engineId:'browser-webspeech', voice:'system-default', lang:'en-US', localOnly:true };
+
+async function setup(t) {
+  const dom = new JSDOM('<div id="app"></div>', { url:'https://dots.invalid/', runScripts:'outside-only', pretendToBeVisual:true });
+  const w = dom.window, d = w.document;
+  w.HTMLCanvasElement.prototype.getContext = () => null;
+  Object.assign(globalThis, { window:w, document:d, HTMLElement:w.HTMLElement });
+  const React = require('react');
+  const { createRoot } = require('react-dom/client');
+  const { flushSync } = require('react-dom');
+  let plugin;
+  w.__ModuleLoader__ = { load:spec => { plugin = spec.factory(name => { assert.equal(name,'react'); return React; }); } };
+  source.runInContext(dom.getInternalVMContext());
+  const tracks = [], contexts = [], sources = [], utterances = [], nodes = [], requests = [], unexpected = [];
+  let worklet, module, session = 0, epoch = 0, seq = 0;
+  const media = w.navigator.mediaDevices = Object.assign(new w.EventTarget(), {
+    inputs:[input('default','Default microphone','internal'), input('internal'), input('bt-one','Bluetooth headset'), input('bt-two','Bluetooth headset')],
+    async enumerateDevices() { return this.inputs; },
+    async getUserMedia({ audio }) {
+      const deviceId = audio.deviceId?.exact || this.inputs[0].groupId;
+      const track = Object.assign(new w.EventTarget(), { label:deviceId, enabled:true, readyState:'live',
+        getSettings:() => ({ deviceId }), stop() { this.readyState = 'ended'; } });
+      tracks.push(track);
+      return { getTracks:() => [track], getAudioTracks:() => [track] };
+    },
+  });
+  w.Blob = Blob;
+  w.URL.createObjectURL = blob => { module = blob; return 'blob:fixture'; };
+  w.URL.revokeObjectURL = () => {};
+  const node = () => ({ connect() {}, disconnect() {} });
+  w.AudioContext = class {
+    constructor() { contexts.push(this); }
+    state = 'running';
+    sampleRate = 48000;
+    currentTime = 0;
+    audioWorklet = { async addModule() {
+      runInNewContext(await module.text(), {
+        AudioWorkletProcessor:class { port = {}; },
+        Float32Array:w.Float32Array, registerProcessor:(_, Ctor) => { worklet = Ctor; },
+      });
+    } };
+    createGain() { return { ...node(), gain:{} }; }
+    createMediaStreamSource = node;
+    createBuffer(_, length, rate) { return { duration:length / rate, getChannelData:() => new w.Float32Array(length) }; }
+    createBufferSource() { return { ...node(), start(at) { this.at = at; sources.push(this); }, stop() { this.stopped = true; } }; }
+    async close() { this.state = 'closed'; }
+  };
+  w.AudioWorkletNode = class {
+    constructor() {
+      nodes.push(this);
+      this.capture = new worklet();
+      this.port = { close() {}, postMessage:data => this.capture.port.onmessage({ data }) };
+      this.capture.port.postMessage = data => this.port.onmessage?.({ data });
+    }
+    connect() {} disconnect() {}
+  };
+  w.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  w.speechSynthesis = Object.assign(new w.EventTarget(), {
+    voices:[{ voiceURI:'one', lang:'en-US', name:'Fixture one', localService:true }],
+    getVoices() { return this.voices; },
+    speak(utt) { utterances.push(utt); utt.onstart?.(); },
+    cancel() { for (const utt of utterances) utt.canceled = true; },
+  });
+  const tr = key => plugin.LOCALES.en[key] ?? key;
+  const store = new plugin.DotsClientStore({ t:tr, fetchImpl:async (path, opts) => {
+    const body = JSON.parse(opts.body ?? '{}');
+    requests.push(body);
+    const ok = data => Response.json({ ok:true, ...data });
+    if (path === plugin.API.CALL_START) {
+      epoch = seq = 0;
+      return ok({ callId:'call-' + ++session, state:'listening' });
+    }
+    if (path === plugin.API.CALL_CONTROL) {
+      if (body.action === 'chat_handoff') { epoch++; return ok({ delivered:true }); }
+      if (body.action === 'resume_voice') return ok({ voiceEpoch:epoch });
+      return ok();
+    }
+    if (path === plugin.API.CALL_AUDIO_CHUNK) return ok({ text:'Fixture reply' });
+    unexpected.push(path);
+    throw new Error('Unmocked request');
+  } });
+  store.loadBotDetail = store.loadBotRuntime = async () => {};
+  store.setState({ loaded:true, loading:false, interfaceLanguage:'en', bots:[{ id:'fixture', name:'Fixture' }] });
+  const root = createRoot(d.getElementById('app'));
+  t.after(() => {
+    flushSync(() => root.unmount());
+    store.dispose();
+    w.close();
+    assert.deepEqual(unexpected, []);
+    assert.ok(tracks.every(track => track.readyState === 'ended'));
+    assert.ok(contexts.every(ctx => ctx.state === 'closed'));
+    assert.doesNotMatch(JSON.stringify(requests), /bt-one|bt-two|Default microphone|Bluetooth headset/);
+  });
+  flushSync(() => root.render(React.createElement(plugin.VoiceCallOverlay, { store, t:tr })));
+  const mic = () => d.querySelector('select[aria-label="Microphone"]');
+  const start = async () => {
+    const count = nodes.length;
+    await store.startCall('fixture');
+    await until('microphone connected', () => nodes.length === count + 1 && mic()?.options.length === 4);
+  };
+  const button = label => [...d.querySelectorAll('button')].find(el => el.textContent.trim() === label || el.title === label);
+  const click = label => {
+    const el = button(label);
+    assert.ok(el && !el.disabled, 'enabled ' + label);
+    flushSync(() => el.click());
+  };
+  const select = id => flushSync(() => {
+    mic().value = id;
+    mic().dispatchEvent(new w.Event('change',{ bubbles:true }));
+  });
+  const route = id => {
+    media.inputs[0] = input('default', 'Default microphone', id);
+    media.dispatchEvent(new w.Event('devicechange'));
+  };
+  const speak = (n, amp, processor = nodes.at(-1)) => {
+    for (let i = 0; i < n * 12; i++) processor.capture.process([[new w.Float32Array(128).fill(amp)]]);
+  };
+  const chunk = (turnId, packet = pcm) => flushSync(() => store.applyFrame({
+    type:'call.tts.chunk', payload:{ callId:store.state.call.callId, turnId, voiceEpoch:epoch, playbackSeq:++seq, text:'Response.', ...packet },
+  }));
+  const finals = () => requests.filter(r => r.audioBase64 && !r.isPartial);
+  await start();
+  return { w, tr, media, store, tracks, contexts, requests, nodes, sources, utterances, start, button, click, select, route, speak, chunk, finals };
+}
+
+test('live microphone replacement keeps both sides of one utterance and one playback clock', async t => {
+  const f = await setup(t);
+  f.speak(10, 0.125);
+  f.select('bt-one');
+  await until('manual switch', () => f.nodes.length === 2);
+  assert.equal(f.tracks[0].readyState, 'ended');
+  assert.equal(f.tracks[1].label, 'bt-one');
+  f.speak(5, 0.5, f.nodes[0]); // detached worklet
+  f.speak(10, 0.25);
+  f.speak(20, 0);
+  assert.equal(f.finals().length, 1);
+  const wav = Buffer.from(f.finals()[0].audioBase64, 'base64');
+  assert.equal(wav.readUInt32LE(24), 16000);
+  assert.equal(wav.readInt16LE(44), 4096);
+  assert.equal(wav.readInt16LE(44 + 10 * 1024), 8192);
+  assert.equal(f.contexts.length, 1);
+});
+
+test('system route follows a headset with the same label while PCM continues', async t => {
+  const f = await setup(t);
+  f.chunk('first');
+  f.route('bt-one');
+  await until('first headset', () => f.nodes.length === 2);
+  f.route('bt-two');
+  await until('second headset', () => f.nodes.length === 3);
+  assert.equal(f.tracks.at(-1).label, 'bt-two');
+  assert.equal(f.contexts.length, 1);
+  assert.ok(!f.sources[0].stopped);
+  f.speak(12, 0.15);
+  f.speak(20, 0);
+  await until('fade stopped', () => f.sources[0].stopped);
+  assert.equal(f.requests.filter(r => r.action === 'barge_in').length, 1);
+  assert.equal(f.finals().length, 1);
+});
+
+test('late TTS after interruption, chat, return and a new call cannot revive sound or overwrite call status', async t => {
+  const f = await setup(t);
+  f.chunk('answer', speech);
+  const late = f.utterances[0].onend;
+  f.speak(10, 0.125);
+  f.speak(20, 0);
+  await until('recognition', () => f.button('To chat')?.disabled === false);
+  assert.ok(f.utterances[0].canceled);
+  f.chunk('answer', pcm);
+  assert.equal(f.sources.length, 0);
+  assert.equal(f.store.state.call.state, 'listening');
+  f.click('To chat');
+  assert.equal(f.tracks[0].readyState,'ended');
+  await until('handoff', () => f.button('Resume call')?.disabled === false);
+  f.chunk('delayed', pcm);
+  assert.equal(f.store.state.call.state, 'listening');
+  f.click('Resume call');
+  await until('resume', () => f.nodes.length === 2);
+  f.chunk('delayed', { ...pcm, voiceEpoch:0 });
+  assert.equal(f.store.state.call.state, 'listening');
+  assert.equal(f.sources.length, 0);
+  f.speak(10, 0.15);
+  f.speak(20, 0);
+  assert.deepEqual(f.finals().map(r => r.turnId), ['voice_turn_1','voice_turn_2']);
+  f.chunk('voice_turn_2', speech);
+  late();
+  assert.equal(f.utterances.length, 2);
+  assert.ok(!f.utterances[1].canceled);
+  f.click(f.tr('call.hangup'));
+  assert.ok(f.utterances[1].canceled);
+  assert.equal(f.tracks[1].readyState,'ended');
+  await f.start();
+  f.chunk('answer', { ...pcm, callId:'call-1' });
+  assert.equal(f.sources.length, 0);
+  f.chunk('answer');
+  assert.equal(f.sources.length, 1);
+  assert.equal(f.tracks.length, 3);
+});

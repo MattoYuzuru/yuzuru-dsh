@@ -1622,7 +1622,10 @@
           return;
         }
         if (type === 'call.tts.chunk') {
-          this.setState((prev) => {
+          // Only the active player can tell whether a packet is playable.
+          // In particular, a late packet must not resurrect an interrupted
+          // speaker or change the displayed voice after a trip through chat.
+          const markPlaying = () => this.setState((prev) => {
             const ttfaMs = typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs;
             return {
               ...prev,
@@ -1640,7 +1643,7 @@
             };
           });
           for (const fn of [...this.ttsChunkListeners]) {
-            try { fn(payload); } catch {}
+            try { fn(payload, markPlaying); } catch {}
           }
           return;
         }

@@ -18,10 +18,12 @@
       try {
         const inputs = new Map();
         let systemDefault = '';
-        for (const { kind, deviceId, label } of await media.enumerateDevices()) {
+        for (const { kind, deviceId, groupId, label } of await media.enumerateDevices()) {
           if (kind !== 'audioinput' || !deviceId) continue;
           if (deviceId === 'default') {
-            systemDefault = label || '';
+            // Two physical headsets may expose the same name on the default
+            // alias. Compare its group locally, never persist or display it.
+            systemDefault = groupId ? JSON.stringify([groupId, label || '']) : label || '';
             continue;
           }
           inputs.set(deviceId, { id: deviceId, label: label || '' });
@@ -44,8 +46,10 @@
         h('option', { value: '' }, !selected && activeLabel ? system + ' · ' + activeLabel : system),
         missing ? h('option', { value: selected, disabled: true },
           activeLabel || dotsText(t, 'Saved microphone', 'Сохранённый микрофон')) : null,
-        ...inputs.map(({ id, label }, index) => h('option', { key: id, value: id },
-          label || title + ' ' + (index + 1))));
+        ...inputs.map(({ id, label }, index) => {
+          const unique = label && !inputs.some(other => other.id !== id && other.label === label);
+          return h('option', { key: id, value: id }, unique ? label : (label || title) + ' ' + (index + 1));
+        }));
     }
 
     function CallMicrophonePreference({ t }) {

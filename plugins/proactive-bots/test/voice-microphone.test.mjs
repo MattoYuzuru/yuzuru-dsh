@@ -417,3 +417,59 @@ test('default route changes during opening coalesce without a second pending per
     await pipe.dispose();
   }
 });
+
+test('ended followed by devicechange preserves one ongoing system-route turn and its partial sequence', async () => {
+  const { make, media, streams, chunks } = microphoneFixture();
+  const floor = [];
+  const pipe = make({ onSpeechChange: active => floor.push(active) });
+  await pipe.start();
+  await tick();
+  for (let i = 0; i < 45; i++) pipe.ingestSamples(speech());
+  assert.equal(chunks.length, 1);
+  assert.ok(chunks[0].isPartial);
+  const updated = Promise.withResolvers();
+  streams[0].track.dispatchEvent(new Event('ended'));
+  media.inventory[0] = input('default', 'New route');
+  media.enumerateDevices = () => updated.promise;
+  media.dispatchEvent(new Event('devicechange'));
+  await tick();
+  updated.resolve(media.inventory);
+  await tick();
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].track.stopped, 1);
+  for (let i = 0; i < 8; i++) pipe.ingestSamples(speech());
+  const final = pipe.flushSegment();
+  assert.equal(final.turnId, chunks[0].turnId);
+  assert.equal(final.seq, chunks[0].seq + 1);
+  assert.equal(final.wavBytes.length, 44 + 53 * 1024);
+  assert.deepEqual(floor, [true, false]);
+  await pipe.dispose();
+});
+
+test('a failed input replacement, mute, hold or hangup discards buffered speech and cannot restore a previous turn', async () => {
+  for (const action of ['deny', 'mute', 'hold', 'hangup']) {
+    const { make, media, chunks } = microphoneFixture();
+    const pipe = make();
+    await pipe.start();
+    for (let i = 0; i < 10; i++) pipe.ingestSamples(speech());
+    const waiting = Promise.withResolvers();
+    media.getUserMedia = () => waiting.promise;
+    const opening = pipe.selectMicrophone('headset');
+    const replacement = streamFor('headset');
+    if (action === 'deny') {
+      waiting.reject(Object.assign(new Error('denied'), { name:'NotAllowedError' }));
+      await assert.rejects(opening);
+    } else {
+      if (action === 'mute') pipe.setMuted(true);
+      if (action === 'hold') pipe.setHold(true);
+      if (action === 'hangup') await pipe.dispose();
+      waiting.resolve(replacement);
+      await opening;
+      if (action === 'hangup') assert.equal(replacement.track.stopped, 1);
+      else assert.equal(replacement.track.enabled, false);
+    }
+    assert.equal(pipe.flushSegment(), null, action);
+    assert.deepEqual(chunks, []);
+    await pipe.dispose();
+  }
+});
