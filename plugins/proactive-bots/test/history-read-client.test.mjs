@@ -40,10 +40,16 @@ test('expired or malformed history responses cannot smuggle text into the panel'
   assert.equal(ready.excerpts[2].date, '2026-10-23');
   assert.equal(ready.omitted, 2);
   assert.doesNotMatch(JSON.stringify(ready), /extra|debug|bad/);
+  const dates = result({ ...valid, excerpts: [
+    { ...chat, date: '2026-02-31' }, { ...chat, date: '2026-02-01T10:52:30.000+00:00' },
+  ] }, 2).excerpts;
+  assert.equal(dates[0].date, null);
+  assert.equal(dates[1].date, '2026-02-01T10:52:30.000+00:00');
   const old = result({ ...valid, expired: true, excerpts: [chat] }, 1);
   assert.equal(old.phase, 'expired');
   assert.equal(old.excerpts, undefined);
-  for (const patch of [{ expired: 1 }, { omitted: -1 }, { omitted: '2' }, { excerpts: null }, { excerpts: [chat, chat] }]) {
+  for (const patch of [{ expired: 1 }, { omitted: -1 }, { omitted: '2' }, { excerpts: null }, { excerpts: [chat, chat] },
+    { excerpts: [chat], omitted: 1 }]) {
     assert.throws(() => result({ ...valid, ...patch }, 1));
   }
 });

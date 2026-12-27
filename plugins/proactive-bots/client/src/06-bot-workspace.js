@@ -1007,7 +1007,7 @@
         };
       }, [hasSelectionReply]);
 
-      const jumpToMessage = (targetId, unavailableKey = 'reply.originalUnavailable') => {
+      const jumpToMessage = (targetId, unavailableKey = 'reply.originalUnavailable', moveFocus = false) => {
         const id = String(targetId ?? '');
         const streamEl = scrollRef.current;
         if (!id || !streamEl || typeof streamEl.querySelectorAll !== 'function') {
@@ -1027,6 +1027,13 @@
           return false;
         }
         const reduced = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+        if (moveFocus) {
+          // Collapsing the excerpts changes the stream height. Leave the
+          // reader on the requested message, including keyboard navigation.
+          followsLatest.current = false;
+          targetEl.tabIndex = -1;
+          targetEl.focus?.({ preventScroll: true });
+        }
         targetEl.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
         setHighlightedMsgId(id);
         clearTimeout(highlightTimerRef.current);
@@ -1277,7 +1284,7 @@
                 ? tryGuide('dots-suggestion-chip') : null,
               history ? h(DotsHistoryRead, {
                 key: bot.id + ':' + m.id, message: m, summary: history, store, t,
-                reader: historyReader, messagesById, onJump: jumpToMessage,
+                reader: historyReader, messagesById, zone, onJump: id => jumpToMessage(id, undefined, true),
               }) : null,
               h('div', { className: 'dots-msg-foot' },
                 m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,

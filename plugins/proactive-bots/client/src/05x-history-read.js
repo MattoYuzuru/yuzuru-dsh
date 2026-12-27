@@ -59,7 +59,7 @@
     function dotsHistoryResult(data, count) {
       if (data?.expired === true) return { phase: 'expired' };
       if (data?.expired !== false || !Array.isArray(data.excerpts) || data.excerpts.length > count ||
-          !Number.isInteger(data.omitted) || data.omitted < 0 || data.omitted > count) throw new Error();
+          !Number.isInteger(data.omitted) || data.omitted < 0 || data.omitted + data.excerpts.length > count) throw new Error();
       const text = value => typeof value === 'string' && value.trim() ? value : '';
       const excerpts = [];
       for (const row of data.excerpts) {
@@ -69,14 +69,15 @@
         const assistant = chat && text(row.assistant);
         const body = !chat && text(row.text);
         if (!user && !assistant && !body) continue;
-        const date = typeof row.date === 'string' && /^\d{4}-\d\d-\d\d(?:T[\d:.]+Z)?$/u.test(row.date)
-          && Number.isFinite(Date.parse(row.date)) ? row.date : null;
+        const date = typeof row.date === 'string' && /^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|\+00:00))?$/u.test(row.date)
+          && Number.isFinite(Date.parse(row.date)) && new Date(row.date).toISOString().slice(0, 10) === row.date.slice(0, 10)
+          ? row.date : null;
         excerpts.push({ kind: row.kind, user, assistant, body, date, messageId: text(row.messageId) });
       }
       return { phase: 'ready', excerpts, omitted: Math.max(data.omitted, count - excerpts.length) };
     }
 
-    function DotsHistoryRead({ store, t, message, summary, messagesById, reader, onJump }) {
+    function DotsHistoryRead({ store, t, message, summary, messagesById, reader, onJump, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const { id: messageId, botId } = message;
       const { excerpts, recent, clipped, unavailable } = summary;
@@ -159,7 +160,15 @@
         error: tr('Could not load excerpts.', 'Не удалось загрузить выдержки.'),
       };
       const line = (text, label, owner) => text && h('p', { className: 'dots-history-line' + (owner ? ' is-owner' : '') },
-        label && h('strong', null, label + '  '), h('bdi', { dir: 'auto' }, text));
+        label && h('strong', null, label + ' · '), h('bdi', { dir: 'auto' }, text));
+      const stamp = date => {
+        // A date-only note is a calendar date, never midnight in the chat's zone.
+        const timed = date.length > 10;
+        const calendar = new Date(date).toLocaleDateString(tr('en', 'ru'), {
+          day: 'numeric', month: 'short', year: 'numeric', timeZone: timed ? dotsCalendar(zone).zone : 'UTC',
+        });
+        return timed ? calendar + ' · ' + formatShortTime(date, zone) : calendar;
+      };
       const entry = (item, index) => {
         const target = item.messageId && messagesById.get(item.messageId);
         const jump = target && target.id !== messageId && target.botId === botId &&
@@ -168,10 +177,9 @@
         return h('li', { key: index },
           h('div', { className: 'dots-history-head' },
             h('span', null, kind),
-            item.date ? h('time', { dateTime: item.date }, new Date(item.date).toLocaleDateString(tr('en', 'ru'),
-              { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })) : tr('Undated', 'Без даты'),
-            jump ? h('button', { type: 'button', onClick: () => {
-              close(); trigger.current?.focus({ preventScroll: true }); onJump(target.id);
+            item.date ? h('time', { dateTime: item.date }, stamp(item.date)) : tr('Undated', 'Без даты'),
+            jump ? h('button', { type: 'button', 'aria-label': tr('Jump to message for excerpt ', 'Перейти к сообщению из выдержки ') + (index + 1), onClick: () => {
+              close(); onJump(target.id);
             } }, tr('Jump to message', 'Перейти'), h(SmallIcon, { kind: 'arrow-up', size: 12 })) : null),
           line(item.user, tr('You', 'Вы'), true), line(item.assistant, tr('Bot', 'Бот')), line(item.body));
       };
@@ -187,12 +195,15 @@
           h('div', { className: 'dots-history-counts' },
             h('span', null, tr('Search excerpts · ', 'Выдержки из поиска · ') + excerpts),
             h('span', null, tr('Recent messages · ', 'Недавние реплики · ') + recent)),
-          recent > 0 && h('p', null, tr('Recent messages may overlap with excerpts and are not listed separately.',
-            'Недавние реплики могут совпадать с выдержками и отдельно не показаны.')),
+          recent > 0 && h('p', null, excerpts ? tr('Recent messages may overlap with excerpts and are not listed separately.',
+            'Недавние реплики могут совпадать с выдержками и отдельно не показаны.')
+            : tr('Only the recent message count is shown here.', 'Здесь показано только число недавних реплик.')),
           clipped && h('p', null, tr('Some context was shortened.', 'Часть контекста сокращена.')),
           h('div', { role: 'status' },
             status[view.phase] && h('p', null, status[view.phase]),
             view.omitted > 0 && h('p', null, tr('Excerpts that could not be rechecked · ', 'Не удалось повторно сверить · ') + view.omitted)),
-          view.phase === 'error' && h('button', { type: 'button', onClick: show }, tr('Retry', 'Повторить')),
+          view.phase === 'error' && h('button', { type: 'button', onClick: () => {
+            trigger.current?.focus({ preventScroll: true }); void show();
+          } }, tr('Retry', 'Повторить')),
           view.excerpts?.length ? h('ol', null, ...view.excerpts.map(entry)) : null));
     }

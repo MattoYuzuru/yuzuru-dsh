@@ -70,6 +70,7 @@ for (const [width, language] of [[320, 'ru'], [390, 'en'], [768, 'ru'], [1440, '
     return gate.promise;
   } });
   const active = { loaded: true, loading: false, compactStudio: width < 740, rightPanelOpen: false, interfaceLanguage: language,
+    settings: { defaultTimezone: 'Europe/Moscow' },
     selectedBotId: bot.id, bots: [bot, other], botDetailsById: { [bot.id]: { manifest: bot }, [other.id]: { manifest: other } },
     chatMessagesByBot: { [bot.id]: messages, [other.id]: [{ ...answer, botId: other.id }] } };
   store.setState(active);
@@ -121,6 +122,8 @@ for (const [width, language] of [[320, 'ru'], [390, 'en'], [768, 'ru'], [1440, '
     assert.ok(panel().textContent.includes(literal));
     assert.equal(panel().querySelectorAll('li').length, 3);
     assert.equal(panel().querySelectorAll('time').length, 2);
+    assert.match(panel().querySelector('time').textContent, /01:30/);
+    assert.doesNotMatch(panel().querySelectorAll('time')[1].textContent, /\d:\d/);
     assert.equal(panel().querySelectorAll('.dots-history-head button').length, 1);
     assert.equal(panel().querySelector('img, a, input, textarea, .dots-md, [data-reply-text-body]'), null);
     assert.equal(panel().closest('[data-reply-text-body]'), null);
@@ -131,6 +134,7 @@ for (const [width, language] of [[320, 'ru'], [390, 'en'], [768, 'ru'], [1440, '
     }
     click(panel().querySelector('button'));
     assert.equal(jumped, first.id);
+    assert.equal(d.activeElement.dataset.messageId, first.id);
     assert.equal(one('.dots-composer-input').value, '');
     assert.equal(store.state.replyTargetByBot[botId], undefined);
     clean();
@@ -145,6 +149,7 @@ for (const [width, language] of [[320, 'ru'], [390, 'en'], [768, 'ru'], [1440, '
     await wait(() => panel()?.querySelector('button'));
     assert.doesNotMatch(panel().textContent, /TEST-ERROR/);
     click(panel().querySelector('button'));
+    assert.equal(d.activeElement, find('answer'));
     resolveLast({ expired: true });
     await wait(() => panel()?.textContent.includes('20'));
     assert.doesNotMatch(panel().textContent, /TEST-EXCERPT/);
