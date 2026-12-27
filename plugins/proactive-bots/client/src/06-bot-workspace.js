@@ -2343,6 +2343,8 @@
       const voiceName = manifest.voiceConfig?.voice ||
         (ttsEngineId === inheritedEngine ? snap.settings?.defaultTtsVoice : null);
       const inheritVoice = !manifest.voiceConfig?.ttsEngineId && !manifest.voiceConfig?.voice && !manifest.voiceConfig?.style;
+      const localVoiceOnly = snap.settings?.billingPolicy === 'free_only' || routing.billingPolicy === 'free_only';
+      const inheritedModel = engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine };
       const changingVoice = useRef(false);
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
       // Read the confirmed route so a rejected change never looks applied.
@@ -2532,18 +2534,20 @@
               className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
             }, runtime.stt.modelId)),
           typeof DotsVoiceDisclosure === 'function' && h(DotsVoiceDisclosure, { t, engineId: ttsEngineId }),
+          h('div', { className: 'dots-hint' }, dotsText(t, 'Choosing a voice saves it immediately for this Dot only.',
+            'Выбранный голос сразу сохранится только для этого бота.')),
           h('label', { className: 'dots-field' },
             h('span', { className: 'dots-label' }, dotsText(t, 'Speech for this Dot', 'Озвучка этого бота')),
             h('select', { className: 'dots-select', value: inheritVoice ? '' : ttsEngineId,
               disabled: busy, onChange: ev => void applyTts(ev.target.value) },
               h('option', { value: '' }, dotsText(t, 'Use general settings', 'Как в общих настройках')),
-              ...engines.map(eng => h('option', { key: eng.id, value: eng.id, disabled: eng.configured === false && eng.location !== 'browser' },
-                dotsEngineLabel(t, eng))))),
+              ...dotsEngineOptions(t, engines, inheritVoice ? '' : ttsEngineId, localVoiceOnly))),
           inheritVoice && h('div', { className: 'dots-hint' },
             inheritedEngine === 'auto' ? dotsText(t, 'Automatic · on device', 'Автоматически на устройстве')
-              : dotsEngineLabel(t, engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine })),
+              : dotsEngineLabel(t, inheritedModel, dotsVoiceRestriction(t, inheritedModel, localVoiceOnly))),
           h(DotsVoiceChoice, { store, t, engines, engineId: ttsEngineId, voice: voiceName,
-            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next),
+            busy, localOnly: localVoiceOnly, forBot: true, inherited: inheritVoice,
+            inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next),
             chooseExample:(id, name) => void applyTts(id, name) }),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },

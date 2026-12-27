@@ -25,8 +25,8 @@
 
     function DotsVoiceDisclosure({ t, engineId }) {
       return h('div', { className: 'dots-hint' }, dotsText(t,
-        'Your bot speaks using AI-generated audio. Cloud voices send the text to the provider.',
-        'Голос бота создаёт ИИ. При выборе облачного голоса текст отправляется провайдеру.'),
+        'Your bot speaks using AI-generated audio. Cloud voices send text to the provider during a call.',
+        'Голос бота создаёт ИИ. При использовании облачного голоса в звонке текст отправляется провайдеру.'),
         engineId === 'openai-gpt-realtime-2.1-mini' ? dotsText(t,
           ' Realtime may rephrase the text. Check the original for exact wording.',
           ' Realtime может перефразировать текст. Если важна точность, сверьтесь с оригиналом.') : null);
@@ -302,6 +302,9 @@
       const quiet = draft.quietHoursEnabled !== false;
       const busy = saving || resetting || changingVisibility;
       const tts = draft.defaultTtsEngineId || 'browser-webspeech';
+      const localOnly = draft.billingPolicy === 'free_only';
+      const voicePending = draft.defaultTtsEngineId !== snap.settings.defaultTtsEngineId ||
+        draft.defaultTtsVoice !== snap.settings.defaultTtsVoice;
 
       return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
         h(DotsSettingsSearch, { t, active, choose, quiet }),
@@ -372,16 +375,15 @@
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
           section('voice', 'settings.voiceSection',
             h(DotsVoiceDisclosure, { t, engineId: tts }),
+            h('div', { className: 'dots-hint' }, dotsText(t, 'Save to change the default for new calls. A voice set in a Dot’s profile takes precedence.',
+              'Сохраните выбор для новых звонков. Если у бота есть свой голос в профиле, он останется прежним.')),
             select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId, defaultTtsVoice: '' }), [
               h('option', { key: 'auto', value: 'auto' }, dotsText(t, 'Choose on this device', 'Подобрать на устройстве')),
-              engines.some(engine => engine.id === tts) || tts === 'auto' ? null : h('option', { key: tts, value: tts }, tts),
-              ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
+              ...dotsEngineOptions(t, engines, tts, localOnly),
             ]),
             active === 'voice' && h(DotsVoiceChoice, { store, t, engines, engineId: tts, voice: draft.defaultTtsVoice,
-              busy, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }),
+              busy, localOnly, pending: voicePending, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }),
               chooseExample: (defaultTtsEngineId, defaultTtsVoice) => change({ defaultTtsEngineId, defaultTtsVoice }) }),
-            h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
-              'Если в профиле бота выбран свой голос, он останется прежним.')),
             typeof CallMicrophonePreference === 'function'
               ? h('div', { 'data-dots-setting': 'microphone' }, h(CallMicrophonePreference, { t })) : null,
             toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),

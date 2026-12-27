@@ -21,7 +21,8 @@
       }
     }
 
-    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, chooseExample, busy, inCall }) {
+    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, chooseExample, busy, inCall,
+      localOnly, forBot, inherited, pending }) {
       const say = (a, b) => dotsText(t, a, b);
       const engine = engines.find(e => e.id === engineId);
       const language = detectLocaleLang(t);
@@ -105,15 +106,22 @@
         }
       };
       const label = name => voiceOptionLabel(t, name);
-      const choices = browser ? ['system-default', ...installed] : (engine?.voices ?? []);
+      const choices = browser ? ['system-default', ...installed] : Array.isArray(engine?.voices) ? engine.voices : [];
       const current = voice || engine?.defaultVoice || choices[0];
       const selected = examples.find(item => item.engineId === engineId && item.voice === current);
-      const needsSilero = !inCall && (browser || engineId === 'auto' || engineId === 'local-silero-v5') &&
-        engines.some(e => e.id === 'local-silero-v5' && e.configured === false);
+      const blocked = engine && dotsVoiceRestriction(t, engine, localOnly);
+      const samples = examples.map(item => {
+        const model = engines.find(e => e.id === item.engineId);
+        return { item, model, reason: dotsVoiceRestriction(t, model, localOnly, item.voice) };
+      }).sort((a, b) => Number(!!a.reason) - Number(!!b.reason));
+      const selection = pending ? say('Save to apply', 'После сохранения')
+        : inherited ? say('General setting', 'Общий голос') : say('Selected', 'Выбран');
+      const needsSilero = !inCall && engines.some(e => e.id === 'local-silero-v5' && e.configured === false);
       const playButton = (item, compact = false) => {
         const isPlaying = playing === item.id;
-        const action = isPlaying ? say('Stop', 'Стоп') : say('Listen', 'Послушать');
-        const title = action + (compact ? say(' sample', ' образец') : '') + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
+        const action = isPlaying ? say('Stop', 'Стоп') : say('Play sample', 'Послушать образец');
+        const model = engines.find(e => e.id === item.engineId);
+        const title = action + ' · ' + label(item.voice) + ' · ' + (model?.label || model?.name || item.engineId);
         return h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-example-play',
           onClick: () => void play(item), 'aria-label': title, title, 'aria-pressed': isPlaying, disabled: !!inCall },
           h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'currentColor' },
@@ -129,7 +137,7 @@
           ? h('div', { className: 'dots-voice-row' },
               h('label', { className: 'dots-field' },
                 h('span', { className: 'dots-label' }, say('Voice', 'Голос')),
-                h('select', { className: 'dots-select', value: current, disabled: !!busy,
+                h('select', { className: 'dots-select', value: current, disabled: !!busy || !!blocked,
                   onChange: ev => changeVoice(ev.target.value) },
                   !choices.includes(current) && h('option', { value: current, disabled: true }, label(current) + ' · ' + t('panel.ttsNotReady')),
                   ...choices.map(v => h('option', { key: v, value: v }, label(v))))),
@@ -163,20 +171,21 @@
           onToggle: ev => { if (!ev.currentTarget.open) stop(); } },
           h('summary', null, say('Compare voices', 'Сравнить голоса')),
           h('div', { className: 'dots-details-body' },
-            h('div', { className: 'dots-hint' }, say('Same line in Russian. Recordings play locally and do not change your selection.',
-              'Одна фраза на русском. Записи воспроизводятся на устройстве. Ваш выбор не изменится.')),
-            ...examples.map(item => {
-              const model = engines.find(e => e.id === item.engineId);
-              const name = String(model?.label || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
-              const canChoose = chooseExample && model?.configured === true && model?.ramCheck?.allowed !== false &&
-                model.voices?.includes(item.voice);
-              const caption = model?.location === 'cloud' ? say('Cloud', 'Облако') : say('On device', 'На устройстве');
+            h('div', { className: 'dots-hint' }, say('Samples play on this device without changing any settings.',
+              'Образцы звучат на этом устройстве. Прослушивание не меняет настройки.')),
+            ...samples.map(({ item, model, reason }) => {
+              const name = String(model?.label || model?.name || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
+              const caption = dotsVoiceLocation(model) === 'cloud' ? say('Cloud', 'Облако') : say('On device', 'На устройстве');
+              const choose = forBot ? say('Choose for this Dot', 'Выбрать для этого бота')
+                : say('Choose as default', 'Выбрать по умолчанию');
               return h('div', { key: item.id, className: 'dots-voice-sample' }, playButton(item, true),
                 h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' },
                   name + (model ? ' · ' + caption : ''))),
-                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран'))
-                  : canChoose ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-voice-pick',
-                      disabled:!!busy, 'aria-label':say('Choose', 'Выбрать') + ' · ' + label(item.voice) + ' · ' + name,
+                reason ? h('span', { className: 'dots-hint dots-voice-limit' },
+                    say('Sample only · ', 'Только образец · ') + reason.toLowerCase())
+                  : selected === item ? h('span', { className: 'dots-voice-chosen' }, selection)
+                  : chooseExample ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-voice-pick',
+                      disabled:!!busy, 'aria-label':choose + ' · ' + label(item.voice) + ' · ' + name, title: choose,
                       onClick:() => { stop(); chooseExample(item.engineId, item.voice); } }, say('Choose', 'Выбрать'))
                   : null);
             }))) : null,

@@ -226,15 +226,46 @@
       return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd, hiddenHeading });
     }
 
-    function dotsEngineLabel(t, engine) {
-      const browser = engine.location === 'browser' || engine.id === 'browser-webspeech';
+    function dotsVoiceLocation(engine) {
+      if (engine?.id === 'browser-webspeech') return 'browser';
+      return engine?.location || engine?.group || (engine?.id?.startsWith('local-') ? 'local' : 'cloud');
+    }
+
+    // The fallback catalog lists supported models, not their installation state.
+    // A bundled recording can exist even if no live voice is available.
+    function dotsVoiceRestriction(t, engine, localOnly, voice) {
+      if (!engine) return dotsText(t, 'Voice unavailable', 'Голос недоступен');
+      const location = dotsVoiceLocation(engine);
+      if (location === 'browser') return '';
+      if (localOnly && location === 'cloud') return dotsText(t, 'Cloud voices are off', 'Облачные голоса отключены');
+      if (engine.configured === false) return t('panel.ttsNotReady');
+      if (engine.ramCheck?.allowed === false) return dotsText(t, 'Not enough memory', 'Не хватает памяти');
+      if (engine.available === false) return dotsText(t, 'Temporarily unavailable', 'Сейчас недоступен');
+      if (engine.configured !== true && engine.available !== true) return dotsText(t, 'Availability unknown', 'Доступность не подтверждена');
+      if (voice && !(Array.isArray(engine.voices) && engine.voices.includes(voice))) {
+        return dotsText(t, 'Voice unavailable', 'Голос недоступен');
+      }
+      return '';
+    }
+
+    function dotsEngineOptions(t, engines, current, localOnly) {
+      const options = engines.map(engine => ({ engine, reason: dotsVoiceRestriction(t, engine, localOnly) }));
+      if (current && current !== 'auto' && !engines.some(e => e.id === current)) {
+        options.push({ engine: { id: current }, reason: dotsVoiceRestriction(t, { id: current }, localOnly) });
+      }
+      return options.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ engine, reason }) =>
+        h('option', { key: engine.id, value: engine.id, disabled: !!reason }, dotsEngineLabel(t, engine, reason)));
+    }
+
+    function dotsEngineLabel(t, engine, reason) {
+      const browser = dotsVoiceLocation(engine) === 'browser';
       const name = engine.id === 'openai-gpt-4o-mini-tts'
         ? dotsText(t, 'OpenAI gpt-4o-mini-tts · legacy, retires Jan 6, 2027', 'OpenAI gpt-4o-mini-tts · устарел, отключение 6 января 2027')
         : browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
         .replace('(Local ', '(').replace('Russian CPU', 'RU CPU');
-      if (engine.configured === false && !browser) return `${name} · ${t('panel.ttsNotReady')}`;
+      if (reason) return `${name} · ${reason}`;
       if (browser) return name;
-      const location = engine.location === 'local' ? t('settings.voiceLocal') : t('settings.voiceCloud');
+      const location = dotsVoiceLocation(engine) === 'local' ? t('settings.voiceLocal') : t('settings.voiceCloud');
       return `${name} · ${location}`;
     }
 
