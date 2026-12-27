@@ -543,6 +543,14 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
 
   try {
     await features.prepare();
+    // The ATC is seeded from persisted settings. Keep its pause in sync on
+    // both owner HTTP and slash-command paths, including after a cold start.
+    // Read the live flag, since pause and resume can finish out of order.
+    const syncPause = () => { attentionState.globalPaused = killSwitch.isGlobalPaused(); };
+    if (eventBus.subscribeTopic && killSwitch.isGlobalPaused) {
+      disposers.push(eventBus.subscribeTopic('kill_switch/global', syncPause));
+      disposers.push(eventBus.subscribeTopic('kill_switch/resumed', syncPause));
+    }
     disposers.push(http.register(ctx));
     disposers.push(voiceCall.register(ctx));
     disposers.push(registerPrimeTools(ctx, services));

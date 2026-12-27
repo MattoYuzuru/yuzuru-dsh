@@ -29,7 +29,7 @@
       const open = useMemo(() => (snap.missions || []).filter(m => m.assignment?.activatedAt &&
         !m.assignment.pauseUntil && !m.assignment.inFlight &&
         ['active', 'waiting_approval', 'waiting_local_bridge', 'waiting_external', 'stalled'].includes(m.status)), [snap.missions]);
-      const enabled = Boolean(snap.loaded && open.length && !snap.globalPaused && !snap.settings?.globalPaused &&
+      const enabled = Boolean(snap.loaded && open.length && !snap.globalPaused &&
         snap.settings?.dotsEnabled !== false && !snap.newBotModalOpen && !snap.call?.active && snap.activeView !== 'today' &&
         (['bot', 'settings'].includes(snap.activeView) || (snap.rightPanelOpen && snap.rightPanelMode === 'chats')));
       const stamp = useMemo(() => JSON.stringify([store.generation, snap.initiativeRevision, snap.settings?.revision, snap.pausedBots,

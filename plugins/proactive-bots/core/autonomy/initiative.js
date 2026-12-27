@@ -75,6 +75,13 @@ export function createInitiative(services = {}, overrides = {}) {
   let epoch = 0;
   let unsubscribe;
   const drafts = new Map();
+  async function settingsForAlerts() {
+    // Keep live pause and policy fields authoritative, but honour the
+    // runtime's env/host timezone overlay without persisting it.
+    const stored = await repository.getSettings();
+    if (!services.timezoneOverridden || !services.getEffectiveSettings) return stored;
+    return { ...stored, defaultTimezone: (await services.getEffectiveSettings()).defaultTimezone };
+  }
   const paused = (bot, settings) => Boolean(settings?.globalPaused || settings?.dotsEnabled === false
     || killSwitch?.isGlobalPaused?.() || killSwitch?.isBotPaused?.(bot.id)
     || killSwitch?.isGlobalKilled?.() || killSwitch?.isPaused?.(bot.id)
@@ -147,7 +154,8 @@ export function createInitiative(services = {}, overrides = {}) {
       return { enabled: false };
     }
     const [bots, settings] = await Promise.all([botId && alertRequest && repository.getBot
-      ? repository.getBot(botId).then(b => b ? [b] : []) : repository.listBots(), repository.getSettings?.()]);
+      ? repository.getBot(botId).then(b => b ? [b] : []) : repository.listBots(),
+    alertRequest ? settingsForAlerts() : repository.getSettings?.()]);
     live();
     const selected = bots.filter(b => b.status !== 'archived' && (!botId || b.id === botId));
     if (botId && selected.length !== 1) throw new ValidationError('Unknown Dot');
@@ -165,7 +173,7 @@ export function createInitiative(services = {}, overrides = {}) {
     // scan. An opt-out, pause or completed step must win a racing claim.
     if (writing && alertRequest) {
       const [current, config, latest] = await Promise.all([
-        repository.getBot(botId), repository.getSettings(), repository.getMission(body.missionId),
+        repository.getBot(botId), settingsForAlerts(), repository.getMission(body.missionId),
       ]);
       live();
       if (!current || current.revision !== selected[0].revision || botKey(current) !== botKey(selected[0])
