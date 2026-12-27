@@ -86,8 +86,9 @@ Research-stage workers (`toolProfile: "research"`, preset `factory-research`) ge
 
 All integrations below are detected at runtime and degrade gracefully when absent:
 
-- **Agent Hub (`@local/dsh-agent-hub`)** — optional. When its loader entry/id is present, external CLI/ACP providers (Codex, Claude Code, ACP, cli-exec, OpenAI-compatible) are added to the catalog; without it, only `ctx.llm`, `ctx.subagents`, and DSH-native providers are used.
-- **Session Cost (`@yuzuru/dsh-session-cost`)** — optional. If the native session projection `yuzuruSessionCost` is present, its USD figures are used; otherwise native `tokenUsage` works and USD cost is marked incomplete/null.
+- **Agent Hub (`@local/dsh-agent-hub`)** — optional. When `ctx.localAgentHub` is present, external CLI/ACP providers (Codex, Claude Code, ACP, cli-exec, OpenAI-compatible) are added to the catalog without snooping private loader state; without it, only `ctx.llm`, `ctx.subagents`, and DSH-native providers are used.
+- **MCP Router (`@local/dsh-mcp-router`)** — optional. When `ctx.localMcpScope` is available, `factory-research` workers bind explicit per-agent MCP policies (`setAgentPolicy` / `runWithPolicy` / `evaluateToolExecution`) and discover upstream servers cleanly.
+- **Session Cost (`@yuzuru/dsh-session-cost`)** — optional. If `ctx.modelPricing` or the native session projection `yuzuruSessionCost` is present, its USD figures and rates are used; otherwise native `tokenUsage` works and USD cost is marked incomplete/null.
 - **Model Quota (`@local/dsh-model-quota`)** — optional. If `ctx.localModelQuota` is available, quota snapshots and refresh participate in routing and dashboards; otherwise routing stays benchmark-based.
 - **Workflow resolvers** — optional `skills`, `connection`, `systemPrompt`, `commands`, `sessionController`, `agents`, `sessions`, `sessionTitle`, `workingDirectory`, `localModelQuota` services are bound only when present.
 - **No direct outbound network code** — plugin code itself performs no HTTP requests; model calls go through `ctx.llm`, and quota refresh only calls the optional host service.
@@ -138,7 +139,7 @@ npm run check
 npm test
 ```
 
-Expected on a clean checkout: both commands exit `0`; the test suite is pure Node (temporary directories only, no network or live profile access). The packed npm tarball includes runtime files, documentation, client sources, the build script, and tests, so `npm run check`, `npm test`, and `npm run build:client` work from both the git checkout and an unpacked tarball. To verify the browser bundle is in sync after changing `client/src/*` or `locale/*.json`:
+Expected on a clean checkout: both commands exit `0`; the test suite is pure Node (temporary directories only, no network or live profile access). The packed npm tarball includes runtime files and documentation (`index.js`, `client.js`, `isolate-tools.js`, `core/`, `cordis.patch.yml`, `locale/`, `icon.svg`, `README*`), while `client/src/*`, `scripts/`, and `test/` live in the git checkout. To verify the browser bundle is in sync after changing `client/src/*` or `locale/*.json`:
 
 ```bash
 npm run build:client

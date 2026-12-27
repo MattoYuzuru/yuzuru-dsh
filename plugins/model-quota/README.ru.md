@@ -6,12 +6,12 @@
 
 ## Архитектура
 
-1. **Независимый от провайдеров конвейер обнаружения (`core/discovery.js`)**: находит настроенные маршруты через `ctx.llm.listConfigurableProviders()`, `ctx.llm.listProviders()`, топологию учётных данных без секретов (`ctx.credentials.listRecords()`), `@deepseek-ai/dsh-llm-pi-ai` (строки и в форме словаря, и в форме `@deepseek-ai/dsh-llm-pi-ai/provider`), `@local/dsh-agent-hub`, `@deepseek-ai/dsh-llm-deepseek-api-key` и внешние колбэки `registerDiscoverySource(fn)`.
+1. **Независимый от провайдеров конвейер обнаружения (`core/discovery.js`)**: находит настроенные маршруты через `ctx.llm.listConfigurableProviders()`, `ctx.llm.listProviders()`, топологию учётных данных без секретов (`ctx.credentials.listRecords()`), публичный read-only `ctx.localAgentHub.listProviders()`, `@deepseek-ai/dsh-llm-pi-ai` (строки и в форме словаря, и в форме `@deepseek-ai/dsh-llm-pi-ai/provider`), `@deepseek-ai/dsh-llm-deepseek-api-key` и внешние колбэки `registerDiscoverySource(fn)`.
 2. **Самоописываемый динамический реестр (`core/registry.js`, `core/providers/registry.js`)**: каждый адаптер инкапсулирует собственный `match(descriptor)` с оценкой уверенности, `cacheKey(target)`, `shortLabel`, хуки инвалидации учётных данных и сериализатор проекции для дискового кэша. Сторонние плагины могут динамически регистрировать новые адаптеры во время работы через `localModelQuota.registerAdapter(adapter)`.
 3. **Событийные обновления и колбэки (`core/stream-observer.js`, `index.js`)**:
-   - **Upstream → Host**: наблюдатель waterfall `llm/stream` только для чтения запускает отложенное (с дебаунсом) обновление лимитов после хода, отслеживает расход токенов/USD в `UsageLedger` и немедленно показывает оповещения `429 RATE_LIMIT` / `QUOTA_EXCEEDED`. Пробуждения на границе сброса обновляют окна сразу после `nextResetTime`.
+   - **Upstream → Host**: наблюдатель waterfall `llm/stream` только для чтения запускает отложенное (с дебаунсом) обновление лимитов после хода, отслеживает расход токенов/USD (включая `reasoningTokens` через необязательный `ctx.modelPricing`) в `UsageLedger` и немедленно показывает оповещения `429 RATE_LIMIT` / `QUOTA_EXCEEDED`. Пробуждения на границе сброса обновляют окна сразу после `nextResetTime`.
    - **Host → соседние плагины**: `localModelQuota.subscribe(cb)`, `registerAdapter(adapter)`, `registerDiscoverySource(fn)`, `reportTelemetry(providerId, data)`, `setBudget(providerId, spec)` и `listAdapters()`.
-   - **Host → браузер**: живой SSE-поток (`GET /api/model-quota?stream=1`) с автоматическим переподключением и резервным опросом раз в 60 с.
+   - **Host → браузер**: живой поток DSH Remote (`localModelQuotaStream/follow`) с автоматическим переподключением и резервным опросом только при отключении потока.
 
 ## Поддерживаемые провайдеры (определяются автоматически)
 

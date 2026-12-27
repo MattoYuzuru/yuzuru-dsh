@@ -16,6 +16,7 @@
 - Учитываются все модели, использованные в журнале; смена выбранной модели не переоценивает прошлые запросы по её тарифу.
 - Сохранённая промежуточная попытка заменяется её окончательным usage без двойного счёта; повторный запрос после `llm/retry-started` тарифицируется отдельно.
 - Одиночный сетевой сбой внутри стрима (`assistant/attempt` с `finish: error` без usage), за которым последовал `llm/retry-started` и успешный ответ, фиксируется отдельно в `issues.retriedErrorAttempts` и **не отравляет** итоговую сумму в `incomplete: true`. Если ретрай не восстановился или ход был прерван пользователем (`interrupted: true`), указывается конкретная причина.
+- Токены рассуждений, передаваемые отдельно от `outputTokens` (например `reasoningTokens` в Gemini и Antigravity ACP), учитываются по ставке output, чтобы thinking-ходы не занижались.
 - Порог длинного контекста выбирается **для каждого запроса**, включая чтение и запись кэша.
 - Экономия от кэша считается по каждому тарифному диапазону: `cacheReadTokens × (inputRate − cacheReadRate) / 1e6`.
 - Счётчики не зависят от пагинации, сворачивания истории и compaction; состояние восстанавливается из журнала после перезапуска.
@@ -31,6 +32,7 @@
   - `deepseek-official/*`, `deepseek-account/*` (включая `deepseek-flash`, `deepseek-v4-pro`, `deepseek-chat`, `deepseek-reasoner`);
   - `zai-54/*` (включая `glm-5.4` по справочной ставке `zai/glm-5.3`; пользовательский override всегда имеет приоритет);
   - `codex/*` и `openai-codex/*` (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra` и др. — API-эквивалент);
+  - `google/*` (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`), `venice/*` (с нормализацией суффиксов `:param`), `deepseek/deepseek-v4.1-flash` и `qwen-token-plan-individual/auto`;
   - `antigravity/*` (`claude-opus-5-5`, `claude-sonnet-5-5`, `gemini-4-neon`, `gemini-pro-orchestrator-*` — API-эквивалент базовых тарифов Anthropic/Google);
   - `qwen-token-plan-individual/*`, `qwen-token-plan/*`, `qwen-token-plan-cn/*` (`qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus` и др. — API-эквивалент Alibaba/Qwen, включая `cacheWrite`);
   - `claude-code/*` (`opus`, `sonnet`, `haiku` и точные модели `claude-*`).
@@ -38,7 +40,8 @@
 
 ## Установка и совместимость
 
-- Совместимость: DeepSeek Harness `^0.3.0-rc.1`, Node.js `>=22.19.0`.
+- Совместимость: DeepSeek Harness `^0.3.0-rc.1`, Node.js `>=22.19.0`. Пакеты хоста (`zod`, `@deepseek-ai/schemastery`) вынесены в необязательные `peerDependencies`, поэтому `npm run check` и `npm test` проходят автономно без `npm install`.
+- Предоставляет необязательный read-only Cordis-сервис `ctx.modelPricing` (`resolve`, `priceUsage`), чтобы соседние плагины (`@local/dsh-model-quota`, `@local/dsh-agent-factory`) использовали единый источник тарифов и корректно деградировали при его отсутствии.
 - Полная обратная совместимость контракта проекции `'yuzuruSessionCost'` с `@local/dsh-agent-factory` (`inheritedEventCount`, `own`, `knownUsd`, `totalUsd`, `perRoute`).
 - Никаких запросов к моделям, записи в журнал разговора, чтения credentials или отправки данных наружу плагин не делает.
 

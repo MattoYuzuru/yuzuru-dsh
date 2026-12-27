@@ -6,12 +6,12 @@ A provider-agnostic, event-driven DeepSeek Harness bundle (package version `0.5.
 
 ## Architecture
 
-1. **Agnostic Discovery Pipeline (`core/discovery.js`)**: Discovers configured routes across `ctx.llm.listConfigurableProviders()`, `ctx.llm.listProviders()`, non-secret credential topology (`ctx.credentials.listRecords()`), `@deepseek-ai/dsh-llm-pi-ai` (both dict and `@deepseek-ai/dsh-llm-pi-ai/provider` rows), `@local/dsh-agent-hub`, `@deepseek-ai/dsh-llm-deepseek-api-key`, and external `registerDiscoverySource(fn)` callbacks.
+1. **Agnostic Discovery Pipeline (`core/discovery.js`)**: Discovers configured routes across `ctx.llm.listConfigurableProviders()`, `ctx.llm.listProviders()`, non-secret credential topology (`ctx.credentials.listRecords()`), read-only `ctx.localAgentHub.listProviders()`, `@deepseek-ai/dsh-llm-pi-ai` (both dict and `@deepseek-ai/dsh-llm-pi-ai/provider` rows), `@deepseek-ai/dsh-llm-deepseek-api-key`, and external `registerDiscoverySource(fn)` callbacks.
 2. **Self-Describing Dynamic Registry (`core/registry.js`, `core/providers/registry.js`)**: Every adapter encapsulates its own confidence-scored `match(descriptor)`, `cacheKey(target)`, `shortLabel`, credential invalidation hooks, and disk-cache projection serializer. Third-party plugins can register new adapters dynamically at runtime via `localModelQuota.registerAdapter(adapter)`.
 3. **Event-Driven Updates & Callbacks (`core/stream-observer.js`, `index.js`)**:
-   - **Upstream → Host**: Read-only `llm/stream` waterfall observer triggers debounced post-turn quota refreshes, tracks token/USD spend in `UsageLedger`, and surfaces `429 RATE_LIMIT` / `QUOTA_EXCEEDED` alerts immediately. Reset-boundary wakeups refresh windows right after `nextResetTime`.
+   - **Upstream → Host**: Read-only `llm/stream` waterfall observer triggers debounced post-turn quota refreshes, tracks token/USD spend (including `reasoningTokens` via optional `ctx.modelPricing`) in `UsageLedger`, and surfaces `429 RATE_LIMIT` / `QUOTA_EXCEEDED` alerts immediately. Reset-boundary wakeups refresh windows right after `nextResetTime`.
    - **Host → Sibling Plugins**: `localModelQuota.subscribe(cb)`, `registerAdapter(adapter)`, `registerDiscoverySource(fn)`, `reportTelemetry(providerId, data)`, `setBudget(providerId, spec)`, and `listAdapters()`.
-   - **Host → Browser**: Live SSE push stream (`GET /api/model-quota?stream=1`) with automatic reconnect and 60s fallback polling.
+   - **Host → Browser**: Live DSH Remote stream (`localModelQuotaStream/follow`) with automatic reconnect and fallback polling only when the stream is disconnected.
 
 ## Supported Providers (Auto-Discovered)
 

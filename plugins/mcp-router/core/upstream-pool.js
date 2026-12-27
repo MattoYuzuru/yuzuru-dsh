@@ -5,7 +5,7 @@
  *  - `stdio`: newline-delimited JSON-RPC 2.0 over spawned child processes (no shell)
  *  - `streamable-http`: HTTP POST JSON-RPC with `Accept: application/json, text/event-stream`,
  *    parsing both JSON and streaming SSE bodies, tracking `Mcp-Session-Id`, resolving safe
- *    `headersCommand` via `execFileSync`, and auto-reinitializing on HTTP 404 / session-expired.
+ *    `headersCommand` via async `execFile`, and auto-reinitializing on HTTP 404 / session-expired.
  *
  * Includes single-flight connection deduplication, background `prewarm()`,
  * 10-minute idle reaper for stdio children (never reaping in-flight calls),

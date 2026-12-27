@@ -180,7 +180,7 @@ export function createClientPlugin(require, dictionaries, { VoiceCapture, toBase
       });
       const inject = () => ({ api });
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'local-voice-whisper.field', order: 95, locale: NS, inject }, FieldOverlay));
-      ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({ name: 'conversation.input.activity', locale: NS, inject }, VoiceActivity));
+      ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({ name: 'conversation.input.activity', id: 'local-voice-whisper.activity', locale: NS, inject }, VoiceActivity));
       ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({ name: 'sidebar.session.row.trailing', id: 'local-voice-whisper.recording', order: -20, locale: NS, inject }, RecordingMark));
       for (const key of [PACKAGE, '@deepseek-ai/dsh-experimental-voice-input-bundle']) ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key, locale: NS, inject }, LazySettings));
     }

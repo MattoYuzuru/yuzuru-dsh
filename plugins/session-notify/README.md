@@ -2,7 +2,7 @@ English | [Русский](README.ru.md)
 
 # Chat notifications
 
-Shows a notification when a background turn finishes, fails, or waits for your answer or approval. Clicking a notification opens that chat and focuses DeepSeek Harness; native window focus and bundled sound playback use macOS helpers (`open` and `afplay`) and degrade gracefully on other OSes.
+Shows a notification when a background turn finishes, fails, or waits for your answer or approval. Clicking a notification opens that chat and focuses DeepSeek Harness; native window focus and local sound playback use macOS helpers (`open` and `afplay`), while remote Web browsers and non-macOS platforms fall back cleanly to browser `<audio>` served via `/api/session-notify/sounds/:id`. Notifications stay active even if the sound catalog fails to load (with bounded exponential retry backoff), and `npm run check && npm test` pass standalone without Host packages.
 
 ## Where to configure
 

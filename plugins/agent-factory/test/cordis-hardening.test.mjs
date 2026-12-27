@@ -204,16 +204,22 @@ test('ctx.localMcpScope wiring: router meta-tools, policy binding, tool guard, d
     localMcpScope: execScope,
     get: key => (key === 'subagents' ? subagents : key === 'localMcpScope' ? execScope : null),
   });
-  const res = await exec.invoke({
-    parent: { id: 'parent-1' },
-    cwd: process.cwd(),
-    label: 'n1',
-    role: 'researcher',
-    toolProfile: 'workspace-write',
-    route: { provider: 'ext', model: 'm1', transport: 'external-subagent' },
-    prompt: 'check github',
-    mcpServers: ['github'],
-  });
+  const execTmp = await mkdtemp(join(tmpdir(), 'af-hardening-ext-'));
+  let res;
+  try {
+    res = await exec.invoke({
+      parent: { id: 'parent-1' },
+      cwd: execTmp,
+      label: 'n1',
+      role: 'researcher',
+      toolProfile: 'workspace-write',
+      route: { provider: 'ext', model: 'm1', transport: 'external-subagent' },
+      prompt: 'check github',
+      mcpServers: ['github'],
+    });
+  } finally {
+    await rm(execTmp, { recursive: true, force: true });
+  }
   assert.equal(res.ok, true);
   assert.equal(runWithPolicyCalls.length, 1);
   assert.deepEqual(runWithPolicyCalls[0].allowServers, ['github']);
@@ -272,17 +278,23 @@ test('ctx.localMcpScope wiring: router meta-tools, policy binding, tool guard, d
     localMcpScope: roScope,
     get: key => (key === 'subagents' ? roSubagents : key === 'localMcpScope' ? roScope : null),
   });
-  const roRes = await roExec.invoke({
-    parent: { id: 'parent-1' },
-    cwd: process.cwd(),
-    label: 'critic-ro',
-    role: 'critic',
-    toolProfile: 'read-only',
-    route: { provider: 'p', model: 'm', transport: 'native-spawn' },
-    prompt: 'review safely',
-    mcpServers: ['github'],
-    toolPolicy: { servers: ['github'], blockMcp: false },
-  });
+  const roTmp = await mkdtemp(join(tmpdir(), 'af-hardening-ro-'));
+  let roRes;
+  try {
+    roRes = await roExec.invoke({
+      parent: { id: 'parent-1' },
+      cwd: roTmp,
+      label: 'critic-ro',
+      role: 'critic',
+      toolProfile: 'read-only',
+      route: { provider: 'p', model: 'm', transport: 'native-spawn' },
+      prompt: 'review safely',
+      mcpServers: ['github'],
+      toolPolicy: { servers: ['github'], blockMcp: false },
+    });
+  } finally {
+    await rm(roTmp, { recursive: true, force: true });
+  }
   assert.equal(roRes.ok, true);
   assert.equal(roRunWithPolicyCalls.length, 1);
   assert.deepEqual(roRunWithPolicyCalls[0], { allowServers: [], denyServers: [], mode: 'read-only' });

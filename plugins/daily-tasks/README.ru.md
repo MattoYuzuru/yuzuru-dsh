@@ -39,7 +39,9 @@
 ```text
 daily-tasks/
 ├── index.js                         # Host entry (Cordis 4.2 lifecycle, sync-first dispose)
-├── client.js                        # Browser UI (5 поверхностей + DailyTasksStore + DSH Remote)
+├── client/src/                      # Модульные исходники UI (редактируйте здесь и запускайте `npm run build:client`)
+├── client.js                        # Собранный браузерный бандл (5 поверхностей + DailyTasksStore + DSH Remote)
+├── scripts/build-client.mjs         # Детерминированная сборка клиента + проверка паритета локалей EN/RU
 ├── cordis.patch.yml                 # Подключение бандла и дефолтная конфигурация
 ├── package.json                     # DSH manifest v1
 ├── icon.svg

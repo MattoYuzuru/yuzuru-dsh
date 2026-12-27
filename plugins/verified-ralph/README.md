@@ -24,6 +24,8 @@ In version 0.5.2, the plugin registers its tool via `ctx.tools.include()` with p
 - **Extended check auto-detection and protection against "empty green":**
   - `detectWorkspaceChecks()` detects `pnpm`/`yarn`/`bun`/`npm` (including monorepo subpackages), Python (`.venv/bin/pytest`, `uv`, `poetry`, `pytest`), `cargo`, `go`, `swift`, `gradlew`/`gradle`, `mvnw`/`mvn`, and `Makefile`.
   - With `requireAcceptanceChecks: true` (default), the controller does not accept `verified-complete` on `Git whitespace` alone without real tests (unless the caller explicitly passes `allowWhitespaceOnly: true`).
+  - `isolate-tools.js` enforces `tools.names(agent).restrictable`, installs a monotonic `tools.guard` blocking `cua_*` / `cua_run_code`, and binds optional `ctx.localMcpScope` policies when `@local/dsh-mcp-router` is installed.
+  - Host Git invocations neutralize repository-local `.git/config` hooks, fsmonitor, diff/merge/filter drivers, and credential helpers; check auto-detection guards against FIFO/special-file hangs; and rollback validates canonical paths before removal.
   - `verified_ralph` is not offered in non-Git directories, and the reviewer now receives project instructions from `AGENTS.md`/`CLAUDE.md` via `@deepseek-ai/dsh-agent-instructions`.
 - **Full Settings UI and readable tool output:**
   - **Plugins → Verified Ralph** exposes all 18 settings (budgets, provider/model/effort overrides with pair validation, and worktree and security policy toggles).

@@ -24,6 +24,8 @@
 - **Расширенный авто-детект проверок и защита от «пустой зелёной»:**
   - `detectWorkspaceChecks()` определяет `pnpm`/`yarn`/`bun`/`npm` (включая подпакеты монорепозиториев), Python (`.venv/bin/pytest`, `uv`, `poetry`, `pytest`), `cargo`, `go`, `swift`, `gradlew`/`gradle`, `mvnw`/`mvn` и `Makefile`.
   - При `requireAcceptanceChecks: true` (по умолчанию) контроллер не засчитывает `verified-complete` по одному `Git whitespace` без реальных тестов (если вызывающий явно не передал `allowWhitespaceOnly: true`).
+  - `isolate-tools.js` применяет фильтр `tools.names(agent).restrictable`, ставит монотонный `tools.guard` против `cua_*` / `cua_run_code` и при наличии `@local/dsh-mcp-router` привязывает политики `ctx.localMcpScope`.
+  - Хостовые вызовы Git нейтрализуют локальные `.git/config` хуки, fsmonitor, драйверы diff/merge/filter и credential-помощники; авто-детект проверок защищён от зависания на FIFO/специальных файлах, а откат проверяет канонические пути перед удалением.
   - `verified_ralph` не предлагается в директориях вне Git, а ревьюер теперь получает проектные инструкции `AGENTS.md`/`CLAUDE.md` через `@deepseek-ai/dsh-agent-instructions`.
 - **Полный Settings UI и читаемый вывод инструмента:**
   - В **Plugins → Verified Ralph** доступны все 18 настроек (бюджеты, переопределения провайдера/модели/effort с валидацией пар, переключатели политик worktree и безопасности).

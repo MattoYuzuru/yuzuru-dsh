@@ -504,12 +504,12 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     disposers.push(() => watcher.close())
   }
 
-  function readControlMetadata() {
+  async function readControlMetadata() {
     if (overrides.controlEndpoint && typeof overrides.controlEndpoint === 'object') {
       return overrides.controlEndpoint
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(controlFile, 'utf8'))
+      const parsed = JSON.parse(await fs.promises.readFile(controlFile, 'utf8'))
       if (parsed && typeof parsed.url === 'string' && typeof parsed.token === 'string') {
         return parsed
       }
@@ -522,7 +522,7 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     if (list.length === 0 || typeof fetchImpl !== 'function') {
       return { sent: false, servers: [] }
     }
-    const control = options.control ?? readControlMetadata()
+    const control = options.control ?? (await readControlMetadata())
     if (!control?.url || !control?.token) {
       return { sent: false, servers: list, reason: 'control-unavailable' }
     }
@@ -900,7 +900,7 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
       uptimeMs: null,
       poolServers: null,
     }
-    const control = readControlMetadata()
+    const control = await readControlMetadata()
     if (control?.url && control?.token && typeof fetchImpl === 'function') {
       const ac = new AbortController()
       const timer = setTimeout(() => ac.abort(), 500)

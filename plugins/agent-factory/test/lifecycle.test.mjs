@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { apply, createAgentFactoryRuntime } from '../index.js';
 import { ARMED_SECTION_NAME, BASELINE_SECTION_NAME } from '../core/agent/prompt-section.js';
 import { DomainFactoryRepository } from '../core/storage/domain-repository.js';
@@ -178,7 +181,9 @@ test('a stalled request cannot hold unload forever or overwrite the next generat
   }
 });
 
-for (const entry of ['tool', 'service']) test(`unload during initial foreground ${entry} write persists cancellation before close, without starting work`, async () => {
+for (const entry of ['tool', 'service']) test(`unload during initial foreground ${entry} write persists cancellation before close, without starting work`, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-lifecycle-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const { runtime, agent, tools, storage } = await mount();
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const writes = [];
@@ -190,7 +195,7 @@ for (const entry of ['tool', 'service']) test(`unload during initial foreground 
     entered.resolve();
     await release.promise;
   };
-  const args = { objective: 'test', cwd: process.cwd() };
+  const args = { objective: 'test', cwd: dir };
   const run = entry === 'tool'
     ? tools.get('factory_orchestrate')(args, { agent })
     : runtime.service.startOrchestratedRun({ ...args, sessionId: agent.id });
@@ -211,7 +216,9 @@ for (const entry of ['tool', 'service']) test(`unload during initial foreground 
   assert.equal(storage.closes, 1);
 });
 
-test('a refused shutdown checkpoint reaches the foreground caller', async () => {
+test('a refused shutdown checkpoint reaches the foreground caller', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-lifecycle-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const { runtime, storage } = await mount();
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   storage.beforePut = async (key, id, value) => {
@@ -219,7 +226,7 @@ test('a refused shutdown checkpoint reaches the foreground caller', async () => 
     entered.resolve();
     await release.promise;
   };
-  const run = runtime.service.startOrchestratedRun({ objective: 'test' });
+  const run = runtime.service.startOrchestratedRun({ objective: 'test', cwd: dir });
   await entered.promise;
   const closing = runtime.dispose();
   release.resolve();

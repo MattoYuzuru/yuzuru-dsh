@@ -37,7 +37,7 @@ Every DSH bundle below targets `engines.dsh: ^0.3.0-rc.1` and was checked agains
 | --- | --- | --- |
 | [`chat-ui`](plugins/chat-ui) `0.3.3` | `0.3.x` | Rich blocks inside chat: editorial notes, sandboxed Mermaid, charts, interactive calculators, and A2UI forms. |
 | [`daily-tasks`](plugins/daily-tasks) `0.3.0` | `0.3.x` | Persistent daily checklist and planner with monthly history, Obsidian export, and `.ics` / Google / Outlook calendar links. |
-| [`session-notify`](plugins/session-notify) `0.4.1` | `0.3.x` | Completion and attention alerts with click-to-open navigation and bundled sounds (playback and focus are macOS-first). |
+| [`session-notify`](plugins/session-notify) `0.4.1` | `0.3.x` | Completion and attention alerts with click-to-open navigation and bundled sounds (macOS helpers plus HTTP `<audio>` fallback for remote Web and other OSes). |
 | [`accent-theme`](plugins/accent-theme) `0.1.0` | `0.3.x` | Minimal web tweak that recolors sidebar session completion dots to the accent blue. |
 
 ### Cost and quotas

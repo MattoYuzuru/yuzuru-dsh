@@ -86,8 +86,9 @@ dsh plugin --profile <profile> remove @local/dsh-agent-factory
 
 Все интеграции ниже определяются во время работы и корректно отключаются при отсутствии:
 
-- **Agent Hub (`@local/dsh-agent-hub`)** — необязательно. Если его запись loader/id присутствует, в каталог добавляются внешние CLI/ACP-провайдеры (Codex, Claude Code, ACP, cli-exec, OpenAI-compatible); без него используются только `ctx.llm`, `ctx.subagents` и нативные провайдеры DSH.
-- **Session Cost (`@yuzuru/dsh-session-cost`)** — необязательно. Если проекция сессии `yuzuruSessionCost` доступна, используются её суммы в USD; иначе работает нативный `tokenUsage`, а стоимость в USD помечается как неполная/null.
+- **Agent Hub (`@local/dsh-agent-hub`)** — необязательно. При наличии `ctx.localAgentHub` внешние CLI/ACP-провайдеры (Codex, Claude Code, ACP, cli-exec, OpenAI-compatible) добавляются в каталог через публичный read-only сервис; без него используются только `ctx.llm`, `ctx.subagents` и нативные провайдеры DSH.
+- **MCP Router (`@local/dsh-mcp-router`)** — необязательно. При наличии `ctx.localMcpScope` воркеры `factory-research` получают явные per-agent политики MCP (`setAgentPolicy` / `runWithPolicy` / `evaluateToolExecution`) и список настроенных серверов.
+- **Session Cost (`@yuzuru/dsh-session-cost`)** — необязательно. Если доступны `ctx.modelPricing` или проекция сессии `yuzuruSessionCost`, используются их тарифы и суммы в USD; иначе работает нативный `tokenUsage`, а стоимость в USD помечается как неполная/null.
 - **Model Quota (`@local/dsh-model-quota`)** — необязательно. Если доступен `ctx.localModelQuota`, снимки квот и обновление участвуют в маршрутизации и дашбордах; иначе маршрутизация остаётся основанной на бенчмарках.
 - **Workflow и UI-сервисы** — необязательные `skills`, `connection`, `systemPrompt`, `commands`, `sessionController`, `agents`, `sessions`, `sessionTitle`, `workingDirectory`, `localModelQuota` подключаются только при наличии.
 - **Нет собственного исходящего сетевого кода** — код плагина не делает HTTP-запросов; вызовы моделей идут через `ctx.llm`, а обновление квот — только через необязательный сервис хоста.
@@ -138,7 +139,7 @@ npm run check
 npm test
 ```
 
-Ожидаемый результат на чистом checkout: обе команды завершаются с кодом `0`; тесты используют только временные каталоги, без сети и доступа к живому профилю. Упакованный npm-тарбол включает runtime-файлы, документацию, исходники клиента, скрипт сборки и тесты, поэтому `npm run check`, `npm test` и `npm run build:client` работают и из git-checkout, и из распакованного тарбола. После изменения `client/src/*` или `locale/*.json` проверьте синхронность браузерного бандла:
+Ожидаемый результат на чистом checkout: обе команды завершаются с кодом `0`; тесты используют только временные каталоги, без сети и доступа к живому профилю. Упакованный npm-тарбол включает runtime-файлы и документацию (`index.js`, `client.js`, `isolate-tools.js`, `core/`, `cordis.patch.yml`, `locale/`, `icon.svg`, `README*`), а исходники `client/src/*`, `scripts/` и `test/` находятся в git-checkout. После изменения `client/src/*` или `locale/*.json` проверьте синхронность браузерного бандла:
 
 ```bash
 npm run build:client

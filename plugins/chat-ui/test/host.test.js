@@ -143,3 +143,47 @@ test('host register() serves cached vendor assets for mermaid and echarts', asyn
     for (const d of disposers) await d?.()
   }
 })
+
+test('host resolve accepts future numeric flow-key prefixes and rejects non-numeric ones', async () => {
+  const f = fixture()
+  const digest = createHash('sha256').update(form).digest('hex')
+  const api = service(f.ctx, {
+    get: k => f.rows.get(k),
+    put: (k, v) => f.rows.set(k, v),
+    entries: () => f.rows.entries(),
+    deleteMany: ks => ks.forEach(k => f.rows.delete(k)),
+    get size() { return f.rows.size },
+  }, () => 1000)
+  assert.deepEqual(
+    await api.handle({ scope: ['s', '15:assistant-step1:2', 0, 2], lang: 'dsh-ui', digest, action: 'load' }),
+    { data: {}, revision: null },
+  )
+  await assert.rejects(
+    api.handle({ scope: ['s', 'v15:assistant-step1:2', 0, 2], lang: 'dsh-ui', digest, action: 'load' }),
+    /Неверный ключ шага/,
+  )
+})
+
+test('host allows HTML comments inside fenced code blocks but still rejects unfenced HTML comments', async () => {
+  const f = fixture()
+  const fencedHtml = '```html\n<!-- demo snippet -->\n<div>ok</div>\n```\n\n' + text
+  f.log.events[0].data.message.content[0].text = fencedHtml
+  const { draft } = await f.open(0)
+  await draft.save({ ok: true })
+  assert.deepEqual(draft.state, { ok: true })
+
+  f.log.events[0].data.message.content[0].text = '<!-- hidden comment -->\n\n' + text
+  const digest = createHash('sha256').update(form).digest('hex')
+  const api = service(f.ctx, {
+    get: k => f.rows.get(k),
+    put: (k, v) => f.rows.set(k, v),
+    entries: () => f.rows.entries(),
+    deleteMany: ks => ks.forEach(k => f.rows.delete(k)),
+    get size() { return f.rows.size },
+  }, () => 1000)
+  await assert.rejects(
+    api.handle({ scope: ['s', '14:assistant-step1:2', 0, 2], lang: 'dsh-ui', digest, action: 'load' }),
+    /комментариями HTML/,
+  )
+  await assert.rejects(f.open(0))
+})

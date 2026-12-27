@@ -57,12 +57,34 @@ export function blocks(text) {
   return result
 }
 
+function hasUnfencedHtmlComment(text) {
+  let open
+  let fencedHasComment = false
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!open) {
+      const match = /^( {0,3})(`{3,}|~{3,})\s*([^\n]*)/.exec(line)
+      if (match) {
+        open = match
+        fencedHasComment = false
+      } else if (line.includes('<!--')) {
+        return true
+      }
+    } else if (line.trim().length >= open[2].length && [...line.trim()].every(x => x === open[2][0])) {
+      open = undefined
+      fencedHasComment = false
+    } else if (line.includes('<!--')) {
+      fencedHasComment = true
+    }
+  }
+  return Boolean(open && fencedHasComment)
+}
+
 async function resolve(ctx, scope, lang, digest) {
   check(Array.isArray(scope) && scope.length === 4, 'Некорректная область блока.')
   const [id, key, index, count] = scope
   check(typeof id === 'string' && /^[a-zA-Z0-9._-]{1,160}$/.test(id) && typeof key === 'string', 'Недопустимый идентификатор сессии.')
   check(Number.isSafeInteger(index) && index >= 0 && index < 256, 'Недопустимый индекс блока.')
-  const match = /^14:assistant-step(\d+):(\d+)$/.exec(key)
+  const match = /^\d+:assistant-step(\d+):(\d+)$/.exec(key)
   check(match, 'Неверный ключ шага ассистента.')
   const live = ctx.sessions.get(id)
   const { session, events, inheritedEventCount } = live
@@ -72,7 +94,7 @@ async function resolve(ctx, scope, lang, digest) {
   const message = events.findLast(e => e.type === 'assistant/message' && e.surfaceOp === 'append'
     && e.data.turn === Number(match[1]) && e.data.step === Number(match[2]))
   check(message && !message.data.interrupted, 'Сообщение не завершено или не подтверждено.')
-  check(!message.data.message.content.some(b => b.type === 'text' && b.text.includes('<!--')), 'Блок с комментариями HTML не сохраняется.')
+  check(!message.data.message.content.some(b => b.type === 'text' && hasUnfencedHtmlComment(b.text)), 'Блок с комментариями HTML не сохраняется.')
   const items = message.data.message.content.filter(b => b.type === 'text').flatMap(b => blocks(b.text))
   check(items.length === count, 'Несовпадение числа визуальных блоков.')
   const item = items[index]

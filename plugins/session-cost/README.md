@@ -15,6 +15,7 @@ A standalone extension `@yuzuru/dsh-session-cost` that does not modify applicati
 - All models used in the journal are accounted for; changing the selected model does not re-price past requests at its tariff.
 - A stored intermediate attempt is replaced by its final usage without double counting; a repeated request after `llm/retry-started` is billed separately.
 - A single network failure within a stream (`assistant/attempt` with `finish: error` and no usage) followed by `llm/retry-started` and a successful response is recorded separately in `issues.retriedErrorAttempts` and **does not poison** the final total with `incomplete: true`. If the retry did not recover or the turn was interrupted by the user (`interrupted: true`), the specific reason is shown.
+- Reasoning tokens emitted separately from `outputTokens` (for example Gemini and Antigravity ACP `reasoningTokens`) are billed at the model's output rate so thinking-heavy turns are never silently under-counted.
 - The long-context threshold is selected **for each request**, including cache reads and cache writes.
 - Cache savings are calculated per tariff band: `cacheReadTokens × (inputRate − cacheReadRate) / 1e6`.
 - Counters are independent of pagination, history folding, and compaction; state is restored from the journal after a restart.
@@ -30,6 +31,7 @@ A standalone extension `@yuzuru/dsh-session-cost` that does not modify applicati
   - `deepseek-official/*`, `deepseek-account/*` (including `deepseek-flash`, `deepseek-v4-pro`, `deepseek-chat`, `deepseek-reasoner`);
   - `zai-54/*` (including `glm-5.4` at the reference rate of `zai/glm-5.3`; user overrides always take precedence);
   - `codex/*` and `openai-codex/*` (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, etc. — API equivalent);
+  - `google/*` (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`), `venice/*` (stripping `:param` model suffixes), `deepseek/deepseek-v4.1-flash`, and `qwen-token-plan-individual/auto`;
   - `antigravity/*` (`claude-opus-5-5`, `claude-sonnet-5-5`, `gemini-4-neon`, `gemini-pro-orchestrator-*` — API equivalent of Anthropic/Google base rates);
   - `qwen-token-plan-individual/*`, `qwen-token-plan/*`, `qwen-token-plan-cn/*` (`qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, etc. — API equivalent of Alibaba/Qwen, including `cacheWrite`);
   - `claude-code/*` (`opus`, `sonnet`, `haiku`, and exact `claude-*` models).
@@ -37,7 +39,8 @@ A standalone extension `@yuzuru/dsh-session-cost` that does not modify applicati
 
 ## Installation and compatibility
 
-- Compatibility: DeepSeek Harness `^0.3.0-rc.1`, Node.js `>=22.19.0`.
+- Compatibility: DeepSeek Harness `^0.3.0-rc.1`, Node.js `>=22.19.0`. Host packages (`zod`, `@deepseek-ai/schemastery`) are optional `peerDependencies`, so `npm run check` and `npm test` pass standalone with zero `npm install`.
+- Exposes an optional read-only `ctx.modelPricing` Cordis service (`resolve`, `priceUsage`) so sibling plugins (`@local/dsh-model-quota`, `@local/dsh-agent-factory`) can share one pricing oracle and degrade cleanly when absent.
 - Full backward compatibility of the `'yuzuruSessionCost'` projection contract with `@local/dsh-agent-factory` (`inheritedEventCount`, `own`, `knownUsd`, `totalUsd`, `perRoute`).
 - The plugin makes no model requests, writes nothing to the conversation journal, reads no credentials, and sends no data externally.
 

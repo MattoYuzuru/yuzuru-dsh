@@ -39,7 +39,9 @@ Events arrive over `localDailyTasks/follow` through the shared DSH channel. The 
 ```text
 daily-tasks/
 ├── index.js                         # Host entry (Cordis 4.2 lifecycle, sync-first dispose)
-├── client.js                        # Browser UI (5 surfaces + DailyTasksStore + DSH Remote)
+├── client/src/                      # Modular browser UI sources (edit here, run `npm run build:client`)
+├── client.js                        # Built browser UI bundle (5 surfaces + DailyTasksStore + DSH Remote)
+├── scripts/build-client.mjs         # Deterministic client bundle builder + EN/RU locale parity check
 ├── cordis.patch.yml                 # Bundle wiring and default configuration
 ├── package.json                     # DSH manifest v1
 ├── icon.svg
