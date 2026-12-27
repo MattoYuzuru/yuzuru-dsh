@@ -15,7 +15,7 @@ export function clip(text, max = 72) {
 
 export const privateScope = { type: 'all_private_chats' };
 
-export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true, newChat = true } = {}) {
+export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true, newChat = true, browse = false } = {}) {
   return [
     ['start', 'Главное меню'],
     ['bots', 'Выбрать собеседника'],
@@ -23,6 +23,7 @@ export function commands(mode, { legacy = false, tasks = false, watches = false,
     ['effort', 'Глубина рассуждения'],
     ...(!legacy && carry ? [['carry', 'Перенести диалог']] : []),
     ...(legacy ? [] : [['search', 'Найти в интернете'], ['read', 'Прочитать открытую страницу']]),
+    ...(mode === 'cloud' && !legacy && browse ? [['browse', 'Открыть страницу в облачном браузере']] : []),
     ...(mode === 'cloud' && tasks ? [['tasks', 'Личные задачи'], ['remind', 'Напомнить в нужное время'],
       ...(watches ? [['watch', 'Следить за открытой страницей']] : []),
       ...(projects ? [['project', 'Проект с планом и проверкой']] : [])] : []),
@@ -52,6 +53,13 @@ const errors = {
   web_input: 'После /search напишите запрос до 512 символов. После /read укажите одну открытую ссылку HTTPS без ключей и паролей.',
   web_unsupported: 'Для этого собеседника или модели доступ к интернету не настроен.',
   web: 'Не удалось получить открытые источники. Проверьте ссылку или уточните запрос.',
+  browser_input: 'Отправьте /browse и одну открытую ссылку HTTPS отдельным сообщением, без вложений и данных для входа.',
+  browser_disabled: 'Для облачного браузера нужен разрешённый сайт, активный собеседник Dots Cloud и модель DeepSeek. Проверьте /bots и /model.',
+  browser_denied: 'Не удалось подтвердить доступ к этой странице. Проверьте адрес и список разрешённых сайтов в /help.',
+  browser_busy: 'Облачный браузер занят. Повторите команду немного позже.',
+  browser_read_failed: 'Не удалось прочитать страницу. Проверьте, открывается ли она без входа. Модель не вызывалась.',
+  browser_timeout: 'Страница не успела открыться. Модель не вызывалась.',
+  browser_failed: 'Не удалось получить краткое содержание. Запрос мог быть оплачен. Автоматического повтора не будет.',
   unavailable: 'Сейчас нет доступной модели или собеседника. Проверьте настройки Dots.',
   busy: 'Сначала дождитесь ответа или остановите его.',
   choice: 'Этот вариант уже недоступен. Выберите заново.',
@@ -151,6 +159,12 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
       ...(view.web?.search || view.web?.read
         ? [mode === 'cloud' ? 'Поиск и чтение через DeepSeek расходуют дневной бюджет.' : 'Доступ зависит от разрешений собеседника.']
         : ['Включите доступ в настройках собеседника или Dots Cloud.']), '',
+      ...(mode === 'cloud' && view.web?.browse ? [
+        '<b>Облачный браузер</b>   /browse',
+        'Для страниц с JavaScript отправьте /browse и ссылку HTTPS. Без входа и без сохранения в истории Dots.',
+        'DeepSeek получит открытый текст страницы. Пересказ расходует дневной бюджет. Остановка — /stop.',
+        'Разрешены · ' + html(clip(view.browseDomains.join(', '), 250)), '',
+      ] : []),
       '<b>Доступ</b>   /status · /disconnect', '',
       'Фото до 4 МБ. Голосовые и кружки до 12 МБ и 3 минут. Для медиа нужны настроенные модели.', '',
       'Не отправляйте пароли или ключи. Сообщения проходят через Telegram и выбранные сервисы Dots.');
@@ -160,6 +174,7 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
     lines.push(`<b>${where}</b>  ·  ${state}`, '', `<b>${name}</b>`,
       model + (effort && effort !== 'auto' ? '  ·  ' + html(level(effort)) : ''));
     if (view.detail) lines.push(html(clip(view.detail, 290)));
+    if (mode === 'cloud' && view.web?.browse) lines.push('Облачный браузер · /browse со ссылкой HTTPS · условия в /help');
     if (queued) lines.push('В очереди · ' + queued + ' из 3');
     if (action === 'start') lines.push('', 'Напишите вопрос, пришлите фото, голосовое или кружок.');
     stop();

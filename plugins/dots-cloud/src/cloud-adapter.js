@@ -9,6 +9,7 @@ import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
 import { createPlan, isPlanId } from './siwc/plan.js'
 import { createHash } from 'node:crypto'
 import { carryText } from './remote-shared/carry.js'
+import { createTelegramBrowser } from './telegram-browser.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -36,7 +37,7 @@ function efforts(route) {
  * or automatic injection of unrelated cloud memories. Only server-defined identities
  * and pinned routes are eligible, even if a transport callback contains stale IDs.
  */
-export function createCloudAdapter({ store, runner, llmClient, vault, config, plan = createPlan({ config }) }) {
+export function createCloudAdapter({ store, runner, llmClient, vault, config, readBrowser, plan = createPlan({ config }) }) {
   const options = config.telegramRemote || {}
   const historyKey = (id, channelId) => {
     if (typeof channelId !== 'string' || !ID.test(channelId)) fail('unavailable')
@@ -103,7 +104,9 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
     }
   }
 
+  const browser = createTelegramBrowser({ config, store, runner, llmClient, redactor: vault.redactor, readBrowser, assertActive })
   return {
+    browseEnabled: Boolean(browser),
     carryRoute: carryTarget,
     async carryHistory({ botId, channelId, modelId }) {
       assertActive(botId)
@@ -166,9 +169,11 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       const model = modelId == null ? models.find(m => !isPlanId(m.id)) : models.find(m => m.id === modelId)
       const selected = available.find(route => route.id === model?.id)
       const web = canBrowse(selected)
+      const hosts = web && browser ? browser.domains(bot?.id, model?.id) : []
       return {
         bots, botId: bot?.id || '', models, modelId: model?.id || '',
-        web: { search: web, read: web },
+        web: { search: web, read: web, ...(browser && { browse: hosts.length > 0 }) },
+        ...(hosts.length && { browseDomains: hosts }),
         effort: model?.efforts.includes(effort) ? effort : model?.efforts[0] || '',
         paused: stopped() || !bot || bot.paused,
         detail: !bot ? 'Собеседник недоступен. Выберите другого через /bots.'
@@ -227,8 +232,9 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       const key = historyKey(botId, channelId)
       if (effort && !efforts(route).includes(effort)) fail('unavailable')
       if (web && !canBrowse(route)) fail('web_unsupported')
+      if (web?.kind === 'browse' && !browser) fail('browser_disabled')
       if (web && (media || typeof text !== 'string' || web.value !== text.trim() || clean(text) !== text
-        || /\[redacted\]/i.test(text) || (web.kind === 'read' ? !sourceLink(text) : text.length > 512))) fail('web_input')
+        || /\[redacted\]/i.test(text) || (['read', 'browse'].includes(web.kind) ? !sourceLink(text) : text.length > 512))) fail('web_input')
       validateMedia(media)
       const photo = media?.kind === 'photo' ? media : null
       if (photo && route.vision !== true) fail('vision')
@@ -243,6 +249,9 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       active.set(botId, { requestId, controller })
       try {
         authorize()
+        if (web?.kind === 'browse') {
+          return await browser.read({ botId, modelId, url: text, signal: combined, onStage, onProgress })
+        }
         let transcript
         let bypass = shouldBypassMemory(text)
         let skip = shouldSkipMemory(text)
@@ -342,6 +351,10 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       } catch (error) {
         if (stopped() || runner.atc.stopSignal?.aborted) fail('paused')
         if (combined.aborted) throw new DOMException('Cancelled', 'AbortError')
+        if (web?.kind === 'browse') {
+          fail(['browser_busy', 'browser_denied', 'browser_timeout', 'browser_read_failed', 'budget', 'paused', 'incomplete']
+            .includes(error?.code) ? error.code : 'browser_failed')
+        }
         fail(['paused', 'transcription', 'vision', 'media', 'budget', 'timeout', 'incomplete',
           'web', 'web_input', 'web_unsupported', 'plan_login', 'plan_permission', 'plan_limit', 'plan_text'].includes(error?.code)
           ? error.code : 'unavailable')

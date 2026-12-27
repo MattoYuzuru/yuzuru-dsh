@@ -49,10 +49,27 @@ export function sanitizeText(raw, redactor) {
   return { text: bytes.toString('utf8', 0, end), truncated: true }
 }
 
-/** The signed request selects a pre-existing grant. It cannot supply or widen that grant. */
+// A missing record differs from a disabled record. Only a separate, trusted
+// Telegram grant may authorize a standalone bot without a synced record.
+export function syncedBrowserGrant(store, runner, botId) {
+  if (runner.atc.isStopped() || store.isTombstoned(botId)) deny()
+  const bot = store.getBot(botId)
+  if (!bot) return null
+  const config = bot.config
+  const caps = config?.capabilities?.browser
+  if (!bot.enabled || !['CloudAutonomous', 'HybridPreferLocal'].includes(bot.locality)
+    || (config?.status !== undefined && config.status !== 'active')
+    || isMacOnlyCompartment(config?.compartment, config)
+    || !['cloud_browser', 'hybrid'].includes(caps?.mode)
+    || !Array.isArray(caps.allowedDomains)
+    || (caps.maxConcurrentTabs !== undefined && (!Number.isInteger(caps.maxConcurrentTabs) || caps.maxConcurrentTabs < 1))) deny()
+  return caps
+}
+
+/** Both readers share the same per-bot slots. An HTTP body cannot supply a grant. */
 export function createBrowserReader({ store, runner, steelClient, redactor }) {
   const active = new Map()
-  return async (rawBody, signal) => {
+  return async (rawBody, signal, telegramScope) => {
     let input
     try { input = JSON.parse(rawBody) } catch { return reject(400, 'invalid_browser_request') }
     const { botId, url } = input || {}
@@ -61,16 +78,8 @@ export function createBrowserReader({ store, runner, steelClient, redactor }) {
     if (!steelClient?.readPublicText) return reject(503, 'browser_disabled')
 
     const authorize = candidate => {
-      const bot = store.getBot(botId)
-      const config = bot?.config
-      const caps = config?.capabilities?.browser
-      if (runner.atc.isStopped() || !bot?.enabled || store.isTombstoned(botId)
-        || !['CloudAutonomous', 'HybridPreferLocal'].includes(bot.locality)
-        || (config.status !== undefined && config.status !== 'active')
-        || isMacOnlyCompartment(config.compartment, config)
-        || !['cloud_browser', 'hybrid'].includes(caps?.mode)
-        || !Array.isArray(caps.allowedDomains)
-        || (caps.maxConcurrentTabs !== undefined && (!Number.isInteger(caps.maxConcurrentTabs) || caps.maxConcurrentTabs < 1))) deny()
+      const caps = telegramScope ? telegramScope(candidate) : syncedBrowserGrant(store, runner, botId)
+      if (!caps) deny()
       const target = scopedUrl(candidate, caps.allowedDomains, redactor)
       return { origin: target.origin, maxTabs: caps.maxConcurrentTabs === 1 ? 1 : 2 }
     }

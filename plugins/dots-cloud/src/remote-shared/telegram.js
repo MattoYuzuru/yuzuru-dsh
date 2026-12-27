@@ -3,7 +3,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
-import { webIntent } from './public-web.js';
+import { sourceLink, webIntent } from './public-web.js';
 import { telegramCarry } from './carry-telegram.js';
 import { isProjectPacket, projectResult } from './carry.js';
 import { choiceCommand, telegramChoices } from './choices.js';
@@ -191,7 +191,8 @@ export class TelegramRemote {
   }
 
   #commands() {
-    return commands(this.mode, { tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects });
+    return commands(this.mode, { tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
+      browse: this.adapter?.browseEnabled === true });
   }
 
   async #menu({ allowEmpty = false, signal, upgrade = false } = {}) {
@@ -202,6 +203,7 @@ export class TelegramRemote {
     const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true },
       { tasks: true, projects: true }, { tasks: true, watches: true, projects: true }]
       .some(options => sameCommands(list, commands(mode, options)) ||
+        sameCommands(list, commands(mode, { ...options, browse: true })) ||
         sameCommands(list, commands(mode, { ...options, newChat: false })) ||
         sameCommands(list, commands(mode, { ...options, carry: false })));
     if (recognized(this.mode)) return !upgrade;
@@ -544,7 +546,17 @@ export class TelegramRemote {
       if (view.paused || !view.botId || !view.modelId) return this.#command({ action: 'carry', notice: problem('paused') });
       return this.#run({ view, msg: receipt(msg), text, carry: true, videoFrames: this.videoFrames });
     }
-    const web = direct ? webIntent(text, command) : null;
+    // Browser access has no natural-language aliases, attachment captions,
+    // callback actions or fallback to another web provider.
+    const browse = action === 'browse' || /^\/browse(?:@\w+)?(?:\s|$)/i.test(raw);
+    if (browse) {
+      if (this.mode !== 'cloud' || this.adapter?.browseEnabled !== true) {
+        return this.#show({ action: 'help', notice: problem('browser_disabled') });
+      }
+      if (action !== 'browse' || !direct || raw !== text || msg.document || msg.audio || msg.video || msg.animation ||
+        msg.caption || !sourceLink(argument)) return this.#show({ action: 'help', notice: problem('browser_input') });
+    }
+    const web = browse ? { kind: 'browse', value: argument } : direct ? webIntent(text, command) : null;
     if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
     if (!web && direct && text.startsWith('/')) {
       if (!this.#commands().some(row => row.command === action)) return this.#command({ action: 'help' });
@@ -558,6 +570,7 @@ export class TelegramRemote {
     const view = await this.#view();
     if (view.paused || !view.botId || !view.modelId) return this.#show({ action: 'status', notice: problem(view.paused ? 'paused' : 'unavailable') });
     if (this.#life.signal.aborted) return;
+    if (browse && view.web?.browse !== true) return this.#show({ action: 'help', notice: problem('browser_disabled') });
     if (web && view.web?.[web.kind] === false) return this.#show({ action: 'help', notice: problem('web_unsupported') });
     return this.#enqueue({ text: web?.value ?? text, web, msg: receipt(msg), view, videoFrames: this.videoFrames });
   }
@@ -668,7 +681,7 @@ export class TelegramRemote {
     if (!this.#job) return this.#run(item);
     if (this.#waiting.length === 3) {
       return this.#deliver('<b>Очередь заполнена</b>\n\nСообщение не добавлено. Повторите после одного из ответов.',
-        [[this.#retryButton(item)]], item.messageId, undefined, item.msg.messageId);
+        item.web?.kind === 'browse' ? [] : [[this.#retryButton(item)]], item.messageId, undefined, item.msg.messageId);
     }
     // Keep only text and Telegram file references in RAM. Download and recheck
     // current permissions at the front of the queue, never during admission.
@@ -1058,6 +1071,7 @@ export class TelegramRemote {
 
   async #answer(job, item) {
     const { view, text, msg } = item;
+    const browse = item.web?.kind === 'browse';
     const mark = this.#delivery.begin();
     const deadline = AbortSignal.timeout(this.taskTimeoutMs);
     const speech = new AbortController();
@@ -1119,7 +1133,9 @@ export class TelegramRemote {
       const current = await this.#view(undefined, signal);
       if (current.paused) throw failure('paused');
       if (!sameChoice(current, view) || this.videoFrames !== item.videoFrames) throw failure('choice');
-      await progress(item.web ? (item.web.kind === 'search' ? 'Ищу источники…' : 'Читаю страницу…')
+      if (browse && current.web?.browse !== true) throw failure('browser_disabled');
+      await progress(browse ? 'Открываю страницу в облачном браузере…'
+        : item.web ? (item.web.kind === 'search' ? 'Ищу источники…' : 'Читаю страницу…')
         : msg.voice || msg.video_note ? 'Распознаю речь…' : msg.photo ? 'Смотрю фото…' : 'Готовлю ответ…');
       pulse = setInterval(() => progress(label, true), this.progressMs);
       pulse.unref?.();
@@ -1141,7 +1157,7 @@ export class TelegramRemote {
         downloading = false;
       }
       if (msg.voice || msg.video_note) onStage('speech');
-      else mark('model');
+      else mark(browse ? 'browser' : 'model');
       const result = await cancellable(signal, () => item.carry ? this.#carry.ask(text, signal) : this.adapter.ask({
         ...selection(view), revision: view.revision, text, media, signal, requestId: job.id, channelId: this.#record.channelId,
         onProgress: progress, onStage, web: item.web, videoFrames: item.videoFrames,
@@ -1163,6 +1179,10 @@ export class TelegramRemote {
       const check = async () => {
         const current = await this.#view(undefined, delivery);
         if (current.paused || current.botId !== view.botId || current.revision !== view.revision) throw failure('paused');
+        if (browse) {
+          if (!sameChoice(current, view) || current.web?.browse !== true || !result.checkDelivery) throw failure('browser_denied');
+          try { result.checkDelivery(); } catch { throw failure('browser_denied'); }
+        }
         if (item.carry && !this.#carry.live()) throw failure('expired');
       };
       for (let i = 0; i < output.length; i++) {
@@ -1195,12 +1215,15 @@ export class TelegramRemote {
           if (receipt) this.#restore.push(receipt);
           return;
         }
-        description = completed.saved === false
+        description = browse && code === 'browser_denied' ? 'Доступ к странице изменился. Пересказ скрыт. Запрос мог быть оплачен.'
+          : completed.saved === false
           ? 'Не удалось доставить весь ответ. Он не сохранён в Dots.'
           : 'Не удалось доставить весь ответ. Проверьте /history.';
       } else if (item.carry) {
         if (code === 'private') description = 'Нельзя передавать ссылки, секреты и служебные данные. Вопрос — до 1 800 знаков.';
         if (code === 'expired') description = 'Временный диалог закрыт. Откройте /carry.';
+      } else if (browse) {
+        if (['timeout', 'incomplete'].includes(code)) description = problem('browser_failed');
       } else if (downloading && ['network', 'timeout'].includes(code)) {
         buttons.unshift(this.#retryButton(item));
         description = 'Не удалось загрузить файл из Telegram. Модель не вызывалась. Попробуйте ещё раз.';

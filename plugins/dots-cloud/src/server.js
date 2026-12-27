@@ -186,7 +186,8 @@ export function createDotsCloudServer(opts = {}) {
           return unavailable('conflict')
         }
       }
-      const adapter = createCloudAdapter({ store, runner, llmClient, vault, config })
+      const adapter = createCloudAdapter({ store, runner, llmClient, vault, config,
+        readBrowser: steelClient?.readPublicText ? readBrowser : undefined })
       const tasks = config.telegramRemote.tasks?.enabled === true
         ? (await import('./telegram-tasks.js')).createTelegramTasks : null
       if (closed) return
