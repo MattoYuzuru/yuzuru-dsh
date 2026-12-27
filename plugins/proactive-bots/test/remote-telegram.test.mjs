@@ -291,6 +291,7 @@ test('concurrent cancellation and revocation fence retries, including commands a
   await until(async () => !(await get()).running);
   assert.equal(interrupted, 1);
   const confirm = await next(make('/disconnect'), /Отключить Telegram/);
+  assert.doesNotMatch(confirm.text, /напоминания|проект|\/desktop/);
   api.queue.push(click(confirm, 'Отключить'), make('forbidden'));
   await until(async () => !(await get()).enabled);
   await restart();

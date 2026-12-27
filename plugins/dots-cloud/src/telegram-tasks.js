@@ -459,6 +459,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
 
   return {
     handle, tick, watches, natural, projects: Boolean(projects), suspend,
+    checkHandoff: view => closed || fault || !projects ? 'Проекты сейчас недоступны.' : projects.checkHandoff(view),
     discussion: projects && projects.discussion,
     beforeEdit: projects?.beforeEdit,
     stop(args) {

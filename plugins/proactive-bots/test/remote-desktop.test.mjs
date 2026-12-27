@@ -84,6 +84,7 @@ async function fixture(t) {
       case 'getWebhookInfo': return ok({ url: '' });
       case 'getMyCommands': return ok(menu);
       case 'setMyCommands': menu = data.commands; return ok(true);
+      case 'deleteMyCommands': menu = []; return ok(true);
       case 'getUpdates': return ok(queue.filter(update => update.update_id >= data.offset));
       case 'answerCallbackQuery': if (data.text) alerts.push(data.text); return ok(true);
       case 'sendChatAction': return ok(true);
@@ -256,6 +257,78 @@ test('A direct project only opens the existing paid plan. Unlink blocks delivere
   await assert.rejects(f.api(pending), /selection/);
   await f.restartLaptop();
   assert.equal((await f.api()).status.sender, null);
+  assert.equal(f.models.length, 0);
+});
+
+test('Busy project, incompatible model and tight budget leave a sealed plan unopened and retryable until admission', full, async t => {
+  const f = await fixture(t);
+  await f.pair();
+  const first = await f.next(() => f.say('/project Проверь расходы'), /План проекта/);
+  const file = await f.send('Составь план рассадки');
+  const used = () => f.app.store.getKv('telegram_remote:' + bot.id).desktop.used.length;
+  const rejected = async pattern => {
+    const before = f.alerts.length;
+    f.click(file, 'Открыть план проекта');
+    await until(() => f.alerts.length > before, 'preflight notice');
+    assert.match(f.alerts.at(-1), pattern);
+    assert.match(f.alerts.at(-1), /Файл не открыт/);
+    assert.ok(f.alerts.at(-1).length <= 200);
+    assert.equal(used(), 0);
+    assert.ok(!f.cloud.includes('getFile'));
+    assert.doesNotMatch(JSON.stringify([f.cards, f.alerts]), /рассадки|18 мест/);
+    assert.equal(f.app.llmClient.spentCashTodayUsd, 0);
+    assert.equal(f.models.length, 0);
+  };
+  await rejected(/уже есть план/);
+  await f.next(() => f.click(first, 'Запустить до приёмки'), /План принят/);
+  await rejected(/текущий проект/);
+  await f.next(() => f.say('/project стоп'), /Проект остановлен/);
+  await f.restartCloud();
+  const route = f.app.llmClient.routes[0];
+  route.telegramOnly = false;
+  await rejected(/модель/);
+  route.telegramOnly = true;
+  f.app.llmClient.dailyCashBudgetUsd = 0.02;
+  await rejected(/дневной остаток/);
+  f.app.llmClient.dailyCashBudgetUsd = 0.25;
+  const opened = await f.next(() => f.click(file), /План проекта/);
+  assert.ok(opened.text.includes(excerpt));
+  assert.match(opened.text, /рассадки/);
+  assert.equal(used(), 1);
+  f.click(file);
+  await f.next(() => f.say('/desktop'), /Связь разрешена/);
+  assert.equal(f.cloud.filter(method => method === 'getFile').length, 1);
+  assert.equal(f.models.length, 0);
+});
+
+test('Cloud disconnect warns before destroying work and only a fresh private owner confirmation can do so', full, async t => {
+  const f = await fixture(t);
+  const label = 'Отключить и удалить задачи';
+  const old = await f.next(() => f.say('/disconnect'), /Отключить Telegram/);
+  const reminder = await f.next(() => f.say('/remind 10м Созвон'), /Создать напоминание/);
+  await f.next(() => f.click(reminder, 'Создать'), /Создана задача №1/);
+  const plan = await f.next(() => f.say('/project Посчитай расходы'), /План проекта/);
+  await f.next(() => f.click(plan, 'Запустить до приёмки'), /План принят/);
+  f.click(old, label);
+  const fresh = await f.next(() => f.say('/disconnect'), /Отключить Telegram/);
+  assert.match(fresh.text, /удалятся все напоминания и наблюдения/);
+  assert.match(fresh.text, /Активный проект остановится.*материалы удалятся/);
+  assert.match(fresh.text, /могут быть оплачены/);
+  assert.match(fresh.text, /\/desktop стоп/);
+  assert.doesNotMatch(fresh.text, /Созвон|Посчитай/);
+  const stored = kind => f.app.store.getKv('telegram_' + kind + ':' + bot.id);
+  assert.ok(stored('projects') && stored('tasks'));
+  f.click(fresh, label, { ...owner, id: owner.id + 1 });
+  f.click({ ...fresh, chat: { type: 'group', id: owner.id } }, label);
+  f.click({ ...fresh, message_thread_id: 1 }, label);
+  f.click({ ...fresh, date: 0 }, label);
+  f.click(fresh, label, owner, { inline_message_id: 'unrelated' });
+  f.click({ ...fresh, message_id: old.message_id }, label);
+  const final = await f.next(() => f.say('/disconnect'), /Отключить Telegram/);
+  assert.ok(stored('projects') && stored('tasks'));
+  await f.next(() => f.click(final, label), /Telegram отключён/);
+  assert.equal(stored('projects'), null);
+  assert.equal(stored('tasks'), null);
   assert.equal(f.models.length, 0);
 });
 

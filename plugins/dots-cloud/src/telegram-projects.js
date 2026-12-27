@@ -126,6 +126,29 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   }
   function nextCost(p) { return p.step === 'source' ? readFee : p.quote.perCall }
 
+  function offer(view, task) {
+    if (!view.botId || !view.modelId || view.paused) return { error: invalid }
+    const route = llmClient.selectRoutes({ remote: true }).find(r => r.id === view.modelId)
+    const pricing = quote(route, task.url)
+    if (!pricing) return { error: invalid }
+    const proposal = { ...task, botId: view.botId, modelId: view.modelId, quote: pricing }
+    if (!payable(proposal, pricing.total)) {
+      return { error: 'Смета превышает лимит проекта или дневной остаток. Проверьте настройки доступа и бюджета.' }
+    }
+    return { proposal }
+  }
+
+  // A desktop project never includes a URL. Check its full quote without
+  // opening the file, replacing a draft, reserving cash or starting a job.
+  function checkHandoff(view) {
+    clean()
+    if (closed || fault || !enabled()) return failed
+    if (data.active) return 'Сначала завершите текущий проект через /project.'
+    if (draft) return 'В /project уже есть план. Запустите его или отмените.'
+    if (!quota().available) return 'Новый запуск недоступен. Проверьте лимит в /project.'
+    return offer(view, {}).error
+  }
+
   // Publication of the start/resume receipt is part of consent. If the owner
   // might have missed it, neither a restart nor a timer can start charging.
   function arm(p) {
@@ -173,17 +196,12 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       if (!starts.available) return show()
       const task = action === 'project_from' ? parseHandoff(choice, scrub) : parseAssignment(choice, canRead())
       if (task.error) return show(task.error)
-      if (!view.botId || !view.modelId || view.paused) return show(invalid)
-      const route = llmClient.selectRoutes({ remote: true }).find(r => r.id === view.modelId)
-      const pricing = quote(route, task.url)
-      if (!pricing) return show(invalid)
-      const proposal = {
-        ...task, id: randomUUID(), rev: 0, zone: remote.tasks.timeZone, botId: view.botId,
-        modelId: view.modelId, quote: pricing, created: now, expires: now + 180_000,
+      const { proposal, error } = offer(view, task)
+      if (error) return show(error)
+      draft = {
+        ...proposal, id: randomUUID(), rev: 0, zone: remote.tasks.timeZone, created: now, expires: now + 180_000,
         calls: 0, used: 0, priced: 0, estimate: 0, parts: {}, format: 'long',
       }
-      if (!payable(proposal, pricing.total)) return show('Смета превышает лимит проекта или дневной остаток. Проверьте настройки доступа и бюджета.')
-      draft = proposal
       return preview(draft, button, starts.text)
     }
     if (action === 'project_confirm' || action === 'project_discard') {
@@ -395,7 +413,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   }
   const suspend = () => { job?.controller.abort(); board.suspend() }
   return {
-    handle, tick, suspend, beforeEdit: board.detach,
+    handle, tick, suspend, checkHandoff, beforeEdit: board.detach,
     failed: () => closed || fault,
     active: () => Boolean(data?.active),
     discussion(cmd, view, scrub) {

@@ -20,6 +20,8 @@ const emptyView = { bots: [], models: [], paused: true };
 const historyHint = 'В /history видно только начало длинного ответа. Временные ответы не сохраняются.';
 const selection = view => ({ botId: view.botId, modelId: view.modelId, effort: view.effort });
 const sameChoice = (a, b) => a.botId === b.botId && a.modelId === b.modelId && a.effort === b.effort && a.revision === b.revision;
+const taskControl = action => ['tasks', 'remind', 'watch', 'project'].includes(action) ||
+  action.startsWith('task_') || action.startsWith('project_');
 // Permit only explicit cancellation of earlier work while a transfer is open.
 // The imported excerpt is never parsed as a command.
 function taskStop(tasks, action, choice) {
@@ -345,7 +347,7 @@ export class TelegramRemote {
           // explicit stop before acknowledging its offset, even before an
           // answerCallbackQuery. Repeating the same stop is harmless.
           if (entry && this.tasks?.stop) entry.stop = this.#recordStop(entry);
-          const direct = entry && this.#desktop && this.#desktopUpdate(entry);
+          const direct = entry && this.#desktop && await this.#desktopUpdate(entry);
           this.#save({ offset: cursor, lastUpdate: this.now(), ...(direct?.desktop && { desktop: direct.desktop }),
             ...((lock || entry?.enterProject || entry?.enterChoice || direct?.kind === 'c') && { carry: true }) });
           if (entry || widget) {
@@ -437,6 +439,8 @@ export class TelegramRemote {
     if (!cb && (!Number.isSafeInteger(msg.date) || msg.date < this.#record.after)) return;
     if (this.ownerId && String(sender.id) !== this.ownerId) return;
     if (cb && (typeof cb.id !== 'string' || String(msg.from?.id) !== this.#api.id || !msg.from.is_bot)) return;
+    if (this.mode === 'cloud' && cb && this.#buttons.get(cb.data)?.command.action === 'unlink' &&
+        (!mainChat(msg) || cb.inline_message_id || msg.date === 0)) return;
     const seen = this.#record.received || [];
     if (!cb && seen.includes(msg.message_id)) return;
     return { cb, msg, sender, seen };
@@ -460,7 +464,7 @@ export class TelegramRemote {
     return result;
   }
 
-  #desktopUpdate(entry) {
+  async #desktopUpdate(entry) {
     const { cb, msg } = entry;
     if (cb) {
       if (!isDesktopButton(cb.data)) return;
@@ -468,7 +472,14 @@ export class TelegramRemote {
       if (!event) return { error: 'Кнопка устарела или связь изменилась. Проверьте /desktop.' };
       if (this.#record.carry) return { error: 'Сначала выйдите через /carry стоп. Затем нажмите кнопку ещё раз.' };
       if (this.#job) return { error: problem('busy') };
-      if (event.kind === 'j' && !this.tasks?.projects) return { error: 'Проекты на сервере выключены.' };
+      if (event.kind === 'j') {
+        if (!this.tasks?.projects || !this.tasks.checkHandoff) return { error: 'Проекты на сервере выключены.' };
+        // Reject before committing the one-use ID. Once admitted, the ID
+        // still commits with the poll offset, before the first download.
+        const error = this.tasks.checkHandoff(await this.#view());
+        if (this.now() >= event.until) return { error: 'Срок переноса истёк. Отправьте проект заново с компьютера.' };
+        if (error) return { error: error + ' Файл не открыт. Повторите нажатие до истечения срока.' };
+      }
       return event;
     }
     if (typeof msg.text !== 'string') return;
@@ -507,8 +518,10 @@ export class TelegramRemote {
     }
     let command;
     try {
-      const view = await this.#view(undefined, signal);
-      if (view.paused || !view.botId || !view.modelId) throw failure('blocked');
+      if (event.kind === 'c') {
+        const view = await this.#view(undefined, signal);
+        if (view.paused || !view.botId || !view.modelId) throw failure('blocked');
+      }
       const bytes = await this.#api.desktopFile(msg.document, signal);
       if (this.now() >= event.until || this.#record.desktop?.id !== event.desktop.id) throw failure('expired');
       command = this.#desktop.open(event, bytes, this.scrub);
@@ -544,6 +557,11 @@ export class TelegramRemote {
     // Any other owner interaction invalidates a previous confirmation,
     // including switching models and coming back to the original one.
     if (this.#pendingReset?.id !== cb?.data) this.#pendingReset = undefined;
+    // A previous prompt must not revoke a connection after the owner has
+    // moved on, for example to create a reminder or start a paid project.
+    if (this.mode === 'cloud') for (const [id, entry] of this.#buttons) {
+      if (entry.command.action === 'unlink' && id !== cb?.data) this.#buttons.delete(id);
+    }
     this.#save({ contact: this.#lastContact, ...(!cb && { received: [...seen.slice(-63), msg.message_id] }) });
     if (directEvent) {
       this.#choices.clear();
@@ -557,7 +575,11 @@ export class TelegramRemote {
         if (card && !sameKeyboard(card.rows, msg.reply_markup)) card.changed = true;
       }
       const wait = Math.ceil(this.#delivery.wait() / 1000);
-      const hint = fresh && this.#choices.hint(entry.command);
+      // Keep the original card, live edits and cancellation controls intact.
+      // A blocked tap must not replace a project with the private excerpt.
+      const blocked = fresh && this.#record.carry && !enterProject && taskControl(entry.command.action) &&
+        !taskStop(this.tasks, entry.command.action, entry.command.choice);
+      const hint = blocked ? 'Сначала выйдите из временного диалога через /carry стоп.' : fresh && this.#choices.hint(entry.command);
       const toast = !fresh ? 'Откройте свежее меню через /start'
         : wait ? 'Telegram ограничил отправку. Подождите ' + wait + ' с.' : hint;
       const ack = this.#call('answerCallbackQuery', { callback_query_id: cb.id,
@@ -568,6 +590,7 @@ export class TelegramRemote {
       // Stopping a paid request cannot depend on the cosmetic callback toast.
       if (fresh && entry.command.action !== 'cancel') await ack;
       if (!fresh || hint) return;
+      if (entry.command.action === 'unlink' && entry.expires <= this.now()) return;
       if (entry.command.action === 'listen') {
         // Expiry can revoke this exact callback while the toast is in flight.
         if (this.#buttons.get(cb.data) !== entry) return;
@@ -622,6 +645,7 @@ export class TelegramRemote {
     if (command?.[2] && command[2].toLowerCase() !== this.username.toLowerCase()) return;
     const action = command?.[1]?.toLowerCase();
     const argument = command?.[3]?.trim();
+    if (this.mode === 'cloud' && action === 'disconnect' && !mainChat(msg)) return;
     if (action === 'carry' || taskStop(this.tasks, action, argument)) return this.#command({ action, choice: argument }, undefined, stop);
     if (action === 'stop') {
       if (!argument) return this.#command({ action: 'cancel' });
@@ -1016,7 +1040,7 @@ export class TelegramRemote {
     }
     if (this.mode === 'cloud' && (action === 'new' || action === 'new_confirm')) return this.#newChat(cmd, messageId);
     if (action === 'project_desktop' || action === 'project_copy') return this.#exportProject(cmd, messageId);
-    if (this.tasks && (['tasks', 'remind', 'watch', 'project'].includes(action) || action.startsWith('task_') || action.startsWith('project_'))) {
+    if (this.tasks && taskControl(action)) {
       const view = stop ? emptyView : await this.#view();
       this.#life.signal.throwIfAborted();
       const card = stop || this.tasks.handle({ cmd, view, button: this.#button.bind(this) });

@@ -100,8 +100,17 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
 
   if (notice) lines.push(html(notice), '');
   if (action === 'disconnect') {
-    lines.push('<b>Отключить Telegram?</b>', '', 'Текущий ответ остановится. История переписки останется. Для повторного подключения понадобится настройка в Dots.');
-    rows.push([go('Оставить', 'status'), go('Отключить', 'unlink', 'danger')]);
+    const clearTasks = mode === 'cloud' && tasks;
+    lines.push('<b>Отключить Telegram?</b>', '', 'Текущий ответ остановится. История переписки останется.');
+    if (clearTasks) {
+      lines.push('', '<b>На сервере удалятся все напоминания и наблюдения этого подключения.</b>');
+      if (projects) lines.push('Активный проект остановится. Все его материалы удалятся, включая непрочитанные страницы.');
+      lines.push('Уже отправленные запросы могут быть оплачены.');
+    }
+    if (mode === 'cloud') lines.push('', 'Чтобы отвязать только компьютер, отправьте /desktop стоп.');
+    lines.push('', 'Для повторного подключения понадобится настройка в Dots.');
+    if (clearTasks) rows.push([go('Оставить', 'status')], [go('Отключить и удалить задачи', 'unlink', 'danger')]);
+    else rows.push([go('Оставить', 'status'), go('Отключить', 'unlink', 'danger')]);
   } else if (['model', 'bots', 'effort'].includes(action)) {
     const choices = action === 'model' ? models : action === 'bots' ? bots
       : (current?.efforts || []).map(id => ({ id, title: level(id) }));

@@ -159,6 +159,7 @@ test('Cancellation during preflight, revocation, owner transfer and pauses prohi
   f.reopen(randomUUID())
   assert.doesNotMatch(f.act('tasks').text, /private-task/)
   await f.tick()
+  f.revoke()
   f.reopen()
   assert.match(f.act('tasks').text, /private-task/)
   f.revoke()
@@ -359,7 +360,9 @@ test('Cold cloud bot accepts owner-only previews, delivers without a Mac, applie
   assert.ok(!JSON.stringify(outputs).includes(token))
   assert.equal(app.store.db.prepare("SELECT count(*) n FROM kv_state WHERE key LIKE 'telegram_history:%'").get().n, 0)
   const disconnect = await next(() => queue('/disconnect'), /Отключить Telegram/)
-  await next(() => click(disconnect, 'Отключить'), /Telegram отключён/)
+  assert.match(disconnect.text, /удалятся все напоминания и наблюдения/)
+  assert.doesNotMatch(disconnect.text, /Активный проект/)
+  await next(() => click(disconnect, 'Отключить и удалить задачи'), /Telegram отключён/)
   assert.equal(app.store.getKv('telegram_tasks:44556677'), null)
 })
 

@@ -13,6 +13,8 @@ Direct sending is off by default. Update both Dots installations. A bot token gr
 3. Check the recipient, then tap **Подтвердить привязку** in Telegram only if you initiated the request. Enter the eight digits back on the computer and choose **Confirm code**. Pairing expires in five minutes or after three failed attempts. Keep the confirmation message in Telegram.
 4. Preview the selected messages or project. Check the text, bot name and ID. Choose **Send to @…** within three minutes. Tap the button under `Dots.bin` in your private Telegram chat within ten minutes. No download is needed. Review the model and text before asking a question or approving a paid project. Check Telegram before retrying an uncertain delivery.
 
+If the bot says “Файл не открыт” when you open a plan, check the existing project, model or spending limits as indicated. Retry the same button within ten minutes of sending the file. The button expires once the download starts. Use `/project` to return to a successfully opened plan within three minutes.
+
 To unlink, send `/desktop stop` to invalidate unopened transfers on the server, then choose **Remove local token** in Dots. Local removal stops this computer only. Existing Telegram messages, open discussions and projects remain. If the token was exposed, [replace it in BotFather](https://core.telegram.org/bots/features#generating-an-authentication-token), update the cloud vault, restart the server and pair again.
 
 ## Manual project transfer

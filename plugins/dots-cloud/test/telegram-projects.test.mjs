@@ -121,6 +121,23 @@ async function fixture(t) {
   }
 }
 
+test('Sealed plans check the rolling quota and access without using a slot or disclosing earlier work', async t => {
+  const f = await fixture(t)
+  f.config.telegramRemote.tasks.projects.maxStartsPerDay = 1
+  assert.equal(f.tasks.checkHandoff(view), undefined)
+  assert.match(f.tasks.checkHandoff({ ...view, paused: true }), /модель/)
+  assert.equal(f.app.store.getKv(path), null)
+  f.create()
+  assert.doesNotMatch(f.tasks.checkHandoff(view), /смету/)
+  f.act('project', 'стоп')
+  assert.match(f.tasks.checkHandoff(view), /лимит/)
+  f.stub.now += day
+  assert.equal(f.tasks.checkHandoff(view), undefined)
+  f.config.telegramRemote.tasks.projects.enabled = false
+  assert.ok(f.tasks.checkHandoff(view))
+  assert.equal(f.requests.length, 0)
+})
+
 test('Projects are opt-in. Only priced owner-only official routes, public URLs and non-sensitive text qualify', async t => {
   const f = await fixture(t)
   assert.ok(!commands('local', { tasks: true, projects: true }).some(c => c.command === 'project'))
@@ -412,7 +429,9 @@ test('Budget across boots, changed price, no time extension, overuse and active-
   assert.doesNotMatch(f.act('project').text, /В работе/)
   await f.advance(1000)
   assert.equal(f.requests.length, 1)
+  f.revoke()
   await f.reopen()
+  assert.match(f.act('project').text, /В работе/)
   await f.advance(day + 1000)
   assert.doesNotMatch(f.act('project').text, /В работе/)
   assert.equal(f.requests.length, 1)

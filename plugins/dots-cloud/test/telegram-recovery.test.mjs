@@ -68,6 +68,7 @@ async function fixture(t) {
       case '/sendChatAction': return reply(true)
       case '/editMessageReplyMarkup': peer.repaired = body; return reply(true)
       case '/answerCallbackQuery':
+        if (body.text) peer.lastHint = body.text
         if (peer.holdButton) { peer.stalled = 'button'; return }
         return reply(true)
       case '/sendMessage':
@@ -211,6 +212,30 @@ test('A slow stage updates elapsed seconds sparingly. A click on the original Pa
   await f.advance(20000)
   assert.equal(f.requests.length, 1)
   assert.equal(f.records.filter(m => m.message_id === plan.message_id).at(-1), paused)
+})
+
+test('A blocked refresh during transfer preserves live edits, stop buttons and private chat isolation', timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  const latest = () => f.records.filter(card => card.message_id === plan.message_id).at(-1)
+  const transfer = await f.next('/carry Только временный фрагмент', /Продолжить здесь/)
+  await f.next(f.click(transfer, 'Продолжить здесь'), /Следующие сообщения/)
+  for (const label of ['Обновить', '‹ Задачи', 'Обновить']) {
+    f.peer.lastHint = ''
+    f.push(f.click(plan, label))
+    await waitFor(() => f.peer.lastHint.includes('/carry стоп'), 'non-destructive hint')
+    assert.equal(latest(), plan)
+  }
+  await f.advance()
+  await waitFor(() => latest().text.includes('Готовлю черновик'), 'same board still updating')
+  assert.doesNotMatch(latest().text, /временный фрагмент/)
+  assert.equal(f.requests.length, 1)
+  assert.doesNotMatch(JSON.stringify(f.requests), /временный фрагмент/)
+  await f.next(f.click(plan, 'Пауза'), /На паузе/)
+  await f.advance()
+  assert.equal(f.requests.length, 1)
+  await f.next('/project стоп', /Проект остановлен/)
+  await f.next('/carry', /Временный диалог/)
 })
 
 test('Explicit refresh and draft reading retain focus until returning to the live board', timeout, async t => {
