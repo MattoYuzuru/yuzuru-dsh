@@ -68,3 +68,43 @@ test('Cooldown survives a cold start, including rate limits during media downloa
   assert.deepEqual(delays, [66_000])
   assert.equal(deliveryMonitor(null, { limitedUntil: Number.MAX_SAFE_INTEGER }).wait(), 0)
 })
+
+test('Heartbeats require successful polling and completion timings separate the last stage', () => {
+  let now = 0
+  const events = []
+  const monitor = deliveryMonitor(row => events.push(row), { clock: () => now })
+  const beat = () => events.filter(e => e.outcome === 'heartbeat')
+  monitor.poll('waiting')
+  now += 24000
+  monitor.poll('received')
+  assert.deepEqual(beat(), [{ stage: 'poll', outcome: 'heartbeat', ms: 24000, attempt: 1 }])
+  for (let i = 0; i < 2; i++) {
+    monitor.poll('waiting')
+    now += 24000
+    monitor.poll('received')
+  }
+  assert.equal(beat().length, 1)
+  monitor.poll('waiting')
+  now += 34000
+  monitor.poll('retry', failure('timeout'))
+  assert.equal(beat().length, 1)
+  now += 5000
+  monitor.poll('waiting')
+  now += 150
+  monitor.poll('received')
+  assert.equal(beat().length, 2)
+  assert.equal(beat().at(-1).ms, 150)
+  assert.ok(events.some(e => e.outcome === 'resumed'))
+  const advance = monitor.begin()
+  now += 123
+  advance('speech')
+  now += 13100
+  advance('model')
+  now += 1500
+  advance('delivery')
+  now += 76123
+  advance('delivered')
+  assert.deepEqual(events.at(-1), {
+    stage: 'delivery', outcome: 'delivered', ms: 90846, stageMs: 76123, attempt: 1,
+  })
+})

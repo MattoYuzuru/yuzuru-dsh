@@ -8,12 +8,12 @@ const codes = new Set([
   'cancelled', 'expired', 'paused', 'speech_timeout', 'media', 'transcription', 'vision', 'budget', 'incomplete',
 ]);
 const codeOf = error => codes.has(error?.code) ? error.code : 'unavailable';
-const elapsed = start => Math.max(0, Date.now() - start);
 const blocked = error => error?.code === 'rate' && error.retrySeconds > 0;
 const transient = error => error?.code === 'network' || error?.code === 'timeout';
 
 export function deliveryMonitor(notify, { clock = Date.now, delay = sleep, limitedUntil, onLimit } = {}) {
-  let active, last, issue, lastPoll = 0, stopped = false, missed = 0;
+  let active, last, issue, lastPoll, heartbeat, pollStarted, stopped = false, missed = 0;
+  const elapsed = start => start == null ? 0 : Math.max(0, clock() - start);
   let cooldown = Number.isSafeInteger(limitedUntil) && limitedUntil <= clock() + 3600_000 ? limitedUntil : 0;
   let polling = 'starting';
   const totals = { started: 0, delivered: 0, failed: 0, retries: 0, limited: 0, pollErrors: 0, recovered: 0 };
@@ -28,8 +28,8 @@ export function deliveryMonitor(notify, { clock = Date.now, delay = sleep, limit
     }
     return true;
   }
-  function event(stage, outcome, error, ms = 0, attempt = 1) {
-    const row = { stage, outcome, ms, attempt };
+  function event(stage, outcome, error, ms = 0, attempt = 1, stageMs) {
+    const row = { stage, outcome, ms, attempt, ...(stageMs != null && { stageMs }) };
     if (error) {
       row.code = codeOf(error);
       if (blocked(error)) row.retryMs = Math.ceil(error.retrySeconds * 1000);
@@ -39,20 +39,20 @@ export function deliveryMonitor(notify, { clock = Date.now, delay = sleep, limit
   }
   function begin() {
     totals.started++;
-    const start = Date.now();
+    const start = clock();
     const turn = { stage: 'prepare', start, since: start };
     active = turn;
     return (stage, error) => {
       const ms = elapsed(turn.since);
       if (stage === 'delivered' || stage === 'failed') {
         totals[stage]++;
-        last = { stage: turn.stage, outcome: stage, ms: elapsed(start), ...(error && { code: codeOf(error) }) };
+        last = { stage: turn.stage, outcome: stage, ms: elapsed(start), stageMs: ms, ...(error && { code: codeOf(error) }) };
         if (active === turn) active = null;
-        event(turn.stage, stage, error, last.ms);
+        event(turn.stage, stage, error, last.ms, 1, last.stageMs);
       } else if (stage !== turn.stage) {
         event(turn.stage, 'complete', null, ms);
         turn.stage = stage;
-        turn.since = Date.now();
+        turn.since = clock();
       }
     };
   }
@@ -62,17 +62,25 @@ export function deliveryMonitor(notify, { clock = Date.now, delay = sleep, limit
       missed++;
       totals.pollErrors++;
       stopped = stage === 'stopped';
-      event('poll', stage, error, lastPoll ? elapsed(lastPoll) : 0, missed);
+      event('poll', stage, error, elapsed(lastPoll ?? pollStarted), missed);
+    } else if (stage === 'waiting') {
+      pollStarted = clock();
     } else if (stage === 'received') {
-      if (missed) event('poll', 'resumed', null, lastPoll ? elapsed(lastPoll) : 0, missed);
+      if (missed) event('poll', 'resumed', null, elapsed(lastPoll ?? pollStarted), missed);
+      // Emit only after a successful getUpdates. A timer would keep claiming
+      // health while the only delivery loop was actually stuck.
+      if (heartbeat == null || elapsed(heartbeat) >= 60_000) {
+        heartbeat = clock();
+        event('poll', 'heartbeat', null, elapsed(pollStarted));
+      }
       missed = 0;
-      lastPoll = Date.now();
+      lastPoll = clock();
     }
   }
   function status() {
     return {
       totals: { ...totals }, waitMs: wait(), poll: { stage: polling, missed, stopped,
-        ageMs: lastPoll ? elapsed(lastPoll) : null },
+        ageMs: lastPoll != null ? elapsed(lastPoll) : null },
       ...(active && { active: { stage: active.stage, ms: elapsed(active.start), stageMs: elapsed(active.since) } }),
       ...(last && { last: { ...last } }), ...(issue && { issue: { ...issue } }),
     };
@@ -80,7 +88,7 @@ export function deliveryMonitor(notify, { clock = Date.now, delay = sleep, limit
   async function send(operation, { signal, messageId, mode, check }) {
     const terminal = mode === 'answer' || mode === 'finish' || mode === 'ack';
     const attempts = terminal ? 4 : mode === 'strict' || mode === 'pulse' ? 1 : 2;
-    const start = Date.now();
+    const start = clock();
     let uncertain = false;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       signal.throwIfAborted();

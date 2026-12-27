@@ -188,7 +188,10 @@ test('Cloud stop and cancellation abort live provider requests and suppress stal
 })
 
 test('The sealed Telegram bot key requires explicit vault sync opt-in and a numeric owner', async t => {
-  const { app, token, config } = await fixture(t)
+  const { app: initial, token, config, open } = await fixture(t)
+  await initial.close()
+  const events = []
+  const { app } = open({ onDelivery(row) { events.push(row); throw new Error('test observer failure') } })
   const secrets = { telegram_bot_token: token }
   assert.equal(extractAllowlistedSecrets(secrets).allowed.telegram_bot_token, undefined)
   assert.ok(extractAllowlistedSecrets(secrets, { includeTelegramBot: true }).allowed.telegram_bot_token === token)
@@ -199,6 +202,10 @@ test('The sealed Telegram bot key requires explicit vault sync opt-in and a nume
   const status = await fetch(`http://127.0.0.1:${port}/api/status`, { headers: { authorization: `Bearer ${auth}` } })
   const result = await status.json()
   assert.equal(result.telegramRemote.error, 'owner_id_required')
+  assert.deepEqual(events, [{
+    stage: 'start', outcome: 'stopped', code: 'owner_id_required', ms: events[0].ms, attempt: 1,
+  }])
+  assert.ok(Number.isSafeInteger(events[0].ms) && events[0].ms >= 0)
   assert.ok(!JSON.stringify(result).includes(token))
   assert.equal(app.telegramRemote, null)
   assert.equal(app.telegramClient, null)
@@ -278,14 +285,21 @@ test('Laptop off: cloud server, Telegram polling, menu, speech and chat, restart
   const secondVault = new VaultBroker()
   secondVault.setSecret('telegram_bot_token', token)
   let duplicateCalls = 0
+  const duplicateEvents = []
   const duplicate = createDotsCloudServer({
     config, vault: secondVault, dbPath: first.store.dbPath,
-    telegramRemoteOverrides: { fetchImpl: async () => { duplicateCalls++; throw new Error('duplicate') } },
+    telegramRemoteOverrides: {
+      fetchImpl: async () => { duplicateCalls++; throw new Error('duplicate') },
+      onDelivery: row => duplicateEvents.push(row),
+    },
   })
   try {
     await duplicate.listen()
     assert.equal(duplicate.telegramRemote, null)
     assert.equal(duplicateCalls, 0)
+    assert.deepEqual(duplicateEvents, [{
+      stage: 'start', outcome: 'stopped', code: 'conflict', ms: duplicateEvents[0].ms, attempt: 1,
+    }])
   } finally { await duplicate.close() }
   message({ text: 'not the owner' }, { ...owner, id: 999 })
   message({ text: '/effort high' })
