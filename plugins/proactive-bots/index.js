@@ -12,6 +12,7 @@
  */
 
 import fs from 'node:fs';
+import { createLocalStt } from './core/voice-call/stt/index.js';
 import { createFactoryBridge } from './core/transport/factory-handoff.js';
 import { createRunId } from './core/shared/ids.js';
 import { computeStateHash } from './core/shared/hash.js';
@@ -193,7 +194,10 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   });
 
   const quotaService = overrides.quotaService ?? getOptionalService(ctx, 'localModelQuota') ?? null;
-  const localVoice = overrides.localVoice ?? getOptionalService(ctx, 'localVoice') ?? null;
+  // This detector does no networking, model loading or microphone access.
+  // Never confuse an absent Voice Whisper plugin with a cloud STT selection.
+  const localFallback = overrides.localVoice ?? (overrides.disableLocalStt ? null : createLocalStt());
+  const localVoice = overrides.localVoice ?? getOptionalService(ctx, 'localVoice') ?? localFallback;
 
   const prospectiveMatcher = overrides.prospectiveMatcher ?? new ProspectiveMatcher(sqliteStore, { clock });
   const attentionState = overrides.attentionState ?? new FleetAttentionState({ settings, clock });
@@ -532,6 +536,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     if (pending.length > 0) await Promise.allSettled(pending);
     try { laneManager?.dispose?.(); } catch (e) { errors.push(e); }
     await voiceCall.dispose().catch(e => errors.push(e));
+    if (!overrides.localVoice && localFallback) {
+      try { await localFallback.dispose(); } catch (e) { errors.push(e); }
+    }
     await jobsAnchor.dispose().catch(e => errors.push(e));
     await actuationGateway.dispose().catch(e => errors.push(e));
     await botRunner.drain?.().catch(e => errors.push(e));
@@ -563,12 +570,16 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     bindOptionalService(ctx, 'commands', disposers, targetCtx => registerDotsSlashCommands(targetCtx, services));
     bindOptionalService(ctx, 'localVoice', disposers, (targetCtx) => {
       const lv = getOptionalService(targetCtx, 'localVoice');
-      if (lv) {
-        services.localVoice = lv;
-        if (voiceCall?.callManager) voiceCall.callManager._localVoice = lv;
-        eventBus.publish('dictation/ready', { available: true, provider: 'localVoice' });
-      }
-      return () => {};
+      if (!lv || overrides.localVoice || disposed) return;
+      const setVoice = value => {
+        services.localVoice = value;
+        if (voiceCall?.callManager) voiceCall.callManager._localVoice = value;
+        eventBus.publish('dictation/ready', { available: Boolean(value), provider: value ? 'localVoice' : 'none' });
+      };
+      setVoice(lv);
+      return () => {
+        if (!disposed && services.localVoice === lv) setVoice(localFallback);
+      };
     });
     bindOptionalService(ctx, 'localModelQuota', disposers, (targetCtx) => {
       const lmq = getOptionalService(targetCtx, 'localModelQuota');

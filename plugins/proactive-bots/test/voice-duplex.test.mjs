@@ -588,3 +588,26 @@ test('Russian interruptions do not force a weather task, an actual weather query
   }
   assert.deepEqual(calls, weather);
 });
+
+test('a late local provider registration only changes the next call', async t => {
+  const seen = [];
+  const f = await setup(t, { speech: async () => {
+    seen.push('first');
+    return { text:'Продолжим работу.', durationMs:1700, peakDb:-9 };
+  } });
+  const { manager, callId } = f;
+  manager._localVoice = {
+    provider:'dots-local-gigaam',
+    transcribeCallChunk: async () => {
+      seen.push('second');
+      return { text:'Продолжим работу.', durationMs:1700, peakDb:-9 };
+    },
+  };
+  await manager.handleAudioChunk({ callId, turnId:'one', audioBase64:'AA==' });
+  await f.control('hangup');
+  const next = await manager.startCall({ botId:'one', language:'ru', sttModelId:'previous-preference' });
+  assert.equal(next.sttModelId, 'gigaam-v4');
+  assert.equal(next.sttProvider, 'dots-local-gigaam');
+  await manager.handleAudioChunk({ callId:next.callId, turnId:'two', audioBase64:'AA==' });
+  assert.deepEqual(seen, ['first','second']);
+});

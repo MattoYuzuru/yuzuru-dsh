@@ -15,7 +15,7 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
+import { localSpeechId } from '../voice-call/input-service.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -60,10 +60,11 @@ export function discoverConnectedMcpServers({ force = false, integrations = null
 }
 
 /**
- * Read the REAL active STT model & engine from `@local/dsh-voice-whisper` (`ctx.localVoice`).
+ * Report only a loaded recognizer. Preferences can outlive an unloaded plugin.
  */
 export async function readActiveSttInfo(ctx, localVoiceOverride = null) {
   const lv = localVoiceOverride ?? getOptionalService(ctx, 'localVoice') ?? null;
+  const provider = localSpeechId(lv);
   if (lv) {
     try {
       if (typeof lv.status === 'function') {
@@ -71,7 +72,7 @@ export async function readActiveSttInfo(ctx, localVoiceOverride = null) {
         const modelId = st?.settings?.sttModelId ?? st?.engine?.modelId ?? st?.sttModelId ?? null;
         if (modelId) {
           return {
-            provider: '@local/dsh-voice-whisper',
+            provider,
             modelId: String(modelId),
             ready: Boolean(st?.engine?.ready ?? true),
             language: st?.settings?.language ?? 'auto',
@@ -82,7 +83,7 @@ export async function readActiveSttInfo(ctx, localVoiceOverride = null) {
         const active = lv.api.activeSttOptions();
         if (active?.modelId) {
           return {
-            provider: '@local/dsh-voice-whisper',
+            provider,
             modelId: String(active.modelId),
             ready: true,
             language: 'auto',
@@ -90,28 +91,11 @@ export async function readActiveSttInfo(ctx, localVoiceOverride = null) {
         }
       }
     } catch {
-      // fall through to persisted preferences file
+      // A stale preference cannot establish readiness.
     }
-  }
-  try {
-    const prefPath = path.join(os.homedir(), '.dsh', 'storages', 'local_voice_whisper.json');
-    if (fs.existsSync(prefPath)) {
-      const raw = JSON.parse(fs.readFileSync(prefPath, 'utf8'));
-      const prefs = raw?.tables?.records?.preferences?.payload;
-      if (prefs?.sttModelId) {
-        return {
-          provider: '@local/dsh-voice-whisper',
-          modelId: String(prefs.sttModelId),
-          ready: true,
-          language: prefs.language || 'auto',
-        };
-      }
-    }
-  } catch {
-    // ignore
   }
   return {
-    provider: lv ? '@local/dsh-voice-whisper' : 'none',
+    provider,
     modelId: lv ? 'default' : null,
     ready: false,
     language: 'auto',
@@ -127,7 +111,7 @@ export async function collectBotRuntimeSnapshot({ bot, services = {}, callSessio
   // A chat/voice turn needs the current choice, not a blocking hardware inventory.
   const lightweight = mode === 'voice_fast' || mode === 'chat';
   const stt = lightweight
-    ? { modelId: callSession?.sttModelId ?? bot.voiceConfig?.sttModelId ?? 'auto', provider: localVoice ? '@local/dsh-voice-whisper' : 'host', language: 'auto' }
+    ? { modelId: callSession?.sttModelId ?? bot.voiceConfig?.sttModelId ?? 'auto', provider: callSession?.sttProvider ?? localSpeechId(localVoice), language: 'auto' }
     : await readActiveSttInfo(ctx, localVoice);
 
   const ttsRouter = callSession?.ttsRouter ?? services.ttsRouter ?? services.callManager?.ttsRouter ?? null;
@@ -190,7 +174,7 @@ export async function collectBotRuntimeSnapshot({ bot, services = {}, callSessio
     voiceFastBrain: fastBrain,
     voiceDeepBrain: deepBrain,
     stt: {
-      provider: stt.provider,
+      provider: activeCall?.sttProvider || stt.provider,
       modelId: activeCall?.sttModelId || stt.modelId,
       ready: stt.ready,
       language: activeCall?.language || stt.language,

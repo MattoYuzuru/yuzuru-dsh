@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import { matchesIntegrationPlan } from '../domain/integration-grants.js';
 import { listContextualReminders } from '../governor/contextual-reminders.js';
+import { dictationInput, requireDictationInput } from '../voice-call/input-service.js';
 import { isLocalSurfaceCommand } from '../surfaces/local.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
@@ -1437,69 +1438,31 @@ export class ProactiveBotsHttpController {
     }
   }
 
-  /**
-   * Plugin-agnostic Composer Voice Dictation availability probe.
-   * Priority:
-   *  1. `@local/dsh-voice-whisper` (`ctx.localVoice`) if installed & ready
-   *  2. Any registered DSH `ctx.speechToText` provider
-   *  3. `{ available: false, provider: 'none' }` (client may fall back to Web SpeechRecognition or hide mic)
-   */
   async handleDictationStatus() {
     try {
-      const ctx = this.services.ctx ?? null;
-      const localVoice = this.services.localVoice ?? this.services.callManager?._getLocalVoice?.() ?? getOptionalService(ctx, 'localVoice') ?? null;
-      if (localVoice) {
-        let st = null;
-        try {
-          st = typeof localVoice.composerStatus === 'function'
-            ? await localVoice.composerStatus({})
-            : (typeof localVoice.status === 'function' ? await localVoice.status({ mode: 'composer' }) : null);
-        } catch {
-          st = null;
-        }
-        // `localVoice` lazy-spawns its STT sidecar on first `transcribeCallChunk` call — never gate availability on warm state!
-        if (typeof localVoice.transcribeCallChunk === 'function' || Boolean(st?.engine?.ready ?? false)) {
-          return jsonOk({
-            available: true,
-            provider: 'localVoice',
-            providerLabel: '@local/dsh-voice-whisper',
-            engineWarm: Boolean(st?.engine?.ready),
-            modelId: st?.settings?.sttModelId ?? st?.engine?.modelId ?? 'gigaam-dev',
-            language: st?.settings?.language ?? 'ru',
-          });
-        }
-      }
-
-      const stt = getOptionalService(ctx, 'speechToText');
-      if (stt && typeof stt.listProviders === 'function') {
-        const providers = (stt.listProviders() ?? []).filter(Boolean);
-        if (providers.length > 0) {
-          return jsonOk({
-            available: true,
-            provider: 'speechToText',
-            providerId: providers[0].id,
-            providerLabel: providers[0].name ?? providers[0].id,
-            modelId: providers[0].id,
-            language: 'auto',
-          });
-        }
-      }
-
+      const input = dictationInput(this.services);
+      if (!input) return jsonOk({ available: false, provider: 'none', modelId: null, language: 'auto' });
+      const { local, provider, providerId, label: providerLabel } = input;
+      if (!local) return jsonOk({
+        available: true, provider, providerId, providerLabel, modelId: providerId, language: 'auto',
+      });
+      // Cold local providers are still available. Loading happens on first use.
+      let st;
+      try {
+        st = typeof local.composerStatus === 'function' ? await local.composerStatus({})
+          : await local.status?.({ mode: 'composer' });
+      } catch {}
       return jsonOk({
-        available: false,
-        provider: 'none',
-        modelId: null,
-        language: 'auto',
+        available: true, provider, providerId, providerLabel, engineWarm: Boolean(st?.engine?.ready),
+        modelId: st?.settings?.sttModelId ?? st?.engine?.modelId ?? null,
+        language: st?.settings?.language ?? 'auto',
       });
     } catch (error) {
       return jsonError(error, this.services.redactor);
     }
   }
 
-  /**
-   * Plugin-agnostic Composer Voice Dictation transcription endpoint.
-   * Reuses `@local/dsh-voice-whisper` when present or falls back to any DSH `ctx.speechToText` provider.
-   */
+  /** Send this recording only to the route selected when capture began. */
   async handleDictationTranscribe(request) {
     try {
       const body = await readJsonBody(request);
@@ -1507,49 +1470,35 @@ export class ProactiveBotsHttpController {
       if (!audioBase64) throw new ValidationError('audioBase64 is required');
       const language = body.language ? String(body.language).trim() : undefined;
       const previousText = body.previousText ? String(body.previousText).slice(-500) : '';
-
-      const ctx = this.services.ctx ?? null;
-      const localVoice = this.services.callManager?._getLocalVoice?.() ?? getOptionalService(ctx, 'localVoice') ?? null;
-
-      if (localVoice && typeof localVoice.transcribeCallChunk === 'function') {
-        const res = await localVoice.transcribeCallChunk({
-          audio: audioBase64,
-          ...(language && language !== 'auto' ? { language } : {}),
-          previousText,
-          isPartial: false,
-        });
-        return jsonOk({
-          text: String(res?.text ?? '').trim(),
-          filtered: Boolean(res?.filtered),
-          provider: 'localVoice',
-          modelId: res?.modelId ?? null,
-          latencyMs: res?.latencyMs ?? 0,
-        });
+      const input = dictationInput(this.services);
+      if (input || body.expectedProvider != null || body.expectedProviderId != null) {
+        requireDictationInput(input, body);
       }
-
-      const stt = getOptionalService(ctx, 'speechToText');
-      if (stt && typeof stt.transcribe === 'function') {
-        const providers = typeof stt.listProviders === 'function' ? (stt.listProviders() ?? []) : [];
-        const providerId = providers[0]?.id;
-        if (providerId) {
-          const bytes = Buffer.from(audioBase64, 'base64');
-          const resolved = typeof stt.resolve === 'function'
-            ? stt.resolve({ audio: bytes, providerId, language: language || 'auto' })
-            : { audio: bytes, providerId, language: language || 'auto' };
-          const res = await stt.transcribe(resolved, AbortSignal.timeout(45_000));
-          return jsonOk({
-            text: String(res?.text ?? '').trim(),
-            filtered: false,
-            provider: 'speechToText',
-            modelId: providerId,
-          });
-        }
-      }
-
-      throw new ProactiveBotsError('No host speech-to-text provider is available', {
+      if (!input) throw new ProactiveBotsError('No host speech-to-text provider is available', {
         code: 'proactive_bots/dictation_unavailable',
         status: 503,
       });
+      const { local, host, provider, providerId } = input;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)].filter(Boolean));
+      signal.throwIfAborted();
+      if (local) {
+        const res = await local.transcribeCallChunk({
+          audio: audioBase64,
+          ...(language && language !== 'auto' ? { language } : {}),
+          previousText, isPartial: false,
+        }, signal);
+        return jsonOk({
+          text: String(res?.text ?? '').trim(), filtered: Boolean(res?.filtered), provider, providerId,
+          modelId: res?.modelId ?? null, latencyMs: res?.latencyMs ?? 0,
+        });
+      }
+      const spec = { audio: Buffer.from(audioBase64, 'base64'), providerId, language: language || 'auto' };
+      const resolved = typeof host.resolve === 'function' ? host.resolve(spec) : spec;
+      if (resolved?.provider?.info?.id && resolved.provider.info.id !== providerId) {
+        throw new ConflictError('Dictation provider changed.');
+      }
+      const res = await host.transcribe(resolved, signal);
+      return jsonOk({ text: String(res?.text ?? '').trim(), filtered: false, provider, providerId, modelId: providerId });
     } catch (error) {
       return jsonError(error, this.services.redactor);
     }

@@ -47,6 +47,7 @@ import { noteFromTranscript, parseCallCommand } from './call-commands.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { reviewControl, reviewLines, reviewRestriction, unfinishedReview } from './call-review.js';
 import { handoffText, matchesPlayback, voiceChatContext } from './call-continuity.js';
+import { localSpeechId } from './input-service.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
 const MAX_CONCURRENT_DEEP_LANES = 3;
@@ -354,6 +355,7 @@ export class CallSessionManager {
     this.vaultBroker = vaultBroker;
     this.redactor = redactor;
     this._localVoice = localVoice;
+    this._recognizers = new WeakMap();
     this.botRunner = botRunner;
     this.servicesRef = servicesRef;
     this.clock = clock;
@@ -591,6 +593,7 @@ export class CallSessionManager {
       ...(session.clientTimer ? { clientLease:true } : {}),
       language: session.language,
       sttModelId: session.sttModelId,
+      sttProvider: session.sttProvider,
       autoDeep: session.autoDeep,
       ttsUnavailable: Boolean(session.ttsUnavailable),
       tts: {
@@ -654,7 +657,8 @@ export class CallSessionManager {
     const liveStt = await optionalWithin(() => readActiveSttInfo(this.ctx, localVoice), 250, null);
     // Let voice-whisper use its own active model if status was slow or the
     // adapter returned a placeholder rather than a real model identifier.
-    const resolvedSttModelId = sttModelId || bot?.voiceConfig?.sttModelId ||
+    const sttProvider = localSpeechId(localVoice);
+    const resolvedSttModelId = sttProvider === 'dots-local-gigaam' ? 'gigaam-v4' : sttModelId || bot?.voiceConfig?.sttModelId ||
       (liveStt?.modelId !== 'default' && liveStt?.modelId) || null;
     const routingPolicy = applyFleetLimits(structuredClone(bot?.modelRouting ?? DEFAULT_MODEL_ROUTING_POLICY), settings ?? {});
     ttsRouter.localOnly = routingPolicy.billingPolicy === 'free_only';
@@ -745,7 +749,7 @@ export class CallSessionManager {
       sessionId,
       projectId,
       language: initialLanguage,
-      sttModelId: resolvedSttModelId,
+      sttModelId: resolvedSttModelId, sttProvider,
       autoDeep: autoDeep !== false,
       muted: false,
       held: false,
@@ -799,6 +803,8 @@ export class CallSessionManager {
     };
 
     this._assertRunning(bot.id);
+    // A provider installed during this call is offered to the next call.
+    if (localVoice) this._recognizers.set(session, localVoice);
     this._sessions.set(callId, session);
     // Only clients which requested heartbeats participate. Headless callers
     // and older clients retain their existing explicit hangup contract.
@@ -1357,7 +1363,7 @@ export class CallSessionManager {
     if (!fromAudio) {
       transcript = text.trim();
     } else if (audioBase64) {
-      const localVoice = this._getLocalVoice();
+      const localVoice = this._recognizers.get(session) ?? this._getLocalVoice();
       if (localVoice && typeof localVoice.transcribeCallChunk === 'function') {
         const sttRes = await transcribeAudio(localVoice, {
           audio: audioBase64,
