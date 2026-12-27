@@ -7,7 +7,7 @@ import { shouldSkipMemory } from '../memory/fact-extractor.js';
 export function voiceTranscriptReference(session, turnId) {
   if (!Array.isArray(session?.fullTranscript) || session.privateTranscript ||
       (session.reviewLocal && session.routingPolicy?.billingPolicy !== 'free_only')) return '';
-  const rows = session.fullTranscript.filter(row => row.turnId !== turnId &&
+  const rows = session.fullTranscript.filter(row => row.turnId !== turnId && !session.unansweredInChat?.has(row) &&
     !row.callCommand && !row.unavailable && !row.private && !row.visual && !row.localOnly &&
     !row.metadata?.localOnly && !shouldSkipMemory(row.text))
     .slice(-20).map(row => ({ role:row.role, interrupted:row.interrupted || undefined,

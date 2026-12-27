@@ -1,3 +1,4 @@
+import { voiceTranscriptReference } from '../core/voice-call/call-continuity.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryProactiveRepository } from '../core/storage/repository.js';
@@ -64,6 +65,8 @@ for (const phrase of [null, 'в чат', 'Давай продолжим в ча�
       const second = f.delay('second');
       await second.started.promise;
       assert.equal(signal.aborted, false);
+      assert.doesNotMatch(JSON.stringify(f.calls.at(-1).messages), /Вопрос first/);
+      assert.doesNotMatch(voiceTranscriptReference(f.session, 'second'), /Вопрос first/);
       const n = f.frames('call.fast.delta').length;
       first.wait.resolve(answer('Первый ответ.'));
       await first.result;
@@ -131,11 +134,14 @@ test('multiple parked answers can arrive in reverse order without exposing the n
     parked.push(pending);
   }
   await f.post('last', 'Только голосом');
+  assert.doesNotMatch(JSON.stringify(f.calls.at(-1).messages), /Вопрос (one|two)/);
+  assert.doesNotMatch(voiceTranscriptReference(f.session, 'last'), /Вопрос (one|two)/);
   for (const [i, text] of [[1, 'Ответ два'], [0, 'Ответ один']]) {
     parked[i].wait.resolve(answer(text));
     await parked[i].result;
     assert.doesNotMatch(await f.chat(), /Только голосом|Новый ответ/);
   }
+  assert.match(voiceTranscriptReference(f.session, 'last'), /Вопрос one.*Ответ один.*Вопрос two.*Ответ два/);
   assert.deepEqual(f.session.conversationHistory.map(r => r.turnId), ['one','one','two','two','last','last']);
   assert.deepEqual(f.frames('call.tts.chunk').map(row => row.turnId), ['last']);
   await f.control('chat_handoff');
@@ -165,6 +171,8 @@ test('a parked failure does not consume the next question or interrupt its audio
   assert.equal((await old.result).failed, true);
   assert.equal(f.session.activeTurnId, 'last');
   assert.match(await f.chat(), /Ответ прервался/);
+  await f.post('another', 'Другой вопрос.');
+  assert.doesNotMatch(JSON.stringify(f.calls.at(-1).messages), /Вопрос first/);
   assert.doesNotMatch(await f.chat(), /Только голосом|Новый ответ/);
 });
 

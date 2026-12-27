@@ -701,6 +701,9 @@ export class CallSessionManager {
       localTurns: new Set(),
       handoffCursor: 0,
       deliveredTurns: new WeakSet(),
+      // A question still being answered in chat is not a second request to
+      // the voice model. Leave transcript and delivery order intact.
+      unansweredInChat: new WeakSet(),
       handoffQueue: Promise.resolve(),
       playbackAbort: new AbortController(),
       speechUntil: 0,
@@ -1592,11 +1595,14 @@ export class CallSessionManager {
     // does not change the route of an earlier local answer or its replay.
     const permitted = item => session.routingPolicy.billingPolicy === 'free_only' ||
       !session.localTurns.has(item?.sourceTurnId ?? item?.turnId);
-    const priorHistorySnapshot = privateSpeech ? [] : session.conversationHistory.filter(permitted);
+    const priorHistorySnapshot = privateSpeech ? [] : session.conversationHistory.filter(row =>
+      permitted(row) && !session.unansweredInChat.has(row));
     if (!ephemeral) {
-      reply = session.pendingReply = { turnId:finalTurnId, parked:false };
-      session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
-      session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
+      const historyRow = { role:'user', turnId:finalTurnId, content:transcript };
+      const transcriptRow = { role:'user', turnId:finalTurnId, text:transcript, ts:this.clock().toISOString() };
+      reply = session.pendingReply = { turnId:finalTurnId, parked:false, historyRow, transcriptRow };
+      session.conversationHistory.push(historyRow);
+      session.fullTranscript.push(transcriptRow);
     }
     const recentChat = privateSpeech ? [] : optionalWithin(() => voiceChatContext(this, session), 85, []);
     const prewarmFinal = privateSpeech ? { bundle:null, cacheHit:false, deltaFetched:false } : await optionalWithin(() => this.prewarmer.finalizeForTurn({
@@ -1854,7 +1860,12 @@ export class CallSessionManager {
           const index = rows.findLastIndex(t => t.role === 'user' && t.turnId === finalTurnId);
           if (index >= 0) rows.splice(index + 1, 0, entry);
         };
-        if (!unavailable) append(session.conversationHistory, { role:'assistant', turnId:finalTurnId, content:safeAnswer });
+        if (!unavailable) {
+          append(session.conversationHistory, { role:'assistant', turnId:finalTurnId, content:safeAnswer });
+          reply.answered = true;
+          session.unansweredInChat.delete(reply.historyRow);
+          session.unansweredInChat.delete(reply.transcriptRow);
+        }
         answerRow = { role:'assistant', turnId:finalTurnId, text:safeAnswer, ts:this.clock().toISOString(),
           ...(unavailable ? { unavailable:true } : {}) };
         append(session.fullTranscript, answerRow);
@@ -1980,7 +1991,7 @@ export class CallSessionManager {
       if (command.source === 'compose') {
         const draft = await fastReply(this.orchestrator, {
           callId, turnId, bot: session.bot, transcript: command.text, autoDeep: false,
-          chatDraft: true, conversationHistory: session.conversationHistory,
+          chatDraft: true, conversationHistory: session.conversationHistory.filter(row => !session.unansweredInChat.has(row)),
           policy: session.routingPolicy, fastOverride: session.fastOverride, signal: ac.signal,
         });
         if (draft.aborted || draft.failed || draft.policyUnavailable || draft.freeOnlyUnavailable ||
@@ -2365,7 +2376,12 @@ export class CallSessionManager {
         pauseCapture(session);
         session.quietTurn = session.activeTurnId;
         if (session.pendingReply && session.activeTurnId === session.pendingReply.turnId) {
-          session.pendingReply.parked = true;
+          const pending = session.pendingReply;
+          pending.parked = true;
+          if (!pending.answered) {
+            session.unansweredInChat.add(pending.historyRow);
+            session.unansweredInChat.add(pending.transcriptRow);
+          }
           // Hangup still cancels it through the call signal. The next voice
           // turn may only abort its own foreground request.
           session.activeFastController = null;
