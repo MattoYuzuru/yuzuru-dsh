@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AutoMemoryIngestor } from '../core/memory/auto-memory-ingestor.js';
+import { BotMemoryService } from '../core/memory/bot-memory-service.js';
+import { DendremService } from '../core/memory/dendrem-service.js';
+import { savedStatementCommand } from '../core/memory/saved-command.js';
+import { SqliteDendremStore } from '../core/storage/sqlite-dendrem-store.js';
+
+const save = 'Запомни: мой абонемент Лира — серебряный.';
+const edit = 'Поправка: мой абонемент Лира — золотой.';
+const cancel = 'Мой абонемент Лира больше не действует.';
+const question = 'Какой сейчас мой абонемент Лира?';
+const cloud = { provider: 'hosted', model: 'not-called' };
+
+function setup(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dots-save-'));
+  let ms = Date.UTC(2026, 9, 3), next = 0;
+  const clock = () => new Date(ms);
+  const bot = {
+    id: 'dot', status: 'active', modelRouting: { pinnedRoute: cloud },
+    memoryScope: { allowedCompartments: ['PERSONAL_PRIVATE'], lifeGraphReadSlices: ['personal'],
+      lifeGraphWritePolicy: 'propose_only', episodicRetentionDays: 2 },
+  };
+  const f = { bot, advance: days => { ms += days * 86_400_000; } };
+  f.reopen = () => {
+    f.store?.close();
+    const store = new SqliteDendremStore({ dbPath: join(dir, 'memory.sqlite'), clock });
+    const memory = new AutoMemoryIngestor({ clock, sqliteStore: store,
+      dendrem: new DendremService(store, { clock }), botMemory: new BotMemoryService(store, { clock }) });
+    Object.assign(f, { memory, store });
+  };
+  f.reopen();
+  t.after(() => { f.store.close(); rmSync(dir, { recursive: true, force: true }); });
+  f.send = (text, extra = {}) => {
+    const command = savedStatementCommand(text);
+    assert.ok(command);
+    ms += 1000;
+    return f.store._runInTransaction(() => command({
+      memory: f.memory, bot, userText: text, runId: 'r' + ++next, now: clock(), ...extra,
+    }));
+  };
+  f.ask = (queryText, target = bot) => f.memory.buildPromptMemoryBlock({ bot: target, queryText, route: cloud });
+  return f;
+}
+
+for (const [label, original, correction, withdrawn, query, old, updated, inactive] of [
+  ['ru', save, edit, cancel, question, /серебряный/, /золотой/, /больше не действует/],
+  ['en', 'Remember that my Birch pass is Amber.', 'Correction: my Birch pass is Jade.',
+    'My Birch pass is no longer valid.', 'What is my current Birch pass?', /Amber/, /Jade/, /no longer valid/],
+]) {
+  test(label + ' local save, correction and withdrawal are verifiable through ordinary recall on a cloud route', async t => {
+    const f = setup(t);
+    const saved = f.send(original);
+    assert.equal(saved.changed, true);
+    assert.doesNotMatch(saved.text, /навсегда|бессрочн|forever|permanent/iu);
+    assert.doesNotMatch(saved.text, old);
+    f.reopen();
+    const initial = await f.ask(query);
+    assert.match(initial.markdown, old);
+    const first = f.store.listEdgesRaw()[0];
+    assert.ok(initial.evidenceIds.includes(first.id));
+    const other = { ...f.bot, id: 'second' };
+    assert.equal((await f.ask(query, other)).markdown, '');
+    assert.equal(f.send(withdrawn, { bot: other }).changed, false);
+    assert.equal(f.send(correction, { bot: other }).changed, false);
+    assert.equal(f.send(correction).changed, true);
+    f.reopen();
+    const revised = await f.ask(query);
+    assert.doesNotMatch(revised.markdown, old);
+    assert.match(revised.markdown, updated);
+    assert.equal(f.store.listEdgesRaw()[0].supersedesId, first.id);
+    assert.equal(f.send(withdrawn).changed, true);
+    f.reopen();
+    const final = await f.ask(query);
+    assert.doesNotMatch(final.markdown, old);
+    assert.doesNotMatch(final.markdown, updated);
+    assert.match(final.markdown, inactive);
+    assert.equal(f.send(withdrawn).changed, false);
+    f.advance(3);
+    assert.equal((await f.ask(query)).markdown, '');
+  });
+}
+
+test('confirmed profile values remain reachable by the owner after restart', async t => {
+  const f = setup(t);
+  for (const [text, query, expected] of [
+    ['Запомни, что я люблю клюкву.', 'Что я люблю?', /клюкву/],
+    ['Запомни: меня зовут Алиса.', 'Как меня зовут?', /Алиса/],
+    ['Remember that I live in Brighton.', 'Where do I live?', /Brighton/],
+  ]) {
+    assert.ok(f.send(text).changed);
+    f.reopen();
+    assert.match((await f.ask(query)).markdown, expected);
+  }
+  assert.throws(() => f.send('Remember that my name is Zoe.', { bot: { ...f.bot, id: 'other' } }));
+  assert.match((await f.ask('Как меня зовут?')).markdown, /Алиса/);
+});
+
+test('questions, examples, borrowed speech, opt-out and multi-part requests have no local command', () => {
+  for (const text of [
+    'Не запоминай: мой абонемент Лира — серебряный.', 'Без памяти. ' + save, save + ' Не сохраняй.',
+    'Переведи: ' + save, 'Например, ' + save, 'Запомни: «мой абонемент Лира — серебряный».',
+    'Запомни: мой брат любит чернику.', 'Запомни: мой пропуск Лира — синий или красный.',
+    'Запомни: мой абонемент Лира — серебряный?', save + '\n' + edit, 'User: ' + cancel,
+    'Запомни: мой пароль — SYNTHETIC.', 'Remember a password.', 'Remember this conversation?',
+    'Remember: my friend’s car is red.', 'Remember: my pass is probably gold.', 'Remember: I live in Paris. Book a flight.',
+    cancel + ' Беру слова обратно.', 'Remember: I love tea and coffee.', 'Remember: I need to renew my passport.',
+    'Remember that I love coffee. Do not save this.', 'Remember that my pass is Jade' + ' '.repeat(4000) + 'off the record',
+  ]) assert.equal(savedStatementCommand(text), null, text);
+});
+
+test('access changes, disabled memory, stale content, redaction and replay do not produce a confirmation', t => {
+  const f = setup(t);
+  for (const policy of [
+    { lifeGraphWritePolicy: 'disabled' }, { allowedCompartments: [] }, { lifeGraphReadSlices: [] },
+    { allowedCompartments: ['PUBLIC'] }, { lifeGraphReadSlices: ['project'] },
+  ]) assert.throws(() => f.send(save, { bot: { ...f.bot, memoryScope: { ...f.bot.memoryScope, ...policy } } }));
+  assert.throws(() => f.send(save, { userText: edit }));
+  assert.throws(() => f.send(save, { bot: { ...f.bot, status: 'paused' } }));
+  f.memory.redactor = { scrubString: () => '[REDACTED]' };
+  assert.throws(() => f.send(save));
+  assert.equal(f.store.listBotMemoriesRaw().length, 0);
+  f.reopen();
+  assert.ok(f.send(save, { runId: 'verified' }).changed);
+  assert.throws(() => f.send(save, { runId: 'verified' }));
+  assert.equal(f.store.listEdgesRaw()[0].proofCount, 1);
+});
+
+test('unreadable result, lost write and failed correction roll back episode and graph together', async t => {
+  const f = setup(t);
+  f.memory.dendrem.search = () => [];
+  assert.throws(() => f.send(save), /unverified/);
+  assert.equal(f.store.listEdgesRaw().length, 0);
+  assert.equal(f.store.listBotMemoriesRaw().length, 0);
+  f.reopen();
+  assert.equal(f.send(cancel).changed, false);
+  assert.equal(f.send(edit).changed, false);
+  assert.ok(f.send(save).changed);
+  const edge = f.store.listEdgesRaw()[0];
+  f.memory._writeTurn = () => ({ skipped: false, episodicId: 'missing', extractedCount: 1 });
+  assert.throws(() => f.send(save), /unverified/);
+  f.reopen();
+  f.memory.dendrem.search = () => [];
+  assert.throws(() => f.send(edit), /unverified/);
+  f.reopen();
+  assert.deepEqual(f.store.listEdgesRaw(), [edge]);
+  assert.match((await f.ask(question)).markdown, /серебряный/);
+});
+
+test('a different value needs a correction, and repeated confirmations remain revocable', async t => {
+  const f = setup(t);
+  assert.ok(f.send(save).changed);
+  assert.ok(f.send(save).changed);
+  assert.equal(f.store.listEdgesRaw()[0].proofCount, 2);
+  assert.equal(f.send(edit.replace('Поправка', 'Запомни')).changed, false);
+  assert.equal(f.send(save.replace('Запомни', 'Поправка')).changed, false);
+  assert.equal(f.store.listEdgesRaw().length, 1);
+  const snapshot = f.store.createSnapshot('original');
+  assert.ok(f.send(edit).changed);
+  f.advance(3);
+  f.reopen();
+  f.store.restoreSnapshot(snapshot.snapshotId);
+  const current = await f.ask(question);
+  assert.match(current.markdown, /золотой/);
+  assert.doesNotMatch(current.markdown, /серебряный/);
+});
+
+test('an ambiguous slot or an inaccessible local-only source cannot be amended', async t => {
+  const f = setup(t);
+  f.send(save);
+  const original = f.store.listEdgesRaw()[0];
+  f.store.upsertEdge({ ...original, syncPolicy: 'mac_only' });
+  assert.equal(f.send(edit).changed, false);
+  assert.equal(f.send(cancel).changed, false);
+  f.store.upsertEdge(original);
+  await f.memory.ingestTurn({ bot: f.bot, trustedUserText: true, source: 'user_chat', runId: 'legacy',
+    userText: 'Запомни: мой абонемент Лира — запасной.' });
+  const active = f.store.listEdgesRaw();
+  assert.equal(active.length, 2);
+  assert.equal(f.send(edit).changed, false);
+  assert.equal(f.send(cancel).changed, false);
+  assert.deepEqual(f.store.listEdgesRaw(), active);
+});
