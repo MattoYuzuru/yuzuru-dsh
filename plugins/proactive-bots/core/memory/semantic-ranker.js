@@ -5,7 +5,7 @@ import { encodeStatic, similarity } from './static-embedding.js';
 // Only explicit host configuration can start a load. Requests never await it.
 export function localSemanticRanker(directory) {
   if (typeof directory !== 'string' || !isAbsolute(directory) || directory.includes('\0')) return null;
-  let model;
+  let model, close, disposal;
   const ready = new Promise(resolve => {
     let worker;
     try {
@@ -22,12 +22,22 @@ export function localSemanticRanker(directory) {
       model = result;
       resolve(Boolean(model));
     }
+    close = () => {
+      done(null);
+      model = null;
+      return worker.terminate().catch(() => {});
+    };
     worker.once('message', done);
     worker.once('error', () => done(null));
-    worker.once('exit', () => done(null));
+    worker.once('exit', () => { close = null; done(null); });
   });
   return {
     ready,
+    dispose() {
+      disposal ??= close?.() ?? Promise.resolve();
+      model = null;
+      return disposal;
+    },
     get enabled() { return Boolean(model); },
     rank(query, rows) { return model ? rankSemantically(model, query, rows) : rows; },
   };

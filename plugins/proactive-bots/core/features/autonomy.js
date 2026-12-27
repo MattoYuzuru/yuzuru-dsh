@@ -1,5 +1,6 @@
 import { createAssignments } from '../autonomy/assignments.js';
 import { createInitiative } from '../autonomy/initiative.js';
+import { createSources } from '../autonomy/sources.js';
 import { createDreams } from '../autonomy/dreams.js';
 import { ValidationError } from '../shared/errors.js';
 
@@ -8,6 +9,7 @@ export function createFeature(services, overrides = {}) {
   const areas = new Map([
     ['assignments', assignments],
     ['dreams', createDreams(services, overrides)],
+    ['sources', createSources(services)],
     ['initiative', createInitiative(services, overrides)],
   ]);
   const lifecycle = async name => {

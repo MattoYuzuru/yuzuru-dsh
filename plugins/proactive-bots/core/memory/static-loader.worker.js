@@ -4,9 +4,10 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { sha256Hex } from '../shared/hash.js';
+import { BLINK_FILES } from './blink-assets.js';
 import { packVocabulary } from './static-embedding.js';
 
-function pinned(name, size, sha) {
+function pinned({ name, size, sha }) {
   const fd = openSync(join(workerData, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const file = fstatSync(fd);
@@ -38,11 +39,11 @@ function* tokens(json) {
 }
 
 try {
-  const json = pinned('tokenizer.json', 11647800, 'ef35c27d219591f17dede1e0c14f4c5b9ccf5240faad4b1bb24bcbf51470b97d');
+  const json = pinned(BLINK_FILES[0]);
   const vocab = packVocabulary(tokens(json), 220000, 1058946);
   // Only the pinned revision has this exact 88-byte header and [250000, 256]
   // int8 matrix. Added CJK tokens are outside the RU/EN WordPiece vocabulary.
-  const data = pinned('model.safetensors', 64000088, '728507cfe6788644c6186c18d883c3804468cd14fa317d938a596c12b34df88d');
+  const data = pinned(BLINK_FILES[1]);
   const weights = new Int8Array(data.buffer, data.byteOffset + 88, 64000000);
   const model = { ...vocab, weights };
   parentPort.postMessage(model, Object.values(model).map(a => a.buffer));

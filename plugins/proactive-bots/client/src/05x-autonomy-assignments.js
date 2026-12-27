@@ -454,5 +454,6 @@
     function DotsAutonomySettings({ store, snap, t }) {
       return h(Fragment, null,
         h('section', { className: 'dots-card' }, h(DotsInitiative, { store, snap, t })),
+        typeof DotsSources === 'function' && h(DotsSources, { store, snap, t }),
         h(DotsDreams, { store, snap, t }));
     }
