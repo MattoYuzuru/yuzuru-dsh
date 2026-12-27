@@ -38,7 +38,7 @@
           ? [{ mission: m, stamp: m.nextCheckAt, label: say('Next check', 'Следующая проверка') }] : []),
       ]).filter(item => Number.isFinite(Date.parse(item.stamp)))
         .sort((a, b) => Date.parse(a.stamp) - Date.parse(b.stamp))[0];
-      const review = active.find(m => ['review', 'submitted', 'blocked', 'deadline'].includes(m.assignment.lastOutcome)
+      const review = active.find(m => ['review', 'blocked', 'deadline'].includes(m.assignment.lastOutcome)
         || ['stalled', 'waiting_external', 'waiting_local_bridge'].includes(m.status));
 
       const changes = [];
@@ -58,22 +58,9 @@
           : dotsValueLabel(t, 'approvalStatus', ap.status);
         record('approvals', ap, ap.decidedAt, label, dotsDecisionTitle(ap, t));
       }
-      const outcomes = {
-        created: ['Assigned', 'Поручение создано'], proposed: ['Proposed', 'Предложение'],
-        started: ['Started', 'Начато'], progress: ['Progress', 'Есть прогресс'],
-        submitted: ['Ready for review', 'На проверке'], review: ['Review needed', 'Нужна проверка'],
-        blocked: ['Blocked', 'Есть препятствие'], interrupted: ['Interrupted', 'Прервано'],
-        deadline: ['Deadline reached', 'Срок истёк'], paused: ['Paused', 'На паузе'],
-        resumed: ['Resumed', 'Возобновлено'], revised: ['Revised', 'Обновлено'],
-        stalled: ['Stalled', 'Нет прогресса'], failed: ['Failed', 'Ошибка'],
-        accepted: ['Accepted', 'Принято'], cancelled: ['Cancelled', 'Отменено'],
-        budget: ['Budget reached', 'Лимит расходов'], denied: ['Denied', 'Отклонено'],
-        approval: ['Needs approval', 'Ждёт решения'], deferred: ['Deferred', 'Отложено'],
-      };
       for (const mission of missions) {
-        const outcome = mission.assignment.lastOutcome;
         record('assignment', mission, mission.updatedAt || mission.createdAt,
-          Object.hasOwn(outcomes, outcome) ? say(...outcomes[outcome]) : say('Assignment updated', 'Поручение обновлено'),
+          typeof dotsAssignmentStatus === 'function' ? dotsAssignmentStatus(mission, t) : say('Assignment updated', 'Поручение обновлено'),
           mission.title, mission.assignment.latestNote);
       }
       changes.sort((a, b) => b.ms - a.ms);
@@ -153,7 +140,7 @@
       const { title, zone, time, bots, pending, running, active, review, next, changes } = dotsTodayData(snap, t, now);
       const [shown, setShown] = useState(4);
       const [createRequest, setCreateRequest] = useState(0);
-      const [focusMissionId, setFocus] = useState(null);
+      const [focusRequest, setFocus] = useState(null);
       const assignments = useRef(null);
       const fromChat = snap.dotsTodayFocus?.view === 'try';
       const [guide, setGuide] = useState(fromChat);
@@ -173,7 +160,7 @@
           // A second entry point must not replace an assignment being edited.
           const editing = !id && assignments.current.querySelector?.('.dots-assignments > .da-stack input');
           if (editing) { editing.focus(); return; }
-          setFocus(id || null);
+          setFocus(id ? { id } : null);
           if (!id) setCreateRequest(n => n + 1);
           assignments.current.focus({ preventScroll: true });
           assignments.current.scrollIntoView?.({ block: 'start' });
@@ -294,7 +281,7 @@
               store, snap, t, botId: null, onOpenAssignment: id => go('assignment', id),
             }),
             hasAssignments && h('div', { ref: assignments, tabIndex: -1, className: 'dots-today-assignments' },
-              h(DotsAssignments, { store, snap, t, botId: null, createRequest, focusMissionId })),
+              h(DotsAssignments, { store, snap, t, botId: null, createRequest, focusRequest, focusMissionId: focusRequest?.id })),
             h('nav', { className: 'dots-today-links', 'aria-label': t('panel.folderFleet') },
               shortcut('shield', t('workspace.approvals'), () => go('approvals')),
               shortcut('brain', t('workspace.lifeGraph'), () => go('life_graph')),

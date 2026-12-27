@@ -72,6 +72,12 @@ test('private, local, imported, partial or suppressed turns cannot seed either s
   }
   await repository.appendChatMessage(question);
   await repository.appendChatMessage(answer);
+  await repository.appendChatMessage({ botId, id: 'hidden-update', role: 'assistant', runId: question.runId,
+    text: 'wait', metadata: { beat: 'ack', localOnly: true }, createdAt: '2021-01-01T00:00:00Z' });
+  for (const row of [question, answer]) await assert.rejects(read(row), { status: 409 });
+  await repository.appendChatMessage({ botId, id: 'hidden-update', role: 'assistant', runId: question.runId,
+    text: 'wait', metadata: { beat: 'ack' }, createdAt: '2021-01-01T00:00:00Z' });
+  assert.equal((await read(answer)).excerpt.text, answer.text);
   memoryIngestor.isHistorySuppressed = () => true;
   for (const row of [question, answer]) await assert.rejects(read(row), { status: 409 });
   assert.deepEqual(await repository.listMissions(), []);
@@ -97,6 +103,8 @@ test('source identity, suppression and owner revision are rechecked with no sile
   assert.equal(mission.nextCheckAt, null);
   assert.doesNotMatch(JSON.stringify(mission), /my-question|the-answer|Both outlines|stamp|excerpt/);
   const action = { missionId: mission.id, expectedRevision: mission.revision };
+  await assert.rejects(post({ ...action, action: 'edit', chatDraft: true, title: '/carry imported' }), { status: 400 });
+  await assert.rejects(post({ ...action, action: 'edit', chatDraft: true, guidance: 'Do not save this' }), { status: 400 });
   const { mission: edited } = await post({ ...action, action: 'edit', title: 'My edited title' });
   await assert.rejects(post({ ...action, action: 'activate' }), { status: 409 });
   await assert.rejects(post({ ...action, action: 'cancel' }), { status: 409 });

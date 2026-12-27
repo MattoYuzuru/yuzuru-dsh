@@ -15,14 +15,15 @@ function plain(value, redactor) {
   return text && !reserved.test(text.normalize('NFKC')) && !shouldSkipMemory(text) ? text : '';
 }
 
-function ordinary(row, botId, services) {
+function ordinary(row, botId, services, allowUpdates = false) {
   if (!row.id || !row.runId || !['user', 'assistant'].includes(row.role) ||
       row.dryRun || (row.attachments != null && (!Array.isArray(row.attachments) || row.attachments.length)) ||
       !Object.keys(row).every(k => allowedFields.has(k))) return false;
   const meta = row.metadata ?? {};
   if (meta.tainted || !Object.entries(meta).every(([k, v]) =>
     allowedMeta.has(k) && (v == null || ['string', 'number', 'boolean'].includes(typeof v)))) return false;
-  if (meta.beat && !(row.role === 'assistant' && ['direct', 'deep', 'single'].includes(meta.beat))) return false;
+  if (meta.beat && !(row.role === 'assistant' && (['direct', 'deep', 'single'].includes(meta.beat)
+    || (allowUpdates && ['ack', 'progress'].includes(meta.beat))))) return false;
   const memory = services.memoryIngestor?.isHistorySuppressed ? services.memoryIngestor : services.sqliteStore;
   return memory?.isHistorySuppressed && canReuseChatMessage(row, botId, memory)
     && Boolean(plain(row.text, services.redactor));
@@ -43,20 +44,23 @@ export async function assignmentExcerpt(services, botId, source) {
       bot.channels?.desktopUi === false || !row || row.id !== messageId || !ordinary(row, botId, services)) unavailable();
   // A clean-looking answer may belong to a protected question. A missing
   // question (e.g. after history trimming) is not evidence of permission.
-  const turn = rows.filter(m => m.runId === row.runId && m.botId === botId &&
-    !['ack', 'progress'].includes(m.metadata?.beat));
-  if (turn.filter(m => m.role === 'user').length !== 1 || turn.some(m => !ordinary(m, botId, services))) unavailable();
+  const turn = rows.filter(m => m.runId === row.runId && m.botId === botId);
+  if (turn.filter(m => m.role === 'user').length !== 1 || turn.some(m => !ordinary(m, botId, services, true))) unavailable();
   const text = plain(row.text, services.redactor);
   const stamp = computeStateHash([botId, row.runId, row.id, role, text]);
   return { text, stamp };
 }
 
+export function checkChatText(services, values) {
+  if (!services.redactor?.scrubString || !values.every(value => plain(value, services.redactor))) {
+    throw new ValidationError('Plain assignment text required');
+  }
+}
+
 export async function checkChatAssignment(services, input, spec, guidance) {
   // Explicit text only. Keep the transient selection out of the stored row,
   // audit entries, events and model instructions.
-  if (!services.redactor?.scrubString ||
-      ![spec.title, spec.objective, ...spec.successCriteria, ...(guidance ? [guidance] : [])]
-        .every(value => plain(value, services.redactor))) throw new ValidationError('Plain assignment text required');
+  checkChatText(services, [spec.title, spec.objective, ...spec.successCriteria, ...(guidance ? [guidance] : [])]);
   if (input.excerpt != null) {
     const current = await assignmentExcerpt(services, input.botId, input.excerpt);
     if (current.stamp !== input.excerpt.stamp) throw new ConflictError('Assignment message changed');

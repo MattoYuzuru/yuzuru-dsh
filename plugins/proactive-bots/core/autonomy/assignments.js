@@ -2,7 +2,7 @@ import { computeStateHash } from '../shared/hash.js';
 import { createMissionId, createRunId } from '../shared/ids.js';
 import { ConflictError, DisposedError, NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { requiresLiveSearch } from '../execution/chat-intent.js';
-import { assignmentExcerpt, checkChatAssignment } from './chat-assignment.js';
+import { assignmentExcerpt, checkChatAssignment, checkChatText } from './chat-assignment.js';
 import {
   assignmentSpec, assignmentDate, assignmentText, markAssignment, checkpointPrompt, checkpointResult,
 } from './assignment-state.js';
@@ -144,6 +144,11 @@ export function createAssignments(services, overrides = {}) {
       const { startAt, cadenceMinutes, ...spec } = assignmentSpec({
         ...m, startAt: a.startAt, cadenceMinutes: a.cadenceMinutes, ...input,
       }, now, redactor);
+      if (input.chatDraft) {
+        const changes = [spec.title !== m.title && spec.title, spec.objective !== m.objective && spec.objective,
+          input.guidance !== a.guidance && input.guidance, ...spec.successCriteria.filter(s => !m.successCriteria.includes(s))];
+        checkChatText(services, changes.filter(Boolean));
+      }
       if (spec.objective !== m.objective || JSON.stringify(spec.successCriteria) !== JSON.stringify(m.successCriteria)) {
         if (m.runIds.length) throw new ConflictError('Change guidance or return a criterion for revision');
         m.steps = stepsFor(spec.successCriteria);
@@ -168,6 +173,7 @@ export function createAssignments(services, overrides = {}) {
       return launch(m, epoch);
     }
     if (action === 'return') {
+      if (input.chatDraft) checkChatText(services, [input.guidance]);
       if (!Number.isInteger(input.stepIndex) || m.steps[input.stepIndex]?.status !== 'done') {
         throw new ConflictError('Select a submitted criterion');
       }

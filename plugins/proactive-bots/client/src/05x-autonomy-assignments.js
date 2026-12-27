@@ -38,9 +38,9 @@
 
     function dotsAssignmentLabel(outcome, t) {
       const pairs = {
-        created: ['Scheduled', 'По расписанию'], proposed: ['Proposal for review', 'Проект поручения'],
+        created: ['Created', 'Поручение создано'], proposed: ['Proposal for review', 'Проект поручения'],
         started: ['Step in progress', 'Бот работает над шагом'], progress: ['Partial result', 'Промежуточный результат'],
-        submitted: ['Step submitted', 'Шаг на проверке'], review: ['Ready for review', 'Проверьте результат'],
+        submitted: ['Step submitted', 'Есть результат шага'], review: ['Ready for review', 'Проверьте результат'],
         blocked: ['Needs input', 'Нужны данные'], interrupted: ['Interrupted. Check the last run before resuming.', 'Работа прервалась. Проверьте последний запуск.'],
         deadline: ['Deadline reached. Edit the date to continue.', 'Срок истёк. Чтобы продолжить, измените дату.'],
         paused: ['Paused', 'На паузе'], resumed: ['Scheduled', 'По расписанию'], revised: ['Updated', 'Изменено'],
@@ -55,6 +55,16 @@
         waiting_approval: ['Awaiting permission', 'Ждёт разрешения'], completed: ['Accepted', 'Принято'],
       };
       return dotsText(t, ...(pairs[outcome] ?? ['Review status', 'Проверить состояние']));
+    }
+
+    function dotsAssignmentStatus(m, t) {
+      const { lastOutcome } = m.assignment;
+      if (['draft', 'cancelled', 'completed'].includes(m.status)) return dotsAssignmentLabel(m.status, t);
+      if (m.status === 'waiting_external' && m.steps?.length && m.steps.every(s => s.status === 'done')) {
+        return dotsAssignmentLabel('review', t);
+      }
+      if (lastOutcome === 'created') return dotsAssignmentLabel('resumed', t);
+      return dotsAssignmentLabel(lastOutcome === 'revised' ? m.status : lastOutcome, t);
     }
 
     // datetime-local carries no offset. Try offsets on both sides of any
@@ -125,7 +135,7 @@
         }
         return save(original, original ? 'edit' : 'create', {
           ...(!original ? { requestKey: request.current.id } : {}),
-          ...(fromChat ? { chatDraft: true, ...(form.excerpt ? { excerpt: form.excerpt } : {}) } : {}),
+          ...(form.excerpt ? { excerpt: form.excerpt } : {}),
           botId: form.botId, title, objective: form.objective.trim(), successCriteria: criteria,
           cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
           startAt, deadlineAt,
@@ -215,8 +225,6 @@
         || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
       const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
       const btn = (name, fn, disabled, style) => dotsAssignmentButton(name, fn, busy || disabled, style);
-      const stateLabel = reviewing ? 'review' : m.status === 'draft' ? 'draft' : m.status === 'paused' && a.lastOutcome === 'revised'
-        ? 'paused' : a.lastOutcome === 'revised' ? m.status : a.lastOutcome;
       const number = finished + '/' + m.steps.length;
       const cadence = a.cadenceMinutes;
       const interval = cadence % 1440 === 0 ? (cadence / 1440) + tr(' d', ' дн.')
@@ -230,7 +238,7 @@
             h('span', { className: 'da-title' }, m.title),
             h('span', { className: 'dots-hint' }, [bot?.name || m.botId, number, a.source === 'proposal' && !a.activatedAt
               ? tr('Proposed by Dot', 'Предложено ботом') : ''].filter(Boolean).join(' · '))),
-          h('span', { className: 'da-status', role: 'status' }, label(stateLabel)),
+          h('span', { className: 'da-status', role: 'status' }, dotsAssignmentStatus(m, t)),
           btn(open ? tr('Collapse', 'Свернуть') : tr('Details', 'Подробнее'), onToggle, false, 'dots-btn-ghost')),
         h('div', { className: 'da-progress', role: 'progressbar', 'aria-label': tr('Submitted criteria', 'Критерии с результатом'),
           'aria-valuemin': 0, 'aria-valuemax': m.steps.length, 'aria-valuenow': finished },
@@ -303,7 +311,7 @@
                 entry.runId ? h('div', { className: 'dots-hint' }, entry.runId) : null))))) : null);
     }
 
-    function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, createRequest = 0, chat = null }) {
+    function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, focusRequest, createRequest = 0, chat = null }) {
       const { zone } = dotsCalendar(snap.settings?.defaultTimezone);
       const tr = (en, ru) => dotsText(t, en, ru);
       const [editor, setEditor] = useState(null);
@@ -332,15 +340,16 @@
         if (!focusMissionId) return;
         setSelected(focusMissionId);
         setArchive(previous.some(m => m.id === focusMissionId));
-      }, [focusMissionId]);
+      }, [focusMissionId, focusRequest]);
       useEffect(() => {
         if (!selected || typeof document === 'undefined') return;
         const row = document.getElementById?.(rowId(selected));
         row?.focus?.({ preventScroll: true });
         row?.scrollIntoView?.({ block: 'nearest' });
-      }, [selected]);
+      }, [selected, focusRequest]);
       const save = async (mission, action, changes = {}) => {
         if (pending.current) return false;
+        if (chat && ['create', 'edit', 'return'].includes(action)) changes = { ...changes, chatDraft: true };
         pending.current = true;
         const generation = store.generation;
         setBusy(true);
@@ -357,7 +366,7 @@
             return latest?.revision > item.revision ? prev : { ...prev, missions: upsertById(prev.missions, item, true) };
           });
           setEditor(null);
-          if (action === 'create') chat?.onCreated?.();
+          if (action === 'create' && editor?.initial) chat?.onCreated?.();
           setArchive(closed(store.state.missions.find(m => m.id === item.id) || item));
           setSelected(item.id);
           return true;

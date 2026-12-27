@@ -20,6 +20,8 @@
     }
 
     function dotsAssignmentCandidate(snap, botId, role) {
+      const bot = snap.bots.find(b => b.id === botId);
+      if (!bot || bot.locality === 'LocalBound' || bot.channels?.desktopUi === false) return null;
       const row = snap.chatMessagesByBot?.[botId]?.findLast(m => m.botId === botId && m.role === role);
       const meta = row?.metadata ?? {};
       if (!row?.id || !row.runId || !row.text || row.optimistic || row.pending || row.dryRun ||
@@ -61,11 +63,14 @@
       return h('div', { className: 'da-stack' },
         h('div', { className: 'dots-hint', role: 'status' }, loading
           ? tr('Checking the message…', 'Проверяю сообщение…')
-          : error || (!user && !assistant)
-            ? tr('No reusable text here. Write the goal below. Protected or imported turns are excluded.',
-              'Эту переписку использовать нельзя. Напишите цель ниже. Закрытые и перенесённые сообщения исключены.')
-            : tr('Write the goal below or copy one message. Only its text will be added.',
-              'Напишите цель ниже или выберите одну реплику. В форму попадёт только её текст.')),
+          : error
+            ? tr('This exchange could not be copied. Try a different message or write the goal below.',
+              'Не удалось скопировать реплику. Выберите другую или опишите цель своими словами.')
+            : !user && !assistant
+              ? tr('Write the goal in your own words. Only ordinary chat messages can be copied.',
+                'Опишите цель своими словами. Скопировать можно только обычное сообщение из чата.')
+              : tr('Write the goal below or copy one message. Only its text will be added.',
+                'Напишите цель ниже или выберите одну реплику. В форму попадёт только её текст.')),
         (user || assistant) && h('div', { className: 'da-row' },
           user && dotsAssignmentButton(tr('My last message', 'Мой последний вопрос'), () => take(user), disabled || loading),
           assistant && dotsAssignmentButton(tr('Last answer', 'Последний ответ'), () => take(assistant), disabled || loading)));
