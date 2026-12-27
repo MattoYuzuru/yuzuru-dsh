@@ -115,9 +115,31 @@ test('indirect commands and general technical terminology stay out of transcript
     assert.equal(explicitlySearchesHistory(q), false, q);
     assert.equal(needsPersonalMemory(q), false, q);
   }
-  for (const q of ['Check conversation examples.', 'Search chat bots for translation.', 'Найди чат поддержки.']) {
+  for (const q of ['Check conversation examples.', 'Search chat bots for translation.', 'Check the chat-bot.',
+    'Найди чат поддержки.', 'Посмотри на сообщения компилятора.']) {
     assert.equal(explicitlySearchesHistory(q), false, q);
     assert.equal(shouldBypassMemory(q), false, q);
     assert.equal(needsPersonalMemory(q), false, q);
+  }
+});
+
+test('a personal reference to earlier discussion is not a reported command or a refusal', async t => {
+  const { ask, say } = setup(t);
+  await say('Which ferry did we book?', 'The Starling ferry at noon.');
+  await say('Какой паром мы выбрали?', 'Паром «Маяк».');
+  for (const [q, marker] of [
+    ['Looking back at our conversation, which ferry did we book?', 'Starling'],
+    ['I was looking back at our previous conversation about the ferry.', 'Starling'],
+    ['Я проверил нашу переписку. Какой паром мы выбрали?', 'Маяк'],
+  ]) {
+    assert.equal(shouldBypassMemory(q), false, q);
+    assert.equal(explicitlySearchesHistory(q), false, q);
+    assert.equal(needsPersonalMemory(q), true, q);
+    assert.ok((await ask(q)).includes(marker), q);
+  }
+  for (const q of ['Не надо поднимать историю.', 'Не ищи в истории.', 'Не надо смотреть нашу переписку.',
+    'Please do not search our previous chats.', 'Don’t look up our earlier messages.']) {
+    assert.equal(shouldBypassMemory(q), true, q);
+    assert.equal(shouldSkipMemory(q), true, q);
   }
 });
