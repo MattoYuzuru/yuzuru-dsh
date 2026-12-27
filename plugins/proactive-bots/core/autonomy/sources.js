@@ -34,11 +34,14 @@ export function createSources(services) {
   const memory = services.memoryIngestor;
   const db = services.sqliteStore?.db;
   const managed = Boolean(services.env?.DSH_DOTS_MEMORY_BLINK_DIR);
-  const prefs = !managed && memory && db ? preference(db) : null;
-  const paused = () => Boolean(services.killSwitch?.isGlobalPaused?.() || services.settings?.dotsEnabled === false);
+  const configurable = memory && Object.getOwnPropertyDescriptor(memory, 'semanticRanker')?.writable;
+  const prefs = !managed && configurable && db ? preference(db) : null;
+  const paused = () => Boolean((services.killSwitch?.isGlobalPaused?.() ?? services.settings?.globalPaused)
+    || services.settings?.dotsEnabled === false);
   let desired = false, disposed = false, started = false, installed = false;
   let phase = 'off', error = null, downloaded = 0, version = randomUUID(), active = null;
   const subscriptions = [];
+  let stopping = Promise.resolve();
 
   function transition(next, reason = null) {
     phase = next;
@@ -88,7 +91,7 @@ export function createSources(services) {
         if (!ready) throw new BlinkError('integrity');
         // One synchronous commit point after all asynchronous work. A reset,
         // cancellation or failed load cannot turn the next launch on.
-        try { prefs.write(true); } catch { throw new BlinkError('storage'); }
+        try { if (!desired) prefs.write(true); } catch { throw new BlinkError('storage'); }
         desired = true;
         installed = true;
         memory.semanticRanker = ranker;
@@ -111,15 +114,18 @@ export function createSources(services) {
     const previous = active;
     active = null;
     previous?.controller.abort();
-    const ranker = memory?.semanticRanker;
-    if (memory) memory.semanticRanker = null;
+    const ranker = managed || prefs ? memory?.semanticRanker : null;
+    if (ranker && configurable) memory.semanticRanker = null;
     transition('off');
     downloaded = 0;
     if (forget && prefs) {
       try { prefs.write(false); desired = false; }
       catch { transition('failed', 'storage'); }
     }
-    await Promise.allSettled([previous?.task, ranker?.dispose?.()]);
+    // A kill event can start cancellation just before reset or disposal.
+    // Wait for that earlier cleanup too, even if the active slot is empty.
+    stopping = Promise.allSettled([stopping, previous?.task, ranker?.dispose?.()]).then(() => {});
+    await stopping;
   }
 
   function resume() {
