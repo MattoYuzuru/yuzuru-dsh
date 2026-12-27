@@ -10,7 +10,7 @@ import { instantiateTemplate } from '../core/domain/templates.js';
 
 // Real component callbacks and owner requests, with host rendering replaced by
 // a keyed hook store. Browser layout and provider quality require separate checks.
-function mount(store) {
+function mount(store, clock) {
   const state = new Map(), nodes = [];
   let component = '', cursor = 0, effects = [];
   function slot(initial) {
@@ -19,6 +19,7 @@ function mount(store) {
     return id;
   }
   const dom = {
+    Date: class extends Date { static now() { return +clock(); } },
     h(type, props, ...children) { return { type, props: props ?? {}, children }; },
     useState(initial) {
       const id = slot(initial);
@@ -60,8 +61,8 @@ function mount(store) {
   return render;
 }
 
-async function setup(t) {
-  const repository = new MemoryProactiveRepository();
+async function setup(t, clock = () => new Date()) {
+  const repository = new MemoryProactiveRepository({ clock });
   const eventBus = new ProactiveEventBus();
   const sqliteStore = new SqliteDendremStore({ dbPath: ':memory:' });
   const result = 'Two variants differ in duration';
@@ -86,7 +87,7 @@ async function setup(t) {
   });
   t.after(async () => { await runtime.dispose(); sqliteStore.close(); await repository.close(); });
   await runtime.start();
-  return { runtime, store, render: mount(store), result, bot };
+  return { runtime, store, render: mount(store, clock), result, bot };
 }
 
 test('Today owner screen drives creation, pause, edit, manual step and acceptance across a language switch', async t => {
@@ -257,4 +258,82 @@ test('trip interval is a preview-only edit, with an exclusive deadline and a low
   await click('Save changes');
   assert.equal(store.state.missions[0].assignment.cadenceMinutes, 90);
   assert.equal(render().has('Check the schedule'), false);
+});
+
+test('editing the last pending step previews the same start as the scheduler after submission and resume', async t => {
+  const date = '2030-01-02T';
+  let now = date + '10:00:00Z';
+  const { runtime, store, render } = await setup(t, () => new Date(now));
+  const click = label => render().button(label).props.onClick();
+  const fill = (label, value) => render().input(label).props.onChange({ target: { value } });
+  const alert = () => render().nodes.find(n => n.props.role === 'alert')?.children.join(' ');
+  const start = 'Start · blank for now', due = 'Deadline (optional)';
+  const next = () => store.state.missions[0].nextCheckAt;
+  click('New assignment');
+  fill('Title', 'Compare');
+  fill('Goal and constraints', 'Compare two plans');
+  fill('Acceptance criteria · one per line', 'Time\nPrice');
+  fill(start, date + '09:00');
+  await click('Schedule');
+  await click('Run one step');
+  await runtime.assignments.idle();
+  now = date + '10:15:00Z';
+  assert.equal(next(), '2030-01-03T10:00:00.000Z');
+  click('Edit');
+  fill(due, date + '18:00');
+  assert.match(alert(), /last step cannot start.*10:00/);
+  assert.equal(render().nodes.some(n => n.type === 'button' && /^Try /.test(n.children[0])), false);
+  assert.equal(store.state.missions[0].deadlineAt, null);
+  await click('Save changes');
+  assert.equal(next(), '2030-01-03T10:00:00.000Z');
+  assert.ok(render().has('Check the schedule'));
+  click('Edit');
+  click('Hourly');
+  assert.equal(alert(), undefined);
+  fill(due, date + '11:00');
+  assert.match(alert(), /last step cannot start.*11:00/);
+  fill(due, date + '11:01');
+  assert.equal(alert(), undefined, 'count from submission, not the current time');
+  assert.equal(next(), '2030-01-03T10:00:00.000Z');
+  await click('Save changes');
+  assert.equal(next(), date + '11:00:00.000Z');
+  assert.equal(render().has('Check the schedule'), false);
+  click('Edit');
+  click('Daily');
+  assert.match(alert(), /last step cannot start/);
+  fill(start, date + '10:45');
+  assert.equal(alert(), undefined, 'new start wins over a simultaneous cadence change');
+  await click('Save changes');
+  assert.equal(next(), date + '10:45:00.000Z');
+  await click('Pause…');
+  await click('Pause');
+  await click('Resume');
+  click('Edit');
+  click('Every 6 h');
+  assert.equal(alert(), undefined, 'resume cuts off the old submission');
+  await click('Save changes');
+  assert.equal(next(), date + '10:45:00.000Z');
+});
+
+test('with two steps left, count the interval after the saved next check, excluding the deadline itself', async t => {
+  const date = '2030-01-02T';
+  const { runtime, store, render, bot } = await setup(t, () => new Date(date + '10:00:00Z'));
+  await store.api('/api/proactive-bots/autonomy', { method: 'POST', body: {
+    area: 'assignments', action: 'create', botId: bot.id, activate: true, cadenceMinutes: 60,
+    title: 'Plans', objective: 'Compare three plans', successCriteria: ['Price', 'Timing', 'Summary'],
+  } });
+  await runtime.assignments.tick();
+  await runtime.assignments.idle();
+  assert.equal(store.state.missions[0].nextCheckAt, date + '11:00:00.000Z');
+  render().button('Details').props.onClick();
+  render().button('Edit').props.onClick();
+  const warnAt = time => {
+    render().input('Deadline (optional)').props.onChange({ target: { value: date + time } });
+    return render().nodes.some(n => n.props.role === 'alert' && n.children.join(' ').includes('last step cannot start'));
+  };
+  assert.equal(warnAt('12:00'), true);
+  assert.equal(warnAt('12:01'), false);
+  render().button('Every 6 h').props.onClick();
+  assert.equal(warnAt('22:00'), true);
+  assert.equal(warnAt('22:01'), false);
 });

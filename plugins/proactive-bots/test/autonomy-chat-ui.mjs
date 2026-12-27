@@ -202,14 +202,37 @@ try {
   assert.equal(calls[0].readOnly, true);
   assert.equal(calls[0].onToolCall('bot_access', { action: 'status' }).abort, false);
   assert.equal(calls[0].onToolCall('bot_trigger_now', {}).abort, true);
+  // The next automatic start is tomorrow. Editing only the deadline must
+  // preview that saved start, then surface the same risk on Today.
+  const [submitted] = await getMissions();
+  language('ru');
+  click('Изменить');
+  type(field('Срок (необязательно)'), new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 16));
+  assert.match(panel().querySelector('[role=alert]').textContent, /последний шаг не начнётся/);
+  assert.equal((await getMissions())[0].deadlineAt, null);
+  click('Сохранить');
+  await wait(() => panel().querySelector('.da-status')?.textContent === 'Проверьте срок', 'last step warning');
+  assert.equal((await getMissions())[0].nextCheckAt, submitted.nextCheckAt);
+  language('en');
   click('Close');
   click(one('.dots-today-link'));
   await wait(() => one('.dots-today-assignments'), 'Today');
   assert.match(one('.dots-today-assignments').textContent, /Checked the sample/);
+  assert.match(one('.dots-today-lead').textContent, /Check the schedule/);
+  assert.equal(d.querySelectorAll('#dots-assignment-' + submitted.id).length, 1);
   const shortcut = one('.dots-today .dots-today-row');
   assert.match(shortcut.textContent, /Current title/);
   click(shortcut);
   await wait(() => ready('Run one step'), 'Today result shortcut');
+  const todayRow = one('#dots-assignment-' + submitted.id);
+  assert.match(todayRow.textContent, /last step cannot start/);
+  click('Edit');
+  click('Hourly');
+  assert.equal(one('.dots-today-assignments [role=alert]'), null);
+  click('Save changes');
+  await wait(() => ready('Run one step') && !one('.dots-today-lead').textContent.includes('Check the schedule'), 'schedule now fits');
+  assert.equal(Date.parse((await getMissions())[0].nextCheckAt), Date.parse(submitted.nextCheckAt) - 23 * 3600000);
+  assert.equal(calls.length, 1);
   click('Collapse');
   click(shortcut);
   await wait(() => ready('Run one step'), 'same result after collapse');

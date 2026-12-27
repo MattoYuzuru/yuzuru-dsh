@@ -107,13 +107,25 @@
 
     // The model cannot infer a working schedule from the title. This is a
     // necessary bound for the automatic starts, not an ETA or a guarantee.
-    function dotsAssignmentFit(startAt, deadlineAt, count, cadence) {
-      if (!deadlineAt || !Number.isInteger(count) || count < 2 || count > 20 ||
+    function dotsAssignmentFit(startAt, deadlineAt, count, cadence, original) {
+      if (!deadlineAt || !Number.isInteger(count) || count < 1 || count > 20 ||
           !Number.isInteger(cadence) || cadence < 15 || cadence > 43200) return null;
-      const start = Math.max(Date.now(), Date.parse(startAt) || 0);
+      const now = Date.now();
+      let start = Math.max(now, Date.parse(startAt) || 0);
+      // Mirror the edit rules in core/autonomy/assignments.js. A new start
+      // wins. A deadline alone never brings the next automatic check forward.
+      if (original?.status === 'active' && startAt === original.assignment.startAt) {
+        const { cadenceMinutes, history } = original.assignment;
+        const previous = cadence !== cadenceMinutes && history.findLast(item =>
+          ['progress', 'submitted', 'deferred', 'resumed'].includes(item.outcome));
+        start = previous && previous.outcome !== 'resumed'
+          ? Math.max(start, Date.parse(previous.at) + cadence * 60000)
+          : Math.max(now, Date.parse(original.nextCheckAt));
+      }
       const deadline = Date.parse(deadlineAt);
       const earliest = start + (count - 1) * cadence * 60000;
-      if (!(deadline <= earliest)) return null;
+      if (!(deadline > now && deadline <= earliest)) return null;
+      if (count === 1) return { earliest, single: true, suggestion: null };
       // Use whole quarter hours and leave room for the last step. Reaching
       // the deadline exactly is already too late. Do not promise completion.
       const unit = 15 * 60000 * (count - 1);
@@ -128,13 +140,21 @@
         m.assignment?.cadenceMinutes);
     }
 
-    function dotsAssignmentTimingWarning(t, startAt, deadlineAt, count, cadence, change) {
-      const problem = dotsAssignmentFit(startAt, deadlineAt, count, cadence);
+    function dotsLastStepWarning(t, problem, zone) {
+      const next = formatDateTime(new Date(problem.earliest).toISOString(), t, zone);
+      return dotsText(t,
+        'The last step cannot start automatically before the deadline. It is scheduled for ' + next + '. Change the schedule or extend the deadline.',
+        'По расписанию последний шаг не начнётся до срока. Он запланирован на ' + next + '. Измените расписание или продлите срок.');
+    }
+
+    function dotsAssignmentTimingWarning(t, startAt, deadlineAt, count, cadence, { change, original, zone } = {}) {
+      const problem = dotsAssignmentFit(startAt, deadlineAt, count, cadence, original);
       if (!problem) return null;
       const minutes = problem.suggestion;
       return h('div', { className: 'da-stack' },
         h('div', { className: 'dots-banner', role: 'alert' },
-          dotsText(t, 'At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
+          problem.single ? dotsLastStepWarning(t, problem, zone)
+          : dotsText(t, 'At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
             'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.')),
         change && minutes && h('div', { className: 'da-row' },
           dotsAssignmentButton(dotsText(t, 'Try ' + minutes + ' min', 'Подставить ' + minutes + ' мин'), () => change(minutes)),
@@ -324,9 +344,11 @@
         field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
           'cadence', { type: 'number', min: 15, max: 43200, step: 1, required: true }),
         !dateError && !criteriaError && dotsAssignmentTimingWarning(t, startAt, deadlineAt,
-          frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence,
-          !busy && !conflict && !frozen && !original?.assignment.history?.some(e => ['deferred', 'progress', 'submitted'].includes(e.outcome))
-            ? minutes => set(prev => ({ ...prev, cadence: String(minutes) })) : null),
+          frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence, {
+            original, zone,
+            change: !busy && !conflict && !frozen && !original?.assignment.history?.some(e => ['deferred', 'progress', 'submitted'].includes(e.outcome))
+              ? minutes => set(prev => ({ ...prev, cadence: String(minutes) })) : null,
+          }),
         !original && suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
         h('div', { className: 'dots-hint' }, fromChat ? tr(
           'One criterion per step. No model calls until you confirm scheduling. Use plain text without links, contacts or secrets.',
@@ -433,7 +455,7 @@
           active && paused ? h('span', null, tr('Runs paused in Dots', 'Запуски приостановлены в Dots')) : null,
           !reviewing && expired ? h('span', null, tr('Extend the deadline before resuming.', 'Перед продолжением продлите срок.')) : null) : null,
         open ? h('div', { className: 'da-stack' },
-          conflict && h('div', { className: 'dots-banner' }, tr(
+          conflict && h('div', { className: 'dots-banner' }, conflict.single ? dotsLastStepWarning(t, conflict, zone) : tr(
             'Last step starts no earlier than ' + when(new Date(conflict.earliest).toISOString()) + '. Edit the interval or deadline.',
             'Последний шаг начнётся не раньше ' + when(new Date(conflict.earliest).toISOString()) + '. Измените интервал или срок.')),
           h('div', { className: 'da-note' }, m.objective),
