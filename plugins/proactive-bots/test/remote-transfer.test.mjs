@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import vm from 'node:vm';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createProactiveBotsRuntime } from '../index.js';
 import { createFeature } from '../core/features/remote.js';
-import { carryText, carryTime } from '../core/remote/shared/carry.js';
+import { carryTime } from '../core/remote/shared/carry.js';
 import { commands } from '../core/remote/shared/panels.js';
 
 const botId = 'bot_prime';
@@ -19,6 +21,7 @@ const me = { id: 44556677, is_bot: true, username: 'test_dots_transfer' };
 const text = 'Участников 12, в команде по 3 человека.';
 const review = 'Выбрали четверг. Открытие в 19 часов.';
 const timeout = { timeout: 8500 };
+const cloudInstalled = existsSync(new URL('../../dots-cloud/package.json', import.meta.url));
 
 async function fixture(t) {
   const calls = [], tools = [], memories = [], stub = { now: Date.now() };
@@ -287,7 +290,7 @@ async function loopback(t, f, mode) {
 }
 
 for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → Mac: explicit private transfer, follow-up, protected preview and restart',
-  { timeout: 26_000 }, async t => {
+  { timeout: 26_000, skip: mode === 'cloud' && !cloudInstalled }, async t => {
     const f = await fixture(t);
     await seed(f.repo, f.services);
     const { items } = await f.api('list');
@@ -300,6 +303,7 @@ for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → M
     assert.equal(api.cards.length, 1);
     assert.ok(preview.protect_content);
     assert.ok(preview.text.includes(review));
+    if (mode === 'cloud') assert.match(preview.text, /вход 0,3 \$, выход 1,2 \$/);
     api.updates.push(click(preview, 'Продолжить здесь', outsider));
     await next(make('Пока нельзя'), /Продолжить здесь/);
     assert.equal(calls.length, 0);
@@ -327,6 +331,7 @@ for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → M
     assert.equal(copied.protect_content, false);
     assert.notEqual(copied.message_id, selected.message_id);
     const code = copied.text.match(/<pre>([\s\S]+?)<\/pre>/)[1];
+    assert.equal(copied.text, '<pre>' + code + '</pre>');
     assert.equal(code, '/carry\nDots · Четыре команды.');
     const back = await f.start(code);
     await f.api('ask', { ...back, text: 'Сколько игр, если все сыграют со всеми?' });
@@ -352,10 +357,183 @@ for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → M
     assert.doesNotMatch(JSON.stringify(reopened), /Сколько команд|большого текста|Открытие/);
   });
 
-test('Cloud and desktop share an identical Telegram transfer protocol', async () => {
+test('Cloud and desktop share an identical Telegram transfer protocol', { skip: !cloudInstalled }, async () => {
   for (const name of ['carry', 'carry-telegram', 'telegram', 'panels']) {
     const a = await readFile(new URL('../core/remote/shared/' + name + '.js', import.meta.url));
     const b = await readFile(new URL('../../dots-cloud/src/remote-shared/' + name + '.js', import.meta.url));
     assert.ok(a.equals(b), name);
   }
+});
+
+test('The approved route is pinned. Paid requests reserve and settle the local spend budget', async t => {
+  const f = await fixture(t);
+  const old = await f.start(text);
+  const router = f.services.modelRouter;
+  router.models.push({ ...router.models[0], provider: 'openai', id: 'metered-example' });
+  const bot = await f.repo.getBot(botId);
+  await f.repo.saveBot({ ...bot, modelRouting: {
+    ...bot.modelRouting, pinnedRoute: { provider: 'openai', model: 'metered-example' },
+  } });
+  await assert.rejects(f.api('ask', { ...old, text: 'Новый тариф?' }), /unavailable/);
+  assert.equal(f.calls.length, 0);
+  const review = await f.api('review', { text });
+  assert.equal(review.paid, true);
+  assert.ok(review.rates.every(n => n > 0));
+  const guard = f.services.cashGuard;
+  assert.equal(guard.getDailyCashUsd(), 0);
+  const current = { sessionId: review.sessionId, version: 0 };
+  await f.api('accept', current);
+  await f.api('ask', { ...current, text: 'Результат?' });
+  assert.equal(f.calls.length, 1);
+  assert.ok(guard.getDailyCashUsd() > 0);
+  assert.equal(guard._reservations.size, 0);
+});
+
+async function transferWindow(f, language, initial = '') {
+  const source = await readFile(new URL('../client/src/05x-remote-transfer.js', import.meta.url), 'utf8');
+  const values = [], refs = [], effects = [], writes = [], ops = [], requests = [];
+  let i, ri, tree, mounted = false, closed = false, opened = false;
+  const store = {
+    api(path, { method, body }) {
+      assert.equal(path, '/api/proactive-bots/remote');
+      assert.equal(method, 'POST');
+      assert.equal(body.action, 'transfer');
+      ops.push(body.op);
+      const request = f.services.http.handleFeature('remote', new Request('http://dsh.internal' + path,
+        { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+        .then(async response => {
+          const value = await response.json();
+          if (!response.ok) throw new Error(value.error.message);
+          return value;
+        });
+      requests.push(request);
+      return request;
+    },
+  };
+  const sandbox = {
+    navigator: { clipboard: { writeText: value => writes.push(value) } },
+    h: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState(initial) {
+      const cursor = i++;
+      if (!(cursor in values)) values[cursor] = initial;
+      return [values[cursor], update => { values[cursor] = typeof update === 'function' ? update(values[cursor]) : update; }];
+    },
+    useRef(initial) { return refs[ri++] ??= { current: initial }; },
+    useEffect(effect) { if (!mounted) effects.push(effect); },
+    dotsText: (lang, en, ru) => lang === 'ru' ? ru : en,
+    setTimeout() {}, clearTimeout() {},
+  };
+  const render = vm.runInNewContext(source + '\nDotsTransfer', sandbox);
+  const nodes = current => current && typeof current === 'object'
+    ? [current, ...current.children.flatMap(nodes)] : [];
+  const find = (type, label) => nodes(tree).find(el => el.type === type && (!label || el.children.includes(label)));
+  const redraw = async () => {
+    await Promise.allSettled(requests.splice(0));
+    await sleep(0);
+    i = ri = 0;
+    tree = render({ store, bot: { id: botId, name: 'Prime' }, t: language, initial, onClose: () => { closed = true; } });
+    for (const node of nodes(tree)) {
+      if (node.props.ref) node.props.ref.current ??= { showModal: () => { opened = true; } };
+    }
+    mounted = true;
+    for (const effect of effects.splice(0)) effect();
+  };
+  const click = async label => {
+    const button = find('button', label);
+    assert.ok(button && !button.props.disabled, 'enabled control ' + label);
+    button.props.onClick();
+    await redraw();
+  };
+  await redraw();
+  assert.ok(opened);
+  return { redraw, click, find, ops, writes, closed: () => closed, state: () => JSON.stringify(tree) };
+}
+
+test('Localized owner dialog selects only visible rows, copies once after preview and uses the isolated HTTP endpoint on paste', async t => {
+  const f = await fixture(t);
+  await seed(f.repo, f.services);
+  const editor = await transferWindow(f, 'ru');
+  await editor.click('В Telegram');
+  assert.doesNotMatch(editor.state(), /private raw transcript|deepdive|local excerpt|not for transfer/i);
+  editor.find('input').props.onChange();
+  await editor.redraw();
+  await editor.click('Предпросмотр · 1');
+  assert.equal(editor.writes.length, 0);
+  assert.equal(editor.find('textarea').props.value, '/carry\nВы · ' + text);
+  await editor.click('Скопировать команду');
+  assert.deepEqual(editor.writes, ['/carry\nВы · ' + text]);
+  assert.deepEqual(editor.ops, ['list', 'export']);
+  const chat = await transferWindow(f, 'en', editor.writes[0]);
+  assert.equal(chat.find('textarea').props.value, 'Вы · ' + text);
+  await chat.click('Review');
+  assert.match(chat.state(), /zai\/glm-5\.3-flash/);
+  await chat.click('Continue here');
+  assert.equal(f.calls.length, 0);
+  for (const question of ['Count?', 'Count again?']) {
+    chat.find('textarea').props.onChange({ target: { value: question } });
+    await chat.redraw();
+    await chat.click('Send');
+    assert.match(chat.state(), /Четыре команды/);
+  }
+  await chat.click('Delete and close');
+  assert.equal(chat.closed(), true);
+  assert.deepEqual(chat.ops, ['review', 'accept', 'ask', 'ask', 'clear']);
+  assert.equal(f.tools.length + f.memories.length, 0);
+  assert.equal(f.calls.length, 2);
+  assert.equal((await f.repo.listChatMessages(botId)).some(row => /Count/.test(row.text)), false);
+});
+
+test('The real narrow-screen composer intercepts full Telegram paste and typed commands before attachments, chat or drafts', async () => {
+  const src = new URL('../client/src/', import.meta.url);
+  const names = (await readdir(src)).filter(name => name.endsWith('.js')).sort((a, b) => a.localeCompare(b, 'en'));
+  const fragments = await Promise.all(names.map(name => readFile(new URL(name, src), 'utf8')));
+  const hooks = [], refs = [], requests = [];
+  let i, ri;
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState(initial) {
+      const cursor = i++;
+      if (!(cursor in hooks)) hooks[cursor] = typeof initial === 'function' ? initial() : initial;
+      return [hooks[cursor], update => { hooks[cursor] = typeof update === 'function' ? update(hooks[cursor]) : update; }];
+    },
+    useRef(initial) { return refs[ri++] ??= { current: initial }; },
+    useMemo: fn => fn(), useEffect() {}, useCallback: fn => fn, useSyncExternalStore: (_, snapshot) => snapshot(),
+  };
+  const plugin = vm.runInNewContext('(function () { const en = {}, ru = {};\n' + fragments.join('\n\n') + '\n})()', {
+    window: { innerWidth: 360, innerHeight: 780 }, document: {}, require: () => react, URL, structuredClone,
+    setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+  });
+  const t = key => key, bot = { id: botId, name: 'Prime', status: 'active', slug: 'prime', role: 'chief_meta' };
+  const store = new plugin.DotsClientStore({ t, fetchImpl: (...args) => { requests.push(args); } });
+  store.applyFrame({ type: 'baseline', payload: { bots: [bot], approvals: [], missions: [], deliveries: [], globalPaused: false, pausedBots: [] } });
+  store.setState(prev => ({ ...prev, selectedBotId: botId, streamConnected: true }));
+  const nodes = current => current && typeof current === 'object'
+    ? [current, ...current.children.flat().flatMap(nodes)] : [];
+  const render = () => {
+    i = ri = 0;
+    const tree = plugin.BotChatCanvas({ bot, store, snap: store.getSnapshot(), t });
+    const all = nodes(tree);
+    return {
+      area: all.find(el => el.props?.className === 'dots-composer-input').props,
+      dialog: all.find(el => el.type?.name === 'DotsTransfer')?.props,
+    };
+  };
+  const command = '/carry\nDots · Только для временного диалога';
+  let intercepted = false;
+  render().area.onPaste({
+    clipboardData: { files: [{ type: 'image/png' }], getData: () => command },
+    preventDefault: () => { intercepted = true; },
+  });
+  assert.equal(intercepted, true);
+  assert.equal(render().area.value, '');
+  assert.equal(render().dialog.initial, command);
+  render().dialog.onClose();
+  render().area.onChange({ target: { value: command } });
+  render().area.onKeyDown({ key: 'Enter', preventDefault() {} });
+  await sleep(0);
+  assert.equal(render().dialog.initial, command);
+  assert.equal(render().area.value, '');
+  assert.equal(requests.length, 0);
+  assert.ok(!JSON.stringify(store.getSnapshot()).includes('Только для временного'));
 });

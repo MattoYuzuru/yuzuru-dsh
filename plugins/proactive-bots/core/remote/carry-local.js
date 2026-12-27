@@ -73,6 +73,8 @@ export function localCarry(services, selection, selectBot) {
       }
       rows.push({ id: identity([botId, row.id, row.runId, row.role, text]), role: row.role, text, runId: row.runId });
     }
+    const current = await selectBot(botId);
+    if (!current.bot || current.state.paused || current.bot.revision !== bot.revision || privateScope(current.bot)) denied();
     killSwitch.assertCanRun(botId);
     return rows.filter(r => !r.runId || !skip.has(r.runId)).slice(-30).map(({ id, role, text }) => ({ id, role, text }));
   }

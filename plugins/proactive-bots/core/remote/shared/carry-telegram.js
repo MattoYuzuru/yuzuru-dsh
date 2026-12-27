@@ -82,8 +82,9 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
     if (cmd.action === 'carry_copy' && body) {
       picker = null;
       return {
-        text: '<b>Для Dots на компьютере</b>\n\nСкопируйте только блок и вставьте в поле сообщения в Dots. Проверьте собеседника и модель перед отправкой.\n\n' +
-          '<pre>' + html('/carry\n' + body) + '</pre>\n\nТекст останется в Telegram и в буфере обмена.',
+        // A whole-message copy on a phone must work as well as a tap on
+        // the code block. Keep directions in the protected preview only.
+        text: '<pre>' + html('/carry\n' + body) + '</pre>',
         rows: [], copyable: true,
       };
     }
@@ -96,7 +97,8 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
       (active ? '' : ' В старой истории возможны расшифровки голосовых.')
       : body ? '<blockquote expandable>' + html(body) + '</blockquote>' : 'Слишком большой фрагмент. Оставьте до 2 800 знаков.';
     return { text: ['<b>На компьютер</b>  ·  Выбрано ' + selected.length, warning, preview,
-      ...(body ? ['','В следующем сообщении текст можно будет скопировать и переслать. Он останется в Telegram.'] : [])].join('\n'), rows: controls };
+      ...(body ? ['', 'Скопируйте следующее сообщение целиком и вставьте в чат Dots на компьютере.',
+        'Его можно переслать. Текст останется в Telegram и в буфере обмена.'] : [])].join('\n'), rows: controls };
   }
   async function handle(cmd, view, signal) {
     live();
