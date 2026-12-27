@@ -247,6 +247,110 @@ try {
   await autonomy.assignments.idle();
   assert.equal(calls.length, 4);
   click('Закрыть');
+
+  // The actual command, editor, review and owner API must agree on one
+  // instant. Force a non-integral offset and a date outside the current year.
+  const settings = store.state.settings;
+  const zone = defaultTimezone => flushSync(() => store.setState({ settings: { ...settings, defaultTimezone } }));
+  zone('Asia/Kathmandu');
+  const year = new Date().getUTCFullYear() + 2;
+  const brief = 'Подготовь сводку к 15 января ' + year + ' в 10:00';
+  const deadlineField = 'Срок (необязательно)';
+  const startField = 'Начало · можно сразу';
+  const cadenceField = 'Интервал между шагами в минутах · от 15 до 43 200';
+  const offer = () => [...panel().querySelectorAll('button')].find(el => /^(Подставить срок из цели|Use deadline from goal)/.test(el.textContent));
+  const count = requests.filter(r => r.action === 'create').length;
+  command('Поставь поручение: ' + brief + '\nКритерии:\nИсточники\nВыводы');
+  await wait(() => field(goal)?.value === brief, 'goal with deadline');
+  assert.equal(field(deadlineField).value, '');
+  assert.match(offer().textContent, new RegExp('15 янв.*' + year + '.*10:00'));
+  assert.match(panel().textContent, /Asia\/Kath?mandu/);
+  click('Проверить условия');
+  assert.match(panel().textContent, /Без срока/);
+  click('Назад');
+  type(field(goal), 'Подготовь сводку к завтрашнему дню');
+  assert.equal(offer(), undefined);
+  assert.match(panel().textContent, /Укажите даты здесь.*завтра к 18:30/);
+  // Advance only the client clock, with no rerender between preview and click.
+  const realNow = w.Date.now;
+  try {
+    let now = Date.parse(year + '-01-01T23:59:00+05:45');
+    w.Date.now = () => now;
+    type(field(goal), 'Подготовь сводку завтра к 18:30');
+    const yesterday = offer();
+    assert.match(yesterday.textContent, /2 янв/);
+    now += 60_000;
+    click(yesterday);
+    assert.equal(field(deadlineField).value, '');
+    assert.match(offer().textContent, /3 янв/);
+    type(field(goal), 'Подготовь сводку сегодня к 00:01');
+    const expiring = offer();
+    now += 60_000;
+    click(expiring);
+    assert.equal(field(deadlineField).value, '');
+    assert.equal(offer(), undefined);
+    type(field(goal), 'Подготовь сводку сегодня к 00:02');
+    click(offer());
+    click('Проверить условия');
+    now += 60_000;
+    click('Подтвердить запуск');
+    assert.match(panel().textContent, /Перед запуском измените срок/);
+    assert.equal(button('Подтвердить запуск').disabled, true);
+    click('Назад');
+    type(field(deadlineField), '');
+  } finally { w.Date.now = realNow; }
+  type(field(goal), 'Prepare a summary by tomorrow 5pm');
+  language('en');
+  assert.match(offer().textContent, /^Use deadline from goal .*17:00/);
+  language('ru');
+  type(field(goal), brief);
+  type(field(startField), year + '-01-15T10:00');
+  assert.equal(offer(), undefined);
+  type(field(startField), year + '-01-15T09:00');
+  type(field(deadlineField), year + '-01-16T08:30');
+  assert.equal(offer(), undefined);
+  type(field(goal), 'Подготовь сводку завтра к 18:30');
+  assert.equal(field(deadlineField).value, year + '-01-16T08:30');
+  type(field(goal), brief);
+  type(field(deadlineField), '');
+  click(offer());
+  assert.equal(field(deadlineField).value, year + '-01-15T10:00');
+  assert.equal(d.activeElement, field(deadlineField));
+  assert.equal(field(startField).value, year + '-01-15T09:00');
+  assert.equal(field(cadenceField).value, '1440');
+  assert.equal(offer(), undefined);
+  assert.match(panel().textContent, /последний шаг не начнётся/);
+  click('Подставить 45 мин');
+  type(field(goal), 'Подготовь сводку');
+  assert.equal(field(deadlineField).value, year + '-01-15T10:00');
+  type(field(goal), brief);
+  zone('UTC');
+  assert.match(panel().textContent, /Часовой пояс Dots изменился/);
+  click('Проверить условия');
+  assert.match(panel().textContent, new RegExp('Срок · 15 янв.*' + year + '.*10:00.*Asia/Kath?mandu'));
+  assert.doesNotMatch(panel().textContent, /последний шаг не начнётся/);
+  assert.equal(requests.filter(r => r.action === 'create').length, count);
+  assert.equal((await getMissions()).length, 2);
+  assert.equal(sent.length, 0);
+  assert.equal(calls.length, 4);
+  click('Подтвердить запуск');
+  await wait(() => button('Отменить поручение'), 'schedule with selected deadline');
+  const scheduled = (await getMissions()).find(m => m.objective === brief);
+  assert.equal(requests.filter(r => r.action === 'create').length, count + 1);
+  assert.equal(scheduled.status, 'active');
+  assert.equal(scheduled.nextCheckAt, year + '-01-15T03:15:00.000Z');
+  assert.equal(scheduled.deadlineAt, year + '-01-15T04:15:00.000Z');
+  assert.equal(scheduled.assignment.cadenceMinutes, 45);
+  await autonomy.assignments.tick();
+  await autonomy.assignments.idle();
+  assert.equal(calls.length, 4);
+  click('Изменить');
+  type(field(deadlineField), '');
+  assert.equal(offer(), undefined);
+  click('Отменить изменения');
+  click('Закрыть');
+  zone(settings?.defaultTimezone);
+
   command('Что означает «в работу»?');
   assert.deepEqual(sent, [{ id: botId, text: 'Что означает «в работу»?' }]);
   flushSync(() => store.setReplyTarget(botId, { messageId: question.id, quote: 'Compare', role: 'user' }));
@@ -265,7 +369,8 @@ try {
   assert.equal(panel(), null);
   assert.deepEqual(unexpected, []);
   console.log(JSON.stringify({ kind: 'React production + jsdom, owner HTTP, simulated worker', requests: requests.map(r => r.action),
-    calls: calls.length, assignments: (await getMissions()).map(m => m.status), chats: sent.length }));
+    calls: calls.length, assignments: (await getMissions()).map(m => m.status), chats: sent.length,
+    deadline: { start: scheduled.nextCheckAt, end: scheduled.deadlineAt, cadenceMinutes: scheduled.assignment.cadenceMinutes } }));
 } finally {
   flushSync(() => root.unmount());
   store.dispose();

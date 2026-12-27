@@ -8,8 +8,8 @@
       const match = /^(?:\/(?:поручение|assignment)(?:\s+|$)|(?:поставь поручение|создай поручение|create an assignment)\s*:\s*)([\s\S]*)$/iu.exec(text);
       if (!match) return null;
       const objective = match[1].trim();
-      // Split only an explicit checklist, never infer a criterion or resolve
-      // relative dates from prose. The whole proposed form remains editable.
+      // Only an explicit checklist separates criteria. No schedule is set
+      // by the command. The editor may offer a date for the owner to apply.
       const split = /^([\s\S]+?)\n[ \t]*(?:критерии(?: готовности)?|(?:acceptance )?criteria):\s*([\s\S]+)$/iu.exec(objective);
       return split ? { objective: split[1].trim(), criteria: split[2].trim() } : { objective };
     }
@@ -79,7 +79,7 @@
     function DotsAssignmentReview({ t, bot, title, objective, criteria, guidance, startAt, deadlineAt, cadence, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const now = Date.now();
-      const when = iso => formatDateTime(iso, t, zone);
+      const when = iso => dotsAssignmentFullTime(iso, t, zone);
       const heading = useRef(null);
       useEffect(() => { heading.current?.focus(); }, []);
       return h('div', { className: 'da-stack' },

@@ -167,6 +167,19 @@
             ...options.map(([value, name]) => h('option', { key: value, value }, name))));
       const frozen = Boolean(original?.runIds.length);
       const fromChat = chat && !original;
+      const deadlineInput = useRef(null);
+      const offer = fromChat && dotsAssignmentDeadline(form, zone);
+      const fillDeadline = () => {
+        if (!offer || busy || conflict) return;
+        // Never apply a stale button after an edit, expiry or midnight.
+        const fresh = dotsAssignmentDeadline(form, zone);
+        set(prev => {
+          if (prev !== form) return prev;
+          if (fresh?.value !== offer.value) return { ...prev }; // Refresh the preview without writing a date.
+          return { ...prev, deadline: offer.value };
+        });
+        deadlineInput.current?.focus();
+      };
       const bot = bots.find(b => b.id === form.botId);
       const suggested = fromChat ? dotsAssignmentTitle(form.objective) : '';
       const title = form.title.trim() || suggested;
@@ -181,6 +194,10 @@
       const suspended = bot?.status !== 'active' || snap?.globalPaused || snap?.pausedBots?.includes(form.botId) || snap?.settings?.dotsEnabled === false;
       const submit = activate => {
         if (!valid || (activate && (suspended || (fromChat && review !== zone)))) return;
+        if (deadlineAt && Date.parse(deadlineAt) <= Date.now()) {
+          set(prev => ({ ...prev })); // A review can stay open past the deadline.
+          return;
+        }
         if (!original) {
           const key = JSON.stringify([form, activate, zone]);
           if (request.current?.key !== key) request.current = {
@@ -230,14 +247,22 @@
           { rows: 2, maxLength: 1000 }, 'textarea'),
         h('div', { className: 'da-fields' },
           field(tr('Start · blank for now', 'Начало · можно сразу'), 'start', { type: 'datetime-local' }),
-          field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local' })),
+          field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local', ref: deadlineInput })),
         dateError ? h('div', { role: 'alert' }, invalidTime
           ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
         dotsAssignmentZoneNotice(t, zone, currentZone),
         h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
-          fromChat && tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.')),
+          fromChat && (offer
+            ? tr(' · The suggestion only fills the deadline field.', ' · Подсказка заполнит только поле срока.')
+            : !form.deadline && !form.excerpt && /(?:к завтрашнему дню|до завтра|by tomorrow)[.!]?\s*$/iu.test(form.objective)
+            ? tr(' · Set dates here. For a suggestion, include a time in the goal, e.g. “by tomorrow 5pm”.',
+              ' · Укажите даты здесь. Для подсказки добавьте в цель время, например «завтра к 18:30».')
+            : tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.'))),
+        offer && h('div', { className: 'da-row' },
+          dotsAssignmentButton(tr('Use deadline from goal · ', 'Подставить срок из цели · ') + dotsAssignmentFullTime(offer.instant, t, zone),
+            fillDeadline, busy || conflict)),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
             className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
