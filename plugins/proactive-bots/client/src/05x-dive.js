@@ -205,6 +205,10 @@
               h('div', null, h('strong', { className: 'dots-card-title' }, l('dive.title', 'DeepDive', 'DeepDive')),
                 h('div', { className: 'dots-hint' }, l('dive.subtitle', 'Teach a Dot by example', 'Обучение на вашем примере')))),
             h('div', { style: diveRow },
+              typeof store.openLiveDeepDive === 'function' && diveButton(
+                tr('Open Live DeepDive', 'Открыть живой DeepDive'),
+                () => store.openLiveDeepDive(),
+                { icon: 'sparkles', css: 'dots-btn-primary' }),
               typeof store.setDiveOverlayOpen === 'function' && diveButton(
                 l('dive.openOverlay', 'Overlay & Draw', 'Панель и рисование'),
                 () => store.setDiveOverlayOpen(true),

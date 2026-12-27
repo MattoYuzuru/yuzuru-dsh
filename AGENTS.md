@@ -18,7 +18,7 @@ Follow [dsh-plugin-style](https://github.com/MattoYuzuru/yuzuru-skills/tree/main
 2. Read `plugins/<name>/package.json` and check `engines.dsh` / `engines.node`:
    - `^0.3.0-rc.1`: `accent-theme`, `agent-factory`, `agent-hub`, `chat-ui`, `daily-tasks`, `mcp-router`, `model-quota`, `session-cost`, `session-notify`, `verified-ralph`, `voice-whisper`, `web-smart`.
    - `^0.3.0-rc.1 || ^0.4.0-rc.1`: `mode-subagents`, `boost`, `dynamic-workflows`, `swarm`, `teamwork`.
-   - `^0.3.0-rc.1 || ^0.4.0-rc.1` (Node `>=24`): `proactive-bots`.
+   - `^0.3.0-rc.1 || ^0.4.0-rc.1` (Node `>=24`): `proactive-bots`, `deep-dive`.
    - `dots-cloud` (`dsh-dots-cloud`, Node `>=24`): self-hosted companion daemon, **not** a DSH Cordis bundle. Do not run `dsh plugin add` for it; follow `plugins/dots-cloud/README.md`.
    - Stop and warn the user if a plugin's range does not match their installed DSH version. Do not bypass compatibility checks without explicit approval.
 3. Read the plugin's README (and its Russian counterpart when the user prefers Russian) and collect any user-specific values before configuring. Never invent endpoints, hostnames, VPN addresses, browser paths, LMS helpers, MCP scopes, or timezones.

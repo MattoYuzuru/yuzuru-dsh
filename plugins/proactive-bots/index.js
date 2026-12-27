@@ -60,8 +60,17 @@ import { ProactiveBotsHttpController, resolveTrustedAttachments as resolveTruste
 import { createVoiceCallSubsystem } from './core/voice-call/index.js';
 import { bindOptionalService, createDisposalFence, getOptionalService } from './core/shared/cordis-utils.js';
 
+let CordisService = null;
+try {
+  const mod = await import('@deepseek-ai/cordis');
+  if (typeof mod?.Service === 'function') CordisService = mod.Service;
+} catch {
+  // Standalone/test runtime without @deepseek-ai/cordis installed.
+}
+
 export const name = 'proactive-bots';
 export const inject = ['storageDomain', 'connection', 'tools'];
+export const provide = ['dotsMemory'];
 
 export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides = {}) {
   const clock = overrides.clock ?? (() => new Date());
@@ -913,6 +922,158 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   };
 }
 
+function createDotsMemoryBridge(runtime) {
+  const resolveBotId = async (botId) => {
+    if (botId) return String(botId);
+    try {
+      const bots = await runtime.repository?.listBots?.({ status: 'active' });
+      const prime = bots?.find?.(b => b.role === 'chief_meta') ?? bots?.[0];
+      return prime?.id ?? 'bot_prime';
+    } catch {
+      return 'bot_prime';
+    }
+  };
+  return {
+    isAvailable: () => Boolean(runtime.sqliteStore && runtime.botMemory),
+    async listBots() {
+      const bots = await runtime.repository?.listBots?.({ status: 'active' }).catch(() => []) ?? [];
+      return bots.map(b => ({
+        id: b.id,
+        name: b.name,
+        role: b.role,
+        avatarStyle: b.avatarStyle,
+        accentColor: b.accentColor,
+      }));
+    },
+    async recall({ botId = null, query = '', limit = 8, includeLifeGraph = true, isLocalRoute = true } = {}) {
+      if (!runtime.sqliteStore || !runtime.botMemory) return { memories: [], edges: [] };
+      const targetBotId = await resolveBotId(botId);
+      const safeLimit = Math.max(1, Math.min(24, Number(limit) || 8));
+      const terms = String(query || '').trim().split(/\s+/).filter(Boolean).slice(0, 8);
+      const allowedCompartments = isLocalRoute ? ['PUBLIC', 'INTERNAL', 'PERSONAL_PRIVATE'] : ['PUBLIC', 'INTERNAL'];
+      const rawMemories = runtime.sqliteStore.listBotMemoriesRaw(targetBotId, {
+        recallTerms: terms.length ? terms : undefined,
+        limit: safeLimit * 2,
+      }) ?? [];
+      const memories = rawMemories
+        .filter(m => allowedCompartments.includes(m.compartment ?? 'INTERNAL') && (!isLocalRoute ? m.syncPolicy !== 'mac_only' : true))
+        .slice(0, safeLimit)
+        .map(m => ({
+          id: m.id,
+          layer: m.layer,
+          title: m.title,
+          content: typeof m.content === 'string' ? m.content.slice(0, 600) : '',
+          trustTier: m.trustTier,
+          tags: m.tags ?? [],
+          updatedAt: m.updatedAt,
+        }));
+      let edges = [];
+      if (includeLifeGraph && query && typeof runtime.sqliteStore.searchEdgesFts === 'function') {
+        const hits = runtime.sqliteStore.searchEdgesFts(String(query), {
+          limit: Math.min(6, safeLimit),
+          allowedCompartments,
+          isLocalRoute,
+        }) ?? [];
+        edges = hits.map(h => ({
+          id: h.edge?.id,
+          relation: h.edge?.relation,
+          summaryText: h.edge?.summaryText,
+          trustTier: h.edge?.trustTier,
+        })).filter(e => e.id);
+      }
+      return { botId: targetBotId, memories, edges };
+    },
+    async recordEpisode({ botId = null, runId = '', mode = 'guide', goal = '', steps = [], outcome = 'completed', app = '', summary = '' } = {}) {
+      if (!runtime.botMemory?.upsert) return null;
+      const targetBotId = await resolveBotId(botId);
+      // TMA-NM invariant: live screen/voice episodes NEVER write into working_core.
+      return runtime.botMemory.upsert({
+        botId: targetBotId,
+        layer: 'episodic_run',
+        compartment: 'PERSONAL_PRIVATE',
+        syncPolicy: 'mac_only',
+        trustTier: 'T1_VERIFIED_LOCAL',
+        tainted: false,
+        sourceRunId: runId || undefined,
+        title: `DeepDive ${mode}: ${String(goal || summary || 'session').slice(0, 180)}`,
+        content: JSON.stringify({
+          runId,
+          mode,
+          goal: String(goal || '').slice(0, 300),
+          app: String(app || '').slice(0, 80),
+          outcome,
+          summary: String(summary || '').slice(0, 500),
+          steps: Array.isArray(steps) ? steps.slice(0, 16) : [],
+        }),
+        tags: ['deepdive_live', 'episodic_run', `mode:${mode}`],
+      }, { caller: 'agent' });
+    },
+    async recordSkill({ botId = null, title = '', goal = '', app = '', steps = [] } = {}) {
+      if (!runtime.botMemory?.upsert || !Array.isArray(steps) || steps.length === 0) return null;
+      const targetBotId = await resolveBotId(botId);
+      return runtime.botMemory.upsert({
+        botId: targetBotId,
+        layer: 'procedural_skill',
+        compartment: 'PERSONAL_PRIVATE',
+        syncPolicy: 'mac_only',
+        trustTier: 'T1_VERIFIED_LOCAL',
+        tainted: false,
+        title: String(title || goal || 'DeepDive skill').slice(0, 200),
+        content: JSON.stringify({
+          goal: String(goal || '').slice(0, 300),
+          app: String(app || '').slice(0, 80),
+          steps: steps.slice(0, 20),
+        }),
+        tags: ['deepdive_live', 'procedural_skill'],
+      }, { caller: 'agent' });
+    },
+    async recordReflexion({ botId = null, runId = '', goal = '', app = '', reason = 'failed', summary = '' } = {}) {
+      if (!runtime.botMemory?.upsert) return null;
+      const targetBotId = await resolveBotId(botId);
+      return runtime.botMemory.upsert({
+        botId: targetBotId,
+        layer: 'semantic_note',
+        compartment: 'PERSONAL_PRIVATE',
+        syncPolicy: 'mac_only',
+        trustTier: 'T2_PROPOSED',
+        tainted: false,
+        sourceRunId: runId || undefined,
+        title: `DeepDive Reflexion (${String(reason).slice(0, 40)}): ${String(goal || app || 'task').slice(0, 160)}`,
+        content: String(summary || `DeepDive run interrupted (${reason}) while targeting ${app || 'desktop'}.`).slice(0, 600),
+        tags: ['deepdive_reflexion', 'deepdive_live', String(reason).slice(0, 48)],
+      }, { caller: 'agent' });
+    },
+    getVoiceRuntime() {
+      return { ttsRouter: runtime.voiceCall?.ttsRouter ?? null };
+    },
+  };
+}
+
+function registerDotsMemoryService(ctx, api) {
+  if (CordisService && typeof ctx?.provide === 'function') {
+    class DotsMemoryService extends CordisService {
+      constructor(targetCtx) {
+        super(targetCtx, 'dotsMemory', true);
+      }
+      isAvailable() { return api.isAvailable(); }
+      listBots() { return api.listBots(); }
+      recall(opts) { return api.recall(opts); }
+      recordEpisode(opts) { return api.recordEpisode(opts); }
+      recordSkill(opts) { return api.recordSkill(opts); }
+      recordReflexion(opts) { return api.recordReflexion(opts); }
+      getVoiceRuntime() { return api.getVoiceRuntime(); }
+    }
+    return new DotsMemoryService(ctx);
+  }
+  if (ctx && typeof ctx === 'object') {
+    if (typeof ctx.provide === 'function') {
+      try { ctx.provide('dotsMemory', api); } catch {}
+    }
+    ctx.dotsMemory = api;
+  }
+  return null;
+}
+
 export async function buildFollowBaseline(runtime) {
   const [bots, approvals, missions, deliveries, effectiveSettings] = await Promise.all([
     runtime.repository.listBots(),
@@ -958,6 +1119,7 @@ export async function apply(ctx, config = {}) {
     import('@deepseek-ai/dsh-typert-protocol'),
   ]);
   if (!disposed) {
+    registerDotsMemoryService(ctx, createDotsMemoryBridge(runtime));
     install(
       ctx,
       runtime.eventBus,

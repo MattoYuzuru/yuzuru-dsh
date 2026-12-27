@@ -570,6 +570,12 @@
       }, 'proactive-bots: sidebar toggle');
 
       // 2. Full-Screen Dots Studio (`main` key `proactive-bots`)
+      store.openLiveDeepDive = () => {
+        const layout = typeof ctx.get === 'function' ? ctx.get('layout') : ctx.layout;
+        if (layout && typeof layout.selectPanel === 'function') {
+          layout.selectPanel('deep-dive');
+        }
+      };
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: PANEL_ID,

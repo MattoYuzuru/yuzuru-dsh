@@ -67,6 +67,7 @@
 | <img src="plugins/web-smart/icon.svg" width="22" alt=""> [Smart Web Research](plugins/web-smart) `0.3.2` | `0.3.x` | Защищённые веб-поиск, загрузка и извлечение по фокусу: SSRF-защита с DNS-пиннингом, кэш, адаптеры документов и отдельный MCP-мост. |
 | <img src="plugins/mcp-router/icon.svg" width="22" alt=""> [MCP Router](plugins/mcp-router) `0.1.0` | `0.3.x` | Прогрессивный мета-MCP-шлюз: сжимает большие наборы схем в три статических инструмента с ленивым пулом и ограничением области доступа. |
 | <img src="plugins/proactive-bots/icon.svg" width="22" alt=""> [Dots](plugins/proactive-bots) `0.4.1` | `0.3.x`, `0.4.x` | В Dots есть голосовые звонки, DeepDive, интерактивные формы, долгосрочные поручения и управление памятью. Отдельный облачный сервис работает с Telegram. |
+| <img src="plugins/deep-dive/icon.svg" width="22" alt=""> [DeepDive](plugins/deep-dive) `0.1.0` | `0.3.x`, `0.4.x` | Полноэкранный ИИ-ассистент рабочего стола (класс Skydive / OpenSky): оверлей-рисование, перетаскиваемая капсула, голосовой дуплекс, полное управление вводом и связь с памятью DendrEM. |
 
 ### Облако и аудио
 

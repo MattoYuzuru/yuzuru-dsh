@@ -17528,6 +17528,10 @@ window.__ModuleLoader__.load({
               h('div', null, h('strong', { className: 'dots-card-title' }, l('dive.title', 'DeepDive', 'DeepDive')),
                 h('div', { className: 'dots-hint' }, l('dive.subtitle', 'Teach a Dot by example', 'Обучение на вашем примере')))),
             h('div', { style: diveRow },
+              typeof store.openLiveDeepDive === 'function' && diveButton(
+                tr('Open Live DeepDive', 'Открыть живой DeepDive'),
+                () => store.openLiveDeepDive(),
+                { icon: 'sparkles', css: 'dots-btn-primary' }),
               typeof store.setDiveOverlayOpen === 'function' && diveButton(
                 l('dive.openOverlay', 'Overlay & Draw', 'Панель и рисование'),
                 () => store.setDiveOverlayOpen(true),
@@ -31008,6 +31012,12 @@ function DotsPerformanceSettings({ store, t }) {
       }, 'proactive-bots: sidebar toggle');
 
       // 2. Full-Screen Dots Studio (`main` key `proactive-bots`)
+      store.openLiveDeepDive = () => {
+        const layout = typeof ctx.get === 'function' ? ctx.get('layout') : ctx.layout;
+        if (layout && typeof layout.selectPanel === 'function') {
+          layout.selectPanel('deep-dive');
+        }
+      };
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: PANEL_ID,

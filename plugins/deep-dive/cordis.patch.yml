@@ -1,0 +1,3 @@
+- insert:
+    - id: deep-dive
+      name: '@local/dsh-deep-dive'

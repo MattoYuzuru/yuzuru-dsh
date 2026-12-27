@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="DeepDive">
+  <defs>
+    <linearGradient id="deepdive-grad" x1="6" y1="5" x2="30" y2="31" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".55" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#3B5BDB"/>
+    </linearGradient>
+  </defs>
+  <circle cx="17" cy="17" r="11.5" stroke="url(#deepdive-grad)" stroke-width="2.6" stroke-dasharray="5 2.5"/>
+  <path fill="url(#deepdive-grad)" d="M13 11.5L26.5 17.5L20 19.8L17.5 26.5L13 11.5Z"/>
+  <circle cx="17" cy="17" r="2.2" fill="#54ECE7"/>
+</svg>
