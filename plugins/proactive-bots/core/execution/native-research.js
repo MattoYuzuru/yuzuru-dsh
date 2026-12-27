@@ -6,10 +6,11 @@ import { PolicyDeniedError } from '../shared/errors.js';
 // existing path. The caller separately verifies the original owner intent.
 export function isPublicLookup(text) {
   if (typeof text !== 'string' || text.length > 720) return false;
-  const input = text.normalize('NFKC').trim();
+  const input = text.normalize('NFKC').trim()
+    .replace(/(?<!\p{L})не\s+меняй\s+(?:никаких\s+)?файл(?:ов|ы)\s*(?=[.!?]|$)/giu, ' ');
   if (!/^(?:(?:пожалуйста|please)[ ,]+)?(?:найди|поищи|сверь|проверь|загугли|открой|прочитай|узнай|посмотри|сравни|search|open|read|fetch|verify|look up|check|compare|find)(?!\p{L})/iu.test(input)) return false;
   if (!/(?:https?:\/\/|официальн|в\s+интернете|на\s+сайте|в\s+сети|web_(?:search|fetch)|\b(?:official|online|the web)\b)/iu.test(input)) return false;
-  return !/(?:mcp|computer[-_ ]?use|telegram|телеграм|браузер|хром|личн|почт|авториз|аккаунт|кабинет|войти|залогин|входа|мо(?:й|я|и|ё|его|ему|ей|ем|ю)(?!\p{L})|файл|папк|проект|переписк|истори(?:ю|и)|памят|экран|календар|парол|сохрани|сохранить|запиши|записать|добавь|исправь|создай|поставь|поменяй|обнови|отправь|напомни|скачай|купи|забронируй|закажи|удали|редактируй|установи|\b(?:my|account|private|log ?in|user|password|browser|chrome|screen|chat|history|memory|local|file|folder|send|mail|save|create|add|publish|book|buy|edit|delete|update|change|set|download|schedule|install|write|remind)\b|bot_\w+|@|[?&#][^\s]*=)/iu.test(input);
+  return !/(?:mcp|computer[-_ ]?use|telegram|телеграм|браузер|хром|(?<!\p{L})личн|почт|авториз|аккаунт|кабинет|войти|залогин|входа|(?<!\p{L})мо(?:й|я|и(?:м|х|ми)?|ё|его|ему|ей|[её]м|ю)(?!\p{L})|файл|папк|проект|переписк|истори(?:ю|и)|памят|экран|календар|парол|сохрани|сохранить|запиши|записать|добавь|исправь|создай|поставь|поменяй|обнови|отправь|напомни|скачай|купи|забронируй|закажи|удали|редактируй|установи|\b(?:my|account|private|log ?in|user|password|browser|chrome|screen|chat|history|memory|local|file|folder|send|mail|save|create|add|publish|book|buy|edit|delete|update|change|set|download|schedule|install|write|remind)\b|bot_\w+|@|[?&#][^\s]*=)/iu.test(input);
 }
 
 export function nativeResearchAvailable(ctx) {
@@ -51,7 +52,7 @@ function observed(name, result) {
 // before processing input. An activation is eligible only inside this
 // exact two-tool composition. A missing hook never selects the general
 // worker. This path neither installs nor invokes any MCP capability.
-export async function restrictResearch({ ctx, childId, signal, disabled, authorize, record }) {
+export async function restrictResearch({ ctx, childId, signal, disabled, authorize, record: noteOutcome }) {
   const registry = getOptionalService(ctx, 'agentPresets');
   if (!nativeResearchAvailable(ctx)) throw unavailable();
   const resolved = await registry.resolve(preset);
@@ -89,7 +90,7 @@ export async function restrictResearch({ ctx, childId, signal, disabled, authori
       admitted.delete(exec);
       const ok = exec.name === name && observed(name, value);
       evidence ||= ok;
-      record?.(name, performance.now() - at, ok);
+      noteOutcome?.(name, performance.now() - at, ok);
     });
     if (!usable(result)) throw unavailable();
     joined = true;
