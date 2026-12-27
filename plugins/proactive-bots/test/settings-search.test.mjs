@@ -64,6 +64,7 @@ test('extension aliases point to installed pages only', () => {
   for (const [query, section] of Object.entries({
     'права на папки': 'trust', 'api keys': 'trust', 'как подключить телеграм': 'remote', 'botfather': 'remote',
     'скорость ответов': 'performance', 'напоминания': 'autonomy', 'dreams': 'autonomy',
+    'черновик обещания': 'autonomy', 'promises': 'autonomy', 'исправить шаги': 'dive',
     'запись экрана': 'dive', 'практика': 'dive', 'опрос': 'surfaces', '/compare': 'surfaces',
   })) {
     assert.equal(full.find(query)[0]?.section, section, query);

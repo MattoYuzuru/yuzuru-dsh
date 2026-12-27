@@ -11,6 +11,7 @@
  * --empty starts at onboarding. --gallery seeds a seat map and Today.
  * --voices copies the optional synthetic Russian MP3 samples into the
  * disposable store. It simulates engine availability, never calls TTS.
+ * --commitments permits local draft suggestions for the fixture bot.
  * Add --questions for a questionnaire, --english for English fixture data.
  * --history-proof seeds a picnic chat and simulates its local excerpt lookup.
  * --selection seeds saved messages for /excerpts or /выдержки. Both the
@@ -97,6 +98,7 @@ if (selectionPreview) {
 }
 
 const alertPreview = process.argv.includes('--alert-preview');
+const commitmentPreview = process.argv.includes('--commitments');
 const initiativePosts = new Set(['set_style', 'set_alerts', 'claim_alert', 'snooze_alert', 'hide_alert', 'hide', 'restore']);
 if (alertPreview) {
   const botId = 'bot_prime';
@@ -186,7 +188,7 @@ const server = createServer(async (req, res) => {
       if (endpoint === 'dive') {
         const { action, cloud, surface, consent, voiceConsent } = JSON.parse(body);
         const offline = ['demo', 'review', 'save', 'discard', 'skill.trial',
-          'practice.status', 'practice.next', 'practice.back', 'practice.pause',
+          'skill.correct', 'practice.status', 'practice.next', 'practice.back', 'practice.pause',
           'practice.resume', 'practice.finish', 'practice.stop'];
         if (!offline.includes(action) && !(action === 'skill.approve' && cloud === false) &&
           !(action === 'practice.start' && surface === 'list' && !consent && !voiceConsent)) return error(403);
@@ -204,6 +206,9 @@ const server = createServer(async (req, res) => {
         if (selectionPreview && (area === 'selection' || area === 'history')) {
           if (input.botId !== 'bot_prime' || (area === 'selection' ? !['list', 'expand', 'ask'].includes(action)
             : typeof input.messageId !== 'string' || Object.keys(input).length !== 3)) return error(403);
+        } else if (commitmentPreview && area === 'initiative' &&
+          ['set_style', 'set_commitments', 'check_commitment'].includes(action)) {
+          if (input.botId !== 'bot_prime') return error(403);
         } else if (alertPreview && area === 'initiative') {
           if (input.botId !== 'bot_prime' || !initiativePosts.has(action)) return error(403);
         } else if (area !== 'assignments' || !(action === 'excerpt' ||

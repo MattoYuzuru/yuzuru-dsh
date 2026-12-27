@@ -46,9 +46,9 @@
 
       topic('autonomy', 'Deadline reminders, learning and semantic ranking',
         'Сроки, подсказки, сны и поиск по смыслу',
-        'initiative assignments alerts suggestions dreams memory reminders инициатива предупреждения напоминания напоминать дедлайны память обучение сортировка смысловая');
+        'initiative assignments alerts suggestions dreams memory reminders commitments promises drafts anticipate инициатива предвидеть обещание обещания обещаниям обещаний черновик черновики предупреждения напоминания напоминать дедлайны память обучение сортировка смысловая');
       topic('dive', 'Teach a skill by sharing a window or video', 'Обучение на примере окна или видео',
-        'deep dive recording practice demonstration skills screen дипдайв дип дайв научить запись экрана показ окна навыки практика пример обучение навыкам');
+        'deep dive recording practice demonstration skills screen дипдайв дип дайв научить запись экрана показ окна навыки практика пример обучение навыкам шаги правка исправить подсказки шагов corrections steps feedback');
       topic('trust', 'Bot permissions and API keys', 'Права бота и ключи API',
         'permissions access vault tokens secrets files folders shell terminal browser apps mac mcp telegram безопасность разрешения секреты хранилище токены ключ файлы файлам папки папкам команды терминал браузер приложения компьютером');
       topic('remote', 'Link Telegram or move a bot to the cloud', 'Подключить Telegram или перенести бота в облако',

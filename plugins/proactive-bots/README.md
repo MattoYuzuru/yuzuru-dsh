@@ -14,6 +14,8 @@ binaries, model aliases, or timezones are baked into the source.
 |---|---|
 | Create a specialist | Pick one of [ten presets](docs/presets-and-progress.ru.md), choose the reply language and format, and try the editable example. |
 | Choose with a click | Send `/poll Which format? \| Short \| Step by step` or `/seats`. [A2UI cards](docs/interactive-cards.md) include a review before submitting. The theater uses simulated inventory. |
+| Find a setting | Search Dots settings for “quiet hours”, “microphone” or “budget”. [Search](docs/settings-search.ru.md) takes you to the matching control. |
+| Follow up on a promise | Enable [drafts from commitments](docs/commitment-drafts.ru.md) in Assignments and learning. After “I promised to prepare the report by Friday” you can save a draft. Review and accept a plan separately to start it. |
 | Set a goal for several days | Open **More → Assignments** and define [what counts as done](docs/assignments.ru.md). Check Today for deadline risk, progress and acceptance. |
 | Find an earlier message | Start with “Search our chat history.” Open “What the bot saw” below the answer. Use “Don’t search our chat history” to opt out for a turn. Type `/excerpts` to [choose up to 20 of your saved messages](docs/memory-episodes.ru.md). See [recall results](docs/memory-chat-results.ru.md). |
 | Teach by showing | Open **Settings → DeepDive** on macOS and try the example before sharing a window. Review a proposed skill, then type `/practice` or [walk through it by voice](docs/deepdive-practice.ru.md). |
