@@ -14231,7 +14231,7 @@ function DotsPerformanceSettings({ store, t }) {
       ];
       const titles = {
         reflex: tr('Quick reply', 'Быстрый ответ'), worker: tr('Main request', 'Основной запрос'),
-        calculation: tr('Calculation', 'Расчёт'),
+        calculation: tr('Calculation', 'Расчёт'), historyAnswer: tr('Chat history', 'Поиск в переписке'),
         carry: tr('Transferred chat', 'Перенесённый диалог'),
         form: tr('Card', 'Генерация карточки'), cardReply: tr('Selection', 'Ответ на выбор'),
         lane: tr('Subtask', 'Подзадача'), synthesis: tr('Synthesis', 'Общий ответ'),
@@ -15418,16 +15418,21 @@ function DotsPerformanceSettings({ store, t }) {
 }
 .dots-surface-viewport {
   overflow: auto; min-width: 0; max-height: 350px; flex: 1 1 auto; scroll-padding: 7px 7px 7px 46px;
+  overscroll-behavior-x: contain;
   max-height: clamp(9rem, 52dvh, 350px);
 }
-.dots-surface-plan { width: max-content; margin-inline: auto; padding: 5px; display: grid; gap: 6px; }
+.dots-surface-plan {
+  --seat-width: 34px; --aisle-width: 14px; --seat-axis: 2.4em;
+  width: max-content; margin-inline: auto; padding: 5px; display: grid; gap: 6px;
+}
 .dots-surface-row {
-  display: grid; grid-template-columns: 2.4em repeat(var(--seat-cols), 34px);
+  display: grid; grid-template-columns: var(--seat-axis) var(--seat-tracks);
   align-items: stretch; gap: 6px; font-size: .88em; font-variant-numeric: tabular-nums;
 }
 .dots-surface-axis {
   position: sticky; left: 0; z-index: 1; display: grid; place-items: center;
   font-weight: 600; color: var(--pick-muted); background: var(--dots-surface);
+  min-width: 0; text-align: center;
 }
 .dots-surface-seat {
   min-height: 32px; justify-content: center; font-weight: 600; text-align: center;
@@ -15457,12 +15462,25 @@ function DotsPerformanceSettings({ store, t }) {
   cursor: default; color: var(--pick-muted); background: transparent; border: 1px dashed var(--pick-line);
 }
 .dots-surface-seat[aria-pressed=true] { box-shadow: inset 0 -2px 0 color-mix(in srgb, currentColor 50%, transparent); }
+.dots-surface-pair {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px;
+  padding: 8px 11px; border-radius: 11px; border: 1px solid var(--pick-border);
+  background: var(--pick-tint); color: var(--dots-accent-text); cursor: pointer;
+  font: inherit; text-align: start; font-size: .94em; font-variant-numeric: tabular-nums;
+}
+.dots-surface-pair small { flex: 1 1 100%; }
+.dots-surface-pair:hover { border-color: var(--dots-accent); }
+.dots-surface-pair:focus-visible, .dots-surface-seat:focus-visible {
+  outline: 2px solid var(--dots-accent); outline-offset: 2px;
+}
 .dots-surface-legend { justify-content: center; gap: 6px 14px; }
 .dots-surface-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .dots-surface-legend span:not(:last-child)::before {
   content: ''; width: 11px; height: 11px; border-radius: 4px 4px 2px 2px; border: 1px solid var(--dsw-alias-border-l2);
 }
-.dots-surface-seats [role=status]:empty { display: none; }
+.dots-surface-seats [role=status]:empty {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+}
 .dots-surface-summary { gap: 4px; }
 .dots-surface-selected { padding-block: 4px; color: var(--dsw-alias-label-primary); }
 .dots-surface-pills span {
@@ -15478,10 +15496,12 @@ function DotsPerformanceSettings({ store, t }) {
   .dots-surface-quick .dots-btn { flex: 1 1 5em; padding-inline: 5px; }
   .dots-surface-head, .dots-surface-body, .dots-surface-foot { padding-inline: 10px; }
   .dots-surface-theatre { gap: 5px; padding: 4px; }
-  .dots-surface-row { grid-template-columns: 2em repeat(var(--seat-cols), 30px); gap: 5px; }
+  .dots-surface-plan { --seat-width: 30px; --aisle-width: 8px; --seat-axis: 20px; }
+  .dots-surface-row { gap: 4px; }
+  .dots-surface-viewport { scroll-padding-inline-start: 28px; }
 }
 @media (pointer: coarse) {
-  .dots-surface-option, .dots-surface-date input, .dots-surface-quick .dots-btn,
+  .dots-surface-option, .dots-surface-seat, .dots-surface-date input, .dots-surface-quick .dots-btn,
   .dots-surface-actions .dots-btn { min-height: 44px; }
   .dots-surface-date input { font-size: max(16px, 1em); }
 }
@@ -15678,9 +15698,44 @@ function DotsPerformanceSettings({ store, t }) {
       return [row, col];
     }
 
+    // Keep occupied columns aligned across uneven rows. Only an aisle shared
+    // by the entire plan can give up space without shrinking a seat target.
+    function dotsSeatTracks(rows) {
+      return Array.from({ length: Math.max(...rows.map(row => row.seats.length)) }, (_, col) =>
+        rows.some(row => row.seats[col]) ? 'var(--seat-width)' : 'var(--aisle-width)');
+    }
+
+    // Work in physical coordinates, before filtering out gaps or taken seats.
+    // Keep a manually chosen seat, never auto-pick an accessible or VIP seat.
+    function dotsSeatPair(block, answer, width) {
+      if (block.max < 2 || answer.length > 1) return null;
+      let best = null;
+      for (const [i, row] of block.rows.entries()) {
+        for (let j = 0; j + 1 < row.seats.length; j++) {
+          const a = row.seats[j], b = row.seats[j + 1];
+          if (!a || !b || a.taken || b.taken || (answer.length && a.value !== answer[0] && b.value !== answer[0])) continue;
+          if (a.type !== b.type || ![undefined, null, 'standard', 'comfort'].includes(a.type)) continue;
+          if (/^\d+$/.test(a.label) && /^\d+$/.test(b.label) && Math.abs(Number(a.label) - Number(b.label)) !== 1) continue;
+          const price = block.currency ? a.price + b.price : null;
+          const distance = (2 * j + 2 - width) ** 2 + (2 * i + 1 - block.rows.length) ** 2;
+          if (!best || price < best.price || (price === best.price && distance < best.distance)) {
+            best = { row, a, b, price, distance };
+          }
+        }
+      }
+      return best;
+    }
+
     function DotsSurfaceSeats({ block, answer, change, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const first = dotsSurfaceValues(block)[0];
+      const tracks = dotsSeatTracks(block.rows);
+      const pair = dotsSeatPair(block, answer, tracks.length);
+      const pairAction = answer.length ? tr('Add adjacent seat', 'Добавить рядом') : tr('Two together', 'Два рядом');
+      const pairLocation = pair && tr('Row ', 'Ряд ') + pair.row.label + tr(' · Seats ', ' · Места ') +
+        pair.a.label + tr(' and ', ' и ') + pair.b.label + (pair.a.type ? ' · ' + dotsSurfaceType(pair.a.type, t) : '');
+      const pairTotal = pair?.price == null ? tr('Price not listed', 'Цена не указана')
+        : tr('Total ', 'Итого ') + dotsSurfaceMoney(pair.price, block.currency, t);
       const groups = new Map();
       for (const row of block.rows) {
         for (const seat of row.seats) {
@@ -15692,6 +15747,16 @@ function DotsPerformanceSettings({ store, t }) {
       const [cursor, setCursor] = useState(answer[0] || first?.value);
       const buttons = useRef(new Map());
       const atLimit = answer.length >= block.max;
+      const choosePair = () => {
+        if (!pair) return;
+        const values = [pair.a.value, pair.b.value];
+        const next = values.find(value => value !== answer[0]);
+        change(values);
+        setCursor(next);
+        const target = buttons.current.get(next);
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+      };
       const move = (event, i, j) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
           || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -15705,9 +15770,11 @@ function DotsPerformanceSettings({ store, t }) {
       return h('div', { className: 'dots-surface-seats' },
         h('div', { className: 'dots-surface-theatre', 'data-screen': block.screen },
           h('div', { className: 'dots-surface-screen', 'aria-hidden': true }, tr('Screen', 'Экран')),
-          h('div', { className: 'dots-surface-viewport', role: 'group', 'aria-label': screen[block.screen] },
+          h('div', { className: 'dots-surface-viewport', role: 'group', 'aria-label': screen[block.screen],
+            'aria-description': tr('Move with arrow keys. Press Space to choose a seat.',
+              'Перемещайтесь стрелками. Пробел выбирает место.') },
             h('div', { className: 'dots-surface-plan', dir: 'ltr',
-              style: { '--seat-cols': Math.max(...block.rows.map(row => row.seats.length)) } },
+              style: { '--seat-tracks': tracks.join(' ') } },
               ...block.rows.map((row, i) => h('div', { key: i, className: 'dots-surface-row' },
                 h('span', { className: 'dots-surface-axis', 'aria-hidden': true }, row.label),
                 ...row.seats.map((seat, j) => {
@@ -15732,6 +15799,9 @@ function DotsPerformanceSettings({ store, t }) {
                   seat.taken ? h(SmallIcon, { kind: 'close', size: 12 }) : seat.label,
                   selected ? h('span', { className: 'dots-surface-tick' }, h(SmallIcon, { kind: 'check', size: 10 })) : null);
                 })))))),
+        pair ? h('button', { type: 'button', className: 'dots-surface-pair', onClick: choosePair,
+          'aria-label': [pairAction, pairLocation, pairTotal].join(' · ') },
+          h('strong', null, pairAction), h('span', null, pairTotal), h('small', null, pairLocation)) : null,
         h('div', { className: 'dots-surface-legend' },
           h('span', null, tr('Available', 'Свободно')),
           h('span', null, tr('Selected', 'Выбрано')),
@@ -15743,7 +15813,7 @@ function DotsPerformanceSettings({ store, t }) {
             return h('span', { key: type }, h(DotsSeatMark, { type }), dotsSurfaceType(type, t),
               price ? ' · ' + price : null);
           })) : null,
-        h('div', { role: 'status' },
+        h('div', { role: 'status', 'aria-atomic': true },
           answer.length ? h(DotsSurfaceSelection, { block, answer, t }) : null,
           !first ? tr('No seats available', 'Свободных мест нет')
             : atLimit && block.max > 1 ? tr('Deselect a seat to choose another.', 'Чтобы выбрать другое место, снимите одно из выделений.') : null));
