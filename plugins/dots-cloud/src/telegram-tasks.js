@@ -78,7 +78,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
   if (settings?.enabled !== true) return null
   const zone = settings.timeZone
   const watches = settings.watches === true && remote.web === true
-  const natural = settings.naturalReminders === true && { matches: hasReminder, propose, help: naturalHelp }
+  const natural = settings.naturalReminders === true ? { matches: hasReminder, propose, help: naturalHelp } : null
   const drafts = new Map()
   const storage = privateState(store, token, channelId)
   let state, fault, job, timer, closed = false

@@ -371,4 +371,6 @@ test('Explicit opt-in is required. Legacy chat and /remind remain available with
   assert.match((await f.next(undefined, f.recording(example))).text, /Обычный ответ/)
   assert.equal(f.requests.length, 2)
   assert.ok(creates(await f.next('/remind 5м продолжение')))
+  assert.match((await f.next('/carry Тест обсуждения')).text, /Продолжить здесь/)
+  assert.match((await f.next('/carry стоп')).text, /удалён из Dots/)
 })
