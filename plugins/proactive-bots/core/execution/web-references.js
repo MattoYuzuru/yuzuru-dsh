@@ -104,6 +104,21 @@ export function inheritResearch(lane, result) {
   else provenance.delete(lane);
 }
 
+// Don't promote URLs invented by a worker into sources for the summarizer.
+// Keep the original result intact for audit and preserve destination text
+// only for addresses actually opened or returned in this lane.
+export function sourcedFinding(lane) {
+  const sources = provenance.get(lane);
+  if (!sources || typeof lane.bodyMarkdown !== 'string') return lane;
+  let start = 0, text = '';
+  for (const ref of webReferences(lane.bodyMarkdown)) {
+    if (sources.opened.has(ref.key) || sources.found.has(ref.key)) continue;
+    text += lane.bodyMarkdown.slice(start, ref.start) + '(unverified address omitted)';
+    start = ref.end;
+  }
+  return start ? { ...lane, bodyMarkdown: text + lane.bodyMarkdown.slice(start) } : lane;
+}
+
 export function researchMetadata(answer, results) {
   const sources = results.map(row => provenance.get(row)).filter(Boolean);
   if (!sources.length) return {};

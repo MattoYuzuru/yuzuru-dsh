@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundedFindings } from '../core/execution/context-budget.js';
-import { researchSources, webReferences, inheritResearch, researchMetadata } from '../core/execution/web-references.js';
+import { sourcedFinding, researchSources, webReferences, inheritResearch, researchMetadata } from '../core/execution/web-references.js';
 
 const page = 'https://example.net/docs/Name_(term)';
 const result = {isError:false,meta:{truncated:false,statusCode:200,url:page}};
@@ -73,4 +73,22 @@ test('long, balanced source addresses survive a compact synthesis when the byte 
   const smaller=boundedFindings(rows,320);
   assert.ok(Buffer.byteLength(JSON.stringify(smaller))<=320);
   assert.ok(!JSON.stringify(smaller).includes('x'.repeat(50)));
+});
+
+test('unseen worker links never become source candidates for the synthesizer',()=>{
+  const ledger = researchSources(), original = {}, real = 'https://example.org/topics/2';
+  const lane = { title: 'Source', bodyMarkdown: 'Read [' + page + '](' + page + '#a) https://madeup.example/path then '
+    + real + ' and ' + real + '?extra=true or [novel](https://madeup.example/path).' };
+  assert.equal(sourcedFinding(lane), lane);
+  ledger.add('web_fetch', result);
+  ledger.add('web_search', search);
+  ledger.retain(original);
+  inheritResearch(lane, original);
+  const filtered = sourcedFinding(lane);
+  assert.ok(filtered.bodyMarkdown.includes(page + '#a'));
+  assert.ok(filtered.bodyMarkdown.includes(real));
+  assert.doesNotMatch(filtered.bodyMarkdown, /madeup|extra=true/);
+  assert.equal(filtered.bodyMarkdown.match(/unverified address omitted/g).length, 3);
+  assert.match(lane.bodyMarkdown, /madeup/);
+  assert.equal(filtered.title, lane.title);
 });

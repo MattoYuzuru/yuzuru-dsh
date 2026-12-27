@@ -216,3 +216,35 @@ test('steering an offline calculation can request web in one queued lane only', 
   assert.match(calls[1].prompt, /Проверь в интернете/);
   assert.match(calls[3].prompt, /Проверь в интернете/);
 });
+
+test('numbered lookup and offline calculation take separate briefs and a tool-free synthesis', async t => {
+  const calls = [];
+  const manager = new LaneManager({ botRunner: { invokeIsolatedWorker(args) {
+    calls.push(args);
+    return { text: 'result for part', webRequested: args.webRequired };
+  } } });
+  t.after(() => manager.dispose());
+  const message = 'Запусти два потока\n1. По моим данным без интернета найди общую стоимость 25 билетов по 630 рублей.\n2. Открой в интернете https://www.iana.org/domains/reserved и выпиши номера RFC.';
+  const group = await (await manager.launchGroup(options(message))).donePromise;
+  assert.equal(group.status, 'completed');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map(x => !!x.noTools), [true, false, true]);
+  assert.deepEqual(calls.map(x => x.webRequired), [false, true, false]);
+  assert.doesNotMatch(calls[0].prompt, /https:|RFC/);
+  assert.match(calls[0].prompt, /630/);
+  assert.match(calls[1].prompt, /www\.iana\.org/);
+  assert.doesNotMatch(calls[1].prompt, /630|билетов/);
+  assert.ok(calls[2].tainted && calls.every(c => c.readOnly));
+  assert.ok(calls[2].prompt.includes(message));
+  for (const change of [
+    { tainted: true }, { dryRun: true }, { ownerLanes: false },
+    options(message.replace('630 рублей', 'данным из файла')),
+    options(message.replace('потока\n', 'потока, опирайся на календарь\n')),
+    options(message.replace('номера RFC', 'ответ из первого потока')),
+  ]) {
+    calls.length = 0;
+    await (await manager.launchGroup({ ...options(message), ...change })).donePromise;
+    assert.ok(calls.length);
+    assert.ok(calls.every(call => !call.noTools && call.readOnly), JSON.stringify(change));
+  }
+});

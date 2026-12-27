@@ -14,7 +14,8 @@ import { randomUUID } from 'node:crypto';
 import { TARGETS } from '../domain/performance-targets.js';
 import { searchMode } from './owner-search.js';
 import { referencesResources, simpleParallelCalculation, suppliedParallelData } from './parallel-plan.js';
-import { inheritResearch, researchMetadata } from './web-references.js';
+import { inheritResearch, researchMetadata, sourcedFinding } from './web-references.js';
+import { isPublicLookup } from './native-research.js';
 import { boundedFindings, contextLimit, estimatedText, responseLimit } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
@@ -71,7 +72,11 @@ function lanePrompt(group, lane) {
   }
   return [
     `## Parallel Research Lane ${lane.index}: ${lane.title}`,
-    `Overall mission: ${group.originalPrompt}`,
+    // A standalone lookup must not carry a sibling's private numbers into
+    // the browser worker. The synthesis still sees the complete owner brief.
+    group.separateBriefs && !group.steeringSeq
+      ? 'Handle this independent part only. Do not infer or answer other parts.'
+      : `Overall mission: ${group.originalPrompt}`,
     `Your slice objective: ${lane.objective}`,
     lane.focus ? `Focus: ${lane.focus}` : '',
     ...notes.map(n => (n.ownerInput ? '[User steering]: ' : '[Agent suggestion, no change of permissions]: ') + n.instruction),
@@ -788,7 +793,8 @@ export class LaneManager {
         // The owner can still request resources for a queued lane or add files.
         const resourceRequested = lane ? lane.resourceRequested
           : group.lanes.some(item => item.resourceRequested && item.webMode !== 'online');
-        const noTools = group.suppliedOnly && !resourceRequested && !group.dryRun &&
+        const independent = group.separateBriefs && !group.steeringSeq;
+        const noTools = (group.suppliedOnly || independent) && !resourceRequested && !group.dryRun &&
           !attachments.length && !needsSearch() && !isExternalCliProvider(route.provider);
         const options = {
           bot, runId, parent, prompt, route, signal: childSignal, attachments, attempt,
@@ -937,7 +943,8 @@ export class LaneManager {
           - group.metrics.totalTokensIn - group.metrics.totalTokensOut - group.reservedTokens;
         const fixed = researchEstimate(model, instructions, group.steeringAttachments).total;
         const room = Math.min(contextLimit(model), remaining) - fixed;
-        const findings = boundedFindings(completed, Math.min(24_000, room * 3));
+        const evidence = completed.map(row => row.webMode === 'online' ? sourcedFinding(row) : row);
+        const findings = boundedFindings(evidence, Math.min(24_000, room * 3));
         const prompt = instructions + JSON.stringify(findings);
         const text = await this._invoke(group, bot, {
           prompt, route, signal, attachments: group.steeringAttachments.slice(),
@@ -1027,6 +1034,17 @@ export class LaneManager {
       steerHistory: [],
     }));
 
+    // Only split an explicit numbered owner list with a plain dispatch
+    // header. Each part must stand on its own. Quoted context, corrections,
+    // implicit plans and requests for local resources keep the normal path.
+    const separateBriefs = listed && !dryRun && !tainted && !attachments.length && request === originalPrompt
+      && !webMode && !referencesResources(common)
+      && /^(?:запусти|начни|используй|run|start|launch|use)\s+(?:два|две|три|четыре|two|three|four|[234])\s+(?:(?:параллельных|независимых|independent|parallel)\s+)?(?:потока|потоков|агента|агентов|lanes|streams|agents|workers)\s*[.:]?$/iu.test(common.trim())
+      && groupLanes.some(item => item.webMode === 'online')
+      && groupLanes.every(item => !item.focus && !/(?:первого|второго|предыдущего|другого|соседнего)\s+(?:потока|пункта|агента)|(?:пункт|часть|поток|агент|part|lane|item)\s*#?\s*\d|\b(?:first|second|previous|other) (?:task|part|agent|lane)\b/iu.test(item.objective)
+        && (item.webMode === 'online' ? isPublicLookup(item.objective)
+          : item.webMode === 'offline' && suppliedParallelData(item.objective, [item])));
+
     const concurrency = Math.max(1, Math.floor(Math.min(
       MAX_PARALLEL_WORKERS_HARD_CAP, positive(maxParallel, 1),
       positive(bot.modelRouting?.maxParallelWorkers, MAX_PARALLEL_WORKERS_HARD_CAP),
@@ -1041,6 +1059,7 @@ export class LaneManager {
       maxParallel: concurrency,
       activeCount: 0,
       suppliedOnly,
+      separateBriefs,
       parallelCalculation: calculation,
       pendingQueue: groupLanes.map(lane => ({ lane, bot, attachments })),
       queueIdleResolvers: new Set(),
