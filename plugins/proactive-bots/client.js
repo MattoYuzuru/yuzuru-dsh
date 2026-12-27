@@ -17561,6 +17561,8 @@ function DotsPerformanceSettings({ store, t }) {
       const choices = browser ? ['system-default', ...installed] : (engine?.voices ?? []);
       const current = voice || engine?.defaultVoice || choices[0];
       const selected = examples.find(item => item.engineId === engineId && item.voice === current);
+      const needsSilero = !inCall && (browser || engineId === 'auto' || engineId === 'local-silero-v5') &&
+        engines.some(e => e.id === 'local-silero-v5' && e.configured === false);
       const playButton = (item, compact = false) => {
         const isPlaying = playing === item.id;
         const action = isPlaying ? say('Stop', 'Стоп') : say('Listen', 'Послушать');
@@ -17589,6 +17591,23 @@ function DotsPerformanceSettings({ store, t }) {
         engineId === 'local-silero-v5' ? h('div', { className:'dots-hint' },
           say('Local Russian speech. Names in other languages may be spelled out. The model is for non-commercial use.',
             'Русский голос на устройстве. Иностранные слова могут прозвучать по буквам. Модель для некоммерческого использования.')) : null,
+        needsSilero ? h('details', { className: 'dots-details' },
+          h('summary', null, say('Set up Russian voices on Apple Silicon', 'Как установить русские голоса на Apple Silicon')),
+          h('div', { className: 'dots-details-body dots-hint' },
+            h('div', null, say('Silero RU 5.6 is free for personal, non-commercial use. ',
+              'Silero RU 5.6 можно бесплатно использовать в личных некоммерческих целях. '),
+              h('a', { href: 'https://creativecommons.org/licenses/by-nc-sa/4.0/', target: '_blank',
+                rel: 'noopener noreferrer', className: 'dots-md-link' }, 'CC BY-NC-SA 4.0')),
+            h('ol', null,
+              h('li', null, say('On macOS 14 or later, use Node.js 24+, Homebrew uv and uv-managed CPython 3.13.',
+                'Нужны macOS 14 или новее, Node.js 24+, uv из Homebrew и CPython 3.13, установленный через uv.')),
+              h('li', null, say('If you agree to the terms, open Terminal in the Dots plugin folder and run ',
+                'Если вы согласны с условиями, откройте Терминал в папке плагина Dots и выполните '),
+                h('code', { style: { userSelect: 'all', overflowWrap: 'anywhere' } }, 'node scripts/setup-silero.mjs --personal')),
+              h('li', null, say('After the download, reopen Voice settings and choose Silero v5 · RU (CPU).',
+                'После загрузки заново откройте настройки голоса и выберите Silero v5 · RU (CPU).'))),
+            h('div', null, say('Setup guide in the plugin folder', 'Инструкция в папке плагина'), ' · ',
+              h('code', null, 'docs/silero-setup.md')))) : null,
         engineId === 'local-qwen3-tts-voicedesign'
           ? h('div', { className: 'dots-hint' }, say('VoiceDesign may change timbre between lines. For a fixed voice try CustomVoice.',
               'В VoiceDesign тембр может меняться от фразы к фразе. Для постоянного голоса попробуйте CustomVoice.'))
