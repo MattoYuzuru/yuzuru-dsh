@@ -218,7 +218,7 @@
     "creator.triggerKind": "First run rule",
     "creator.cronExpr": "Cron expression (5 fields)",
     "creator.schedule": "Schedule",
-    "creator.activateNow": "Start after creation",
+    "creator.activateNow": "Enable bot after creation",
     "creator.estDaily": "About {usd} per day",
     "inbox.title": "Inbox",
     "inbox.sub": "Updates from all your bots",

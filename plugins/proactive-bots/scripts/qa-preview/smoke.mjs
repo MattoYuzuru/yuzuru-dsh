@@ -8,6 +8,7 @@
  * Append --surfaces for forms, Today and presets, or --all-tracks for an
  * integrated checkout. Add --commands to exercise the local command route.
  * Run --empty [--english] separately for the onboarding-to-guide route.
+ * Run --from-scratch to test new bots, opt-in schedules and a first chat.
  * Run --presets separately to exercise the bilingual editor without a model.
  * Run --empty --preset-journey=choice-guide for a complete fresh profile.
  * Append --expect-direct to require the saved instructions in the simulated provider's system prompt.
@@ -295,6 +296,9 @@ try {
   if (journey) {
     const { exercisePresetJourney } = await import('../../test/preset-journey.mjs');
     await exercisePresetJourney({ stats, mount, until, countProviderCalls, requests, runtime }, journey.split('=')[1]);
+  } else if (process.argv.includes('--from-scratch')) {
+    const { exerciseCustomBots } = await import('../../test/custom-bot-ui.mjs');
+    await exerciseCustomBots({ stats, mount, until, countProviderCalls, requests, runtime });
   } else if (process.argv.includes('--presets')) {
     const { exercisePresetEditing } = await import('./interactive.mjs');
     await exercisePresetEditing({ stats, mount, until, countProviderCalls, requests, runtime });

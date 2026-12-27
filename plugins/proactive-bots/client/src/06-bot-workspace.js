@@ -2718,6 +2718,7 @@
       const [avatarStyle, setAvatarStyle] = useState('whale');
       const [accentColor, setAccentColor] = useState('sapphire');
       const [avatarSeed, setAvatarSeed] = useState(() => `dot-${Date.now().toString(36)}`);
+      const [scheduled, setScheduled] = useState(false);
       const [horizon, setHorizon] = useState('H2_daily');
       const [locality] = useState('CloudAutonomous');
       const [description, setDescription] = useState('');
@@ -2764,7 +2765,7 @@
         if (!name.trim()) return;
         setBusy(true);
         try {
-          const triggers = triggerKind === 'cron'
+          const triggers = !scheduled ? [] : triggerKind === 'cron'
             ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
             : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
@@ -2773,7 +2774,7 @@
             avatarSeed,
             avatarStyle,
             accentColor,
-            horizon,
+            horizon: scheduled ? horizon : 'H0_reactive',
             locality,
             description: description.trim(),
             activateImmediately: activateNow,
@@ -2815,7 +2816,7 @@
                     h('input', {
                       className: 'dots-input',
                       style: { flex: 1, fontSize: 14 },
-                      placeholder: t('creator.namePlaceholder'),
+                      'aria-label': t('creator.name'), placeholder: t('creator.namePlaceholder'),
                       value: name,
                       onChange: e => setName(e.target.value),
                     })),
@@ -2835,14 +2836,20 @@
                       },
                       t,
                     })),
+                  h('div', { className: 'dots-field' },
+                    h('span', { className: 'dots-label' }, t('creator.description')),
+                    h('input', { className: 'dots-input', value: description, onChange: e => setDescription(e.target.value) })),
+                  h('div', { className: 'dots-field' },
+                    h('span', { className: 'dots-label' }, t('creator.identity')),
+                    h('textarea', { className: 'dots-textarea', style: { minHeight: 62, fontFamily: 'inherit' }, value: identity, onChange: e => setIdentity(e.target.value) })),
                   h('div', { className: 'dots-grid-2' },
-                    h('div', { className: 'dots-field' },
-                      h('span', { className: 'dots-label' }, t('creator.horizon')),
-                      h(Segmented, {
-                        value: horizon,
-                        options: HORIZON_LIST.map(hz => ({ value: hz, label: t(`horizon.short.${hz}`), title: t(`horizon.${hz}`) })),
-                        onChange: setHorizon,
-                      }), h('div', { className: 'dots-hint' }, t('horizon.' + horizon))),
+                    h('label', { className: 'dots-field' },
+                      h('span', { className: 'dots-label' }, t('creator.schedule')),
+                      h('select', {
+                        className: 'dots-select dots-custom-schedule', value: scheduled ? 'scheduled' : 'manual',
+                        disabled: busy, onChange: e => setScheduled(e.target.value === 'scheduled'),
+                      }, h('option', { value: 'manual' }, dotsText(t, 'Only when I ask', 'Только по запросу')),
+                      h('option', { value: 'scheduled' }, dotsText(t, 'On a schedule', 'По расписанию')))),
                     h('div', { className: 'dots-field' },
                       h('span', { className: 'dots-label' }, t('config.billingPolicy')),
                       h(Segmented, {
@@ -2850,14 +2857,13 @@
                         options: dotsBillingOptions(t),
                         onChange: setBillingPolicy,
                       }), h('div', { className: 'dots-hint' }, t('billing.' + billingPolicy)))),
-                  h('div', { className: 'dots-field' },
-                    h('span', { className: 'dots-label' }, t('creator.description')),
-                    h('input', { className: 'dots-input', value: description, onChange: e => setDescription(e.target.value) })),
-                  h('div', { className: 'dots-field' },
-                    h('span', { className: 'dots-label' }, t('creator.identity')),
-                    h('textarea', { className: 'dots-textarea', style: { minHeight: 62, fontFamily: 'inherit' }, value: identity, onChange: e => setIdentity(e.target.value) })),
-                  h('div', { className: 'dots-field' },
-                    h('span', { className: 'dots-label' }, t('creator.schedule')),
+                  scheduled && h('div', { className: 'dots-field' },
+                    h('label', { className: 'dots-field' },
+                      h('span', { className: 'dots-label' }, t('creator.horizon')),
+                      h('select', { className: 'dots-select', value: horizon, onChange: e => setHorizon(e.target.value) },
+                        ...HORIZON_LIST.filter(hz => hz !== 'H0_reactive').map(hz =>
+                          h('option', { key: hz, value: hz }, t('horizon.' + hz))))),
+                    h('span', { className: 'dots-label' }, t('creator.schedule') + ' · ' + (snap.settings?.defaultTimezone || 'UTC')),
                     h(VisualRhythmBuilder, {
                       value: cronExpr,
                       onChange: ({ cronExpr: nextCron, triggerKind: nextKind, intervalHours: nextHrs }) => {
@@ -2868,8 +2874,12 @@
                       t,
                     })),
                   h('div', { className: 'dots-toggle-row' },
-                    h('span', { style: { fontSize: 12.5 } }, t('creator.activateNow')),
-                    h(Switch, { checked: activateNow, onChange: setActivateNow, label: t('creator.activateNow') })),
+                    h('div', null, t('creator.activateNow'),
+                      h('div', { className: 'dots-hint', role: 'status' }, !activateNow
+                        ? dotsText(t, 'The bot will stay in drafts.', 'Бот останется в черновиках.')
+                        : scheduled ? dotsText(t, 'Automatic runs enabled.', 'Автозапуск включён.')
+                          : dotsText(t, 'Chat right away. No automatic runs.', 'Можно сразу написать в чат. Автозапуска нет.'))),
+                    h(Switch, { checked: activateNow, disabled: busy, onChange: setActivateNow, label: t('creator.activateNow') })),
                   h('div', { className: 'dots-actions', style: { justifyContent: 'flex-end', marginTop: 4 } },
                     h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', onClick: () => store.setNewBotModalOpen(false) }, t('actions.cancel')),
                     h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: busy || !name.trim(), onClick: createCustom }, t('actions.create')))))),

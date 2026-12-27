@@ -218,7 +218,7 @@
     "creator.triggerKind": "Условие запуска",
     "creator.cronExpr": "Расписание cron (5 полей)",
     "creator.schedule": "Расписание",
-    "creator.activateNow": "Запустить сразу после создания",
+    "creator.activateNow": "Включить бота после создания",
     "creator.estDaily": "Около {usd} в день",
     "inbox.title": "Входящие",
     "inbox.sub": "Сообщения от всех ботов",
