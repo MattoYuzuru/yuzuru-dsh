@@ -20,7 +20,7 @@ import {
   resetDotsToOnboarding,
   resolvePrimaryCompanionBot,
 } from '../domain/prime-bootstrap.js';
-import { ProactiveBotsError, PolicyDeniedError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
+import { ConflictError, ProactiveBotsError, PolicyDeniedError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { applyTwoSpeedEmaFeedback } from '../governor/initiative-governor.js';
 import { createPrefixedId, createRunId } from '../shared/ids.js';
@@ -227,6 +227,26 @@ export const API_ROUTES = Object.freeze({
 });
 
 const NO_STORE = { 'cache-control': 'no-store' };
+
+async function applyApprovedGrant(repository, decision, op, mutate) {
+  const apply = async bot => {
+    // Both repositories clear approvals on deletion. Check inside the same
+    // bot write queue in case an id was reused while the decision was in flight.
+    // Pre-upgrade requests without a revision require a fresh review.
+    const live = await repository.getApproval(decision.id);
+    if (live?.status !== 'approved' || live.applicationStatus !== 'pending' ||
+        live.botId !== bot.id || bot.id !== op.botId || bot.status === 'archived' ||
+        !Number.isInteger(op.expectedRevision) || op.expectedRevision !== bot.revision ||
+        !op.expectedCreatedAt || op.expectedCreatedAt !== bot.createdAt) {
+      throw new ConflictError('ACCESS_CHANGED');
+    }
+    return mutate(bot);
+  };
+  if (typeof repository.patchBot === 'function') return repository.patchBot(op.botId, apply);
+  const bot = await repository.getBot(op.botId);
+  if (!bot) throw new ConflictError('ACCESS_CHANGED');
+  return repository.saveBot(await apply(bot), { expectedRevision: op.expectedRevision });
+}
 
 function jsonOk(payload, status = 200) {
   return Response.json({ ok: true, ...payload }, { status, headers: NO_STORE });
@@ -675,15 +695,7 @@ export class ProactiveBotsHttpController {
               };
             };
 
-            let updatedBot = null;
-            if (typeof this.services.repository.patchBot === 'function') {
-              updatedBot = await this.services.repository.patchBot(pendingOp.botId, applyPatch);
-            } else {
-              const existing = await this.services.repository.getBot(pendingOp.botId);
-              if (existing) {
-                updatedBot = await this.services.repository.saveBot(applyPatch(existing));
-              }
-            }
+            const updatedBot = await applyApprovedGrant(this.services.repository, decided, pendingOp, applyPatch);
             if (!updatedBot) {
               throw new ProactiveBotsError(`Target bot "${pendingOp.botId}" not found for pending operation`, {
                 code: 'proactive_bots/not_found',
@@ -717,14 +729,13 @@ export class ProactiveBotsHttpController {
           }
 
           if (pendingOp.kind === 'cross_bot_grant' && pendingOp.botId) {
-            const grantBot = await this.services.repository.getBot(pendingOp.botId);
-            if (!grantBot) {
-              throw new ProactiveBotsError(`Target bot "${pendingOp.botId}" not found`, { code: 'proactive_bots/not_found', status: 404 });
-            }
-            const nextGrants = [...new Set([...(grantBot.memoryScope?.crossBotReadGrants ?? []), ...(pendingOp.grantBotIds ?? [])])];
-            const updatedBot = typeof this.services.repository.patchBot === 'function'
-              ? await this.services.repository.patchBot(pendingOp.botId, b => ({ ...b, memoryScope: { ...(b.memoryScope ?? {}), crossBotReadGrants: nextGrants } }))
-              : await this.services.repository.saveBot({ ...grantBot, memoryScope: { ...(grantBot.memoryScope ?? {}), crossBotReadGrants: nextGrants } });
+            const updatedBot = await applyApprovedGrant(this.services.repository, decided, pendingOp, bot => ({
+              ...bot,
+              memoryScope: {
+                ...bot.memoryScope,
+                crossBotReadGrants: [...new Set([...(bot.memoryScope?.crossBotReadGrants ?? []), ...(pendingOp.grantBotIds ?? [])])],
+              },
+            }));
             this.services.eventBus?.publish?.('bot/updated', { bot: updatedBot });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
               await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true, outcome: 'cross_bot_grant_applied' }).catch(() => {});

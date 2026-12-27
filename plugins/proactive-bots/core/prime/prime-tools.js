@@ -48,6 +48,12 @@ const ELEVATED_BUDGET_LIMITS = Object.freeze({
   maxWallClockMs: 600_000,
 });
 
+// A queued grant describes a particular bot revision, including the domains
+// and other rights that the owner saw when it was requested.
+function grantTarget(bot) {
+  return { botId: bot.id, expectedRevision: bot.revision, expectedCreatedAt: bot.createdAt };
+}
+
 function hasElevatedCapabilities(capabilities = {}, governance = {}, memoryScope = {}) {
   const reasons = [];
   const fsMode = capabilities?.filesystem?.mode;
@@ -404,7 +410,7 @@ export function createPrimeToolHandlers(services) {
         const isL4 = isL4CapabilityReasons(elevatedReasons);
         const pendingOperation = {
           kind: 'apply_bot_capabilities',
-          botId: savedManifest.id,
+          ...grantTarget(savedManifest),
           capabilitiesPatch: requestedCapabilities,
           governancePatch: args.governance ?? {},
           memoryScopePatch: args.memoryScope ?? {},
@@ -531,7 +537,7 @@ export function createPrimeToolHandlers(services) {
         const isL4 = isL4CapabilityReasons(capEscalations);
         const pendingOperation = {
           kind: 'apply_bot_capabilities',
-          botId: existing.id,
+          ...grantTarget(existing),
           governancePatch: nextGov,
           ...(patch.capabilities ? { capabilitiesPatch: patch.capabilities } : {}),
           ...(patch.memoryScope ? { memoryScopePatch: patch.memoryScope } : {}),
@@ -831,7 +837,7 @@ export function createPrimeToolHandlers(services) {
 
       const grantSpec = args.spec ?? {};
       if (grantKind === 'secret_binding') validateSecretBinding(grantSpec);
-      let pendingOp = { kind: 'apply_bot_capabilities', botId: bot.id };
+      let pendingOp = { kind: 'apply_bot_capabilities', ...grantTarget(bot) };
       if (grantKind === 'filesystem') pendingOp.capabilitiesPatch = { filesystem: grantSpec };
       else if (grantKind === 'shell') pendingOp.capabilitiesPatch = { shell: grantSpec };
       else if (grantKind === 'browser') pendingOp.capabilitiesPatch = { browser: grantSpec };
@@ -840,7 +846,7 @@ export function createPrimeToolHandlers(services) {
       else if (grantKind === 'secret_binding') pendingOp.capabilitiesPatch = { secretBindings: [...(bot.capabilities?.secretBindings ?? []), grantSpec] };
       else if (grantKind === 'cross_bot_memory') {
         const grantBotIds = [...new Set([...(bot.memoryScope?.crossBotReadGrants ?? []), ...(Array.isArray(grantSpec.botIds) ? grantSpec.botIds : (grantSpec.targetBotId ? [grantSpec.targetBotId] : []))])];
-        pendingOp = { kind: 'cross_bot_grant', botId: bot.id, grantBotIds, memoryScopePatch: { crossBotReadGrants: grantBotIds } };
+        pendingOp = { kind: 'cross_bot_grant', ...grantTarget(bot), grantBotIds, memoryScopePatch: { crossBotReadGrants: grantBotIds } };
       } else if (grantKind === 'risk_override') pendingOp.governancePatch = { riskOverrides: grantSpec };
 
       // Derive the approval risk tier from the resulting manifest state, not only the grant kind
@@ -1246,7 +1252,7 @@ export function createPrimeToolHandlers(services) {
         if (isAgentTool && escalationReasons.length > 0) {
           const pendingOperation = {
             kind: 'apply_bot_capabilities',
-            botId: bot.id,
+            ...grantTarget(bot),
             modelRoutingPatch: {
               billingPolicy: res.policy.billingPolicy,
               pinnedRoute: res.policy.pinnedRoute ?? null,
