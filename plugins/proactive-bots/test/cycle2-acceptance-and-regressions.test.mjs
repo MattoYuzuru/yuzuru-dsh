@@ -1964,36 +1964,51 @@ test('7. Voice (H17, M1-M6): delayed finalizeForTurn post-endCall, barge_in hist
   assert.equal(dictMic.getStopCalls(), 1);
 
   // 7e. M3: Yandex SpeechKit v3 finalizeTurn preserves { charStart, charEnd, clauseIndex }
-  const yandexRouter = new TtsRouter({
-    cloudProvider: {
-      isAvailable: async () => true,
-      async *synthesizeStream() {
-        yield { chunkIndex: 0, engineId: 'yandex-speechkit-v3', format: 'pcm16', pcm16Base64: 'AAAA', sampleRate: 24000 };
+  const yandex = 'yandex-speechkit-v3';
+  const silero = 'local-silero-v5';
+  for (const installed of [false, true]) {
+    // Both providers return a single complete PCM16 sample. Count alone
+    // cannot distinguish SpeechKit from an unintended local fallback.
+    const requests = [];
+    async function* synthesizeStream({ engineId, voice }) {
+      requests.push([engineId, voice]);
+      yield { chunkIndex: 0, engineId, voice, format: 'pcm16', audioBase64: 'AQI=', sampleRate: 24000 };
+    }
+    const yandexRouter = new TtsRouter({
+      env: {},
+      ramGuard: { check: async () => ({ allowed: true }) },
+      geminiProvider: { isAvailable: async () => false },
+      cloudProvider: { isAvailable: async id => id === yandex, synthesizeStream },
+      localProvider: {
+        runtimeManager: { health: async id => ({ ready: installed && id === silero, offlineRussianPack: installed }) },
+        isAvailable: async id => installed && id === silero,
+        synthesizeStream,
       },
-    },
-  });
-  yandexRouter.setEngine('yandex-speechkit-v3');
-  const held = [];
-  for await (const c of yandexRouter.synthesizeClause({
-    callId: 'c_ym3',
-    turnId: 't_ym3',
-    clauseIndex: 2,
-    charStart: 10,
-    charEnd: 35,
-    text: 'Короткий хвост ответа',
-    isFinal: false,
-  })) {
-    held.push(c);
+    });
+    const choose = id => yandexRouter.resolveBestAvailableEngine(id, { language: 'ru' });
+    assert.equal(await choose('auto'), installed ? silero : 'browser-webspeech');
+    assert.equal(await choose(yandex), yandex);
+    yandexRouter.setEngine(yandex, { voice: 'filipp' });
+    const turn = { callId: 'c_ym3', turnId: 't_ym3' };
+    const held = await Array.fromAsync(yandexRouter.synthesizeClause({
+      ...turn,
+      clauseIndex: 2,
+      charStart: 10,
+      charEnd: 35,
+      text: 'Короткий хвост ответа',
+      isFinal: false,
+    }));
+    assert.equal(held.length, 0, 'Short Yandex clause should be buffered in coalescer');
+    assert.deepEqual(requests, []);
+    const flushed = await Array.fromAsync(yandexRouter.finalizeTurn(turn));
+    assert.deepEqual(requests, [[yandex, 'filipp']]);
+    assert.equal(flushed.length, 1);
+    assert.equal(flushed[0].engineId, yandex);
+    assert.equal(flushed[0].voice, 'filipp');
+    assert.equal(flushed[0].clauseIndex, 2);
+    assert.equal(flushed[0].charStart, 10);
+    assert.equal(flushed[0].charEnd, 35);
   }
-  assert.equal(held.length, 0, 'Short Yandex clause should be buffered in coalescer');
-  const flushed = [];
-  for await (const c of yandexRouter.finalizeTurn({ callId: 'c_ym3', turnId: 't_ym3' })) {
-    flushed.push(c);
-  }
-  assert.equal(flushed.length, 1);
-  assert.equal(flushed[0].clauseIndex, 2);
-  assert.equal(flushed[0].charStart, 10);
-  assert.equal(flushed[0].charEnd, 35);
 
   // 7f. M6: Fractions and translation phrases + nonexistent models must NEVER switch models
   assert.equal(parseSwitchIntent('Переведи на английский 1/2 стакана воды').action, 'unknown');
