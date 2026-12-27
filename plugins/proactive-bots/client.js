@@ -13703,6 +13703,193 @@ function DotsPerformanceSettings({ store, t }) {
 }
 `;
 
+    // All imported text stays in this isolated component. Never feed an
+    // external command into the normal composer, message store or Markdown.
+    function DotsTransfer({ bot, store, t, initial = '', onClose }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const title = tr('Transfer discussion', 'Перенести диалог');
+      const [step, setStep] = useState(initial ? 'paste' : 'home');
+      const [value, setValue] = useState(initial.replace(/^\s*\/carry(?:\s+|$)/i, ''));
+      const [items, setItems] = useState([]);
+      const [selected, setSelected] = useState([]);
+      const [session, setSession] = useState(null);
+      const [command, setCommand] = useState('');
+      const [notice, setNotice] = useState('');
+      const [busy, setBusy] = useState(false);
+      const dialog = useRef(null), output = useRef(null), bottom = useRef(null);
+      const live = useRef(null), sequence = useRef(0);
+      const api = (op, fields = {}) => store.api('/api/proactive-bots/remote', {
+        method: 'POST', body: { action: 'transfer', botId: bot.id, op, ...fields },
+      });
+      const erase = () => {
+        sequence.current++;
+        const sessionId = live.current;
+        live.current = null;
+        if (sessionId) void api('clear', { sessionId }).catch(() => {});
+      };
+      const close = () => { erase(); onClose(); };
+      useEffect(() => {
+        if (!dialog.current?.open) dialog.current?.showModal?.();
+        return erase;
+      }, []);
+      useEffect(() => {
+        if (!session) return;
+        const timer = setTimeout(close, Math.max(0, session.expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [session]);
+      useEffect(() => {
+        if (step === 'chat') bottom.current?.scrollIntoView?.({ block: 'nearest' });
+      }, [items, step]);
+
+      const run = async (op, body, receive) => {
+        if (busy) return;
+        const id = ++sequence.current;
+        setBusy(true);
+        setNotice('');
+        try {
+          const result = await api(op, { sessionId: live.current, locale: tr('en', 'ru'), ...body });
+          if (id !== sequence.current) {
+            if (result?.sessionId) void api('clear', { sessionId: result.sessionId }).catch(() => {});
+            return;
+          }
+          if (!result) throw new Error();
+          receive(result);
+        } catch (error) {
+          if (id !== sequence.current) return;
+          const errors = {
+            transfer_expired: tr('This discussion expired. Close and start again.', 'Срок истёк. Закройте окно и начните заново.'),
+            transfer_private: tr('Use plain text without secrets, links or private data.', 'Нужен обычный текст без секретов, ссылок и закрытых данных.'),
+            transfer_size: tr('Keep up to 2,800 characters.', 'Оставьте до 2 800 знаков.'),
+            transfer_selection: tr('The selection changed. Select again.', 'Реплики изменились. Выберите заново.'),
+            transfer_busy: tr('Finish the current request first.', 'Сначала завершите текущий запрос.'),
+            transfer_budget: tr('Check the model and spending limit.', 'Проверьте модель и лимит расходов.'),
+            transfer_cancelled: tr('Stopped.', 'Остановлено.'),
+          };
+          setNotice(Object.hasOwn(errors, error.message) ? errors[error.message] :
+            tr('Check the Dot and select a direct text model. External agents are unavailable here.',
+              'Проверьте собеседника и выберите текстовую модель. Внешние агенты здесь недоступны.'));
+        } finally { if (id === sequence.current) setBusy(false); }
+      };
+      const go = next => { setNotice(''); setSelected([]); setCommand(''); setStep(next); };
+      const fromChat = () => run('list', {}, result => { setItems(result.items); go('select'); });
+      const review = () => run('review', { text: value }, result => {
+        live.current = result.sessionId;
+        setSession({ ...result, version: 0 });
+        setValue('');
+        setItems([{ role: 'context', text: result.context }]);
+        go('review');
+      });
+      const ask = () => {
+        if (!value.trim() || value.length > 1800) return;
+        const text = value.trim();
+        void run('ask', { text, version: session.version }, result => {
+          setItems(rows => [rows[0], ...[...rows.slice(1), { role: 'user', text }, { role: 'assistant', text: result.answer }].slice(-6)]);
+          setSession({ ...session, version: result.version });
+          setValue('');
+        });
+      };
+      const cancel = () => { void api('cancel', { sessionId: live.current }).catch(() => {}); };
+      const prepare = () => run(session ? 'copy' : 'export', session
+        ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) },
+        result => { setCommand(result.command); setStep('copy'); });
+      const copy = async () => {
+        try {
+          await navigator.clipboard.writeText(command);
+          setNotice(tr('Copied. Paste into your private Telegram bot chat.', 'Скопировано. Вставьте в личный чат своего бота в Telegram.'));
+        } catch {
+          output.current?.focus();
+          output.current?.select();
+          setNotice(tr('Copy the selected text manually.', 'Скопируйте выделенный текст вручную.'));
+        }
+      };
+      const button = (text, click, primary = false, disabled = false, usable = false) => h('button', {
+        type: 'button', className: 'dots-btn dots-btn-sm ' + (primary ? 'dots-btn-primary' : 'dots-btn-ghost'),
+        style: { maxWidth: '100%', whiteSpace: 'normal', height: 'auto', minHeight: 34 },
+        onClick: click, disabled: disabled || (busy && !usable),
+      }, text);
+      const hint = text => h('div', { className: 'dots-hint' }, text);
+      const row = (...nodes) => h('div', { className: 'dots-actions', style: { display: 'flex', flexWrap: 'wrap', gap: 6 } }, ...nodes);
+      const stack = { display: 'grid', gap: 12, minWidth: 0, overflowWrap: 'anywhere' };
+      const area = { width: '100%', minWidth: 0, resize: 'vertical', boxSizing: 'border-box', fontSize: 14 };
+      const input = chat => h('textarea', {
+        className: 'dots-textarea', rows: chat ? 3 : 6, style: area,
+        value, onChange: e => setValue(e.target.value), spellCheck: false, autoCorrect: 'off', autoComplete: 'off',
+        disabled: busy, autoCapitalize: 'none', 'aria-label': chat ? tr('Your question', 'Ваш вопрос') : tr('Imported text', 'Текст для переноса'),
+        placeholder: chat ? tr('Continue the discussion…', 'Продолжите обсуждение…') : tr('Paste /carry and the text…', 'Вставьте /carry с текстом…'),
+        onKeyDown: e => {
+          if (chat && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); ask(); }
+        },
+      });
+      const who = role => ({ user: tr('You', 'Вы'), assistant: 'Dots', context: tr('Excerpt', 'Фрагмент'),
+        call_summary: tr('Call summary', 'Итог звонка') })[role];
+      const message = (item, index) => {
+        const choose = step === 'select';
+        const checked = selected.includes(index);
+        return h(choose ? 'label' : 'div', { key: index, style: {
+          display: 'flex', alignItems: 'start', gap: 8, lineHeight: 1.45, borderRadius: 12, padding: 11,
+          background: checked || item.role === 'user' ? 'var(--dots-bubble-user)' : 'var(--dots-surface-layer)',
+          cursor: choose ? 'pointer' : 'auto',
+        } },
+        choose && h('input', { type: 'checkbox', checked, disabled: busy || (!checked && selected.length >= 6),
+          onChange: () => setSelected(list => checked ? list.filter(n => n !== index) : [...list, index]) }),
+        h('div', { style: { minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13 } },
+          h('strong', null, who(item.role)), '\n', item.text));
+      };
+      const list = h('div', { style: { ...stack, maxHeight: '40vh', overflowY: 'auto', gap: 6, overscrollBehavior: 'contain' } },
+        ...items.map(message), h('div', { ref: bottom }));
+      const home = () => { erase(); setValue(''); setItems([]); setSession(null); go('home'); };
+      const back = button(tr('Back', 'Назад'), () => session && step !== 'review' ? go('chat') : home());
+      const duration = tr('Temporary · 20 min · no tools or Dots memory. Closing this window clears this copy.',
+        'На 20 минут · без инструментов и памяти Dots. При закрытии окна эта копия удалится.');
+      const current = step === 'home' ? [
+        hint(tr('Choose visible messages or a call summary. Nothing is sent to Telegram automatically.',
+          'Выберите видимые реплики или итог звонка. Автоматической отправки в Telegram нет.')),
+        row(button(tr('To Telegram', 'В Telegram'), fromChat, true), button(tr('From Telegram', 'Из Telegram'), () => go('paste'))),
+      ] : step === 'select' ? [
+        hint(items.length ? tr('Select up to six messages and 2,800 characters. Review before copying.',
+          'Отметьте до шести реплик, всего до 2 800 знаков. Дальше покажу точный текст.') : tr(
+          'No eligible messages. Protected content, attachments and DeepDive are excluded.',
+          'Подходящих реплик нет. Закрытые данные, вложения и DeepDive исключены.')),
+        list, row(back, button(tr('Preview', 'Предпросмотр') + ' · ' + selected.length, prepare, true, !selected.length)),
+      ] : step === 'copy' ? [
+        hint(tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
+          'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
+        h('textarea', { className: 'dots-textarea', value: command, ref: output, readOnly: true, rows: 7, style: area,
+          'aria-label': tr('Command for Telegram', 'Команда для Telegram') }),
+        row(button(tr('Change selection', 'Изменить выбор'), () => { setStep('select'); setNotice(''); setCommand(''); }),
+          button(tr('Copy command', 'Скопировать команду'), copy, true)),
+      ] : step === 'paste' ? [
+        hint(tr('In your private Telegram chat, send /carry and select messages. Paste them here and review the model.',
+          'В личном Telegram отправьте /carry и выберите реплики. Вставьте их сюда и проверьте модель.')),
+        input(false), row(back, button(tr('Review', 'Проверить'), review, true, !value.trim())),
+      ] : step === 'review' ? [
+        list, hint(tr('The selected model receives this text only with your first question.', 'Выбранная модель получит текст только с первым вопросом.')),
+        row(back, button(tr('Continue here', 'Продолжить здесь'), () => run('accept', {}, () => go('chat')), true)),
+      ] : [
+        list, input(true),
+        row(button(tr('To Telegram', 'В Telegram'), () => go('select')),
+          busy ? button(tr('Stop', 'Остановить'), cancel, false, false, true)
+            : button(tr('Send', 'Отправить'), ask, true, !value.trim() || value.length > 1800)),
+        (value.length > 1800) && hint(tr('Keep up to 1,800 characters.', 'До 1 800 знаков.')),
+      ];
+      return h('dialog', { ref: dialog, className: 'dots-card', 'aria-label': title,
+        onCancel: e => { e.preventDefault(); close(); },
+        onDrop: e => { e.preventDefault(); e.stopPropagation(); },
+        style: { margin: 'auto', color: 'var(--dsw-alias-label-primary)', background: 'var(--dots-surface)',
+          width: 'min(520px,92vw)', maxHeight: '86dvh', overflowY: 'auto', boxSizing: 'border-box', boxShadow: '0 12px 64px #0004' } },
+      h('div', { style: stack },
+        h('div', { className: 'dots-card-head' },
+          h('strong', { className: 'dots-card-title' }, session ? tr('Temporary discussion', 'Временный диалог') : title),
+          button(session ? tr('Delete and close', 'Удалить и закрыть') : tr('Close', 'Закрыть'), close, false, false, true)),
+        h('strong', { style: { fontSize: 13 } }, bot.name || 'Dots', session ? ' · ' + session.label : '',
+          session?.paid ? tr(' · paid API', ' · платный API') : ''),
+        session?.rates && hint(tr('Estimate per 1M tokens · input $' + session.rates[0] + ', output $' + session.rates[1],
+          'Ориентир за 1 млн токенов · вход ' + session.rates[0].toLocaleString('ru-RU', { maximumFractionDigits: 5 })
+          + ' $, выход ' + session.rates[1].toLocaleString('ru-RU', { maximumFractionDigits: 5 }) + ' $')),
+        session && hint(duration), notice && h('div', { className: 'dots-hint', role: 'status' }, notice),
+        busy && hint(tr('Working…', 'Выполняю…')), ...current));
+    }
+
     // The form is owner-only. Never put tokens, pairing codes or API errors in
     // the Dots store, a settings draft, the clipboard or persistent browser state.
     function DotsRemoteSettings({ store, snap, t }) {
@@ -16462,6 +16649,12 @@ function DotsPerformanceSettings({ store, t }) {
 
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
+      const [transfer, setTransfer] = useState(null);
+      const isTransfer = text => typeof text === 'string' && /^\s*\/carry(?:@\w+)?(?:\s|$)/im.test(text);
+      const openTransfer = (text = '') => {
+        setMoreOpen(false);
+        setTransfer({ botId: bot.id, text });
+      };
       const stagedAttachments = snap.draftByBot?.[bot.id]?.attachments ?? [];
       const uploadingCount = snap.uploadsByBot?.[bot.id] ?? 0;
       const [dragActive, setDragActive] = useState(false);
@@ -16504,6 +16697,7 @@ function DotsPerformanceSettings({ store, t }) {
           : [];
         promptTextRef.current = nextText;
         setPromptText(nextText);
+        setTransfer(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
         setStartersOpen(false);
@@ -16516,7 +16710,7 @@ function DotsPerformanceSettings({ store, t }) {
         if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
-          if (promptTextRef.current.trim() && store.state.bots.some(b => b.id === currentBotId)) {
+          if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && store.state.bots.some(b => b.id === currentBotId)) {
             store.setBotDraft(currentBotId, {
               text: promptTextRef.current,
               attachments: store.state.draftByBot?.[currentBotId]?.attachments ?? [],
@@ -16751,6 +16945,12 @@ function DotsPerformanceSettings({ store, t }) {
       const handleFilesSelected = files => store.queueAttachments(bot.id, files);
 
       const handlePaste = (e) => {
+        const text = e.clipboardData?.getData?.('text/plain');
+        if (isTransfer(text)) {
+          e.preventDefault();
+          openTransfer(text);
+          return;
+        }
         const files = Array.from(e.clipboardData?.files || []).filter(Boolean);
         if (!files.length) {
           for (const item of Array.from(e.clipboardData?.items || [])) {
@@ -16956,6 +17156,11 @@ function DotsPerformanceSettings({ store, t }) {
         if (overrideText === null && (store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
+        if (isTransfer(text)) {
+          if (overrideText === null) { promptTextRef.current = ''; setPromptText(''); }
+          openTransfer(text);
+          return;
+        }
         const atts = overrideText === null
           ? stagedAttachments.filter(a => !a?.botId || a.botId === sendBotId)
           : [];
@@ -17031,6 +17236,8 @@ function DotsPerformanceSettings({ store, t }) {
         onDragLeave: handleDragLeave,
         onDrop: handleDrop,
       },
+        transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
+          initial: transfer.text, onClose: () => setTransfer(null) }) : null,
         dragActive
           ? h('div', { className: 'dots-drop-overlay' },
               h(SmallIcon, { kind: 'image', size: 28 }),
@@ -17114,6 +17321,10 @@ function DotsPerformanceSettings({ store, t }) {
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
                 ? h('div', { className: 'dots-popover dots-menu-pop' },
+                    h('button', {
+                      type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
+                      onClick: () => openTransfer(),
+                    }, h(SmallIcon, { kind: 'send', size: 14 }), dotsText(t, 'Transfer discussion', 'Перенести диалог')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
