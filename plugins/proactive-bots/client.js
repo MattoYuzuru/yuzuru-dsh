@@ -12355,13 +12355,25 @@ window.__ModuleLoader__.load({
 
     // The model cannot infer a working schedule from the title. This is a
     // necessary bound for the automatic starts, not an ETA or a guarantee.
-    function dotsAssignmentFit(startAt, deadlineAt, count, cadence) {
-      if (!deadlineAt || !Number.isInteger(count) || count < 2 || count > 20 ||
+    function dotsAssignmentFit(startAt, deadlineAt, count, cadence, original) {
+      if (!deadlineAt || !Number.isInteger(count) || count < 1 || count > 20 ||
           !Number.isInteger(cadence) || cadence < 15 || cadence > 43200) return null;
-      const start = Math.max(Date.now(), Date.parse(startAt) || 0);
+      const now = Date.now();
+      let start = Math.max(now, Date.parse(startAt) || 0);
+      // Mirror the edit rules in core/autonomy/assignments.js. A new start
+      // wins. A deadline alone never brings the next automatic check forward.
+      if (original?.status === 'active' && startAt === original.assignment.startAt) {
+        const { cadenceMinutes, history } = original.assignment;
+        const previous = cadence !== cadenceMinutes && history.findLast(item =>
+          ['progress', 'submitted', 'deferred', 'resumed'].includes(item.outcome));
+        start = previous && previous.outcome !== 'resumed'
+          ? Math.max(start, Date.parse(previous.at) + cadence * 60000)
+          : Math.max(now, Date.parse(original.nextCheckAt));
+      }
       const deadline = Date.parse(deadlineAt);
       const earliest = start + (count - 1) * cadence * 60000;
-      if (!(deadline <= earliest)) return null;
+      if (!(deadline > now && deadline <= earliest)) return null;
+      if (count === 1) return { earliest, single: true, suggestion: null };
       // Use whole quarter hours and leave room for the last step. Reaching
       // the deadline exactly is already too late. Do not promise completion.
       const unit = 15 * 60000 * (count - 1);
@@ -12376,13 +12388,21 @@ window.__ModuleLoader__.load({
         m.assignment?.cadenceMinutes);
     }
 
-    function dotsAssignmentTimingWarning(t, startAt, deadlineAt, count, cadence, change) {
-      const problem = dotsAssignmentFit(startAt, deadlineAt, count, cadence);
+    function dotsLastStepWarning(t, problem, zone) {
+      const next = formatDateTime(new Date(problem.earliest).toISOString(), t, zone);
+      return dotsText(t,
+        'The last step cannot start automatically before the deadline. It is scheduled for ' + next + '. Change the schedule or extend the deadline.',
+        'По расписанию последний шаг не начнётся до срока. Он запланирован на ' + next + '. Измените расписание или продлите срок.');
+    }
+
+    function dotsAssignmentTimingWarning(t, startAt, deadlineAt, count, cadence, { change, original, zone } = {}) {
+      const problem = dotsAssignmentFit(startAt, deadlineAt, count, cadence, original);
       if (!problem) return null;
       const minutes = problem.suggestion;
       return h('div', { className: 'da-stack' },
         h('div', { className: 'dots-banner', role: 'alert' },
-          dotsText(t, 'At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
+          problem.single ? dotsLastStepWarning(t, problem, zone)
+          : dotsText(t, 'At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
             'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.')),
         change && minutes && h('div', { className: 'da-row' },
           dotsAssignmentButton(dotsText(t, 'Try ' + minutes + ' min', 'Подставить ' + minutes + ' мин'), () => change(minutes)),
@@ -12572,9 +12592,11 @@ window.__ModuleLoader__.load({
         field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
           'cadence', { type: 'number', min: 15, max: 43200, step: 1, required: true }),
         !dateError && !criteriaError && dotsAssignmentTimingWarning(t, startAt, deadlineAt,
-          frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence,
-          !busy && !conflict && !frozen && !original?.assignment.history?.some(e => ['deferred', 'progress', 'submitted'].includes(e.outcome))
-            ? minutes => set(prev => ({ ...prev, cadence: String(minutes) })) : null),
+          frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence, {
+            original, zone,
+            change: !busy && !conflict && !frozen && !original?.assignment.history?.some(e => ['deferred', 'progress', 'submitted'].includes(e.outcome))
+              ? minutes => set(prev => ({ ...prev, cadence: String(minutes) })) : null,
+          }),
         !original && suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
         h('div', { className: 'dots-hint' }, fromChat ? tr(
           'One criterion per step. No model calls until you confirm scheduling. Use plain text without links, contacts or secrets.',
@@ -12681,7 +12703,7 @@ window.__ModuleLoader__.load({
           active && paused ? h('span', null, tr('Runs paused in Dots', 'Запуски приостановлены в Dots')) : null,
           !reviewing && expired ? h('span', null, tr('Extend the deadline before resuming.', 'Перед продолжением продлите срок.')) : null) : null,
         open ? h('div', { className: 'da-stack' },
-          conflict && h('div', { className: 'dots-banner' }, tr(
+          conflict && h('div', { className: 'dots-banner' }, conflict.single ? dotsLastStepWarning(t, conflict, zone) : tr(
             'Last step starts no earlier than ' + when(new Date(conflict.earliest).toISOString()) + '. Edit the interval or deadline.',
             'Последний шаг начнётся не раньше ' + when(new Date(conflict.earliest).toISOString()) + '. Измените интервал или срок.')),
           h('div', { className: 'da-note' }, m.objective),
@@ -22754,7 +22776,9 @@ function DotsPerformanceSettings({ store, t }) {
         setBusy(true);
         try {
           const triggers = !scheduled ? [] : triggerKind === 'cron'
-            ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon, cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC' }, promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
+            ? [{ name: dotsText(t, 'Main schedule', 'Основное расписание'), kind: 'cron', horizon,
+                cron: { expression: cronExpr.trim() || '0 9 * * *', timezone: snap.settings?.defaultTimezone || 'UTC', exactTime: true },
+                promptTemplate: description.trim() || dotsText(t, 'Run ', 'Запустить ') + name.trim() }]
             : [{ name: dotsText(t, 'Regular check', 'Периодическая проверка'), kind: 'heartbeat', horizon, heartbeat: { baseIntervalMs: intervalHours * 3_600_000, minIntervalMs: 300_000, maxIntervalMs: Math.max(3_600_000, intervalHours * 3_600_000) }, promptTemplate: description.trim() || dotsText(t, 'Check for updates · ', 'Проверить обновления · ') + name.trim() }];
           await store.createBot({
             name: name.trim(),
@@ -25130,18 +25154,20 @@ function DotsPerformanceSettings({ store, t }) {
             return;
           }
           if (!this.track) return;
+          this._expireInputIfNeeded();
           if (this.track.muted) {
             this._clearAudio();
             this._notify('interrupted');
           } else if (this._graphPaused()) {
             // External audio interruptions can stop graph callbacks while
             // leaving the microphone track live and unmuted.
+            if (this.processor) this._armInputTimeout();
             this.onMicLevel(0);
             this._notify('interrupted');
           } else if (this.active && !this.processor && !this.muted && !this.onHold) {
             this._syncInput();
           } else if (this.active) {
-            this._cancelSwitchTimeout();
+            this._cancelInputTimeout();
             this._notify('ready');
           }
         };
@@ -25181,6 +25207,7 @@ function DotsPerformanceSettings({ store, t }) {
       }
 
       flushSegment() {
+        this._expireInputIfNeeded();
         const seg = this.segmenter.flush();
         this._setFloor(false);
         if (!seg) return null;
@@ -25449,16 +25476,25 @@ function DotsPerformanceSettings({ store, t }) {
         node.connect(this.sink);
       }
 
-      _cancelSwitchTimeout() {
-        globalThis.clearTimeout?.(this._switchTimeout);
-        this._switchTimeout = null;
+      _armInputTimeout() {
+        // Share one grace period across device changes and graph pauses.
+        // Discard the worklet's unfinished block too, but keep a live track
+        // and the shared playback context for the next running state.
+        if (this._inputDeadline != null) return;
+        const graceMs = 3000;
+        this._inputDeadline = callMonotonicMs() + graceMs;
+        this._inputTimeout = globalThis.setTimeout?.(() => this._clearAudio(), graceMs);
+        this._inputTimeout?.unref?.();
       }
 
-      _discardSpeech() {
-        this._cancelSwitchTimeout();
-        this.segmenter.reset();
-        this._setFloor(false);
-        this.remainder = new Float32Array(0);
+      _cancelInputTimeout() {
+        globalThis.clearTimeout?.(this._inputTimeout);
+        this._inputTimeout = this._inputDeadline = null;
+      }
+
+      _expireInputIfNeeded() {
+        // A background tab may deliver resume or PTT release before an overdue timer.
+        if (this._inputDeadline != null && callMonotonicMs() >= this._inputDeadline) this._clearAudio();
       }
 
       _clearAudio({ switching = false } = {}) {
@@ -25477,11 +25513,13 @@ function DotsPerformanceSettings({ store, t }) {
         // Already captured speech, turn ID and partial sequence belong to
         // the conversation. Do not join unrelated phrases after a long gap,
         // or keep the floor indefinitely while a permission dialog is open.
-        if (!switching || !this.segmenter.inUtterance || this.muted || this.onHold) {
-          this._discardSpeech();
-        } else if (this._switchTimeout == null) {
-          this._switchTimeout = globalThis.setTimeout?.(() => this._discardSpeech(), 3000);
-          this._switchTimeout?.unref?.();
+        if (switching && this.segmenter.inUtterance && !this.muted && !this.onHold) {
+          this._armInputTimeout();
+        } else {
+          this._cancelInputTimeout();
+          this.segmenter.reset();
+          this._setFloor(false);
+          this.remainder = new Float32Array(0);
         }
         this.playbackEngine?.echo?.resetPath?.();
         this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
@@ -25574,6 +25612,13 @@ function DotsPerformanceSettings({ store, t }) {
 
       ingestSamples(rawSamples) {
         if (!this.active || this._graphPaused() || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
+        // Audio and statechange use separate task queues. A block from the
+        // old processor can arrive first when a suspended tab wakes up.
+        if (this._inputDeadline != null) {
+          const node = this.processor;
+          this._trackState();
+          if (this.processor !== node) return;
+        }
         if (this.muted || this.onHold) {
           this.onMicLevel(0);
           return;
