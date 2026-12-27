@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent Factory",
-    "description": "Multi-agent workflow studio for DeepSeek Harness: dynamic graph synthesis, Ralph Loop v2 with blind critics and deterministic checks, isolated Git worktrees with a dedicated integrator, live visual studio, cost telemetry, blueprints, and an explicit MCP allowlist."
+    "description": "Build and run workflows with specialized agents, review stages and automated checks."
   },
   "ui": {
     "_lang": "en",

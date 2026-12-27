@@ -1,1 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="v" x2="1" y2="1"><stop stop-color="#576fff"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs><rect x="3" y="3" width="58" height="58" rx="17" fill="url(#v)"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="23" y="12" width="14" height="25" rx="7"/><path d="M17 29v2a13 13 0 0 0 26 0v-2M30 44v8m-7 0h14"/><path d="m42 44 4 4 8-10" stroke-width="3"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Local Voice Dictation">
+  <defs>
+    <linearGradient id="voicewhisper" x1="13" y1="6" x2="21" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
+    </linearGradient>
+  </defs>
+  <path d="M8 16v4m5-9v14m5-18v22m5-16v10m5-7v4" stroke="url(#voicewhisper)" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

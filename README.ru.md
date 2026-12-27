@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <img alt="Плагины" src="https://img.shields.io/badge/plugins-14-4D6BFE?style=flat-square&labelColor=0b1220">
-  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.3.x-7C96FF?style=flat-square&labelColor=0b1220">
+  <img alt="Плагины" src="https://img.shields.io/badge/plugins-19-4D6BFE?style=flat-square&labelColor=0b1220">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.3.x%20%2F%200.4.x-7C96FF?style=flat-square&labelColor=0b1220">
   <img alt="Node" src="https://img.shields.io/badge/Node-22%2B%20%2F%2024%2B-CBD5E1?style=flat-square&labelColor=0b1220">
   <img alt="Лицензия" src="https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square&labelColor=0b1220">
 </p>
@@ -29,46 +29,51 @@
 
 ## Плагины
 
-Все бандлы DSH ниже рассчитаны на `engines.dsh: ^0.3.0-rc.1` и проверены на DeepSeek Harness `0.3.0-rc.5`. В каждой папке плагина лежат `README.md` (английский) и `README.ru.md` (русский).
+Проверяйте совместимость по полю `engines.dsh` в каждом пакете. У плагинов есть документация на английском и русском языках.
 
 ### Интерфейс и повседневная работа
 
 | Плагин | DSH | Что делает |
 | --- | --- | --- |
-| [`chat-ui`](plugins/chat-ui) `0.3.3` | `0.3.x` | Визуальные блоки в чате: редакционные заметки, песочница Mermaid, графики, интерактивные калькуляторы и формы A2UI. |
-| [`daily-tasks`](plugins/daily-tasks) `0.3.0` | `0.3.x` | Постоянный дневной чек-лист и планировщик с историей по месяцам, экспортом в Obsidian и ссылками для календарей `.ics` / Google / Outlook. |
-| [`session-notify`](plugins/session-notify) `0.4.1` | `0.3.x` | Уведомления о завершении и запросе внимания с переходом по клику и встроенными звуками (помощники macOS + HTTP `<audio>` фолбэк для удалённого веба и других ОС). |
-| [`accent-theme`](plugins/accent-theme) `0.1.0` | `0.3.x` | Минимальная правка веб-интерфейса: точки завершения сессий в сайдбаре окрашиваются в акцентный синий. |
+| <img src="plugins/chat-ui/icon.svg" width="22" alt=""> [Intelligent UI](plugins/chat-ui) `0.3.3` | `0.3.x` | Визуальные блоки в чате: редакционные заметки, песочница Mermaid, графики, интерактивные калькуляторы и формы A2UI. |
+| <img src="plugins/daily-tasks/icon.svg" width="22" alt=""> [Daily Plan](plugins/daily-tasks) `0.3.0` | `0.3.x` | Постоянный дневной чек-лист и планировщик с историей по месяцам, экспортом в Obsidian и ссылками для календарей `.ics` / Google / Outlook. |
+| <img src="plugins/session-notify/icon.svg" width="22" alt=""> [Chat Notifications](plugins/session-notify) `0.4.1` | `0.3.x` | Уведомления о завершении и запросе внимания с переходом по клику и встроенными звуками (помощники macOS + HTTP `<audio>` фолбэк для удалённого веба и других ОС). |
+| [Accent Completion Dot](plugins/accent-theme) `0.1.0` | `0.3.x` | Минимальная правка веб-интерфейса: точки завершения сессий в сайдбаре окрашиваются в акцентный синий. |
 
 ### Стоимость и лимиты
 
 | Плагин | DSH | Что делает |
 | --- | --- | --- |
-| [`session-cost`](plugins/session-cost) `1.2.3` | `0.3.x` | Считает токены, экономию на кэше промптов и примерную стоимость в USD по сессии и дереву сабагентов. |
-| [`model-quota`](plugins/model-quota) `0.5.3` | `0.3.x` | Живые окна лимитов, балансы и индикатор бюджета прямо в строке ввода. В комплекте исходник необязательного помощника для macOS. |
+| <img src="plugins/session-cost/icon.svg" width="22" alt=""> [Session Cost](plugins/session-cost) `1.2.3` | `0.3.x` | Считает токены, экономию на кэше промптов и примерную стоимость в USD по сессии и дереву сабагентов. |
+| <img src="plugins/model-quota/icon.svg" width="22" alt=""> [Model Quota](plugins/model-quota) `0.5.3` | `0.3.x` | Живые окна лимитов, балансы и индикатор бюджета прямо в строке ввода. В комплекте исходник необязательного помощника для macOS. |
 
 ### Агенты и рабочие процессы
 
 | Плагин | DSH | Что делает |
 | --- | --- | --- |
-| [`agent-hub`](plugins/agent-hub) `0.3.7` | `0.3.x` | Подключает ACP-агентов (Antigravity, Gemini CLI, OpenCode), Claude Code, Codex, OpenAI-совместимые API и CLI-инструменты как оркестраторов или сабагентов. |
-| [`agent-factory`](plugins/agent-factory) `0.8.0` | `0.3.x` | Графы мультиагентных процессов: Ralph Loop v2, слепые критики, детерминированные проверки, изолированные Git-worktree, живая Studio и явный allowlist MCP-серверов. |
-| [`verified-ralph`](plugins/verified-ralph) `0.5.2` | `0.3.x` | Раунды «свежий исполнитель → независимый ревьюер только на чтение» в Git-worktree с допуском по критериям приёмки. |
+| <img src="plugins/agent-hub/icon.svg" width="22" alt=""> [Agent Hub](plugins/agent-hub) `0.3.7` | `0.3.x` | Подключает ACP-агентов (Antigravity, Gemini CLI, OpenCode), Claude Code, Codex, OpenAI-совместимые API и CLI-инструменты как оркестраторов или сабагентов. |
+| <img src="plugins/agent-factory/icon.svg" width="22" alt=""> [Agent Factory](plugins/agent-factory) `0.8.0` | `0.3.x` | Графы мультиагентных процессов: Ralph Loop v2, слепые критики, детерминированные проверки, изолированные Git-worktree, живая Studio и явный allowlist MCP-серверов. |
+| <img src="plugins/mode-subagents/icon.svg" width="22" alt=""> [Subagents](plugins/mode-subagents) `0.1.0` | `0.3.x / 0.4.x` | Делегируйте задачи агентам с отдельным контекстом и при необходимости с отдельной рабочей копией Git. |
+| <img src="plugins/boost/icon.svg" width="22" alt=""> [Boost](plugins/boost) `0.1.0` | `0.3.x / 0.4.x` | Запускайте задачи с исполнителем, критиком и независимой итоговой проверкой. |
+| <img src="plugins/dynamic-workflows/icon.svg" width="22" alt=""> [Dynamic Workflows](plugins/dynamic-workflows) `0.1.0` | `0.3.x / 0.4.x` | Управляйте параллельными и последовательными задачами агентов через одобренные скрипты Python. |
+| <img src="plugins/swarm/icon.svg" width="22" alt=""> [Swarm](plugins/swarm) `0.4.0` | `0.3.x / 0.4.x` | Координируйте агентов через общие каналы и адресные упоминания. |
+| <img src="plugins/teamwork/icon.svg" width="22" alt=""> [Teamwork](plugins/teamwork) `0.4.0` | `0.3.x / 0.4.x` | Планируйте этапы, передавайте задачи между агентами и проверяйте результаты. |
+| <img src="plugins/verified-ralph/icon.svg" width="22" alt=""> [Verified Ralph](plugins/verified-ralph) `0.5.2` | `0.3.x` | Раунды «свежий исполнитель → независимый ревьюер только на чтение» в Git-worktree с допуском по критериям приёмки. |
 
 ### Исследования и проактивная автоматизация
 
 | Плагин | DSH | Что делает |
 | --- | --- | --- |
-| [`web-smart`](plugins/web-smart) `0.3.2` | `0.3.x` | Защищённые веб-поиск, загрузка и извлечение по фокусу: SSRF-защита с DNS-пиннингом, кэш, адаптеры документов и отдельный MCP-мост. |
-| [`mcp-router`](plugins/mcp-router) `0.1.0` | `0.3.x` | Прогрессивный мета-MCP-шлюз: сжимает большие наборы схем в три статических инструмента с ленивым пулом и ограничением области доступа. |
-| [`proactive-bots`](plugins/proactive-bots) `0.2.0` | `0.3.x` | Dots: проактивные боты с памятью DendrEM, губернатором инициативы, бюджетной маршрутизацией, шифрованным хранилищем и переносимыми настройками браузера, LMS, облака и MCP. |
+| <img src="plugins/web-smart/icon.svg" width="22" alt=""> [Smart Web Research](plugins/web-smart) `0.3.2` | `0.3.x` | Защищённые веб-поиск, загрузка и извлечение по фокусу: SSRF-защита с DNS-пиннингом, кэш, адаптеры документов и отдельный MCP-мост. |
+| <img src="plugins/mcp-router/icon.svg" width="22" alt=""> [MCP Router](plugins/mcp-router) `0.1.0` | `0.3.x` | Прогрессивный мета-MCP-шлюз: сжимает большие наборы схем в три статических инструмента с ленивым пулом и ограничением области доступа. |
+| <img src="plugins/proactive-bots/icon.svg" width="22" alt=""> [Dots](plugins/proactive-bots) `0.2.0` | `0.3.x` | Dots: проактивные боты с памятью DendrEM, губернатором инициативы, бюджетной маршрутизацией, шифрованным хранилищем и переносимыми настройками браузера, LMS, облака и MCP. |
 
 ### Облако и аудио
 
 | Плагин | DSH | Что делает |
 | --- | --- | --- |
 | [`dots-cloud`](plugins/dots-cloud) `1.0.0` | `сервис` | Самостоятельный облачный демон для Node.js 24+: раннер Dots 24/7, двувременная синхронизация, запечатанное хранилище, Telegram MCP и необязательный reverse-RPC-мост на Mac. Это не Cordis-бандл DSH. |
-| [`voice-whisper`](plugins/voice-whisper) `0.7.1` | `0.3.x` | Локальная диктовка с самообучающимся словарём и необязательной очисткой текста через LLM. |
+| <img src="plugins/voice-whisper/icon.svg" width="22" alt=""> [Local Voice Dictation](plugins/voice-whisper) `0.7.1` | `0.3.x` | Локальная диктовка с самообучающимся словарём и необязательной очисткой текста через LLM. |
 
 ## Установка
 
@@ -91,7 +96,7 @@ cd plugins/agent-factory
 npm run check && npm test
 ```
 
-Каждый не-DOTS плагин проходит автономную проверку `npm run check && npm test` из коробки без `npm ci` (`npm ci` в `chat-ui` нужен только при пересборке вендорных бандлов через `npm run build`). Диапазон совместимости каждого DSH-плагина указан в `package.json` в поле `engines.dsh`, а проверки уровня репозитория находятся в `tools/dsh-upgrade-audit.mjs` и `tools/check-shared-primitives.mjs`.
+Перед полным прогоном установите зависимости командой `npm ci --prefix plugins/chat-ui`. Запустите `node tools/verify-all.mjs --target 0.3.0-rc.5` для базовой версии DSH. Команда `python3 tools/check-presentation.py` отдельно проверяет локализации, экспорт ресурсов и SVG.
 
 ## Установка и настройка через агента
 

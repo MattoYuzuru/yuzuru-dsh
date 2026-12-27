@@ -1,0 +1,19 @@
+{
+  "meta": {
+    "title": "Dynamic Workflows",
+    "description": "Coordinate parallel and sequential agent tasks with approved Python scripts."
+  },
+  "plugin": {
+    "name": "Dynamic Workflows",
+    "description": "Approved Python3 orchestration scripts driving parallel and pipelined JSON-schema subagents with budget enforcement and live phase tracking."
+  },
+  "settings": {
+    "pythonCommand": "Python 3 executable",
+    "defaultTimeoutMs": "Default workflow timeout (ms)",
+    "maxConcurrentAgents": "Maximum concurrent agents",
+    "autoApproveDangerFullAccess": "Skip confirmation under danger-full-access preset"
+  },
+  "command": {
+    "description": "Run a saved workflow, inspect status, stop a run, or arm dynamic workflow generation"
+  }
+}

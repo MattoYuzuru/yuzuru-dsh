@@ -7,7 +7,10 @@
   "bin": {
     "dsh-mcp-router": "./bin/mcp-router.js"
   },
+  "icon": "./icon.svg",
   "exports": {
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
     ".": "./index.js",
     "./client": "./client.js",
     "./router": "./bin/mcp-router.js",
@@ -16,6 +19,8 @@
     "./scope": "./core/scope-policy.js"
   },
   "files": [
+    "icon.svg",
+    "locale/*.json",
     "index.js",
     "client.js",
     "bin",

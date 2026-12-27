@@ -645,7 +645,10 @@ test('CLI subprocess E2E: --refresh-cache + live stdio bin/mcp-router.js + valid
     assert.equal(pkg.engines.dsh, '^0.3.0-rc.1')
     assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
     for (const target of Object.values(pkg.exports)) {
-      assert.equal(fs.existsSync(path.join(pkgRoot, target)), true, `Missing export target: ${target}`)
+      const paths = target === './locale/*.json' ? ['en', 'ru'].map(lang => target.replace('*', lang)) : [target]
+      for (const resource of paths) {
+        assert.equal(fs.existsSync(path.join(pkgRoot, resource)), true, `Missing export target: ${resource}`)
+      }
     }
     assert.equal(fs.existsSync(path.join(pkgRoot, pkg.bin['dsh-mcp-router'])), true)
     assert.ok((fs.statSync(binPath).mode & 0o111) !== 0, 'bin/mcp-router.js must be executable')

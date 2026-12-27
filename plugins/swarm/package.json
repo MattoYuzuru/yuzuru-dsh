@@ -1,0 +1,84 @@
+{
+  "name": "@local/dsh-swarm",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Swarm Mode — asynchronous multi-agent collaboration over a durable #seq message board with @mention selective wakeups, 0-token idle parking, channels, cross-model routing, and live Board/Members/Graph/Overview UI.",
+  "type": "module",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./typert": "./core/transport/typert.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.ru.md"
+  ],
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check scripts/build-client.mjs && node --check core/shared/cordis-utils.js && node --check core/model-router.js && node --check core/domain/errors.js && node --check core/domain/board.js && node --check core/storage/repository.js && node --check core/storage/domain-repository.js && node --check core/service/event-bus.js && node --check core/runtime/worktree-manager.js && node --check core/runtime/monitor.js && node --check core/runtime/worker-manager.js && node --check core/service/swarm-service.js && node --check core/agent/tools.js && node --check core/agent/prompt-section.js && node --check core/agent/commands.js && node --check core/transport/follow.js && node --check core/transport/typert.js && node --check core/transport/http-controller.js && node --check test/board-and-mentions.test.mjs && node --check test/model-router-and-tools.test.mjs && node --check test/swarm-lifecycle.test.mjs && node --check test/host-and-client.test.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0 || ~4.3.0",
+    "@deepseek-ai/cordis-plugin-timer": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/schemastery": ">=3.0.0",
+    "zod": "^4.6.6"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/cordis-plugin-timer": { "optional": true },
+    "@deepseek-ai/dsh-agent": { "optional": true },
+    "@deepseek-ai/dsh-llm": { "optional": true },
+    "@deepseek-ai/dsh-storage-domain": { "optional": true },
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/dsh-typert-protocol": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true },
+    "zod": { "optional": true }
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-api-gateway/client"
+      ]
+    }
+  }
+}

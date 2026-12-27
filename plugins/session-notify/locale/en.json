@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Chat notifications",
-    "description": "Notifies when a background turn ends, fails, or asks for you; clicking opens that chat. Main controls are in Settings → General → Notifications."
+    "title": "Chat Notifications",
+    "description": "Get notified when a background chat finishes, fails or needs your input."
   }
 }

@@ -1,0 +1,18 @@
+{
+  "meta": {
+    "title": "Teamwork",
+    "description": "Plan milestones, hand off work between agents and review each stage."
+  },
+  "title": "Teamwork",
+  "panel.label": "Teamwork",
+  "guide.title": "Teamwork Inspector",
+  "guide.description": "Track Phase 1 specs, milestone handoffs, and the 4 adversarial verification gates.",
+  "shortcut.label": "Open Teamwork Inspector",
+  "status.scoping": "Scoping",
+  "status.awaiting_approval": "Awaiting Approval",
+  "status.running": "Running",
+  "status.paused": "Paused",
+  "status.completed": "Completed",
+  "status.failed": "Failed",
+  "status.stopped": "Stopped"
+}

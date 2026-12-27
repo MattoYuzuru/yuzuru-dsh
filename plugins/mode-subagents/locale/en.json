@@ -1,0 +1,20 @@
+{
+  "meta": {
+    "title": "Subagents",
+    "description": "Delegate tasks to agents with separate contexts and optional Git worktrees."
+  },
+  "sectionTitle": "Subagents",
+  "description": "Clean-context subagent delegation (`invoke_subagent`, `define_subagent`, `/agents`, `.agents/agents/*.md`, and isolated Git worktrees).",
+  "defaultModel": "Default model tier or route",
+  "defaultModelHint": "Used when invoke_subagent omits Model (inherit, flash_lite, flash, pro, or <provider>/<model>).",
+  "defaultWorkspace": "Default workspace mode",
+  "defaultWorkspaceHint": "Used when invoke_subagent omits Workspace (inherit, branch, or share).",
+  "overridden": "Overridden",
+  "reset": "Reset to default",
+  "invalidWorkspace": "Use inherit, branch, or share.",
+  "unavailable": "Enable Subagents Mode to edit settings.",
+  "readOnly": "This profile stores settings read-only.",
+  "saveFailed": "The profile did not accept these values.",
+  "save": "Save",
+  "saving": "Saving…"
+}

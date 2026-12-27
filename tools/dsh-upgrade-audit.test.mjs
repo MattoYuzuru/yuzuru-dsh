@@ -57,6 +57,9 @@ function createCompatSemver() {
     },
     validRange(range) {
       if (typeof range !== 'string' || !range.trim()) return null
+      if (range.includes('||')) {
+        return range.split('||').every(part => this.validRange(part)) ? range.trim() : null
+      }
       const trimmed = range.trim()
       if (EXACT_RE.test(trimmed)) return parseVer(trimmed).raw
       if (CARET_RE.test(trimmed)) return trimmed
@@ -68,6 +71,10 @@ function createCompatSemver() {
       const v = parseVer(version)
       if (!v) return false
       const trimmed = String(range ?? '').trim()
+      if (trimmed.includes('||')) {
+        return Boolean(this.validRange(trimmed)) &&
+          trimmed.split('||').some(part => this.satisfies(version, part, { includePrerelease }))
+      }
       const exact = parseVer(trimmed)
       if (exact) return cmp(v, exact) === 0
       const caret = trimmed.match(CARET_RE)
@@ -107,6 +114,15 @@ function createCompatSemver() {
     },
   }
 }
+
+test('fallback accepts each supported DSH release line and rejects invalid alternatives', () => {
+  const compat = createCompatSemver()
+  const range = '^0.3.0-rc.1 || ^0.4.0-rc.1'
+  assert.ok(compat.satisfies('0.4.0-rc.1', range))
+  assert.ok(compat.satisfies('0.3.0-rc.5', range))
+  assert.equal(compat.satisfies('0.5.0', range), false)
+  assert.equal(compat.validRange(range + ' || '), null)
+})
 
 const semver = loadSemver() || createCompatSemver()
 const TARGET = '0.3.0-rc.5'
@@ -302,5 +318,5 @@ test('auditRepo detects host peers in dependencies, non-exec bin, dirty files, c
 test('auditRepo passes cleanly on the yuzuru-dsh repository', () => {
   const result = auditRepo(REPO_ROOT, { semver, targetVersion: TARGET })
   assert.equal(result.ok, true, JSON.stringify(result.errors, null, 2))
-  assert.equal(result.plugins.length, 12)
+  assert.equal(result.plugins.length, 17)
 })

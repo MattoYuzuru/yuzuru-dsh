@@ -1,0 +1,90 @@
+{
+  "name": "@local/dsh-teamwork",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Teamwork orchestration mode for DeepSeek Harness: Phase 1 scoping interview -> dedicated project artifacts, Phase 2 autonomous milestone orchestration with fresh-context handoffs and 4 adversarial verification gates (Critic, Challenger, Auditor, Success Auditor).",
+  "type": "module",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./typert": "./core/transport/typert.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.ru.md"
+  ],
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check scripts/build-client.mjs && node --check core/shared/cordis-utils.js && node --check core/shared/model-router.js && node --check core/shared/isolate-tools.js && node --check core/domain/types.js && node --check core/domain/artifacts.js && node --check core/storage/repository.js && node --check core/storage/domain-repository.js && node --check core/service/event-bus.js && node --check core/service/integrity.js && node --check core/service/scoping.js && node --check core/service/execution-engine.js && node --check core/service/teamwork-service.js && node --check core/agent/tools.js && node --check core/agent/prompt-section.js && node --check core/agent/commands.js && node --check core/transport/follow.js && node --check core/transport/typert.js && node --check core/transport/http-controller.js && node --check test/scoping-and-artifacts.test.mjs && node --check test/gates-and-integrity.test.mjs && node --check test/orchestration-and-lifecycle.test.mjs && node --check test/host-and-client.test.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0",
+    "@deepseek-ai/dsh-storage-domain": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "zod": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-storage-domain": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-api-gateway/client"
+      ]
+    }
+  }
+}

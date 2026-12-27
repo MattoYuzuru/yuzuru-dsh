@@ -1,0 +1,3 @@
+- insert:
+    - id: mode-subagents
+      name: '@local/dsh-mode-subagents'

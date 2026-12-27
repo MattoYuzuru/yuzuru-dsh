@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Model Quota",
-    "description": "Event-driven, provider-agnostic subscription limits, API balances, and live spend/budget tracking inside the composer bar for Google Antigravity, OpenAI Codex, OpenAI API, Claude Code, Z.AI GLM, Qwen Token Plan, DeepSeek, OpenRouter, GitHub Copilot, Kimi, Moonshot, MiniMax, and any newly connected API-key provider. Supports live SSE push updates, post-turn auto-refresh, prepaid/periodic USD budgets, and runtime adapter registration.",
+    "description": "Check remaining usage and reset times for connected model providers.",
     "detail": "docs/DETAIL.md"
   }
 }

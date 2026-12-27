@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Боты (Dots)",
-    "description": "Проактивные агенты (Dots) для DeepSeek Harness: компаньон Chief Meta-Bot, битемпоральная память DendrEM, ATC Initiative Governor, Subscription-First роутер моделей + CashGuard, опциональная синхронизация через облачный мост и голосовые звонки в реальном времени."
+    "title": "Ассистенты Dots",
+    "description": "Общайтесь с персональными ассистентами, управляйте их памятью и планируйте задачи."
   },
   "ui": {
     "_lang": "ru",

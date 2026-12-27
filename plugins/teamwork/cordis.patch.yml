@@ -1,0 +1,11 @@
+- insert:
+    - id: teamwork
+      name: '@local/dsh-teamwork'
+      config:
+        defaultIntegrityMode: development
+        defaultExecutionPath: general
+        defaultProjectsRoot: ''
+        maxRepairIterations: 3
+        crossModelGates: true
+        useWorktreeIsolation: true
+        autoCleanupWorktrees: true

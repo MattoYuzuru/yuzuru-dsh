@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Accent completion dot",
-    "description": "Colors completed-turn indicators with the accent blue in light and dark themes."
+    "title": "Accent Completion Dot",
+    "description": "Highlight completed chats with a blue dot in both themes."
   }
 }

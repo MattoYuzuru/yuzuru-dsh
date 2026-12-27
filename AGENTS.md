@@ -8,11 +8,16 @@ This file helps coding agents install, verify, and configure plugins from `Matto
 - Each package has its own `package.json`, `README.md` (English), `README.ru.md` (Russian), and (when applicable) `cordis.patch.yml`, `npm run check`, `npm run build:client`, and `npm test`.
 - No plugin requires a sibling plugin from this repository to run. Optional integrations must degrade cleanly when a sibling is absent.
 
+## Plugin presentation
+
+Follow [dsh-plugin-style](https://github.com/MattoYuzuru/yuzuru-skills/tree/main/skills/dsh-plugin-style) when adding a bundle or changing display metadata. Keep package IDs stable. Export both EN/RU dictionaries with `meta.title` and `meta.description`. Use Agent Factory and Boost as 36×36 SVG references. Accent Completion Dot keeps the default artwork. Run `python3 tools/check-presentation.py` and inspect the icons at 22, 30 and 36 px.
+
 ## Installing requested plugins
 
 1. Check the user's installed DeepSeek Harness version and target profile name (`desktop`, `web`, `headless`, or custom). Do not guess the profile when multiple exist.
 2. Read `plugins/<name>/package.json` and check `engines.dsh` / `engines.node`:
    - `^0.3.0-rc.1`: `accent-theme`, `agent-factory`, `agent-hub`, `chat-ui`, `daily-tasks`, `mcp-router`, `model-quota`, `proactive-bots`, `session-cost`, `session-notify`, `verified-ralph`, `voice-whisper`, `web-smart`.
+   - `^0.3.0-rc.1 || ^0.4.0-rc.1`: `mode-subagents`, `boost`, `dynamic-workflows`, `swarm`, `teamwork`.
    - `dots-cloud` (`dsh-dots-cloud`, Node `>=24`): self-hosted companion daemon, **not** a DSH Cordis bundle. Do not run `dsh plugin add` for it; follow `plugins/dots-cloud/README.md`.
    - Stop and warn the user if a plugin's range does not match their installed DSH version. Do not bypass compatibility checks without explicit approval.
 3. Read the plugin's README (and its Russian counterpart when the user prefers Russian) and collect any user-specific values before configuring. Never invent endpoints, hostnames, VPN addresses, browser paths, LMS helpers, MCP scopes, or timezones.
@@ -23,9 +28,9 @@ This file helps coding agents install, verify, and configure plugins from `Matto
    npm test
    ```
    Notes:
-   - All 12 non-DOTS plugins pass standalone `npm run check && npm test` out of the box without `npm ci` (Host-only packages are optional `peerDependencies`).
-   - `chat-ui` ships prebuilt vendor bundles (`assets/vendor/`); run `npm ci` inside `plugins/chat-ui` only when running `npm run build` to rebuild vendor bundles.
-   - `agent-factory`, `daily-tasks`, and `proactive-bots`: after editing `client/src`, run `npm run build:client` and commit the rebuilt `client.js`.
+   - Install chat-ui test dependencies with `npm ci --prefix plugins/chat-ui` from the repository root before running the suite.
+   - `chat-ui` ships prebuilt vendor bundles (`assets/vendor/`); run `npm ci` inside `plugins/chat-ui` when running `npm run build` to rebuild vendor bundles.
+   - `agent-factory`, `daily-tasks`, `boost`, `dynamic-workflows`, `mode-subagents`, `swarm`, `teamwork` and `proactive-bots`: after editing `client/src`, run `npm run build:client` and commit the rebuilt `client.js`.
    - `voice-whisper`: after editing client sources (`runtime/browser.js`, `ui/*.js`) or `locale/*.json`, run `npm run build` and commit the rebuilt `client.js`.
    - `mcp-router` and `web-smart` also ship standalone stdio MCP executables (`bin/mcp-router.js` and `bin/mcp-server.js`); see their READMEs for env/config and CLI flags.
    - `dots-cloud`: run `npm run check && npm test`; `npm run deploy:cloud` and compose are optional and must use the user's own config, not defaults from another machine. Read `plugins/dots-cloud/README.md` before exposing any port.

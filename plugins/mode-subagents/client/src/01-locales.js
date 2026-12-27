@@ -1,0 +1,33 @@
+    const en = {
+      sectionTitle: 'Subagents',
+      description: 'Clean-context subagent delegation (invoke_subagent, define_subagent, /agents, .agents/agents/*.md, isolated worktrees).',
+      defaultModel: 'Default model tier or route',
+      defaultModelHint: 'Fallback when invoke_subagent omits Model (inherit, flash_lite, flash, pro, or <provider>/<model>).',
+      defaultWorkspace: 'Default workspace mode',
+      defaultWorkspaceHint: 'Fallback when invoke_subagent omits Workspace (inherit, branch, or share).',
+      overridden: 'Overridden',
+      reset: 'Reset to default',
+      invalidWorkspace: 'Use inherit, branch, or share.',
+      unavailable: 'Enable Subagents Mode to edit settings.',
+      readOnly: 'This profile stores settings read-only.',
+      saveFailed: 'The profile did not accept these values.',
+      save: 'Save',
+      saving: 'Saving…',
+    };
+
+    const ru = {
+      sectionTitle: 'Подагенты',
+      description: 'Делегирование в чистом контексте (invoke_subagent, define_subagent, /agents, .agents/agents/*.md, изолированные worktree).',
+      defaultModel: 'Модель или тариф по умолчанию',
+      defaultModelHint: 'Используется, если в invoke_subagent не указан Model (inherit, flash_lite, flash, pro или <provider>/<model>).',
+      defaultWorkspace: 'Режим рабочей области по умолчанию',
+      defaultWorkspaceHint: 'Используется, если в invoke_subagent не указан Workspace (inherit, branch или share).',
+      overridden: 'Переопределено',
+      reset: 'Сбросить к умолчанию',
+      invalidWorkspace: 'Укажите inherit, branch или share.',
+      unavailable: 'Включите режим Subagents для редактирования настроек.',
+      readOnly: 'Настройки этого профиля доступны только для чтения.',
+      saveFailed: 'Профиль отклонил значения.',
+      save: 'Сохранить',
+      saving: 'Сохранение…',
+    };

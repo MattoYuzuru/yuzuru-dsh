@@ -1,0 +1,20 @@
+{
+  "meta": {
+    "title": "Субагенты",
+    "description": "Делегируйте задачи агентам с отдельным контекстом и при необходимости с отдельной рабочей копией Git."
+  },
+  "sectionTitle": "Подагенты",
+  "description": "Делегирование в чистом контексте (`invoke_subagent`, `define_subagent`, `/agents`, `.agents/agents/*.md` и изолированные Git worktree).",
+  "defaultModel": "Модель или тариф по умолчанию",
+  "defaultModelHint": "Используется, если в invoke_subagent не указан Model (inherit, flash_lite, flash, pro или <provider>/<model>).",
+  "defaultWorkspace": "Режим рабочей области по умолчанию",
+  "defaultWorkspaceHint": "Используется, если в invoke_subagent не указан Workspace (inherit, branch или share).",
+  "overridden": "Переопределено",
+  "reset": "Сбросить к умолчанию",
+  "invalidWorkspace": "Укажите inherit, branch или share.",
+  "unavailable": "Включите режим Subagents для редактирования настроек.",
+  "readOnly": "Настройки этого профиля доступны только для чтения.",
+  "saveFailed": "Профиль отклонил значения.",
+  "save": "Сохранить",
+  "saving": "Сохранение…"
+}

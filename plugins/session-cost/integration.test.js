@@ -317,7 +317,7 @@ test('local bundle manifest exports real runtime/display resources', () => {
     assert.ok(locale.meta.title && locale.meta.description);
   }
   const icon = readFileSync(new URL('icon.svg', root));
-  assert.ok(icon.byteLength < 256 * 1024); assert.match(icon.toString(), /<svg[^>]+viewBox="0 0 64 64"/);
+  assert.ok(icon.byteLength < 256 * 1024); assert.match(icon.toString(), /<svg[^>]+viewBox="0 0 36 36"/);
   const client = readFileSync(new URL('client.js', root), 'utf8');
   assert.ok(!client.includes("require('@deepseek-ai/"));
   assert.ok(client.includes("id: 'session-cost', order: 2"));

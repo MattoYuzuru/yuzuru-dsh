@@ -1,0 +1,11 @@
+- insert:
+    - id: swarm
+      name: '@local/dsh-swarm'
+      config:
+        monitorEnabled: true
+        monitorIntervalMs: 30000
+        defaultWorkspace: inherit
+        maxWorkers: 16
+        autoDisposeWaiting: true
+        autoDetectPlanFiles: true
+        allowCuaInWorkers: false

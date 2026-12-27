@@ -1,0 +1,18 @@
+{
+  "meta": {
+    "title": "Командная работа",
+    "description": "Планируйте этапы, передавайте задачи между агентами и проверяйте результаты."
+  },
+  "title": "Teamwork",
+  "panel.label": "Teamwork",
+  "guide.title": "Инспектор Teamwork",
+  "guide.description": "Спецификации Фазы 1, передача этапов и 4 независимые проверки качества.",
+  "shortcut.label": "Открыть инспектор Teamwork",
+  "status.scoping": "Интервью",
+  "status.awaiting_approval": "Ждёт одобрения",
+  "status.running": "Выполняется",
+  "status.paused": "Пауза",
+  "status.completed": "Завершён",
+  "status.failed": "Ошибка",
+  "status.stopped": "Остановлен"
+}

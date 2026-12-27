@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent Hub",
-    "description": "Connect subscriptions and external CLI or API agents (Google Antigravity / Gemini 4, Anthropic Claude Code, OpenAI Codex, Gemini CLI, OpenCode, OpenAI/Gemini/GLM/OpenRouter, or custom CLIs) as chat models and subagents with hot-reload session preservation, sandbox-aware permissions, and instant cached startup.",
+    "description": "Connect external agents and model providers for chat and delegated tasks.",
     "detail": "docs/DETAIL.md"
   }
 }

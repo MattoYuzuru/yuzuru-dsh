@@ -1,11 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M6.5 7.5L12 5l6 4-2.5 7.5-7.5 1.5-2.5-6.5z" opacity="0.55"/>
-  <path d="M12 5l-1 7 4.5 4.5M6.5 7.5L11 12l7-3" opacity="0.45"/>
-  <circle cx="12" cy="5" r="2.1" fill="currentColor" stroke="none"/>
-  <circle cx="6.5" cy="7.5" r="1.6" fill="currentColor" stroke="none"/>
-  <circle cx="18" cy="9" r="1.75" fill="currentColor" stroke="none"/>
-  <circle cx="11" cy="12" r="2.2" fill="currentColor" stroke="none"/>
-  <circle cx="5.5" cy="14" r="1.4" fill="currentColor" stroke="none"/>
-  <circle cx="15.5" cy="16.5" r="1.8" fill="currentColor" stroke="none"/>
-  <circle cx="8" cy="18" r="1.5" fill="currentColor" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Dots">
+  <defs>
+    <linearGradient id="proactivebots" x1="24" y1="13" x2="38" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(5 4.7) scale(.4)">
+    <path fill="url(#proactivebots)" fill-rule="evenodd" d="M3 20Q9 20 14 24Q16 17 22 12Q26 16 26 22C30 16 35 12 42 12C54 12 62 21 62 34C62 47 52 54 37 54C17 54 3 41 3 20ZM30 33a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0ZM45 33a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0Z"/>
+  </g>
 </svg>

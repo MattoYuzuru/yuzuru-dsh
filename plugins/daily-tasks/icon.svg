@@ -1,15 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Daily Plan">
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Daily Plan">
   <defs>
-    <linearGradient id="dp-bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#0ea5a4"/>
+    <linearGradient id="dailytasks" x1="13" y1="6" x2="21" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
     </linearGradient>
   </defs>
-  <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#dp-bg)"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M16 23.5l4.2 4.2 8.3-8.7" stroke="#ffffff" stroke-width="3.6"/>
-    <path d="M35 23.5h13" stroke="#ffffff" stroke-width="3.6" stroke-opacity="0.92"/>
-    <path d="M16 39.5l4.2 4.2 8.3-8.7" stroke="#a7f3d0" stroke-width="3.6"/>
-    <path d="M35 39.5h11" stroke="#dbeafe" stroke-width="3.6" stroke-opacity="0.88"/>
-  </g>
+  <path fill="url(#dailytasks)" fill-rule="evenodd" d="M7 15H29V24Q29 28 25 28H11Q7 28 7 24Z M12 21L16.3 25.3 24 18 22 16 16.3 21.4 14 19Z"/>
+  <path fill="url(#dailytasks)" d="M7 13V12Q7 8 11 8H25Q29 8 29 12V13Z"/>
+  <path stroke="#658EFF" stroke-width="3" stroke-linecap="round" d="M12.5 7v3m11-3v3"/>
 </svg>

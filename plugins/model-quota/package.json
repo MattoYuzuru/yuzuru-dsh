@@ -4,7 +4,9 @@
   "private": true,
   "description": "Provider-agnostic subscription and model quota indicator in the DeepSeek Harness composer input bar.",
   "type": "module",
+  "icon": "./icon.svg",
   "exports": {
+    "./package.json": "./package.json",
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",

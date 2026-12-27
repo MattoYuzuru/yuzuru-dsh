@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Sequential verification runner for all 12 non-DOTS plugins, E2E suites,
+ * Sequential verification runner for all 17 non-DOTS plugins, E2E suites,
  * repo/profile upgrade audit, and shared-primitive invariants in yuzuru-dsh.
  *
  * Usage:
@@ -21,6 +21,7 @@ const PLUGINS = [
   'accent-theme',
   'agent-factory',
   'agent-hub',
+  'boost', 'dynamic-workflows', 'mode-subagents', 'swarm', 'teamwork',
   'chat-ui',
   'daily-tasks',
   'mcp-router',
@@ -42,6 +43,8 @@ function runStep(label, cmd, args, cwd = REPO_ROOT) {
   }
 }
 
+runStep('tools: plugin presentation', 'python3', ['tools/check-presentation.py'])
+
 for (const name of PLUGINS) {
   const dir = join(REPO_ROOT, 'plugins', name)
   runStep(`${name}: check`, NPM, ['run', 'check'], dir)
@@ -50,7 +53,7 @@ for (const name of PLUGINS) {
 
 runStep('session-cost: e2e', process.execPath, ['--test', 'e2e.test.js'], join(REPO_ROOT, 'plugins', 'session-cost'))
 runStep('agent-hub: e2e', NPM, ['run', 'test:e2e'], join(REPO_ROOT, 'plugins', 'agent-hub'))
-runStep('tools: dsh-upgrade-audit', process.execPath, ['tools/dsh-upgrade-audit.mjs', INCLUDE_PROFILE ? '--all' : '--repo'])
+runStep('tools: dsh-upgrade-audit', process.execPath, ['tools/dsh-upgrade-audit.mjs', INCLUDE_PROFILE ? '--all' : '--repo', ...process.argv.slice(2).filter(arg => arg !== '--all')])
 runStep('tools: dsh-upgrade-audit.test', process.execPath, ['--test', 'tools/dsh-upgrade-audit.test.mjs'])
 runStep('tools: check-shared-primitives', process.execPath, ['tools/check-shared-primitives.mjs'])
 

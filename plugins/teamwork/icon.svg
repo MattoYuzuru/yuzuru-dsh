@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Teamwork">
+  <defs>
+    <linearGradient id="teamwork" x1="13" y1="6" x2="21" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#teamwork)" stroke-width="4" stroke-linecap="round">
+    <path d="M14.5 15.5 20 10a5.2 5.2 0 0 1 7.35 7.35L24.7 20"/>
+    <path d="M21.5 20.5 16 26a5.2 5.2 0 0 1-7.35-7.35L11.3 16"/>
+  </g>
+  <path d="m15 21 6-6" stroke="#405BDD" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

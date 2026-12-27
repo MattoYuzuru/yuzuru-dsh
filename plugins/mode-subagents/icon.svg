@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Subagents">
+  <defs>
+    <linearGradient id="modesubagents" x1="13" y1="6" x2="21" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#modesubagents)" d="M7 10Q7 7 10 7H18Q21 7 21 10V18Q21 21 18 21H10Q7 21 7 18Z"/>
+  <rect x="15" y="15" width="14" height="14" rx="3.5" fill="url(#modesubagents)" opacity=".88"/>
+  <path d="M15 21V18Q15 15 18 15H21V18Q21 21 18 21Z" fill="#344ED8"/>
+</svg>

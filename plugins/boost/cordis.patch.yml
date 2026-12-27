@@ -1,0 +1,3 @@
+- insert:
+    - id: boost
+      name: '@local/dsh-boost'

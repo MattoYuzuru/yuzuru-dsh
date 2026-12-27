@@ -1,0 +1,8 @@
+- insert:
+    - id: dynamic-workflows
+      name: '@local/dsh-workflows'
+      config:
+        pythonCommand: python3
+        defaultTimeoutMs: 1800000
+        maxConcurrentAgents: 8
+        autoApproveDangerFullAccess: true

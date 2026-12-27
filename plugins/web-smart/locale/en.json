@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Smart Web Research",
-    "description": "Free-first Google Grounding search with isolated capability cooldowns, non-blocking async L1/L2 caching, Readability + SPA + reading-order PDF cleaning, GitHub/ArXiv adapters, structured JSON/XML/LLM web_extract tool, and live-reloading standalone MCP server."
+    "description": "Search the web and inspect sources for research tasks."
   }
 }

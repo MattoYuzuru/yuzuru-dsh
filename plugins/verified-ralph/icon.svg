@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" role="img" aria-label="Verified Ralph">
+  <defs>
+    <linearGradient id="verifiedralph" x1="13" y1="6" x2="21" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7"/>
+      <stop offset=".54" stop-color="#658EFF"/>
+      <stop offset="1" stop-color="#405BDD"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#verifiedralph)" fill-rule="evenodd" d="M18 6 28 10V17Q28 25 18 30Q8 25 8 17V10Z M12 18L17 23 25 15 22.8 12.8 17 18.6 14.2 15.8Z"/>
+</svg>

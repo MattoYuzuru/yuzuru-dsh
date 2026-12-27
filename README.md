@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <img alt="Plugins" src="https://img.shields.io/badge/plugins-14-4D6BFE?style=flat-square&labelColor=0b1220">
-  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.3.x-7C96FF?style=flat-square&labelColor=0b1220">
+  <img alt="Plugins" src="https://img.shields.io/badge/plugins-19-4D6BFE?style=flat-square&labelColor=0b1220">
+  <img alt="DeepSeek Harness" src="https://img.shields.io/badge/DSH-0.3.x%20%2F%200.4.x-7C96FF?style=flat-square&labelColor=0b1220">
   <img alt="Node" src="https://img.shields.io/badge/Node-22%2B%20%2F%2024%2B-CBD5E1?style=flat-square&labelColor=0b1220">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square&labelColor=0b1220">
 </p>
@@ -29,46 +29,51 @@
 
 ## Plugins
 
-Every DSH bundle below targets `engines.dsh: ^0.3.0-rc.1` and was checked against DeepSeek Harness `0.3.0-rc.5`. Each plugin folder contains `README.md` (English) and `README.ru.md` (Russian).
+Check each package’s `engines.dsh` before installing. Each plugin includes English and Russian documentation.
 
 ### Visual UI and daily flow
 
 | Plugin | DSH | What it does |
 | --- | --- | --- |
-| [`chat-ui`](plugins/chat-ui) `0.3.3` | `0.3.x` | Rich blocks inside chat: editorial notes, sandboxed Mermaid, charts, interactive calculators, and A2UI forms. |
-| [`daily-tasks`](plugins/daily-tasks) `0.3.0` | `0.3.x` | Persistent daily checklist and planner with monthly history, Obsidian export, and `.ics` / Google / Outlook calendar links. |
-| [`session-notify`](plugins/session-notify) `0.4.1` | `0.3.x` | Completion and attention alerts with click-to-open navigation and bundled sounds (macOS helpers plus HTTP `<audio>` fallback for remote Web and other OSes). |
-| [`accent-theme`](plugins/accent-theme) `0.1.0` | `0.3.x` | Minimal web tweak that recolors sidebar session completion dots to the accent blue. |
+| <img src="plugins/chat-ui/icon.svg" width="22" alt=""> [Intelligent UI](plugins/chat-ui) `0.3.3` | `0.3.x` | Rich blocks inside chat: editorial notes, sandboxed Mermaid, charts, interactive calculators, and A2UI forms. |
+| <img src="plugins/daily-tasks/icon.svg" width="22" alt=""> [Daily Plan](plugins/daily-tasks) `0.3.0` | `0.3.x` | Persistent daily checklist and planner with monthly history, Obsidian export, and `.ics` / Google / Outlook calendar links. |
+| <img src="plugins/session-notify/icon.svg" width="22" alt=""> [Chat Notifications](plugins/session-notify) `0.4.1` | `0.3.x` | Completion and attention alerts with click-to-open navigation and bundled sounds (macOS helpers plus HTTP `<audio>` fallback for remote Web and other OSes). |
+| [Accent Completion Dot](plugins/accent-theme) `0.1.0` | `0.3.x` | Minimal web tweak that recolors sidebar session completion dots to the accent blue. |
 
 ### Cost and quotas
 
 | Plugin | DSH | What it does |
 | --- | --- | --- |
-| [`session-cost`](plugins/session-cost) `1.2.3` | `0.3.x` | Tracks token usage, prompt-cache savings, and estimated USD cost across a session and its subagent tree. |
-| [`model-quota`](plugins/model-quota) `0.5.3` | `0.3.x` | Live rate-limit windows, balances, and a budget indicator in the composer bar. Optional macOS helper source is included. |
+| <img src="plugins/session-cost/icon.svg" width="22" alt=""> [Session Cost](plugins/session-cost) `1.2.3` | `0.3.x` | Tracks token usage, prompt-cache savings, and estimated USD cost across a session and its subagent tree. |
+| <img src="plugins/model-quota/icon.svg" width="22" alt=""> [Model Quota](plugins/model-quota) `0.5.3` | `0.3.x` | Live rate-limit windows, balances, and a budget indicator in the composer bar. Optional macOS helper source is included. |
 
 ### Agents and workflows
 
 | Plugin | DSH | What it does |
 | --- | --- | --- |
-| [`agent-hub`](plugins/agent-hub) `0.3.7` | `0.3.x` | Connects ACP agents (Antigravity, Gemini CLI, OpenCode), Claude Code, Codex, OpenAI-compatible APIs, and CLI tools as orchestrators or subagents. |
-| [`agent-factory`](plugins/agent-factory) `0.8.0` | `0.3.x` | Multi-agent workflow graphs with Ralph Loop v2, blind critics, deterministic checks, isolated Git worktrees, live Studio UI, and an explicit MCP server allowlist. |
-| [`verified-ralph`](plugins/verified-ralph) `0.5.2` | `0.3.x` | Runs fresh implementer and read-only reviewer rounds in a Git worktree, gated by acceptance checks. |
+| <img src="plugins/agent-hub/icon.svg" width="22" alt=""> [Agent Hub](plugins/agent-hub) `0.3.7` | `0.3.x` | Connects ACP agents (Antigravity, Gemini CLI, OpenCode), Claude Code, Codex, OpenAI-compatible APIs, and CLI tools as orchestrators or subagents. |
+| <img src="plugins/agent-factory/icon.svg" width="22" alt=""> [Agent Factory](plugins/agent-factory) `0.8.0` | `0.3.x` | Multi-agent workflow graphs with Ralph Loop v2, blind critics, deterministic checks, isolated Git worktrees, live Studio UI, and an explicit MCP server allowlist. |
+| <img src="plugins/mode-subagents/icon.svg" width="22" alt=""> [Subagents](plugins/mode-subagents) `0.1.0` | `0.3.x / 0.4.x` | Delegate tasks to agents with separate contexts and optional Git worktrees. |
+| <img src="plugins/boost/icon.svg" width="22" alt=""> [Boost](plugins/boost) `0.1.0` | `0.3.x / 0.4.x` | Run a task with a worker, a critic and an independent final review. |
+| <img src="plugins/dynamic-workflows/icon.svg" width="22" alt=""> [Dynamic Workflows](plugins/dynamic-workflows) `0.1.0` | `0.3.x / 0.4.x` | Coordinate parallel and sequential agent tasks with approved Python scripts. |
+| <img src="plugins/swarm/icon.svg" width="22" alt=""> [Swarm](plugins/swarm) `0.4.0` | `0.3.x / 0.4.x` | Coordinate agents through shared channels and direct mentions. |
+| <img src="plugins/teamwork/icon.svg" width="22" alt=""> [Teamwork](plugins/teamwork) `0.4.0` | `0.3.x / 0.4.x` | Plan milestones, hand off work between agents and review each stage. |
+| <img src="plugins/verified-ralph/icon.svg" width="22" alt=""> [Verified Ralph](plugins/verified-ralph) `0.5.2` | `0.3.x` | Runs fresh implementer and read-only reviewer rounds in a Git worktree, gated by acceptance checks. |
 
 ### Research and proactive automation
 
 | Plugin | DSH | What it does |
 | --- | --- | --- |
-| [`web-smart`](plugins/web-smart) `0.3.2` | `0.3.x` | Hardened web search, fetch, and focused extraction with DNS-pinned SSRF protection, caching, document adapters, and a standalone MCP bridge. |
-| [`mcp-router`](plugins/mcp-router) `0.1.0` | `0.3.x` | Progressive meta-MCP gateway that collapses large tool schemas into three static tools with lazy pooling and scope guards. |
-| [`proactive-bots`](plugins/proactive-bots) `0.2.0` | `0.3.x` | Dots: proactive bots with DendrEM memory, an initiative governor, budget-aware routing, encrypted vault, and portable settings for browser, LMS, cloud, and MCP integrations. |
+| <img src="plugins/web-smart/icon.svg" width="22" alt=""> [Smart Web Research](plugins/web-smart) `0.3.2` | `0.3.x` | Hardened web search, fetch, and focused extraction with DNS-pinned SSRF protection, caching, document adapters, and a standalone MCP bridge. |
+| <img src="plugins/mcp-router/icon.svg" width="22" alt=""> [MCP Router](plugins/mcp-router) `0.1.0` | `0.3.x` | Progressive meta-MCP gateway that collapses large tool schemas into three static tools with lazy pooling and scope guards. |
+| <img src="plugins/proactive-bots/icon.svg" width="22" alt=""> [Dots](plugins/proactive-bots) `0.2.0` | `0.3.x` | Dots: proactive bots with DendrEM memory, an initiative governor, budget-aware routing, encrypted vault, and portable settings for browser, LMS, cloud, and MCP integrations. |
 
 ### Cloud and audio
 
 | Plugin | DSH | What it does |
 | --- | --- | --- |
 | [`dots-cloud`](plugins/dots-cloud) `1.0.0` | `service` | Self-hosted Node.js 24+ companion daemon for 24/7 Dots: cloud runner, bi-temporal sync, sealed vault, Telegram MCP, and optional Mac reverse-RPC bridge. Not a DSH Cordis bundle. |
-| [`voice-whisper`](plugins/voice-whisper) `0.7.1` | `0.3.x` | Local speech-to-text dictation with a self-learning dictionary and optional LLM cleanup. |
+| <img src="plugins/voice-whisper/icon.svg" width="22" alt=""> [Local Voice Dictation](plugins/voice-whisper) `0.7.1` | `0.3.x` | Local speech-to-text dictation with a self-learning dictionary and optional LLM cleanup. |
 
 ## Install
 
@@ -91,7 +96,7 @@ cd plugins/agent-factory
 npm run check && npm test
 ```
 
-Every non-DOTS plugin passes standalone `npm run check && npm test` out of the box without `npm ci` (`chat-ui` only requires `npm ci` when rebuilding vendor bundles via `npm run build`). Every DSH plugin declares its `engines.dsh` range in `package.json`, and repo-wide checks live in `tools/dsh-upgrade-audit.mjs` and `tools/check-shared-primitives.mjs`.
+Install test dependencies with `npm ci --prefix plugins/chat-ui`. Run `node tools/verify-all.mjs --target 0.3.0-rc.5` for the shared DSH baseline. Use `python3 tools/check-presentation.py` to check translations, resource exports and SVG artwork separately.
 
 ## Install and configure with an agent
 
