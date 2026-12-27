@@ -11975,6 +11975,160 @@ window.__ModuleLoader__.load({
           : null);
     }
 
+    // One foreground watcher per studio. No timer for each Dot, new chat row,
+    // desktop notification, focus steal, or sending task text to the worker.
+    const dotsAssignmentAlertCss = `
+      .dots-root .dots-alert-link { position:relative; }
+      .dots-root .dots-alert-link::after {
+        content:""; position:absolute; inset-inline-end:1px; inset-block-start:1px; width:7px; height:7px;
+        border:1px solid var(--dots-surface); border-radius:50%; background:var(--dots-accent);
+      }
+      .dots-root .dots-assignment-alert {
+        display:flex; flex:0 0 auto; align-items:center; gap:4px 8px; flex-wrap:wrap;
+        padding:6px 12px; font-size:12px; border-bottom:1px solid var(--dsw-alias-border-l1);
+        color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; min-width:0;
+      }
+      .dots-root .dots-assignment-alert > span { flex:1 1 190px; min-width:0; }
+      .dots-root .dots-assignment-alert > button { min-height:30px; white-space:normal; }
+      @container dots-main (max-width: 430px) {
+        .dots-root .dots-assignment-alert { padding-inline:8px; gap:3px; }
+        .dots-root .dots-assignment-alert > span { flex-basis:100%; }
+        .dots-root .dots-assignment-alert > button { padding-inline:6px; }
+      }
+    `;
+
+    function useDotsAssignmentAlert(store, snap, rootRef) {
+      const [notice, setNotice] = useState(null);
+      const [error, setError] = useState(false);
+      const [pending, setPending] = useState(false);
+      const ticket = useRef(null);
+      const request = useRef(0);
+      const open = useMemo(() => (snap.missions || []).filter(m => m.assignment?.activatedAt &&
+        !m.assignment.pauseUntil && !m.assignment.inFlight &&
+        ['active', 'waiting_approval', 'waiting_local_bridge', 'waiting_external', 'stalled'].includes(m.status)), [snap.missions]);
+      const enabled = Boolean(snap.loaded && open.length && !snap.globalPaused &&
+        snap.settings?.dotsEnabled !== false && !snap.newBotModalOpen && !snap.call?.active && snap.activeView !== 'today' &&
+        (['bot', 'settings'].includes(snap.activeView) || (snap.rightPanelOpen && snap.rightPanelMode === 'chats')));
+      const stamp = useMemo(() => JSON.stringify([store.generation, snap.initiativeRevision, snap.settings?.revision, snap.pausedBots,
+        snap.bots.map(b => [b.id, b.revision, b.status]), open.map(m => [m.id, m.revision])]),
+        [store.generation, snap.initiativeRevision, snap.settings?.revision, snap.pausedBots, snap.bots, open]);
+      const url = '/api/proactive-bots/autonomy';
+      const post = (item, action) => store.api(url, { method: 'POST', body: {
+        area: 'initiative', botId: item.botId, action, key: item.key, version: item.version,
+        revision: item.revision, missionId: item.missionId, receipt: item.receipt,
+      } });
+      useEffect(() => {
+        if (!enabled || !store.api || typeof document === 'undefined') {
+          setNotice(null);
+          return;
+        }
+        let stopped = false, timer, expire;
+        const visible = () => !document.hidden && rootRef.current?.getClientRects?.().length &&
+          !rootRef.current.querySelector('dialog[open]');
+        const update = async () => {
+          clearTimeout(timer);
+          const id = ++request.current;
+          const live = () => !stopped && id === request.current && !store.disposed && visible();
+          let poll = true;
+          try {
+            if (!live()) { setNotice(null); return; }
+            const suffix = ticket.current ? '&receipt=' + encodeURIComponent(ticket.current) : '';
+            const preview = await store.api(url + '?area=initiative&view=alerts' + suffix);
+            if (!live()) return;
+            poll = preview?.enabled === true;
+            let item = preview?.alert;
+            const mission = open.find(m => m.id === item?.missionId && m.botId === item?.botId && m.revision === item?.revision);
+            const bot = snap.bots.find(b => b.id === item?.botId);
+            if (!mission || bot?.status !== 'active' || bot.initiative?.enabled === false ||
+                bot.channels?.desktopUi === false || snap.pausedBots?.includes(bot.id)) {
+              ticket.current = null;
+              setNotice(null);
+              return;
+            }
+            if (!item.receipt) {
+              // Wait until the writer has finished composing in this chat.
+              const composing = rootRef.current.querySelector('.dots-composer-input')?.value?.trim();
+              if (snap.activeView === 'bot' && snap.selectedBotId === item.botId &&
+                  (composing || store.state.runningBotIds?.[item.botId])) return;
+              item = (await post(item, 'claim_alert'))?.alert;
+            }
+            if (!live() || !item?.receipt || !(item.expiresAt > Date.now())) return;
+            ticket.current = item.receipt;
+            setNotice({ item, stamp });
+            setError(false);
+            clearTimeout(expire);
+            expire = setTimeout(() => { ticket.current = null; setNotice(null); }, item.expiresAt - Date.now());
+          } catch {
+            if (!stopped && request.current === id) setNotice(null);
+          } finally {
+            if (!stopped && request.current === id && poll && !document.hidden) {
+              timer = setTimeout(update, 60_000 - (Date.now() % 60_000) + 10);
+            }
+          }
+        };
+        // Coalesce bursts of mission and preference changes. Cleanup also
+        // prevents a pending response from repopulating a reset studio.
+        timer = setTimeout(update, 250);
+        document.addEventListener('visibilitychange', update);
+        window.addEventListener('focus', update);
+        return () => {
+          stopped = true;
+          clearTimeout(timer);
+          clearTimeout(expire);
+          document.removeEventListener('visibilitychange', update);
+          window.removeEventListener('focus', update);
+        };
+      }, [store, enabled, stamp, snap.activeView, snap.selectedBotId]);
+
+      if (!enabled || !notice || stamp !== notice.stamp || !(notice.item.expiresAt > Date.now())) return null;
+      const item = notice.item;
+      const clear = () => { ticket.current = null; setNotice(null); };
+      const target = () => {
+        clear();
+        store.setActiveView('today', { view: 'assignment', id: item.missionId });
+      };
+      const change = async action => {
+        if (pending) return;
+        setPending(true);
+        setError(false);
+        try {
+          if (!(await post(item, action))?.saved) throw new Error();
+          if (ticket.current === item.receipt) {
+            clear();
+            store.setState(prev => ({ ...prev, initiativeRevision: (prev.initiativeRevision || 0) + 1 }));
+            rootRef.current?.querySelector('.dots-today-link')?.focus?.({ preventScroll: true });
+          }
+        } catch { if (ticket.current === item.receipt) setError(true); }
+        finally { setPending(false); }
+      };
+      return { item, pending, error, clear, target, change };
+    }
+
+    function DotsAssignmentAlert({ alert, onOpen, t }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const reason = {
+        approval: tr('A step needs approval.', 'Шаг ждёт подтверждения.'),
+        blocked: tr('An assignment needs your help.', 'Поручение остановилось. Проверьте последний шаг.'),
+        bridge: tr('Check the local connection.', 'Проверьте подключение к компьютеру.'),
+        cadence: tr('The steps won’t fit before the deadline.', 'Шаги не укладываются в срок.'),
+        tight: tr('Little time to spare between steps.', 'В расписании почти нет запаса времени.'),
+        review: tr('An assignment is ready to review.', 'Поручение готово к проверке.'),
+        overlap: tr('Check the order of upcoming assignments.', 'Проверьте порядок ближайших поручений.'),
+        deadline: tr('An assignment is due within six hours.', 'До срока поручения осталось не больше шести часов.'),
+      }[alert.item.reason];
+      return h('div', { className: 'dots-assignment-alert' },
+        h('span', { role: 'status' }, alert.error
+          ? tr('Could not save. Open the assignment to check.', 'Не удалось сохранить. Откройте поручение для проверки.') : reason),
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: alert.pending,
+          'aria-haspopup': 'dialog', onClick: onOpen }, tr('Open', 'Открыть')),
+        alert.item.canSnooze && h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: alert.pending,
+          title: tr('Snooze this alert for two hours', 'Отложить предупреждение на два часа'),
+          onClick: () => void alert.change('snooze_alert') }, tr('Snooze 2 h', 'Отложить на 2 ч')),
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost', disabled: alert.pending,
+          title: tr('Hide this suggestion until it changes', 'Скрыть подсказку до изменений'),
+          onClick: () => void alert.change('hide') }, tr('Hide', 'Скрыть')));
+    }
+
     const assignmentCss = `
       .dots-assignments, .dots-assignments .da-stack { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; overflow-wrap:anywhere; }
       .dots-assignments .da-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)); gap:10px; }
@@ -12845,8 +12999,8 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'dots-initiative' }, h('style', null, dotsInitiativeCss),
         h('strong', null, tr('Assignment suggestions', 'Подсказки по поручениям')),
         h('div', { className: 'dots-hint' }, tr(
-          'Choose how far ahead each Dot looks in Today. All enabled levels flag blocked work and schedules that cannot fit. No new permissions, runs or notifications.',
-          'Выберите, за сколько до срока показать подсказку в «Сегодня». На любом включённом уровне бот также отмечает препятствия и нехватку времени по расписанию. Права, запуски и уведомления не меняются.')),
+          'Choose how far ahead each Dot looks. Suggestions stay in Today and Assignments unless you also turn on alerts. No model calls or new permissions.',
+          'Выберите, за сколько до срока дать подсказку в «Сегодня» и «Поручениях». Предупреждения в чате включаются отдельно. Для подсказок и предупреждений не нужны модель и новые права.')),
         status,
         ...(data?.profiles || []).map(p => {
           const name = snap.bots?.find(b => b.id === p.botId)?.name || p.botId;
@@ -12862,7 +13016,15 @@ window.__ModuleLoader__.load({
                 'При изменении поручения бот сам подготовит план и список для проверки на этом устройстве. Ничего не отправит и не перенесёт.'))
               : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
                 ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
-                : tr('Also flags a tight schedule and coinciding deadlines.', 'Также показывает малый запас времени и совпадающие сроки.')) : null,
+                : tr('Also flags a tight schedule, coinciding deadlines and competing starts.', 'Также показывает малый запас времени, совпадающие сроки и близкие запуски.')) : null,
+            p.style !== 'off' && (p.alertsAvailable || p.alerts) && h('label', { className: 'di-row' },
+              h('input', { type: 'checkbox', checked: p.alerts, disabled: busy,
+                'aria-label': tr('Assignment alerts in Dots · ', 'Предупреждения в Dots · ') + name,
+                onChange: ev => void save(p, { action: 'set_alerts', enabled: ev.target.checked }) }),
+              tr('Warn me in Dots', 'Предупреждать в Dots')),
+            p.style !== 'off' && p.alertsAvailable && h('div', { className: 'dots-hint' }, tr(
+              'In this Dot’s chat or as a dot on Today. Only while Dots is visible, outside quiet hours. Up to two alerts per Dot and three in total per 24 h.',
+              'В чате бота или отметкой на «Сегодня», когда Dots открыт и виден. В тихие часы предупреждений нет. За сутки до двух от бота, до трёх от всех.')),
             p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
               type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
               onClick: () => void save(p, { action: 'restore' }) },
@@ -12883,11 +13045,17 @@ window.__ModuleLoader__.load({
           return tr(
             `With ${card.remaining} steps left and ${card.cadenceMinutes} min between steps, the last can start no earlier than ${last}. `,
             `Осталось шагов — ${card.remaining}. При интервале ${card.cadenceMinutes} мин последний начнётся не раньше ${last}. `)
+            + (card.nextCheckAt && card.startBeforeAt && card.remaining > 1
+              ? tr(`The next step must start before ${when(card.startBeforeAt)}. `,
+                `При таком интервале ближайший шаг нужно начать до ${when(card.startBeforeAt)}. `) : '')
             + (card.reason === 'cadence'
               ? tr('Check the schedule or start earlier.', 'Проверьте расписание или начните раньше.')
               : tr('There is less than one interval to spare.', 'В запасе меньше одного интервала.'));
         }
-        case 'overlap': return tr(`${card.concurrent} assignments share this deadline. Decide which goes first.`,
+        case 'overlap': return card.startConflict ? tr(
+          'Another assignment may start in the same 30-second check. This Dot can start only one at a time. Check the order.',
+          'Ближайшие запуски двух поручений могут совпасть. Раз в 30 секунд бот запускает не больше одного шага. Проверьте порядок.')
+          : tr(`${card.concurrent} assignments share this deadline. Decide which goes first.`,
           `Срок совпадает у ${card.concurrent} поручений. Решите, какое выполнить первым.`);
         default: return tr(`Check the next step before the deadline. ${card.remaining} remaining.`,
           `Проверьте следующий шаг до срока. Осталось шагов — ${card.remaining}.`);
@@ -16823,7 +16991,7 @@ function DotsPerformanceSettings({ store, t }) {
       const { title, zone, time, bots, pending, running, active, review, next, changes } = dotsTodayData(snap, t, now);
       const [shown, setShown] = useState(4);
       const [createRequest, setCreateRequest] = useState(0);
-      const [focusRequest, setFocus] = useState(null);
+      const [focusRequest, setFocus] = useState(snap.dotsTodayFocus?.view === 'assignment' ? snap.dotsTodayFocus : null);
       const assignments = useRef(null);
       const fromChat = snap.dotsTodayFocus?.view === 'try';
       const [guide, setGuide] = useState(fromChat);
@@ -18550,17 +18718,17 @@ function DotsPerformanceSettings({ store, t }) {
       if (select) next.click();
     }
 
-    function BotChatCanvas({ bot, store, snap, t }) {
+    function BotChatCanvas({ bot, store, snap, t, alert = null }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
       const isTransfer = text => typeof text === 'string' &&
         /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
       const [assignments, setAssignments] = useState(null);
-      const openAssignments = (command = null) => {
+      const openAssignments = (command = null, focusMissionId = null) => {
         if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
         setMoreOpen(false);
         setSwitcherOpen(false);
-        setAssignments(prev => prev || { botId: bot.id, command });
+        setAssignments(prev => prev || { botId: bot.id, command, focusMissionId });
       };
       const openTransfer = (text = '') => {
         setMoreOpen(false);
@@ -18659,6 +18827,8 @@ function DotsPerformanceSettings({ store, t }) {
       const displayName = bot.name || (isPrime ? 'Prime' : bot.id);
       const isPaused = snap.globalPaused || bot.status === 'paused' || snap.pausedBots.includes(bot.id);
       const isRunning = Boolean(snap.runningBotIds[bot.id]);
+      const todayLabel = alert ? dotsText(t, 'Today · open flagged assignment', 'Сегодня · открыть поручение с предупреждением')
+        : dotsText(t, 'Today', 'Сегодня');
       const activity = snap.botActivityByBot[bot.id] ?? null;
       const activeLaneGroup = snap.activeLanesByBot?.[bot.id] ?? null;
       const hasActiveLanes = dotsLiveGroup(activeLaneGroup);
@@ -19353,7 +19523,8 @@ function DotsPerformanceSettings({ store, t }) {
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
-        assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id, chat: {
+        assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id,
+          focusMissionId: assignments.focusMissionId, chat: {
           command: assignments.command,
           onCreated: () => {
             if (assignments.command && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
@@ -19363,7 +19534,8 @@ function DotsPerformanceSettings({ store, t }) {
           },
           onClose: () => {
             setAssignments(null);
-            const target = assignments.command ? inputRef.current : moreRef.current?.querySelector('button');
+            const target = assignments.focusMissionId ? canvasRef.current?.querySelector('.dots-today-link')
+              : assignments.command ? inputRef.current : moreRef.current?.querySelector('button');
             queueMicrotask(() => target?.focus?.());
           },
         } }) : null,
@@ -19390,9 +19562,9 @@ function DotsPerformanceSettings({ store, t }) {
         // Slim Minimalist 52px Chat Top Bar
         h('header', { className: 'dots-chat-topbar' },
           h('div', { className: 'dots-chat-topbar-left' },
-            h('button', { type: 'button', className: 'dots-today-link',
-              title: dotsText(t, 'Today', 'Сегодня'), 'aria-label': dotsText(t, 'Today', 'Сегодня'),
-              onClick: () => store.setActiveView('today') },
+            h('button', { type: 'button', className: 'dots-today-link' + (alert ? ' dots-alert-link' : ''),
+              title: todayLabel, 'aria-label': todayLabel,
+              onClick: alert?.target || (() => store.setActiveView('today')) },
               h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
                 strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
                 h('rect', { x: 3, y: 5, width: 18, height: 16, rx: 4 }),
@@ -19509,6 +19681,13 @@ function DotsPerformanceSettings({ store, t }) {
               'data-dots-open': 'panel',
               onClick: () => store.toggleRightPanel(),
             }, h(SmallIcon, { kind: 'sidebar-right', size: 16 })))),
+
+        alert?.item.botId === bot.id && !isPaused && !assignments && !transfer && !isRunning &&
+          !promptText.trim() && !stagedAttachments.length && !uploadingCount && dictState.phase === 'idle'
+          ? h(DotsAssignmentAlert, { alert, t, onOpen: () => {
+            openAssignments(null, alert.item.missionId);
+            alert.clear();
+          } }) : null,
 
         // Optional Telegram-style Pinned Message Strip (1 per bot, quick return)
         pinnedMessageId
@@ -24594,7 +24773,7 @@ function DotsPerformanceSettings({ store, t }) {
     // Layout: Main Chat Canvas (left) + Resizable, Collapsible Right Panel
     // -------------------------------------------------------------------------
 
-    function RightChatsListPane({ store, snap, t }) {
+    function RightChatsListPane({ store, snap, t, alert = null }) {
       const [query, setQuery] = useState('');
 
       const allBots = useMemo(
@@ -24671,7 +24850,9 @@ function DotsPerformanceSettings({ store, t }) {
         h('nav', { className: 'dots-quick-nav', 'aria-label': t('panel.chatsTitle') },
           h('button', {
             type: 'button', 'aria-current': snap.activeView === 'today' ? 'page' : undefined,
-            onClick: () => store.setActiveView('today'),
+            className: alert ? 'dots-alert-link' : undefined,
+            'aria-label': alert ? dotsText(t, 'Today · open flagged assignment', 'Сегодня · открыть поручение с предупреждением') : undefined,
+            onClick: alert?.target || (() => store.setActiveView('today')),
           }, h(SmallIcon, { kind: 'compass', size: 15 }), t('panel.activityToday'),
             pendingApprovalsCount > 0 && h('span', { className: 'dots-folder-badge' }, String(pendingApprovalsCount))),
           h('button', {
@@ -24819,6 +25000,7 @@ function DotsPerformanceSettings({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
       const rootRef = useRef(null);
+      const alert = typeof useDotsAssignmentAlert === 'function' ? useDotsAssignmentAlert(store, snap, rootRef) : null;
       const stopDragging = useRef(null);
       // The DSH workspace can be narrow even on a wide monitor. Let the
       // conversation keep the full width and open navigation as a drawer.
@@ -24946,14 +25128,15 @@ function DotsPerformanceSettings({ store, t }) {
               h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
           !activeBot && h(FirstMeetOnboarding, { key: store.generation, store, snap, t }),
 
-          view === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          view === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t, alert }) : null,
           view === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
           view === 'settings' ? h(Fragment, null,
             h(GlobalViewTopbar, {
               store, snap, t, title: t('settings.title'),
               actions: activeBot && h('button', {
-                type: 'button', className: 'dots-bare-icon', title: t('panel.activityToday'),
-                'aria-label': t('panel.activityToday'), onClick: () => store.setActiveView('today'),
+                type: 'button', className: 'dots-bare-icon' + (alert ? ' dots-alert-link' : ''), title: t('panel.activityToday'),
+                'aria-label': alert ? dotsText(t, 'Today · open flagged assignment', 'Сегодня · открыть поручение с предупреждением') : t('panel.activityToday'),
+                onClick: alert?.target || (() => store.setActiveView('today')),
               }, h(SmallIcon, { kind: 'compass', size: 17 })),
             }),
             h('div', { className: 'dots-main-scroll dots-preferences-scroll' },
@@ -24964,6 +25147,7 @@ function DotsPerformanceSettings({ store, t }) {
           view === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
           view === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
+        alert && h('style', null, dotsAssignmentAlertCss),
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
         drawer
           ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'), tabIndex: -1,
@@ -24991,7 +25175,7 @@ function DotsPerformanceSettings({ store, t }) {
                 ? h(RightCallDetailPane, { callId: snap.activeCallDetailId, store, snap, t })
                 : (snap.rightPanelMode === 'profile' && activeBot
                     ? h(RightBotProfilePane, { bot: activeBot, store, snap, t })
-                    : h(RightChatsListPane, { store, snap, t })))
+                    : h(RightChatsListPane, { store, snap, t, alert })))
           : null,
 
         snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null,
