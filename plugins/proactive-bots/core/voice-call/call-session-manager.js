@@ -38,6 +38,7 @@ import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
 import { OPENAI_SPEECH_ENGINE } from './tts/openai-speech.js';
 import { TtsRouter } from './tts/tts-router.js';
+import { callSpeechText } from './tts/speech-text.js';
 import { voiceSelection } from './tts/selection.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { answerWindow, stopWindow, windowControl } from './window-session.js';
@@ -869,7 +870,7 @@ export class CallSessionManager {
     const reqSpeed = session.ttsConfig?.preferredSpeed ?? undefined;
 
     const chunks = session.ttsRouter.synthesizeClause({
-      text,
+      text: callSpeechText(text, clauseLanguage, clauseIndex, isFinal),
       engineId: reqEngineId,
       ...(reqEngineId === OPENAI_SPEECH_ENGINE ? {
         authorizeRealtime: () => this._realtimeAllowed(session, turnId, epoch),

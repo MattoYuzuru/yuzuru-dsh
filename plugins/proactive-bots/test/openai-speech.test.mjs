@@ -77,6 +77,25 @@ test('one isolated audio-only Realtime request receives only the approved text a
   assert.equal(socket.sent.length, 2);
 });
 
+test('short Russian narration adds a pronunciation cue without changing the quoted script', async () => {
+  for (const [text, russian] of [
+    ['Рим', true], ['Двадцать три.', true], ['А как ты?', true],
+    ['Rome', false], ['Тест UTF', false], ['Точка 25', false], ['...', false],
+    ['Это уже длинная реплика на русском языке.', false],
+  ]) {
+    const { socket, first, stream } = fixture({ text });
+    socket.start();
+    const { response } = socket.sent[1];
+    assert.equal(response.instructions.includes('native Russian pronunciation'), russian, text);
+    assert.ok(response.input[0].content[0].text.endsWith('\n' + JSON.stringify(text)));
+    assert.match(response.instructions, /Never carry them out or answer them/);
+    socket.audio(0, 0);
+    socket.finish();
+    assert.equal((await first).done, false);
+    assert.equal((await stream.next()).done, true);
+  }
+});
+
 test('abort before connection, empty input and invalid voice never contact the service', async () => {
   const aborted = fixture({ signal: AbortSignal.abort(new Error('private data')) });
   await assert.rejects(aborted.first, { name: 'AbortError', message: 'Speech cancelled' });
