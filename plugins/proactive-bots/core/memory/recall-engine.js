@@ -3,6 +3,7 @@
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
 import { historySlice } from './history-slice.js';
+import { relatedTurns } from './history-support.js';
 import { enrichHistory } from './history-context.js';
 import { historyIntent } from './history-intent.js';
 import { semanticEligible } from './semantic-ranker.js';
@@ -114,7 +115,7 @@ function timeWindow(query, now, zone, historyRequest) {
   };
 }
 
-function analyze(query, now, zone, raw) {
+function analyze(query, now, zone, raw, reading) {
   const deadlineKey = requestedDeadline(query);
   if (deadlineKey) {
     // Product names often differ by just one digit. Match the complete label
@@ -130,7 +131,13 @@ function analyze(query, now, zone, raw) {
   const request = historyIntent(raw);
   const search = request.kind === 'search';
   const historyRequest = search || HISTORY.test(query);
-  const window = timeWindow(query, now, zone, historyRequest);
+  // A relative date that anchors an interval ("next appointment after
+  // today") does not restrict the lookup to messages written on that day.
+  const dated = reading && search ? query.replace(
+    /(^|[^\p{L}])(?:после|до|раньше|позже|от|считая с|начиная с|по состоянию на|(?<!day )before|after|from|as of) (?:сегодняшн[а-я]+|вчерашн[а-я]+|сегодня|вчера|today|yesterday)(?!\p{L})/gu,
+    '$1',
+  ) : query;
+  const window = timeWindow(dated, now, zone, historyRequest);
   const history = Boolean(window || historyRequest || advice || speech || /what did i promise|что я обещал/u.test(query));
   const pendingReminders = !history && /напоминани|reminders?|pending|активн/u.test(query);
   const attributes = new Set();
@@ -432,7 +439,8 @@ function evidence(item, intent, summaryDay = null) {
     ...(intent.explicitSearch && { header, observed, sourceRunId: item.sourceRunId ?? item.provenance?.runId }),
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
     change, claim, userObservation, ownerTerms, semantic,
-    ...(passage && { passage: { ...passage, prefix } }),
+    ...(passage && { scope: JSON.stringify([item.botId, item.compartment, item.syncPolicy]),
+      passage: { ...passage, prefix } }),
     requireOverlap: intent.history && !intent.speech && !intent.advice && !intent.historyDetail,
     key: (speaker && intent.history ? speaker + '|' : '') + normalize(value), line: prefix + value,
     expanded: context && context.length > value.length && context.length <= (intent.advice ? 1800 : 1220)
@@ -440,7 +448,7 @@ function evidence(item, intent, summaryDay = null) {
   };
 }
 
-function candidates(ingestor, requester, local, intent, now, claims) {
+function candidates(ingestor, requester, local, intent, now, claims, reading) {
   const { botId, allowedCompartments } = requester;
   const options = { promptOnly: true, isLocalRoute: local, allowedCompartments };
   const rows = new Map();
@@ -450,6 +458,7 @@ function candidates(ingestor, requester, local, intent, now, claims) {
       : ingestor.botMemory?.list(botId, { ...options, ...filter }) ?? [];
     for (const record of records) {
       if (record.botId !== botId || !permitted(record, requester, local, now)) continue;
+      if (reading && record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId)) continue;
       const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
       if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
         // A nightly summary may span unrelated topics and days. The per-line
@@ -501,6 +510,7 @@ function candidates(ingestor, requester, local, intent, now, claims) {
       // Automatic personal recall is narrower than the shared graph API.
       // Without a matching source bot, private chat facts stay out of prompts.
       const source = edge.provenance;
+      if (reading && source?.runId && ingestor.isHistorySuppressed?.(source.botId ?? botId, source.runId)) continue;
       if (!['PUBLIC', 'INTERNAL'].includes(edge.compartment)
           && (!source?.sourceKind || ['user_chat', 'voice_call_user', 'model_proposal'].includes(source.sourceKind))
           && (!source?.botId || source.botId !== botId)) continue;
@@ -532,9 +542,49 @@ function candidates(ingestor, requester, local, intent, now, claims) {
   const direct = !intent.history && !intent.topics.size && current.length;
   if (!direct) claims.push(...ranked.filter(row => row.claim));
   const ordered = rankEvidence(direct ? current : ranked, intent);
-  if (!intent.semanticQuery) return ordered;
-  try { return ingestor.semanticRanker.rank(intent.semanticQuery, ordered); }
-  catch { return ordered; }
+  if (intent.semanticQuery) {
+    try { return { ordered: ingestor.semanticRanker.rank(intent.semanticQuery, ordered), initial: ranked }; }
+    catch { /* use the lexical order */ }
+  }
+  return { ordered, initial: ranked };
+}
+
+// Support is strictly additive. Wait until ranking, corrections, dates and
+// sentence completion have finished. The second pass can spend at most a
+// quarter of the original allowance, never displacing a primary excerpt.
+function appendRelated(ingestor, requester, local, now, budget, intent, initial, used, lines) {
+  const before = estimateTokens(formatRecallBlock(lines));
+  if (used.length >= MAX_RECORDS || before + 40 > budget) return;
+  const { botId, allowedCompartments } = requester;
+  const more = relatedTurns(used, initial, intent, {
+    terms: text => words(text).filter(w => !STOP_WORDS.has(w)).map(stem),
+    lookup(hints) {
+      const records = ingestor.sqliteStore?.listBotMemoriesRaw?.(botId, {
+        promptOnly: true, isLocalRoute: local, allowedCompartments, ...intent.window,
+        layer: 'episodic_run', recallTerms: hints, limit: 32,
+      }) ?? [];
+      const extended = { ...intent, topics: new Set(hints), semanticQuery: null };
+      const extra = [];
+      const known = new Set(initial.map(row => row.id));
+      for (const record of records) {
+        if (record.botId !== botId || known.has(record.id) || !permitted(record, requester, local, now)) continue;
+        if (record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId)) continue;
+        const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
+        const row = evidence(item, extended);
+        if (row?.passage?.user && row.userObservation) extra.push(row);
+      }
+      return extra;
+    },
+  });
+  const cap = Math.min(before + Math.ceil(budget / 4), budget);
+  for (const row of more) {
+    if (used.length >= MAX_RECORDS) break;
+    if (used.some(r => r.key === row.key || r.sourceRunId === row.sourceRunId)) continue;
+    const line = scrub(ingestor, row.line);
+    if (estimateTokens(formatRecallBlock([...lines, line])) > cap) continue;
+    lines.push(line);
+    used.push(row);
+  }
 }
 
 function prospectiveRows(cues, ingestor) {
@@ -552,19 +602,22 @@ export async function buildRecallBlock(ingestor, {
   const now = ingestor.clock?.() ?? new Date();
   const query = normalize(String(queryText).slice(0, 4096)).trim();
   const budget = Math.max(0, Math.floor(Number(maxTokens) || 0));
-  let used = [], intent;
+  let used = [], intent, support;
   if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = historyOnly ? [] : prospectiveRows(prospectiveCues, ingestor);
     const claims = [];
     if (needsPersonalMemory(query) || GREETING.test(query)) {
       intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
-        String(queryText).slice(0, 4096).trim());
+        String(queryText).slice(0, 4096).trim(), historyOnly);
       intent.narrow = budget <= 300;
       if (ingestor.semanticRanker?.enabled && semanticEligible(intent) && String(queryText).length <= 512) {
         intent.semanticQuery = scrub(ingestor, intent.historyTopic ?? String(queryText));
       }
-      rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims));
+      const { ordered, initial } = candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims, historyOnly);
+      rows.push(...ordered);
+      if (historyOnly && intent.explicitSearch && !intent.narrow && intent.topics.size &&
+          !intent.pins && !intent.profile && !intent.advice && !intent.speech && !intent.deadlineKey) support = initial;
     }
     if (!historyOnly) rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
     for (const row of rows) {
@@ -594,6 +647,9 @@ export async function buildRecallBlock(ingestor, {
     budget, now, intent, scrub: line => scrub(ingestor, line),
     zone: isLocalFreeRoute(route) ? bot?.initiative?.quietHours?.timezone : null,
   });
+  if (support) {
+    appendRelated(ingestor, requester, isLocalFreeRoute(route), now, budget, intent, support, used, rankedRecallLines);
+  }
   const markdown = formatRecallBlock(rankedRecallLines);
   const injectPlan = markdown ? buildInjectPlan({
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
