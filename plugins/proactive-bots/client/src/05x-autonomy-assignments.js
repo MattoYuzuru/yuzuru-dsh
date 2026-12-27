@@ -170,6 +170,16 @@
       const fromChat = chat && !original;
       const deadlineInput = useRef(null);
       const commitment = initial?.commitment;
+      const [manualDate, setManualDate] = useState(false);
+      const day = fromChat && !manualDate && dotsCommitmentDayField(initial, form, zone);
+      const enterTime = ev => {
+        if (!day || busy || conflict) return;
+        const time = ev.target.value;
+        set(prev => {
+          if (prev !== form || day !== dotsCommitmentDayField(initial, prev, zone)) return { ...prev };
+          return { ...prev, deadline: time ? day + 'T' + time : '' };
+        });
+      };
       const preview = () => commitment ? dotsCommitmentDeadline(initial, form, zone) : dotsAssignmentDeadline(form, zone);
       const offer = fromChat && preview();
       const fillDeadline = () => {
@@ -255,18 +265,26 @@
           { rows: 2, maxLength: 1000 }, 'textarea'),
         h('div', { className: 'da-fields' },
           field(tr('Start · blank for now', 'Начало · можно сразу'), 'start', { type: 'datetime-local' }),
-          field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local', ref: deadlineInput })),
+          day ? field(tr('Deadline time (optional)', 'К какому времени (необязательно)'), 'deadline', {
+            type: 'time', value: form.deadline.slice(11), ref: deadlineInput, onChange: enterTime,
+            title: dotsCommitmentDate(commitment, t) + ' · ' + zone,
+          }) : field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local', ref: deadlineInput })),
+        day && h('div', { className: 'da-row' },
+          h('span', { className: 'dots-hint', role: 'status' },
+            tr('Check the day · ', 'Сверьте день · ') + dotsCommitmentDate(commitment, t),
+            !form.deadline && h('div', null, tr('No time was given. Enter just the time or leave the deadline blank.',
+              'Время не указано. Введите только время или оставьте срок пустым.'))),
+          dotsAssignmentButton(tr('Change date', 'Изменить дату'), () => {
+            setManualDate(true);
+            deadlineInput.current?.focus();
+          }, busy || conflict)),
         dateError ? h('div', { role: 'alert' }, invalidTime
           ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
         dotsAssignmentZoneNotice(t, zone, currentZone),
-        commitment && !commitment.instant && form.objective === initial.objective && form.excerpt === initial.excerpt &&
-          !form.deadline && h('div', { className: 'dots-hint' },
-            tr('Check the day · ', 'Сверьте день · ') + dotsCommitmentDate(commitment, t) + '. ' +
-            tr('No time was given. Enter the deadline yourself.', 'Время не указано. Введите срок вручную.')),
         h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
-          fromChat && (offer
+          fromChat && !day && (offer
             ? tr(' · The suggestion only fills the deadline field.', ' · Подсказка заполнит только поле срока.')
             : !form.deadline && !form.excerpt && /(?:к завтрашнему дню|до завтра|by tomorrow)[.!]?\s*$/iu.test(form.objective)
             ? tr(' · Set dates here. For a suggestion, include a time in the goal, e.g. “by tomorrow 5pm”.',

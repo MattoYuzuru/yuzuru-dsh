@@ -104,6 +104,9 @@
               : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
                 ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
                 : tr('Also flags a tight schedule, coinciding deadlines and competing starts.', 'Также показывает малый запас времени, совпадающие сроки и близкие запуски.')) : null,
+            p.commitmentNeedsStyle && h('div', { className: 'dots-hint' }, tr(
+              'To get drafts for promises, select “Anticipate” or “Prepare a plan”, then turn on the checkbox below.',
+              'Для черновиков по обещаниям выберите «Предвидеть» или «Подготовить план». Затем включите флажок, который появится ниже.')),
             (p.commitmentsAvailable || p.commitments) && h('label', { className: 'di-row' },
               h('input', { type: 'checkbox', checked: p.commitments, disabled: busy,
                 'aria-label': tr('Offer a draft for my promises · ', 'Предлагать черновик по моим обещаниям · ') + name,

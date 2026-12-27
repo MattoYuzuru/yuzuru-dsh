@@ -327,6 +327,7 @@ export function createInitiative(services = {}, overrides = {}) {
       }
       profiles.push({ botId: bot.id, style: pref.style, suggested: soulStyles.get(bot.id),
         commitments: pref.commitmentsSince != null, commitmentsAvailable: commitmentAvailable(bot, pref.style),
+        commitmentNeedsStyle: !canOfferDraft(pref.style) && commitmentAvailable(bot, 'assertive'),
         alerts: pref.alerts, alertsAvailable: ledger.available, version: pref.version, suspended, hiddenCount: pref.hidden.length });
       for (const card of cards.slice(0, MAX_VISIBLE)) {
         if (pref.style === 'prepare') {

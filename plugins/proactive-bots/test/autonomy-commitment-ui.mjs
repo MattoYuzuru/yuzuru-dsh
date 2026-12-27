@@ -106,6 +106,7 @@ try {
   const select = () => one('.dots-initiative select');
   await wait(select, 'assignment profiles');
   assert.equal(select().value, 'off');
+  assert.match(d.body.textContent, /Для черновиков по обещаниям выберите/);
   flushSync(() => { select().value = 'assertive'; select().dispatchEvent(new w.Event('change', { bubbles: true })); });
   const control = () => one('.dots-initiative input[aria-label^="Предлагать черновик"]');
   await wait(control, 'commitment toggle');
@@ -144,8 +145,19 @@ try {
   click(offer());
   await wait(() => field('Цель и ограничения'), 'draft');
   assert.equal(field('Цель и ограничения').value, 'Подготовить отчёт до завтра');
-  assert.equal(field('Срок (необязательно)').value, '');
+  const timeOnly = () => field('К какому времени (необязательно)');
+  assert.equal(timeOnly().value, '');
+  assert.equal(timeOnly().type, 'time');
   assert.match(dialog().textContent, /Сверьте день.*Время не указано/);
+  assert.doesNotMatch(dialog().textContent, /г\.\./);
+  type(timeOnly(), '16:43');
+  assert.equal(timeOnly().value, '16:43');
+  type(timeOnly(), '');
+  assert.equal(timeOnly().value, '');
+  type(timeOnly(), '17:38');
+  click('Изменить дату');
+  const tomorrow = new Date(Date.now() + 86400000 + (5 * 60 + 45) * 60000).toISOString().slice(0, 10);
+  assert.equal(field('Срок (необязательно)').value, tomorrow + 'T17:38');
   click('Закрыть');
   click('Закрыть без сохранения');
   assert.deepEqual(await repository.listMissions(), []);

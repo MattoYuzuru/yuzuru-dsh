@@ -87,6 +87,18 @@
         year: 'numeric', timeZone: 'UTC' }).format(Date.parse(offer.date + 'T00:00Z'));
     }
 
+    // A user supplies the time of day. A bare date never becomes a deadline
+    // on its own. Leave an existing explicit date untouched after any edits.
+    function dotsCommitmentDayField(initial, form, zone, now = Date.now()) {
+      const offer = initial?.commitment;
+      if (!offer || offer.instant || !offer.date || form.objective !== initial.objective ||
+          form.excerpt !== initial.excerpt || !dotsAssignmentDueContext(offer.task, form)) return null;
+      const date = offer.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < dotsCivilMinute(now, zone).slice(0, 10) ||
+          (form.deadline && !form.deadline.startsWith(date + 'T'))) return null;
+      return date;
+    }
+
     function dotsCommitmentDeadline(initial, form, zone) {
       const offer = initial?.commitment;
       if (!offer?.instant || form.objective !== initial.objective || form.excerpt !== initial.excerpt ||

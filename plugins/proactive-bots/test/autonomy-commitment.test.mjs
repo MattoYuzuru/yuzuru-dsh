@@ -315,6 +315,7 @@ test('restart preserves the opt-in boundary and local-only bots cannot enable it
   await f.enable(false);
   await f.repository.patchBot(f.botId, bot => ({ ...bot, locality: 'LocalBound' }));
   assert.equal((await f.profile()).commitmentsAvailable, false);
+  assert.equal((await f.profile()).commitmentNeedsStyle, false);
   await assert.rejects(f.enable(), { status: 403 });
 });
 
