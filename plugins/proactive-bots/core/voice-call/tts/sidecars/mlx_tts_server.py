@@ -249,6 +249,54 @@ def load_model(req: dict):
     }
 
 
+def _without_qwen_lead(chunks):
+    """Remove only quiet pre-roll before the first voiced Qwen sample.
+
+    Preserve 80 ms (including across packets) for unvoiced consonants. Never
+    gate pauses, trailing sounds or the first packet of an already active
+    stream. If no clear onset appears within a second, pass quiet audio
+    through intact. The bound also limits time-to-first-byte on soft clips.
+    """
+    chunks = iter(chunks)
+    prefix = b""
+    keep = TARGET_SAMPLE_RATE * 80 // 1000
+    limit = TARGET_SAMPLE_RATE * 2
+    for pcm in chunks:
+        if not pcm:
+            continue
+        start = None
+        # The decoder can have a near-constant DC offset during pre-roll.
+        # Look for a 5 ms sample range of 110 units or any peak >= 240
+        # (-42.7 dBFS), not a quiet constant level. Work on little-endian
+        # PCM; this sidecar is also tested without NumPy.
+        low, high = 32767, -32768
+        for index, (level,) in enumerate(struct.iter_unpack("<h", pcm)):
+            if level < low:
+                low = level
+            if level > high:
+                high = level
+            if high - low >= 110 or abs(level) >= 240:
+                start = index - index % 120
+                break
+            if index % 120 == 119:
+                low, high = 32767, -32768
+        if start is not None:
+            begin = max(0, len(prefix) + 2 * (start - keep))
+            yield (prefix + pcm)[begin:]
+            yield from chunks
+            return
+        prefix += pcm
+        if len(prefix) >= limit:
+            if any(prefix):
+                yield prefix
+                yield from chunks
+                return
+            # Retain only the safety margin of true digital silence.
+            prefix = prefix[-keep * 2:]
+    if any(prefix):
+        yield prefix
+
+
 def iter_synthesize_pcm16(req: dict):
     """Yield 24 kHz mono PCM16 byte chunks for low-latency HTTP streaming."""
     text = str(req.get("text") or "").strip()
@@ -314,13 +362,16 @@ def iter_synthesize_pcm16(req: dict):
             if is_qwen3 and _supports_param(model.generate, "streaming_interval"):
                 kwargs["streaming_interval"] = 0.5
 
-            gen = model.generate(**kwargs)
-            for item in gen:
-                audio = getattr(item, "audio", item)
-                sr = int(getattr(item, "sample_rate", model_sr) or model_sr)
-                pcm = _to_pcm16_bytes(audio, src_sr=sr, dst_sr=TARGET_SAMPLE_RATE)
-                if pcm:
-                    yield pcm
+            def pcm_stream():
+                for item in model.generate(**kwargs):
+                    audio = getattr(item, "audio", item)
+                    sr = int(getattr(item, "sample_rate", model_sr) or model_sr)
+                    pcm = _to_pcm16_bytes(audio, src_sr=sr, dst_sr=TARGET_SAMPLE_RATE)
+                    if pcm:
+                        yield pcm
+
+            stream = pcm_stream()
+            yield from (_without_qwen_lead(stream) if is_qwen3 else stream)
         elif backend == "silero-v5":
             speaker = voice if voice in {"aidar", "baya", "kseniya", "xenia", "eugene"} else "xenia"
             audio = model.apply_tts(
