@@ -6764,6 +6764,7 @@ window.__ModuleLoader__.load({
         this.toastTimer = null;
         this._dictationRetryTimers = [];
         this._attachmentQueues = new Map();
+        this._memoryReads = new Map();
         this.surfaceDrafts = new DotsSurfaceDrafts();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
@@ -6984,6 +6985,7 @@ window.__ModuleLoader__.load({
 
       dispose() {
         this.disposed = true;
+        this._memoryReads.clear();
         this.surfaceDrafts.clear();
         clearTimeout(this.toastTimer);
         for (const tid of this._dictationRetryTimers ?? []) clearTimeout(tid);
@@ -7670,6 +7672,7 @@ window.__ModuleLoader__.load({
         if (type === 'bot.created' || type === 'bot.updated') {
           const bot = payload.bot ?? payload.manifest ?? payload;
           if (bot?.id) {
+            if (bot.revision < this.state.botDetailsById[bot.id]?.manifest?.revision) return;
             this.setState(prev => ({
               ...prev,
               bots: sortBotsPrimeFirst(upsertById(prev.bots, bot)),
@@ -8673,6 +8676,7 @@ window.__ModuleLoader__.load({
           const data = await this.api(`${API.BOTS}?botId=${encodeURIComponent(botId)}`);
           if (!data || this.disposed) return null;
           this.setState((prev) => {
+            if (data.manifest?.revision < prev.botDetailsById[botId]?.manifest?.revision) return prev;
             const incomingMsgs = Array.isArray(data.chatMessages) ? data.chatMessages : null;
             let mergedMsgs = prev.chatMessagesByBot[botId];
             if (incomingMsgs) {
@@ -9410,7 +9414,9 @@ window.__ModuleLoader__.load({
             approvals: upsertById(prev.approvals, data.approval),
             ...(data.bot?.id ? { bots: sortBotsPrimeFirst(upsertById(prev.bots, data.bot)) } : {}),
           }));
-          this.showToast(tpl(this.t('toast.approvalDecided'), { decision }), 'success');
+          if (data.approval.actionType === 'memory.own_read') {
+            if (data.applied && data.bot?.id) this.applyFrame({ type: 'bot/updated', payload: { bot: data.bot } });
+          } else this.showToast(tpl(this.t('toast.approvalDecided'), { decision }), 'success');
         }
         return data;
       }
@@ -9439,12 +9445,22 @@ window.__ModuleLoader__.load({
       }
 
       async queryMemory({ scope = 'life_graph', q = '', botId = null } = {}) {
+        const own = scope === 'bot_memory' && botId;
+        const read = own && Symbol();
+        const before = own && this.state.memory.botRecordsByBotId[botId];
+        if (own) this._memoryReads.set(botId, read);
         const params = new URLSearchParams();
         if (scope) params.set('scope', scope);
         if (q) params.set('q', q);
         if (botId) params.set('botId', botId);
         const data = await this.api(`${API.MEMORY}?${params.toString()}`);
         if (!data) return null;
+        if (own) {
+          if (this.disposed || this._memoryReads.get(botId) !== read) return data;
+          this._memoryReads.delete(botId);
+          // A slow profile load must not erase a just-saved note or undo a pin.
+          if (before !== this.state.memory.botRecordsByBotId[botId]) return this.queryMemory({ scope, q, botId });
+        }
         this.setState((prev) => {
           const memory = { ...prev.memory };
           if (scope === 'life_graph') {
@@ -9515,21 +9531,18 @@ window.__ModuleLoader__.load({
         return data;
       }
 
-      async addBotMemoryNote({ botId, layer = 'working_core', title = '', content = '', pinned = false } = {}) {
+      async addBotMemoryNote({ botId, layer = 'working_core', title = '', content = '', pinned = false, expectedRevision, expectedCreatedAt } = {}) {
         if (!botId || !String(content).trim()) return null;
         const data = await this.api(API.MEMORY, {
           method: 'POST',
-          body: { action: 'add_note', botId, layer, title: String(title || '').trim(), content: String(content).trim(), pinned: Boolean(pinned) },
+          body: { action: 'add_note', botId, layer, title: String(title || '').trim(), content: String(content).trim(), pinned: Boolean(pinned),
+            expectedRevision, expectedCreatedAt },
         });
-        const record = data?.record ?? {
-          id: `mem_${Date.now()}`,
-          botId,
-          layer,
-          title: String(title || content).trim().slice(0, 48),
-          content: String(content).trim(),
-          pinned: Boolean(pinned),
-          createdAt: new Date().toISOString(),
-        };
+        const record = data?.record;
+        if (!record?.id || record.botId !== botId || record.layer !== layer || record.compartment !== 'PERSONAL_PRIVATE') {
+          throw new Error(dotsText(this.t, 'Could not confirm the save. Check the notes before retrying.',
+            'Не удалось подтвердить сохранение. Проверьте заметки перед повторной попыткой.'));
+        }
         this.setState(prev => ({
           ...prev,
           memory: {
@@ -9664,6 +9677,7 @@ window.__ModuleLoader__.load({
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
         this.generation++;
+        this._memoryReads.clear();
         this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();
@@ -15790,6 +15804,90 @@ window.__ModuleLoader__.load({
           view.excerpts?.length ? h('ol', null, ...view.excerpts.map(entry)) : null));
     }
 
+    // Keep approval out of bot_update, memory writes and chat commands. The
+    // owner reviews the server's proposal for this exact profile revision.
+    function DotsOwnMemory({ store, manifest, t, paused }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [request, setRequest] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const lock = useRef(false);
+      const botId = manifest.id;
+      const allowed = Boolean(manifest.ownMemoryGrant);
+      const broad = manifest.memoryScope.allowedCompartments.includes('PERSONAL_PRIVATE');
+      const canEnable = manifest.role === 'specialist' && !manifest.immutableSystemBot && !broad;
+      const inactive = paused || manifest.status !== 'active' || manifest.governance?.defaultMode === 'dry_run';
+      const current = request?.pendingOperation?.expectedRevision === manifest.revision &&
+        request?.pendingOperation?.expectedCreatedAt === manifest.createdAt;
+      const act = async operation => {
+        if (lock.current) return;
+        lock.current = true;
+        setBusy(true);
+        setError('');
+        try {
+          if (operation === 'review' || operation === 'revoke') {
+            const review = operation === 'review';
+            const response = await store.api(API.MEMORY, { method: 'POST', body: {
+              action: review ? 'request_own_memory' : 'revoke_own_memory', botId,
+              expectedRevision: manifest.revision, expectedCreatedAt: manifest.createdAt,
+              ...(review ? { language: tr('en', 'ru') } : {}),
+            } });
+            if (review) {
+              const proposal = response?.approval;
+              if (!proposal?.id || !proposal.preview || proposal.status !== 'pending' || proposal.botId !== botId ||
+                  proposal.actionType !== 'memory.own_read' || proposal.riskTier !== 'L3' ||
+                  proposal.pendingOperation?.kind !== 'own_memory_read' || proposal.pendingOperation.botId !== botId ||
+                  proposal.pendingOperation.expectedRevision !== manifest.revision ||
+                  proposal.pendingOperation.expectedCreatedAt !== manifest.createdAt) throw new Error();
+              setRequest(proposal);
+              return;
+            }
+            if (!response?.revoked || response.bot?.id !== botId || response.bot.ownMemoryGrant !== null) throw new Error();
+            store.applyFrame({ type: 'bot/updated', payload: { bot: response.bot } });
+          } else {
+            const result = await store.decideApproval(request.id, operation);
+            if (operation === 'approved' && (!result?.applied || result.bot?.id !== botId ||
+              result.bot.ownMemoryGrant !== request.id)) throw new Error();
+          }
+          setRequest(null);
+        } catch {
+          setRequest(null);
+          await store.loadBotDetail(botId);
+          setError(tr('Could not confirm the change. Check the current access before trying again.',
+            'Не удалось подтвердить изменение. Проверьте доступ перед повторной попыткой.'));
+        } finally {
+          setBusy(false);
+          lock.current = false;
+        }
+      };
+      if (broad && !allowed) return null;
+      return h('section', { className: 'dots-profile-block', 'data-dots-memory-access': true, tabIndex: -1, 'aria-busy': busy },
+        h('strong', { className: 'dots-label' }, tr('Notes and selected messages', 'Заметки и выбранные сообщения')),
+        h('div', { className: 'dots-hint', role: 'status' },
+          broad ? tr('This profile also has separate personal memory access. Revoking here preserves that permission.',
+            'У профиля также есть отдельный доступ к личной памяти. После отзыва он сохранится.')
+          : allowed ? tr('Access is on. A cloud model may receive relevant notes and, when you select messages, the checked excerpts.',
+            'Доступ включён. Облачная модель может получить подходящие заметки, а при выборе сообщений — отмеченные выдержки.')
+          : tr('Access is off. Saving or pinning a note does not let the bot read it.',
+            'Доступ выключен. Даже если сохранить и закрепить заметку, бот её не прочитает.')),
+        error && h('div', { role: 'alert', className: 'dots-hint' }, error),
+        allowed ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy, onClick: () => void act('revoke') },
+          tr('Revoke access', 'Отозвать доступ'))
+        : !canEnable ? null
+        : request ? h(Fragment, null,
+            h('div', { className: 'dots-hint' }, request.preview),
+            (!current || inactive) && h('div', { role: 'alert' },
+              tr('The profile changed. Review access again.', 'Профиль изменился. Проверьте доступ заново.')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+              disabled: busy || !current || inactive, onClick: () => void act('approved') },
+              tr('Allow until revoked', 'Разрешить до отзыва')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy, onClick: () => void act('rejected') },
+              tr('Cancel', 'Отмена')))
+        : inactive ? h('div', { className: 'dots-hint' }, tr('Enable this bot first.', 'Сначала включите бота.'))
+        : h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy, onClick: () => void act('review') },
+            tr('Review access', 'Настроить доступ')));
+    }
+
 function DotsPerformanceSettings({ store, t }) {
       const [data, setData] = useState(null);
       const [state, setState] = useState('loading');
@@ -16911,7 +17009,8 @@ function DotsPerformanceSettings({ store, t }) {
           Boolean(data.expanded) !== expanded || !Number.isInteger(more) || more < 0 || more > 180 ||
           (more && data.items.length !== 20) || (expanded && (!earlier.more || more || data.items.length <= 20 ||
           data.ticket === earlier.ticket || data.limitBytes !== earlier.limitBytes))) throw new Error();
-      if (!data.items.length) return { phase: 'empty' };
+      if (!data.items.length) return data.reason === 'personal_memory_off'
+        ? { phase: 'restricted', canRequest: data.canRequest === true } : { phase: 'empty' };
       const { ticket, limitBytes, expiresAt } = data;
       if (!key(ticket) || !timestamp(expiresAt) || !Number.isInteger(limitBytes) || limitBytes < 1 || limitBytes > 9000) throw new Error();
       const until = Math.min(earlier?.until ?? now + 600_000, Date.parse(expiresAt));
@@ -17026,7 +17125,7 @@ function DotsPerformanceSettings({ store, t }) {
           full ? tr('Show less', 'Свернуть') : tr('Read full excerpt', 'Показать всю выдержку')));
     }
 
-    function DotsSelection({ store, botId, name, generation, t, zone, initial, busy, onClose }) {
+    function DotsSelection({ store, botId, name, generation, t, zone, initial, busy, onClose, grant }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [question, setQuestion] = useState(initial);
       const [page, setPage] = useState({ phase: 'loading' });
@@ -17110,7 +17209,7 @@ function DotsPerformanceSettings({ store, t }) {
           document.removeEventListener('visibilitychange', hide);
           window.removeEventListener('pagehide', leave);
         };
-      }, [store, botId, generation]);
+      }, [store, botId, generation, grant]);
 
       usePreviewEffect(() => {
         if (page.expanded && current()) filterField.current?.focus({ preventScroll: true });
@@ -17137,8 +17236,10 @@ function DotsPerformanceSettings({ store, t }) {
         unknown: tr('Could not confirm sending. Check the chat before selecting again.',
           'Не удалось подтвердить отправку. Проверьте чат, прежде чем выбрать сообщения заново.'),
         expired: tr('Preview expired. Refresh and select again.', 'Срок просмотра истёк. Обновите список и выберите сообщения заново.'),
-        empty: tr('No eligible saved messages. Check this bot’s personal memory access and retention period.',
-          'Подходящих сохранённых сообщений нет. Проверьте доступ бота к личной памяти и срок хранения.'),
+        restricted: tr('This bot cannot read personal memory. Selecting messages requires access.',
+          'Боту закрыт доступ к личной памяти. Для выбора сообщений нужно разрешить чтение.'),
+        empty: tr('No eligible saved messages yet. Send a text in this chat without a quote or attachment. Expired and private turns are excluded.',
+          'Пока нет подходящих сообщений. Напишите в этот чат без цитаты и вложений. Скрытые сообщения и записи с истёкшим сроком хранения в список не попадают.'),
       };
       const title = tr('Ask about messages', 'Спросить по сообщениям');
       const closeLabel = tr('Close', 'Закрыть');
@@ -17202,6 +17303,13 @@ function DotsPerformanceSettings({ store, t }) {
                 onClick: () => change({ picked: new Set() }) }, tr('Clear all', 'Снять все'))))
             : h('div', { className: 'dots-excerpts-empty' },
                 h('div', { role: ['error', 'unknown', 'expired'].includes(page.phase) ? 'alert' : 'status' }, status[page.phase]),
+                page.canRequest && h('div', null, h('button', { type: 'button', className: 'dots-btn dots-btn-primary',
+                  'data-dots-open': 'panel', onClick: () => {
+                    if (!current()) return;
+                    store.openBotProfile(botId, 'memory');
+                    queueMicrotask(() => pane.current?.closest('.dots-root')?.querySelector('[data-dots-memory-access]')?.focus());
+                  } },
+                  tr('Review access in profile', 'Настроить доступ в профиле'))),
                 !sending && page.phase !== 'loading' && h('button', { type: 'button', className: 'dots-btn',
                   onClick: refresh }, tr('Refresh', 'Обновить'))),
           h('textarea', { className: 'dots-input', value: question, rows: 2, readOnly: sending,
@@ -21452,7 +21560,8 @@ function DotsPerformanceSettings({ store, t }) {
       },
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
         excerptsOpen && h(DotsSelection, { key: 'excerpts-' + bot.id, store, botId: bot.id, name: displayName,
-          generation: excerpts.generation, t, zone, initial: excerpts.initial, busy: isRunning, onClose: closeExcerpts }),
+          generation: excerpts.generation, t, zone, initial: excerpts.initial, busy: isRunning, onClose: closeExcerpts,
+          grant: manifest.ownMemoryGrant ?? null }),
         practiceOpen && h(DotsDiveEntry, { key:bot.id, botId:bot.id, store, snap, t, initial:practice.query,
           onClose:() => { setPractice(null); queueMicrotask(() => practice.origin?.focus?.()); },
           onLearn:!promptText && !stagedAttachments.length && !replyTarget && !uploadingCount && !snap.call?.active
@@ -22064,6 +22173,10 @@ function DotsPerformanceSettings({ store, t }) {
       const [addingNote, setAddingNote] = useState(false);
       const [noteTitle, setNoteTitle] = useState('');
       const [noteContent, setNoteContent] = useState('');
+      const [savingNote, setSavingNote] = useState(false);
+      const accessKnown = Boolean(manifest?.id === bot.id && manifest.createdAt && Number.isInteger(manifest.revision) &&
+        Array.isArray(manifest.memoryScope?.allowedCompartments));
+      const canReadNotes = accessKnown && (Boolean(manifest.ownMemoryGrant) || manifest.memoryScope.allowedCompartments.includes('PERSONAL_PRIVATE'));
       const [clearArmed, setClearArmed] = useState(false);
 
       useEffect(() => {
@@ -22097,12 +22210,18 @@ function DotsPerformanceSettings({ store, t }) {
       };
 
       const saveNote = async () => {
-        if (!noteContent.trim()) return;
+        if (!noteContent.trim() || !accessKnown || savingNote) return;
+        setSavingNote(true);
         try {
-          await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent });
-        } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          await store.addBotMemoryNote({ botId: bot.id, layer, title: noteTitle, content: noteContent,
+            expectedRevision: manifest.revision, expectedCreatedAt: manifest.createdAt });
+        } catch {
+          await store.loadBotDetail(bot.id);
+          store.showToast(dotsText(t, 'Check the notes and access before retrying. Your draft is still here.',
+            'Проверьте заметки и доступ перед повторной попыткой. Черновик сохранён в редакторе.'), 'error');
           return;
+        } finally {
+          setSavingNote(false);
         }
         setNoteTitle('');
         setNoteContent('');
@@ -22117,6 +22236,10 @@ function DotsPerformanceSettings({ store, t }) {
       };
 
       return h('div', { className: 'dots-profile-stack' },
+        accessKnown ? h(DotsOwnMemory, { store, manifest, t,
+          paused: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes(bot.id) })
+          : h('button', { className: 'dots-btn dots-btn-sm', type: 'button', onClick: () => void store.loadBotDetail(bot.id) },
+              dotsText(t, 'Load memory permissions', 'Загрузить права на чтение памяти')),
         h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [], t }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
@@ -22182,6 +22305,7 @@ function DotsPerformanceSettings({ store, t }) {
                 h('input', {
                   className: 'dots-input',
                   placeholder: t('botMem.noteTitle'),
+                  disabled: savingNote,
                   value: noteTitle,
                   onChange: e => setNoteTitle(e.target.value),
                 }),
@@ -22189,11 +22313,20 @@ function DotsPerformanceSettings({ store, t }) {
                   className: 'dots-textarea',
                   style: { minHeight: 62, fontFamily: 'inherit' },
                   placeholder: t('botMem.noteContent'),
+                  disabled: savingNote, maxLength: 32000,
                   value: noteContent,
                   onChange: e => setNoteContent(e.target.value),
                 }),
+                h('div', { className: 'dots-hint', role: 'status' },
+                  !accessKnown ? dotsText(t, 'Load permissions before saving.', 'Перед сохранением загрузите права на чтение.')
+                  : canReadNotes ? dotsText(t, 'A cloud model may see this note when it is relevant.',
+                    'Если заметка подойдёт к вопросу, её может увидеть облачная модель.')
+                  : dotsText(t, 'The note stays in this profile. The bot cannot read it while access is off.',
+                    'Заметка останется в профиле. Пока доступ выключен, бот её не прочитает.')),
                 h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6 } },
-                  h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary', disabled: !noteContent.trim(), onClick: () => void saveNote() }, t('actions.save'))))
+                  h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+                    disabled: !accessKnown || savingNote || !noteContent.trim(), onClick: () => void saveNote() },
+                    accessKnown && !canReadNotes ? dotsText(t, 'Save without access', 'Сохранить без доступа') : t('actions.save'))))
             : null,
 
           filtered.length === 0
@@ -23092,7 +23225,8 @@ function DotsPerformanceSettings({ store, t }) {
                               className: 'dots-btn dots-btn-primary',
                               disabled: Boolean(busy) || (needsStepUp && !stepUpAcked),
                               onClick: () => void decide(ap.id, 'approved', { needsStepUp }),
-                            }, h(SmallIcon, { kind: 'check', size: 13 }), t('actions.approveOnce')),
+                            }, h(SmallIcon, { kind: 'check', size: 13 }), ap.actionType === 'memory.own_read'
+                              ? dotsText(t, 'Allow until revoked', 'Разрешить до отзыва') : t('actions.approveOnce')),
                             h('button', {
                               type: 'button',
                               className: 'dots-btn dots-btn-danger',
