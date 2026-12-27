@@ -59,6 +59,72 @@ function guidance(language, reason) {
   return (messages[reason] ?? ['Window sharing stopped. Choose the window again.', 'Показ остановлен. Выберите окно заново.'])[language === 'en' ? 0 : 1];
 }
 
+export function currentPractice(manager, session) {
+  return manager.servicesRef?.features?.dive?.practiceVoice?.({ botId:session.botId, callId:session.callId }) ?? null;
+}
+
+// A practice command never opens a window, calls the assistant or shares a
+// demonstrated step. Only a fixed phrase or a closed-vocabulary cue can be
+// played, and only through an already selected local voice.
+export async function answerPractice(manager, session, turnId, text, practice) {
+  const { callId, turnIndex } = session;
+  const receipt = { callId, turnId, visual:true, deepSpawned:false, spokenText:'' };
+  const ac = new AbortController();
+  const active = () => manager._isCallActive(session) && turnIndex === session.turnIndex &&
+    session.activeTurnId === turnId && !session.held && !session.muted && !session.chatMode;
+  const cancel = () => {
+    ac.abort();
+    if (active()) {
+      session.activeFastController?.abort();
+      session.ttsRouter.discardTurn?.(callId, turnId);
+      manager._finishPlayback(session, turnId);
+    }
+  };
+  if (practice.signal.aborted) {
+    cancel();
+    return { ...receipt, aborted:true };
+  }
+  session.lastBargeIn = null;
+  session.activeFastController = ac;
+  manager._setState(session, 'FAST_SPEAKING', { turnId });
+  practice.signal.addEventListener('abort', cancel, { once:true });
+  try {
+    const response = await practice.answer({ text, signal:ac.signal });
+    if (ac.signal.aborted || response?.aborted || !response?.text || !active() ||
+        currentPractice(manager,session) !== practice) {
+      manager._finishPlayback(session, turnId);
+      return { ...receipt, aborted:true };
+    }
+    const canSpeak = localSpeech(session);
+    manager._emit('call.fast.delta', { callId, turnId, fullText:response.text, done:true,
+      visual:true, playbackPending:canSpeak });
+    if (!canSpeak) {
+      manager._finishPlayback(session, turnId);
+    } else {
+      session.activeFastController = null;
+      const previous = session.ttsRouter.localOnly;
+      const epoch = session.voiceEpoch;
+      session.ttsRouter.localOnly = true;
+      try {
+        await manager._speakQuickSystemConfirmation(session, turnId, response.text,
+          { recordInTranscript:false, visual:true });
+      } finally {
+        if (epoch === session.voiceEpoch && session.routingPolicy.billingPolicy !== 'free_only') {
+          session.ttsRouter.localOnly = previous;
+        }
+      }
+      if (practice.signal.aborted || turnIndex !== session.turnIndex) return { ...receipt, aborted:true };
+    }
+    return { ...receipt, spokenText:response.text, playbackPending:canSpeak };
+  } catch {
+    manager._finishPlayback(session, turnId);
+    return { ...receipt, aborted:true };
+  } finally {
+    practice.signal.removeEventListener('abort', cancel);
+    if (session.activeFastController === ac) session.activeFastController = null;
+  }
+}
+
 export async function answerWindow(manager, session, turnId, question, { stop = false } = {}) {
   const { callId, botId, language, liveWindow:lease, turnIndex } = session;
   const ac = new AbortController();

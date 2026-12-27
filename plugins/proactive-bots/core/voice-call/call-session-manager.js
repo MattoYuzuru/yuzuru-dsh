@@ -41,7 +41,7 @@ import { TtsRouter } from './tts/tts-router.js';
 import { callSpeechText } from './tts/speech-text.js';
 import { voiceSelection } from './tts/selection.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
-import { answerWindow, stopWindow, windowControl } from './window-session.js';
+import { answerPractice, currentPractice, answerWindow, stopWindow, windowControl } from './window-session.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { reviewControl, reviewLines, reviewRestriction, unfinishedReview } from './call-review.js';
@@ -725,6 +725,7 @@ export class CallSessionManager {
       synthesisFinished: false,
       playbackSafetyTimer: null,
       maxSeqByTurn: new Map(),
+      practiceTurns: new Map(),
       finalizedTurns: new Set(),
       inFlightFinalTurns: new Set(),
       bargeInCommittedTurns: new Set(),
@@ -820,6 +821,7 @@ export class CallSessionManager {
   _prepareRealtime(session, turnId = null, turnSignal) {
     if (session.ttsConfig.activeEngineId !== OPENAI_SPEECH_ENGINE || session.liveWindow || session.held ||
         session.chatMode || session.muted || session.voiceSwitching || (turnId && session.quietTurn === turnId)) return;
+    if (!turnId && currentPractice(this, session)) return;
     const epoch = session.voiceEpoch;
     const signals = [session.playbackAbort.signal, session.abortController.signal];
     if (turnSignal) signals.push(turnSignal);
@@ -1258,12 +1260,19 @@ export class CallSessionManager {
 
     const inputEpoch = session.inputEpoch;
     const inputWindow = session.liveWindow;
+    const inputPractice = currentPractice(this, session);
     const inputAtMs = this.clock().getTime();
     const finalSeq = isPartial ? null : ++session.nextFinalSeq;
     const effectiveTurnId = turnId || `turn_${session.turnIndex + 1}`;
     // M5: Reject stale/out-of-order partial seqs, duplicate concurrent finals, and chunks belonging to already-finalized turns!
     if (session.finalizedTurns.has(effectiveTurnId)) {
       return { callId, turnId: effectiveTurnId, ignored: true, reason: 'turn_already_finalized' };
+    }
+    // Do not turn a private command into a normal question when a practice
+    // session changes after the first audio fragment.
+    const practiceKey = inputPractice?.signal ?? null;
+    if (session.practiceTurns.has(effectiveTurnId) && session.practiceTurns.get(effectiveTurnId).key !== practiceKey) {
+      return { callId, turnId:effectiveTurnId, ignored:true, reason:'practice_changed' };
     }
     if (!isPartial && turnId) {
       if (session.inFlightFinalTurns.has(effectiveTurnId)) {
@@ -1278,6 +1287,10 @@ export class CallSessionManager {
       const prevMax = session.maxSeqByTurn.get(effectiveTurnId) ?? -1;
       if (Number.isFinite(seq) && seq <= prevMax) {
         return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: 'stale_seq' };
+      }
+      if (!session.practiceTurns.has(effectiveTurnId)) {
+        session.practiceTurns.set(effectiveTurnId, { key:practiceKey, matched:false });
+        if (session.practiceTurns.size > 64) session.practiceTurns.delete(session.practiceTurns.keys().next().value);
       }
       session.maxSeqByTurn.set(effectiveTurnId, Number(seq) || 0);
       if (session.maxSeqByTurn.size > 64) {
@@ -1397,6 +1410,15 @@ export class CallSessionManager {
     }
 
     if (inputWindow !== session.liveWindow) return { callId, turnId:effectiveTurnId, ignored:true, reason:'window_changed' };
+    if (inputPractice !== currentPractice(this, session)) {
+      return { callId, turnId:effectiveTurnId, ignored:true, reason:'practice_changed' };
+    }
+    const practiceCommand = Boolean(inputPractice && !reviewedExcerpt && inputPractice.matches(transcript));
+    const previousPractice = session.practiceTurns.get(effectiveTurnId);
+    if (practiceCommand && previousPractice) previousPractice.matched = true;
+    if (!practiceCommand && previousPractice?.matched) {
+      return { callId, turnId:effectiveTurnId, ignored:true, reason:'practice_changed' };
+    }
     const privateSpeech = shouldSkipMemory(transcript);
     // 2. Rolling partial path: publish transcript + Speculative Pre-Warm (zero LLM call!)
     if (isPartial) {
@@ -1404,15 +1426,15 @@ export class CallSessionManager {
         return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
       }
       this._emit('call.transcript.partial', {
-        callId, ...(inputWindow || privateSpeech ? { visual:true } : {}),
+        callId, ...(inputWindow || inputPractice || privateSpeech ? { visual:true } : {}),
         turnId: effectiveTurnId,
         seq,
-        text: transcript,
+        text: practiceCommand ? 'DeepDive' : transcript,
         modelId: sttMeta.modelId,
         latencyMs: sttMeta.latencyMs,
       });
 
-      if (inputWindow || privateSpeech) return { callId, turnId:effectiveTurnId, isPartial:true, seq, text:transcript, prewarmTriggered:false };
+      if (inputWindow || inputPractice || privateSpeech) return { callId, turnId:effectiveTurnId, isPartial:true, seq, text:practiceCommand ? 'DeepDive' : transcript, prewarmTriggered:false };
       const prewarmRes = await this.prewarmer.onPartialTranscript({
         callId,
         turnId: effectiveTurnId,
@@ -1459,7 +1481,8 @@ export class CallSessionManager {
     if (session.routingPolicy.billingPolicy === 'free_only' || session.localTurns.has(effectiveTurnId)) {
       session.localTurns.add(finalTurnId);
     }
-    const ephemeral = Boolean(reviewedExcerpt || privateSpeech);
+    session.practiceTurns.delete(effectiveTurnId);
+    const ephemeral = Boolean(reviewedExcerpt || privateSpeech || practiceCommand);
     session.ephemeralReply = ephemeral;
     session.visualTurn = ephemeral ? finalTurnId : null;
     if (ephemeral) session.incompleteReply = true;
@@ -1468,10 +1491,12 @@ export class CallSessionManager {
       callId, ...(inputWindow || ephemeral ? { visual:true } : {}),
       turnId: finalTurnId,
       turnIndex: currentTurnIndex,
-      text: transcript,
+      text: practiceCommand ? 'DeepDive' : transcript,
       modelId: sttMeta.modelId,
       latencyMs: sttMeta.latencyMs,
     });
+
+    if (practiceCommand) return await answerPractice(this, session, finalTurnId, transcript, inputPractice);
 
     // Interpret only the final utterance, before tools, model routing and prewarm.
     const command = parseCallCommand(transcript, session.bot?.name);

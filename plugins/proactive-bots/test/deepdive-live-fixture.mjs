@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createLearning } from '../core/dive/learning.js';
 import { createFeature } from '../core/features/dive.js';
 import { KillSwitch } from '../core/security/kill-switch.js';
 import { RedactionEngine } from '../core/security/redactor.js';
@@ -47,7 +48,8 @@ export async function windowFixture(opts = {}) {
     modelRouter:{ ollamaBaseUrl:'http://127.0.0.1:11434',
       resolveRoute:({policy}) => ({ selected:policy.billingPolicy === 'free_only' ? local : cloud }) },
   };
-  const dive = createFeature(services, {
+  const learning = createLearning(services, { now:() => time });
+  const dive = createFeature(services, { learning,
     available:true, now:() => time,
     async localModel(path, payload, signal) {
       localCalls.push({ path, payload, signal });
@@ -89,6 +91,7 @@ export async function windowFixture(opts = {}) {
       deepInvoker:async args => { deep.push(args); return { spokenAmendment:'Фоновый ответ.' }; },
     }),
   });
+  services.callManager = manager;
   const { callId } = await manager.startCall({ botId, language:'ru' });
   const control = (action, data = {}) => manager.handleControl({ callId, action, ...data });
   const speak = (text, turnId, extra = {}) => manager.handleAudioChunk({ callId, turnId, text, ...extra });
@@ -103,7 +106,7 @@ export async function windowFixture(opts = {}) {
   };
   const events = type => live.filter(event => event.type === type).map(event => event.payload);
   const dispose = async () => { await manager.dispose(); await dive.dispose(); };
-  return { manager, services, session, bot, settings, botId, callId, calls, localCalls, physical, fast, deep,
+  return { manager, services, session, learning, bot, settings, botId, callId, calls, localCalls, physical, fast, deep,
     reservations, settlements, redactor, killSwitch, dive, control, open, begin, speak, events, dispose, state,
     cloud, local, advance:(ms=1200) => { time += ms; } };
 }
