@@ -11,14 +11,16 @@
       pearl_sand: 'linear-gradient(135deg, rgb(251, 191, 36), rgb(234, 88, 12))',
     });
 
-    function AmbientThemePicker({ value, onChange, t }) {
+    function AmbientThemePicker({ value, onChange, t, roving = false }) {
       const current = AMBIENT_THEMES.includes(value) ? value : 'dsh_native';
-      return h('div', { className: 'dots-theme-grid', role: 'radiogroup', 'aria-label': t('settings.ambientTheme') },
+      return h('div', { className: 'dots-theme-grid', role: 'radiogroup', 'aria-label': t('settings.ambientTheme'),
+        onKeyDown: roving ? e => dotsMoveBetweenButtons(e, 'button', true) : undefined },
         ...AMBIENT_THEMES.map(themeId => h('button', {
           key: themeId,
           type: 'button',
           role: 'radio',
           'aria-checked': current === themeId,
+          tabIndex: roving ? (current === themeId ? 0 : -1) : undefined,
           className: `dots-theme-pill${current === themeId ? ' is-selected' : ''}`,
           onClick: () => onChange?.(themeId),
         },
@@ -235,10 +237,14 @@
       const [paletteId, setPaletteId] = useState('sapphire');
       const [seed, setSeed] = useState(() => `dot-${Date.now().toString(36)}`);
       const [name, setName] = useState('');
-      const [brevity, setBrevity] = useState(snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(snap.settings?.responseTone || snap.settings?.defaultTone || 'warm');
-      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale');
-      const [selectedRhythms, setSelectedRhythms] = useState(['morning']);
+      // Follow changes made in preferences until the owner picks an override here.
+      const [lengthChoice, setBrevity] = useState(null);
+      const [toneChoice, setTone] = useState(null);
+      const [themeChoice, setAmbientTheme] = useState(null);
+      const brevity = lengthChoice || snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise';
+      const tone = toneChoice || snap.settings?.responseTone || snap.settings?.defaultTone || 'warm';
+      const ambientTheme = themeChoice || snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale';
+      const [selectedRhythms, setSelectedRhythms] = useState([]);
       const [firstMemory, setFirstMemory] = useState('');
       const [busy, setBusy] = useState('');
       const [issue, setIssue] = useState('');
@@ -268,6 +274,13 @@
         setBusy('loading');
         setIssue(await store.loadAll() ? 'saveFailed' : 'unconfirmed');
       };
+      const rhythms = [
+        { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
+        { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
+        { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
+      ];
+      const schedule = rhythms.filter(r => selectedRhythms.includes(r.id));
+      const zone = snap.settings?.defaultTimezone || 'UTC';
       const handleAwaken = async () => {
         const cleanName = name.trim();
         if (disabled) return;
@@ -277,11 +290,6 @@
           // assistant. Check the list before offering another submission.
           if (checking) return await verifyCreation();
           setBusy('creating');
-          const rhythmDefs = {
-            morning: { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
-            study: { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
-            digest: { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
-          };
           await store.completeOnboarding({
             name: cleanName,
             avatarStyle: species,
@@ -290,7 +298,7 @@
             brevity,
             tone,
             ambientTheme,
-            rhythms: selectedRhythms.map(id => rhythmDefs[id]).filter(Boolean),
+            rhythms: schedule,
             firstMemory: firstMemory.trim(),
             language: detectLocaleLang(t),
           });
@@ -308,40 +316,52 @@
         : checking ? t('onboard.checkAgain')
         : name.trim() ? tpl(t('onboard.awakenBtn'), { name: name.trim() }) : t('onboard.createAssistant');
 
-      return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
+      const summary = (label, value) => h('summary', null,
+        h(SmallIcon, { kind: 'chevron-right', size: 14 }), h('span', null, label), h('span', { className: 'dots-hint' }, value));
+      const brevityOptions = [
+        { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
+        { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
+        { id: 'detailed', title: t('onboard.brevityDetailed'), desc: t('onboard.brevityDetailedDesc') },
+      ];
+      const scheduleSummary = schedule.length ? schedule.map(r => r.label).join(', ') + ' · ' + zone : t('onboard.noSchedule');
+      return h('div', { className: 'dots-onboard', hidden: snap.activeView === 'settings',
+        'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
         h('div', { className: 'dots-onboard-inner' },
           // Live Preview Hero
           h('div', { className: 'dots-onboard-hero' },
-            h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 92 }),
+            h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 72 }),
             h('h1', { className: 'dots-onboard-title' }, t('onboard.title')),
             h('p', { className: 'dots-onboard-sub' }, t('onboard.subtitle')),
-            h(DotsLanguagePicker, { store, t })),
+            h(DotsLanguagePicker, { store, t, radio: true })),
 
-          // Card 1: Identity
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepIdentity')),
+          h('fieldset', { className: 'dots-onboard-card', disabled: Boolean(busy), 'aria-label': t('onboard.title') },
             h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.nameLabel')),
+              h('label', { className: 'dots-label', htmlFor: 'dots-first-name' }, t('onboard.nameLabel')),
               h('input', {
-                type: 'text',
+                id: 'dots-first-name', type: 'text', maxLength: 120, required: true,
                 className: 'dots-input',
                 style: { fontSize: 15, padding: '9px 12px' },
                 placeholder: t('onboard.namePlaceholder'),
                 'aria-label': t('onboard.nameLabel'),
                 value: name,
                 onChange: e => setName(e.target.value),
-                onKeyDown: e => { if (e.key === 'Enter' && name.trim()) void handleAwaken(); },
+                onKeyDown: e => {
+                  if (e.key !== 'Enter' || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229 || e.repeat) return;
+                  e.preventDefault();
+                  void handleAwaken();
+                },
               }),
               h('div', { className: 'dots-suggestion-row', style: { marginTop: 4 } },
                 h('span', { className: 'dots-hint' }, `${t('onboard.inspirationLabel')}:`),
                 ...t('onboard.names').split(', ').map(chip => h('button', {
                   key: chip,
                   type: 'button',
+                  'aria-pressed': name === chip,
                   className: `dots-suggestion-chip${name === chip ? ' is-selected' : ''}`,
                   onClick: () => setName(chip),
                 }, chip)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.speciesLabel')),
+            h('details', null,
+              summary(t('onboard.stepIdentity'), t(`mascot.${species}`)),
               h(MarineSpeciesPicker, {
                 styleValue: species,
                 paletteValue: paletteId,
@@ -351,68 +371,62 @@
                 onShuffle: shuffleIdentity,
                 t,
                 iconSize: 40,
-              }))),
-
-          // Card 2: Communication Style & Atmosphere
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepStyle')),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
-              h('div', { className: 'dots-choice-grid', role: 'radiogroup', 'aria-label': t('onboard.brevityLabel') },
-                ...[
-                  { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
-                  { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
-                  { id: 'detailed', title: t('onboard.brevityDetailed'), desc: t('onboard.brevityDetailedDesc') },
-                ].map(opt => h('button', {
-                  key: opt.id,
-                  type: 'button',
-                  role: 'radio',
-                  'aria-checked': brevity === opt.id,
-                  className: `dots-choice-card${brevity === opt.id ? ' is-selected' : ''}`,
-                  onClick: () => setBrevity(opt.id),
-                },
-                  h('strong', { style: { fontSize: 13 } }, opt.title),
-                  h('span', { className: 'dots-hint' }, opt.desc))))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
-              h(Segmented, {
-                value: tone, label: t('onboard.toneLabel'),
-                options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
-                onChange: setTone,
               })),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.themeLabel')),
-              h(AmbientThemePicker, { value: ambientTheme, onChange: handleThemePick, t }))),
 
-          // Card 3: Starter Rhythms & First Memory
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepRhythms')),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.rhythmsLabel')),
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-                ...[
-                  { id: 'morning', label: t('onboard.rhythmMorning') },
-                  { id: 'study', label: t('onboard.rhythmStudy') },
-                  { id: 'digest', label: t('onboard.rhythmDigest') },
-                ].map(r => h('button', {
-                  key: r.id,
-                  type: 'button',
-                  className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
-                  'aria-pressed': selectedRhythms.includes(r.id),
-                  onClick: () => toggleRhythm(r.id),
-                },
-                  h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
-                  h('span', null, r.label))))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.memoryPromptLabel')),
-              h('textarea', {
-                className: 'dots-textarea',
-                style: { minHeight: 72, fontFamily: 'inherit' },
-                placeholder: t('onboard.memoryPromptPlaceholder'),
-                'aria-label': t('onboard.memoryPromptLabel'),
-                value: firstMemory,
-                onChange: e => setFirstMemory(e.target.value),
-              }))),
+            h('details', null,
+              summary(t('onboard.stepStyle'), brevityOptions.find(o => o.id === brevity)?.title),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
+                h('div', { className: 'dots-choice-grid', role: 'radiogroup', 'aria-label': t('onboard.brevityLabel'),
+                  onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
+                  ...brevityOptions.map(opt => h('button', {
+                    key: opt.id,
+                    type: 'button',
+                    role: 'radio',
+                    'aria-checked': brevity === opt.id,
+                    tabIndex: brevity === opt.id ? 0 : -1,
+                    className: `dots-choice-card${brevity === opt.id ? ' is-selected' : ''}`,
+                    onClick: () => setBrevity(opt.id),
+                  },
+                    h('strong', { style: { fontSize: 13 } }, opt.title),
+                    h('span', { className: 'dots-hint' }, opt.desc))))),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
+                h(Segmented, {
+                  value: tone, label: t('onboard.toneLabel'), radio: true,
+                  options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
+                  onChange: setTone,
+                })),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.themeLabel')),
+                h(AmbientThemePicker, { value: ambientTheme, onChange: handleThemePick, t, roving: true }))),
+
+            h('details', null,
+              summary(t('onboard.stepRhythms'), scheduleSummary + (firstMemory.trim() ? ' · ' + t('onboard.note') : '')),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.rhythmsLabel'), ' · ', zone),
+                h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+                  ...rhythms.map(r => h('button', {
+                    key: r.id,
+                    type: 'button',
+                    className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
+                    'aria-pressed': selectedRhythms.includes(r.id),
+                    onClick: () => toggleRhythm(r.id),
+                  },
+                    h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
+                    h('span', null, r.label)))),
+                selectedRhythms.includes('study') && h('span', { className: 'dots-hint' }, t('onboard.studyHint'))),
+              h('div', { className: 'dots-field' },
+                h('label', { className: 'dots-label', htmlFor: 'dots-first-note' }, t('onboard.memoryPromptLabel')),
+                h('textarea', {
+                  className: 'dots-textarea', id: 'dots-first-note', 'aria-describedby': 'dots-first-note-help',
+                  style: { minHeight: 72, fontFamily: 'inherit' },
+                  placeholder: t('onboard.memoryPromptPlaceholder'),
+                  'aria-label': t('onboard.memoryPromptLabel'),
+                  value: firstMemory,
+                  onChange: e => setFirstMemory(e.target.value),
+                }),
+                h('span', { id: 'dots-first-note-help', className: 'dots-hint' }, t('onboard.noteHint'))))),
 
           // Primary CTA
           issue && h('div', { className: 'dots-banner dots-banner-error', role: 'alert',
@@ -423,5 +437,5 @@
               className: 'dots-btn dots-btn-primary dots-onboard-cta',
               disabled,
               onClick: () => void handleAwaken(),
-            }, h(SmallIcon, { kind: 'sparkles', size: 16 }), ctaLabel))));
+            }, h(SmallIcon, { kind: 'sparkles', size: 16 }), h('span', null, ctaLabel)))));
     }

@@ -294,7 +294,7 @@ try {
     await exercisePresetEditing({ stats, mount, until, countProviderCalls, requests, runtime });
   } else if (process.argv.includes('--empty')) {
     const { exerciseOnboardingGuide } = await import('./try-guide.mjs');
-    await exerciseOnboardingGuide({ stats, mount, until, countProviderCalls, requests,
+    await exerciseOnboardingGuide({ stats, mount, until, countProviderCalls, requests, runtime,
       lang: process.argv.includes('--english') ? 'en' : 'ru' });
   } else {
     const full = process.argv.includes('--all-tracks');

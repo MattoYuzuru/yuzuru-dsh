@@ -1,14 +1,48 @@
 import assert from 'node:assert/strict';
 
-export async function exerciseOnboardingGuide({ mount, until, countProviderCalls, requests, stats, lang }) {
+export async function exerciseOnboardingGuide({ mount, until, countProviderCalls, requests, runtime, stats, lang }) {
   const page = mount('?compact=320&lang=' + lang);
-  const { find, d } = page;
+  const { find, d, w } = page;
   const calls = countProviderCalls();
   try {
     const name = await until(() => find('.dots-onboard .dots-suggestion-chip'), 'name suggestions');
+    assert.ok(!find('.dots-onboard details[open]'));
+    assert.ok(!find('.dots-rhythm-chip[aria-pressed=true]'));
     name.click();
+    const field = find('#dots-first-name');
+    field.focus();
+    field.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, isComposing: true, key: 'Enter' }));
+    const length = find('.dots-choice-card[aria-checked=true]');
+    length.closest('details').querySelector('summary').click();
+    length.focus();
+    length.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }));
+    await until(() => length.getAttribute('aria-checked') === 'false', 'change length by keyboard');
+    assert.equal(d.activeElement, find('.dots-choice-card[aria-checked=true]'));
+    const note = find('#dots-first-note');
+    const edit = text => {
+      Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(note, text);
+      note.dispatchEvent(new w.Event('input', { bubbles: true }));
+    };
+    note.closest('details').querySelector('summary').click();
+    edit('Sample');
+    find('.dots-first-settings button').click();
+    (await until(() => find('.dots-global-bar .dots-rpanel-back'), 'preferences before creation')).click();
+    await until(() => find('.dots-onboard:not([hidden])'), 'return to setup');
+    assert.equal(find('#dots-first-name').value, name.textContent);
+    assert.equal(find('#dots-first-note').value, 'Sample');
+    edit('');
+    assert.equal(requests.filter(r => r.method !== 'GET').length, 0);
+    if (lang === 'en') {
+      find('.dots-rhythm-chip').click();
+      await until(() => find('.dots-rhythm-chip[aria-pressed=true]'), 'opt in to morning brief');
+    }
     (await until(() => find('.dots-onboard-cta:enabled'), 'ready to create')).click();
     const button = await until(() => find('[data-message-role=assistant] .dots-open-try'), 'onboarding welcome');
+    const bots = await runtime.repository.listBots();
+    assert.equal(bots.length, 1);
+    const triggers = await runtime.repository.getTriggers(bots[0].id);
+    assert.equal(triggers.length, lang === 'en' ? 1 : 0);
+    if (triggers.length) assert.equal(triggers[0].cron.expression, '0 9 * * *');
     button.click();
     await until(() => find('.dots-try-command'), 'guide from the welcome message');
     assert.equal(d.activeElement, find('.dots-try-toggle'));
@@ -21,7 +55,7 @@ export async function exerciseOnboardingGuide({ mount, until, countProviderCalls
     assert.equal(posts.length, 1);
     assert.ok(posts[0].path.endsWith('/onboarding'));
     assert.equal(countProviderCalls(), calls);
-    stats.onboardingGuide = { lang, draft: seats.title, providerCalls: 0 };
+    stats.onboardingGuide = { lang, draft: seats.title, providerCalls: 0, schedules: triggers.length, setupDraftRestored: true };
   } finally { page.close(); }
 }
 

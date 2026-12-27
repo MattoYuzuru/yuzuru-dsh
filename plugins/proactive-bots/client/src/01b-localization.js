@@ -37,10 +37,11 @@
       ].map(o => ({ ...o, title: t('billing.' + o.value) }));
     }
 
-    function DotsLanguagePicker({ store, t }) {
+    function DotsLanguagePicker({ store, t, radio = false }) {
       return h('div', { className: 'dots-toggle-row dots-language' },
         h('span', null, dotsText(t, 'Interface language', 'Язык интерфейса')),
         h(Segmented, {
+          radio,
           label: dotsText(t, 'Interface language', 'Язык интерфейса'),
           value: normalizeDotsLanguage(store.state.interfaceLanguage),
           options: [

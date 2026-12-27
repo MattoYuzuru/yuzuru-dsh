@@ -172,14 +172,15 @@
       }, h('span', { className: 'dots-switch-knob' }));
     }
 
-    function Segmented({ value, options, onChange, label }) {
-      return h('div', { className: 'dots-seg', role: 'tablist', 'aria-label': label },
+    function Segmented({ value, options, onChange, label, radio = false }) {
+      return h('div', { className: 'dots-seg', role: radio ? 'radiogroup' : 'tablist', 'aria-label': label,
+        onKeyDown: radio ? e => dotsMoveBetweenButtons(e, 'button', true) : undefined },
         ...options.map(opt => h('button', {
           key: opt.value,
           title: opt.title,
           type: 'button',
-          role: 'tab',
-          'aria-selected': value === opt.value,
+          ...(radio ? { role: 'radio', 'aria-checked': value === opt.value, tabIndex: value === opt.value ? 0 : -1 }
+            : { role: 'tab', 'aria-selected': value === opt.value }),
           className: 'dots-seg-btn',
           'data-active': value === opt.value ? 'true' : 'false',
           onClick: () => onChange?.(opt.value),

@@ -240,6 +240,20 @@
         ...(snap.rightPanelOpen && activeBot ? { '--dots-rpanel-w': `${snap.rightPanelWidth || 336}px` } : {}),
       };
 
+      const view = activeBot || snap.activeView === 'settings' ? snap.activeView : 'setup';
+      const lastView = useRef(null);
+      useEffect(() => {
+        const previous = lastView.current;
+        lastView.current = snap.loaded ? view : null;
+        if (!previous || previous === view || !snap.loaded) return;
+        if (previous === 'setup') {
+          const target = view === 'settings' ? '.dots-global-bar .dots-rpanel-back' : '.dots-center-identity';
+          rootRef.current?.querySelector(target)?.focus();
+        } else if (view === 'setup') {
+          rootRef.current?.querySelector('.dots-first-settings button')?.focus();
+        }
+      }, [snap.loaded, view]);
+
       // Loading screen before initial baseline/loadAll finishes
       if (!snap.loaded && liveBots.length === 0) {
         return h('div', {
@@ -255,22 +269,6 @@
                   h('p', { className: 'dots-onboard-sub', role: 'alert' }, t('onboard.loadFailed')),
                   h('button', { type: 'button', className: 'dots-btn dots-btn-primary dots-start-retry',
                     onClick: () => void store.loadAll() }, t('onboard.retry')))));
-      }
-
-      // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
-      if (liveBots.length === 0 && snap.activeView !== 'settings') {
-        return h('div', {
-          ref: rootRef, className: 'dots-root dots-studio-v2',
-          'data-dots-theme': theme, lang: detectLocaleLang(t),
-          style: fontStyle,
-        },
-          h('main', { className: 'dots-main' },
-            h('div', { className: 'dots-first-settings' },
-              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
-                onClick: () => store.openDotsSettings() },
-                h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
-            h(FirstMeetOnboarding, { store, snap, t })),
-          snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null);
       }
 
       return h('div', {
@@ -292,9 +290,17 @@
                 }, t('sidebar.resumeAll')))
             : null,
 
-          snap.activeView === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
-          snap.activeView === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
-          snap.activeView === 'settings' ? h(Fragment, null,
+          // Keep the draft in this component only while the owner visits
+          // preferences. Creating a bot or resetting unmounts the form.
+          view === 'setup' && h('div', { className: 'dots-first-settings' },
+            h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+              onClick: () => store.openDotsSettings() },
+              h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
+          !activeBot && h(FirstMeetOnboarding, { key: store.generation, store, snap, t }),
+
+          view === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          view === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
+          view === 'settings' ? h(Fragment, null,
             h(GlobalViewTopbar, {
               store, snap, t, title: t('settings.title'),
               actions: activeBot && h('button', {
@@ -304,11 +310,11 @@
             }),
             h('div', { className: 'dots-main-scroll dots-preferences-scroll' },
               h(DotsSettingsPage, { store, t, view: 'studio' }))) : null,
-          snap.activeView === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
-          snap.activeView === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
-          snap.activeView === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
-          snap.activeView === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
-          snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
+          view === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
+          view === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
+          view === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
+          view === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
+          view === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
         activeBot && snap.rightPanelOpen && snap.compactStudio
