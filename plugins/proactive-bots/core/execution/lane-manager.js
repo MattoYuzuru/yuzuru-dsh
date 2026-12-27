@@ -205,6 +205,8 @@ export class LaneManager {
         focus: l.focus ?? '',
         status: l.status,
         route: l.route ? { provider: l.route.provider, model: l.route.model, reasoningEffort: l.route.reasoningEffort } : null,
+        queuedAtMs: l.queuedAt ?? null,
+        admittedAtMs: l.admittedAtMs ?? null,
         startedAtMs: l.startedAtMs ?? null,
         queueMs: l.queueMs ?? null,
         elapsedMs: l.elapsedMs ?? null,
@@ -541,7 +543,9 @@ export class LaneManager {
     try {
       signal.throwIfAborted();
       if (lane) {
+        lane.admittedAtMs = start;
         lane.queueMs = Math.max(0, start - (lane.queuedAt ?? start));
+        if (this._isGroupLive(group)) this._emitUpdated(group);
         telemetry?.elapsed?.('queue', lane.queueMs);
       }
       const result = await this._runAdmitted(group, bot, options);

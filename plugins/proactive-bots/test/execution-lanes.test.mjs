@@ -87,10 +87,14 @@ test('no synthesis or memory if workers report cancellation or group is invalida
 
 test('single queue respects policy, scopes queued instructions and attachments, rejects bad targets', async () => {
   const gate = Promise.withResolvers();
-  const { manager, calls } = setup(async () => { await gate.promise; return { text: 'result' }; });
+  const { manager, calls, events } = setup(async () => { await gate.promise; return { text: 'result' }; });
   const { group, donePromise } = await manager.launchGroup({ ...task, maxParallel: 5, lanes: ['A','B','C'] });
   const target = { groupId: group.groupId, botId: bot.id };
   assert.equal(calls.length, 1);
+  assert.ok(group.lanes.every(lane => Number.isSafeInteger(lane.queuedAtMs)));
+  assert.ok(group.lanes[0].admittedAtMs >= group.lanes[0].queuedAtMs);
+  assert.equal(group.lanes[1].admittedAtMs, null);
+  assert.equal(group.lanes[2].admittedAtMs, null);
   await assert.rejects(manager.steer({ ...target, laneId: 'lane_9', instruction: 'bad' }));
   const bad = await manager.tryHandleMidFlightSteering({ bot, text: 'cancel lane 9' });
   assert.equal(bad.result.ok, false);
@@ -99,6 +103,12 @@ test('single queue respects policy, scopes queued instructions and attachments, 
   gate.resolve();
   const done = await donePromise;
   assert.equal(done.lanes.length, 3);
+  for (const lane of done.lanes) {
+    assert.equal(lane.queueMs, lane.admittedAtMs - lane.queuedAtMs);
+    assert.ok(events.some(([topic, data]) => topic === 'lanes/updated' &&
+      data.group.lanes.some(l => l.laneId === lane.laneId && l.status === 'running' &&
+        l.admittedAtMs === lane.admittedAtMs && l.elapsedMs === null)));
+  }
   assert.equal(calls[1].prompt.match(/special/g)?.length, 1);
   assert.equal(calls[1].attachments[0].id, 'special');
   assert.doesNotMatch(calls[2].prompt, /special/);
