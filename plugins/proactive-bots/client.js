@@ -1876,30 +1876,54 @@ window.__ModuleLoader__.load({
       return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
 
-    function formatShortTime(iso) {
-      if (!iso) return '—';
-      const ms = Date.parse(iso);
-      if (!Number.isFinite(ms)) return String(iso);
-      try {
-        const d = new Date(ms);
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      } catch {
-        return String(iso).slice(11, 16);
+    // Chat renders many rows on each stream update. Reuse formatters for
+    // one configured zone at a time, without changing the device time zone.
+    let dotsClockZone;
+    const dotsCalendarByLanguage = new Map();
+    function dotsCalendar(zone, lang = 'en') {
+      if (zone !== dotsClockZone) {
+        dotsClockZone = zone;
+        dotsCalendarByLanguage.clear();
       }
+      if (dotsCalendarByLanguage.has(lang)) return dotsCalendarByLanguage.get(lang);
+      let day;
+      try { day = new Intl.DateTimeFormat(lang, { timeZone: zone || 'UTC' }); }
+      catch { day = new Intl.DateTimeFormat(lang, { timeZone: 'UTC' }); }
+      const timeZone = day.resolvedOptions().timeZone;
+      const date = { day: 'numeric', month: 'short' };
+      const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+      const result = {
+        zone: timeZone, day,
+        shortDay: new Intl.DateTimeFormat(lang, { timeZone, ...date }),
+        clock: new Intl.DateTimeFormat(lang, { timeZone, ...time }),
+        timestamp: new Intl.DateTimeFormat(lang, { timeZone, ...date, ...time }),
+        civil: new Intl.DateTimeFormat('en-GB', { timeZone, ...time, year: 'numeric', month: '2-digit', day: '2-digit' }),
+      };
+      dotsCalendarByLanguage.set(lang, result);
+      return result;
     }
 
-    function formatDateTime(iso, t) {
+    function dotsCivilMinute(instant, zone) {
+      if (instant == null || instant === '') return '';
+      const ms = typeof instant === 'number' ? instant : Date.parse(instant);
+      if (!Number.isFinite(ms)) return '';
+      const values = {};
+      for (const { type, value } of dotsCalendar(zone).civil.formatToParts(ms)) values[type] = value;
+      return values.year.padStart(4, '0') + '-' + values.month + '-' + values.day + 'T' + values.hour + ':' + values.minute;
+    }
+
+    function formatShortTime(iso, zone) {
       if (!iso) return '—';
       const ms = Date.parse(iso);
       if (!Number.isFinite(ms)) return String(iso);
-      try {
-        const d = new Date(ms);
-        return d.toLocaleString(detectLocaleLang(t), {
-          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
-        });
-      } catch {
-        return String(iso).slice(0, 16).replace('T', ' ');
-      }
+      return dotsCalendar(zone).clock.format(ms);
+    }
+
+    function formatDateTime(iso, t, zone) {
+      if (!iso) return '—';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return String(iso);
+      return dotsCalendar(zone, detectLocaleLang(t)).timestamp.format(ms);
     }
 
     function detectLocaleLang(t) {
@@ -10790,7 +10814,7 @@ window.__ModuleLoader__.load({
               h('span', null, t(`mascot.${sp}`)));
           })),
         h('div', { className: 'dots-card-head' },
-          h('div', { className: 'dots-palette-row' },
+          h('div', { className: 'dots-palette-row', role: 'group', 'aria-label': dotsText(t, 'Avatar color', 'Цвет аватара') },
             ...MASCOT_PALETTES.map(pal => h('button', {
               key: pal.id,
               type: 'button',
@@ -10798,9 +10822,13 @@ window.__ModuleLoader__.load({
               title: t(`palette.${pal.id}`),
               'aria-label': t(`palette.${pal.id}`),
               'aria-pressed': paletteValue === pal.id,
-              style: { background: `linear-gradient(135deg, ${pal.top}, ${pal.deep})` },
+              style: { display: 'inline-grid', placeItems: 'center', color: pal.ink,
+                background: `linear-gradient(135deg, ${pal.top}, ${pal.mid})` },
+              // Some hosts leave keyboard focus on the last tabbed swatch
+              // after a pointer selection. The tick denotes selection only.
+              onPointerDown: ev => { if (ev.button === 0) ev.currentTarget.focus({ preventScroll: true }); },
               onClick: () => onPaletteChange?.(pal.id),
-            }))),
+            }, paletteValue === pal.id ? h(SmallIcon, { kind: 'check', size: 14 }) : null))),
           onShuffle
             ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: onShuffle },
                 h(SmallIcon, { kind: 'refresh', size: 12 }), t('onboard.shuffle'))
@@ -11702,10 +11730,23 @@ window.__ModuleLoader__.load({
       return dotsText(t, ...(pairs[outcome] ?? ['Review status', 'Проверить состояние']));
     }
 
-    function dotsLocalDate(iso) {
-      if (!iso) return '';
-      const date = new Date(iso);
-      return new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    // datetime-local carries no offset. Try offsets on both sides of any
+    // transition, then round-trip through the configured zone. Reject a gap
+    // or a repeated minute instead of silently shifting a new deadline.
+    function dotsAssignmentInstant(value, zone, original) {
+      if (!value) return null;
+      if (original && value === dotsCivilMinute(original, zone)) return original;
+      if (!/^(?!0000)\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) return undefined;
+      const wall = Date.parse(value + ':00Z');
+      if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 16) !== value) return undefined;
+      const matches = new Set();
+      for (const probe of [wall - 86400000, wall, wall + 86400000]) {
+        const offset = Date.parse(dotsCivilMinute(probe, zone) + ':00Z') - probe;
+        const candidate = wall - offset;
+        if (dotsCivilMinute(candidate, zone) === value) matches.add(candidate);
+      }
+      if (matches.size === 1) return new Date([...matches][0]).toISOString();
+      return undefined;
     }
 
     function dotsAssignmentButton(label, fn, disabled, style = '') {
@@ -11713,14 +11754,14 @@ window.__ModuleLoader__.load({
         disabled: Boolean(disabled), onClick: fn }, label);
     }
 
-    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose }) {
+    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const request = useRef(null);
       const [form, set] = useState(() => ({
         botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
         title: original?.title ?? '', objective: original?.objective ?? '',
         criteria: original?.successCriteria?.join('\n') ?? '',
-        start: dotsLocalDate(original?.assignment.startAt), deadline: dotsLocalDate(original?.deadlineAt),
+        start: dotsCivilMinute(original?.assignment.startAt, zone), deadline: dotsCivilMinute(original?.deadlineAt, zone),
         cadence: String(original?.assignment.cadenceMinutes ?? 1440),
         guidance: original?.assignment.guidance ?? '',
       }));
@@ -11734,14 +11775,17 @@ window.__ModuleLoader__.load({
             ...options.map(([value, name]) => h('option', { key: value, value }, name))));
       const frozen = Boolean(original?.runIds.length);
       const criteria = form.criteria.split('\n').map(s => s.trim()).filter(Boolean);
-      const dateError = [form.start, form.deadline].some(s => s && (!Number.isFinite(Date.parse(s)) || dotsLocalDate(s) !== s))
-        || (form.deadline && Date.parse(form.deadline) <= Math.max(Date.now(), Date.parse(form.start) || 0));
+      const startAt = dotsAssignmentInstant(form.start, zone, original?.assignment.startAt);
+      const deadlineAt = dotsAssignmentInstant(form.deadline, zone, original?.deadlineAt);
+      const invalidTime = startAt === undefined || deadlineAt === undefined;
+      const dateError = invalidTime || (deadlineAt && Date.parse(deadlineAt) <= Math.max(Date.now(), Date.parse(startAt) || 0));
       const criteriaError = criteria.length > 20 || new Set(criteria).size !== criteria.length || criteria.some(s => s.length > 240);
       const valid = !busy && form.botId && form.title.trim() && form.objective.trim() && criteria.length
         && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
       const submit = activate => {
+        if (!valid) return;
         if (!original) {
-          const key = JSON.stringify([form, activate]);
+          const key = JSON.stringify([form, activate, zone]);
           if (request.current?.key !== key) request.current = {
             key, id: globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2).padStart(12, '0'),
           };
@@ -11750,10 +11794,7 @@ window.__ModuleLoader__.load({
           ...(!original ? { requestKey: request.current.id } : {}),
           botId: form.botId, title: form.title.trim(), objective: form.objective.trim(), successCriteria: criteria,
           cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
-          startAt: form.start && form.start === dotsLocalDate(original?.assignment.startAt) ? original.assignment.startAt
-            : form.start ? new Date(form.start).toISOString() : null,
-          deadlineAt: form.deadline && form.deadline === dotsLocalDate(original?.deadlineAt) ? original.deadlineAt
-            : form.deadline ? new Date(form.deadline).toISOString() : null,
+          startAt, deadlineAt,
         });
       };
       const presets = [[60, tr('Hourly', 'Каждый час')], [360, tr('Every 6 h', 'Каждые 6 ч')],
@@ -11773,8 +11814,11 @@ window.__ModuleLoader__.load({
         h('div', { className: 'da-fields' },
           field(tr('Start · blank for now', 'Начало · можно сразу'), 'start', { type: 'datetime-local' }),
           field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local' })),
-        dateError ? h('div', { role: 'alert' }, tr('Use valid dates. The deadline must follow the start and be in the future.', 'Проверьте даты. Срок должен быть позже начала и текущего времени.')) : null,
-        h('div', { className: 'dots-hint' }, tr('Local time on this device', 'Местное время устройства') + ' · ' + Intl.DateTimeFormat().resolvedOptions().timeZone),
+        dateError ? h('div', { role: 'alert' }, invalidTime
+          ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
+            'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
+          : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
+        h('div', { className: 'dots-hint' }, tr('Dots time zone', 'Часовой пояс Dots') + ' · ' + zone),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
             className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
@@ -11791,7 +11835,7 @@ window.__ModuleLoader__.load({
           dotsAssignmentButton(tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')));
     }
 
-    function DotsAssignmentRow({ mission: m, bot, t, open, onToggle, onEdit, save, busy, suspended }) {
+    function DotsAssignmentRow({ mission: m, bot, t, open, onToggle, onEdit, save, busy, suspended, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [action, setAction] = useState('');
       const [until, setUntil] = useState('');
@@ -11806,7 +11850,10 @@ window.__ModuleLoader__.load({
       const expired = m.deadlineAt && Date.parse(m.deadlineAt) <= Date.now();
       const incomplete = !active && !closed && !reviewing;
       const label = key => dotsAssignmentLabel(key, t);
-      const when = iso => formatDateTime(iso, t);
+      const when = iso => formatDateTime(iso, t, zone);
+      const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, zone) : null;
+      const badPause = action === 'pause' && until && (!pauseUntil || Date.parse(pauseUntil) <= Date.now()
+        || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
       const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
       const btn = (name, fn, disabled, style) => dotsAssignmentButton(name, fn, busy || disabled, style);
       const stateLabel = reviewing ? 'review' : m.status === 'draft' ? 'draft' : m.status === 'paused' && a.lastOutcome === 'revised'
@@ -11863,14 +11910,15 @@ window.__ModuleLoader__.load({
               action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
                 onChange: ev => setFeedback(ev.target.value) }) : null,
               action === 'pause' ? h('input', { className: 'dots-input', type: 'datetime-local', value: until, onChange: ev => setUntil(ev.target.value) }) : null),
+            action === 'pause' ? h('div', { className: 'dots-hint', role: badPause ? 'alert' : undefined },
+              zone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
+                ' · Выберите однозначное время в будущем до окончания срока.') : null) : null,
             h('div', { className: 'dots-actions' },
               btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : action === 'return'
                 ? tr('Return and pause', 'Вернуть и приостановить') : tr('Pause', 'Приостановить'),
               () => confirm(action, action === 'return' ? { stepIndex: step, guidance: feedback.trim() }
-                : action === 'pause' && until ? { pauseUntil: new Date(until).toISOString() } : {}),
-              (action === 'return' && !feedback.trim()) || (action === 'pause' && until && (
-                !Number.isFinite(Date.parse(until)) || Date.parse(until) <= Date.now()
-                || (m.deadlineAt && Date.parse(until) >= Date.parse(m.deadlineAt)) || dotsLocalDate(until) !== until)),
+                : action === 'pause' && pauseUntil ? { pauseUntil } : {}),
+              (action === 'return' && !feedback.trim()) || badPause,
               action === 'cancel' ? 'dots-btn-danger' : 'dots-btn-primary'),
               btn(tr('Back', 'Назад'), () => setAction('')))) : null,
           !closed && !action ? h('div', { className: 'dots-actions' },
@@ -11891,6 +11939,7 @@ window.__ModuleLoader__.load({
     }
 
     function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, createRequest = 0 }) {
+      const { zone } = dotsCalendar(snap.settings?.defaultTimezone);
       const tr = (en, ru) => dotsText(t, en, ru);
       const [editor, setEditor] = useState(null);
       const [selected, setSelected] = useState(focusMissionId);
@@ -11955,11 +12004,11 @@ window.__ModuleLoader__.load({
         !editor && !open.length && bots.length ? h('span', { className: 'dots-hint' }, tr(
           'Give a Dot a goal and criteria. It can work in stages and keep the results here between restarts.',
           'Укажите цель и критерии. Бот будет работать поэтапно, результаты сохранятся здесь даже после перезапуска.')) : null,
-        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId,
+        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId, zone,
           original: editor.id ? editor : null, save, busy, onClose: () => { setEditor(null); setError(''); } }) : null,
         error ? h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error) : null,
         ...[...open, ...(archive ? previous : [])].map(m => h(DotsAssignmentRow, {
-          key: m.id, mission: m, bot: bots.find(b => b.id === m.botId), t, open: selected === m.id,
+          key: m.id, mission: m, bot: bots.find(b => b.id === m.botId), t, zone, open: selected === m.id,
           onToggle: () => setSelected(selected === m.id ? null : m.id),
           onEdit: () => { setError(''); setEditor(m); }, save, busy: busy || Boolean(editor),
           suspended: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes?.(m.botId),
@@ -12255,8 +12304,8 @@ window.__ModuleLoader__.load({
         }));
     }
 
-    function dotsForecastText(card, tr, t) {
-      const when = iso => formatDateTime(iso, t);
+    function dotsForecastText(card, tr, t, zone) {
+      const when = iso => formatDateTime(iso, t, zone);
       switch (card.reason) {
         case 'plan': return tr('A draft plan is ready. Check the order of steps.', 'План готов. Проверьте порядок шагов.');
         case 'approval': return tr('Review the pending approval to unblock the next step.', 'Проверьте запрос на подтверждение. Следующий шаг ждёт вашего решения.');
@@ -12279,7 +12328,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function dotsInitiativeDraft(draft, mission, tr, t) {
+    function dotsInitiativeDraft(draft, mission, tr, t, zone) {
       if (!draft) return null;
       const title = index => mission.steps?.[index]?.title || tr('Step ', 'Шаг ') + (index + 1);
       return h('details', { className: 'dots-details' },
@@ -12288,7 +12337,7 @@ window.__ModuleLoader__.load({
           'Latest start limits at the current interval. Allow extra time for each step. The schedule has not changed.',
           'Начать нужно раньше указанных дат при текущем интервале. Заложите время на сами шаги. Расписание не изменилось.')) : null,
         draft.plan.length ? h('ol', null, ...draft.plan.map(row => h('li', { key: row.index },
-          title(row.index), row.beforeAt ? tr(' · before ', ' · до ') + formatDateTime(row.beforeAt, t) : null))) : null,
+          title(row.index), row.beforeAt ? tr(' · before ', ' · до ') + formatDateTime(row.beforeAt, t, zone) : null))) : null,
         draft.review.length ? h('strong', null, tr('Check the results', 'Проверить результаты')) : null,
         draft.review.length ? h('ul', null, ...draft.review.map(row => h('li', { key: row.index },
           title(row.index), row.references ? tr(' · references ', ' · ссылок ') + row.references : tr(' · no links attached', ' · без ссылок')))) : null);
@@ -12296,6 +12345,7 @@ window.__ModuleLoader__.load({
 
     function DotsAnticipation(props) {
       const { t, snap } = props;
+      const zone = snap.settings?.defaultTimezone;
       const { data, assignments, save, busy, tr, status } = useDotsInitiative(props, true);
       if (!assignments.length || (!data && !status)) return null;
       const cards = (data?.items || []).flatMap(card => {
@@ -12307,9 +12357,9 @@ window.__ModuleLoader__.load({
         return [h('article', { key: card.key, className: 'di-item' },
           h('div', { className: 'di-row' }, h('strong', null, mission.title),
             h('span', { className: 'dots-hint' }, bot.name),
-            card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t)) : null),
-          h('div', null, dotsForecastText(card, tr, t)),
-          dotsInitiativeDraft(card.draft, mission, tr, t),
+            card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t, zone)) : null),
+          h('div', null, dotsForecastText(card, tr, t, zone)),
+          dotsInitiativeDraft(card.draft, mission, tr, t, zone),
           h('div', { className: 'di-row' },
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
               props.onOpenAssignment?.(card.missionId);
@@ -14896,21 +14946,11 @@ function DotsPerformanceSettings({ store, t }) {
     function dotsTodayData(snap, t, now) {
       const lang = detectLocaleLang(t);
       const say = (a, b) => dotsText(t, a, b);
-      let zone = snap.settings?.defaultTimezone;
-      let day;
-      try {
-        day = new Intl.DateTimeFormat(lang, { timeZone: zone });
-      } catch {
-        day = new Intl.DateTimeFormat(lang);
-      }
-      zone = day.resolvedOptions().timeZone;
+      const { zone, day, clock } = dotsCalendar(snap.settings?.defaultTimezone, lang);
       const date = day.format(now);
       const title = new Intl.DateTimeFormat(lang, {
         weekday: 'long', month: 'long', day: 'numeric', timeZone: zone,
       }).format(now);
-      const clock = new Intl.DateTimeFormat(lang, {
-        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone,
-      });
       const time = stamp => {
         const ms = Date.parse(stamp);
         if (!Number.isFinite(ms)) return '';
@@ -16064,20 +16104,15 @@ function DotsPerformanceSettings({ store, t }) {
       );
     }
 
-    function dayBucketLabel(iso, t) {
-      if (!iso) return t('panel.activityEarlier');
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return t('panel.activityEarlier');
-      const now = new Date();
-      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-      if (sameDay(d, now)) return t('panel.activityToday');
-      const yest = new Date(now.getTime() - 86_400_000);
-      if (sameDay(d, yest)) return t('panel.activityYesterday');
-      try {
-        return d.toLocaleDateString(detectLocaleLang(t), { month: 'short', day: 'numeric' });
-      } catch {
-        return t('panel.activityEarlier');
-      }
+    function dayBucketLabel(iso, t, zone, now = Date.now()) {
+      const key = dotsCivilMinute(iso, zone).slice(0, 10);
+      if (!key) return t('panel.activityEarlier');
+      const today = dotsCivilMinute(now, zone).slice(0, 10);
+      if (key === today) return t('panel.activityToday');
+      // Subtract a calendar day. Subtracting 24h from the current instant
+      // can land on the wrong date during a daylight-saving transition.
+      if (Date.parse(today) - Date.parse(key) === 86_400_000) return t('panel.activityYesterday');
+      return dotsCalendar(zone, detectLocaleLang(t)).shortDay.format(new Date(iso));
     }
 
     function TypingIndicatorBubble({ botName, activity, t }) {
@@ -17167,7 +17202,7 @@ function DotsPerformanceSettings({ store, t }) {
                           }, sug)))
                     : null)
               : timelineItems.map((item) => {
-                  const dayLabel = dayBucketLabel(item.ts, t);
+                  const dayLabel = dayBucketLabel(item.ts, t, snap.settings?.defaultTimezone);
                   const showDay = dayLabel && dayLabel !== lastDayKey;
                   if (showDay) lastDayKey = dayLabel;
 
@@ -17285,7 +17320,7 @@ function DotsPerformanceSettings({ store, t }) {
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
                         m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
                         !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
-                        h('span', null, formatShortTime(m.createdAt))));
+                        h('span', null, formatShortTime(m.createdAt, snap.settings?.defaultTimezone))));
 
                     bodyEl = h('div', {
                       className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
@@ -17303,7 +17338,7 @@ function DotsPerformanceSettings({ store, t }) {
                         h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
                         h('div', { className: 'dots-msg-foot' },
                           h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
-                          h('span', null, formatShortTime(env.createdAt))),
+                          h('span', null, formatShortTime(env.createdAt, snap.settings?.defaultTimezone))),
                         h(DeliveryReactionBar, { envelope: env, store, t })));
                   }
 
@@ -17605,7 +17640,7 @@ function DotsPerformanceSettings({ store, t }) {
 
       const grouped = new Map();
       for (const it of items) {
-        const key = dayBucketLabel(it.ts, t);
+        const key = dayBucketLabel(it.ts, t, snap.settings?.defaultTimezone);
         if (!grouped.has(key)) grouped.set(key, []);
         grouped.get(key).push(it);
       }
@@ -17659,7 +17694,7 @@ function DotsPerformanceSettings({ store, t }) {
           h('div', { className: 'dots-card-head', style: { flexWrap: 'wrap', marginTop: 5 } },
             h('span', { className: 'dots-hint', title: new Date(item.expiresAt).toLocaleString(detectLocaleLang(t)) },
               item.explicit ? tr('Requested', 'По просьбе') : tr('Inferred', 'Из беседы'),
-              tr(' · until ', ' · до '), new Date(item.expiresAt).toLocaleDateString(detectLocaleLang(t))),
+              tr(' · until ', ' · до '), formatDateTime(item.expiresAt, t, store.state?.settings?.defaultTimezone)),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: Boolean(busy),
               'aria-label': tr('Cancel reminder · ', 'Отменить напоминание · ') + item.text,
               onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
@@ -18242,7 +18277,7 @@ function DotsPerformanceSettings({ store, t }) {
             : h('div', { className: 'dots-profile-stack' },
                 h('div', { className: 'dots-profile-block' },
                   h('div', { style: { fontWeight: 600, fontSize: 14 } }, `${formatDurationSec(rec.durationSec ?? 0)} · ${t('panel.callLabel')}`),
-                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt, t)),
+                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt, t, snap.settings?.defaultTimezone)),
                   h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 } },
                     rec.sttModelId ? h(Badge, { tone: 'neutral' }, `STT: ${rec.sttModelId}`) : null,
                     (rec.ttsActualEngineId || rec.ttsEngineId) ? h(Badge, { tone: 'accent' }, `TTS: ${rec.ttsActualEngineId || rec.ttsEngineId}`) : null,
@@ -18502,7 +18537,7 @@ function DotsPerformanceSettings({ store, t }) {
                       h(Badge, { tone }, dotsValueLabel(t, 'initiative', env.level || 'I2')),
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
                       h('span', null, env.title)),
-                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt, t))),
+                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt, t, snap.settings?.defaultTimezone))),
                   h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: env.botId }),
                   h(DeliveryReactionBar, { envelope: env, store, t }));
               })),
@@ -18577,7 +18612,7 @@ function DotsPerformanceSettings({ store, t }) {
                       ap.stepUpRequired ? h(Badge, { tone: 'error' }, h(SmallIcon, { kind: 'lock', size: 11 }), t('approvals.stepUp')) : null,
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
                       h('strong', null, dotsDecisionTitle(ap, t))),
-                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
+                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t, snap.settings?.defaultTimezone))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
                   ap.applicationStatus === 'apply_failed' && h('div', { className: 'dots-banner dots-banner-error' },
@@ -18933,7 +18968,7 @@ function DotsPerformanceSettings({ store, t }) {
               h('div', { className: 'dots-card-head' },
                 h('h3', { className: 'dots-card-title' }, t('cloud.syncSchedule')),
                 h(Badge, { tone: 'accent' }, t('cloud.scheduleBadge'))),
-              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt, t) : t('cloud.never')}`),
+              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt, t, snap.settings?.defaultTimezone) : t('cloud.never')}`),
               h('div', { className: 'dots-hint' }, `${t('cloud.outboxPending')}: ${cloud.outboxCount ?? 0}`))),
 
           h('section', { className: 'dots-card' },
@@ -19032,7 +19067,7 @@ function DotsPerformanceSettings({ store, t }) {
                         ev.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
                         h('strong', { title: ev.actionType, style: { fontSize: 12 } }, dotsValueLabel(t, 'audit.action', ev.actionType))),
                       h('span', { className: 'dots-hint' },
-                        `${formatDateTime(ev.timestamp, t)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
+                        `${formatDateTime(ev.timestamp, t, snap.settings?.defaultTimezone)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
                     h('div', { className: 'dots-hint' }, ev.redactedSummary));
                 }))),
       );
@@ -22271,7 +22306,7 @@ function DotsPerformanceSettings({ store, t }) {
                     h('span', { className: 'dots-chat-row-body' },
                       h('span', { className: 'dots-chat-row-top' },
                         h('span', { className: 'dots-chat-row-name' }, b.name),
-                        preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts)) : null),
+                        preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts, snap.settings?.defaultTimezone)) : null),
                       h('span', { className: 'dots-chat-row-bottom' },
                         h('span', { className: 'dots-chat-row-preview' + (preview.active ? ' is-working' : '') },
                           isPaused ? t('status.paused') : preview.text),
