@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { clip, html, problem } from './panels.js';
+import { html, problem } from './panels.js';
 import { carryFailure, carryText, temporaryThread, transferText } from './carry.js';
+
+function excerptLabel(value) {
+  const text = value.replace(/\s+/gu, ' ').trim();
+  const characters = Array.from(text);
+  if (characters.length <= 31) return text;
+  return characters.slice(0, 12).join('').trimEnd() + '…' + characters.slice(-18).join('').trimStart();
+}
 
 // No message content, prompt or Telegram file references in persisted state
 // or callback commands. The single non-sensitive flag prevents an accidental
@@ -42,7 +49,8 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
         '', '<blockquote expandable>' + html(thread.rows()[0].text) + '</blockquote>', '',
         active ? 'Пришлите вопрос текстом. Следующие сообщения продолжат этот диалог.'
           : 'Проверьте текст. Модель получит его только с первым вопросом после подтверждения.',
-        '', 'До 20 минут · без инструментов и памяти Dots. Сообщения останутся в Telegram. Для выхода — /carry стоп.');
+        '', 'До 20 минут · без инструментов и памяти Dots. Сообщения останутся в Telegram.',
+        'Остановить ответ — /stop. Выйти и выбрать другую модель — /carry стоп.');
       if (active) rows.push([own('Перенести на компьютер', 'pick')]);
       else rows.push([own('Продолжить здесь', 'accept', 'success')]);
       rows.push([own(active ? 'Удалить и выйти' : 'Отмена', 'end', 'danger')]);
@@ -90,7 +98,8 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
     }
     const controls = rows.map((row, index) => {
       const who = row.role === 'user' ? 'Вы' : row.role === 'context' ? 'Контекст' : 'Dots';
-      return [go((multiple(index) ? '✓ ' : '') + who + ' · ' + clip(row.text, 37), 'toggle', { id: picker.id, index })];
+      return [go((multiple(index) ? '✓ ' : '') + (index + 1) + '. ' + who + ' · ' + excerptLabel(row.text),
+        'toggle', { id: picker.id, index })];
     });
     controls.push([back, ...(body ? [go('Готово для копирования', 'copy', { id: picker.id }, 'success')] : [])]);
     const preview = !selected.length ? 'Отметьте до шести реплик. Перед копированием покажу точный текст.' +
@@ -107,7 +116,7 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
       clear();
       lock(false);
       return { text: 'Временный диалог удалён из Dots. Теперь открыт обычный чат. Сообщения Telegram останутся.',
-        rows: [[button('В меню', { action: 'status' })]] };
+        rows: [[button('В меню', { action: 'status' }), button('Модель', { action: 'model' })]] };
     }
     if (cmd.action === 'carry' && cmd.choice) {
       if (thread) return card('Сначала завершите текущий перенос.');
@@ -131,7 +140,7 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
       return card();
     }
     if (['carry_pick', 'carry_toggle', 'carry_copy'].includes(cmd.action)) return pick(cmd, view, signal);
-    return card(cmd.notice);
+    return card(cmd.action === 'model' ? 'Для смены модели сначала выйдите через /carry стоп.' : cmd.notice);
   }
   function ask(text, signal) {
     if (!live()) throw carryFailure('expired');

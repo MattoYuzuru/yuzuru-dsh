@@ -15,6 +15,14 @@ const now = () => Date.now();
 const emptyView = { bots: [], models: [], paused: true };
 const selection = view => ({ botId: view.botId, modelId: view.modelId, effort: view.effort });
 const sameChoice = (a, b) => a.botId === b.botId && a.modelId === b.modelId && a.effort === b.effort && a.revision === b.revision;
+// Permit only explicit cancellation of earlier work while a transfer is open.
+// The imported excerpt is never parsed as a command.
+function taskStop(tasks, action, choice) {
+  return Boolean(tasks && (action === 'task_cancel' ||
+    (action === 'tasks' && /^(?:отменить|cancel)\s+№?[1-9]\d{0,8}$/iu.test(choice)) ||
+    (tasks.projects && (action === 'project_stop' || action === 'project_pause' ||
+      (action === 'project' && /^(?:стоп|stop|отмена)$/iu.test(choice))))));
+}
 const mediaRef = value => value && ({
   file_id: value.file_id, file_size: value.file_size, width: value.width, height: value.height, duration: value.duration,
 });
@@ -83,7 +91,8 @@ export class TelegramRemote {
       locked: () => Boolean(this.#record.carry),
       lock: value => {
         this.#abortJob();
-        this.#save({ carry: value, waiting: 0 });
+        this.#job = null;
+        this.#save({ carry: value, waiting: 0, inFlight: false });
       },
       button: this.#button.bind(this),
     });
@@ -306,11 +315,17 @@ export class TelegramRemote {
     }
     const command = direct && /^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text);
     if (command?.[2] && command[2].toLowerCase() !== this.username.toLowerCase()) return;
-    if (command?.[1]?.toLowerCase() === 'carry') {
-      return this.#command({ action: 'carry', choice: command[3]?.trim() });
+    const action = command?.[1]?.toLowerCase();
+    const argument = command?.[3]?.trim();
+    if (action === 'carry' || taskStop(this.tasks, action, argument)) return this.#command({ action, choice: argument });
+    if (action === 'stop') {
+      if (!argument) return this.#command({ action: 'cancel' });
+      return this.#deliver(['/stop без номера останавливает ответ и очищает очередь.',
+        ...(this.tasks ? ['Для отмены задачи укажите её номер, например <code>/tasks отменить 1</code>.'] : []),
+        ...(this.tasks?.projects ? ['Для завершения проекта используйте /project стоп.'] : []),
+      ].join('\n'), []);
     }
     if (this.#record.carry) {
-      const action = command?.[1]?.toLowerCase();
       if (['cancel', 'disconnect'].includes(action)) return this.#command({ action });
       if (!this.#carry.live() || !direct || text.startsWith('/') || this.#job) {
         return this.#command({ action: 'carry', notice: this.#job ? problem('busy')
@@ -323,9 +338,8 @@ export class TelegramRemote {
     const web = direct ? webIntent(text, command) : null;
     if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
     if (!web && direct && text.startsWith('/')) {
-      let action = command?.[1]?.toLowerCase();
-      if (!this.#commands().some(row => row.command === action)) action = 'help';
-      const choice = ['model', 'bots', 'effort', 'tasks', 'remind', 'watch', 'project'].includes(action) ? command?.[3]?.trim() : undefined;
+      if (!this.#commands().some(row => row.command === action)) return this.#command({ action: 'help' });
+      const choice = ['model', 'bots', 'effort', 'tasks', 'remind', 'watch', 'project'].includes(action) ? argument : undefined;
       return this.#command({ action, choice });
     }
     if (!msg.text && !msg.photo && !msg.voice && !msg.video_note) {
@@ -396,7 +410,7 @@ export class TelegramRemote {
   async #command(cmd, messageId) {
     const { action, choice } = cmd;
     if (action === 'carry' || action.startsWith('carry_') ||
-      (this.#record.carry && !['cancel', 'disconnect', 'unlink'].includes(action))) {
+      (this.#record.carry && !['cancel', 'disconnect', 'unlink'].includes(action) && !taskStop(this.tasks, action, choice))) {
       if (this.#job && !this.#job.carry) {
         return this.#show({ action: 'status', notice: problem('busy') + (this.#record.carry
           ? ' Повторите /carry с текстом после ответа или выйдите через /carry стоп.' : '') });
@@ -423,6 +437,12 @@ export class TelegramRemote {
       const view = await this.#view();
       this.#life.signal.throwIfAborted();
       const card = this.tasks.handle({ cmd, view, button: this.#button.bind(this) });
+      if (this.#record.carry) {
+        const rows = card.rows.map(row => row.filter(b => taskStop(this.tasks, b.command.action, b.command.choice)))
+          .filter(row => row.length);
+        rows.push([this.#button('К переносу диалога', { action: 'carry' })]);
+        return this.#deliver(card.text + '\n\nРежим переноса остаётся включён. Для выхода — /carry стоп.', rows, messageId);
+      }
       if (!card.receipt) return this.#deliver(card.text, card.rows, messageId);
       let delivered = false;
       try {
@@ -466,7 +486,10 @@ export class TelegramRemote {
         const cleared = [...this.#waiting];
         job.cleared = cleared.length;
         this.#abortJob();
-        this.#save({ waiting: 0 });
+        // The next update can change models immediately, even in the same
+        // polling batch. An old answer's finally cannot release the new job.
+        this.#job = null;
+        this.#save({ inFlight: false, waiting: 0 });
         for (const entry of cleared) {
           const target = await entry.ack;
           if (target) await this.#deliver('Очередь очищена. Запрос отменён.', [], target).catch(() => {});
@@ -474,8 +497,11 @@ export class TelegramRemote {
         return;
       }
       if (!cmd.job && !job) this.#abortJob();
-      if (this.#record.carry) return this.#command({ action: 'carry', notice: 'Нет активного ответа.' });
-      return this.#show({ action: 'status', notice: 'Нет активного ответа.' });
+      const notice = job ? 'Эта кнопка для другого ответа. Для остановки текущего отправьте /stop.'
+        : 'Нет активного ответа.' + (this.tasks ? ' Для отмены задачи — /tasks отменить 1, укажите её номер.' : '')
+          + (this.tasks?.projects ? ' Остановить проект — /project стоп.' : '');
+      if (this.#record.carry) return this.#command({ action: 'carry', notice });
+      return this.#show({ action: 'status', notice });
     }
     if (choice) {
       if (this.#job) return this.#show({ action: 'status', notice: problem('busy') });
@@ -642,7 +668,8 @@ export class TelegramRemote {
       if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
       const code = job.controller.signal.aborted ? 'cancelled' : speech.signal.aborted ? 'speech_timeout'
         : deadline.aborted ? 'timeout' : errCode(error);
-      const buttons = [this.#button('Меню', { action: 'status' })];
+      const buttons = item.carry ? [this.#button('Перенести или выйти', { action: 'carry', preserve: true })]
+        : [this.#button('Меню', { action: 'status' }), this.#button('Модель', { action: 'model' })];
       let description = problem(code);
       if (job.cleared) description += ' Убрано из очереди · ' + job.cleared + '.';
       if (completed && !['cancelled', 'paused'].includes(code)) {

@@ -189,9 +189,9 @@ async function until(predicate, description) {
 }
 
 // Only the test peer below is reachable. No credentials in its URLs or logs.
-async function loopback(t, f, mode) {
+async function loopback(t, f, mode, controls = false) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-transfer-peer-'));
-  const api = { cards: [], updates: [], model: [], menu: commands(mode, { carry: false }), methods: [] };
+  const api = { cards: [], updates: [], model: [], menu: commands(mode, { carry: false }), methods: [], signals: [], replies: [] };
   let uid = 0, mid = 5000, app;
   const server = createServer(async (req, res) => {
     let source = '';
@@ -213,12 +213,19 @@ async function loopback(t, f, mode) {
         api.cards.push(card);
         return reply(card);
       }
-      case '/model':
+      case '/model': {
         api.model.push(body);
+        const content = api.replies.shift() ?? 'Четыре команды.';
+        if (api.hold) {
+          const waiting = api.hold;
+          api.hold = null;
+          await waiting.promise;
+        }
         return res.setHeader('content-type', 'application/json').end(JSON.stringify({
-          choices: [{ message: { content: 'Четыре команды.' }, finish_reason: 'stop' }],
+          choices: [{ message: { content }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 120, completion_tokens: 20 },
         }));
+      }
       default: res.writeHead(400); return res.end();
     }
   });
@@ -266,6 +273,12 @@ async function loopback(t, f, mode) {
           costPer1kIn: 0.0003, costPer1kOut: 0.0012,
         }] },
       };
+      if (controls) {
+        config.llm.routes[0].maxTokens = 4096;
+        config.llm.routes.push({ ...config.llm.routes[0], id: 'pro', model: 'deepseek-pro', efforts: ['off', 'high'] });
+        config.telegramRemote.routeIds.push('pro');
+        config.telegramRemote.tasks = { enabled: true, timeZone: 'Europe/Moscow', projects: { enabled: true, maxUsd: 0.05 } };
+      }
       const vault = new VaultBroker();
       vault.setSecret('telegram_bot_token', token);
       vault.setSecret('deepseek_api_key', randomUUID());
@@ -273,6 +286,7 @@ async function loopback(t, f, mode) {
         telegramRemoteOverrides: { fetchImpl, claimDelayMs: 1 } });
       app.llmClient.fetchFn = (url, init) => {
         if (url !== 'https://api.deepseek.com/chat/completions') throw new Error('unexpected origin');
+        api.signals.push(init.signal);
         return forward('/model', init);
       };
       await app.listen({ host: '127.0.0.1', port: 0 });
@@ -285,6 +299,7 @@ async function loopback(t, f, mode) {
   };
   await open(true);
   return { api, click, make, next, status,
+    tick: () => app.telegramRemote.tasks.tick(),
     restart: async () => { await stop(); await open(false); },
     calls: mode === 'cloud' ? api.model : f.calls };
 }
@@ -537,3 +552,88 @@ test('The real narrow-screen composer intercepts full Telegram paste and typed c
   assert.equal(requests.length, 0);
   assert.ok(!JSON.stringify(store.getSnapshot()).includes('Только для временного'));
 });
+
+test('Cloud cancellation, immediate model + effort buttons, numbered similar messages and explicit project stops during transfer',
+  { timeout: 25_000, skip: !cloudInstalled }, async t => {
+    const f = await fixture(t);
+    const { api, make, click, next, status, tick } = await loopback(t, f, 'cloud', true);
+    const stall = () => {
+      const waiting = Promise.withResolvers();
+      api.hold = waiting;
+      t.after(() => waiting.resolve());
+      return waiting;
+    };
+    const models = await next(make('/model'), /Модель ответа/);
+    const first = stall();
+    api.replies.push('Поздний ответ');
+    await next(make('Задержка'), /Готовлю ответ/);
+    await until(() => api.model.length === 1, 'provider dispatch');
+    api.updates.push(make('/stop', { forward_origin: { type: 'user' } }));
+    await next(make('/stop 1'), /без номера/);
+    assert.ok(!api.signals[0].aborted);
+    await next(make('Ещё один вопрос в очереди'), /В очереди/);
+    // All three arrive in one Telegram polling batch. No waiting for a stalled
+    // provider, no accidental reuse of the previous model after cancellation.
+    api.updates.push(make('/stop'), click(models, 'deepseek-pro'));
+    await next(make('Новый вопрос'), /Четыре команды/);
+    await until(async () => !(await status()).running, 'next response');
+    assert.ok(api.signals[0].aborted);
+    assert.equal(api.model[1].model, 'deepseek-pro');
+    assert.doesNotMatch(JSON.stringify(api.model[1]), /очереди|Задержка|Поздний ответ/);
+    assert.ok(api.cards.some(c => c.text.includes('Ответ остановлен')));
+    first.resolve();
+    const effort = await next(make('/effort'), /Глубина рассуждения/);
+    await next(click(effort, 'Высок'), /На связи/);
+    assert.equal((await status()).effort, 'high');
+    const again = await next(make('/model'), /Модель ответа/);
+    await next(click(again, 'deepseek-flash'), /На связи/);
+    assert.equal((await status()).modelId, 'flash');
+    for (const n of [12, 10]) {
+      api.replies.push('В макете «Филин» осталось напечатать ' + n + ' открыток.');
+      await next(make('Заказ номер ' + n), /В макете/);
+      await until(async () => !(await status()).running, 'ordinary turn');
+    }
+    const home = await next(make('/carry'), /Продолжить на другом устройстве/);
+    const picker = await next(click(home, 'Выбрать для компьютера'), /Выбрано 0/);
+    const labels = picker.reply_markup.inline_keyboard.flat().map(b => b.text);
+    for (const n of [12, 10]) assert.ok(labels.some(label => /^\d+\. Dots · В макете .*…/.test(label) && label.endsWith(n + ' открыток.')));
+    const chosen = await next(click(picker, '10 открыток.'), /Выбрано 1/);
+    assert.match(chosen.text, /«Филин» осталось напечатать 10 открыток/);
+    assert.doesNotMatch(chosen.text, /12 открыток/);
+    const reminder = await next(make('/remind 10м Созвон'), /Создать напоминание/);
+    await next(click(reminder, 'Создать'), /Создана задача №1/);
+    const project = await next(make('/project Проверь смету на 120 открыток'), /План проекта/);
+    await next(click(project, 'Запустить до приёмки'), /План принят/);
+    const oldModel = await next(make('/model'), /Модель ответа/);
+    const preview = await next(make('/carry Временный заказ'), /Продолжить здесь/);
+    await next(click(preview, 'Продолжить здесь'), /Следующие сообщения/);
+    await next(click(oldModel, 'deepseek-pro'), /Временный диалог/);
+    assert.equal((await status()).modelId, 'flash');
+    await next(make('/remind 10м Запустить чужое'), /только текст/);
+    await next(make('/tasks отменить 1'), /Задача №1 отменена/);
+    const blocked = stall();
+    f.stub.now += 5000;
+    await until(async () => (await status()).lastPollAt === f.stub.now, 'advance project clock');
+    const work = tick();
+    await until(() => api.model.length === 5, 'active project stage');
+    await next(make('/project стоп'), /Проект остановлен/);
+    assert.ok(api.signals[4].aborted);
+    blocked.resolve();
+    await work;
+    const chat = stall();
+    await next(make('Сколько?'), /Готовлю ответ/);
+    await until(() => api.model.length === 6, 'temporary question');
+    await next(make('/stop'), /Ответ остановлен/);
+    assert.ok(api.signals[5].aborted);
+    chat.resolve();
+    await next(make('Другой вопрос'), /Четыре команды/);
+    assert.deepEqual(JSON.parse(api.model[6].messages.at(-1).content).prior_turns, []);
+    api.updates.push(make('/carry стоп'));
+    const fresh = await next(make('/model'), /Модель ответа/);
+    await next(click(fresh, 'deepseek-pro'), /На связи/);
+    assert.equal((await status()).modelId, 'pro');
+    assert.ok(!JSON.stringify(api.cards).includes('Поздний ответ'));
+    await next(make('Снова обычный'), /Четыре команды/);
+    assert.doesNotMatch(JSON.stringify(api.model[7]), /Временный заказ|Другой вопрос/);
+    assert.equal(api.model.length, 8);
+  });
