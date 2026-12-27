@@ -9,16 +9,17 @@ const messages = [{ role: 'user', content: 'Поговорим' }]
 const route = { id: 'sample', tier: 'cash', protocol: 'openai', model: 'sample',
   baseUrl: 'https://fixture.invalid', vaultKey: 'example_api_key', costPer1kIn: 0.01, costPer1kOut: 0.1 }
 
-function fixture(content, paid = true) {
+function fixture(content, paid = true, usage = { prompt_tokens: 100, completion_tokens: 20 }) {
   const calls = [], persisted = []
   const client = new CloudLlmClient({
-    routes: [{ ...route, tier: paid ? 'cash' : 'subscription' }, { ...route, id: 'next' }],
+    routingPolicy: 'priority',
+    routes: [{ ...route, tier: paid ? 'cash' : 'subscription' },
+      { ...route, id: 'next', tier: paid ? 'subscription' : 'cash' }],
     allowCashFallback: true, vault: { get: () => 'synthetic' },
     persistSpent: (_, amount) => persisted.push(amount),
     fetchFn: async (_, req) => {
       calls.push(JSON.parse(req.body))
-      return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 100, completion_tokens: 20 } })
+      return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }], usage })
     },
   })
   return { client, calls, persisted }
@@ -37,6 +38,13 @@ for (const kind of ['remote', 'mission', 'subscription']) test(kind + ' refuses 
   assert.equal(calls.length, 1)
   assert.equal(client.spentCashTodayUsd, kind === 'subscription' ? 0 : 0.003)
   if (kind !== 'subscription') assert.equal(persisted.at(-1), 0.003)
+})
+
+test('a malformed paid answer without usage closes the budget without forwarding to a subscription', async () => {
+  const { client, calls, persisted } = fixture(frame, true, null)
+  await assert.rejects(client.complete({ messages }), /no valid token usage/)
+  assert.equal(calls.length, 1)
+  assert.equal(persisted.at(-1), client.dailyCashBudgetUsd)
 })
 
 test('literal cloud text, Markdown examples and strict JSON are not tool calls', async () => {

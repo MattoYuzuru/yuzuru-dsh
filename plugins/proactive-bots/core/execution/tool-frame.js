@@ -9,17 +9,21 @@ export function hasToolFrame(text, { allowJson = false } = {}) {
   if (allowJson) {
     try { JSON.parse(text); return false; } catch { /* e.g. a routing header followed by a frame */ }
   }
-  let fence = '';
+  let fence = '', pending = false;
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (fence) {
-      if (trimmed.startsWith(fence) && /^(?:`+|~+)$/.test(trimmed)) fence = '';
+      if (trimmed.startsWith(fence) && /^(?:`+|~+)$/.test(trimmed)) {
+        fence = '';
+        pending = false;
+      } else if (opener.test(line)) pending = true;
       continue;
     }
     const start = /^(?:`{3,}|~{3,})/.exec(trimmed);
     if (start) { fence = start[0]; continue; }
     if (trimmed.startsWith('>')) continue;
-    if (opener.test(line.replace(/`[^`]*`/g, ''))) return true;
+    const prose = line.replace(/`[^`]*`|["'“‘«]<[^<>]*>["'”’»]/g, '');
+    if (opener.test(prose)) return true;
   }
-  return false;
+  return pending; // An unfinished fence is not a complete example.
 }

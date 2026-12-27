@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProactiveBotsRuntime } from '../index.js';
 import { estimateStepUsd } from '../core/execution/model-router.js';
+import { BotRunner } from '../core/execution/bot-runner.js';
 import { CashGuard } from '../core/execution/cash-guard.js';
 import { CallSessionManager, DualBrainOrchestrator } from '../core/voice-call/index.js';
 
@@ -23,7 +24,7 @@ const ctxFor = fixture => ({ llm: {
   listModels: () => [{ id: route.model }],
   prepareCall: config => ({ config, async *stream(body) {
     fixture.calls.push(body);
-    for (const text of fixture.chunks) yield { type: 'text-delta', text };
+    for (const text of fixture.replies?.shift() ?? fixture.chunks) yield { type: 'text-delta', text };
     yield { type: 'usage', usage };
     yield { type: 'finish', reason: { kind: 'stop' } };
   } }),
@@ -80,6 +81,7 @@ test('long text, documented protocol samples and requested JSON data remain lite
     ['Explain', 'Text\n'.repeat(700) + 'Final paragraph: DSML, tool_calls, <invoke name="ok">, <calls>.'],
     ['Explain', 'Example\n' + tick.repeat(3) + 'xml\n' + frame + '\n' + tick.repeat(3) + '\nEnd.'],
     ['Explain', 'Syntax ' + tick + '<｜DSML｜invoke name="demo">' + tick + ' is shown here.'],
+    ['Explain', 'The documentation calls this "<｜DSML｜tool_calls>" or «<｜DSML｜function_calls>».'],
     ['Explain', v32.split('\n').map(line => '> ' + line).join('\n')],
     ['Return only JSON', JSON.stringify({ mode: 'direct', example: v4 })],
   ]) {
@@ -88,6 +90,33 @@ test('long text, documented protocol samples and requested JSON data remain lite
     assert.equal(outcome.run.status, 'completed');
     assert.equal(outcome.chatMessage.text, text);
   }
+});
+
+test('a later unquoted invocation after a literal example still fails, including legacy text collectors', async () => {
+  for (const raw of [
+    '~~~xml\n' + frame + '\n~~~\n' + v4,
+    'An introduction.\n<|DSML|invoke name="example">',
+    'A'.repeat(48_000) + frame.replaceAll('｜', '|'),
+    '<｜DSML｜tool_calls>\n<｜DSML｜invoke name=',
+    '~~~\n' + frame,
+  ]) {
+    const runner = new BotRunner({ ctx: { llm: { prepareCall: () => ({ collectText: async () => raw }) } } });
+    const reply = await runner._streamDirectLlm({ route, purpose: 'worker', userText: 'Hi' });
+    assert.equal(reply.status, 'failed');
+    assert.ok(reply.tokensOut > 0);
+    assert.doesNotMatch(JSON.stringify(reply), /DSML|test-marker/);
+  }
+});
+
+test('a rejected final answer after an acknowledgement retains both receipts and stops', async t => {
+  const { ask, fixture, runtime } = await setup(t, []);
+  fixture.replies = [['{"mode":"ack_then_deep"}\nOne moment.'], [frame]];
+  const { run } = await ask('Hi', true);
+  assert.equal(fixture.calls.length, 2);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.metrics.totalTokensOut, 2 * usage.outputTokens);
+  assert.equal(run.metrics.totalUsd, 2 * billed);
+  assert.equal(runtime.cashGuard.getDailyCashUsd(), 2 * billed);
 });
 
 function voice(chunks) {
@@ -122,4 +151,23 @@ test('call summary falls back to actual dialogue without replaying the model', a
   assert.equal(deps.fixture.calls.length, 1);
   assert.equal(summary, 'Umbrella');
   assert.equal(deps.cashGuard.getDailyCashUsd(), billed);
+});
+
+test('speech streams comparisons immediately and suppresses a subsequent frame even after a visible prefix', async () => {
+  const exposed = [];
+  const orchestrator = new DualBrainOrchestrator({
+    modelRouter: { resolveRoute: () => ({ action: 'selected', selected: route }) },
+    async *fastInvoker() {
+      yield 'Compare: 2 ';
+      assert.equal(exposed.join(''), 'Compare: 2 ');
+      yield '<';
+      yield ' 3. ';
+      assert.equal(exposed.join(''), 'Compare: 2 < 3. ');
+      yield '<';
+      yield* v4.slice(1);
+    },
+  });
+  await assert.rejects(orchestrator.runFastTurn({ transcript: 'Hi', policy, onDelta: d => exposed.push(d) }),
+    { code: 'unexpected_tool_request' });
+  assert.equal(exposed.join(''), 'Compare: 2 < 3. ');
 });
