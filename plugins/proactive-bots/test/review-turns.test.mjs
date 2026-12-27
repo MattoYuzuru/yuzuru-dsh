@@ -24,8 +24,15 @@ async function setup(t, answer) {
 test('two independent tool-free reviews use separate models and only closed aggregate features', async t => {
   const { runtime, calls, bot, next } = await setup(t, ({system, messages}) => {
     const analyst = /Assess whether/.test(system);
-    assert.match(system, /"kind" and "effect" are input-only/);
-    assert.match(system, /Exactly five keys/);
+    assert.match(system, /comparison \(skill\): .*comparisons/);
+    assert.match(system, /table \(preset\): .*table/);
+    assert.doesNotMatch(system, /weather \(skill\)/);
+    const batch = JSON.parse(messages[0].content[0].text);
+    assert.equal(batch.length, 2);
+    for (const row of batch) {
+      assert.deepEqual(Object.keys(row).sort(), ['code', 'days', 'distinctRequests', 'limitation', 'reason']);
+      assert.deepEqual([row.distinctRequests, row.days, row.reason, row.limitation], [3, 2, '', '']);
+    }
     return JSON.stringify(JSON.parse(messages[0].content[0].text).map(({code, distinctRequests, days}) => ({
       code, distinctRequests, days, reason: analyst ? 'distinct_requests' : 'bounded_reversible', limitation: 'narrow_sample',
     })));
@@ -106,3 +113,28 @@ for (const twoBeat of [true, false]) {
     assert.match(JSON.stringify(calls[1]), /desktop-marker/);
   });
 }
+
+test('an unchanged ballot is not a review, and an empty counterargument never activates a hint', async t => {
+  for (const onlyFirst of [true, false]) {
+    const { runtime, calls, bot, next } = await setup(t, ({ messages }, count) => {
+      const blank = messages[0].content[0].text;
+      if (onlyFirst) return blank;
+      return JSON.stringify(JSON.parse(blank).map(v => ({...v, reason: count === 1 ? 'distinct_requests' : 'bounded_reversible',
+        limitation: count === 1 ? 'narrow_sample' : '' })));
+    });
+    const post = (action, opts = {}) => runtime.featureRegistry.invoke('autonomy', {
+      method: 'POST', body: { area: 'dreams', action, botId, ...opts },
+    });
+    await post('configure', { dailyTime: '03:15', enabled: true, localOnly: false });
+    for (const [i, topic] of ['Apple', 'Moss', 'Reed'].entries()) {
+      if (i === 2) next();
+      await runtime.memoryIngestor.ingestTurn({ bot, runId: 'privateRun' + i, source: 'user_chat', trustedUserText: true,
+        userText: 'Сравни в таблице вариант ' + topic });
+    }
+    const review = await post('run');
+    assert.equal(calls.length, onlyFirst ? 1 : 2);
+    assert.equal(review.digest.state, 'invalid');
+    assert.equal(review.digest.applied, 0);
+    assert.equal(review.history.length, 0);
+  }
+});

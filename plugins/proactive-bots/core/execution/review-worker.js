@@ -33,8 +33,15 @@ export function createEvidenceReviewer(services, { timeoutMs = 30000 } = {}) {
   return async function reviewEvidence({ botId, role, task, evidence, signal, localOnly = false,
     preferOtherModels = [], excludeModels = [] }) {
     if (!['analyst', 'skeptic'].includes(role) || typeof task !== 'string' || !task || task.length > 1800) deny();
-    const system = 'You are an isolated evidence reviewer. Return only the requested JSON.\n' + task;
-    const userText = JSON.stringify(aggregate(evidence));
+    // Keep the definitions, which come only from the fixed rule catalogue,
+    // separate from the ballot. An echoed input has two empty strings and
+    // must still fail validation. No default reason may count as consent.
+    const candidates = aggregate(evidence);
+    const definitions = candidates.map(({ code, kind, effect }) => code + ' (' + kind + '): ' + effect);
+    const system = ['You are an isolated evidence reviewer. Return only the requested JSON.',
+      'Candidate definitions. Assess each one independently.', ...definitions, task].join('\n');
+    const userText = JSON.stringify(candidates.map(({ code, distinctRequests, days }) =>
+      ({ code, distinctRequests, days, reason: '', limitation: '' })));
     const deadline = AbortSignal.timeout(timeoutMs);
     const stop = AbortSignal.any([deadline, signal, services.lifecycleSignal].filter(Boolean));
     const epoch = services.resetEpoch;
