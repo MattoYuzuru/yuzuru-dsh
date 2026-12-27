@@ -26,6 +26,7 @@ func send(_ message: [String: Any]) {
     private var mode: String { state.mode }
     private var lastTimer = -1
     private var screenWasActive = false
+    private var displays = [UInt32]()
     private var multiple = false
     private var graceUntil = Date()
     private var nextMotion: TimeInterval = 0
@@ -48,7 +49,8 @@ func send(_ message: [String: Any]) {
     func applicationDidFinishLaunching(_ notification: Notification) {
         island.view.action = { [weak self] cmd in self?.command(["cmd":cmd]) }
         if exercise == nil {
-            NotificationCenter.default.addObserver(self, selector: #selector(reflow), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            displays = connectedDisplays()
+            NotificationCenter.default.addObserver(self, selector: #selector(displayConfigurationChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
             for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
                 NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleep), name: event, object: nil)
             }
@@ -82,7 +84,31 @@ func send(_ message: [String: Any]) {
         }
     }
 
-    @objc func reflow() { if configured && exercise == nil && (!voice || state.busy) { island.present(state) } }
+    private func reflow() {
+        guard configured && exercise == nil else { return }
+        if voice && !state.busy { island.panel.orderOut(nil) }
+        else { island.present(state) }
+    }
+
+    private func connectedDisplays() -> [UInt32] {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        return NSScreen.screens.map { ($0.deviceDescription[key] as? NSNumber)?.uint32Value ?? 0 }
+    }
+    @objc private func displayConfigurationChanged() { updateDisplays(connectedDisplays()) }
+
+    // A window can migrate to another display without losing focus or changing
+    // its window ID. Cancel the outstanding read even in that case. Resolution
+    // changes, rearranging displays and plugging one in just move the island.
+    private func updateDisplays(_ next: [UInt32]) {
+        let detached = next.count < displays.count || !Set(displays).isSubset(of: Set(next))
+        displays = next
+        guard detached, !standalone, state.busy, state.source != "video" else { reflow(); return }
+        if state.source == "window" && state.phase != "picking" {
+            if state.live { pause("display") } else { reflow() }
+        } else {
+            finish("idle", "display")
+        }
+    }
     @objc func sleep() {
         if standalone { NSApp.terminate(nil) }
         else if state.busy { finish("idle", "sleep") }
@@ -213,6 +239,10 @@ func send(_ message: [String: Any]) {
             return
         }
         guard configured else { return }
+        if exercise != nil, cmd == "exerciseDisplays", let ids = data["ids"] as? [UInt32] {
+            updateDisplays(ids)
+            return
+        }
         if voice {
             switch cmd {
             case "toggle": island.expanded.toggle(); reflow()
@@ -262,6 +292,7 @@ func send(_ message: [String: Any]) {
         case "resume":
             guard state.phase == "paused", filter != nil || exercise != nil else { return }
             state.phase = "recording"
+            state.message = ""
             screenWasActive = false
             graceUntil = Date().addingTimeInterval(6)
             nextSample = Date()
@@ -276,17 +307,17 @@ func send(_ message: [String: Any]) {
         }
     }
 
-    private func pause() {
+    private func pause(_ reason: String = "") {
         guard state.live && state.source == "window" else { return }
         generation += 1
         job?.cancel()
         job = nil
         pendingMark = false
         workingSince = nil
-        state.message = ""
+        state.message = reason == "display" ? state.t("Display disconnected · Check the window", "Монитор отключён · Проверьте окно") : ""
         state.phase = "paused"
         island.expanded = true
-        push()
+        push(reason)
     }
 
     private func start(_ source: String, manual: Bool) {

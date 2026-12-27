@@ -10,7 +10,7 @@ const MODES = ['local', 'hybrid', 'cloud'];
 const CAPTURE = ['window', 'video', 'snapshot'];
 const ACTIVE = ['starting', 'picking', 'recording', 'paused'];
 const END = ['idle', 'review', 'blocked', 'failed'];
-const REASONS = ['private', 'picker', 'cancelled', 'timeout', 'sleep', 'hidden', 'empty', 'video', 'capture', 'limit'];
+const REASONS = ['display', 'private', 'picker', 'cancelled', 'timeout', 'sleep', 'hidden', 'empty', 'video', 'capture', 'limit'];
 const sensitive = /incognito|inprivate|private (window|browsing|tab)|приватн|инкогнито|частный доступ|банковск|banking|onepassword|1password|sign[ -]?in|войти в|log[ -]?in|password|passkey|номер карты|CVV|2fa|seed phrase|[\u200b-\u200f]/iu;
 const conflict = () => new ConflictError('dive_changed');
 const denied = () => new PolicyDeniedError('dive_denied');

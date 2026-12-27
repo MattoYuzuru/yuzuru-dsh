@@ -113,7 +113,16 @@ try {
   const now = performance.now();
   const id = await start('local');
   const startupMs = Math.round(performance.now() - now);
+  bridge.send({ cmd:'exerciseDisplays', ids:[1, 2] });
+  bridge.send({ cmd:'exerciseDisplays', ids:[2, 1] });
   await mark(id, 1);
+  bridge.send({ cmd:'exerciseDisplays', ids:[1] });
+  await phase('paused');
+  assert.equal((await status()).reason,'display');
+  bridge.send({ cmd:'exerciseDisplays', ids:[1, 3] });
+  await post('resume', { id });
+  await phase('recording');
+  assert.equal((await status()).reason,'');
   // Mark then pause in the same event-loop turn. No cancelled Vision result
   // can slip through once pause is acknowledged, even after a manual mark.
   await post('mark', { id });

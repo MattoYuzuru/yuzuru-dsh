@@ -44,6 +44,12 @@ try {
     return result;
   };
   await open();
+  bridge.send({ cmd:'exerciseDisplays', ids:[1, 2] });
+  bridge.send({ cmd:'exerciseDisplays', ids:[1, 3] });
+  await silence();
+  assert.equal((await state()).reason,'display');
+  assert.equal(samples.length,0);
+  await open();
   await speak('Где', 'phrase-1', { isPartial:true, seq:1 });
   await sleep(250);
   assert.equal(samples.length,0);

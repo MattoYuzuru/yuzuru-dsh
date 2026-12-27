@@ -132,6 +132,7 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       switch (reason) {
         case 'private': return tr('Private data or an exclusion matched.', 'Обнаружены личные данные или исключение.');
+        case 'display': return tr('Display disconnected. Select a window again.', 'Монитор отключён. Выберите окно заново.');
         case 'changed': return tr('The window changed. Select it again.', 'Окно изменилось. Выберите его заново.');
         case 'hidden': return tr('Keep the chosen app in front.', 'Оставьте выбранное приложение на переднем плане.');
         case 'limit': return tr('Reached 60 reads.', 'Достигнут предел в 60 просмотров.');

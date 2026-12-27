@@ -336,7 +336,9 @@ final class Island {
         panel.sharingType = .none
     }
     func present(_ state: IslandState) {
-        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
+        let screens = NSScreen.screens
+        let primary = NSScreen.main.flatMap { screens.contains($0) ? $0 : nil }
+        guard let screen = screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? primary ?? screens.first else { return }
         let geometry = IslandGeometry(screen, expanded: expanded)
         let rect = geometry.frame(on: screen)
         if rect != panel.frame { panel.setFrame(rect, display: false) }

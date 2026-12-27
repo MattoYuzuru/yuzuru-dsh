@@ -27,6 +27,7 @@
         case 'private': return tr('Private information or an excluded app was detected. Recording discarded.', 'Найдены личные данные или исключённое приложение. Запись удалена.');
         case 'capture': case 'picker': return tr('Could not read the selected window. Check sharing permissions and choose it again.',
           'Не удалось прочитать окно. Проверьте разрешение на показ и выберите окно ещё раз.');
+        case 'display': return tr('Display disconnected. Check the window before continuing.', 'Монитор отключён. Проверьте окно перед продолжением.');
         case 'cancelled': return tr('Selection cancelled.', 'Выбор отменён.');
         case 'timeout': return tr('Session time limit reached.', 'Время сеанса истекло.');
         case 'video': return tr('Choose a local MP4, M4V or MOV up to 15 minutes long.', 'Выберите локальный MP4, M4V или MOV длительностью до 15 минут.');

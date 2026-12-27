@@ -4,7 +4,7 @@ import { safeText } from './learning-patterns.js';
 import { visualCues, guideReply } from './visual-cues.js';
 import { answerVisual, failWindow, visualRoute, windowTask } from './visual-analysis.js';
 
-const reasons = ['private','changed','limit','timeout','cancelled','capture','paused','stopped','route','hidden','offline','budget','empty'];
+const reasons = ['display','private','changed','limit','timeout','cancelled','capture','paused','stopped','route','hidden','offline','budget','empty'];
 const asReason = (reason, fallback) => reasons.includes(reason) ? reason : fallback;
 const lifetime = 900_000;
 const ownerTimeout = 16_000;
