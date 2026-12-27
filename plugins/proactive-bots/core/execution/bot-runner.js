@@ -29,7 +29,7 @@ import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
 import { topicReminderCommand } from '../governor/reminder-command.js';
 import { savedStatementCommand } from '../memory/saved-command.js';
-import { conversationFact, factInstruction } from './chat-facts.js';
+import { conversationFact, factInstruction, previousFactQuestion } from './chat-facts.js';
 import { answerLocalMemory } from './local-memory-reply.js';
 /**
  * Proactive Bot Runner (`BotRunner`).
@@ -2610,7 +2610,9 @@ export class BotRunner {
       };
       const ownerText = ownerPrompt && !isExternalCliProvider(pin?.provider);
       const chatFact = ownerText && !replyTo && triggerKind === 'user_chat' && !requiresChatWorker(prompt)
-        && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function' ? conversationFact(prompt) : null;
+        && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function'
+        ? conversationFact(prompt) ?? await previousFactQuestion(prompt, this.repository, this.servicesRef?.memoryIngestor, bot.id, runId)
+        : null;
       // This separate grant is for a typed owner question in this chat only.
       const ownerNotes = Boolean(bot.ownMemoryGrant && triggerKind === 'user_chat' && !selection && !replyTo &&
         !shouldBypassMemory(prompt) && (ownerText || historyRead));

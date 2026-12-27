@@ -45,3 +45,36 @@ test('one-turn escalation can use verified chat evidence but cannot call a worke
     if (i === 1) assert.match(call.messages[0].content[0].text, /бантик/u);
   }
 });
+
+test('short follow-ups use a preceding local memory command only while it remains eligible', async t => {
+  const { runtime, ask, botId, calls, time } = await fixture(t);
+  const { previousFactQuestion } = await import('../core/execution/chat-facts.js');
+  const check = (text='А что у меня сейчас?') => previousFactQuestion(
+    text, runtime.repository, runtime.memoryIngestor, botId, 'upcoming');
+  assert.equal(await check(), null);
+  const send = prompt => {
+    time.value = new Date(Date.parse(time.value) + 60_000).toISOString();
+    return ask(prompt);
+  };
+  await send('Запомни: мой абонемент Лира — серебряный.');
+  assert.equal(await check('Что у меня сейчас в календаре?'), null);
+  assert.equal(await check('А что сейчас?'), 'question');
+  await send('Поправка: мой абонемент Лира — золотой.');
+  const withdrawn = await send('Мой абонемент Лира больше не действует.');
+  assert.equal(await check(), 'question');
+  assert.equal(await check('What do I have now?'), 'question');
+  assert.equal(await check('Without memory. What do I have now?'), null);
+  assert.equal(calls.length, 0);
+  runtime.botRunner.workerInvoker = async () => { throw new Error('tools not needed'); };
+  const answered = await send('А что у меня сейчас?');
+  assert.equal(answered.run.status, 'completed');
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(calls[0]), /серебряный|золотой/iu);
+  assert.match(JSON.stringify(calls[0]), /больше не действует/iu);
+  assert.equal(await check(), null);
+  assert.equal(await previousFactQuestion('А что у меня сейчас?', runtime.repository,
+    runtime.memoryIngestor, botId, answered.run.id), 'question');
+  runtime.sqliteStore.suppressHistory(botId, withdrawn.run.id);
+  assert.equal(await previousFactQuestion('А что у меня сейчас?', runtime.repository,
+    runtime.memoryIngestor, botId, answered.run.id), null);
+});

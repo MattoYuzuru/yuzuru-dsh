@@ -1,6 +1,8 @@
 import { aboutOwner, ownerObservations } from '../memory/recall-policy.js';
 import { exactClaim } from '../memory/recall-updates.js';
 import { shouldBypassMemory } from '../memory/fact-extractor.js';
+import { savedStatementCommand } from '../memory/saved-command.js';
+import { canReuseChatMessage } from '../shared/chat-reply.js';
 
 // A short personal statement is not a request to invoke an integration.
 // Keep live status, administrative questions and compound tasks on the
@@ -20,8 +22,30 @@ export function conversationFact(text) {
   return claim?.slot && !claim.amended ? 'statement' : null;
 }
 
+// An elliptical question can refer to an assignment, calendar or account.
+// Narrow it only when the most recent exchange is a verified local command
+// and its own user message can still be reused in the active scope.
+const followUp = /^(?:(?:а |и )?(?:что (?:у меня |там )?(?:сейчас|теперь)(?: у меня)?|како(?:й|е)(?: у меня)? (?:сейчас|теперь))|(?:and )?what(?: do I have| is it|['’]s mine)? now)\??$/iu;
+
+export async function previousFactQuestion(text, repository, memory, botId, runId) {
+  if (typeof text !== 'string' || text.length > 56 || !followUp.test(text.trim()) || !memory || !repository?.listChatMessages) return null;
+  try {
+    // Receipts are localOnly, so the model's ordinary history omits them.
+    // Inspect the last visible pair in place. Never return its contents.
+    const rows = await repository.listChatMessages(botId, { limit: 12 });
+    const answer = rows.findLast(row => row.runId !== runId && ['user','assistant','call_summary'].includes(row.role));
+    if (answer?.role !== 'assistant' || !answer.runId || answer.botId !== botId || answer.dryRun || answer.tainted
+        || answer.partial || answer.streaming || answer.metadata?.source || answer.metadata?.channelId
+        || answer.metadata?.route !== 'local' || !answer.metadata.localOnly || answer.metadata.error) return null;
+    const source = rows.find(row => row.runId === answer.runId && row.role === 'user');
+    if (!source || source.dryRun || source.tainted || source.metadata?.source || source.metadata?.channelId
+        || !canReuseChatMessage(source, botId, memory) || !savedStatementCommand(source.text)) return null;
+    return 'question';
+  } catch { return null; }
+}
+
 export const factInstruction = kind => kind === 'statement'
   ? 'The user is sharing a fact. Acknowledge it briefly in their language. Do not promise durable storage, call a tool or take action.'
   : kind === 'question'
-    ? 'Answer from the supplied conversation and memory alone. Match the exact subject. A corrected or withdrawn value is not current. If the current value is unknown, say so. No tools or other sources are needed.'
+    ? 'Answer from the supplied conversation and memory alone. Match the exact subject. A corrected or withdrawn value is not current. If the current value is unknown, say so. No tools or other sources are needed. Match the language of the current question unless the owner has selected a different language.'
     : '';
