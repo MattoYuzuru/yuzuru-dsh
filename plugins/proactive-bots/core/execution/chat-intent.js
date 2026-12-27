@@ -9,6 +9,10 @@ export function chatIntent(prompt, attachments = []) {
   const ru = /[А-Яа-яЁё]/u.test(text);
   const describe = (kind, en, localized) => ({ kind, label: ru ? localized : en });
   if (attachments.length) return describe('attachment', 'Reviewing attachments…', 'Изучаю вложения…');
+  if (/^(?:(?:пожалуйста|please),?\s+)?(?:(?:проверь|загляни|посмотри)\s+(?:в\s+)?(?:тг|телеграм[еа]?|telegram)|(?:check|inspect|look\s+(?:at|in))\s+telegram)(?=$|[\s,.!?])/iu.test(text)) {
+    return { ...describe('telegram', 'Checking Telegram…', 'Проверяю Telegram…'),
+      acknowledgment: ru ? 'Секунду, проверю Telegram.' : 'One moment, I’ll check Telegram.' };
+  }
   if (COMPLEX.test(text)) return describe('analysis', 'Analyzing the task…', 'Разбираю задачу…');
   if (WEB.test(text) && !NEGATIVE.test(text)) return describe('web', 'Checking sources…', 'Проверяю источники…');
   return null;

@@ -49,6 +49,11 @@ test('explicit web claims require an approved lookup, including wrapped tools an
     assert.equal(requiresLiveSearch(q), true, q);
   }
   assert.equal(requiresLiveSearch('Не ищи в интернете, просто переведи эту фразу'), false);
+  assert.equal(chatIntent('Проверь Telegram и сделай таблицу').label, 'Проверяю Telegram…');
+  assert.equal(chatIntent('Please check Telegram').kind, 'telegram');
+  assert.equal(chatIntent('Загляни в ТГ', [{}]).kind, 'attachment');
+  assert.equal(chatIntent('Не проверяй Telegram'), null);
+  assert.equal(chatIntent('Translate: Check Telegram'), null);
   assert.equal(chatIntent('Спроектируй архитектуру очереди').kind, 'analysis');
   assert.equal(chatIntent('Открой сайт', [{}]).kind, 'attachment');
   assert.equal(isWebRead('mcp__mcp__call', { tool: 'search_web' }), true);

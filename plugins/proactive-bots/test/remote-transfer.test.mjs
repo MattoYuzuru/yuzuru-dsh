@@ -197,7 +197,15 @@ async function loopback(t, f, mode, controls = false) {
   let uid = 0, mid = 5000, app;
   const server = createServer(async (req, res) => {
     let source = '';
-    for await (const data of req) source += data;
+    try {
+      for await (const data of req) source += data;
+    } catch (error) {
+      if (req.aborted && error.code === 'ECONNRESET') return res.destroy();
+      throw error;
+    }
+    // A restart can cancel polling between headers and the request body.
+    // Forward validates all complete requests before any network I/O.
+    if (req.aborted || !req.complete || source.length === 0) return res.destroy();
     const body = JSON.parse(source);
     const reply = result => res.setHeader('content-type', 'application/json').end(JSON.stringify({ ok: true, result }));
     api.methods.push(req.url);
@@ -260,8 +268,12 @@ async function loopback(t, f, mode, controls = false) {
     await new Promise(resolve => server.close(resolve));
     await rm(dataDir, { recursive: true, force: true });
   });
-  const forward = (path, init) => fetch('http://127.0.0.1:' + server.address().port + path,
-    { method: 'POST', body: init.body, signal: init.signal });
+  const forward = (path, init) => {
+    assert.equal(typeof init.body, 'string', path);
+    assert.ok(JSON.parse(init.body), 'expected JSON body for ' + path);
+    return fetch('http://127.0.0.1:' + server.address().port + path,
+      { method: 'POST', body: init.body, signal: init.signal });
+  };
   const fetchImpl = (url, init) => {
     if (!url.startsWith('https://api.telegram.org/bot' + token + '/')) throw new Error('unexpected origin');
     return forward('/' + url.split('/').at(-1), init);

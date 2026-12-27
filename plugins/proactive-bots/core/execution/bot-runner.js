@@ -2770,7 +2770,7 @@ export class BotRunner {
       }
 
       if (twoBeatEnabled) {
-        const cleanAck = stripLeakedControlJson(beat1?.text || intent?.label || defaultAck(prompt));
+        const cleanAck = stripLeakedControlJson(beat1?.text || intent?.acknowledgment || intent?.label || defaultAck(prompt));
         priorAckText = this.redactor ? this.redactor.scrubString(cleanAck) : cleanAck;
         typingStatusLabel = beat1?.statusLabel || intent?.label || typingStatusLabel;
         if (priorAckText && live() && typeof this.repository?.appendChatMessage === 'function') {
