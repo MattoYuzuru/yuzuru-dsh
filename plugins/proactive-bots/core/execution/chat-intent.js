@@ -1,3 +1,5 @@
+import { referencesResources } from './parallel-plan.js';
+
 // Keep the fast model off requests whose answer must come from an external source.
 // These hints affect scheduling only. Tool and billing policy are enforced separately.
 const WEB = /https?:\/\/|(?:^|[^\p{L}])(?:в\s+сети|в\s+интернет\p{L}*|онлайн|загугли|сайт\p{L}*|по\s+ссылке|источник\p{L}*|ссылк\p{L}*|веб[- ]?поиск|браузер\p{L}*|погод\p{L}*|новости|search\s+(?:the\s+)?(?:web|internet)|web\s+(?:search|page)|website|browse|online|sources|weather|latest\s+news)(?=$|[^\p{L}])/iu;
@@ -12,6 +14,16 @@ export function chatIntent(prompt, attachments = []) {
   if (COMPLEX.test(text)) return describe('analysis', 'Analyzing the task…', 'Разбираю задачу…');
   if (WEB.test(text) && !NEGATIVE.test(text)) return describe('web', 'Checking sources…', 'Проверяю источники…');
   return null;
+}
+
+// An explicit visual question can be answered from the uploaded pixels alone.
+// Only consider the owner's words. Text recognized inside the photo is untrusted.
+export function imageQuestion(prompt) {
+  if (typeof prompt !== 'string' || prompt.length > 560 || /[\r\n\x60]/u.test(prompt)
+    || referencesResources(prompt) || requiresLiveSearch(prompt)
+    || /найди|открой|проверь|запусти|сверь|предыдущ|прошл|диск|таблиц|в приложении|рабоч\p{L}* стол|\b(?:find|open|check|run|verify|previous|last|drive|sheet|desktop|app)\b/iu.test(prompt)) return false;
+  return /(?:^|[^\p{L}])(?:фото\p{L}*|картинк\p{L}*|изображени\p{L}*|скрин\p{L}*|рисунк\p{L}*|снимк\p{L}*|photos?|images?|pictures?|screenshots?)(?!\p{L})/iu.test(prompt)
+    && /(?:^|[^\p{L}])(?:что|кто|како\p{L}*|назови|опиши|прочитай|распознай|переведи|сколько|каки\p{L}*|what|who|which|read|name|describe|identify|translate|count|how many)(?!\p{L})/iu.test(prompt);
 }
 
 // Describe an explicit request without altering admission or tool access.

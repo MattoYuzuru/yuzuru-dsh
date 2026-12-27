@@ -10,7 +10,7 @@ import { historyReceipt } from '../autonomy/history-receipts.js';
 import { consumeSelection } from '../autonomy/selected-chat.js';
 import { historyQuestion, historySystem, datedHistoryLine } from './history-answer.js';
 import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
-import { chatIntent, isWebRead, localChatActivity, requiresLiveSearch } from './chat-intent.js';
+import { chatIntent, imageQuestion, isWebRead, localChatActivity, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { hasToolFrame } from './tool-frame.js';
 import { reflexDeadline } from './reflex-deadline.js';
@@ -1414,6 +1414,7 @@ export class BotRunner {
     priorAckText = '',
     webRequired = false,
     ownerLookup,
+    ownerImageOnly = false,
     webDisabled = null,
     blind = false,
     progress = null,
@@ -1738,8 +1739,11 @@ export class BotRunner {
     // A calculation / review of supplied data needs no workspace, MCP or
     // subagent at all. Preserve dry-run policy and never silently grant
     // tools to an external CLI when the scope service is absent.
-    if (!noTools && effectiveReadOnly && !effectiveDryRun && !webRequired && withoutScope
-      && (blind || assignmentStep || purpose === 'lane' || purpose === 'synthesis' || trustedAttachments.length)
+    const photoOnly = ownerImageOnly && !blind && !assignmentStep && !remoteChannel && !screenShare
+      && purpose === 'worker' && trustedAttachments.length > 0
+      && trustedAttachments.every(row => row.kind === 'image' && row.previewDataUrl);
+    if (!noTools && effectiveReadOnly && !effectiveDryRun && !webRequired
+      && (photoOnly || (withoutScope && (blind || assignmentStep || purpose === 'lane' || purpose === 'synthesis' || trustedAttachments.length)))
       && !isExternalCliProvider(route.provider) && typeof llm?.prepareCall === 'function') noTools = true;
 
     if (!noTools && subagents && typeof subagents.startActivation === 'function' && parent?.id) {
@@ -3056,6 +3060,11 @@ export class BotRunner {
           dryRun: effectiveDryRun,
           readOnly: withoutHistory || restricted || effectiveDryRun || attachmentReview || Boolean(assignmentStep) || Boolean(ownerLookup),
           ownerLookup,
+          // Uploaded turns intentionally remain untrusted. Only narrow their
+          // execution mode, without changing provenance or granting memory.
+          ownerImageOnly: attachmentReview && triggerKind === 'user_chat' && directUserRequest
+            && !source && !externalTaint && !replyTo && !missionId && !origin && !restricted
+            && attachments?.length === trustedAttachments.length && imageQuestion(promptOverride),
           assignmentStep: Boolean(assignmentStep),
           noTools,
           surfaceDirective: uiTurn?.directive,

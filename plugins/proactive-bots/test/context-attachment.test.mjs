@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createProactiveBotsRuntime } from '../index.js';
 import { contextLimit, estimatedText } from '../core/execution/context-budget.js';
+import { imageQuestion } from '../core/execution/chat-intent.js';
 import { chatFailure } from '../core/execution/chat-failure.js';
 
 const botId = 'bot_prime';
@@ -41,9 +42,11 @@ async function setup(t, contextWindow, spawn = false) {
   bot.chatConfig = { ...bot.chatConfig, twoBeat: false };
   bot.modelRouting.pinnedRoute = { provider: 'zai', model: model.id };
   await runtime.repository.saveBot(bot);
-  const ask = async (promptOverride, text) => {
+  const ask = async (promptOverride, text, photo = false) => {
     const response = await runtime.http.handleAttachments(post({
-      botId, name: 'plan.txt', mediaType: 'text/plain', dataBase64: Buffer.from(text).toString('base64'),
+      botId, name: photo ? 'colors.png' : 'plan.txt', mediaType: photo ? 'image/png' : 'text/plain',
+      dataBase64: photo ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        : Buffer.from(text).toString('base64'),
     }));
     assert.equal(response.status, 201);
     const { attachment } = await response.json();
@@ -107,3 +110,31 @@ for (const [question, localized] of [['Что важно?', /контекст м
     assert.equal(chatFailure(error, question, { cancelled: true }).code, 'cancelled');
   });
 }
+
+test('direct picture questions with MCP routing take the prepared vision call, keeping uploaded pixels off tools', async t => {
+  const { ask, sent, agents } = await setup(t, 32768, true);
+  const result = await ask('На фото три цветные области. Назови их цвета слева направо.', '', true);
+  assert.equal(result.run.status, 'completed', result.run.summary);
+  assert.equal(agents.length, 0);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].system, /READ ONLY/);
+  const parts = sent[0].messages[0].content;
+  assert.ok(parts.some(p => p.type === 'image' || p.type === 'image_url'));
+  assert.doesNotMatch(JSON.stringify(result.chatMessage), /data:image/);
+});
+
+test('related file and web requests do not take the prepared photo-only shortcut', async t => {
+  for (const prompt of ['What color is this picture?', 'Describe this photo', 'Что на этом скрине?', 'Переведи надпись на снимке']) {
+    assert.equal(imageQuestion(prompt), true, prompt);
+  }
+  for (const prompt of ['What is this?', 'Что на фото? Найди такую вещь.', 'What is in this screenshot and in my calendar?',
+    'Что изображено на фото? Сравни с файлом', 'Открой сайт и опиши фото.', 'What color is the image in https://example.com?',
+    'Кто на фото из переписки?', 'Опиши эту фотографию и предыдущее изображение.']) {
+    assert.equal(imageQuestion(prompt), false, prompt);
+  }
+  const { ask, sent, agents } = await setup(t, 32768, true);
+  const result = await ask('Опиши фото и сравни с файлом в рабочей папке.', '', true);
+  assert.equal(result.run.status, 'completed', result.run.summary);
+  assert.equal(agents.length, 1);
+  assert.equal(sent.length, 0);
+});
