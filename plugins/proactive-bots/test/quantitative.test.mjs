@@ -14,6 +14,8 @@ test('standalone quantities get an explicit unit and format check, not a second 
     ['Пакет весит 1480 граммов. Он тяжелее 1,90 килограмма? Ответь да или нет.', /one word/],
     ['Is a foot longer than a meter? Yes or no.', /one word/],
     ['Calculate 310 minus 18% plus 45. Number only', /final number only/],
+    ['A trip is 374 km at 88 km/h with one stop for 35 minutes. How many whole minutes are needed, rounded up? Only the number.', /final number only/],
+    ['How many cans of 150 ml fit into 2 litres?', /unit conversions/],
   ]) assert.match(quantityQuestion(question), directive, question);
 });
 
