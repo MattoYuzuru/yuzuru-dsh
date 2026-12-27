@@ -131,9 +131,9 @@
             h('button', { type: 'button', autoFocus: true, className: 'dots-btn', onClick: close },
               tr('Keep editing', 'Продолжить редактирование')),
             dotsAssignmentButton(tr('Discard and close', 'Закрыть без сохранения'), onClose, busy, 'dots-btn-danger'))),
-        h('div', { hidden: discard },
+        h('div', { className: 'da-pane', hidden: discard },
           h('div', { className: 'dots-card-head' },
             h('strong', { className: 'dots-card-title' }, label),
             dotsAssignmentButton(tr('Close', 'Закрыть'), close, busy, 'dots-btn-ghost')),
-          children));
+          h('div', { className: 'da-body' }, children)));
     }

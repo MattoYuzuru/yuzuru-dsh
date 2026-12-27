@@ -11892,10 +11892,16 @@ window.__ModuleLoader__.load({
       .dots-assignments details > summary { cursor:pointer; }
       .dots-assignments .da-history { padding:0; margin:8px 0 0; list-style:none; max-height:310px; overflow:auto; }
       .dots-assignments .da-history li { padding:6px 0; border-top:1px solid var(--dsw-alias-border-l1); }
-      .da-dialog { margin:auto; padding:14px; width:min(580px,94vw); max-height:88dvh; overflow-y:auto; overscroll-behavior:contain;
+      .da-dialog { --da-gutter:14px; margin:auto; padding:0; width:min(580px,94vw); max-height:88dvh; overflow:hidden; overscroll-behavior:contain;
         color:var(--dsw-alias-label-primary); background:var(--dots-surface); border:1px solid var(--dsw-alias-border-l1);
         border-radius:14px; box-sizing:border-box; box-shadow:0 12px 64px #0004; overflow-wrap:anywhere; }
       .da-dialog::backdrop { background:#10121a66; }
+      .da-dialog[open] { display:flex; flex-direction:column; }
+      .da-dialog > .da-stack { padding:var(--da-gutter); overflow:auto; }
+      .da-dialog > .da-pane:not([hidden]) { display:flex; flex-direction:column; min-height:0; }
+      .da-dialog > .da-pane > .dots-card-head { flex:none; flex-wrap:nowrap; padding:10px var(--da-gutter) 6px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+      .da-dialog > .da-pane > .dots-card-head .dots-card-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .da-dialog .da-body { min-height:0; padding:0 var(--da-gutter) var(--da-gutter); overflow-y:auto; overscroll-behavior:contain; scroll-padding:12px; }
       .da-dialog .dots-assignments { margin-top:10px; }
       .da-dialog .dots-assignments .dots-actions { flex-wrap:wrap; }
       .da-dialog .dots-assignments .dots-btn { height:auto; min-height:34px; max-width:100%; }
@@ -11904,7 +11910,7 @@ window.__ModuleLoader__.load({
       .da-dialog .da-stack { display:grid; gap:10px; min-width:0; }
       .da-dialog .da-row { display:flex; flex-wrap:wrap; gap:8px; }
       @media (max-width:520px) {
-        .da-dialog { padding:10px; }
+        .da-dialog { --da-gutter:10px; }
         .da-dialog .dots-assignments :is(input,textarea,select) { font-size:16px; }
         .da-dialog .dots-assignments .dots-btn { min-height:40px; }
       }
@@ -12465,11 +12471,11 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', autoFocus: true, className: 'dots-btn', onClick: close },
               tr('Keep editing', 'Продолжить редактирование')),
             dotsAssignmentButton(tr('Discard and close', 'Закрыть без сохранения'), onClose, busy, 'dots-btn-danger'))),
-        h('div', { hidden: discard },
+        h('div', { className: 'da-pane', hidden: discard },
           h('div', { className: 'dots-card-head' },
             h('strong', { className: 'dots-card-title' }, label),
             dotsAssignmentButton(tr('Close', 'Закрыть'), close, busy, 'dots-btn-ghost')),
-          children));
+          h('div', { className: 'da-body' }, children)));
     }
 
     function DotsDreams({ store, snap, t }) {

@@ -20,7 +20,7 @@
 import { createServer } from 'node:http';
 import { routes, readClient, shellBundle, style, follow, dispose } from './host.mjs';
 
-const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates', 'dive', 'remote', 'autonomy']);
+const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates', 'dive', 'remote', 'autonomy', 'settings']);
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dots · QA</title><link rel="stylesheet" href="/shell.css"><div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>';
 const files = new Map([
   ['/', ['text/html', html]], ['/shell.css', ['text/css', style]],
@@ -72,6 +72,13 @@ const server = createServer(async (req, res) => {
       if (endpoint === 'call/start') {
         const { botId, requestId, language } = JSON.parse(body);
         body = JSON.stringify({ botId, requestId, language, ttsEngineId: 'browser-webspeech' });
+      }
+      if (endpoint === 'settings') {
+        // Permit changing the voice in the disposable store, never provider
+        // details, filesystem locations, commands or other integration settings.
+        const { settings, expectedRevision } = JSON.parse(body);
+        if (!settings || Object.keys(settings).some(k => !['defaultTtsEngineId', 'defaultTtsVoice'].includes(k))) return error(403);
+        body = JSON.stringify({ settings, expectedRevision });
       }
       if (endpoint === 'call/control' && !['hangup', 'mute', 'unmute', 'hold', 'resume'].includes(JSON.parse(body).action)) return error(403);
       // The walkthrough only uses local example data. Never forward a native
