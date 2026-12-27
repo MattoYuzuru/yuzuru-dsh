@@ -21,7 +21,7 @@ import { assignmentContext } from './assignment-context.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
 import { observeNativeUsage } from './native-usage.js';
-import { restrictResearch } from './native-research.js';
+import { isPublicLookup, nativeResearchAvailable, restrictResearch } from './native-research.js';
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
@@ -1711,7 +1711,8 @@ export class BotRunner {
         || effectiveDryRun
         || (hasMcp && mcpPolicy.mode !== 'full'),
       );
-      const restrictedWeb = withoutScope && effectiveReadOnly && webRequired && !effectiveDryRun && !blind
+      const restrictedWeb = (withoutScope || nativeResearchAvailable(this.ctx))
+        && effectiveReadOnly && webRequired && !effectiveDryRun && !blind
         && !remoteChannel && !screenShare && !trustedAttachments.length && !isExternalCliProvider(route.provider);
       if (needsMcpEnforcement && withoutScope && !restrictedWeb) {
         // Only a confirmed web-only composition may run without MCP policy.
@@ -1817,7 +1818,7 @@ export class BotRunner {
       let disposePreExec = null;
       let disposeToolsGuard = null;
       const executeActivation = async () => {
-        let activation = null, research = null, accepted = false;
+        let activation = null, research = null, accepted = false, usageIncomplete = false;
         const trace = effectiveDryRun ? null : this.servicesRef?.features?.performance?.begin?.(blind ? 'verification' : purpose);
         const meter = observeNativeUsage(this.ctx, activationAgentId, route, attempt);
         try {
@@ -1843,6 +1844,7 @@ export class BotRunner {
             research = await restrictResearch({
               ctx: this.ctx, childId: activationAgentId, signal: wallAc.signal, disabled: webDisabled,
               authorize: (toolName, toolArgs) => evaluateManifestToolCall({ bot, toolName, toolArgs }).allowed,
+              record: (name, ms, ok) => trace?.source?.(name, ms, ok),
             });
           }
           wallAc.signal.throwIfAborted();
@@ -1888,6 +1890,7 @@ export class BotRunner {
           const completion = activation?.result ?? activation?.wait?.();
           const result = await awaitWithSignal(completion, effectiveDryRun ? signal : wallAc.signal);
           const receipt = meter.finish(result?.usage);
+          usageIncomplete = receipt?.usageIncomplete === true;
           if (research && result?.stopReason !== 'completed') throw new Error('Web research did not complete');
           // M10: Treat activation error/ok:false/failed status explicitly as a failed run!
           signal?.throwIfAborted();
@@ -1946,7 +1949,7 @@ export class BotRunner {
             }
           }
           const usage = meter.dispose();
-          trace?.end({ ok: accepted, usage, effort: route.reasoningEffort, clipped: packed.clipped });
+          trace?.end({ ok: accepted, usage, usageIncomplete, effort: route.reasoningEffort, clipped: packed.clipped });
         }
       };
 
@@ -2965,7 +2968,10 @@ export class BotRunner {
           prompt: withChatReply(prompt, replyTo),
           route: executionRoute,
           dryRun: effectiveDryRun,
-          readOnly: restricted || effectiveDryRun || attachmentReview || Boolean(assignmentStep),
+          readOnly: restricted || effectiveDryRun || attachmentReview || Boolean(assignmentStep)
+            || (webRequired && !source && !sourceTaint && !externalTaint && !missionId && triggerKind === 'user_chat'
+              && trustedUserText && directUserRequest && !isExternalCliProvider(executionRoute.provider)
+              && isPublicLookup(promptOverride) && nativeResearchAvailable(this.ctx)),
           assignmentStep: Boolean(assignmentStep),
           noTools,
           surfaceDirective: uiTurn?.directive,

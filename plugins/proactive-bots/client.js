@@ -16143,6 +16143,10 @@ function DotsPerformanceSettings({ store, t }) {
         [tr('Parallel job, end to end', 'Вся задача целиком'), data?.timings?.research],
         [tr('Of these, short calculations', 'Из них короткие расчёты'), data?.timings?.parallelCalculation],
       ];
+      const sources = [
+        [tr('Search with results', 'Поиск с источниками'), data?.timings?.webSearch],
+        [tr('Page retrieved', 'Чтение страницы'), data?.timings?.webFetch],
+      ];
       const titles = {
         reflex: tr('Quick reply', 'Быстрый ответ'), worker: tr('Main request', 'Основной запрос'),
         calculation: tr('Calculation', 'Расчёт'), historyAnswer: tr('Chat history', 'Поиск в переписке'),
@@ -16173,7 +16177,7 @@ function DotsPerformanceSettings({ store, t }) {
       };
       const observed = row => row[1]?.count || row[1]?.failed;
       const feedback = data?.chat?.feedback;
-      const current = [...rows, ...parallel].some(observed) || cols.length > 0;
+      const current = [...rows, ...parallel, ...sources].some(observed) || cols.length > 0;
       const hasCalls = data?.voice?.turns > 0 || data?.voice?.changes?.length > 0;
       // Keep quiet channels out of the way. A goal with no observations
       // is a target, never a latency of zero or a failed measurement.
@@ -16245,6 +16249,12 @@ function DotsPerformanceSettings({ store, t }) {
         data && rows.some(observed) && section(tr('Chat & cards', 'Чат и карточки'), stages(rows)),
         data?.voice && (hasCalls || current) && h(DotsVoicePerformance, { voice:data.voice, tr, fmt, stage, headline }),
         data && parallel.some(observed) && section(tr('Parallel work', 'Параллельная работа'), stages(parallel)),
+        data && sources.some(observed) && section(tr('Public sources', 'Публичные источники'), [
+          h('div', { className: 'dp-copy' }, tr(
+            'For web-only lookups, Dots counts a search when the service returns a link, and a page when it responds successfully. Check the source to verify a claim.',
+            'В режиме веб-поиска Dots засчитывает поиск, если сервис вернул ссылку, а чтение страницы — при успешном ответе сайта. Подтверждение фактов лучше сверить с источником.')),
+          ...stages(sources),
+        ]),
         data?.browser?.maxTasks > 0 && section(tr('Background browser', 'Фоновый браузер'), [
           h('div', { className: 'dp-grid' },
             headline('CPU', data.browser.cpuPercent == null ? '—' : data.browser.cpuPercent + '%',
@@ -16260,6 +16270,9 @@ function DotsPerformanceSettings({ store, t }) {
         cols.length > 0 && section(tr('Where tokens went', 'Расход токенов'), [
           h('div', { className: 'dp-copy' }, tr('Token usage from the model provider. A dash means it was not reported.',
             'Показаны данные провайдера. Прочерк означает, что он не передал значение.')),
+          sum('incomplete') > 0 && h('div', { className: 'dp-copy' }, tr('Incomplete usage reports · ', 'Неполные данные о расходах · ') + fmt(sum('incomplete')) + tr(
+            '. Only reported tokens are shown. A paid request may still count against the budget at its reserved amount.',
+            '. Здесь видны только известные токены. Для платного запроса в бюджете может остаться зарезервированная сумма.')),
           ...cols.map(r => h('div', { key: r.role, className: 'dp-row' },
             h('div', { className: 'dp-name' }, titles[r.role],
               h('small', null, tr('Calls ', 'Вызовов ') + r.count + (r.failed ? tr(' · errors ', ' · ошибок ') + r.failed : ''))),

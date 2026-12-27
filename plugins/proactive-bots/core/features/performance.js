@@ -43,7 +43,12 @@ export function createFeature(services) {
     let first = null, closed = false;
     return {
       delta() { first ??= performance.now() - started; },
-      end({ ok, usage, clipped = false, effort } = {}) {
+      source(name, ms, ok) {
+        if (closed || epoch !== generation) return;
+        if (name === 'web_search') elapsed('webSearch', ms, ok);
+        if (name === 'web_fetch') elapsed('webFetch', ms, ok);
+      },
+      end({ ok, usage, usageIncomplete = false, clipped = false, effort } = {}) {
         if (closed || epoch !== generation) return;
         closed = true;
         const u = readUsage(usage);
@@ -51,7 +56,7 @@ export function createFeature(services) {
         // tool frame or an empty timeout still counts against delivery.
         if (stream || first != null) elapsed('firstText', first ?? performance.now() - started, ok === true && first != null);
         calls.push({ kind: ROLES.has(role) ? role : 'worker', ok: ok === true,
-          measured: isCount(usage?.inputTokens ?? usage?.input), clipped: clipped === true,
+          measured: isCount(usage?.inputTokens ?? usage?.input), clipped: clipped === true, incomplete: usageIncomplete === true,
           effort: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra'].includes(effort) ? effort : 'other',
           ...u });
         if (calls.length > WINDOW) calls.shift();
@@ -75,6 +80,7 @@ export function createFeature(services) {
       const efforts = {};
       for (const { effort } of rows) efforts[effort] = (efforts[effort] ?? 0) + 1;
       byRole.push({ role, count: rows.length, failed: rows.filter(r => !r.ok).length, measured: measured.length,
+        incomplete: rows.filter(r => r.incomplete).length,
         clipped: rows.filter(r => r.clipped).length, input: sum(measured, 'input'), output: sum(measured, 'output'),
         reported: cache.length, cached: cache.length ? sum(cache, 'cached') : null, cacheInput: sum(cache, 'input'),
         cacheWrite: sum(measured, 'write'), efforts });

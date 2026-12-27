@@ -1,6 +1,24 @@
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { PolicyDeniedError } from '../shared/errors.js';
 
+// Route only standalone public lookups. Keep compound actions, accounts,
+// personal sources and explicitly selected browser / MCP tools on their
+// existing path. The caller separately verifies the original owner intent.
+export function isPublicLookup(text) {
+  if (typeof text !== 'string' || text.length > 720) return false;
+  const input = text.normalize('NFKC').trim();
+  if (!/^(?:(?:пожалуйста|please)[ ,]+)?(?:найди|поищи|сверь|проверь|загугли|открой|прочитай|узнай|посмотри|сравни|search|open|read|fetch|verify|look up|check|compare|find)(?!\p{L})/iu.test(input)) return false;
+  if (!/(?:https?:\/\/|официальн|в\s+интернете|на\s+сайте|в\s+сети|web_(?:search|fetch)|\b(?:official|online|the web)\b)/iu.test(input)) return false;
+  return !/(?:mcp|computer[-_ ]?use|telegram|телеграм|браузер|хром|личн|почт|авториз|аккаунт|кабинет|войти|залогин|входа|мо(?:й|я|и|ё|его|ему|ей|ем|ю)(?!\p{L})|файл|папк|проект|переписк|истори(?:ю|и)|памят|экран|календар|парол|сохрани|сохранить|запиши|записать|добавь|исправь|создай|поставь|поменяй|обнови|отправь|напомни|скачай|купи|забронируй|закажи|удали|редактируй|установи|\b(?:my|account|private|log ?in|user|password|browser|chrome|screen|chat|history|memory|local|file|folder|send|mail|save|create|add|publish|book|buy|edit|delete|update|change|set|download|schedule|install|write|remind)\b|bot_\w+|@|[?&#][^\s]*=)/iu.test(input);
+}
+
+export function nativeResearchAvailable(ctx) {
+  const registry = getOptionalService(ctx, 'agentPresets');
+  const tools = getOptionalService(ctx, 'tools');
+  return typeof ctx?.on === 'function' && typeof tools?.guard === 'function' && typeof tools.checkGuards === 'function'
+    && typeof registry?.inspectCompositions === 'function' && typeof registry.resolve === 'function';
+}
+
 const preset = 'proactive-web-research';
 const allowed = Object.freeze(['web_search', 'web_fetch']);
 const modules = ['@deepseek-ai/dsh-tool-registry-native', '@deepseek-ai/dsh-tool-web'];
@@ -33,11 +51,9 @@ function observed(name, result) {
 // before processing input. An activation is eligible only inside this
 // exact two-tool composition. A missing hook never selects the general
 // worker. This path neither installs nor invokes any MCP capability.
-export async function restrictResearch({ ctx, childId, signal, disabled, authorize }) {
+export async function restrictResearch({ ctx, childId, signal, disabled, authorize, record }) {
   const registry = getOptionalService(ctx, 'agentPresets');
-  const tools = getOptionalService(ctx, 'tools');
-  if (typeof ctx?.on !== 'function' || typeof tools?.guard !== 'function' || typeof tools.checkGuards !== 'function'
-    || typeof registry?.inspectCompositions !== 'function' || typeof registry.resolve !== 'function') throw unavailable();
+  if (!nativeResearchAvailable(ctx)) throw unavailable();
   const resolved = await registry.resolve(preset);
   signal.throwIfAborted();
   if (resolved?.id !== preset || resolved.broken || disabled?.()) throw unavailable();
@@ -64,14 +80,16 @@ export async function restrictResearch({ ctx, childId, signal, disabled, authori
     const guard = scoped.guard(exec => {
       if (closed || signal.aborted || disabled?.() || exec?.agent?.id !== childId || !allowed.includes(exec.name)
         || !authorize(exec.name, exec.arguments ?? exec.args ?? exec.input ?? {})) return deny();
-      admitted.set(exec, exec.name);
+      if (!admitted.has(exec)) admitted.set(exec, { name: exec.name, at: performance.now() });
     });
     if (!usable(guard)) throw unavailable();
     const result = agent.ctx.on('tools/result', (exec, value) => {
       if (closed || signal.aborted || disabled?.() || exec?.agent?.id !== childId || !admitted.has(exec)) return;
-      const name = admitted.get(exec);
+      const { name, at } = admitted.get(exec);
       admitted.delete(exec);
-      if (exec.name === name && observed(name, value)) evidence = true;
+      const ok = exec.name === name && observed(name, value);
+      evidence ||= ok;
+      record?.(name, performance.now() - at, ok);
     });
     if (!usable(result)) throw unavailable();
     joined = true;
