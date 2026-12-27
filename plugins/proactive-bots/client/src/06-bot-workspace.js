@@ -2297,7 +2297,8 @@
             inheritedEngine === 'auto' ? dotsText(t, 'Automatic · on device', 'Автоматически на устройстве')
               : dotsEngineLabel(t, engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine })),
           h(DotsVoiceChoice, { store, t, engines, engineId: ttsEngineId, voice: voiceName,
-            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next) }),
+            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next),
+            chooseExample:(id, name) => void applyTts(id, name) }),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
                 tpl(t('panel.ttsFallbackWarn'), { actual: runtime.tts.actualLastEngineId, from: runtime.tts.fallbackFrom }))

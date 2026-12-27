@@ -4,6 +4,11 @@
 
     function voiceOptionLabel(t, value) {
       switch (value) {
+        case 'xenia': return dotsText(t, 'Xenia', 'Ксения');
+        case 'kseniya': return dotsText(t, 'Kseniya', 'Ксения · второй голос');
+        case 'baya': return dotsText(t, 'Baya', 'Бая');
+        case 'aidar': return dotsText(t, 'Aidar', 'Айдар');
+        case 'eugene': return dotsText(t, 'Eugene', 'Евгений');
         case 'system-default': return dotsText(t, 'System default', 'Как в системе');
         case 'default': return dotsText(t, 'Default', 'По умолчанию');
         case 'prime_warm_male': return dotsText(t, 'Prime · warm', 'Prime · тёплый');
@@ -16,7 +21,7 @@
       }
     }
 
-    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, busy, inCall }) {
+    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, chooseExample, busy, inCall }) {
       const say = (a, b) => dotsText(t, a, b);
       const engine = engines.find(e => e.id === engineId);
       const language = detectLocaleLang(t);
@@ -128,6 +133,9 @@
                   ...choices.map(v => h('option', { key: v, value: v }, label(v))))),
               selected && !inCall && playButton(selected))
           : null,
+        engineId === 'local-silero-v5' ? h('div', { className:'dots-hint' },
+          say('Local Russian speech. Names in other languages may be spelled out. The model is for non-commercial use.',
+            'Русский голос на устройстве. Иностранные слова могут прозвучать по буквам. Модель для некоммерческого использования.')) : null,
         engineId === 'local-qwen3-tts-voicedesign'
           ? h('div', { className: 'dots-hint' }, say('VoiceDesign may change timbre between lines. For a fixed voice try CustomVoice.',
               'В VoiceDesign тембр может меняться от фразы к фразе. Для постоянного голоса попробуйте CustomVoice.'))
@@ -141,9 +149,17 @@
             ...examples.map(item => {
               const model = engines.find(e => e.id === item.engineId);
               const name = String(model?.label || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
+              const canChoose = chooseExample && model?.configured === true && model?.ramCheck?.allowed !== false &&
+                model.voices?.includes(item.voice);
+              const caption = model?.location === 'cloud' ? say('Cloud', 'Облако') : say('On device', 'На устройстве');
               return h('div', { key: item.id, className: 'dots-voice-sample' }, playButton(item, true),
-                h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' }, name)),
-                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран')) : null);
+                h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' },
+                  name + (model ? ' · ' + caption : ''))),
+                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран'))
+                  : canChoose ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-voice-pick',
+                      disabled:!!busy, 'aria-label':say('Choose', 'Выбрать') + ' · ' + label(item.voice) + ' · ' + name,
+                      onClick:() => { stop(); chooseExample(item.engineId, item.voice); } }, say('Choose', 'Выбрать'))
+                  : null);
             }))) : null,
         failed ? h('div', { role: 'status', className: 'dots-hint' },
           say('Could not play this sample. Try again.', 'Запись не воспроизвелась. Попробуйте ещё раз.')) : null);

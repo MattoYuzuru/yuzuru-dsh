@@ -4254,7 +4254,8 @@ window.__ModuleLoader__.load({
 .dots-voice-sample > span { min-width: 0; overflow-wrap: anywhere; }
 .dots-voice-sample b { font-size: 13px; font-weight: 550; }
 .dots-voice-sample .dots-hint { display: block; margin: 0; }
-.dots-voice-chosen { margin-left: auto; font-size: 11.5px; color: var(--dots-accent-text); }
+.dots-voice-sample .dots-voice-pick { margin-left: auto; flex: none; }
+.dots-voice-chosen { margin-left: auto; flex: none; font-size: 11.5px; color: var(--dots-accent-text); }
 .dots-voice-choice .dots-example-play { min-height: 32px; border-radius: 8px; white-space: nowrap; color: var(--dots-accent-text); }
 .dots-voice-choice .dots-example-play[aria-pressed=true] { background: var(--dots-accent); color: white; }
 .dots-voice-sample .dots-example-play { width: 32px; flex: 0 0 32px; padding: 0; border-radius: 50%; }
@@ -11920,6 +11921,8 @@ window.__ModuleLoader__.load({
         stalled: ['No change after three attempts', 'Три попытки без изменений'], failed: ['Step failed. Check tools and model access.', 'Шаг не выполнен. Проверьте доступ к модели и инструментам.'],
         accepted: ['Accepted', 'Принято'], cancelled: ['Cancelled', 'Отменено'],
         budget: ['Check model availability and budget', 'Проверьте доступность модели и бюджет'],
+        context_limit: ['The brief and evidence need a larger model context. Change the model before resuming.',
+          'Задача и результаты шагов не помещаются в контекст модели. Выберите модель с большим окном и продолжите.'],
         denied: ['Blocked by policy', 'Действие запрещено правилами'], approval: ['Approval required', 'Нужно подтверждение'],
         deferred: ['Deferred by limits or pause', 'Отложено из-за лимитов или паузы'],
         invalid: ['No usable evidence. Clarify the task and retry.', 'Нет пригодного отчёта. Уточните задачу и повторите шаг.'],
@@ -11964,7 +11967,23 @@ window.__ModuleLoader__.load({
         disabled: Boolean(disabled), onClick: fn }, label);
     }
 
-    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone, chat, initial, store, snap, conflict }) {
+    function dotsAssignmentZoneNotice(t, zone, current) {
+      return zone !== current && h('div', { role: 'status', className: 'dots-hint' },
+        dotsText(t, 'The Dots time zone changed. Times in this form still use ', 'Часовой пояс Dots изменился. В этой форме время по-прежнему указано для зоны ') + zone + '.');
+    }
+
+    function dotsAssignmentTimingWarning(t, startAt, deadlineAt, count, cadence) {
+      if (!deadlineAt || count < 2) return null;
+      const earliest = Math.max(Date.now(), Date.parse(startAt) || 0) + (count - 1) * cadence * 60000;
+      return Date.parse(deadlineAt) <= earliest && h('div', { className: 'dots-banner', role: 'alert' },
+        dotsText(t, 'At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
+          'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.'));
+    }
+
+    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone: currentZone, chat, initial, store, snap, conflict }) {
+      // datetime-local carries no offset. A settings refresh in another tab
+      // must not reinterpret a draft or shift an unchanged saved instant.
+      const [zone] = useState(currentZone);
       const tr = (en, ru) => dotsText(t, en, ru);
       const request = useRef(null);
       const [review, setReview] = useState(null);
@@ -12018,6 +12037,7 @@ window.__ModuleLoader__.load({
         [1440, tr('Daily', 'Раз в сутки')], [10080, tr('Weekly', 'Раз в неделю')]];
       if (fromChat && review === zone && bot) {
         return h('section', { className: 'dots-card da-stack' },
+          dotsAssignmentZoneNotice(t, zone, currentZone),
           h(DotsAssignmentReview, { t, bot, title, objective: form.objective.trim(), criteria,
             guidance: form.guidance.trim(), startAt, deadlineAt, cadence: +form.cadence, zone }),
           suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
@@ -12053,7 +12073,8 @@ window.__ModuleLoader__.load({
           ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
-        h('div', { className: 'dots-hint' }, tr('Dots time zone', 'Часовой пояс Dots') + ' · ' + zone,
+        dotsAssignmentZoneNotice(t, zone, currentZone),
+        h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
           fromChat && tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.')),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
@@ -12061,6 +12082,9 @@ window.__ModuleLoader__.load({
             'aria-pressed': Number(form.cadence) === n, onClick: () => set(prev => ({ ...prev, cadence: String(n) })) }, label))),
         field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
           'cadence', { type: 'number', min: 15, max: 43200, step: 1 }),
+        !dateError && !criteriaError && !fromChat && dotsAssignmentTimingWarning(t, startAt, deadlineAt,
+          frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence),
+        !original && suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
         h('div', { className: 'dots-hint' }, fromChat ? tr(
           'One criterion per step. No model calls until you confirm scheduling. Use plain text without links, contacts or secrets.',
           'Один критерий — один шаг. До подтверждения запуска модель не вызывается. Нужен текст без ссылок, контактов и секретов.') : tr(
@@ -12081,6 +12105,7 @@ window.__ModuleLoader__.load({
       const tr = (en, ru) => dotsText(t, en, ru);
       const [action, setAction] = useState('');
       const [until, setUntil] = useState('');
+      const [pauseZone, setPauseZone] = useState(zone);
       const [feedback, setFeedback] = useState('');
       const [step, setStep] = useState(0);
       const a = m.assignment;
@@ -12093,7 +12118,7 @@ window.__ModuleLoader__.load({
       const incomplete = !active && !closed && !reviewing;
       const label = key => dotsAssignmentLabel(key, t);
       const when = iso => formatDateTime(iso, t, zone);
-      const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, zone) : null;
+      const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, pauseZone) : null;
       const badPause = action === 'pause' && until && (!pauseUntil || Date.parse(pauseUntil) <= Date.now()
         || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
       const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
@@ -12103,7 +12128,7 @@ window.__ModuleLoader__.load({
       const interval = cadence % 1440 === 0 ? (cadence / 1440) + tr(' d', ' дн.')
         : cadence % 60 === 0 ? (cadence / 60) + tr(' h', ' ч') : cadence + tr(' min', ' мин');
       const actionLabel = action === 'cancel' ? tr('Cancel assignment and stop work?', 'Отменить поручение и остановить работу?')
-        : action === 'pause' ? tr('Resume on this device at (optional)', 'Возобновить по местному времени (необязательно)')
+        : action === 'pause' ? tr('Resume at (optional)', 'Возобновить в указанное время (необязательно)')
         : tr('What needs revising?', 'Что нужно исправить?');
       return h('article', { id: rowId, tabIndex: -1, className: 'dots-card da-stack' },
         h('div', { className: 'da-row' },
@@ -12140,6 +12165,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dots-hint' }, s.status === 'done' ? tr('Submitted', 'Есть результат')
                 : s.status === 'blocked' ? tr('Blocked', 'Нужно уточнение')
                 : s.status === 'in_progress' ? tr('In progress', 'В работе') : tr('Pending', 'В очереди'))),
+            a.revisionNotes?.[i] && h('div', { className: 'da-note' }, tr('Revision request · ', 'Комментарий к доработке · ') + a.revisionNotes[i]),
             s.checkpointNote ? h('div', { className: 'da-note' }, s.checkpointNote) : null,
             ...s.artifactRefs.map(ref => h('div', { key: ref, className: 'dots-hint' }, ref)),
             !closed && !a.inFlight && s.status === 'done' ? btn(tr('Request revision', 'Вернуть на доработку'), () => {
@@ -12156,8 +12182,12 @@ window.__ModuleLoader__.load({
               action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
                 onChange: ev => setFeedback(ev.target.value) }) : null,
               action === 'pause' ? h('input', { className: 'dots-input', type: 'datetime-local', value: until, onChange: ev => setUntil(ev.target.value) }) : null),
+            action === 'return' && m.steps.slice(step + 1).some(s => s.status === 'done') && h('div', { className: 'dots-hint' },
+              tr('Later results stay as submitted. Request a revision for any that depend on this step.',
+                'Результаты следующих шагов останутся прежними. Если они зависят от этой правки, верните их на доработку отдельно.')),
+            action === 'pause' && dotsAssignmentZoneNotice(t, pauseZone, zone),
             action === 'pause' ? h('div', { className: 'dots-hint', role: badPause ? 'alert' : undefined },
-              zone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
+              pauseZone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
                 ' · Выберите однозначное время в будущем до окончания срока.') : null) : null,
             h('div', { className: 'dots-actions' },
               btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : action === 'return'
@@ -12173,7 +12203,7 @@ window.__ModuleLoader__.load({
               paused || expired || Date.parse(a.startAt) > Date.now(), 'dots-btn-primary') : null,
             incomplete ? btn(m.status === 'draft' ? tr('Review and schedule', 'Проверить и запланировать') : tr('Resume', 'Продолжить'),
               () => m.status === 'draft' ? setAction('activate') : confirm('resume'), paused || expired, 'dots-btn-primary') : null,
-            active ? btn(tr('Pause…', 'На паузу…'), () => setAction('pause')) : null,
+            active ? btn(tr('Pause…', 'На паузу…'), () => { setUntil(''); setPauseZone(zone); setAction('pause'); }) : null,
             !a.inFlight ? btn(tr('Edit', 'Изменить'), onEdit) : null,
             btn(tr('Cancel assignment', 'Отменить поручение'), () => setAction('cancel'), false, 'dots-btn-danger')) : null,
           h('details', null,
@@ -12382,7 +12412,6 @@ window.__ModuleLoader__.load({
     function DotsAssignmentReview({ t, bot, title, objective, criteria, guidance, startAt, deadlineAt, cadence, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const now = Date.now();
-      const earliest = Math.max(now, Date.parse(startAt) || 0) + (criteria.length - 1) * cadence * 60000;
       const when = iso => formatDateTime(iso, t, zone);
       const heading = useRef(null);
       useEffect(() => { heading.current?.focus(); }, []);
@@ -12400,9 +12429,7 @@ window.__ModuleLoader__.load({
           deadlineAt ? tr('Deadline · ', 'Срок · ') + when(deadlineAt) : tr('No deadline', 'Без срока'),
           zone,
         ].join('   /   ')),
-        deadlineAt && Date.parse(deadlineAt) <= earliest && h('div', { className: 'dots-banner', role: 'alert' },
-          tr('At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
-            'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.')),
+        dotsAssignmentTimingWarning(t, startAt, deadlineAt, criteria.length, cadence),
         h('div', { className: 'dots-hint' }, tr(
           'Scheduling lets the Dot work automatically while Dots is running. It can use allowed read tools and a paid model within its budget. Results need your review here or in Today.',
           'После подтверждения бот будет работать автоматически, пока запущен Dots. Возможны запросы к платной модели в пределах бюджета и чтение разрешённых данных. Проверьте результаты здесь или в «Сегодня».')));
@@ -12476,6 +12503,7 @@ window.__ModuleLoader__.load({
       const [view, setView] = useState(null);
       const [time, setTime] = useState('');
       const [local, setLocal] = useState(false);
+      const [formatOnly, setFormatOnly] = useState(true);
       const [busy, setBusy] = useState('');
       const [failed, setFailed] = useState(false);
       const seq = useRef(0);
@@ -12493,6 +12521,7 @@ window.__ModuleLoader__.load({
           setView(result);
           setTime(result.dailyTime);
           setLocal(result.localOnly);
+          setFormatOnly(result.formatOnly);
         } catch {
           if (generation === seq.current) setFailed(true);
         } finally {
@@ -12518,9 +12547,9 @@ window.__ModuleLoader__.load({
           : loading ? tr('Reviewers are checking the evidence…', 'Рецензенты проверяют наблюдения…')
             : busy ? tr('Updating…', 'Обновляю…') : null);
       if (!view) return h('div', { className: 'dream-line' }, status, failed && refresh);
-      const configure = enabled => ({ action: 'configure', enabled, formatOnly: view.formatOnly,
+      const configure = enabled => ({ action: 'configure', enabled, formatOnly,
         dailyTime: enabled ? time : view.dailyTime, localOnly: enabled ? local : view.localOnly });
-      const dirty = time !== view.dailyTime || local !== view.localOnly;
+      const dirty = time !== view.dailyTime || local !== view.localOnly || formatOnly !== view.formatOnly;
       const digest = view.digest;
       const date = value => new Date(value).toLocaleString(tr('en-US', 'ru-RU'), {
         timeZone: view.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -12580,7 +12609,13 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dots-hint' }, tr(
           'After you enable Dreams, three different requests across two days can form a pattern. Two reviewers must agree before a temporary hint is applied. Your current request takes priority.',
           'После включения нужны три разных запроса за два дня или дольше. Временная подсказка появится, если оба рецензента согласны. Текущий запрос важнее.')),
-        view.formatOnly && h('div', { className: 'dots-hint' }, tr(
+        view.canLearnTopics && h('div', { className: 'dream-line' },
+          h('label', null, tr('Learn from', 'Что учитывать'),
+            h('select', { className: 'dots-select', disabled: !!busy, value: formatOnly ? 'format' : 'full',
+              onChange: e => setFormatOnly(e.target.value === 'format') },
+              h('option', { value: 'format' }, tr('Answer format only', 'Только формат ответа')),
+              h('option', { value: 'full' }, tr('Topics and answer format', 'Темы и формат ответа'))))),
+        formatOnly && h('div', { className: 'dots-hint' }, tr(
           'Format only. New requests can signal a table, steps, a short summary or sources. Reviews use counters without reading your private memory.',
           'Только формат. В новых запросах учитываются просьбы о таблице, шагах, кратком выводе или ссылках. Проверка использует счётчики без чтения личной памяти.')),
         h('div', { className: 'dream-line' },
@@ -12595,7 +12630,7 @@ window.__ModuleLoader__.load({
             : tr('Allowed providers may receive pattern categories, counts and generic hints. No chat excerpts are sent for review.',
               'Разрешённые провайдеры могут получить категории, счётчики и типовые подсказки. Цитаты из чата на проверку не передаются.')),
         h('div', { className: 'dream-line' },
-          button(view.enabled ? tr('Turn off', 'Выключить') : view.formatOnly
+          button(view.enabled ? tr('Turn off', 'Выключить') : formatOnly
             ? tr('Learn formats only', 'Запоминать только формат') : tr('Enable Dreams', 'Включить сны'), configure(!view.enabled),
             !view.enabled && (!view.eligible || !time)),
           view.enabled && dirty && button(tr('Save', 'Сохранить'), configure(true), !time || !view.eligible),
@@ -12878,13 +12913,13 @@ window.__ModuleLoader__.load({
 
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
-    function DotsDiveLearning({ store, t, botId, refreshKey }) {
+    function DotsDiveLearning({ store, t, botId, refreshKey, practice }) {
       if (!botId) return h('div', { className: 'dots-hint' },
         dotsText(t, 'Choose a Dot to review skills.', 'Выберите бота для просмотра навыков.'));
-      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t });
+      return h(DotsDiveLibrary, { key: botId, botId, refreshKey, store, t, practice });
     }
 
-    function DotsDiveLibrary({ store, t, botId, refreshKey }) {
+    function DotsDiveLibrary({ store, t, botId, refreshKey, practice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [skills, setSkills] = useState(null);
       const [selected, setSelected] = useState(null);
@@ -12932,10 +12967,10 @@ window.__ModuleLoader__.load({
               ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · '
                 + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title)
                 + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
-        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post }) : null);
+        current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post, practice }) : null);
     }
 
-    function DotsDiveSkill({ skill, status, post, t }) {
+    function DotsDiveSkill({ skill, status, post, t, practice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const v = skill.version;
       const [mode, setMode] = useState('');
@@ -13017,6 +13052,10 @@ window.__ModuleLoader__.load({
             h('summary', { style: { cursor: 'pointer' } }, 'v' + prior.number + ' · ' + prior.title),
             plan(prior), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })))),
           row(close))
+        : mode === 'practice' ? h(DotsDivePractice, {
+          key:skill.id + '-' + skill.revision, skill, practice, post, t, onClose:() => setMode(''),
+          onRevoke:() => run('revoke'), revoking:busy,
+        })
         : mode === 'trial' ? h(Fragment, null,
           hint(tr('Local preview only. Use fictional inputs. Values are not saved and no actions run.',
             'Локальный просмотр. Укажите вымышленные значения. Параметры не сохраняются, действия не выполняются.')),
@@ -13039,7 +13078,9 @@ window.__ModuleLoader__.load({
           : h(Fragment, null,
             hint(tr('Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
               'Гипотезы основаны на видимых элементах. Отметка фиксирует момент и не подтверждает нажатие.')),
-            row(btn(tr('Dry run', 'Пробный прогон'), () => setMode('trial')),
+            row(skill.approved && practice && typeof DotsDivePractice === 'function'
+              ? btn(tr('Practice step by step', 'Пройти по шагам'), () => setMode('practice'), 'dots-btn-primary') : null,
+              btn(tr('Dry run', 'Пробный прогон'), () => setMode('trial')),
               btn(tr('Edit', 'Изменить'), () => setMode('edit')),
               skill.versionCount > 1 ? btn(tr('History', 'История'), () => run('history')) : null,
               skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke'))
@@ -13322,6 +13363,158 @@ window.__ModuleLoader__.load({
           tr('Allow and choose one window', 'Разрешить и выбрать окно')));
     }
 
+    // One component owns the entire run. No parameters or active steps in
+    // the shared store. Switching skills, bots or views releases the panel.
+    function DotsDivePractice({ skill, practice, post, t, onClose, onRevoke, revoking }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [surface, setSurface] = useState('list');
+      const [params, setParams] = useState({});
+      const [consent, setConsent] = useState(false);
+      const [voiceId, setVoiceId] = useState(null);
+      const [view, setView] = useState(null);
+      const [message, setMessage] = useState('');
+      const [busy, setBusy] = useState(false);
+      const owner = useRef(null);
+      const epoch = useRef(0);
+      const windowMode = surface === 'window';
+      const voice = !!practice.callId && voiceId === practice.callId;
+      const release = id => { if (id) void post({ action:'practice.stop', id }).catch(() => {}); };
+      const clear = () => {
+        epoch.current++;
+        const id = owner.current;
+        owner.current = null;
+        release(id);
+        practice.setPracticing(false);
+      };
+      useEffect(() => clear, []);
+      const end = reason => {
+        clear();
+        setView(null); setBusy(false); setParams({}); setVoiceId(null); setConsent(false);
+        const reasons = {
+          finished:tr('Practice complete. Check your result independently.', 'Практика завершена. Сверьте результат самостоятельно.'),
+          stopped:tr('Practice stopped.', 'Практика остановлена.'),
+          private:tr('Privacy check stopped practice.', 'Сработал фильтр приватности. Практика остановлена.'),
+          changed:tr('The selected window changed or lost focus.', 'Окно изменилось или потеряло фокус.'),
+          revoked:tr('Access changed. Refresh the skill list.', 'Доступ изменился. Обновите список навыков.'),
+          start:diveError(t, 'dive_start'), cancelled:diveError(t, 'cancelled'), timeout:diveError(t, 'timeout'),
+          capture:diveError(t, 'capture'), display:diveError(t, 'display'),
+        };
+        setMessage(reasons[reason] || tr('Practice ended. Check your connection and start again.',
+          'Практика прервалась. Проверьте подключение и начните заново.'));
+      };
+      const start = async () => {
+        if (busy || !practice.enabled || (windowMode && !consent)) return;
+        const token = ++epoch.current;
+        setBusy(true);
+        setMessage('');
+        practice.setPracticing(true);
+        try {
+          const data = await post({ action:'practice.start', id:skill.id, revision:skill.revision,
+            ...practice.options, surface, consent:windowMode && consent, params,
+            ...(voice ? { voiceConsent:true, callId:voiceId } : {}) });
+          if (epoch.current !== token) { release(data?.practice?.id); return; }
+          if (!data?.practice?.id) throw new Error();
+          owner.current = data.practice.id;
+          setView(data.practice);
+          setParams({});
+        } catch (e) {
+          if (epoch.current !== token) return;
+          practice.setPracticing(false);
+          setConsent(false);
+          setVoiceId(null);
+          setMessage(e?.status === 400 ? diveError(t, 'dive_input') : e?.status === 409
+            ? tr('Close other DeepDive sessions and refresh this skill.', 'Закройте другие сеансы DeepDive и обновите список навыков.')
+            : diveError(t, e));
+        } finally { if (epoch.current === token) setBusy(false); }
+      };
+      const update = async action => {
+        const id = owner.current;
+        if (!id || view?.id !== id) return;
+        const token = epoch.current;
+        if (action !== 'status') setBusy(true);
+        try {
+          const data = await post({ action:'practice.' + action, id, version:view.version });
+          if (token !== epoch.current) return;
+          if (!data.practice) { end(data.reason); return; }
+          if (data.practice.id !== id || data.practice.expiresAt <= Date.now()) { end('timeout'); return; }
+          setView(prev => prev && data.practice.version >= prev.version ? data.practice : prev);
+        } catch (e) {
+          if (token !== epoch.current) return;
+          // A voice or notch command may have won the same step. Refresh
+          // instead of replaying the owner's previous action on the new step.
+          if (action !== 'status' && e?.status === 409) await update('status');
+          else end(e?.status === 403 ? 'revoked' : 'offline');
+        } finally { if (token === epoch.current && action !== 'status') setBusy(false); }
+      };
+      useEffect(() => {
+        if (!view) return;
+        const timer = setTimeout(() => { void update('status'); }, view.phase === 'starting' ? 850 : 2000);
+        const remaining = view.expiresAt - Date.now();
+        const expiry = setTimeout(() => end(remaining <= 16000 ? 'timeout' : 'offline'), Math.max(0, Math.min(16000, remaining)));
+        return () => { clearTimeout(timer); clearTimeout(expiry); };
+      }, [view]);
+
+      const hint = text => h('div', { className:'dots-hint' }, text);
+      const row = (...items) => h('div', { style:diveRow }, ...items);
+      const btn = (label, action, css, disabled = false) => diveButton(label, action,
+        { css, disabled:busy || revoking || disabled });
+      const check = (label, checked, onChange) => h('label', { style:{ ...diveRow, flexWrap:'nowrap', alignItems:'start' }, className:'dots-label' },
+        h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), disabled:busy, 'aria-label':label }), label);
+      const name = tr('Practice view', 'Где проходить шаги');
+      const revoke = btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
+      if (!view) return h('div', { style:diveStack },
+        h('strong', null, skill.version.title),
+        message && h('div', { role:'status', className:'dots-banner' }, message),
+        hint(tr('Up to 10 minutes, on this device. You perform each step. Use fictional values or leave fields empty. Closing this view clears progress.',
+          'До 10 минут на этом устройстве. Действия выполняете вы. Укажите вымышленные значения или оставьте поля пустыми. При выходе прогресс сбросится.')),
+        ...skill.version.params.map(key => h('label', { key, className:'dots-label' }, key,
+          h('input', { className:'dots-input', value:Object.hasOwn(params, key) ? params[key] : '', maxLength:100, autoComplete:'off', disabled:busy,
+            'aria-label':key, onChange:e => setParams({ ...params, [key]:e.target.value }) }))),
+        practice.native && h('label', { className:'dots-label' }, name,
+          h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
+            onChange:e => { setSurface(e.target.value); setConsent(false); } },
+            h('option', { value:'list' }, tr('Here, no screen access', 'Здесь, без доступа к экрану')),
+            h('option', { value:'island' }, tr('Mac panel, no screen access', 'Панель Mac без доступа к экрану')),
+            h('option', { value:'window' }, tr('Mac panel with window hints', 'Панель Mac с подсказками по окну')))),
+        windowMode && h(Fragment, null,
+          hint(tr('Stay in the selected window. Switching away stops practice. A label cannot verify the result.',
+            'Оставайтесь в выбранном окне. При переходе в другое окно практика остановится. Надпись не подтверждает результат.')),
+          check(tr('Allow a single frame on this Mac per hint request, up to 60. No images or recognized text are saved.',
+            'Разрешаю читать один кадр выбранного окна на Mac по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.'), consent, setConsent)),
+        practice.callId && check(tr('Use “DeepDive” commands in this call only. Other speech stays in the normal call. Spoken hints require a local voice.',
+          'Принимать команды «Практика, дальше» и «Дипдайв, назад» в этом звонке. Остальные фразы идут в обычный разговор. Для озвучки подсказок нужен локальный голос.'),
+          voice, checked => setVoiceId(checked ? practice.callId : null)),
+        !practice.enabled && !busy && hint(tr('Activate the Dot and close the current DeepDive session first.',
+          'Включите бота и закройте текущий сеанс DeepDive.')),
+        row(btn(windowMode ? tr('Choose one window', 'Выбрать одно окно') : tr('Start practice', 'Начать практику'), start,
+          'dots-btn-primary', !practice.enabled || (windowMode && !consent)),
+          btn(tr('Cancel', 'Отмена'), onClose), revoke));
+      const waiting = ['starting','picking'].includes(view.phase);
+      const paused = view.phase === 'paused';
+      const step = tr('Step ', 'Шаг ') + view.step + ' / ' + view.total;
+      return h('div', { style:diveStack },
+        h('div', { role:'status', style:diveStack },
+          h('strong', null, waiting ? tr('Opening the panel on your Mac…', 'Открываю панель Mac…') :
+            paused ? tr('Practice paused', 'Практика на паузе') :
+            view.result ? tr('Check the expected result', 'Сверьте ожидаемый результат') : step + (view.app ? ' · ' + view.app : '')),
+          !waiting && !paused && h(Fragment, null,
+            h('progress', { style:{ width:'100%', height:6, accentColor:'var(--dots-accent)' },
+              max:view.total, value:view.step, 'aria-label':step }),
+            h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, view.text),
+            view.hint && hint(view.hint))),
+        windowMode && hint(tr('Use the panel without leaving the selected window. Hint reads it once.',
+          'Управляйте шагами на панели, оставаясь в выбранном окне. «Где?» прочитает его один раз.')),
+        view.voice && hint(tr('Say “DeepDive”, then next, back, pause, resume, which step, hint or stop.',
+          'Скажите «Практика» или «Дипдайв», затем «дальше», «назад», «пауза», «продолжить», «какой шаг», «подсказка» или «стоп».')),
+        row(!waiting && !windowMode && (paused
+          ? btn(tr('Resume', 'Продолжить'), () => update('resume'), 'dots-btn-primary')
+          : h(Fragment, null,
+            btn(tr('Back', 'Назад'), () => update('back'), '', view.step === 1 && !view.result),
+            btn(view.result ? tr('Finish', 'Готово') : tr('Next', 'Дальше'), () => update(view.result ? 'finish' : 'next'), 'dots-btn-primary'),
+            btn(tr('Pause', 'Пауза'), () => update('pause')))),
+          diveButton(tr('Stop practice', 'Остановить практику'), () => end('stopped')), revoke));
+    }
+
     // DeepDive holds evidence in component state only. The shared store,
     // general settings and event stream never receive a window title or frame.
     const DIVE_API = '/api/proactive-bots/dive';
@@ -13382,6 +13575,7 @@ window.__ModuleLoader__.load({
       const [exclude, setExclude] = useState('');
       const [note, setNote] = useState('');
       const [result, setResult] = useState(null);
+      const [practicing, setPracticing] = useState(false);
       const sequence = useRef(0);
       const s = state?.session;
       const bot = bots.find(b => b.id === (s?.botId || choice)) ?? bots.find(b => b.status === 'active') ?? bots[0];
@@ -13438,7 +13632,7 @@ window.__ModuleLoader__.load({
             h('div', { style: diveRow }, h(BotMascotAvatar, { bot, size: 38 }),
               h('div', null, h('strong', { className: 'dots-card-title' }, 'DeepDive'),
                 h('div', { className: 'dots-hint' }, tr('Teach a Dot by example', 'Обучение на вашем примере')))),
-            h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy,
+            h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing,
               'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => setChoice(e.target.value) },
               ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id)))),
           error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error' }, error,
@@ -13453,7 +13647,7 @@ window.__ModuleLoader__.load({
           busy && ['show','window','video'].includes(busy) && h('div', { role: 'status', className: 'dots-hint' },
             tr('Preparing the native panel. First launch can take a minute.', 'Готовлю панель macOS. Первый запуск может занять минуту.')),
           !state && !error && h('div', { role: 'status' }, tr('Checking availability…', 'Проверяю доступность…')),
-          state && !live && !frozen && h(Fragment, null,
+          state && !live && !frozen && !practicing && h(Fragment, null,
             state.supported ? h(Fragment, null,
               h('div', { className: 'dots-card-head' },
                 h('span', { className: 'dots-label' }, tr('How to analyze', 'Где разбирать')),
@@ -13502,10 +13696,14 @@ window.__ModuleLoader__.load({
           frozen && (s.source === 'snapshot'
             ? h('div', { className: 'dots-hint' }, tr('Review in chat or call. No data has been sent yet.', 'Проверьте в чате или звонке. Данные ещё не отправлены.'))
             : h(DotsDiveReview, { key: s.id, session: s, t, store, busy, onSave: args => run('save', args) })),
-          result && h('div', { role: 'status', className: 'dots-banner dots-banner-success' },
+          result && !practicing && h('div', { role: 'status', className: 'dots-banner dots-banner-success' },
             tr('Drafts created or matched', 'Добавлено или найдено черновиков') + ' · ' + (result.drafts + result.updated),
             result.ignored > 0 ? tr('Skipped', 'Пропущено') + ' · ' + result.ignored : null)),
-        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: result }));
+        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: result,
+          practice: { enabled:!!state && canStart && !s, native:state?.supported, setPracticing,
+            options:{ ...diveOptions(bot, t), exclusions:exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean) },
+            callId:snap.call?.active && snap.call.botId === id && !snap.call.muted && !snap.call.onHold &&
+              !snap.call.voiceInChat && !snap.call.changingChannel ? snap.call.callId : null } }));
     }
 
     function DotsDiveReview({ store, t, session, busy, onSave }) {
@@ -16941,6 +17139,11 @@ function DotsPerformanceSettings({ store, t }) {
 
     function voiceOptionLabel(t, value) {
       switch (value) {
+        case 'xenia': return dotsText(t, 'Xenia', 'Ксения');
+        case 'kseniya': return dotsText(t, 'Kseniya', 'Ксения · второй голос');
+        case 'baya': return dotsText(t, 'Baya', 'Бая');
+        case 'aidar': return dotsText(t, 'Aidar', 'Айдар');
+        case 'eugene': return dotsText(t, 'Eugene', 'Евгений');
         case 'system-default': return dotsText(t, 'System default', 'Как в системе');
         case 'default': return dotsText(t, 'Default', 'По умолчанию');
         case 'prime_warm_male': return dotsText(t, 'Prime · warm', 'Prime · тёплый');
@@ -16953,7 +17156,7 @@ function DotsPerformanceSettings({ store, t }) {
       }
     }
 
-    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, busy, inCall }) {
+    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, chooseExample, busy, inCall }) {
       const say = (a, b) => dotsText(t, a, b);
       const engine = engines.find(e => e.id === engineId);
       const language = detectLocaleLang(t);
@@ -17065,6 +17268,9 @@ function DotsPerformanceSettings({ store, t }) {
                   ...choices.map(v => h('option', { key: v, value: v }, label(v))))),
               selected && !inCall && playButton(selected))
           : null,
+        engineId === 'local-silero-v5' ? h('div', { className:'dots-hint' },
+          say('Local Russian speech. Names in other languages may be spelled out. The model is for non-commercial use.',
+            'Русский голос на устройстве. Иностранные слова могут прозвучать по буквам. Модель для некоммерческого использования.')) : null,
         engineId === 'local-qwen3-tts-voicedesign'
           ? h('div', { className: 'dots-hint' }, say('VoiceDesign may change timbre between lines. For a fixed voice try CustomVoice.',
               'В VoiceDesign тембр может меняться от фразы к фразе. Для постоянного голоса попробуйте CustomVoice.'))
@@ -17078,9 +17284,17 @@ function DotsPerformanceSettings({ store, t }) {
             ...examples.map(item => {
               const model = engines.find(e => e.id === item.engineId);
               const name = String(model?.label || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
+              const canChoose = chooseExample && model?.configured === true && model?.ramCheck?.allowed !== false &&
+                model.voices?.includes(item.voice);
+              const caption = model?.location === 'cloud' ? say('Cloud', 'Облако') : say('On device', 'На устройстве');
               return h('div', { key: item.id, className: 'dots-voice-sample' }, playButton(item, true),
-                h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' }, name)),
-                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран')) : null);
+                h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' },
+                  name + (model ? ' · ' + caption : ''))),
+                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран'))
+                  : canChoose ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-voice-pick',
+                      disabled:!!busy, 'aria-label':say('Choose', 'Выбрать') + ' · ' + label(item.voice) + ' · ' + name,
+                      onClick:() => { stop(); chooseExample(item.engineId, item.voice); } }, say('Choose', 'Выбрать'))
+                  : null);
             }))) : null,
         failed ? h('div', { role: 'status', className: 'dots-hint' },
           say('Could not play this sample. Try again.', 'Запись не воспроизвелась. Попробуйте ещё раз.')) : null);
@@ -19385,7 +19599,8 @@ function DotsPerformanceSettings({ store, t }) {
             inheritedEngine === 'auto' ? dotsText(t, 'Automatic · on device', 'Автоматически на устройстве')
               : dotsEngineLabel(t, engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine })),
           h(DotsVoiceChoice, { store, t, engines, engineId: ttsEngineId, voice: voiceName,
-            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next) }),
+            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next),
+            chooseExample:(id, name) => void applyTts(id, name) }),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
                 tpl(t('panel.ttsFallbackWarn'), { actual: runtime.tts.actualLastEngineId, from: runtime.tts.fallbackFrom }))
@@ -24196,7 +24411,8 @@ function DotsPerformanceSettings({ store, t }) {
               ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
             ]),
             active === 'voice' && h(DotsVoiceChoice, { store, t, engines, engineId: tts, voice: draft.defaultTtsVoice,
-              busy, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }) }),
+              busy, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }),
+              chooseExample: (defaultTtsEngineId, defaultTtsVoice) => change({ defaultTtsEngineId, defaultTtsVoice }) }),
             h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
               'Если в профиле бота выбран свой голос, он останется прежним.')),
             typeof CallMicrophonePreference === 'function' ? h(CallMicrophonePreference, { t }) : null,

@@ -1355,7 +1355,8 @@
 .dots-voice-sample > span { min-width: 0; overflow-wrap: anywhere; }
 .dots-voice-sample b { font-size: 13px; font-weight: 550; }
 .dots-voice-sample .dots-hint { display: block; margin: 0; }
-.dots-voice-chosen { margin-left: auto; font-size: 11.5px; color: var(--dots-accent-text); }
+.dots-voice-sample .dots-voice-pick { margin-left: auto; flex: none; }
+.dots-voice-chosen { margin-left: auto; flex: none; font-size: 11.5px; color: var(--dots-accent-text); }
 .dots-voice-choice .dots-example-play { min-height: 32px; border-radius: 8px; white-space: nowrap; color: var(--dots-accent-text); }
 .dots-voice-choice .dots-example-play[aria-pressed=true] { background: var(--dots-accent); color: white; }
 .dots-voice-sample .dots-example-play { width: 32px; flex: 0 0 32px; padding: 0; border-radius: 50%; }
