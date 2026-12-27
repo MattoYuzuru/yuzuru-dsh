@@ -817,7 +817,11 @@ test('2. Execution (C2, M10): beat parser, pinned model integrity, ask_first gat
     assert.equal(failedTick.run.status, 'failed');
     assert.notEqual(failedTick.run.metrics?.totalTokensIn, 500, 'Must never fabricate 500 synthetic tokens on failure');
     assert.equal(failedTick.run.metrics?.totalTokensIn ?? 0, 0);
-    assert.ok(failedTick.error.includes('Upstream 503 outage') || failedTick.error.includes('Subagent spawn crashed'));
+    assert.ok(['provider_unavailable', 'response_unavailable'].includes(failedTick.error));
+    assert.equal(failedTick.run.error, failedTick.error);
+    assert.equal(failedTick.chatMessage?.metadata?.error, true);
+    assert.equal(failedTick.chatMessage?.runId, failedTick.run.id);
+    assert.doesNotMatch(JSON.stringify(failedTick), /Upstream 503 outage|Subagent spawn crashed/);
   } finally {
     await runtimeFail.dispose();
   }

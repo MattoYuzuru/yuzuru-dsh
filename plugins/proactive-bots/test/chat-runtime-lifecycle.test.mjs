@@ -140,3 +140,32 @@ for (const stage of ['provider', 'child', 'worker']) {
     assert.doesNotMatch(JSON.stringify(await runtime.repository.listChatMessages(botId)), /unfinished-answer-marker/);
   });
 }
+
+test('a provider exception becomes exactly one safe localized response, in storage, on the bus and in the result', async t => {
+  const marker = 'fictional-address-raw-body-32983';
+  let problem;
+  const { runtime, bot, events } = await setup(t, { workerInvoker: async () => { throw problem; } });
+  for (const [options, expected, prompt, words] of [
+    [{ status: 429 }, 'rate_limit', 'Привет', /лимит провайдера/],
+    [{ status: 401 }, 'provider_auth', 'Привет снова', /Проверьте доступ/],
+    [{ status: 503 }, 'provider_unavailable', 'Hello', /service is unavailable/],
+    [{ name: 'AbortError' }, 'timeout', 'Вопрос', /не успел прийти/],
+    [{ name: 'TimeoutError' }, 'timeout', 'New question', /timed out/],
+    [{}, 'response_unavailable', 'Привет', /Проверьте подключение/],
+  ]) {
+    problem = Object.assign(new Error(marker), options);
+    const { run, chatMessage, error } = await runtime.botRunner.executeTick(turn({ ...bot, chatConfig: { twoBeat: false } }, prompt));
+    assert.equal(run.status, 'failed');
+    assert.equal(run.error, expected);
+    assert.equal(error, expected);
+    assert.equal(chatMessage?.metadata?.error, true);
+    assert.match(chatMessage.text, words);
+    const messages = (await runtime.repository.listChatMessages(botId)).filter(m => m.runId === run.id && m.role === 'assistant');
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].id, chatMessage.id);
+    assert.equal(events.filter(e => e.type === 'chat/message' && e.payload?.id === chatMessage.id).length, 1);
+    assert.equal(events.filter(e => e.type === 'run/completed' && e.payload?.run?.id === run.id).length, 1);
+    assert.ok(!JSON.stringify({ run, chatMessage, messages, events }).includes(marker));
+  }
+  assert.equal(runtime.botRunner.responsiveness.snapshot().failed, 6);
+});

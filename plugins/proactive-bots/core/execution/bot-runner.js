@@ -36,6 +36,7 @@ import { createEnvelopeId, createRunId } from '../shared/ids.js';
 import { computeStateHash } from '../shared/hash.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { validateDeliveryEnvelope, validateRunRecord } from '../domain/schemas.js';
+import { chatFailure } from './chat-failure.js';
 import { PolicyDeniedError } from '../shared/errors.js';
 import { DEFAULT_DENIED_PATHS, FORBIDDEN_FS_ROOTS, RESPONSE_TONE_MODES } from '../domain/defaults.js';
 import {
@@ -1973,7 +1974,7 @@ export class BotRunner {
         const reason = this.redactor ? this.redactor.scrubString(run.summary) : run.summary;
         const message = await this.repository.appendChatMessage({
           botId: bot.id, role: 'assistant', runId, dryRun: effectiveDryRun,
-          text: localOnly && run.status === 'failed' ? reason
+          text: run.status === 'failed' ? reason
             : (/[А-Яа-яЁё]/u.test(promptOverride) ? '⚠️ Запрос приостановлен. ' : '⚠️ Request paused. ') + reason,
           metadata: { error: true, status: run.status, ...originMeta, ...(origin ? { tainted: true } : {}) }, createdAt: this.clock().toISOString(),
         }).catch(() => null);
@@ -2878,10 +2879,11 @@ export class BotRunner {
       if (!this._isRunLive(bot.id, startEpoch)) {
         return { run: null, skipped: true, invalidated: true, envelope: null };
       }
-      const status = runController.signal.aborted || error?.name === 'AbortError' ? 'aborted' : 'failed';
-      const safeErr = origin
-        ? (status === 'aborted' ? 'cancelled' : /timeout|max_wall_clock_ms_exceeded/i.test(error?.message) ? 'timeout' : 'response_unavailable')
-        : (this.redactor ? this.redactor.scrubString(error?.message ?? String(error)) : String(error));
+      // A transport may use AbortError for its own timeout. Only the owner's
+      // run signal can turn an exception into a silent cancellation.
+      const status = runController.signal.aborted ? 'aborted' : 'failed';
+      const failure = chatFailure(error, promptOverride, { cancelled: status === 'aborted', privateSource: Boolean(origin) });
+      const safeErr = failure.code;
       const failedRun = await this.repository.saveRun(validateRunRecord({
         id: runId,
         botId: bot.id,
@@ -2890,28 +2892,14 @@ export class BotRunner {
         triggerKind,
         dryRun: effectiveDryRun,
         status,
-        summary: localOnly && status === 'failed' ? windowUnavailable(promptOverride) : `Run ${status}: ${safeErr}`,
+        summary: localOnly && status === 'failed' ? windowUnavailable(promptOverride) : failure.text,
         error: safeErr,
         startedAt: now.toISOString(),
         finishedAt: this.clock().toISOString(),
       }, { now }));
-      if (localOnly && status === 'failed') {
+      if (status === 'failed' && isDirectUser && !runController.signal.aborted) {
         measure('failed');
         return await reportBlocked({ run: failedRun, skipped: false, error: safeErr, envelope: null });
-      }
-      if (isDirectUser && status !== 'aborted' && this._isRunLive(bot.id, startEpoch) && typeof this.repository?.appendChatMessage === 'function') {
-        const errMsg = await this.repository.appendChatMessage({
-          botId: bot.id,
-          role: 'assistant',
-          text: (/[А-Яа-яЁё]/u.test(promptOverride) ? '⚠️ Не удалось выполнить запрос. ' : '⚠️ Request failed. ') + safeErr,
-          runId,
-          metadata: { error: true, ...originMeta, ...(origin ? { tainted: true } : {}) },
-          createdAt: this.clock().toISOString(),
-        }).catch(() => null);
-        if (errMsg && this._isRunLive(bot.id, startEpoch)) {
-          this.eventBus?.publish?.('chat/message', errMsg);
-          measure('failed');
-        }
       }
       if (this._isRunLive(bot.id, startEpoch)) {
         this.eventBus?.publish?.('bot/activity', { botId: bot.id, runId, phase: 'idle' });
