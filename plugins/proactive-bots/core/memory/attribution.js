@@ -25,6 +25,11 @@ const EDIT = /(?:^|[\s:])(?:correction|update|поправка|уточнени�
 const EXAMPLE = /(?:^|[.!?]\s+)(?:suppose|imagine|pretend|for example|what if|например|представь|допустим|что если)(?!\p{L})/iu;
 const DISOWNED = /(?:^|[.!?]\s+)(?:ignore that|disregard that|i take (?:that|it) back|это ошибка|не учитывай это|отзываю поправку|беру (?:слова|это) обратно)(?:[,!.?]|$)/iu;
 
+// An owner can take back an ordinary assertion without saying "correction".
+// Require a separate, final withdrawal. Initial "I take it back. I live in…"
+// can introduce the new fact, and "ignore that notice" is about something else.
+const TAKEN_BACK = /(?:[.!;]\s+|[\r\n][ \t]*)(?:ignore that|disregard that|i take (?:that|it) back|не учитывай(?:те)? это|беру (?:(?:свои )?слова|это) обратно)[.!]*\s*$/iu;
+
 export function disownedRevision(text) {
-  return EDIT.test(text) && (EXAMPLE.test(text) || DISOWNED.test(text));
+  return TAKEN_BACK.test(text) || (EDIT.test(text) && (EXAMPLE.test(text) || DISOWNED.test(text)));
 }
