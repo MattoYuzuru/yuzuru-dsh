@@ -1264,7 +1264,10 @@ export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, {
 
   const defaultTtsEngineId = String(src.defaultTtsEngineId ?? fb.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech';
   const voice = src.defaultTtsVoice ?? (defaultTtsEngineId === fb.defaultTtsEngineId ? fb.defaultTtsVoice : '');
-  const defaultTtsVoice = typeof voice === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(voice) ? voice : '';
+  const validVoice = defaultTtsEngineId === 'browser-webspeech'
+    ? /^[\p{L}\p{M}\d][\p{L}\p{M}\d._() -]{0,119}$/u
+    : /^[a-zA-Z0-9._-]{1,80}$/;
+  const defaultTtsVoice = typeof voice === 'string' && validVoice.test(voice) ? voice : '';
 
   return {
     schemaVersion: 1,

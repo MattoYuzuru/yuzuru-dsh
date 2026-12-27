@@ -294,10 +294,15 @@
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
           section('voice', 'settings.voiceSection',
             h(DotsVoiceDisclosure, { t, engineId: tts }),
-            select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
-              engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
+            select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId, defaultTtsVoice: '' }), [
+              h('option', { key: 'auto', value: 'auto' }, dotsText(t, 'Choose on this device', 'Подобрать на устройстве')),
+              engines.some(engine => engine.id === tts) || tts === 'auto' ? null : h('option', { key: tts, value: tts }, tts),
               ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
             ]),
+            active === 'voice' && h(DotsVoiceChoice, { store, t, engines, engineId: tts, voice: draft.defaultTtsVoice,
+              busy, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }) }),
+            h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
+              'Если в профиле бота выбран свой голос, он останется прежним.')),
             typeof CallMicrophonePreference === 'function' ? h(CallMicrophonePreference, { t }) : null,
             toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
             details('settings.voiceModels',

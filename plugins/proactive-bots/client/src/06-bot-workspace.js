@@ -2001,7 +2001,12 @@
       const [nameDraft, setNameDraft] = useState(manifest.name || bot.name);
       const avatarStyle = normalizeMascotStyle(manifest.avatarStyle || 'whale');
       const accentColor = manifest.accentColor || null;
-      const [ttsEngineId, setTtsEngineId] = useState(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
+      const inheritedEngine = snap.settings?.defaultTtsEngineId || 'browser-webspeech';
+      const ttsEngineId = manifest.voiceConfig?.ttsEngineId || inheritedEngine;
+      const voiceName = manifest.voiceConfig?.voice ||
+        (ttsEngineId === inheritedEngine ? snap.settings?.defaultTtsVoice : null);
+      const inheritVoice = !manifest.voiceConfig?.ttsEngineId && !manifest.voiceConfig?.voice && !manifest.voiceConfig?.style;
+      const changingVoice = useRef(false);
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
       const [pinnedRoute, setPinnedRoute] = useState(
         routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto',
@@ -2047,7 +2052,6 @@
       }, [bot.id, manifest.name]);
 
       useEffect(() => {
-        setTtsEngineId(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
         setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
         setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
         setScheduleExpr(selectedTriggerExpr);
@@ -2071,15 +2075,22 @@
         }
       };
 
-      const applyTts = async (nextEngineId) => {
-        setTtsEngineId(nextEngineId);
+      const applyTts = async (nextEngineId, voice) => {
+        if (changingVoice.current || busy) return;
+        changingVoice.current = true;
+        setBusy(true);
         try {
-          await store.selfConfigureBot(bot.id, { ttsEngineId: nextEngineId });
-          if (snap.call.active && snap.call.botId === bot.id) {
-            await store.sendCallControl('switch_voice', { engineId: nextEngineId });
+          const result = await store.selfConfigureBot(bot.id, nextEngineId
+            ? { ttsEngineId: nextEngineId, ...(voice ? { voice } : {}) }
+            : { inheritVoice: true });
+          if (result?.liveSwitch === false || (!nextEngineId && snap.call.active && snap.call.botId === bot.id)) {
+            store.showToast(dotsText(t, 'Saved for the next call.', 'Сохранено для следующего звонка.'), 'info');
           }
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          showError(err);
+        } finally {
+          changingVoice.current = false;
+          setBusy(false);
         }
       };
 
@@ -2236,19 +2247,18 @@
               className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
             }, runtime.stt.modelId)),
           typeof DotsVoiceDisclosure === 'function' && h(DotsVoiceDisclosure, { t, engineId: ttsEngineId }),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
-            ...engines.map((eng) => {
-              const ready = eng.configured !== false || eng.location === 'browser';
-              return h('button', {
-                key: eng.id,
-                type: 'button',
-                className: `dots-engine-opt${ttsEngineId === eng.id ? ' is-selected' : ''}`,
-                disabled: !ready,
-                onClick: () => void applyTts(eng.id),
-              },
-                h('span', null, dotsEngineLabel(t, eng)),
-                ttsEngineId === eng.id ? h(SmallIcon, { kind: 'check' }) : null);
-            })),
+          h('label', { className: 'dots-field' },
+            h('span', { className: 'dots-label' }, dotsText(t, 'Speech for this Dot', 'Озвучка этого бота')),
+            h('select', { className: 'dots-select', value: inheritVoice ? '' : ttsEngineId,
+              disabled: busy, onChange: ev => void applyTts(ev.target.value) },
+              h('option', { value: '' }, dotsText(t, 'Use general settings', 'Как в общих настройках')),
+              ...engines.map(eng => h('option', { key: eng.id, value: eng.id, disabled: eng.configured === false && eng.location !== 'browser' },
+                dotsEngineLabel(t, eng))))),
+          inheritVoice && h('div', { className: 'dots-hint' },
+            inheritedEngine === 'auto' ? dotsText(t, 'Automatic · on device', 'Автоматически на устройстве')
+              : dotsEngineLabel(t, engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine })),
+          h(DotsVoiceChoice, { store, t, engines, engineId: ttsEngineId, voice: voiceName,
+            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next) }),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
                 tpl(t('panel.ttsFallbackWarn'), { actual: runtime.tts.actualLastEngineId, from: runtime.tts.fallbackFrom }))

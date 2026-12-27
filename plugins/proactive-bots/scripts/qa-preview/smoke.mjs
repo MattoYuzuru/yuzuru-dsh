@@ -181,6 +181,67 @@ async function exerciseReminder() {
   } finally { page.close(); }
 }
 
+async function exerciseVoices() {
+  const page = mount('?settings&lang=ru');
+  const { w, find } = page;
+  const before = countProviderCalls();
+  const original = await runtime.repository.getSettings();
+  let started = 0, closed = 0, stopped = 0, opened = 0;
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  w.AudioContext = class {
+    constructor() { opened++; this.first = opened === 1; }
+    async resume() {}
+    async decodeAudioData(bytes) {
+      assert.ok(bytes.byteLength > 11000);
+      if (this.first) await pending;
+      return {};
+    }
+    createBufferSource() { return { connect() {}, disconnect() {}, start() { started++; }, stop() { stopped++; } }; }
+    async close() { closed++; }
+  };
+  try {
+    (await until(() => find('[data-dots-section=voice]'), 'voice pane')).click();
+    const vendor = await until(() => find('[data-dots-pane=voice] option[value="local-qwen3-tts-0.6b"]')?.parentElement, 'model options');
+    const change = (el, value) => {
+      el.value = value;
+      el.dispatchEvent(new w.Event('change', { bubbles: true }));
+    };
+    change(vendor, 'local-qwen3-tts-0.6b');
+    const voice = await until(() => find('.dots-voice-choice option[value=Ryan]')?.parentElement, 'local voice list');
+    change(voice, 'Ryan');
+    const details = await until(() => find('.dots-voice-examples'), 'voice samples');
+    details.querySelector('summary').click();
+    const button = await until(() => find('.dots-voice-row .dots-example-play'), 'listen to selected voice');
+    button.click();
+    await until(() => opened === 1, 'user activation');
+    const second = details.querySelectorAll('.dots-example-play')[1];
+    second.click();
+    await until(() => started === 1 && closed === 1, 'second sample replaces delayed first sample');
+    release();
+    await delay(50);
+    assert.equal(started, 1, 'old preview cannot start again');
+    assert.equal(voice.value, 'Ryan', 'listening must not change the selected voice');
+    second.click();
+    await until(() => closed === 2 && stopped === 1, 'stop sample');
+    button.click();
+    await until(() => started === 2, 'active preview');
+    find('[data-dots-section=general]').click();
+    await until(() => closed === 3 && stopped === 2, 'stop on navigation');
+    find('.dots-settings-foot .dots-btn-primary').click();
+    await until(() => find('.dots-settings-foot .dots-btn-primary')?.disabled && !find('.dots-settings-foot .dots-btn-ghost'), 'save voice');
+    const saved = await runtime.repository.getSettings();
+    assert.equal(saved.defaultTtsEngineId, 'local-qwen3-tts-0.6b');
+    assert.equal(saved.defaultTtsVoice, 'Ryan');
+    assert.equal(countProviderCalls(), before);
+    stats.audioPreview = { started, closed, stopped, providerCalls: 0 };
+  } finally {
+    release();
+    page.close();
+    await runtime.repository.saveSettings({ defaultTtsEngineId: original.defaultTtsEngineId, defaultTtsVoice: original.defaultTtsVoice });
+  }
+}
+
 async function exerciseSettings(lang) {
   const page = mount('?settings&devices&lang=' + lang);
   try {
@@ -238,6 +299,7 @@ try {
     }
     await exerciseSettings('ru');
     await exerciseSettings('en');
+    if (full) await exerciseVoices();
     await exerciseChat();
     await exerciseRefresh();
     await exerciseReminder();

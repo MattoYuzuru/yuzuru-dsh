@@ -20,33 +20,28 @@ function estimatePcm16DurationMs(base64Chunk) {
   return Math.max(1, Math.round((bytes / (SAMPLE_RATE * BYTES_PER_SAMPLE)) * 1000));
 }
 
-function scrubGeminiError(raw, redactor = null) {
-  let s = String(raw ?? '');
-  if (redactor && typeof redactor.scrubString === 'function') s = redactor.scrubString(s);
-  return s
-    .replace(/\b(?:Bearer|Api-Key|Token)\s+[-_A-Za-z0-9.=+/:]{8,}/gi, '[REDACTED]')
-    .replace(/\b(?:AIza|sk)[-_A-Za-z0-9.]{12,}/g, '[REDACTED]')
-    .slice(0, 180);
+// Provider errors can quote spoken text. Keep only a valid numeric status.
+class GeminiSpeechError extends Error {
+  constructor(status) {
+    const http = Number.isInteger(status) && status >= 400 && status < 600 ? status : null;
+    super(http ? 'Gemini TTS HTTP ' + http : 'Gemini TTS stream failed');
+    this.status = http;
+    this.code = 'TTS_GEMINI_ERROR';
+  }
 }
 
-function throwIfGeminiSseError(evt, redactor = null) {
-  if (!evt || typeof evt !== 'object') return;
-  const errObj = evt.error ?? (evt.type === 'error' ? evt : null);
-  if (errObj) {
-    const msg = errObj?.message || (typeof errObj === 'string' ? errObj : 'Gemini TTS stream error');
-    const err = new Error(`Gemini TTS stream error: ${scrubGeminiError(msg, redactor)}`);
-    err.status = errObj?.code ?? errObj?.status ?? null;
-    throw err;
-  }
+function throwIfGeminiSseError(evt) {
+  const err = evt?.error ?? (evt?.type === 'error' ? evt : null);
+  if (err) throw new GeminiSpeechError(err.code ?? err.status);
 }
 
 /**
  * Parse an SSE stream from Gemini Interactions API and yield base64 PCM16 audio payloads.
  */
-async function* parseGeminiSseAudio(response, signal, redactor = null) {
+async function* parseGeminiSseAudio(response, signal) {
   let receivedDelta = false;
   for await (const event of audioEvents(response, signal)) {
-    throwIfGeminiSseError(event, redactor);
+    throwIfGeminiSseError(event);
     const delta = event?.delta ?? event?.step?.delta;
     if (delta?.type === 'audio' && typeof delta.data === 'string' && delta.data) {
       receivedDelta = true;
@@ -102,7 +97,7 @@ export class GeminiTtsProvider {
     text,
     engineId = 'gemini-3.8-flash-tts',
     voice = null,
-    style = 'natural, crisp, conversational',
+    style = undefined,
     allowModelFallback = true,
     signal = undefined,
   }) {
@@ -129,6 +124,12 @@ export class GeminiTtsProvider {
     const modelsToTry = [meta.model, allowModelFallback && meta.fallbackModel].filter(Boolean);
     const chosenVoice = voice && meta.voices.includes(voice) ? voice : meta.defaultVoice;
 
+    // Tested on short Russian utterances. Scope the cue to the measured
+    // voice/language and let the owner override it, including with ''.
+    const russianKore = chosenVoice === 'Kore' && /[а-яё]/i.test(cleanText);
+    const cue = style ?? (russianKore
+      ? 'One adult female speaker throughout. Native Russian, steady conversational tone and pace. Read the text exactly as given.'
+      : 'natural, crisp, conversational');
     let lastError = null;
     for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
       const model = modelsToTry[attempt];
@@ -141,7 +142,7 @@ export class GeminiTtsProvider {
           content: [{
             type: 'text',
             text: cleanText,
-            ...(style ? { annotations: [{ type: 'speech_metadata', style }] } : {}),
+            ...(cue ? { annotations: [{ type: 'speech_metadata', style: cue }] } : {}),
           }],
         }],
         response_format: { type: 'audio' },
@@ -165,15 +166,12 @@ export class GeminiTtsProvider {
         });
 
         if (!res.ok) {
-          const rawErr = await res.text().catch(() => '');
-          const safeErr = scrubGeminiError(rawErr, this.redactor);
-          const err = new Error(`Gemini TTS HTTP ${res.status} (${model}): ${safeErr}`);
-          err.status = res.status;
-          throw err;
+          try { await res.body?.cancel?.(); } catch {}
+          throw new GeminiSpeechError(res.status);
         }
 
         let chunkIndex = 0;
-        for await (const audioBase64 of parseGeminiSseAudio(res, signal, this.redactor)) {
+        for await (const audioBase64 of parseGeminiSseAudio(res, signal)) {
           signal?.throwIfAborted?.();
           emittedAny = true;
           yield {
@@ -192,10 +190,9 @@ export class GeminiTtsProvider {
         if (emittedAny) return;
         throw new Error(`Gemini TTS returned empty audio stream (${model})`);
       } catch (error) {
-        if (signal?.aborted || emittedAny || attempt === modelsToTry.length - 1) {
-          throw error;
-        }
-        lastError = error;
+        signal?.throwIfAborted?.();
+        lastError = error instanceof GeminiSpeechError ? error : new GeminiSpeechError(null);
+        if (emittedAny || attempt === modelsToTry.length - 1) throw lastError;
       }
     }
 

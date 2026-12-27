@@ -8,7 +8,8 @@ export function voiceSelection({ override = {}, bot = {}, settings = {}, router 
     || router?.engineId || 'browser-webspeech';
   const meta = getTtsEngineMeta(engineId);
   const own = preferred.ttsEngineId || settings?.defaultTtsEngineId || engineId;
-  const fleetVoice = engineId === settings?.defaultTtsEngineId && meta?.voices.includes(settings?.defaultTtsVoice)
+  const fleetVoice = engineId === settings?.defaultTtsEngineId && settings?.defaultTtsVoice &&
+    (meta?.location === 'browser' || meta?.voices.includes(settings.defaultTtsVoice))
     ? settings.defaultTtsVoice : undefined;
   const voice = override.voice ?? (engineId === own ? preferred.voice : undefined) ?? fleetVoice;
   const style = override.style ?? (engineId === own ? preferred.style : undefined);

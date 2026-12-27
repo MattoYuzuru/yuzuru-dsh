@@ -1391,7 +1391,7 @@ export function createPrimeToolHandlers(services) {
           throw new PolicyDeniedError('Agent self-configure cannot switch to a paid/cloud or unknown TTS engine; ask the owner');
         }
         if (ttsChange && !meta) throw new ValidationError('Unknown voice engine');
-        if (args.voice && meta && !meta.voices.includes(args.voice)) {
+        if (args.voice && meta && meta.location !== 'browser' && !meta.voices.includes(args.voice)) {
           throw new ValidationError('This voice does not belong to the selected engine');
         }
         const nextVoiceCfg = { ...previousVoice };

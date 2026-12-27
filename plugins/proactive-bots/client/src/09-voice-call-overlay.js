@@ -770,8 +770,7 @@
           ? dotsText(t, 'System speech', 'Системная озвучка')
           : (e.label || e.name || e.id),
         groupKey: e.location || e.group || 'cloud',
-        ttfa: e.ttfaMs ?? e.latencyMs ?? null,
-        billingTag: e.billing || ((e.location || e.group) === 'local' || (e.location || e.group) === 'browser' ? 'LOCAL' : (String(e.id).startsWith('gemini') ? 'SUB' : 'CASH')),
+        onDevice: ['local', 'browser'].includes(e.location || e.group),
       }));
       const cloudEngines = engines.filter(e => e.groupKey === 'cloud');
       const localEngines = engines.filter(e => e.groupKey === 'local');
@@ -1005,7 +1004,8 @@
                     h('span', null, eng.displayName),
                     eng.configured === false && eng.groupKey !== 'browser'
                       ? h(Badge, { tone: 'neutral' }, t('panel.ttsNotReady'))
-                      : h(Badge, { tone: eng.billingTag === 'LOCAL' ? 'accent' : (eng.billingTag === 'SUB' ? 'success' : 'warn') }, eng.ttfa ? `${eng.ttfa}ms` : eng.billingTag))))))
+                      : h(Badge, { tone: eng.onDevice ? 'accent' : 'warn' },
+                          eng.onDevice ? t('settings.voiceLocal') : t('settings.voiceCloud')))))))
             : null,
 
           brainMenuOpen

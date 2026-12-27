@@ -311,18 +311,24 @@ window.__ModuleLoader__.load({
 
     const DEFAULT_TTS_ENGINES = Object.freeze([
       // Display fallback catalog; the host `/call/engines` response overrides it (zero-cost browser fallback first).
-      { id: 'local-qwen3-tts-voicedesign', label: 'Qwen3-TTS 1.7B VoiceDesign (Local MLX)', location: 'local', ttfaMs: 160, billing: 'LOCAL', languages: ['ru', 'en'] },
-      { id: 'local-voxcpm2', label: 'VoxCPM 2 (Local 8-bit MLX)', location: 'local', ttfaMs: 650, billing: 'LOCAL', languages: ['ru', 'en'] },
-      { id: 'local-qwen3-tts-1.7b', label: 'Qwen3-TTS 1.7B CustomVoice MLX', location: 'local', ttfaMs: 280, billing: 'LOCAL', languages: ['ru', 'en'] },
-      { id: 'local-qwen3-tts-0.6b', label: 'Qwen3-TTS 0.6B MLX', location: 'local', ttfaMs: 220, billing: 'LOCAL', languages: ['ru', 'en'] },
+      { id: 'local-qwen3-tts-voicedesign', label: 'Qwen3-TTS 1.7B VoiceDesign (Local MLX)', location: 'local', ttfaMs: 160, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['prime_warm_male', 'akira_crisp_female', 'calm_analyst', 'friendly_companion'], defaultVoice: 'prime_warm_male' },
+      { id: 'local-voxcpm2', label: 'VoxCPM 2 (Local 8-bit MLX)', location: 'local', ttfaMs: 650, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['default', 'studio_male', 'studio_female'], defaultVoice: 'default' },
+      { id: 'local-qwen3-tts-1.7b', label: 'Qwen3-TTS 1.7B CustomVoice MLX', location: 'local', ttfaMs: 280, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['Vivian', 'Serena', 'Ryan', 'Aiden', 'Ono_Anna', 'Sohee'], defaultVoice: 'Serena' },
+      { id: 'local-qwen3-tts-0.6b', label: 'Qwen3-TTS 0.6B MLX', location: 'local', ttfaMs: 220, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['Vivian', 'Serena', 'Ryan', 'Aiden'], defaultVoice: 'Serena' },
       { id: 'local-cosyvoice3-0.5b', label: 'CosyVoice 3 (0.5B MLX)', location: 'local', ttfaMs: 300, billing: 'LOCAL', languages: ['ru', 'en'] },
       { id: 'local-silero-v5', label: 'Silero v5 (RU CPU)', location: 'local', ttfaMs: 35, billing: 'LOCAL', languages: ['ru'] },
       // Cloud TTS Engines (matching core/voice-call/tts/tts-catalog.js)
       { id: 'openai-gpt-realtime-2.1-mini', label: 'OpenAI GPT-Realtime-2.1 mini', location: 'cloud', billing: 'CASH',
         languages: ['ru', 'en'], voices: ['marin', 'cedar', 'coral', 'alloy', 'ash', 'ballad', 'echo', 'sage', 'shimmer', 'verse'], defaultVoice: 'marin' },
       { id: 'openai-gpt-4o-mini-tts', legacy: true, shutdown: '2027-01-06', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
-      { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', location: 'cloud', ttfaMs: 300, billing: 'SUB', languages: ['ru', 'en'] },
-      { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS', location: 'cloud', ttfaMs: 250, billing: 'SUB', languages: ['ru', 'en'] },
+      { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', location: 'cloud', ttfaMs: 300, billing: 'CASH', languages: ['ru', 'en'],
+        voices: ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr'], defaultVoice: 'Kore' },
+      { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS', location: 'cloud', ttfaMs: 250, billing: 'CASH', languages: ['ru', 'en'],
+        voices: ['Kore', 'Puck', 'Aoede', 'Charon', 'Zephyr'], defaultVoice: 'Kore' },
       { id: 'fish-s3-pro', label: 'Fish S3 Pro', location: 'cloud', ttfaMs: 65, billing: 'CASH', languages: ['ru', 'en'] },
       { id: 'cartesia-sonic-3.6', label: 'Cartesia Sonic 3.6', location: 'cloud', ttfaMs: 70, billing: 'CASH', languages: ['ru', 'en'] },
       { id: 'inworld-tts-2-flash', label: 'Inworld TTS-2 Flash', location: 'cloud', ttfaMs: 95, billing: 'CASH', languages: ['ru', 'en'] },
@@ -4237,6 +4243,25 @@ window.__ModuleLoader__.load({
 .dots-engine-opt.is-selected {
   border-color: var(--dsw-alias-state-business-primary, var(--dsw-alias-button-info-fill));
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-button-info-fill)) 10%, transparent);
+}
+
+.dots-voice-choice { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.dots-voice-choice:empty { display: none; }
+.dots-voice-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.dots-voice-row .dots-field { flex: 1 1 120px; }
+.dots-voice-row .dots-select { min-width: 0; text-overflow: ellipsis; }
+.dots-voice-sample { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.dots-voice-sample > span { min-width: 0; overflow-wrap: anywhere; }
+.dots-voice-sample b { font-size: 13px; font-weight: 550; }
+.dots-voice-sample .dots-hint { display: block; margin: 0; }
+.dots-voice-chosen { margin-left: auto; font-size: 11.5px; color: var(--dots-accent-text); }
+.dots-voice-choice .dots-example-play { min-height: 32px; border-radius: 8px; white-space: nowrap; color: var(--dots-accent-text); }
+.dots-voice-choice .dots-example-play[aria-pressed=true] { background: var(--dots-accent); color: white; }
+.dots-voice-sample .dots-example-play { width: 32px; flex: 0 0 32px; padding: 0; border-radius: 50%; }
+.dots-voice-examples .dots-details-body { gap: 12px; }
+@media (pointer: coarse) {
+  .dots-voice-choice .dots-example-play { min-height: 40px; }
+  .dots-voice-sample .dots-example-play { min-width: 40px; }
 }
 
 /* Settings & Toast */
@@ -16626,6 +16651,157 @@ function DotsPerformanceSettings({ store, t }) {
         }) : null);
     }
 
+// Pre-recorded AI samples are served by the plugin. No private utterance
+    // or API key is needed to compare speakers, even on a new installation.
+    let stopDotsVoiceExample = null;
+
+    function voiceOptionLabel(t, value) {
+      switch (value) {
+        case 'system-default': return dotsText(t, 'System default', 'Как в системе');
+        case 'default': return dotsText(t, 'Default', 'По умолчанию');
+        case 'prime_warm_male': return dotsText(t, 'Prime · warm', 'Prime · тёплый');
+        case 'akira_crisp_female': return dotsText(t, 'Akira · clear', 'Akira · ясный');
+        case 'calm_analyst': return dotsText(t, 'Calm', 'Спокойный');
+        case 'friendly_companion': return dotsText(t, 'Friendly', 'Дружелюбный');
+        case 'studio_male': return dotsText(t, 'Studio · male', 'Студийный · мужской');
+        case 'studio_female': return dotsText(t, 'Studio · female', 'Студийный · женский');
+        default: return value ? value[0].toUpperCase() + value.slice(1) : '';
+      }
+    }
+
+    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, busy, inCall }) {
+      const say = (a, b) => dotsText(t, a, b);
+      const engine = engines.find(e => e.id === engineId);
+      const language = detectLocaleLang(t);
+      const browser = engineId === 'browser-webspeech';
+      const [examples, setExamples] = useState([]);
+      const [installed, setInstalled] = useState([]);
+      const [playing, setPlaying] = useState('');
+      const [failed, setFailed] = useState(false);
+      const player = useRef(null);
+
+      useEffect(() => {
+        if (!browser) return;
+        const speech = globalThis.speechSynthesis;
+        const refresh = () => {
+          try {
+            const voices = (speech?.getVoices?.() ?? [])
+              .filter(v => v.localService && String(v.lang).toLowerCase().startsWith(language))
+              .map(v => String(v.name ?? '').trim()).filter(v => v && v.length <= 120);
+            setInstalled([...new Set(voices)].sort());
+          } catch { setInstalled([]); }
+        };
+        refresh();
+        speech?.addEventListener?.('voiceschanged', refresh);
+        return () => speech?.removeEventListener?.('voiceschanged', refresh);
+      }, [browser, language]);
+
+      useEffect(() => {
+        let alive = true;
+        store.api(API.CALL_ENGINES + '?list=samples').then(r => {
+          if (alive && Array.isArray(r?.examples)) setExamples(r.examples);
+        }).catch(() => {});
+        return () => { alive = false; };
+      }, [store]);
+
+      const stop = (current = player.current, notify = true) => {
+        if (!current || player.current !== current) return;
+        player.current = null;
+        if (stopDotsVoiceExample === current.stop) stopDotsVoiceExample = null;
+        if (current.node) {
+          current.node.onended = null;
+          try { current.node.stop(); } catch {}
+          try { current.node.disconnect(); } catch {}
+        }
+        try { current.context?.close?.()?.catch?.(() => {}); } catch {}
+        if (notify) setPlaying('');
+      };
+      useEffect(() => () => stop(player.current, false), []);
+      useEffect(() => { stop(); setFailed(false); }, [engineId, voice, inCall]);
+
+      const play = async item => {
+        if (inCall) return;
+        const wasPlaying = player.current?.id === item.id;
+        stopDotsVoiceExample?.();
+        if (wasPlaying) return;
+        setFailed(false);
+        const current = { id: item.id, stop: () => stop(current) };
+        player.current = current;
+        stopDotsVoiceExample = current.stop;
+        setPlaying(item.id);
+        try {
+          const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
+          current.context = new Audio();
+          const [, data] = await Promise.all([
+            current.context.resume(),
+            store.api(API.CALL_ENGINES + '?sample=' + encodeURIComponent(item.id)),
+          ]);
+          if (player.current !== current) return;
+          if (!data?.audioBase64 || data.id !== item.id || data.audioBase64.length > 70000) throw new Error();
+          const bytes = Uint8Array.from(atob(data.audioBase64), c => c.charCodeAt(0));
+          const decoded = await current.context.decodeAudioData(bytes.buffer);
+          if (player.current !== current) return;
+          const source = current.node = current.context.createBufferSource();
+          source.buffer = decoded;
+          source.connect(current.context.destination);
+          source.onended = current.stop;
+          source.start();
+        } catch {
+          if (player.current !== current) return;
+          setFailed(true);
+          stop(current);
+        }
+      };
+      const label = name => voiceOptionLabel(t, name);
+      const choices = browser ? ['system-default', ...installed] : (engine?.voices ?? []);
+      const current = voice || engine?.defaultVoice || choices[0];
+      const selected = examples.find(item => item.engineId === engineId && item.voice === current);
+      const playButton = (item, compact = false) => {
+        const isPlaying = playing === item.id;
+        const action = isPlaying ? say('Stop', 'Стоп') : say('Listen', 'Послушать');
+        const title = action + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
+        return h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-example-play',
+          onClick: () => void play(item), 'aria-label': title, title, 'aria-pressed': isPlaying, disabled: !!inCall },
+          h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'currentColor' },
+            h('path', { d: isPlaying ? 'M4 4h8v8H4z' : 'M4.6 2.7v10.6L13 8z' })),
+          !compact && action);
+      };
+
+      return h('div', { className: 'dots-voice-choice' },
+        engineId === 'auto' ? h('div', { className: 'dots-hint' },
+          say('At call start, Dots tries a fixed local voice, then system speech. Cloud voices stay off.',
+            'В начале звонка Dots ищет на устройстве модель с фиксированным голосом. Если её нет, использует системную озвучку.')) : null,
+        choices.length > 1 || (browser && voice && voice !== 'system-default')
+          ? h('div', { className: 'dots-voice-row' },
+              h('label', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, say('Voice', 'Голос')),
+                h('select', { className: 'dots-select', value: current, disabled: !!busy,
+                  onChange: ev => changeVoice(ev.target.value) },
+                  !choices.includes(current) && h('option', { value: current, disabled: true }, label(current) + ' · ' + t('panel.ttsNotReady')),
+                  ...choices.map(v => h('option', { key: v, value: v }, label(v))))),
+              selected && !inCall && playButton(selected))
+          : null,
+        engineId === 'local-qwen3-tts-voicedesign'
+          ? h('div', { className: 'dots-hint' }, say('VoiceDesign may change timbre between lines. For a fixed voice try CustomVoice.',
+              'В VoiceDesign тембр может меняться от фразы к фразе. Для постоянного голоса попробуйте CustomVoice.'))
+          : null,
+        examples.length > 0 && !inCall ? h('details', { className: 'dots-details dots-voice-examples',
+          onToggle: ev => { if (!ev.currentTarget.open) stop(); } },
+          h('summary', null, say('Compare voices', 'Сравнить голоса')),
+          h('div', { className: 'dots-details-body' },
+            h('div', { className: 'dots-hint' }, say('Same line in Russian. Recordings play locally and do not change your selection.',
+              'Одна фраза на русском. Записи воспроизводятся на устройстве. Ваш выбор не изменится.')),
+            ...examples.map(item => {
+              const model = engines.find(e => e.id === item.engineId);
+              const name = String(model?.label || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
+              return h('div', { key: item.id, className: 'dots-voice-sample' }, playButton(item, true),
+                h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' }, name)),
+                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран')) : null);
+            }))) : null,
+        failed ? h('div', { role: 'status', className: 'dots-hint' },
+          say('Could not play this sample. Try again.', 'Запись не воспроизвелась. Попробуйте ещё раз.')) : null);
+    }
+
     // -------------------------------------------------------------------------
     // Laconic Chat Canvas, Right-Panel Bot Profile, Call Summary & NewBotModal
     // -------------------------------------------------------------------------
@@ -18629,7 +18805,12 @@ function DotsPerformanceSettings({ store, t }) {
       const [nameDraft, setNameDraft] = useState(manifest.name || bot.name);
       const avatarStyle = normalizeMascotStyle(manifest.avatarStyle || 'whale');
       const accentColor = manifest.accentColor || null;
-      const [ttsEngineId, setTtsEngineId] = useState(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
+      const inheritedEngine = snap.settings?.defaultTtsEngineId || 'browser-webspeech';
+      const ttsEngineId = manifest.voiceConfig?.ttsEngineId || inheritedEngine;
+      const voiceName = manifest.voiceConfig?.voice ||
+        (ttsEngineId === inheritedEngine ? snap.settings?.defaultTtsVoice : null);
+      const inheritVoice = !manifest.voiceConfig?.ttsEngineId && !manifest.voiceConfig?.voice && !manifest.voiceConfig?.style;
+      const changingVoice = useRef(false);
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
       const [pinnedRoute, setPinnedRoute] = useState(
         routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto',
@@ -18675,7 +18856,6 @@ function DotsPerformanceSettings({ store, t }) {
       }, [bot.id, manifest.name]);
 
       useEffect(() => {
-        setTtsEngineId(manifest.voiceConfig?.ttsEngineId || snap.call.ttsEngineId || 'browser-webspeech');
         setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
         setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
         setScheduleExpr(selectedTriggerExpr);
@@ -18699,15 +18879,22 @@ function DotsPerformanceSettings({ store, t }) {
         }
       };
 
-      const applyTts = async (nextEngineId) => {
-        setTtsEngineId(nextEngineId);
+      const applyTts = async (nextEngineId, voice) => {
+        if (changingVoice.current || busy) return;
+        changingVoice.current = true;
+        setBusy(true);
         try {
-          await store.selfConfigureBot(bot.id, { ttsEngineId: nextEngineId });
-          if (snap.call.active && snap.call.botId === bot.id) {
-            await store.sendCallControl('switch_voice', { engineId: nextEngineId });
+          const result = await store.selfConfigureBot(bot.id, nextEngineId
+            ? { ttsEngineId: nextEngineId, ...(voice ? { voice } : {}) }
+            : { inheritVoice: true });
+          if (result?.liveSwitch === false || (!nextEngineId && snap.call.active && snap.call.botId === bot.id)) {
+            store.showToast(dotsText(t, 'Saved for the next call.', 'Сохранено для следующего звонка.'), 'info');
           }
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
+          showError(err);
+        } finally {
+          changingVoice.current = false;
+          setBusy(false);
         }
       };
 
@@ -18864,19 +19051,18 @@ function DotsPerformanceSettings({ store, t }) {
               className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
             }, runtime.stt.modelId)),
           typeof DotsVoiceDisclosure === 'function' && h(DotsVoiceDisclosure, { t, engineId: ttsEngineId }),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
-            ...engines.map((eng) => {
-              const ready = eng.configured !== false || eng.location === 'browser';
-              return h('button', {
-                key: eng.id,
-                type: 'button',
-                className: `dots-engine-opt${ttsEngineId === eng.id ? ' is-selected' : ''}`,
-                disabled: !ready,
-                onClick: () => void applyTts(eng.id),
-              },
-                h('span', null, dotsEngineLabel(t, eng)),
-                ttsEngineId === eng.id ? h(SmallIcon, { kind: 'check' }) : null);
-            })),
+          h('label', { className: 'dots-field' },
+            h('span', { className: 'dots-label' }, dotsText(t, 'Speech for this Dot', 'Озвучка этого бота')),
+            h('select', { className: 'dots-select', value: inheritVoice ? '' : ttsEngineId,
+              disabled: busy, onChange: ev => void applyTts(ev.target.value) },
+              h('option', { value: '' }, dotsText(t, 'Use general settings', 'Как в общих настройках')),
+              ...engines.map(eng => h('option', { key: eng.id, value: eng.id, disabled: eng.configured === false && eng.location !== 'browser' },
+                dotsEngineLabel(t, eng))))),
+          inheritVoice && h('div', { className: 'dots-hint' },
+            inheritedEngine === 'auto' ? dotsText(t, 'Automatic · on device', 'Автоматически на устройстве')
+              : dotsEngineLabel(t, engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine })),
+          h(DotsVoiceChoice, { store, t, engines, engineId: ttsEngineId, voice: voiceName,
+            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next) }),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
                 tpl(t('panel.ttsFallbackWarn'), { actual: runtime.tts.actualLastEngineId, from: runtime.tts.fallbackFrom }))
@@ -22248,7 +22434,12 @@ function DotsPerformanceSettings({ store, t }) {
           onClick: () => reply(dotsText(t,
             'Turn the call decisions into next steps. Separate open questions and flag missing owners or dates.',
             'Составь план по итогам звонка. Выдели открытые вопросы и отметь, где мы не договорились об ответственных или сроках.')) },
-          dotsText(t, 'Draft next steps', 'Наметить шаги')) : null);
+          dotsText(t, 'Draft next steps', 'Наметить шаги')) : null,
+        onDraft && message.callMeta?.unfinished ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
+          onClick: () => reply(dotsText(t,
+            'Revisit the unfinished request. Explain what is known, what remains unclear and how to verify it. Do not repeat actions or start tools.',
+            'Вернёмся к незавершённому запросу. Что уже известно, что осталось неясным и как это проверить? Не повторяй действия и не запускай инструменты.')) },
+          dotsText(t, 'Revisit request', 'Вернуться к вопросу')) : null);
     }
 
     function VoiceCallOverlay({ store, t }) {
@@ -22709,8 +22900,7 @@ function DotsPerformanceSettings({ store, t }) {
           ? dotsText(t, 'System speech', 'Системная озвучка')
           : (e.label || e.name || e.id),
         groupKey: e.location || e.group || 'cloud',
-        ttfa: e.ttfaMs ?? e.latencyMs ?? null,
-        billingTag: e.billing || ((e.location || e.group) === 'local' || (e.location || e.group) === 'browser' ? 'LOCAL' : (String(e.id).startsWith('gemini') ? 'SUB' : 'CASH')),
+        onDevice: ['local', 'browser'].includes(e.location || e.group),
       }));
       const cloudEngines = engines.filter(e => e.groupKey === 'cloud');
       const localEngines = engines.filter(e => e.groupKey === 'local');
@@ -22944,7 +23134,8 @@ function DotsPerformanceSettings({ store, t }) {
                     h('span', null, eng.displayName),
                     eng.configured === false && eng.groupKey !== 'browser'
                       ? h(Badge, { tone: 'neutral' }, t('panel.ttsNotReady'))
-                      : h(Badge, { tone: eng.billingTag === 'LOCAL' ? 'accent' : (eng.billingTag === 'SUB' ? 'success' : 'warn') }, eng.ttfa ? `${eng.ttfa}ms` : eng.billingTag))))))
+                      : h(Badge, { tone: eng.onDevice ? 'accent' : 'warn' },
+                          eng.onDevice ? t('settings.voiceLocal') : t('settings.voiceCloud')))))))
             : null,
 
           brainMenuOpen
@@ -23673,10 +23864,15 @@ function DotsPerformanceSettings({ store, t }) {
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
           section('voice', 'settings.voiceSection',
             h(DotsVoiceDisclosure, { t, engineId: tts }),
-            select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId }), [
-              engines.some(engine => engine.id === tts) ? null : h('option', { key: tts, value: tts }, tts),
+            select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId, defaultTtsVoice: '' }), [
+              h('option', { key: 'auto', value: 'auto' }, dotsText(t, 'Choose on this device', 'Подобрать на устройстве')),
+              engines.some(engine => engine.id === tts) || tts === 'auto' ? null : h('option', { key: tts, value: tts }, tts),
               ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
             ]),
+            active === 'voice' && h(DotsVoiceChoice, { store, t, engines, engineId: tts, voice: draft.defaultTtsVoice,
+              busy, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }) }),
+            h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
+              'Если в профиле бота выбран свой голос, он останется прежним.')),
             typeof CallMicrophonePreference === 'function' ? h(CallMicrophonePreference, { t }) : null,
             toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
             details('settings.voiceModels',
