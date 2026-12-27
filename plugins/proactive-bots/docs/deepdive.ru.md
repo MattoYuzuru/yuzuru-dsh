@@ -112,8 +112,28 @@ DeepDive помогает показать боту повторяемую за�
 
 Если нужна отдельная сборка помощника для проверки, выполните `node native/deepdive/build.mjs /путь/к/новому/DeepDive.app` в пустом каталоге. При самостоятельном запуске приложения открывается интерактивный пример без доступа к экрану. Команда `DeepDive.app/Contents/MacOS/DeepDive --preview /tmp/deepdive.png` рендерит настоящую панель AppKit в PNG без открытия окон. Доступны флаги `--compact`, `--flat`, `--en`, `--idle`, `--paused`, `--review`. Сборка подписана локально для этого Mac. Для распространения через интернет нужна отдельная процедура подписи и нотариального заверения.
 
+### Проверить обучение во время разговора
+
+В учебном режиме **Выбрать окно** можно продолжать разговаривать с ботом. Микрофон звонка и запись шагов работают независимо. Чтобы объяснить шаг письменно, нажмите **Добавить пояснение** в DeepDive. Разговор автоматически в шаги не попадает. Для ответа по содержимому окна используйте **Окно** в звонке после завершения и сохранения или удаления учебного показа. У этих двух режимов один источник изображения.
+
+Для проверки без устройств выполните в каталоге плагина следующую команду.
+
+```sh
+env HOME="$(mktemp -d)" node --test test/voice-learning-duplex.test.mjs
+```
+
+На Mac можно добавить распознавание настоящего тестового документа через Vision. Укажите доверенную сборку из той же версии исходников.
+
+```sh
+env HOME="$(mktemp -d)" DOTS_TEST_DIVE_APP="/путь/к/DeepDive.app" node --test test/voice-learning-duplex.test.mjs
+```
+
+Тест вызывает обработчики кнопок и микрофона в изолированном окружении. Настройки и звонок обращаются к зарегистрированным маршрутам приложения в памяти. В варианте с Vision помощник получает только скрытый документ. Восемь отметок дают два примера одной задачи. Пока звучит ответ, меняется тестовое устройство ввода. Сначала в него возвращается копия выходного сигнала, затем поступает другой сигнал. Тест проверяет, что только второй сигнал прерывает ответ, запоздалый звук отбрасывается, а «Погоди» не запускает проверку погоды. После перехода в чат и обратно проверяются выбранный вход и голос. В библиотеке тест заполняет четыре параметра, проверяет подсказку в локальном запросе модели и её отсутствие на облачном маршруте и после отзыва.
+
+Это проверка поведения приложения. Голосовые сигналы, распознавание речи, ответы моделей, проигрывание и устройства ввода здесь синтетические. Физическое эхо, разборчивость речи, системный диалог выбора окна и перемещение панели между реальными мониторами требуют отдельной проверки.
+
 ## Почему так устроено
 
-[Apple описывает системный выбор содержимого](https://developer.apple.com/videos/play/wwdc2023/10053/?time=1642) и [ограничения состава окон](https://developer.apple.com/documentation/screencapturekit/sccontentsharingpickerconfiguration-swift.struct). Для размещения панели используются [безопасные области NSScreen](https://developer.apple.com/documentation/appkit/nsscreen/safeareainsets). Текст читает [локальная модель Vision](https://developer.apple.com/documentation/vision/recognizing-text-in-images). Для дополнительных подсказок проверяется [поддержка языка Foundation Models](https://developer.apple.com/documentation/foundationmodels/supporting-languages-and-locales-with-foundation-models).
+[Apple описывает системный выбор содержимого](https://developer.apple.com/videos/play/wwdc2023/10053/?time=1642) и [ограничения состава окон](https://developer.apple.com/documentation/screencapturekit/sccontentsharingpickerconfiguration-swift.struct). Для размещения панели используются [безопасные области NSScreen](https://developer.apple.com/documentation/appkit/nsscreen/safeareainsets). При [изменении конфигурации дисплеев](https://developer.apple.com/documentation/appkit/nsapplication/didchangescreenparametersnotification) помощник сверяет [идентификаторы экранов](https://developer.apple.com/documentation/appkit/nsscreen/devicedescription) в памяти. Текст читает [локальная модель Vision](https://developer.apple.com/documentation/vision/recognizing-text-in-images). Для дополнительных подсказок проверяется [поддержка языка Foundation Models](https://developer.apple.com/documentation/foundationmodels/supporting-languages-and-locales-with-foundation-models).
 
 [Работа Li, Mitchell и Myers](https://aclanthology.org/2020.acl-demos.25/) показывает, как демонстрацию задачи можно дополнить пояснениями и выделить параметры. [Исследование Leno и соавторов](https://arxiv.org/abs/2008.05782) рассматривает выделение повторяемых последовательностей действий. В DeepDive эти идеи используются для предложения черновиков, которые владелец проверяет и исправляет.

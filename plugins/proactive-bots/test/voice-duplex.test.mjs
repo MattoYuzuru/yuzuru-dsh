@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { client, renderer } from './voice-duplex-ui.mjs';
 import { setImmediate as tick } from 'node:timers/promises';
-import { runInNewContext } from 'node:vm';
 import { ProactiveEventBus } from '../core/governor/event-bus.js';
 import { ModelRouter } from '../core/execution/model-router.js';
 import { MemoryProactiveRepository } from '../core/storage/repository.js';
@@ -10,15 +9,6 @@ import { resolveChatReply } from '../core/shared/chat-reply.js';
 import { KillSwitch } from '../core/security/kill-switch.js';
 import { CallSessionManager, CallHttpController, DualBrainOrchestrator, TtsRouter } from '../core/voice-call/index.js';
 
-const source = (await Promise.all(['08-voice-call-audio.js', '08b-microphone.js', '09-voice-call-overlay.js']
-  .map(file => readFile(new URL('../client/src/' + file, import.meta.url), 'utf8')))).join('\n');
-function client(extras = {}) {
-  return runInNewContext(source + '\n({CallAudioPipeline, CallPlaybackEngine, VoiceCallOverlay, DotsVoiceFollowup})', {
-    Float32Array, Uint8Array, DataView, Buffer, clearTimeout, setTimeout,
-    dotsText: (_, en) => en, h: (type, props, ...children) => ({ type, props, children }),
-    ...extras,
-  });
-}
 function stream() {
   const turns = [], changes = [], cutoffs = [];
   let elapsed = 0;
@@ -382,79 +372,6 @@ test('followup quotes only an existing same-Dot call summary and leaves a plan d
   assert.equal(target, null);
 });
 
-// Exercise the actual overlay's effects, dependencies and event subscriptions
-// without asking for browser permissions or contacting a model.
-function renderer() {
-  const slots = [], streams = [], controls = [], selected = [], played = [], chunks = [];
-  let cursor, effects, onTts, node;
-  const dependencies = (fn, deps) => {
-    const index = cursor++, prior = slots[index];
-    if (!prior || deps.some((key, i) => key !== prior.deps[i])) {
-      effects.push(() => { prior?.cleanup?.(); slots[index] = { deps, cleanup:fn() }; });
-    }
-  };
-  const makeNode = () => ({ connect() {}, disconnect() {} });
-  const window = new EventTarget();
-  const store = {
-    state:{ bots:[], call:{ callId:'live', botId:'one', botName:'One', active:true, state:'listening', transcript:[] } },
-    setState(fn) { this.state = fn(this.state); },
-    setCallLevels() {}, onTtsChunk(fn) { onTts = fn; return () => { onTts = null; }; },
-    onDeepCard: () => () => {}, showToast() {}, selectBot: id => selected.push(id),
-    async sendCallAudioChunk(payload) { chunks.push(payload); return { ok:true }; },
-    async sendCallControl(action, data) {
-      controls.push({ action, data });
-      return { ok:true, delivered:true, voiceEpoch:1 };
-    },
-  };
-  const { VoiceCallOverlay } = client({
-    useRef(current) { return slots[cursor++] ??= { current }; },
-    useState(initial) {
-      const index = cursor++;
-      const slot = slots[index] ??= { value:typeof initial === 'function' ? initial() : initial };
-      return [slot.value, change => { slot.value = typeof change === 'function' ? change(slot.value) : change; }];
-    },
-    useEffect:dependencies, useStore: () => store.state, resolveDotsTranslator: (_, t) => t,
-    useDismissibleLayer() {}, applyDotsAppearanceStyle: () => ({}), formatDurationSec: () => '0',
-    DEFAULT_TTS_ENGINES:[], PRIME_BOT_ID:'prime', Badge() {}, SmallIcon() {}, BotMascotAvatar() {}, DotsDiveShare() {},
-    window,
-    navigator:{ mediaDevices:{ async getUserMedia() {
-      const track = { stop() { this.stopped = true; } };
-      streams.push(track);
-      return { getTracks: () => [track] };
-    } } },
-    AudioContext:class {
-      sampleRate = 16000;
-      createGain() { return { ...makeNode(), gain:{} }; }
-      createMediaStreamSource = makeNode;
-      createScriptProcessor() { return node = makeNode(); }
-      async close() {}
-    },
-    SpeechSynthesisUtterance:class {},
-    speechSynthesis:{ speak:utt => played.push(utt), cancel() {} },
-  });
-  const render = () => {
-    cursor = 0;
-    effects = [];
-    const tree = VoiceCallOverlay({ store, t:id => id });
-    effects.forEach(run => run());
-    const visit = function*(el) {
-      if (!el?.type) return;
-      yield el;
-      for (const child of el.children) yield* visit(child);
-    };
-    return [...visit(tree)];
-  };
-  const click = label => render().find(el => el.type === 'button' && el.children.includes(label)).props.onClick();
-  return {
-    store, streams, controls, selected, played, chunks, render, click,
-    tts:(turnId, voiceEpoch = 0) => onTts?.({ turnId, voiceEpoch, engineId:'browser-webspeech', text:'Test.' }),
-    speak(n, level) {
-      for (let i = 0; i < n; i++) node.onaudioprocess({ inputBuffer:{ getChannelData:() => new Float32Array(512).fill(level) } });
-    },
-    close:() => slots.forEach(slot => slot.cleanup?.()),
-  };
-}
-
 test('live overlay interrupts a delayed clause, stops audio before handoff, resumes without reusing IDs or reviving stale output', async t => {
   const ui = renderer();
   t.after(ui.close);
@@ -651,4 +568,23 @@ test('spoken handoff with delayed transcript delivery does not lock the next han
   await tick();
   const link = ui.render().find(el => el.props?.title?.startsWith('Send recent turns'));
   assert.equal(link.props.disabled, false);
+});
+
+test('Russian interruptions do not force a weather task, an actual weather query still does', async t => {
+  const calls = [];
+  const { post, manager, callId } = await setup(t, {
+    deep:async input => { calls.push(input.transcript); return finding; },
+  });
+  const wait = () => Promise.all([...manager._sessions.get(callId).deepPromises]);
+  for (const [i, phrase] of ['Погоди, с чего начать?', 'Погодите секунду', 'Давай погодим'].entries()) {
+    await post(phrase, 'pause-' + i);
+    await wait();
+  }
+  assert.deepEqual(calls, []);
+  const weather = ['Проверь погоду', 'Какая завтра погода?', 'Что с прогнозом погоды?'];
+  for (const [i, phrase] of weather.entries()) {
+    await post(phrase, 'weather-' + i);
+    await wait();
+  }
+  assert.deepEqual(calls, weather);
 });

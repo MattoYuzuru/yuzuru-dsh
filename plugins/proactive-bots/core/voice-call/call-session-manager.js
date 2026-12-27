@@ -32,7 +32,7 @@ import {
 } from '../execution/model-router.js';
 import { BargeInLedger } from './barge-in-ledger.js';
 import { ProsodicClauseChunker, stripNonSpokenContent } from './clause-chunker.js';
-import { DualBrainOrchestrator, isExplicitCancelIntent } from './dual-brain-orchestrator.js';
+import { DualBrainOrchestrator, isExplicitCancelIntent, mentionsRussianWeather } from './dual-brain-orchestrator.js';
 import { RamGuard } from './ram-guard.js';
 import { SpeculativePrewarmer } from './speculative-prewarmer.js';
 import { TurnArbiter } from './turn-arbiter.js';
@@ -91,7 +91,7 @@ function pauseCapture(session) {
   session.captureAbort.abort();
   session.captureAbort = new AbortController();
 }
-const FORCE_TOOL_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|посмотри\s+(?:мои|свои)\s+сесси|сесси[ийяю]|почини\s+(?:себя|это|баг|ошибку)|исправь\s+(?:себя|баг|ошибку)|создай\s+бота|self.?repair|напомн|таймер|погод|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз)/iu;
+const FORCE_TOOL_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|посмотри\s+(?:мои|свои)\s+сесси|сесси[ийяю]|почини\s+(?:себя|это|баг|ошибку)|исправь\s+(?:себя|баг|ошибку)|создай\s+бота|self.?repair|напомн|таймер|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз)/iu;
 
 export const CALL_STATES = Object.freeze({
   IDLE: 'IDLE',
@@ -1589,7 +1589,8 @@ export class CallSessionManager {
     }
 
     // If user explicitly asked for Telegram / sessions / tools / self-repair and System 1 didn't emit spawn_deep, auto-escalate!
-    if (!deepControl && !actionControl && allowDeep && !fastResult.failed && !fastResult.aborted && FORCE_TOOL_DEEP_RE.test(transcript)) {
+    if (!deepControl && !actionControl && allowDeep && !fastResult.failed && !fastResult.aborted
+        && (FORCE_TOOL_DEEP_RE.test(transcript) || mentionsRussianWeather(transcript))) {
       deepControl = {
         track: 'spawn_deep',
         deep_brief: transcript,

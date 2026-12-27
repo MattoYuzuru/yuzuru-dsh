@@ -36,7 +36,13 @@ const EXPLICIT_CANCEL_RE = /^(?:(?:эй|слушай|пожалуйста|дав
 
 const COMPLEX_DEEP_HINT_RE = /(?:сравни|бенчмарк|архитектур|глубок\p{L}*\s+разбор|исследуй|проанализируй|таблиц|аудит|производительност|compare|benchmark|architecture|deep\s+dive|audit|trade-?offs?|migrate|migration)/iu;
 
-const TOOL_ACTION_HINT_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|сесси[ийяю]|посмотри\s+(?:мои|свои)|проверь\s+(?:чат|почт|задач|файл|репо|гитхаб|github|siyuan|сиян|оценк|дедлайн|погод|новост|бирж)|создай\s+бота|почини|исправь\s+(?:себя|ошибку|баг)|self.?repair|напомн|таймер|погод|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз|check\s+(?:my\s+)?(?:sessions|telegram|messages|files|grades|weather)|send\s+(?:a\s+)?message|remind|timer|weather|grade|deadline|memory)/iu;
+// The stem "погод" alone also matches the common interruptions "погоди"
+// and "погодите". Neither should authorize automatic escalation to tools.
+export function mentionsRussianWeather(text) {
+  return /(?:^|[^\p{L}])(?:не)?погод(?:[аеуы]|о[йю]|н\p{L}*|к[аеуи]|ко[йю])(?!\p{L})/iu.test(text);
+}
+
+const TOOL_ACTION_HINT_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|сесси[ийяю]|посмотри\s+(?:мои|свои)|проверь\s+(?:чат|почт|задач|файл|репо|гитхаб|github|siyuan|сиян|оценк|дедлайн|новост|бирж)|создай\s+бота|почини|исправь\s+(?:себя|ошибку|баг)|self.?repair|напомн|таймер|вуз|оценк|дедлайн|lms|запомни|очисти\s+память|память|авториз|check\s+(?:my\s+)?(?:sessions|telegram|messages|files|grades|weather)|send\s+(?:a\s+)?message|remind|timer|weather|grade|deadline|memory)/iu;
 
 /**
  * Check whether an utterance is an explicit cancellation command for System 2 Deep Track.
@@ -1219,9 +1225,10 @@ export class DualBrainOrchestrator {
           && typeof this.botRunner.invokeIsolatedWorker === 'function'
           && (typeof subagents?.startActivation === 'function' || !(this.ctx ?? this.botRunner?.ctx)),
         );
+        const taskText = `${transcript} ${deepBrief}`;
         const shouldUseToolAgent = Boolean(
           hasToolWorker
-          && (needsTools || TOOL_ACTION_HINT_RE.test(`${transcript} ${deepBrief}`)),
+          && (needsTools || TOOL_ACTION_HINT_RE.test(taskText) || mentionsRussianWeather(taskText)),
         );
 
         if (shouldUseToolAgent) {
