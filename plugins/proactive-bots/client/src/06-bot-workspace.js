@@ -534,6 +534,8 @@
       const isTransfer = text => typeof text === 'string' &&
         /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
       const [assignments, setAssignments] = useState(null);
+      const [practice, setPractice] = useState(null);
+      const practiceQuery = typeof divePracticeQuery === 'function' ? divePracticeQuery(promptText.trim()) : null;
       const openAssignments = (command = null, focusMissionId = null) => {
         if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
         setMoreOpen(false);
@@ -597,6 +599,7 @@
         setPromptText(nextText);
         setTransfer(null);
         setAssignments(null);
+        setPractice(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
         setSelectionReply(null);
@@ -713,11 +716,12 @@
       const toggleDictation = async () => {
         const epoch = dictState.phase === 'idle' ? ++dictEpoch.current : dictEpoch.current;
         const isCurrent = () => epoch === dictEpoch.current && activeBotIdRef.current === bot.id;
+        const contextText = practiceQuery === null ? promptText : '';
         // Optional external pluggable dictation callback
         if (customDictationHook) {
           try {
             setDictState({ phase: 'transcribing', seconds: 0, level: 0 });
-            const text = await customDictationHook({ botId: bot.id, currentText: promptText });
+            const text = await customDictationHook({ botId: bot.id, currentText: contextText });
             if (isCurrent()) appendDictatedText(text);
           } catch (err) {
             store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
@@ -750,7 +754,7 @@
               const res = await store.transcribeDictation({
                 audioBase64,
                 language: snap.dictation?.language || detectLocaleLang(t),
-                previousText: promptText.slice(-300),
+                previousText: contextText.slice(-300),
               });
               if (isCurrent() && res?.text) appendDictatedText(res.text);
             }
@@ -1076,10 +1080,30 @@
       ];
       const memoryStart = memoryStarts.find(item => promptText.startsWith(item.code.trimEnd()));
       const missingQuestion = memoryStart && promptText.trim() === memoryStart.code.trimEnd() && !stagedAttachments.length;
+      const practiceOpen = practice?.botId === bot.id && snap.selectedBotId === bot.id;
+      const openPractice = (origin, query = '') => {
+        if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || assignments || transfer) return;
+        if (origin === inputRef.current) {
+          // Consume only an explicitly submitted command. Opening via the
+          // window icon leaves the draft, reply and attachments in place.
+          if (promptTextRef.current !== promptText) return;
+          promptTextRef.current = '';
+          setPromptText('');
+        }
+        setMoreOpen(false);
+        setSwitcherOpen(false);
+        setPractice({ botId:bot.id, origin, query });
+      };
       const sendPrompt = async (overrideText = null, dryRun = false) => {
         if (overrideText === null && (missingQuestion || store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
+        if (overrideText === null && practiceQuery !== null) {
+          if (practiceQuery.length > 120 || /[\r\n]/.test(text)) {
+            store.showToast(dotsText(t, 'Search with one short skill name.', 'Укажите одно короткое название навыка.'), 'info');
+          } else openPractice(inputRef.current, practiceQuery);
+          return;
+        }
         if (isTransfer(text)) {
           if (overrideText === null) { promptTextRef.current = ''; setPromptText(''); }
           openTransfer(text);
@@ -1325,12 +1349,17 @@
       return h('div', {
         ref: canvasRef,
         className: 'dots-chat-canvas',
+        style: practiceOpen ? { visibility:'hidden' } : undefined,
         onDragEnter: handleDragEnter,
         onDragOver: handleDragOver,
         onDragLeave: handleDragLeave,
         onDrop: handleDrop,
       },
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
+        practiceOpen && h(DotsDiveEntry, { key:bot.id, botId:bot.id, store, snap, t, initial:practice.query,
+          onClose:() => { setPractice(null); queueMicrotask(() => practice.origin?.focus?.()); },
+          onLearn:!promptText && !stagedAttachments.length && !replyTarget && !uploadingCount && !snap.call?.active
+            && !(snap.rightPanelOpen && snap.rightPanelMode === 'profile') ? () => store.openDotsSettings('dive') : null }),
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
         assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id,
@@ -1640,7 +1669,11 @@
                     setPromptText(previous => previous === '/' ? code : previous);
                     inputRef.current?.focus?.();
                   },
-                }, hint ? null : h('code', null, code.split(' ')[0]), hint ? '' : ' ', title)))
+                }, hint ? null : h('code', null, code.split(' ')[0]), hint ? '' : ' ', title)),
+                typeof DotsDiveEntry === 'function' && h('button', {
+                  type:'button', className:'dots-suggestion-chip dots-card-example', 'aria-haspopup':'dialog',
+                  onClick:() => openPractice(inputRef.current),
+                }, h('code', null, dotsText(t, '/practice', '/практика')), ' ', dotsText(t, 'Practice a skill', 'Пройти по шагам')))
               : null,
             memoryStart && h('div', { className: 'dots-hint dots-memory-turn', role: 'status' }, memoryStart.hint),
 
@@ -1689,6 +1722,7 @@
 
               typeof DotsDiveShare === 'function' && h(DotsDiveShare, {
                 key: bot.id, store, snap, t, botId: bot.id,
+                onPractice:dictState.phase === 'idle' ? openPractice : null,
                 onShare: (text, { shareId } = {}) => {
                   if (!shareId || isPaused || activeBotIdRef.current !== bot.id || !String(text || '').trim()) {
                     throw new Error(dotsText(t, 'Return to the active chat to share.', 'Вернитесь в активный чат, чтобы отправить фрагмент.'));

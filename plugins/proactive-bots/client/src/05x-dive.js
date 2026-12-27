@@ -7,6 +7,10 @@
       const cfg = resolveMascotConfig(bot);
       return { language: dotsText(t, 'en', 'ru'), style: cfg.style, palette: cfg.palette.id };
     }
+    function divePracticeCall(call, botId) {
+      return call?.active && call.botId === botId && !call.muted && !call.onHold &&
+        !call.voiceInChat && !call.changingChannel ? call.callId : null;
+    }
     function diveButton(label, fn, options = {}) {
       return h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + (options.css || ''),
         disabled: !!options.disabled, onClick: fn, title: options.title },
@@ -242,8 +246,7 @@
           practice: { enabled:!!state && canStart && (!s || idle) && !badFilter, native:state?.supported, setPracticing,
             active:practicing, idleId:idle ? s.id : undefined, badFilter,
             options:{ ...diveOptions(bot, t), exclusions },
-            callId:snap.call?.active && snap.call.botId === id && !snap.call.muted && !snap.call.onHold &&
-              !snap.call.voiceInChat && !snap.call.changingChannel ? snap.call.callId : null } }));
+            callId:divePracticeCall(snap.call, id) } }));
     }
 
     function DotsDiveReview({ store, t, session, busy, unfinished = '', editing, onSave }) {
@@ -386,7 +389,7 @@
             { disabled: busy || analyzing || !!issue || !total, icon: 'check', css: 'dots-btn-primary' })));
     }
 
-    function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare }) {
+    function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare, onPractice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const voice = destination === 'voice';
       const [open, setOpen] = useState(voice);
@@ -395,9 +398,13 @@
       const [cloud, setCloud] = useState(false);
       const [error, setError] = useState('');
       const dialog = useRef(null);
+      const icon = useRef(null);
+      const shortcut = useRef(null);
+      const [practiceCall, setPracticeCall] = useState(null);
       const active = useRef(null);
       const epoch = useRef(0);
       const title = tr('Share one window', 'Показать одно окно');
+      const launcher = onPractice ? tr('Share a window or practice a skill', 'Показать окно или пройти по шагам') : title;
       const discard = () => {
         epoch.current++;
         const session = active.current;
@@ -482,14 +489,25 @@
           setError(active.current ? diveError(t, e) : tr('Delivery failed. Check the selected model and retry.', 'Не удалось отправить. Проверьте модель и повторите.'));
         }
       };
+      const callId = voice && snap.call?.active && snap.call.botId === botId ? snap.call.callId : null;
+      if (practiceCall && callId === practiceCall) return h(DotsDiveEntry, {
+        key:botId + '/' + callId, botId, store, snap, t, callId,
+        onClose:() => { setPracticeCall(null); queueMicrotask(() => shortcut.current?.focus()); },
+      });
       const content = h('div', { style: diveStack },
         h('div', { className: 'dots-card-head' },
           h('strong', { className: 'dots-card-title' }, title),
           (!voice || step !== 'idle') && diveButton(tr('Cancel', 'Отмена'), reset, { disabled: step === 'sending' })),
-        h('div', { className: 'dots-hint' }, tr('One frame is read on this Mac. Review the text before sending. No image is shared.',
-          'Один кадр распознаётся на Mac. Проверьте текст перед отправкой. Картинка не отправляется.')),
+        h('div', { className: 'dots-hint' }, tr('Choose a window to read one frame on this Mac. Check the text before sending. No image is shared.',
+          'Выберите окно, чтобы распознать один кадр на Mac. Проверьте текст перед отправкой. Картинка не отправляется.')),
         error && h('div', { role:'alert', className:'dots-banner dots-banner-error' }, error),
-        step === 'idle' ? diveButton(tr('Choose window', 'Выбрать окно'), start, { css:'dots-btn-primary', disabled: !botId }) :
+        step === 'idle' ? h('div', { style:diveRow },
+          diveButton(tr('Choose window', 'Выбрать окно'), start, { css:'dots-btn-primary', disabled: !botId }),
+          typeof DotsDiveEntry === 'function' && (onPractice || callId) && h('button', { type:'button',
+            ref:shortcut, className:'dots-btn dots-btn-sm', title:tr('Use approved skills without sharing a window', 'Одобренные навыки без показа окна'), onClick:() => {
+              if (voice) setPracticeCall(callId);
+              else { reset(); onPractice(icon.current); }
+            } }, tr('Practice a skill', 'Пройти по шагам'))) :
         step === 'waiting' || step === 'sending' ? h('div', { role:'status' }, step === 'waiting'
           ? tr('Choose the window on your Mac and wait for recognition…', 'Выберите окно на Mac и дождитесь распознавания…')
           : tr('Sending…', 'Отправляю…')) : h(Fragment, null,
@@ -504,7 +522,7 @@
             { css:'dots-btn-primary', disabled: !excerpt.trim() || (voice && !cloud) })));
       if (voice) return content;
       return h(Fragment, null,
-        h('button', { type:'button', className:'dots-bare-icon', title, 'aria-label':title, 'aria-haspopup':'dialog', onClick:() => setOpen(true) },
+        h('button', { type:'button', ref:icon, className:'dots-bare-icon', title:launcher, 'aria-label':launcher, 'aria-haspopup':'dialog', onClick:() => setOpen(true) },
           h('svg', { width:17, height:17, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:1.75, strokeLinecap:'round', strokeLinejoin:'round', 'aria-hidden':true },
             h('rect', { x:2, y:3, width:20, height:15, rx:3 }), h('path', { d:'M7 21h10M12 18v3M12 14V7m-3 3 3-3 3 3' }))),
         open && h('dialog', { ref:dialog, className:'dots-card', 'aria-label':title, onCancel:e => { e.preventDefault(); reset(); },

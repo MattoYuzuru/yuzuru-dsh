@@ -36,6 +36,7 @@
         };
         setMessage(reasons[reason] || tr('Practice ended. Check your connection and start again.',
           'Практика прервалась. Проверьте подключение и начните заново.'));
+        if (reason === 'revoked') practice.recheck?.();
       };
       const start = async () => {
         if (busy || !practice.enabled || (windowMode && !consent)) return;
@@ -61,6 +62,7 @@
           setMessage(e?.status === 400 ? diveError(t, 'dive_input') : e?.status === 409
             ? tr('Close other DeepDive sessions and refresh this skill.', 'Закройте другие сеансы DeepDive и обновите список навыков.')
             : diveError(t, e));
+          if (e?.status === 409 || e?.status === 403) practice.recheck?.();
         } finally { if (epoch.current === token) setBusy(false); }
       };
       const update = async action => {
@@ -97,12 +99,14 @@
       const check = (label, checked, onChange) => h('label', { style:{ ...diveRow, flexWrap:'nowrap', alignItems:'start' }, className:'dots-label' },
         h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), disabled:busy, 'aria-label':label }), label);
       const name = tr('Practice view', 'Где проходить шаги');
-      const revoke = btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
+      const revoke = onRevoke && btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
       if (!view) return h('div', { style:diveStack },
         h('strong', null, guide.title),
         message && h('div', { role:'status', className:'dots-banner' }, message),
-        hint(tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
-          'До 10 минут на этом устройстве. Действия выполняете вы. При выходе прогресс сбросится.')),
+        hint(practice.inCall ? tr('You perform each step. Practice ends in 10 minutes or when you close this view or minimize the call.',
+          'Действия выполняете вы. Практика закончится через 10 минут или раньше, если вы закроете этот раздел или свернёте звонок.')
+          : tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
+            'До 10 минут на этом устройстве. Действия выполняете вы. При выходе прогресс сбросится.')),
         skill.version.params.length > 0 && hint(guide.sample ? tr('We filled in the demo values. You can change them for this run.',
           'В полях уже стоят значения из примера. Их можно заменить на время практики.')
           : tr('Use fictional values or leave fields empty. The gaps show where the values go.',
@@ -115,6 +119,8 @@
             h('option', { value:'list' }, tr('Here, no screen access', 'Здесь, без доступа к экрану')),
             h('option', { value:'island' }, tr('Mac panel, no screen access', 'Панель Mac без доступа к экрану')),
             h('option', { value:'window' }, tr('Mac panel with window hints', 'Панель Mac с подсказками по окну')))),
+        practice.native && !windowMode && hint(tr('For “Where?” choose the Mac panel with window hints.',
+          'Для кнопки «Где?» выберите панель Mac с подсказками по окну.')),
         windowMode && h(Fragment, null,
           hint(tr('Stay in the selected window. Switching away stops practice. A label cannot verify the result.',
             'Оставайтесь в выбранном окне. При переходе в другое окно практика остановится. Надпись не подтверждает результат.')),
