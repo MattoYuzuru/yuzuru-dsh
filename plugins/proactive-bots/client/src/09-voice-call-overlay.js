@@ -592,8 +592,12 @@
         pipeline.setHold(call.onHold && !call.pttActive);
         void pipeline.start().catch(() => {});
 
-        return () => {
+        // A page can freeze before React runs passive effect cleanup. Let
+        // the owner close the graph and any pending capture synchronously.
+        const release = (id = call.callId) => {
+          if (disposed || id !== call.callId) return;
           disposed = true;
+          if (store.releaseCallAudio === release) store.releaseCallAudio = null;
           partialInFlightRef.current = false;
           abortedTurnIdsRef.current.clear();
           offTts();
@@ -612,6 +616,8 @@
           playback.dispose();
           if (errorToastId && store.state.toast?.id === errorToastId) store.dismissToast();
         };
+        store.releaseCallAudio = release;
+        return release;
       }, [call.active, call.callId, call.voiceInChat]);
 
       // Sync mute & hold state to audio pipeline (and stop playback immediately on Hold!)

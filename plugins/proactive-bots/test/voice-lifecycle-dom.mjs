@@ -224,6 +224,23 @@ test('late TTS after interruption, chat, return and a new call cannot revive sou
   assert.equal(f.tracks.length, 3);
 });
 
+test('pagehide closes the graph before the page can freeze, a fresh call owns its own audio', async t => {
+  const f = await setup(t);
+  f.chunk('talking', speech);
+  f.w.dispatchEvent(new f.w.Event('pagehide'));
+  assert.equal(f.store.state.call.active, false);
+  assert.equal(f.tracks[0].readyState, 'ended');
+  assert.equal(f.contexts[0].state, 'closed');
+  assert.ok(f.utterances[0].canceled);
+  await until('overlay dismissed', () => !f.button('To chat'));
+  await f.start();
+  assert.equal(f.tracks[1].enabled, true);
+  f.store.dispose();
+  assert.equal(f.tracks[1].readyState, 'ended');
+  assert.equal(f.contexts[1].state, 'closed');
+  assert.deepEqual(f.requests.filter(r => r.action === 'hangup').map(r => r.callId), ['call-1', 'call-2']);
+});
+
 test('PTT cancels the previous speaker even on delayed packets during and after Space', async t => {
   const f = await setup(t);
   f.chunk('talking', speech);

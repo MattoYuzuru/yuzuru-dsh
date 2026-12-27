@@ -402,6 +402,26 @@ export class CallSessionManager {
     return Boolean(session && !session.ended && session.state !== CALL_STATES.ENDED && !session.abortController?.signal?.aborted);
   }
 
+  // One deadline per browser-owned call. Silence, mute, a trip through chat
+  // and a second window are all independent of the owning tab's lifetime.
+  _renewClientLease(session, visibility, seq) {
+    if (!Number.isSafeInteger(seq) || seq <= (session.clientSeq ?? -1)) return;
+    if (visibility !== 'visible' && visibility !== 'hidden') return;
+    session.clientSeq = seq;
+    clearTimeout(session.clientTimer);
+    // Hidden web views can suspend their timers for minutes. A late visible
+    // heartbeat must never shorten a newer background grace period.
+    const timer = setTimeout(() => {
+      if (session.clientTimer !== timer || !this._isCallActive(session)) return;
+      const { callId } = session;
+      const reason = 'client_disconnected';
+      this._emit('call.ending', { callId, reason });
+      void this.endCall(callId, { reason }).catch(() => this._sessions.delete(callId));
+    }, (visibility === 'hidden' ? 30 : 5) * 60_000);
+    timer.unref?.();
+    session.clientTimer = timer;
+  }
+
   _clearPlaybackSafetyTimer(session) {
     if (session?.playbackSafetyTimer) {
       clearTimeout(session.playbackSafetyTimer);
@@ -566,6 +586,7 @@ export class CallSessionManager {
       muted: session.muted,
       held: session.held,
       chatMode: session.chatMode,
+      ...(session.clientTimer ? { clientLease:true } : {}),
       language: session.language,
       sttModelId: session.sttModelId,
       autoDeep: session.autoDeep,
@@ -597,6 +618,7 @@ export class CallSessionManager {
     botId = 'bot_prime',
     sessionId = null,
     requestId = null,
+    clientLease = null,
     projectId = null,
     language = undefined,
     ttsEngineId = null,
@@ -774,6 +796,9 @@ export class CallSessionManager {
 
     this._assertRunning(bot.id);
     this._sessions.set(callId, session);
+    // Only clients which requested heartbeats participate. Headless callers
+    // and older clients retain their existing explicit hangup contract.
+    this._renewClientLease(session, clientLease, 0);
     session.unregisterPause = this.servicesRef?.killSwitch?.registerActuatorRelease?.(
       callId, () => {
         if (!this._isCallActive(session)) return;
@@ -2336,6 +2361,12 @@ export class CallSessionManager {
   async handleControl({ callId, action, ...params }) {
     const session = this._getSessionOrThrow(callId);
 
+    if (action === 'client_alive') {
+      if (!this._isCallActive(session)) return { ok:true, ended:true };
+      if (session.clientTimer) this._renewClientLease(session, params.visibility, params.seq);
+      return { ok:true };
+    }
+
     if (action !== 'hangup' && !this._isCallActive(session)) {
       throw new ValidationError('Call has ended');
     }
@@ -2848,6 +2879,8 @@ export class CallSessionManager {
 
     // H17: Immediately flip ended flag & abort call controller so NO late post-end events ever emit!
     session.ended = true;
+    clearTimeout(session.clientTimer);
+    session.clientTimer = null;
     session.unregisterPause?.();
     session.abortController?.abort('call_ended');
     this._clearPlaybackSafetyTimer(session);

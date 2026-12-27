@@ -7032,6 +7032,7 @@ window.__ModuleLoader__.load({
       }
 
       dispose() {
+        if (this.state.call.active) void this.endCall();
         this.disposed = true;
         this._memoryReads.clear();
         this.surfaceDrafts.clear();
@@ -8102,6 +8103,7 @@ window.__ModuleLoader__.load({
           if (!this.state.call.active || !this.callAttempt || payload.requestId !== this.callAttempt || !payload.callId) return;
           if (payload.botId && payload.botId !== this.state.call.botId) return;
           if (this.state.call.callId && this.state.call.callId !== payload.callId) return;
+          this._callWatch?.started(payload);
           this.setState((prev) => {
             const bot = prev.bots.find(b => b.id === payload.botId);
             return {
@@ -8378,6 +8380,8 @@ window.__ModuleLoader__.load({
 
         if (type === 'call.ended') {
           this.callAttempt = null;
+          this._callWatch?.stop();
+          this.releaseCallAudio?.(payload.callId);
           const rec = payload.callRecord ?? null;
           const sumMsg = payload.summaryMessage ?? null;
           this.setState((prev) => {
@@ -10235,10 +10239,65 @@ window.__ModuleLoader__.load({
         }
       }
 
+      _watchCall(attempt) {
+        const view = globalThis.window, doc = globalThis.document;
+        const visibility = () => doc?.hidden ? 'hidden' : 'visible';
+        const initial = visibility();
+        const current = () => !this.disposed && this.callAttempt === attempt;
+        let timer, pending, seq = 0;
+        const schedule = () => {
+          clearTimeout(timer);
+          timer = setTimeout(beat, doc?.hidden ? 300_000 : 60_000);
+          timer?.unref?.();
+        };
+        const beat = async () => {
+          const callId = this.state.call.callId;
+          if (!current() || !callId) return;
+          schedule();
+          pending?.abort();
+          pending = new AbortController();
+          try {
+            const result = await this.api(API.CALL_CONTROL, {
+              method:'POST', signal:pending.signal,
+              body:{ callId, action:'client_alive', visibility:visibility(), seq:++seq },
+            });
+            if (!result?.ended) return;
+          } catch (error) {
+            // A network outage is transient. A definitive missing session
+            // means the tab slept through the server's call.ending event.
+            if (error?.code !== 'proactive_bots/not_found') return;
+          }
+          if (current()) this.applyFrame({ type:'call.ended', payload:{ callId } });
+        };
+        const leave = () => { if (current()) void this.endCall(); };
+        view?.addEventListener?.('pagehide', leave);
+        const watch = {
+          initial,
+          started: call => {
+            // Either the event or the HTTP response can arrive first or alone.
+            watch.callId = call.callId;
+            if (timer != null || !call.clientLease || !current()) return;
+            doc?.addEventListener?.('visibilitychange', beat);
+            schedule();
+            if (initial !== visibility()) queueMicrotask(beat);
+          },
+          stop: () => {
+            clearTimeout(timer);
+            pending?.abort();
+            view?.removeEventListener?.('pagehide', leave);
+            doc?.removeEventListener?.('visibilitychange', beat);
+            this._callWatch = null;
+          },
+        };
+        this._callWatch = watch;
+        return watch;
+      }
+
       async startCall(botId = PRIME_BOT_ID, opts = {}) {
-        if (this.state.call.active) return null;
+        if (this.disposed || this.state.call.active) return null;
         const attempt = globalThis.crypto?.randomUUID?.() ?? `start_${Date.now()}_${Math.random()}`;
         this.callAttempt = attempt;
+        const watch = this._watchCall(attempt);
         const bot = this.state.bots.find(b => b.id === botId);
         const botDetail = this.state.botDetailsById[botId]?.manifest ?? null;
         const botName = opts.botName ?? bot?.name ?? (botId === PRIME_BOT_ID ? 'Prime' : botId);
@@ -10295,6 +10354,7 @@ window.__ModuleLoader__.load({
             body: {
               botId,
               requestId: attempt,
+              clientLease: watch.initial,
               ...(opts.ttsEngineId ? { ttsEngineId: opts.ttsEngineId } : {}),
               ...(fastBrain ? { fastBrain: typeof fastBrain === 'string' ? parseRouteString(fastBrain) : fastBrain } : {}),
               ...(deepBrain ? { deepBrain: typeof deepBrain === 'string' ? parseRouteString(deepBrain) : deepBrain } : {}),
@@ -10306,9 +10366,10 @@ window.__ModuleLoader__.load({
           const callId = data?.callId ?? callObj?.callId;
           if (typeof callId !== 'string' || !callId) throw new Error(this.t('call.startFailed'));
           if (this.callAttempt !== attempt || !this.state.call.active) {
-            await this.api(API.CALL_CONTROL, { method: 'POST', body: { callId, action: 'hangup' } }).catch(() => {});
+            if (watch.callId !== callId) await this._hangup(callId);
             return null;
           }
+          watch.started(callObj);
           this.setState(prev => ({
             ...prev,
             call: {
@@ -10331,6 +10392,7 @@ window.__ModuleLoader__.load({
           // The event may have arrived even though the HTTP response was lost.
           if (this.state.call.callId) return { callId: this.state.call.callId };
           this.callAttempt = null;
+          watch.stop();
           this.setState(prev => ({ ...prev, call: { ...prev.call, active: false, state: 'idle',
             startedAtMs: null, callId: null, error: err.message } }));
           this.showToast(tpl(this.t('toast.error'), { msg: err.message }), 'error');
@@ -10351,7 +10413,9 @@ window.__ModuleLoader__.load({
             ...(audioBase64 ? { audioBase64 } : {}),
             ...(audioBase64 && pushToTalk ? { pushToTalk: true } : {}),
             ...(text ? { text } : {}),
-            language: language ?? detectLocaleLang(this.t),
+            // The server tracks the spoken language from the initial call
+            // and later turns. Changing the UI locale must not reset STT.
+            ...(language ? { language } : {}),
           },
         });
         if (result?.ended === true && result.reason === 'voice_hangup' && this.state.call.callId === callId) {
@@ -10450,10 +10514,22 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async _hangup(callId) {
+        // Use the host connection even on pagehide. A host that cannot keep
+        // the request alive across unload is covered by the server deadline.
+        try {
+          const response = await this.fetchImpl(API.CALL_CONTROL, {
+            method:'POST', keepalive:true, headers:{ 'content-type':'application/json' },
+            body:JSON.stringify({ callId, action:'hangup' }),
+          });
+          await response.body?.cancel?.();
+        } catch {}
+      }
+
       async endCall() {
         const callId = this.state.call.callId;
         this.callAttempt = null;
-        const done = callId ? this.sendCallControl('hangup').catch(() => null) : null;
+        const done = callId ? this._hangup(callId) : null;
         this.applyFrame({ id: 0, type: 'call.ended', payload: { callId } });
         if (done) await done;
       }
@@ -26865,8 +26941,12 @@ function DotsPerformanceSettings({ store, t }) {
         pipeline.setHold(call.onHold && !call.pttActive);
         void pipeline.start().catch(() => {});
 
-        return () => {
+        // A page can freeze before React runs passive effect cleanup. Let
+        // the owner close the graph and any pending capture synchronously.
+        const release = (id = call.callId) => {
+          if (disposed || id !== call.callId) return;
           disposed = true;
+          if (store.releaseCallAudio === release) store.releaseCallAudio = null;
           partialInFlightRef.current = false;
           abortedTurnIdsRef.current.clear();
           offTts();
@@ -26885,6 +26965,8 @@ function DotsPerformanceSettings({ store, t }) {
           playback.dispose();
           if (errorToastId && store.state.toast?.id === errorToastId) store.dismissToast();
         };
+        store.releaseCallAudio = release;
+        return release;
       }, [call.active, call.callId, call.voiceInChat]);
 
       // Sync mute & hold state to audio pipeline (and stop playback immediately on Hold!)

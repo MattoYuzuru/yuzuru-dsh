@@ -147,6 +147,7 @@ export class CallHttpController {
         botId: body.botId,
         sessionId: body.sessionId,
         requestId: typeof body.requestId === 'string' ? body.requestId.slice(0, 100) : null,
+        clientLease: body.clientLease,
         projectId: body.projectId,
         language: body.language,
         ttsEngineId: body.ttsEngineId,
