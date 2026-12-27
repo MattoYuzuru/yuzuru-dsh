@@ -756,7 +756,7 @@
         this.onPlaybackIssue = onPlaybackIssue;
         this._graphTimer = null;
         this._lastPacket = -1;
-        this._stalledTurn = null;
+        this._droppedTurns = new Set();
         this._outputTimer = null;
         this._output = null;
         this.onLevel = onLevel;
@@ -765,6 +765,7 @@
         this.analyser = null;
         this.levelBuf = null;
         this.activeSources = new Set();
+        this._queuedOutputs = new Map();
         this.echo = new CallPlaybackReference();
         this._pendingUtterances = new Set();
         this._playbackGen = 0;
@@ -795,6 +796,11 @@
 
       speechIdentity() {
         return { voice: this._speechVoice, lang: this._speechLang, epoch: this._voiceEpoch };
+      }
+
+      hasWindowSpeech() {
+        for (const item of this._queuedOutputs.values()) if (item.visual) return true;
+        return this._waitingForVoices.some(chunk => chunk.visual);
       }
 
       restoreSpeechIdentity(identity, resumedEpoch) {
@@ -938,12 +944,19 @@
         }
       }
 
-      ensureContext() {
-        if (!this.audioContext) {
+      ensureContext({ reopen = false } = {}) {
+        if (this._disposed) return null;
+        if (!this.audioContext || (reopen && this._ownsContext && this.audioContext.state === 'closed')) {
+          if (this.activeSources.size) this._failPlayback(this._lastPlayedTurnId);
           const Ctx = this.env.AudioContext || this.env.webkitAudioContext;
           if (!Ctx) return null;
           const ctx = new Ctx();
-          this.attachContext(ctx);
+          try { this.attachContext(ctx); }
+          catch (error) {
+            this.audioContext = null;
+            try { void ctx.close?.().catch(() => {}); } catch {}
+            throw error;
+          }
           this._ownsContext = true;
         }
         if (this.audioContext?.state === 'suspended') {
@@ -961,15 +974,21 @@
       acceptsPacket(chunk) {
         const epoch = Number.isSafeInteger(chunk?.voiceEpoch) ? chunk.voiceEpoch : 0;
         if (epoch !== this._voiceEpoch) return epoch > this._voiceEpoch;
-        if (this._stalledTurn && chunk.turnId === this._stalledTurn) return false;
+        if (this._droppedTurns.has(chunk.turnId)) return false;
         return !Number.isSafeInteger(chunk.playbackSeq) || chunk.playbackSeq > this._lastPacket;
       }
 
+      _dropOutput(turnId) {
+        if (!turnId) return;
+        this._droppedTurns.add(turnId);
+        if (this._droppedTurns.size > 64) this._droppedTurns.delete(this._droppedTurns.values().next().value);
+      }
+
       _failPlayback(turnId, { browserVoice = false } = {}) {
-        if (this._stalledTurn === turnId && turnId) return;
-        this._stalledTurn = turnId;
+        if (this._droppedTurns.has(turnId)) return;
+        this._dropOutput(turnId);
         this._reportOutput(this._output?.playbackSeq, true);
-        this.stopImmediate();
+        this.stopImmediate({ discardQueue:true });
         // A suspended graph cannot execute a fade. Never leave buffered
         // speech queued for the next resume or the next device.
         this._flushPendingFadeStop();
@@ -1002,7 +1021,7 @@
       }
 
       enqueueChunk(chunk, voicesWaited = false) {
-        if (!chunk || typeof chunk !== 'object') return;
+        if (this._disposed || !chunk || typeof chunk !== 'object') return;
         const {
           turnId = null,
           clauseIndex = 0,
@@ -1030,7 +1049,7 @@
           }
           this._voiceEpoch = epoch;
           this._lastPacket = -1;
-          this._stalledTurn = null;
+          this._droppedTurns.clear();
           this._speechVoice = null;
           this._speechLang = null;
         }
@@ -1083,9 +1102,11 @@
 
             const gen = this._playbackGen;
             this._pendingUtterances.add(utt);
+            this._queuedOutputs.set(utt, { turnId, visual:chunk.visual });
             const finishUtterance = () => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
               this._pendingUtterances.delete(utt);
+              this._queuedOutputs.delete(utt);
               clearTimeout(this._utteranceTimers.get(utt));
               this._utteranceTimers.delete(utt);
               if (this._pendingUtterances.size === 0 && this.activeSources.size === 0) {
@@ -1125,7 +1146,8 @@
         }
 
         if (!rawPcmBase64) return;
-        const ctx = this.ensureContext();
+        let ctx;
+        try { ctx = this.ensureContext(); } catch { return this._failPlayback(turnId); }
         if (!ctx || !this.masterGain || ctx.state === 'closed') return this._failPlayback(turnId);
 
         // Immediately stop any fading sources from a prior barge-in so old audio NEVER overlaps new PCM!
@@ -1143,12 +1165,17 @@
         if (this.activeSources.size >= 8192 || Math.max(0, this.nextPlayTime - now) + samples.length / rate > CALL_AUDIO_AHEAD_SEC) {
           return this._failPlayback(turnId);
         }
-        const audioBuf = ctx.createBuffer(1, samples.length, rate);
-        audioBuf.getChannelData(0).set(samples);
-
-        const source = ctx.createBufferSource();
-        source.buffer = audioBuf;
-        source.connect(this.masterGain);
+        let audioBuf, source;
+        try {
+          audioBuf = ctx.createBuffer(1, samples.length, rate);
+          audioBuf.getChannelData(0).set(samples);
+          source = ctx.createBufferSource();
+          source.buffer = audioBuf;
+          source.connect(this.masterGain);
+        } catch {
+          try { source?.disconnect(); } catch {}
+          return this._failPlayback(turnId);
+        }
 
         const startAt = Math.max(now + 0.015, this.nextPlayTime);
         this.nextPlayTime = startAt + audioBuf.duration;
@@ -1174,9 +1201,12 @@
 
         const gen = this._playbackGen;
         this.activeSources.add(source);
+        this._queuedOutputs.set(source, { turnId, visual:chunk.visual });
         this._setSpeaking(true, null, {});
         source.onended = () => {
+          try { source.disconnect(); } catch {}
           this.activeSources.delete(source);
+          this._queuedOutputs.delete(source);
           if (gen !== this._playbackGen) return;
           // A short packet can finish before the first graph poll.
           if (chunk.measureOutput && ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(chunk.playbackSeq);
@@ -1199,7 +1229,7 @@
        * Instant barge-in stop: 15 ms linear ramp fade-out + stop all queued sources + exact PlaybackClock offset!
        * Invalidates playback generation immediately so stale onended/onerror callbacks can NEVER fire!
        */
-      stopImmediate() {
+      stopImmediate({ discardQueue = false } = {}) {
         const now = this._nowSec();
         const waitingId = this._waitingForVoices[0]?.turnId;
         const position = this.clock.turnId ? this.clock.computeSpokenAt(now)
@@ -1222,6 +1252,13 @@
         }
         const wasUsingSpeech = this.isSpeaking || this._pendingUtterances.size > 0;
         this._pendingUtterances.clear();
+        // A queue can span more than one turn. After an output failure or
+        // revocation of window sharing, late packets must not revive it.
+        if (discardQueue) {
+          for (const item of this._queuedOutputs.values()) this._dropOutput(item.turnId);
+          for (const item of this._waitingForVoices) this._dropOutput(item.turnId);
+        }
+        this._queuedOutputs.clear();
         for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
         this._utteranceTimers.clear();
         clearTimeout(this._voiceWaitTimer);
@@ -1244,7 +1281,8 @@
         const stopAll = () => {
           this._pendingStopFn = null;
           for (const src of sources) {
-            try { src.onended = null; src.stop(); src.disconnect(); } catch {}
+            try { src.onended = null; src.stop(); } catch {}
+            try { src.disconnect(); } catch {}
           }
           if (this.audioContext && this.masterGain) {
             const t = this.audioContext.currentTime;
@@ -1307,6 +1345,7 @@
       }
 
       dispose() {
+        this._disposed = true;
         this.stopImmediate();
         this._flushPendingFadeStop();
         if (this._voicesListener && this.env.speechSynthesis && typeof this.env.speechSynthesis.removeEventListener === 'function') {
@@ -1356,13 +1395,21 @@
         this._scan = 0;
         this._deviceChange = () => void this.refreshDevices(true);
         this._ended = () => {
-          // A system route can end the old track just before devicechange.
-          // Keep the 16 kHz utterance while looking for its replacement.
-          this._releaseInput({ switching: !this.deviceId });
+          // Keep the utterance briefly, but only the system route may
+          // immediately open another device without an explicit selection.
+          this._releaseInput({ switching: true });
           this._notify('missing');
           void this.refreshDevices(!this.deviceId);
         };
         this._trackState = () => {
+          if (this.context?.state === 'closed') {
+            this._detachContext();
+            if (this.track) {
+              this._releaseInput({ switching: true });
+              this._notify('unavailable');
+            }
+            return;
+          }
           if (!this.track) return;
           if (this.track.muted) {
             this._clearAudio();
@@ -1375,6 +1422,7 @@
           } else if (this.active && !this.processor && !this.muted && !this.onHold) {
             this._syncInput();
           } else if (this.active) {
+            this._cancelSwitchTimeout();
             this._notify('ready');
           }
         };
@@ -1475,36 +1523,40 @@
         const scan = ++this._scan;
         const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
         if (scan !== this._scan || this._disposed) return;
-        // Only the newest scan can conclude there's no route to resume.
-        if (this.status === 'missing' && !devices?.inputs.length && this.segmenter.inUtterance) this._clearAudio();
         if (!devices) return;
         changed = this._deviceChangePending;
         this._deviceChangePending = false;
         const { inputs, systemDefault } = devices;
         const previousDefault = this._systemDefault;
         this._systemDefault = systemDefault;
-        const previouslyListed = this.inputs.some(input => input.id === this.deviceId);
+        let actualId;
+        try { actualId = this.track?.getSettings?.().deviceId; } catch {}
+        const previousId = this.deviceId || actualId;
+        const removed = this.inputs.some(input => input.id === previousId) && !inputs.some(input => input.id === previousId);
         this.inputs = inputs;
         const found = inputs.some(input => input.id === this.deviceId);
-        // A newly selected system headset does not always end the old track.
-        // Follow that change only when the user chose the system route.
-        if (changed && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
-          if (this.stream) {
+        // Never interpret hidden labels before permission as a removal.
+        // Only the system route may follow a different physical device.
+        const lostRoute = removed || (this.deviceId ? actualId && actualId !== this.deviceId
+          : previousDefault && previousDefault !== systemDefault);
+        if (changed && lostRoute && (this.stream || this.status === 'pending')) {
+          if (!this.stream) {
+            // Wait even across unplug/replug. An outstanding request can
+            // still be denied, in which case we must not prompt again.
+            this._routeChanged = true;
+            this._notify();
+            return;
+          }
+          if (!this.deviceId && systemDefault) {
             void this.start({ restart: true }).catch(() => {});
             return;
           }
-          // No parallel permission prompts. Retry the newest system route
-          // only if the outstanding request is granted, never after denial.
-          if (this.status === 'pending') this._reopenDefault = true;
-        }
-        // Only trust removal when the device was previously visible. Several
-        // browsers omit IDs and labels until permission has been granted.
-        if (changed && (this.stream || this.status === 'pending') && this.deviceId && previouslyListed && !found) {
-          this._releaseInput();
+          // A driver may temporarily enumerate zero inputs between routes.
+          this._releaseInput({ switching: true });
           this._notify('missing');
           return;
         }
-        if (changed && this.status === 'missing' && (this.deviceId ? found : inputs.length > 0)) {
+        if (changed && this.status === 'missing' && (this.deviceId ? found : systemDefault)) {
           void this.start({ restart: true }).catch(() => {});
           return;
         }
@@ -1512,9 +1564,15 @@
       }
 
       selectMicrophone(deviceId) {
+        if (this._disposed) return Promise.resolve(false);
         this.deviceId = deviceId;
         saveCallMicrophone(deviceId, this.env);
         return this.start({ restart: true });
+      }
+
+      _hasReplacement() {
+        return this._routeChanged && (this.deviceId
+          ? this.inputs.some(input => input.id === this.deviceId) : Boolean(this._systemDefault));
       }
 
       _graphPaused() {
@@ -1563,7 +1621,12 @@
             return false;
           }
           this.stream = stream;
-          if (this._reopenDefault) return this.start({ restart: true });
+          if (this._routeChanged) {
+            if (this._hasReplacement()) return this.start({ restart: true });
+            this._releaseInput({ switching: true });
+            this._notify('missing');
+            return false;
+          }
           this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
           const track = this.track;
           const actualId = track?.getSettings?.().deviceId;
@@ -1577,8 +1640,9 @@
 
           // Use the playback context at its native rate. Changing an input
           // must never close a playing TTS stream or reset its playback clock.
+          if (this.context?.state === 'closed') this._detachContext();
           if (!this.context) {
-            const shared = this.playbackEngine?.ensureContext?.();
+            const shared = this.playbackEngine?.ensureContext?.({ reopen:true });
             this.context = shared || new AudioCtx();
             this._ownsContext = !shared;
             this.context.addEventListener?.('statechange', this._trackState);
@@ -1591,8 +1655,9 @@
           this.sink.gain.value = 0;
           this.sink.connect(ctx.destination);
           this._workletReady ??= this._loadWorklet(ctx);
-          this._useWorklet = await this._workletReady;
+          const useWorklet = await this._workletReady;
           if (!current()) return false;
+          this._useWorklet = useWorklet;
           if (this._graphPaused()) {
             this._notify('interrupted');
             await ctx.resume();
@@ -1604,9 +1669,14 @@
           return this.active;
         } catch (error) {
           if (!current()) return false;
-          this._releaseInput();
           const denied = ['NotAllowedError', 'SecurityError'].includes(error?.name);
-          const missing = ['NotFoundError', 'OverconstrainedError'].includes(error?.name);
+          const switching = this._routeChanged || (!this.deviceId && (restart || this._deviceChangePending));
+          const missing = ['NotFoundError', 'OverconstrainedError'].includes(error?.name)
+            || (switching && ['NotReadableError', 'AbortError'].includes(error?.name));
+          // A stale request may fail because its route disappeared. Consume
+          // only the newer route observed while that request was outstanding.
+          if (missing && this._hasReplacement()) return this.start({ restart: true });
+          this._releaseInput({ switching: missing });
           this._notify(denied ? 'denied' : missing ? 'missing' : 'unavailable');
           throw error;
         }
@@ -1654,6 +1724,18 @@
         node.connect(this.sink);
       }
 
+      _cancelSwitchTimeout() {
+        globalThis.clearTimeout?.(this._switchTimeout);
+        this._switchTimeout = null;
+      }
+
+      _discardSpeech() {
+        this._cancelSwitchTimeout();
+        this.segmenter.reset();
+        this._setFloor(false);
+        this.remainder = new Float32Array(0);
+      }
+
       _clearAudio({ switching = false } = {}) {
         const node = this.processor;
         this.processor = null;
@@ -1668,11 +1750,13 @@
         try { node?.disconnect(); } catch {}
         // A live input switch replaces the device graph and its calibration.
         // Already captured speech, turn ID and partial sequence belong to
-        // the conversation. Mute, hold, errors and disposal still discard it.
+        // the conversation. Do not join unrelated phrases after a long gap,
+        // or keep the floor indefinitely while a permission dialog is open.
         if (!switching || !this.segmenter.inUtterance || this.muted || this.onHold) {
-          this.segmenter.reset();
-          this._setFloor(false);
-          this.remainder = new Float32Array(0);
+          this._discardSpeech();
+        } else if (this._switchTimeout == null) {
+          this._switchTimeout = globalThis.setTimeout?.(() => this._discardSpeech(), 3000);
+          this._switchTimeout?.unref?.();
         }
         this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
         this.bargeInActive = false;
@@ -1705,7 +1789,7 @@
 
       _releaseInput({ switching = false } = {}) {
         this._startToken++;
-        this._reopenDefault = false;
+        this._routeChanged = false;
         this.active = false;
         this.track?.removeEventListener?.('ended', this._ended);
         this.track?.removeEventListener?.('mute', this._trackState);
@@ -1807,14 +1891,19 @@
         this.remainder = combined.slice(offset);
       }
 
+      _detachContext() {
+        this.context?.removeEventListener?.('statechange', this._trackState);
+        this.context = null;
+        this._workletReady = null;
+      }
+
       async dispose() {
         this._disposed = true;
         this.env.navigator?.mediaDevices?.removeEventListener?.('devicechange', this._deviceChange);
         this._releaseInput();
         this.inputs = [];
         const ctx = this.context;
-        ctx?.removeEventListener?.('statechange', this._trackState);
-        this.context = null;
+        this._detachContext();
         if (this._ownsContext && ctx && ctx.state !== 'closed') {
           await ctx.close?.().catch(() => {});
         }

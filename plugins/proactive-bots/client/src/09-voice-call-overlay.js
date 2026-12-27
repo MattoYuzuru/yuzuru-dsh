@@ -327,6 +327,7 @@
       const [sharing, setSharing] = useState(false);
       const interruptRef = useRef(null);
       const voiceIdentity = useRef(null);
+      const inputChoice = useRef();
       const [playbackMs, setPlaybackMs] = useState(null);
       const [soundIssue, setSoundIssue] = useState(false);
       const [awaitingStt, setAwaitingStt] = useState([]);
@@ -353,8 +354,10 @@
           if (!id) return;
           windowSpeech.current = null;
           dropTurn(id);
-          if (lastPlayedTurnIdRef.current === id) {
-            playbackRef.current?.stopImmediate();
+          // A normal reply can be queued behind a still-audible window
+          // answer. Stop the shared queue while any window audio remains.
+          if (lastPlayedTurnIdRef.current === id || playbackRef.current?.hasWindowSpeech?.()) {
+            playbackRef.current?.stopImmediate({ discardQueue:true });
             lastPlayedTurnIdRef.current = null;
           }
         },
@@ -369,6 +372,7 @@
         setSharing(false);
         setAwaitingStt([]);
         voiceIdentity.current = null;
+        inputChoice.current = undefined;
         setPlaybackMs(null);
         setSoundIssue(false);
         setVoiceMenuOpen(false);
@@ -476,6 +480,7 @@
         let speechSeq = call.lastSpeechSeq || 0;
         const pipeline = new CallAudioPipeline({
           playbackEngine: playback,
+          deviceId: inputChoice.current,
           onMicrophoneChange: next => {
             if (isCurrent()) setMic(next);
           },
@@ -598,6 +603,8 @@
           pipelineRef.current = null;
           if (store.state.call.callId === call.callId && store.state.call.voiceInChat) {
             voiceIdentity.current = playback.speechIdentity?.() ?? null;
+            // A private browser may not persist the live microphone choice.
+            inputChoice.current = pipeline.deviceId;
             store.setState(prev => ({ ...prev, call: { ...prev.call, lastVoiceTurn: pipeline.segmenter.turnCounter,
               lastSpeechSeq: speechSeq } }));
           }
@@ -613,13 +620,15 @@
           pipelineRef.current.segmenter.manualEndpoint = Boolean(call.onHold);
           pipelineRef.current.segmenter.longPauses = longPauses;
         }
-        pipelineRef.current?.setMuted(call.muted);
         const holdEffective = Boolean(call.onHold && !call.pttActive);
         if (holdEffective) {
+          // Apply a new hold before lifting mute, even in a single render.
+          pipelineRef.current?.setHold(true);
           dropTurn(lastPlayedTurnIdRef.current);
           playbackRef.current?.stopImmediate();
         }
-        pipelineRef.current?.setHold(holdEffective);
+        pipelineRef.current?.setMuted(call.muted);
+        if (!holdEffective) pipelineRef.current?.setHold(false);
       }, [call.callId, call.muted, call.onHold, call.pttActive, longPauses]);
 
       // Release PTT even when focus moves to an input or leaves the window.
@@ -630,7 +639,8 @@
           const tag = e.target?.tagName?.toLowerCase();
           if (e.code !== 'Space' || e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey
             || ['input', 'textarea', 'select', 'button'].includes(tag) || e.target?.isContentEditable
-            || live.callId !== call.callId || !live.onHold || live.muted || live.pttActive) return;
+            || live.callId !== call.callId || !live.active || live.minimized || live.voiceInChat || live.changingChannel
+            || !live.onHold || live.muted || live.pttActive) return;
           e.preventDefault();
           store.setState(prev => ({ ...prev, call: { ...prev.call, pttActive: true, state: 'listening' } }));
           pipelineRef.current?.setHold(false);
@@ -894,8 +904,11 @@
           dotsText(t, 'Audio stopped. Follow the text below.', 'Звук прервался. Ответ можно прочитать ниже.'), ' ',
           h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:async () => {
             const playback = playbackRef.current;
-            const ctx = playback?.audioContext;
-            try { if (ctx && ctx.state !== 'running') await ctx.resume(); } catch {}
+            let ctx = playback?.audioContext;
+            try {
+              if (!ctx || ctx.state === 'closed') ctx = playback?.ensureContext({ reopen:true });
+              if (ctx && ctx.state !== 'running') await ctx.resume();
+            } catch {}
             if (playbackRef.current !== playback || store.state.call.callId !== call.callId) return;
             if (ctx?.state === 'running') setSoundIssue(false);
             else store.showToast(dotsText(t,

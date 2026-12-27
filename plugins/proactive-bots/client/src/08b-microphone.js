@@ -23,7 +23,7 @@
           if (deviceId === 'default') {
             // Two physical headsets may expose the same name on the default
             // alias. Compare its group locally, never persist or display it.
-            systemDefault = groupId ? JSON.stringify([groupId, label || '']) : label || '';
+            systemDefault = groupId ? JSON.stringify([groupId, label || '']) : label || 'default';
             continue;
           }
           inputs.set(deviceId, { id: deviceId, label: label || '' });
