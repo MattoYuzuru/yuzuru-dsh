@@ -315,4 +315,3 @@ test('a streamed provider form becomes one card and the next inference only rece
   assert.match(JSON.stringify(requests[1]), /Study now\? — Yes/);
   assert.deepEqual((await runtime.repository.listChatMessages(botId)).map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
 });
-

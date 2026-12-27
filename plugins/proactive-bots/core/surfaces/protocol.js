@@ -610,4 +610,3 @@ export function surfacePrompt(prompt) {
     hint,
   ].join('\n');
 }
-

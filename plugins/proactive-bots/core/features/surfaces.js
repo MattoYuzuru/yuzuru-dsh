@@ -105,4 +105,3 @@ export function createFeature(services) {
     async dispose() { disposed = true; await reset(); },
   };
 }
-

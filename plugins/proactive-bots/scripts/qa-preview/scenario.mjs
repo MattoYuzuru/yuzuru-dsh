@@ -44,4 +44,3 @@ export async function seedGallery(runtime, plugin, { english = false, questions 
   if (!message.metadata?.surface) throw Error('Expected the repository to normalize an interactive card');
   return { message, delivery };
 }
-
