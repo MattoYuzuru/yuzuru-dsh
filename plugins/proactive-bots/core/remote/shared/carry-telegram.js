@@ -150,6 +150,14 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
     if (!live()) throw carryFailure('expired');
     return thread.ask(text, signal);
   }
-  return { live, clear, handle, ask, card, get signal() { return thread?.signal; },
+  // The owner confirmed the exact excerpt, first question and route on the
+  // review card. Keep the same protected, no-history channel for follow-ups.
+  function openChoice({ route, selection, context, until }) {
+    if (thread || !locked() || !(until > now()) || !carryText(context, scrub)) throw carryFailure('expired');
+    picker = undefined;
+    thread = temporaryThread({ adapter, scrub, now, route, context, selection });
+    accepted = true;
+  }
+  return { live, clear, handle, ask, card, openChoice, get signal() { return thread?.signal; },
     endProject() { if (fromProject) clear(); } };
 }

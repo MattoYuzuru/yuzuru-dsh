@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
 import { webIntent } from './public-web.js';
 import { telegramCarry } from './carry-telegram.js';
+import { choiceCommand, telegramChoices } from './choices.js';
 import { answers, clip, commands, html, panel, privateScope, problem, titleFor } from './panels.js';
 
 const fatal = new Set(['conflict', 'webhook', 'menu', 'token', 'storage', 'revoked']);
@@ -63,6 +64,7 @@ export class TelegramRemote {
   #running;
   #job;
   #carry;
+  #choices;
   #pendingReset;
   #waiting = [];
   #retries = new Map();
@@ -101,6 +103,7 @@ export class TelegramRemote {
     };
     if (this.#record.revoked) this.#error = 'revoked';
     this.username = this.#record.username || null;
+    this.#choices = telegramChoices({ adapter, scrub: this.scrub, now: this.now, button: this.#button.bind(this) });
     this.#carry = telegramCarry({
       adapter, scrub: this.scrub, now: this.now, channelId: this.#record.channelId,
       locked: () => Boolean(this.#record.carry),
@@ -239,13 +242,16 @@ export class TelegramRemote {
             /^\s*\/carry(?:@(\w+))?\s+\S/i.exec(entry.msg.text);
           const lock = startCarry && (!startCarry[1] || startCarry[1].toLowerCase() === this.username.toLowerCase());
           const button = entry?.cb && this.#buttons.get(entry.cb.data);
-          if (!this.#record.carry && !this.#job && button?.command.action === 'project_discuss' &&
-              button.messageId === entry.msg.message_id && button.expires > this.now()) entry.enterProject = true;
+          if (!this.#record.carry && !this.#job && button &&
+              button.messageId === entry.msg.message_id && button.expires > this.now()) {
+            if (button.command.action === 'project_discuss') entry.enterProject = true;
+            if (this.#choices.sending(button.command)) entry.enterChoice = true;
+          }
           // A paid background stage can survive a process kill. Commit an
           // explicit stop before acknowledging its offset, even before an
           // answerCallbackQuery. Repeating the same stop is harmless.
           if (entry && this.tasks?.stop) entry.stop = this.#recordStop(entry);
-          this.#save({ offset: cursor, lastUpdate: this.now(), ...((lock || entry?.enterProject) && { carry: true }) });
+          this.#save({ offset: cursor, lastUpdate: this.now(), ...((lock || entry?.enterProject || entry?.enterChoice) && { carry: true }) });
           if (entry) await this.#dispatch(entry);
         }
         if (this.tasks && updates.length < 25 && !signal.aborted) {
@@ -283,6 +289,7 @@ export class TelegramRemote {
 
   async dispose() {
     this.#life.abort();
+    this.#choices.clear();
     this.#carry.clear();
     this.tasks?.close();
     this.#abortJob();
@@ -337,7 +344,7 @@ export class TelegramRemote {
     return result;
   }
 
-  async #dispatch({ cb, msg, sender, seen, stop, enterProject }) {
+  async #dispatch({ cb, msg, sender, seen, stop, enterProject, enterChoice }) {
     if (!this.ownerId) {
       if (!cb && typeof msg.text === 'string') this.onPair?.({ ownerId: String(sender.id), text: msg.text });
       return;
@@ -355,10 +362,16 @@ export class TelegramRemote {
       }).catch(() => {});
       if (!fresh) return;
       if (!entry.command.preserve || entry.command.once) this.#buttons.delete(cb.data);
+      if (entry.command.action === 'choice') return this.#choose(entry.command, msg.message_id, enterChoice);
+      this.#choices.clear();
       return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id, stop, enterProject);
     }
+    this.#choices.clear();
     const text = this.scrub(msg.text ?? msg.caption).trim();
     const direct = typeof msg.text === 'string' && !msg.photo && !msg.voice && !msg.video_note;
+    const input = choiceCommand(msg.text ?? msg.caption, this.username, direct, this.scrub);
+    if (input?.ignore) return;
+    if (input) return this.#choose({ input });
     if (!direct && /^\/carry(?:@\w+)?(?:\s|$)/i.test(text)) {
       return this.#command({ action: 'carry', notice: 'Пришлите команду отдельно, без вложений.' });
     }
@@ -455,6 +468,40 @@ export class TelegramRemote {
     const signal = AbortSignal.any([outer, AbortSignal.timeout(10_000)]);
     try { return await cancellable(signal, () => this.adapter.describe(selection)); }
     catch { outer.throwIfAborted(); return emptyView; }
+  }
+
+  async #choose(cmd, messageId, enterChoice) {
+    if (this.#record.carry && !enterChoice) {
+      return this.#deliver('Временный диалог остаётся открытым. Чтобы перейти к карточкам, выйдите через /carry стоп.', [], messageId);
+    }
+    if (cmd.op === 'send' && !enterChoice) {
+      this.#choices.clear();
+      return this.#deliver(this.#job ? problem('busy') : 'Подтверждение устарело. Откройте /choose или /seats заново.', [], messageId);
+    }
+    const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+    let view, card;
+    try {
+      view = await this.#view(undefined, signal);
+      card = await cancellable(signal, () => this.#choices.handle(cmd, view, signal));
+      signal.throwIfAborted();
+    } catch {
+      this.#life.signal.throwIfAborted();
+      this.#choices.clear();
+      card = { text: 'Не удалось проверить выбор. Модели ничего не отправлено.', rows: [] };
+    }
+    if (!enterChoice || !card.send) {
+      const notice = enterChoice ? '\nВременный диалог закрыт. Выйдите через /carry стоп.' : '';
+      return this.#deliver(card.text + notice, card.rows, messageId);
+    }
+    // Keep the accepted selection visible after the response. An ambiguous
+    // Telegram receipt cannot start a paid request or leave a retry control.
+    await this.#deliver('<b>Ваш выбор</b>\n\n' + html(card.send.context) +
+      '\n\nВременный диалог · /stop остановит ответ, /carry стоп завершит обсуждение.',
+      [], messageId, this.#life.signal, undefined, true);
+    this.#life.signal.throwIfAborted();
+    try { this.#carry.openChoice(card.send); }
+    catch { return this.#deliver('Подтверждение устарело. Ничего не отправлено. Выйдите через /carry стоп.', [], messageId); }
+    return this.#run({ view, msg: {}, text: card.send.text, carry: true, videoFrames: this.videoFrames });
   }
 
   async #newChat(cmd, messageId) {

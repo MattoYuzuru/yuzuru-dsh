@@ -374,7 +374,7 @@ for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → M
   });
 
 test('Cloud and desktop share an identical Telegram transfer protocol', { skip: !cloudInstalled }, async () => {
-  for (const name of ['carry', 'carry-telegram', 'telegram', 'panels']) {
+  for (const name of ['carry', 'carry-telegram', 'telegram', 'panels', 'choices']) {
     const a = await readFile(new URL('../core/remote/shared/' + name + '.js', import.meta.url));
     const b = await readFile(new URL('../../dots-cloud/src/remote-shared/' + name + '.js', import.meta.url));
     assert.ok(a.equals(b), name);
@@ -642,4 +642,69 @@ test('Cloud cancellation, immediate model + effort buttons, numbered similar mes
     await next(make('Снова обычный'), /Четыре команды/);
     assert.doesNotMatch(JSON.stringify(api.model[7]), /Временный заказ|Другой вопрос/);
     assert.equal(api.model.length, 8);
+  });
+
+for (const mode of ['local', 'cloud']) test('Telegram ' + mode + ' cards stay free, review one excerpt and continue without tools or memories',
+  { timeout: 25_000, skip: mode === 'cloud' && !cloudInstalled }, async t => {
+    const f = await fixture(t);
+    const { api, click, make, next, status, calls, restart } = await loopback(t, f, mode);
+    const help = await next(make('/help'), /\/choose/);
+    assert.match(help.text, /\/места/);
+    assert.ok(!api.menu.some(row => ['choose', 'poll', 'seats'].includes(row.command)));
+    await next(make('/choose Опрос | Один | Один'), /разных ответов/);
+    await next(make('/опрос Ссылка | Ок | https://example.org/'), /без ссылок/);
+    await next(make(undefined, { caption: '/seats', voice: { file_id: 'not-loaded' } }), /без вложений/);
+    assert.ok(!api.methods.includes('/getFile'));
+    const card = await next(make('/опрос Когда встречаемся? | Сегодня | Завтра | Приватный резерв'), /Выберите один/);
+    assert.equal(card.protect_content, true);
+    const first = await next(click(card, '1. Сегодня'), /Выбрано · Сегодня/);
+    const review = await next(click(first, 'Проверить выбор'), /Ваш выбор/);
+    assert.match(review.text, /Когда встречаемся\? — Сегодня/);
+    assert.match(review.text, /Выход — \/carry стоп/);
+    if (mode === 'cloud') assert.match(review.text, /Платный API.*0,3 \$.*1,2 \$/);
+    const edited = await next(click(review, 'Изменить'), /Выбрано · Сегодня/);
+    const changed = await next(click(edited, '2. Завтра'), /Выбрано · Завтра/);
+    const confirm = await next(click(changed, 'Проверить выбор'), /Ваш выбор/);
+    assert.equal(card.message_id, confirm.message_id);
+    assert.doesNotMatch(confirm.text, /Приватный резерв|Сегодня/);
+    api.updates.push(click(review, 'Обсудить с моделью'),
+      click(confirm, 'Обсудить с моделью', { id: 123451, is_bot: false }));
+    const wrong = click(confirm, 'Обсудить с моделью');
+    wrong.callback_query.message.message_id++;
+    api.updates.push(wrong);
+    assert.equal(calls.length, 0);
+    const approved = click(confirm, 'Обсудить с моделью');
+    api.updates.push(approved, approved);
+    await next(click(confirm, 'Обсудить с моделью'), /Четыре команды/);
+    await until(async () => !(await status()).running, 'first card reply');
+    assert.equal(calls.length, 1);
+    const input = JSON.parse(mode === 'cloud' ? calls[0].messages.at(-1).content : calls[0].messages[0].content[0].text);
+    assert.equal(input.excerpt, 'Когда встречаемся? — Завтра');
+    assert.match(input.owner_question, /прокомментируй/);
+    assert.deepEqual(input.prior_turns, []);
+    assert.doesNotMatch(JSON.stringify(calls), /Приватный резерв|Сегодня|private cloud instructions|private memory/);
+    await next(make('/места'), /Временный диалог остаётся/);
+    await next(make('А если поздно?'), /Четыре команды/);
+    await until(async () => !(await status()).running, 'card follow-up');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].tools, undefined);
+    assert.equal(f.tools.length + f.memories.length, 0);
+    assert.equal((await f.repo.listChatMessages(botId)).length, 0);
+    await next(make('/carry стоп'), /удалён из Dots/);
+    await next(make('/history'), /Здесь появятся/);
+
+    const room = await next(make('/seats'), /ЭКРАН/);
+    assert.match(room.text, /500 ₽[\s\S]*750 ₽[\s\S]*980 ₽/);
+    const firstSeat = await next(click(room, '№1 ♿'), /1 из 2 · 500 ₽/);
+    const lastRow = await next(click(firstSeat, 'Ряд 5'), /Ряд 5 · VIP/);
+    const both = await next(click(lastRow, '№6'), /2 из 2 · 1480 ₽/);
+    const full = await next(click(both, '№3'), /только два места/);
+    const after = await next(click(full, '✓№6'), /1 из 2 · 500 ₽/);
+    const check = await next(click(after, 'Проверить выбор'), /Итого 500 ₽/);
+    assert.doesNotMatch(check.text, /VIP/);
+    assert.match(check.text, /Ничего не бронируй/);
+    await restart();
+    api.updates.push(click(check, 'Обсудить с моделью'));
+    await next(make('/history'), /Здесь появятся/);
+    assert.equal(calls.length, 2);
   });
