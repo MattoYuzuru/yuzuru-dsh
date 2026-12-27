@@ -37,11 +37,14 @@ const decline = new RegExp(`${start}(?:(?:${ruNegative}|без(?: обращен
 
 export function historyIntent(value) {
   const text = String(value ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ');
-  if (decline.test(text)) return { kind: 'decline' };
+  // "I don't recall" is a statement about the speaker's own recollection,
+  // not a request to withhold evidence. Leave the actual topic intact.
+  const instructions = text.replace(/\b(?:i|we) (?:(?:do not|don['’]t|cannot|can['’]t|can|never) )?recall\b/giu, ' ');
+  if (decline.test(instructions)) return { kind: 'decline' };
   const prefix = direct.exec(text);
   if (prefix) {
     // Preserve the actual topic, even when quoted or in another language.
     return { kind: 'search', topic: text.slice(prefix[0].length).replace(/^[\s.,:!?—–-]+/u, '') };
   }
-  return { kind: embedded.test(text) ? 'mention' : 'none' };
+  return { kind: embedded.test(instructions) ? 'mention' : 'none' };
 }

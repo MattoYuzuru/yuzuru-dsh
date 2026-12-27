@@ -130,11 +130,14 @@ test('a personal reference to earlier discussion is not a reported command or a 
   for (const [q, marker] of [
     ['Looking back at our conversation, which ferry did we book?', 'Starling'],
     ['I was looking back at our previous conversation about the ferry.', 'Starling'],
+    ["I don't recall our previous conversations about the ferry.", 'Starling'],
+    ['I cannot recall our chat. What did we discuss about the ferry?', 'Starling'],
     ['Я проверил нашу переписку. Какой паром мы выбрали?', 'Маяк'],
   ]) {
     assert.equal(shouldBypassMemory(q), false, q);
     assert.equal(explicitlySearchesHistory(q), false, q);
     assert.equal(needsPersonalMemory(q), true, q);
+    assert.equal(shouldSkipMemory(q), false, q);
     assert.ok((await ask(q)).includes(marker), q);
   }
   for (const q of ['Не надо поднимать историю.', 'Не ищи в истории.', 'Не надо смотреть нашу переписку.',
