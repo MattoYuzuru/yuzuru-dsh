@@ -1,7 +1,7 @@
 import { withoutGeneratedLinks } from '../remote/local-links.js';
 import { localWindowCandidate, localWindowReply, windowUnavailable } from '../dive/local-window-chat.js';
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
-import { chatRecall, guardNoteTurn, noteGuidance } from '../memory/note-turn.js';
+import { chatRecall, guardNoteTurn, missingNoteGuidance, noteGuidance } from '../memory/note-turn.js';
 import { currentOwnMemoryGrant } from '../memory/route-policy.js';
 import { ChatLatency } from './chat-latency.js';
 import { quantityQuestion } from './quantitative.js';
@@ -1258,6 +1258,7 @@ export class BotRunner {
         reminderDirective(memBlockRes),
         memBlockRes?.noteScope && noteGuidance,
         presetReplyRule(profile),
+        !mustEscalate && !bypassMemory && !memBlockRes?.noteScope && missingNoteGuidance(prompt, bot),
       ].filter(Boolean).join('\n\n');
       const packed = assembleContext({
         model: this.modelRouter.findModel?.(destRoute.provider, destRoute.model), role: 'reflex',
@@ -1578,6 +1579,8 @@ export class BotRunner {
       isolatedEvidence ? '' : accessHint,
       rawJson || isolatedEvidence ? '' : reminderDirective(memBlockRes),
       rawJson || isolatedEvidence || remoteChannel ? '' : presetReplyRule(soul?.rawMarkdown),
+      !rawJson && !bypassMemory && !noteScope && !webRequired && !remoteChannel && !screenShare &&
+        !trustedAttachments.length && purpose === 'worker' && missingNoteGuidance(prompt, bot),
     ].filter(Boolean).join('\n\n'));
     const selectedModel = this.modelRouter?.findModel?.(route.provider, route.model);
     const assigned = assignmentStep && assignmentContext({ bot, model: selectedModel, prompt, webRequired, dryRun: effectiveDryRun });

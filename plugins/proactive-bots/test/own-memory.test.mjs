@@ -300,3 +300,21 @@ for (const twoBeat of [false, true]) {
     assert.doesNotMatch(await ask('Повтори.'), /Клевер/);
   });
 }
+
+for (const twoBeat of [false, true]) {
+  test('explicit note requests get honest missing evidence guidance only when applicable (twoBeat=' + twoBeat + ')', async t => {
+    const { ask, forget } = await echoNotes(t, twoBeat);
+    const question = 'Как называется моя команда? Только точное название из моей заметки.';
+    const absent = /No matching saved profile note/;
+    const known = await ask(question);
+    assert.match(known, /Клевер/);
+    assert.doesNotMatch(known, absent);
+    await forget();
+    assert.match(await ask(question), absent);
+    assert.match(await ask('From my saved notes, what is the name of the team?'), absent);
+    for (const other of ['Создай новую заметку про команду.', 'Как называется полярная звезда?',
+      'Look in my notes in Apple Notes.', 'Без памяти. ' + question]) {
+      assert.doesNotMatch(await ask(other), absent, other);
+    }
+  });
+}
