@@ -113,6 +113,7 @@ export function localCarry(services, selection, selectBot) {
     const { route, policy, bot, target, designated } = await resolve(options);
     if (options.route?.key !== target.key || !botRunner?._streamDirectLlm) denied();
     signal.throwIfAborted();
+    options.checkTransfer?.();
     killSwitch.assertCanRun(bot.id);
     // Keep an upper bound even without a tokenizer or provider usage trailer.
     const inputTokens = Buffer.byteLength(system + userText) + 128;
@@ -129,7 +130,15 @@ export function localCarry(services, selection, selectBot) {
       Math.min(90_000, budget.maxWallClockMs ?? 90_000)))]);
     const aborted = Promise.withResolvers();
     const onAbort = () => aborted.reject(carryFailure('cancelled'));
-    let result, unregister, unsub;
+    let unregister, unsub, dispatched = false;
+    let usd = reservation.reservedUsd ?? reservation.marginalCashUsd ?? 0;
+    const revalidate = async () => {
+      stop.throwIfAborted();
+      if ((await resolve(options)).target.key !== target.key) denied();
+      stop.throwIfAborted();
+      killSwitch.assertCanRun(bot.id);
+      options.checkTransfer?.();
+    };
     try {
       unregister = killSwitch.registerRunController('carry_' + randomUUID(), bot.id, controller);
       unsub = services.eventBus?.subscribe?.(({ type, payload }) => {
@@ -138,20 +147,29 @@ export function localCarry(services, selection, selectBot) {
       });
       stop.throwIfAborted();
       stop.addEventListener('abort', onAbort, { once: true });
-      result = await Promise.race([aborted.promise, botRunner._streamDirectLlm({
+      const result = await Promise.race([aborted.promise, botRunner._streamDirectLlm({
         route, system, userText, maxTokens, signal: stop, purpose: 'carry',
+        beforeStream: revalidate,
+        onDispatch() {
+          options.checkTransfer?.();
+          dispatched = true;
+        },
       })]);
-      stop.throwIfAborted();
-      killSwitch.assertCanRun(bot.id);
-      if ((await resolve(options)).target.key !== target.key) denied();
+      const input = result?.tokensIn || inputTokens;
+      const output = result?.tokensOut || maxTokens;
+      if (result?.tokensIn || result?.tokensOut) usd = estimateStepUsd(route, input, output);
+      if (input + output > (budget.maxTokensPerRun ?? Infinity) || output > maxTokens ||
+        usd > (budget.maxUsdPerRun ?? Infinity)) throw carryFailure('budget');
+      await revalidate();
       return result?.text;
     } finally {
       stop.removeEventListener('abort', onAbort);
       unregister?.();
       unsub?.();
-      const usd = result?.tokensIn && result.tokensOut ? estimateStepUsd(route, result.tokensIn, result.tokensOut)
-        : reservation.reservedUsd ?? reservation.marginalCashUsd ?? 0;
-      settleCashGuard(cashGuard, { reservationId: reservation.reservationId, provider: route.provider, botId: bot.id, usd });
+      // No request was made if authorization failed while preparing the model.
+      // Once dispatched, keep the reserve on ambiguous provider failures.
+      settleCashGuard(cashGuard, { reservationId: reservation.reservationId, provider: route.provider,
+        botId: bot.id, usd, releaseOnly: !dispatched });
     }
   }
   return { carryHistory, carryAsk, carryRoute: async options => (await resolve(options)).target };

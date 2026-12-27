@@ -127,24 +127,26 @@ export function createPlan({ config, fetchFn = fetch, now = Date.now }) {
         const latest = read()
         if (!eligible(latest) || latest.session !== row.session || !route || !settings.models.includes(route.model)) throw failure()
       }
-      active()
       const safe = value => withoutCredentials(String(value), row.credentials)
-      const response = await beforeAbort(guard, () => fetchFn(resource + '/responses', {
-        method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: guard,
-        headers: { authorization: 'Bearer ' + row.credentials.access, 'content-type': 'application/json', accept: 'text/event-stream' },
-        body: JSON.stringify({
-          model: route.model, stream: true, store: false,
-          instructions: messages.filter(m => m.role === 'system').map(m => safe(m.content)).join('\n'),
-          input: messages.filter(m => ['user', 'assistant'].includes(m.role)).map(m => ({ role: m.role, content: safe(m.content) })),
-        }),
-      }))
+      const response = await beforeAbort(guard, () => {
+        active()
+        return fetchFn(resource + '/responses', {
+          method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: guard,
+          headers: { authorization: 'Bearer ' + row.credentials.access, 'content-type': 'application/json', accept: 'text/event-stream' },
+          body: JSON.stringify({
+            model: route.model, stream: true, store: false,
+            instructions: messages.filter(m => m.role === 'system').map(m => safe(m.content)).join('\n'),
+            input: messages.filter(m => ['user', 'assistant'].includes(m.role)).map(m => ({ role: m.role, content: safe(m.content) })),
+          }),
+        })
+      })
       const text = await beforeAbort(guard, () => readEvents(response, guard))
       active()
       return safe(text)
     } catch (error) {
       signal.throwIfAborted()
       if (timeout.aborted) throw failure('timeout')
-      const known = ['plan_login', 'plan_limit', 'plan_permission', 'incomplete', 'unavailable']
+      const known = ['plan_login', 'plan_limit', 'plan_permission', 'incomplete', 'unavailable', 'expired', 'private']
       throw failure(known.includes(error?.code) ? error.code : 'unavailable')
     }
   }

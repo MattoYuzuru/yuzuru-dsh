@@ -79,20 +79,27 @@ export function temporaryThread({ adapter, scrub, now = Date.now, route, context
     const guard = AbortSignal.any([controller.signal, signal, stop.signal, AbortSignal.timeout(90_000)].filter(Boolean));
     const aborted = Promise.withResolvers();
     const cancel = () => aborted.reject(carryFailure('cancelled'));
+    // The request may wait for a route, credentials or another conversation.
+    // Check the original values again immediately before dispatch, including
+    // previous turns and the new question. A timer may be late after sleep.
+    const checkTransfer = () => {
+      guard.throwIfAborted();
+      if (now() >= deadline) throw carryFailure('expired');
+      if (!carryText(context, scrub) || !carryText(text, scrub, 1800) ||
+        turns.some(row => !carryText(row.text, scrub, 4800))) throw carryFailure('private');
+    };
     pending = stop;
     try {
-      guard.throwIfAborted();
-      // Recheck redaction before EVERY transmission, including after a new
-      // key has been registered. Never forward provider or user role objects.
-      if (rows().some(row => !carryText(row.text, scrub, 4800))) throw carryFailure('private');
-      guard.throwIfAborted();
+      checkTransfer();
       guard.addEventListener('abort', cancel, { once: true });
-      const value = await Promise.race([aborted.promise, adapter.carryAsk({
-        ...selection, route, signal: guard, system: carrySystem,
-        userText: carryInput(context, turns, text),
+      const value = await Promise.race([aborted.promise, Promise.resolve().then(() => {
+        checkTransfer();
+        return adapter.carryAsk({
+          ...selection, route, signal: guard, system: carrySystem,
+          userText: carryInput(context, turns, text), checkTransfer,
+        });
       })]);
-      guard.throwIfAborted();
-      if (!live()) throw carryFailure('expired');
+      checkTransfer();
       const answer = carryText(value, scrub, 4800);
       if (!answer) throw carryFailure('private');
       turns = [...turns, { role: 'user', text }, { role: 'assistant', text: answer }].slice(-6);
@@ -101,6 +108,7 @@ export function temporaryThread({ adapter, scrub, now = Date.now, route, context
     } finally {
       guard.removeEventListener('abort', cancel);
       pending = null;
+      if (now() >= deadline) clear();
     }
   }
   return { id, deadline, route, ask, live, clear, rows, revalidate, get version() { return version; }, cancel: () => pending?.abort() };

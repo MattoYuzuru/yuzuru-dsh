@@ -358,7 +358,7 @@ export class CloudLlmClient {
 
   // A selected remote route is pinned. An error must never silently forward the same
   // private message to a different provider or downgrade to another paid model.
-  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize, project, beforeSend }) {
+  completeRemote({ routeId, messages, effort, photo, frames = [], audio, signal, authorize, project, beforeSend, beforeDispatch }) {
     return this._serialize(async () => {
       signal.throwIfAborted()
       authorize()
@@ -380,6 +380,7 @@ export class CloudLlmClient {
         if (this.spentCashDay === day) this.spentCashTodayUsd = amount
         this.persistSpent?.(day, amount)
       }
+      let pendingSpend
       if (route.tier === 'cash') {
         // Reserve before network access. Keep the reservation on cancellation,
         // ambiguous failures or a crash. Audio has no portable client-side tokenizer.
@@ -388,16 +389,22 @@ export class CloudLlmClient {
           : (inputBound * route.costPer1kIn + maxTokens * route.costPer1kOut) / 1000
         if (project && (!(reserve <= project.maxUsd) || !(inputBound <= project.maxInput))) throw remoteFailure('budget')
         if (spent + reserve > this.dailyCashBudgetUsd) throw remoteFailure('budget')
-        persist(spent + reserve)
+        // Transfers can lose consent while preparing the request. Do not
+        // charge for them until the last synchronous check before transport.
+        if (beforeDispatch) pendingSpend = spent + reserve
+        else persist(spent + reserve)
       }
 
       const timeout = AbortSignal.timeout(this.timeoutMs)
       const options = { temperature: 0.2, maxTokens, effort, photo, frames,
         strictCompletion: Boolean(project), signal: AbortSignal.any([signal, timeout]) }
       const target = { ...route, baseUrl: this._validateRouteEndpoint(route) }
-      let result
+      let result, admitted = false
       try {
         result = await beforeAbort(options.signal, () => {
+          beforeDispatch?.()
+          admitted = true
+          if (pendingSpend != null) persist(pendingSpend)
           if (project) authorize()
           if (isDeepSeekSpeech(route)) return speech({
             fetchFn: this.fetchFn, route: target, apiKey, audio, signal: options.signal, authorize,
@@ -406,9 +413,10 @@ export class CloudLlmClient {
           if (route.protocol === 'gemini') return this._callGemini(target, apiKey, safe, options)
           return this._callOpenAiCompatible(target, apiKey, safe, options)
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
         if (timeout.aborted) throw remoteFailure('timeout')
+        if (beforeDispatch && !admitted) throw error
         throw remoteFailure(audio ? 'transcription' : photo ? 'vision' : 'unavailable')
       }
       if (route.tier === 'cash') {

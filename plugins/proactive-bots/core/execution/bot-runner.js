@@ -884,7 +884,8 @@ export class BotRunner {
     }
   }
 
-  async _collectDirect({ route, purpose, noTools = false, system, userText, maxTokens = 1024, extraContentBlocks = [], signal, clock, usage }) {
+  async _collectDirect({ route, purpose, noTools = false, system, userText, maxTokens = 1024, extraContentBlocks = [],
+    signal, clock, usage, beforeStream, onDispatch }) {
     // Both the host's initial controls and its returned configuration may
     // contain tools or private workspace defaults. Scope each boundary.
     const carry = purpose === 'carry';
@@ -937,6 +938,9 @@ export class BotRunner {
     let text = '';
     let tokensIn = 0;
     let tokensOut = 0;
+    if (beforeStream) await beforeStream();
+    signal?.throwIfAborted();
+    onDispatch?.();
     for await (const chunk of prepared.stream({
       ...(isolated ? limited(prepared.config) : prepared.config),
       system,

@@ -126,6 +126,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       const authorize = () => {
         combined.throwIfAborted()
         if (options.route?.key !== carryTarget(options).key) fail('unavailable')
+        options.checkTransfer?.()
       }
       authorize()
       // Input is constructed exclusively by the temporary thread. No chat
@@ -135,7 +136,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       ] }
       const text = isPlanId(modelId)
         ? await plan.ask({ ...request, id: modelId })
-        : await llmClient.completeRemote({ ...request, routeId: modelId, effort })
+        : await llmClient.completeRemote({ ...request, routeId: modelId, effort, beforeDispatch: authorize })
       assertActive(options.botId)
       combined.throwIfAborted()
       return clean(text)
