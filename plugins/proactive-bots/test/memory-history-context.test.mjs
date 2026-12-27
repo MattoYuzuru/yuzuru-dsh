@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { AutoMemoryIngestor } from '../core/memory/auto-memory-ingestor.js';
 import { BotMemoryService } from '../core/memory/bot-memory-service.js';
 import { SqliteDendremStore } from '../core/storage/sqlite-dendrem-store.js';
+import { retireMemory } from '../core/memory/memory-lineage.js';
 import { estimateTokens } from '../core/shared/hash.js';
 
 const bot = { id: 'dot', memoryScope: { allowedCompartments: ['PERSONAL_PRIVATE'], lifeGraphWritePolicy: 'disabled' },
@@ -111,7 +112,11 @@ test('enrichment cannot restore filtered speech, private routes, bypassed turns 
   assert.match((await ask(timeQuestion)).markdown, /Meridian/);
   memory._scrub = text => text.replaceAll('777', '[removed]');
   assert.doesNotMatch((await ask(timeQuestion)).markdown, /777/);
-  sqliteStore.deleteBotMemory(episodicId, { botId: bot.id });
+  retireMemory(sqliteStore, { memories: [record] });
+  assert.ok(sqliteStore.getBotMemoryRaw(episodicId, { botId: bot.id }));
+  assert.equal((await ask(timeQuestion, 3000)).markdown, '');
+  retireMemory(sqliteStore, { memories: [record], forget: true });
+  assert.ok(!sqliteStore.getBotMemoryRaw(episodicId, { botId: bot.id }));
   assert.equal((await ask(timeQuestion, 3000)).markdown, '');
 });
 
