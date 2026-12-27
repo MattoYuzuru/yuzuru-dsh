@@ -41,7 +41,7 @@ export function findSavedStatement(ingestor, bot, route, slot, at) {
         || episode.trustTier !== 'T1_VERIFIED_LOCAL' || episode.tainted || episode.compartment !== edge.compartment
         || !episode.tags.includes('conversation_turn') || !episode.tags.includes('user_chat')
         || (episode.syncPolicy === 'mac_only' && !isLocalFreeRoute(route))) return;
-    const saved = savedStatement(episode, Boolean(edge.supersedesId));
+    const saved = savedStatement(episode, Boolean(edge.supersedesId) || episode.tags.includes('verified_correction'));
     if (!saved || saved.replace(/[.!]+$/u, '').toLowerCase() !== edge.summaryText.toLowerCase()) return;
   }
   return { edge, sources };

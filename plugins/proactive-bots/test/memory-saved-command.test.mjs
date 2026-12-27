@@ -184,3 +184,85 @@ test('an ambiguous slot or an inaccessible local-only source cannot be amended',
   assert.equal(f.send(cancel).changed, false);
   assert.deepEqual(f.store.listEdgesRaw(), active);
 });
+
+async function tell(f, text, runId, extra = {}) {
+  const turn = await f.memory.ingestTurn({ bot: f.bot, trustedUserText: true, source: 'user_chat', runId,
+    userText: text, route: cloud, ...extra });
+  assert.ok(turn.episodicId);
+  f.advance(0.01);
+  return turn;
+}
+
+for (const [label, original, correction, editAgain, withdrawn, query, initial, changed, latest] of [
+  ['ru', 'Мой абонемент Лира — серебряный.', edit, 'Поправка: мой абонемент Лира — бронзовый.',
+    cancel, question, /серебряный/, /золотой/, /бронзовый/],
+  ['en', 'My Birch pass is Amber.', 'Correction: my Birch pass is Jade.', 'Correction: my Birch pass is Rose.',
+    'My Birch pass is no longer valid.', 'What is my current Birch pass?', /Amber/, /Jade/, /Rose/],
+]) {
+  test(label + ' a unique plain observation can be corrected twice and withdrawn without reviving its original', async t => {
+    const f = setup(t);
+    await tell(f, original, 'first');
+    assert.match((await f.ask(query)).markdown, initial);
+    assert.deepEqual(f.store.listEdgesRaw(), []);
+    assert.ok(f.send(correction).changed);
+    f.reopen();
+    const current = (await f.ask(query)).markdown;
+    assert.doesNotMatch(current, initial);
+    assert.match(current, changed);
+    assert.equal(f.memory.isHistorySuppressed(f.bot.id, 'first'), true);
+    assert.equal(f.memory.isHistorySuppressed(f.bot.id, 'first', { history: true }), false);
+    assert.ok(f.send(editAgain).changed);
+    f.reopen();
+    const last = (await f.ask(query)).markdown;
+    assert.doesNotMatch(last, initial);
+    assert.doesNotMatch(last, changed);
+    assert.match(last, latest);
+    assert.ok(f.send(withdrawn).changed);
+    f.reopen();
+    const final = (await f.ask(query)).markdown;
+    for (const oldValue of [initial, changed, latest]) assert.doesNotMatch(final, oldValue);
+  });
+}
+
+test('ambiguous, stale, quoted, mixed, third-party and inaccessible prior claims are never amended locally', async t => {
+  const value = 'Мой абонемент Лира — серебряный.';
+  for (const source of ['ambiguous', 'expired', 'quoted', 'mixed', 'other', 'tainted', 'private', 'answer']) {
+    await t.test(source, async t => {
+      const f = setup(t);
+      const text = source === 'quoted' ? 'Он сказал: «' + value + '»' : source === 'mixed' ? value + ' Мой город — Лион.'
+        : source === 'answer' ? 'Пожалуйста, расскажи, что ты помнишь.' : value;
+      const data = await tell(f, text, 'first', {
+        ...(source === 'tainted' && { trustedUserText: false }),
+        ...(source === 'answer' && { assistantText: value }),
+        ...(source === 'other' && { bot: { ...f.bot, id: 'bob' } }),
+      });
+      if (source === 'expired') f.advance(3);
+      if (source === 'ambiguous') await tell(f, 'Мой абонемент Лира — обычный.', 'second');
+      if (source === 'private') {
+        const row = f.store.getBotMemoryRaw(data.episodicId, { botId: f.bot.id });
+        f.store.upsertBotMemory({ ...row, syncPolicy: 'mac_only' });
+      }
+      const before = f.store.listEdgesRaw();
+      assert.equal(f.send(edit).changed, false);
+      assert.deepEqual(f.store.listEdgesRaw(), before);
+      assert.equal(f.memory.isHistorySuppressed(f.bot.id, 'first'), false);
+    });
+  }
+});
+
+test('an interrupted observation correction rolls back both the new value and the historical marker', async t => {
+  const f = setup(t);
+  await tell(f, 'Мой абонемент Лира — серебряный.', 'first');
+  const append = f.store.appendForensicEvent.bind(f.store);
+  const fail = t.mock.method(f.store, 'appendForensicEvent', row => {
+    if (row.eventType === 'life_graph.edge.supersede') throw new Error('injected');
+    return append(row);
+  });
+  assert.throws(() => f.send(edit), /injected/);
+  fail.mock.restore();
+  f.reopen();
+  assert.equal(f.memory.isHistorySuppressed(f.bot.id, 'first'), false);
+  assert.deepEqual(f.store.listEdgesRaw(), []);
+  assert.match((await f.ask(question)).markdown, /серебряный/);
+  assert.ok(f.send(edit).changed);
+});

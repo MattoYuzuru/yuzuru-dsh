@@ -462,7 +462,7 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
       if (record.botId !== botId || !permitted(record, notes, local, now)) continue;
       if (personalNotesOnly && record.compartment === 'PERSONAL_PRIVATE' &&
         (record.trustTier !== 'T0_USER_EXPLICIT' || record.sourceRunId || propagateTaint([record]))) continue;
-      if (record.sourceRunId && (reading || savedStatement(record)) &&
+      if (record.sourceRunId && (reading || savedStatement(record) || record.tags?.includes('superseded_observation')) &&
           ingestor.isHistorySuppressed?.(botId, record.sourceRunId, { history: intent.history || intent.updates?.past })) continue;
       const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
       if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {

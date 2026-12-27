@@ -2,7 +2,7 @@ import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } 
 import { aboutOwner, ownerObservations } from './recall-policy.js';
 import { exactClaim, withdrawalSlot } from './recall-updates.js';
 import { findSavedStatement, matchingStatements } from './saved-withdrawal.js';
-import { retractEdges } from './memory-lineage.js';
+import { retractEdges, retireMemory } from './memory-lineage.js';
 import { memoryRequester, isLocalFreeRoute } from './route-policy.js';
 import { permitted } from './recall-engine.js';
 
@@ -68,6 +68,42 @@ function verifiedFact(memory, requester, local, runId, episodeId, fact) {
   return hit;
 }
 
+// An ordinary statement can exist solely as a dated chat episode. Only
+// a single, complete, same-bot assertion can be the source of a correction.
+// Do not guess from the assistant's answer, join several turns, amend a
+// private graph entry via a more permissive episode, or scan old chat logs.
+function priorEpisode(memory, bot, requester, local, slot, at) {
+  const store = memory.sqliteStore;
+  const graph = store.listEdgesRaw({ fromEntityId: 'ent_user_self', relation: 'stated_fact' });
+  if (graph.some(edge => edge.provenance?.botId === bot.id && edge.status === 'confirmed'
+      && !edge.expiredAt && exactClaim(edge.summaryText)?.slot === slot)) return;
+  const limit = 128;
+  const terms = slot.split('|')[0].split(' ').slice(1);
+  const rows = store.listBotMemoriesRaw(bot.id, { layer: 'episodic_run', promptOnly: true,
+    allowedCompartments: ['PERSONAL_PRIVATE'], isLocalRoute: local, recallTerms: terms, limit });
+  if (rows.length === limit) return;
+  let previous;
+  for (const row of rows) {
+    if (row.botId !== bot.id || !row.sourceRunId || row.tainted || row.trustTier !== 'T1_VERIFIED_LOCAL'
+        || !row.tags.includes('conversation_turn') || !row.tags.includes('user_chat')
+        || row.tags.includes('disowned_revision') || row.createdAt >= at
+        || !permitted(row, requester, local, memory.clock()) || memory.isHistorySuppressed(bot.id, row.sourceRunId)) continue;
+    const user = row.content.match(/^\[[^\]\n]+\] \(user_chat\)\nUser: ([^\n]+)(?:\nDot: [\s\S]*)?$/u)?.[1];
+    if (!user || ownerObservations(user) !== user || memory._scrub(user) !== user) continue;
+    const claim = exactClaim(user);
+    if (claim?.slot !== slot) continue;
+    if (previous || claim.amended || claim.text !== user || user.length > 240
+        || !/^[\p{L}\d][\p{L}\d —-]*[.!]?$/u.test(user) || extractUserFacts(user).length) return;
+    previous = row;
+  }
+  return previous;
+}
+
+function addTag(store, episode, tag) {
+  store.upsertBotMemory({ ...episode, tags: [...episode.tags, tag], revision: episode.revision + 1 });
+  verify(store.getBotMemoryRaw(episode.id, { botId: episode.botId })?.tags?.includes(tag));
+}
+
 // Called only by the direct, authenticated owner-chat path after PolicyGate.
 // The caller wraps this synchronous function in a single SQLite transaction.
 export function savedStatementCommand(prompt) {
@@ -88,7 +124,8 @@ export function savedStatementCommand(prompt) {
 
     const at = now.toISOString();
     const previous = action !== 'save' && findSavedStatement(memory, bot, route, slot, at);
-    if (action !== 'save' && !previous) return {
+    const earlier = action === 'edit' && !previous && priorEpisode(memory, bot, requester, local, slot, at);
+    if (action !== 'save' && !previous && !earlier) return {
       changed: false, text: ru ? 'Не удалось однозначно определить запись. Ничего не изменил.'
         : 'I could not identify a single saved entry. Nothing changed.',
     };
@@ -98,7 +135,7 @@ export function savedStatementCommand(prompt) {
         return { changed: false, text: ru ? 'Для этого предмета есть другое значение. Чтобы заменить его, начните с «Поправка».'
           : 'There is a different value for this item. Start with “Correction” to replace it.' };
       }
-      if (action === 'edit' && previous.edge.toEntityId === target) {
+      if (action === 'edit' && previous?.edge.toEntityId === target) {
         return { changed: false, text: ru ? 'Значение совпадает. Ничего не изменил.' : 'The value matches. Nothing changed.' };
       }
     } else if (fact) checkProfile(store, fact, bot.id);
@@ -110,7 +147,16 @@ export function savedStatementCommand(prompt) {
       && !memory.isHistorySuppressed(bot.id, runId));
     if (fact) {
       const current = verifiedFact(memory, requester, local, runId, episode.id, fact);
-      if (action === 'edit') {
+      if (earlier) {
+        addTag(store, earlier, 'superseded_observation');
+        addTag(store, episode, 'verified_correction');
+        retireMemory(store, { memories: [earlier], past: [{
+          bot_id: bot.id, episode_id: earlier.id, run_id: earlier.sourceRunId,
+        }] });
+        verify(memory.isHistorySuppressed(bot.id, earlier.sourceRunId) && !memory.isHistorySuppressed(bot.id, runId));
+        store.appendForensicEvent({ actor: 'user', botId: bot.id, eventType: 'life_graph.edge.supersede',
+          compartment: current.compartment, trustTier: current.trustTier, payload: { id: current.id, episodeId: earlier.id } });
+      } else if (action === 'edit') {
         verify(current.id !== previous.edge.id);
         retractEdges(store, [previous.edge], at, current, previous.sources);
         store.upsertEdge({ ...current, supersedesId: previous.edge.id, revision: current.revision + 1 });
