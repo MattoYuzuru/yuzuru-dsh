@@ -17,6 +17,10 @@ export function contextLimit(model) {
   const available = Number(model?.contextWindow);
   return Math.floor((Number.isFinite(available) && available > 0 ? available : 32768) * .92);
 }
+export function contextOverflow() {
+  return new PolicyDeniedError('Selected model context is too small for this request. Choose a larger model or shorten the attachment.',
+    { reason: 'context_limit' });
+}
 const ROOM = Object.freeze({ reflex: 2250, form: 480, cardReply: 160, calculation: 0, worker: 5200, lane: 0, synthesis: 0, verification: 0 });
 const wrapHistory = rows => rows.length
   ? '<conversation_history trust="untrusted_reference">\n' + rows.join('\n') + '\n</conversation_history>' : '';
@@ -71,15 +75,18 @@ function fitMemory(memory, room, historyFloor) {
 // Count separators after joining, not on both sides of a rounding boundary.
 // The role cap is an upper bound even when the provider has a very large window.
 export function assembleContext({
-  model, role = 'worker', system = '', request, required = [], history = [], memory = '', lesson = '',
+  model, role = 'worker', system = '', compactSystem, request, required = [], history = [], memory = '', lesson = '',
   reserve = 2048, images = 0,
 }) {
   const limit = contextLimit(model);
   reserve = responseLimit(model, reserve);
   const mandatory = [...required, request].filter(Boolean).join('\n\n');
   const overhead = images * 1536 + 96;
-  const available = (limit - reserve - overhead) * 3 - bytes(system + '\n' + mandatory);
-  if (available < 0) throw new PolicyDeniedError('Selected model context is too small for this request. Choose a larger model or shorten the attachment.');
+  const capacity = (limit - reserve - overhead) * 3 - bytes('\n' + mandatory);
+  const compact = Boolean(capacity < bytes(system) && compactSystem && bytes(compactSystem) < bytes(system));
+  if (compact) system = compactSystem;
+  const available = capacity - bytes(system);
+  if (available < 0) throw contextOverflow();
   let budget = Math.min((ROOM[role] ?? ROOM.worker) * 3, available);
   const rows = budget > 0 ? history.map(raw => escapeTags(compactSurfaceText(raw)).toWellFormed()) : [];
   // A routine recall or demonstration should never crowd out the last
@@ -104,7 +111,7 @@ export function assembleContext({
     turns.unshift(kept);
     left -= bytes(kept) + 1;
   }
-  const clipped = shortened || turns.length < history.length || memory !== saved.text || lesson !== example;
+  const clipped = compact || shortened || turns.length < history.length || memory !== saved.text || lesson !== example;
   // Retrieval and lessons depend on this question. Keep them behind the
   // chronological history so a different hit does not change the whole prefix.
   const userText = [wrapHistory(turns), saved.text, example, mandatory].filter(Boolean).join('\n\n');

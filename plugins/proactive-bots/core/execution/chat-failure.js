@@ -6,6 +6,7 @@ const messages = {
   timeout: ['Ответ не успел прийти. Попробуйте сократить запрос или сменить модель.', 'The response timed out. Try a shorter prompt or another model.'],
   rate_limit: ['Достигнут лимит провайдера. Подождите или смените модель.', 'Provider limit reached. Wait a little or switch models.'],
   budget: ['Для ответа не хватило бюджета. Проверьте раздел «Модели и расходы».', 'Insufficient budget for the reply. Check Models and costs.'],
+  context_limit: ['Запрос не помещается в контекст модели. Сократите текст или вложение либо выберите модель с большим окном.', 'The request exceeds the model’s context window. Shorten the message or attachment, or choose a model with a larger window.'],
   provider_auth: ['Провайдер отклонил запрос. Проверьте доступ к модели в Harness.', 'The provider refused this request. Check model access in Harness.'],
   provider_unavailable: ['Сервис модели временно недоступен. Повторите запрос позже или смените модель.', 'The model service is unavailable. Try again later or switch models.'],
   missing_model: ['Нет доступной модели. Проверьте выбор в разделе «Модели и расходы».', 'No model is available. Check the selection in Models and costs.'],
@@ -26,6 +27,7 @@ function classify(error) {
   if (hint.startsWith('A photo is unavailable')) return 'missing_image';
   if (hint.startsWith('Selected model cannot see images')) return 'vision_required';
   if (hint === 'execution_provider_unavailable') return 'missing_model';
+  if (error?.code === 'proactive_bots/policy_denied' && error.details?.reason === 'context_limit') return 'context_limit';
   if (error?.code === 'proactive_bots/policy_denied') return 'policy_denied';
   if (error?.code === 'proactive_bots/budget_exceeded') return 'budget';
   if (status === 429 || error?.code === 'proactive_bots/quota_exhausted' || /\b429\b|rate[_ -]limit|quota[_ -]exhausted/iu.test(hint)) return 'rate_limit';
