@@ -2200,11 +2200,19 @@
      * without ever launching a full-duplex Voice Call!
      */
     class ComposerDictationCapture {
-      constructor({ env = globalThis, maxSeconds = 90, onLevel = () => {}, onLimit = () => {} } = {}) {
+      constructor({ env = globalThis, maxSeconds = 90, onLevel = () => {}, onLimit = () => {}, onInterrupt = () => {} } = {}) {
         this.env = env;
         this.maxSeconds = Math.max(5, Number(maxSeconds) || 90);
         this.onLevel = onLevel;
         this.onLimit = onLimit;
+        this._interrupt = () => {
+          if (this._disposed) return;
+          void this.dispose();
+          onInterrupt();
+        };
+        this._contextChanged = () => {
+          if (this.context?.state && this.context.state !== 'running') this._interrupt();
+        };
         this.active = false;
         this._disposed = false;
         this._startToken = 0;
@@ -2222,8 +2230,12 @@
         }
         const token = ++this._startToken;
         this._disposed = false;
+        const deviceId = readCallMicrophone(this.env);
         const stream = await this.env.navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: {
+            channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          },
           video: false,
         });
         if (this._disposed || token !== this._startToken) {
@@ -2235,6 +2247,26 @@
         let ctx = null;
         try {
           this.stream = stream;
+          const track = this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
+          const actualId = track?.getSettings?.().deviceId;
+          if (!track || track.readyState === 'ended' || (deviceId && actualId && actualId !== deviceId)) {
+            throw Object.assign(new Error('Selected microphone unavailable'), { name:'NotFoundError' });
+          }
+          // A dictation is a single take. Never switch devices or upload a
+          // partial take automatically after an interruption.
+          track.addEventListener?.('ended', this._interrupt);
+          track.addEventListener?.('mute', this._interrupt);
+          if (deviceId) {
+            const media = this.env.navigator.mediaDevices;
+            this._checkDevice = async () => {
+              const devices = await listCallMicrophones(media);
+              if (this.track !== track || token !== this._startToken) return;
+              const currentId = track.getSettings?.().deviceId;
+              if ((currentId && currentId !== deviceId) ||
+                  (devices && !devices.inputs.some(input => input.id === deviceId))) this._interrupt();
+            };
+            media.addEventListener?.('devicechange', this._checkDevice);
+          }
           try { ctx = new AudioCtx({ sampleRate: 16000 }); } catch { ctx = new AudioCtx(); }
           this.context = ctx;
           this.rate = ctx.sampleRate || 16000;
@@ -2243,12 +2275,7 @@
             source = ctx.createMediaStreamSource(stream);
           } catch {
             await ctx.close?.().catch(() => {});
-            if (this._disposed || token !== this._startToken) {
-              for (const track of stream?.getTracks?.() ?? []) {
-                try { track.stop(); } catch {}
-              }
-              return false;
-            }
+            if (this._disposed || token !== this._startToken) return false;
             ctx = new AudioCtx();
             this.context = ctx;
             this.rate = ctx.sampleRate || 48000;
@@ -2309,24 +2336,20 @@
             node.connect(sink);
             this.processor = node;
           }
-          if (ctx.state === 'suspended') await ctx.resume?.().catch(() => {});
+          if (ctx.state === 'suspended' || ctx.state === 'interrupted') await ctx.resume?.().catch(() => {});
           if (this._disposed || token !== this._startToken) {
             await this.dispose();
+            return false;
+          }
+          ctx.addEventListener?.('statechange', this._contextChanged);
+          if (track.muted || track.readyState === 'ended' || (ctx.state && ctx.state !== 'running')) {
+            this._interrupt();
             return false;
           }
           this.active = true;
           return true;
         } catch (err) {
-          for (const track of stream?.getTracks?.() ?? []) {
-            try { track.stop(); } catch {}
-          }
-          this.stream = null;
-          this.source = null;
-          this.sink = null;
-          this.context = null;
-          if (ctx && ctx.state !== 'closed') {
-            await ctx.close?.().catch(() => {});
-          }
+          await this.dispose();
           throw err;
         }
       }
@@ -2354,6 +2377,14 @@
         this._startToken += 1;
         this._disposed = true;
         this.active = false;
+        this.track?.removeEventListener?.('ended', this._interrupt);
+        this.track?.removeEventListener?.('mute', this._interrupt);
+        this.track = null;
+        if (this._checkDevice) {
+          this.env.navigator.mediaDevices.removeEventListener?.('devicechange', this._checkDevice);
+          this._checkDevice = null;
+        }
+        this.context?.removeEventListener?.('statechange', this._contextChanged);
         this.chunks = [];
         this.totalSamples = 0;
         if (this.processor) {

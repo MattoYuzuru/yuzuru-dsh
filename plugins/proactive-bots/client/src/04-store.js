@@ -410,6 +410,7 @@
             available: false,
             hostAvailable: false,
             provider: 'none',
+            providerId: null,
             providerLabel: null,
             modelId: null,
             language: 'auto',
@@ -2490,7 +2491,8 @@
               dictation: {
                 available: Boolean(data.available || browserFallback),
                 hostAvailable: Boolean(data.available),
-                provider: data.available ? (data.provider || 'localVoice') : (browserFallback ? 'browser' : 'none'),
+                provider: data.available ? data.provider : (browserFallback ? 'browser' : 'none'),
+                providerId: data.providerId ?? null,
                 providerLabel: data.providerLabel ?? null,
                 modelId: data.modelId ?? null,
                 language: data.language ?? 'auto',
@@ -2500,7 +2502,9 @@
           }
           return data;
         } catch {
-          if (!this.disposed) {
+          // A transient probe failure must not switch a known host to the
+          // browser or take away the owner's retry button.
+          if (!this.disposed && !this.state.dictation?.hostAvailable) {
             this.setState(prev => ({
               ...prev,
               dictation: {
@@ -2508,6 +2512,9 @@
                 available: browserFallback,
                 hostAvailable: false,
                 provider: browserFallback ? 'browser' : 'none',
+                providerId: null,
+                providerLabel: null,
+                modelId: null,
                 browserFallback,
               },
             }));
@@ -2516,10 +2523,13 @@
         }
       }
 
-      async transcribeDictation({ audioBase64, language, previousText = '' } = {}) {
+      async transcribeDictation({ audioBase64, language, expectedProvider, expectedProviderId, previousText } = {}) {
         return this.api(API.DICTATION_TRANSCRIBE, {
           method: 'POST',
-          body: { audioBase64, language, previousText },
+          body: {
+            audioBase64, language, expectedProvider, expectedProviderId,
+            ...(expectedProvider === 'localVoice' && previousText ? { previousText } : {}),
+          },
         });
       }
 

@@ -6959,6 +6959,7 @@ window.__ModuleLoader__.load({
             available: false,
             hostAvailable: false,
             provider: 'none',
+            providerId: null,
             providerLabel: null,
             modelId: null,
             language: 'auto',
@@ -9039,7 +9040,8 @@ window.__ModuleLoader__.load({
               dictation: {
                 available: Boolean(data.available || browserFallback),
                 hostAvailable: Boolean(data.available),
-                provider: data.available ? (data.provider || 'localVoice') : (browserFallback ? 'browser' : 'none'),
+                provider: data.available ? data.provider : (browserFallback ? 'browser' : 'none'),
+                providerId: data.providerId ?? null,
                 providerLabel: data.providerLabel ?? null,
                 modelId: data.modelId ?? null,
                 language: data.language ?? 'auto',
@@ -9049,7 +9051,9 @@ window.__ModuleLoader__.load({
           }
           return data;
         } catch {
-          if (!this.disposed) {
+          // A transient probe failure must not switch a known host to the
+          // browser or take away the owner's retry button.
+          if (!this.disposed && !this.state.dictation?.hostAvailable) {
             this.setState(prev => ({
               ...prev,
               dictation: {
@@ -9057,6 +9061,9 @@ window.__ModuleLoader__.load({
                 available: browserFallback,
                 hostAvailable: false,
                 provider: browserFallback ? 'browser' : 'none',
+                providerId: null,
+                providerLabel: null,
+                modelId: null,
                 browserFallback,
               },
             }));
@@ -9065,10 +9072,13 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async transcribeDictation({ audioBase64, language, previousText = '' } = {}) {
+      async transcribeDictation({ audioBase64, language, expectedProvider, expectedProviderId, previousText } = {}) {
         return this.api(API.DICTATION_TRANSCRIBE, {
           method: 'POST',
-          body: { audioBase64, language, previousText },
+          body: {
+            audioBase64, language, expectedProvider, expectedProviderId,
+            ...(expectedProvider === 'localVoice' && previousText ? { previousText } : {}),
+          },
         });
       }
 
@@ -20882,6 +20892,31 @@ function DotsPerformanceSettings({ store, t }) {
       if (select) next.click();
     }
 
+    // Permission belongs to this window, never to the saved preferences.
+    const dictationPermissions = new Set();
+    const dictationIdle = { phase: 'idle' };
+    const callOwnsInput = call => call?.active && (!call.voiceInChat || call.changingChannel || call.handoffFailed);
+
+    function dictationRoute(status, t) {
+      if (status?.hostAvailable ?? status?.available) {
+        const { provider, providerId, providerLabel, modelId, language } = status;
+        if (!['localVoice', 'speechToText'].includes(provider) || !providerId) return null;
+        const local = provider === 'localVoice';
+        const label = [...new Set([providerLabel || providerId, modelId].filter(Boolean))].join(' · ');
+        return {
+          provider, providerId, language: language || detectLocaleLang(t), local,
+          label: local ? dotsText(t, 'Local · ', 'Локально · ') + label : label,
+          key: JSON.stringify([provider, providerId, providerLabel, modelId]),
+        };
+      }
+      if (typeof window === 'undefined' || isElectronEnv()) return null;
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      return Recognition ? {
+        provider: 'browser', Recognition, key: 'browser',
+        label: dotsText(t, 'Web Speech · browser default microphone', 'Web Speech · микрофон браузера по умолчанию'),
+      } : null;
+    }
+
     function BotChatCanvas({ bot, store, snap, t, alert = null }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
@@ -20908,7 +20943,7 @@ function DotsPerformanceSettings({ store, t }) {
       const [moreOpen, setMoreOpen] = useState(false);
       const [switcherOpen, setSwitcherOpen] = useState(false);
       const examplesRef = useRef(null);
-      const [dictState, setDictState] = useState({ phase: 'idle', seconds: 0, level: 0 });
+      const [dictState, setDictState] = useState(dictationIdle);
       const [selectionReply, setSelectionReply] = useState(null);
       const [highlightedMsgId, setHighlightedMsgId] = useState(null);
       const canvasRef = useRef(null);
@@ -20922,10 +20957,7 @@ function DotsPerformanceSettings({ store, t }) {
       const historyReader = useRef(null);
       const followsLatest = useRef(true);
       const [showLatest, setShowLatest] = useState(false);
-      const dictCaptureRef = useRef(null);
-      const dictRecognitionRef = useRef(null);
-      const dictTimerRef = useRef(null);
-      const stopDictationRef = useRef(null);
+      const dictSession = useRef(null);
       const dragDepthRef = useRef(0);
       const activeBotIdRef = useRef(bot.id);
       activeBotIdRef.current = bot.id;
@@ -21015,27 +21047,52 @@ function DotsPerformanceSettings({ store, t }) {
       const customDictationHook = typeof window !== 'undefined' && typeof window.__dshDotsDictationProvider === 'function'
         ? window.__dshDotsDictationProvider
         : null;
-      const electronMode = isElectronEnv();
-      const dictationAvailable = Boolean(
-        customDictationHook
-        || snap.dictation?.hostAvailable
-        || (!electronMode && snap.dictation?.available),
-      );
+      const localDictationOnly = practiceQuery !== null || Boolean(practice);
+      const useCustomDictation = customDictationHook && !localDictationOnly;
+      const dictationAvailable = !callOwnsInput(snap.call) && (dictState.phase !== 'idle' || customDictationHook ||
+        snap.dictation?.hostAvailable || (!isElectronEnv() && snap.dictation?.browserFallback));
+      const dictationHint = dictState.route || (!useCustomDictation && dictationRoute(snap.dictation, t));
+      const localRequired = dotsText(t, 'Practice needs local dictation. Enable a local speech model.',
+        'Для практики нужен голосовой ввод на устройстве. Включите локальную модель распознавания.');
+      const dictationAction = dictState.phase === 'recording' ? t('dictation.stop')
+        : dictState.phase === 'checking' || dictState.phase === 'consent' ? t('actions.cancel')
+        : dictState.phase === 'transcribing' ? t('dictation.transcribing') : t('dictation.start');
+      const dictationTitle = localDictationOnly && !dictationHint?.local ? localRequired
+        : dictationHint ? dictationAction + ' · ' + dictationHint.label : dictationAction;
 
-      // A late dictation must not write into a different conversation, even A → B → A.
-      const dictEpoch = useRef(0);
-      useEffect(() => {
-        setDictState({ phase: 'idle', seconds: 0, level: 0 });
+      // Each request, recorder and browser callback belongs to one take.
+      // Invalidate it before aborting: abort itself can deliver events.
+      const releaseDictation = () => {
+        const session = dictSession.current;
+        if (!session) return;
+        dictSession.current = null;
+        session.unsubscribe?.();
+        clearInterval(session.timer);
+        clearTimeout(session.timeout);
+        void session.capture?.dispose();
+        try { session.recognition?.abort(); } catch {}
+      };
+      const finishDictation = (session, error) => {
+        if (!session || session !== dictSession.current) return;
+        releaseDictation();
+        setDictState(dictationIdle);
+        if (error) store.showToast(error, 'error');
+      };
+      const cancelDictation = () => finishDictation(dictSession.current);
+      useDraftEffect(() => {
+        setDictState(dictationIdle);
+        globalThis.addEventListener?.('pagehide', cancelDictation);
         return () => {
-          dictEpoch.current++;
-          clearInterval(dictTimerRef.current);
-          const capture = dictCaptureRef.current;
-          const recognition = dictRecognitionRef.current;
-          dictCaptureRef.current = dictRecognitionRef.current = null;
-          void capture?.dispose?.();
-          try { recognition?.abort?.(); } catch {}
+          globalThis.removeEventListener?.('pagehide', cancelDictation);
+          releaseDictation();
         };
-      }, [bot.id]);
+      }, [bot.id, store]);
+      useDraftEffect(() => {
+        const session = dictSession.current;
+        if (!session || !localDictationOnly) return;
+        session.localOnly = true;
+        if (session.route && !session.route.local) finishDictation(session, localRequired);
+      }, [localDictationOnly]);
 
       // Auto-grow composer textarea cleanly up to 140px
       useEffect(() => {
@@ -21056,156 +21113,128 @@ function DotsPerformanceSettings({ store, t }) {
         setTimeout(() => inputRef.current?.focus?.(), 0);
       };
 
-      const cancelDictation = async () => {
-        dictEpoch.current++;
-        clearInterval(dictTimerRef.current);
-        dictTimerRef.current = null;
-        if (dictCaptureRef.current) {
-          const cap = dictCaptureRef.current;
-          dictCaptureRef.current = null;
-          await cap.dispose().catch(() => {});
+      const providerChanged = dotsText(t, 'Dictation provider changed. Please record again.',
+        'Сервис распознавания изменился. Запишите фразу заново.');
+      const interrupted = dotsText(t, 'Recording interrupted. Check the microphone and try again.',
+        'Запись прервалась. Проверьте микрофон и повторите попытку.');
+      const stopDictation = async session => {
+        if (session !== dictSession.current || !session.recording) return;
+        session.recording = false;
+        clearInterval(session.timer);
+        setDictState({ phase: 'transcribing', route: session.route });
+        if (session.recognition) {
+          // A final result can arrive between stop() and onend.
+          session.timeout = setTimeout(() => finishDictation(session, interrupted), 10000);
+          try { session.recognition.stop(); } catch { finishDictation(session, interrupted); }
+          return;
         }
-        if (dictRecognitionRef.current) {
-          try { dictRecognitionRef.current.abort(); } catch {}
-          dictRecognitionRef.current = null;
+        try {
+          const { audioBase64 } = await session.capture.stop();
+          if (session !== dictSession.current || !audioBase64) return;
+          const { provider, providerId, language, local } = session.route;
+          const result = await store.transcribeDictation({
+            audioBase64, language, expectedProvider: provider, expectedProviderId: providerId,
+            ...(local && !session.localOnly ? { previousText: promptTextRef.current.slice(-300) } : {}),
+          });
+          if (session === dictSession.current && result?.text) appendDictatedText(result.text);
+        } catch (error) {
+          finishDictation(session, error?.status === 409 ? providerChanged
+            : tpl(t('toast.error'), { msg: error?.message || String(error) }));
+        } finally {
+          finishDictation(session);
         }
-        setDictState({ phase: 'idle', seconds: 0, level: 0 });
       };
 
-      const toggleDictation = async () => {
-        const epoch = dictState.phase === 'idle' ? ++dictEpoch.current : dictEpoch.current;
-        const isCurrent = () => epoch === dictEpoch.current && activeBotIdRef.current === bot.id;
-        const contextText = practiceQuery === null ? promptText : '';
-        // Optional external pluggable dictation callback
-        if (customDictationHook) {
+      const startDictation = async (approved = null) => {
+        if (store.disposed || callOwnsInput(store.state.call)) return;
+        if (approved && dictSession.current?.awaitingConsent !== approved) return;
+        if (!approved && dictSession.current) return;
+        const session = dictSession.current ??= { localOnly: localDictationOnly };
+        // Stop synchronously before the call overlay can acquire a track,
+        // including a minimized DeepDive and a resume from chat handoff.
+        if (!approved) session.unsubscribe = store.subscribe(() => {
+          if (callOwnsInput(store.state.call)) finishDictation(session);
+        });
+        session.awaitingConsent = null;
+        const current = () => dictSession.current === session && activeBotIdRef.current === bot.id;
+        if (useCustomDictation && !approved) {
+          session.route = { provider: 'custom' };
+          setDictState({ phase: 'transcribing' });
           try {
-            setDictState({ phase: 'transcribing', seconds: 0, level: 0 });
-            const text = await customDictationHook({ botId: bot.id, currentText: contextText });
-            if (isCurrent()) appendDictatedText(text);
-          } catch (err) {
-            store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+            const text = await customDictationHook({ botId: bot.id, currentText: promptText });
+            if (current()) appendDictatedText(text);
+          } catch (error) {
+            finishDictation(session, tpl(t('toast.error'), { msg: error?.message || String(error) }));
           } finally {
-            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+            finishDictation(session);
           }
           return;
         }
 
-        // Stop active recording -> transcribe & insert into composer input!
-        if (dictState.phase === 'recording') {
-          clearInterval(dictTimerRef.current);
-          dictTimerRef.current = null;
-          if (dictRecognitionRef.current) {
-            try { dictRecognitionRef.current.stop(); } catch {}
-            dictRecognitionRef.current = null;
-            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
-            return;
-          }
-          const cap = dictCaptureRef.current;
-          dictCaptureRef.current = null;
-          if (!cap) {
-            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
-            return;
-          }
-          setDictState(prev => ({ ...prev, phase: 'transcribing', level: 0 }));
-          try {
-            const { audioBase64 } = await cap.stop();
-            if (isCurrent() && audioBase64) {
-              const res = await store.transcribeDictation({
-                audioBase64,
-                language: snap.dictation?.language || detectLocaleLang(t),
-                previousText: contextText.slice(-300),
-              });
-              if (isCurrent() && res?.text) appendDictatedText(res.text);
-            }
-          } catch (err) {
-            store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-          } finally {
-            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
-          }
+        setDictState({ phase: 'checking' });
+        // Refresh before opening the microphone, including after a consent
+        // prompt. Keep this exact provider and language until the POST.
+        const status = await store.loadDictationStatus().catch(() => null);
+        if (!current()) return;
+        if (!status && dictationHint?.provider !== 'browser') return finishDictation(session, t('dictation.unavailable'));
+        const route = dictationRoute(status, t);
+        if (session.localOnly && !route?.local) return finishDictation(session, localRequired);
+        if (!route) return finishDictation(session, t('dictation.unavailable'));
+        if (approved && route.key !== approved.key) return finishDictation(session, providerChanged);
+        session.route = route;
+        if (approved) dictationPermissions.add(route.key);
+        if (!route.local && !dictationPermissions.has(route.key)) {
+          session.awaitingConsent = route;
+          setDictState({ phase: 'consent', route });
           return;
         }
 
-        if (dictState.phase !== 'idle') return;
-
-        // Live re-probe host STT when initially unavailable (avoids stale false-negative!)
-        let hostReady = Boolean(store.state.dictation?.hostAvailable);
-        if (!hostReady) {
-          const refreshed = await store.loadDictationStatus().catch(() => null);
-          if (!isCurrent()) return;
-          hostReady = Boolean(refreshed?.available || store.state.dictation?.hostAvailable);
-        }
-
-        // Path 1: Host STT (`@local/dsh-voice-whisper` or any DSH `speechToText` plugin)
-        if (hostReady) {
-          try {
-            const cap = new ComposerDictationCapture({
-              onLevel: (lvl) => isCurrent() && setDictState(prev => (prev.phase === 'recording' ? { ...prev, level: lvl } : prev)),
-              onLimit: () => { if (isCurrent()) void stopDictationRef.current?.(); },
-            });
-            dictCaptureRef.current = cap;
-            await cap.start();
-            if (!isCurrent()) { await cap.dispose(); return; }
-            const startedAt = Date.now();
-            setDictState({ phase: 'recording', seconds: 0, level: 0 });
-            dictTimerRef.current = setInterval(() => {
-              setDictState(prev => (prev.phase === 'recording' ? { ...prev, seconds: Math.floor((Date.now() - startedAt) / 1000) } : prev));
-            }, 500);
-          } catch (err) {
-            if (!isCurrent()) return;
-            dictCaptureRef.current = null;
-            store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
-          }
-          return;
-        }
-
-        // Inside Electron, NEVER fall through to broken webkitSpeechRecognition!
-        if (isElectronEnv()) {
-          store.showToast(t('dictation.unavailable'), 'error');
-          return;
-        }
-
-        // Path 2: Plugin-agnostic browser SpeechRecognition fallback (web-only)
-        const Rec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
-        if (Rec) {
-          try {
-            const rec = new Rec();
+        try {
+          if (route.Recognition) {
+            const rec = session.recognition = new route.Recognition();
             rec.lang = detectLocaleLang(t) === 'ru' ? 'ru-RU' : 'en-US';
             rec.interimResults = false;
             rec.continuous = false;
-            dictRecognitionRef.current = rec;
-            const startedAt = Date.now();
-            setDictState({ phase: 'recording', seconds: 0, level: 0.3 });
-            dictTimerRef.current = setInterval(() => {
-              setDictState(prev => (prev.phase === 'recording' ? { ...prev, seconds: Math.floor((Date.now() - startedAt) / 1000) } : prev));
-            }, 500);
-            rec.onresult = (ev) => {
-              const transcript = Array.from(ev.results || []).map(r => r[0]?.transcript || '').join(' ').trim();
-              if (isCurrent() && transcript) appendDictatedText(transcript);
+            rec.onresult = event => {
+              if (!current()) return;
+              appendDictatedText(Array.from(event.results || []).map(r => r[0]?.transcript || '').join(' '));
             };
-            rec.onerror = () => {
-              if (!isCurrent()) return;
-              clearInterval(dictTimerRef.current);
-              dictRecognitionRef.current = null;
-              if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
-            };
-            rec.onend = () => {
-              if (!isCurrent()) return;
-              clearInterval(dictTimerRef.current);
-              dictRecognitionRef.current = null;
-              if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
-            };
+            rec.onerror = () => finishDictation(session, interrupted);
+            rec.onend = () => { session.recognition = null; finishDictation(session); };
             rec.start();
-          } catch {
-            if (isCurrent()) setDictState({ phase: 'idle', seconds: 0, level: 0 });
+          } else {
+            session.capture = new ComposerDictationCapture({
+              onLimit: () => void stopDictation(session),
+              onInterrupt: () => finishDictation(session, interrupted),
+            });
+            if ((await session.capture.start()) === false) return finishDictation(session, interrupted);
           }
-        } else {
-          store.showToast(t('dictation.unavailable'), 'error');
+          if (!current()) return;
+          session.recording = true;
+          const startedAt = Date.now();
+          setDictState({ phase: 'recording', route, seconds: 0 });
+          session.timer = setInterval(() => {
+            if (current() && session.recording) {
+              setDictState({ phase: 'recording', route, seconds: Math.floor((Date.now() - startedAt) / 1000) });
+            }
+          }, 1000);
+        } catch (error) {
+          const missing = ['NotFoundError', 'OverconstrainedError'].includes(error?.name);
+          const denied = ['NotAllowedError', 'SecurityError'].includes(error?.name);
+          finishDictation(session, missing ? dotsText(t,
+            'Microphone unavailable. Reconnect it or select another in voice settings.',
+            'Микрофон недоступен. Подключите его или выберите другой в настройках голоса.')
+            : denied ? dotsText(t, 'Allow microphone access and try again.',
+              'Разрешите доступ к микрофону и повторите попытку.') : interrupted);
         }
       };
 
-      // Always keep latest closure reference for ComposerDictationCapture onLimit!
-      stopDictationRef.current = toggleDictation;
+      const toggleDictation = () => {
+        const session = dictSession.current;
+        if (!session) return startDictation();
+        if (session.recording) return stopDictation(session);
+        if (dictState.phase !== 'transcribing') cancelDictation();
+      };
 
       const handleFilesSelected = files => store.queueAttachments(bot.id, files);
 
@@ -22143,15 +22172,32 @@ function DotsPerformanceSettings({ store, t }) {
                 })
               : null,
 
+            dictState.phase === 'consent' && h('div', {
+              className: 'dots-card', role: 'group', 'aria-label': t('dictation.start'),
+              style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+              onKeyDown: event => {
+                if (event.key === 'Escape') { event.preventDefault(); cancelDictation(); inputRef.current?.focus(); }
+              },
+            },
+              h('span', { className: 'dots-hint', role: 'status', style: { flex: '1 1 220px', overflowWrap: 'anywhere' } },
+                dictState.route.provider === 'browser' ? dotsText(t,
+                  'Web Speech uses the browser’s default microphone and may send audio to the cloud.',
+                  'Web Speech использует микрофон браузера по умолчанию и может отправлять звук в облако.')
+                  : dictState.route.label + dotsText(t, ' may send audio to the cloud.', ' может отправлять звук в облако.')),
+              h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
+                onClick: () => void startDictation(dictState.route) },
+                dotsText(t, 'Use in this window', 'Пользоваться в этом окне')),
+              h('button', { type: 'button', className: 'dots-btn dots-btn-sm', autoFocus: true,
+                onClick: () => { cancelDictation(); inputRef.current?.focus(); } }, t('actions.cancel'))),
             h('div', { className: `dots-composer-pill${dictState.phase === 'recording' ? ' is-recording' : ''}` },
               h('button', {
                 type: 'button', className: 'dots-bare-icon', title: t('composer.uploadFile'),
                 'aria-label': t('composer.uploadFile'), onClick: () => fileInputRef.current?.click?.(),
               }, h(SmallIcon, { kind: 'paperclip', size: 17 })),
 
-              typeof DotsDiveShare === 'function' && h(DotsDiveShare, {
+              dictState.phase === 'idle' && typeof DotsDiveShare === 'function' && h(DotsDiveShare, {
                 key: bot.id, store, snap, t, botId: bot.id,
-                onPractice:dictState.phase === 'idle' ? openPractice : null,
+                onPractice: openPractice,
                 onShare: (text, { shareId } = {}) => {
                   if (!shareId || isPaused || activeBotIdRef.current !== bot.id || !String(text || '').trim()) {
                     throw new Error(dotsText(t, 'Return to the active chat to share.', 'Вернитесь в активный чат, чтобы отправить фрагмент.'));
@@ -22219,13 +22265,15 @@ function DotsPerformanceSettings({ store, t }) {
                 ? h('button', {
                     type: 'button',
                     className: `dots-bare-icon${dictState.phase === 'recording' ? ' is-rec-active' : ''}`,
-                    disabled: dictState.phase === 'transcribing',
-                    title: dictState.phase === 'recording' ? t('dictation.stop') : t('dictation.start'),
-                    'aria-label': dictState.phase === 'recording' ? t('dictation.stop') : t('dictation.start'),
+                    disabled: dictState.phase === 'transcribing' || dictState.phase === 'consent',
+                    title: dictationTitle,
+                    'aria-label': dictationAction,
+                    'aria-description': dictationHint?.label,
                     onClick: () => void toggleDictation(),
                   }, dictState.phase === 'transcribing'
                     ? h('span', { className: 'dots-mini-spinner', 'aria-hidden': 'true' })
-                    : h(SmallIcon, { kind: dictState.phase === 'recording' ? 'check' : 'mic', size: 16 }))
+                    : h(SmallIcon, { kind: dictState.phase === 'recording' ? 'check' :
+                        dictState.phase === 'checking' ? 'close' : 'mic', size: 16 }))
                 : null,
 
               // Send AND subtle Stop button side-by-side when running so user is NEVER locked out!
@@ -26093,11 +26141,19 @@ function DotsPerformanceSettings({ store, t }) {
      * without ever launching a full-duplex Voice Call!
      */
     class ComposerDictationCapture {
-      constructor({ env = globalThis, maxSeconds = 90, onLevel = () => {}, onLimit = () => {} } = {}) {
+      constructor({ env = globalThis, maxSeconds = 90, onLevel = () => {}, onLimit = () => {}, onInterrupt = () => {} } = {}) {
         this.env = env;
         this.maxSeconds = Math.max(5, Number(maxSeconds) || 90);
         this.onLevel = onLevel;
         this.onLimit = onLimit;
+        this._interrupt = () => {
+          if (this._disposed) return;
+          void this.dispose();
+          onInterrupt();
+        };
+        this._contextChanged = () => {
+          if (this.context?.state && this.context.state !== 'running') this._interrupt();
+        };
         this.active = false;
         this._disposed = false;
         this._startToken = 0;
@@ -26115,8 +26171,12 @@ function DotsPerformanceSettings({ store, t }) {
         }
         const token = ++this._startToken;
         this._disposed = false;
+        const deviceId = readCallMicrophone(this.env);
         const stream = await this.env.navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: {
+            channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          },
           video: false,
         });
         if (this._disposed || token !== this._startToken) {
@@ -26128,6 +26188,26 @@ function DotsPerformanceSettings({ store, t }) {
         let ctx = null;
         try {
           this.stream = stream;
+          const track = this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
+          const actualId = track?.getSettings?.().deviceId;
+          if (!track || track.readyState === 'ended' || (deviceId && actualId && actualId !== deviceId)) {
+            throw Object.assign(new Error('Selected microphone unavailable'), { name:'NotFoundError' });
+          }
+          // A dictation is a single take. Never switch devices or upload a
+          // partial take automatically after an interruption.
+          track.addEventListener?.('ended', this._interrupt);
+          track.addEventListener?.('mute', this._interrupt);
+          if (deviceId) {
+            const media = this.env.navigator.mediaDevices;
+            this._checkDevice = async () => {
+              const devices = await listCallMicrophones(media);
+              if (this.track !== track || token !== this._startToken) return;
+              const currentId = track.getSettings?.().deviceId;
+              if ((currentId && currentId !== deviceId) ||
+                  (devices && !devices.inputs.some(input => input.id === deviceId))) this._interrupt();
+            };
+            media.addEventListener?.('devicechange', this._checkDevice);
+          }
           try { ctx = new AudioCtx({ sampleRate: 16000 }); } catch { ctx = new AudioCtx(); }
           this.context = ctx;
           this.rate = ctx.sampleRate || 16000;
@@ -26136,12 +26216,7 @@ function DotsPerformanceSettings({ store, t }) {
             source = ctx.createMediaStreamSource(stream);
           } catch {
             await ctx.close?.().catch(() => {});
-            if (this._disposed || token !== this._startToken) {
-              for (const track of stream?.getTracks?.() ?? []) {
-                try { track.stop(); } catch {}
-              }
-              return false;
-            }
+            if (this._disposed || token !== this._startToken) return false;
             ctx = new AudioCtx();
             this.context = ctx;
             this.rate = ctx.sampleRate || 48000;
@@ -26202,24 +26277,20 @@ function DotsPerformanceSettings({ store, t }) {
             node.connect(sink);
             this.processor = node;
           }
-          if (ctx.state === 'suspended') await ctx.resume?.().catch(() => {});
+          if (ctx.state === 'suspended' || ctx.state === 'interrupted') await ctx.resume?.().catch(() => {});
           if (this._disposed || token !== this._startToken) {
             await this.dispose();
+            return false;
+          }
+          ctx.addEventListener?.('statechange', this._contextChanged);
+          if (track.muted || track.readyState === 'ended' || (ctx.state && ctx.state !== 'running')) {
+            this._interrupt();
             return false;
           }
           this.active = true;
           return true;
         } catch (err) {
-          for (const track of stream?.getTracks?.() ?? []) {
-            try { track.stop(); } catch {}
-          }
-          this.stream = null;
-          this.source = null;
-          this.sink = null;
-          this.context = null;
-          if (ctx && ctx.state !== 'closed') {
-            await ctx.close?.().catch(() => {});
-          }
+          await this.dispose();
           throw err;
         }
       }
@@ -26247,6 +26318,14 @@ function DotsPerformanceSettings({ store, t }) {
         this._startToken += 1;
         this._disposed = true;
         this.active = false;
+        this.track?.removeEventListener?.('ended', this._interrupt);
+        this.track?.removeEventListener?.('mute', this._interrupt);
+        this.track = null;
+        if (this._checkDevice) {
+          this.env.navigator.mediaDevices.removeEventListener?.('devicechange', this._checkDevice);
+          this._checkDevice = null;
+        }
+        this.context?.removeEventListener?.('statechange', this._contextChanged);
         this.chunks = [];
         this.totalSamples = 0;
         if (this.processor) {

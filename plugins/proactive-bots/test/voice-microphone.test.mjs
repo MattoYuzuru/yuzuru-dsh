@@ -9,7 +9,7 @@ const source = (await Promise.all([
 ].map(file => readFile(new URL('../client/src/' + file, import.meta.url), 'utf8')))).join('\n');
 
 function loadClient(extras = {}) {
-  return runInNewContext(source + '\n({CallAudioPipeline, CallMicrophonePreference, CallInputSelect, CallVoicePicker, VoiceCallOverlay})', {
+  return runInNewContext(source + '\n({CallAudioPipeline, ComposerDictationCapture, CallMicrophonePreference, CallInputSelect, CallVoicePicker, VoiceCallOverlay})', {
     Float32Array, Uint8Array, DataView, Buffer,
     dotsText: (t, en, ru) => t.lang === 'ru' ? ru : en,
     h: (type, props, ...children) => ({ type, props, children }),
@@ -19,7 +19,7 @@ function loadClient(extras = {}) {
   });
 }
 
-const { CallAudioPipeline } = loadClient();
+const { CallAudioPipeline, ComposerDictationCapture } = loadClient();
 const input = (deviceId, label = deviceId) => ({ kind: 'audioinput', deviceId, label });
 const speech = () => new Float32Array(512).fill(0.25);
 const streamFor = id => {
@@ -64,6 +64,53 @@ function microphoneFixture() {
   });
   return { env, streams, requests, states, chunks, storage, contexts, media, make };
 }
+
+test('composer dictation uses the saved headset, drops interrupted takes and waits for an explicit restart', async () => {
+  const { env, requests, storage, media, streams, contexts } = microphoneFixture();
+  storage.set('dots.call.microphone.v1', 'headset');
+  let interruptions = 0;
+  for (const reason of ['ended', 'mute', 'devicechange']) {
+    const take = new ComposerDictationCapture({ env, onInterrupt: () => interruptions++ });
+    assert.equal(await take.start(), true);
+    assert.equal(requests.at(-1).audio.deviceId.exact, 'headset');
+    const track = streams.at(-1).track;
+    for (let n = 0; n < 6; n++) take.processor.onaudioprocess({ inputBuffer: { getChannelData: speech } });
+    assert.ok(take.totalSamples >= 1600);
+    if (reason === 'devicechange') {
+      media.inventory = [input('built-in')];
+      media.dispatchEvent(new Event('devicechange'));
+      await tick();
+    } else track.dispatchEvent(new Event(reason));
+    assert.equal(take.active, false);
+    assert.equal((await take.stop()).audioBase64, '');
+    assert.equal(track.stopped, 1);
+    assert.equal(contexts.at(-1).state, 'closed');
+    track.dispatchEvent(new Event('ended'));
+    media.dispatchEvent(new Event('devicechange'));
+  }
+  await tick();
+  assert.equal(interruptions, 3);
+  assert.equal(requests.length, 3);
+  assert.deepEqual([...storage.values()], ['headset']);
+});
+
+test('composer rejects device substitution and keeps permission and device failures local', async () => {
+  const { env, storage, media } = microphoneFixture();
+  storage.set('dots.call.microphone.v1', 'headset');
+  const stream = streamFor('built-in');
+  media.getUserMedia = async () => stream;
+  await assert.rejects(new ComposerDictationCapture({ env }).start(), { name:'NotFoundError' });
+  assert.equal(stream.track.stopped, 1);
+  let requests = 0;
+  media.getUserMedia = async ({ audio }) => {
+    assert.equal(audio.deviceId.exact, 'headset');
+    requests++;
+    throw Object.assign(new Error('missing'), { name:'OverconstrainedError' });
+  };
+  await assert.rejects(new ComposerDictationCapture({ env }).start(), { name:'OverconstrainedError' });
+  assert.equal(requests, 1);
+  assert.deepEqual([...storage.values()], ['headset']);
+});
 
 test('live input selection stays local, reuses playing context, and persists only the explicit device ID', async () => {
   const { make, requests, contexts, streams, storage, media, states, env } = microphoneFixture();

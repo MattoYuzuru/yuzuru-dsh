@@ -1067,10 +1067,11 @@ test('Regression v3: Full Markdown + GFM Tables, DSH Send Button CSS, Agnostic D
     fetchImpl: async (url, init) => {
       fetched.push({ url, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null });
       if (url.includes('/dictation/status')) {
-        return { ok: true, status: 200, json: async () => ({ ok: true, available: true, provider: 'voice-whisper', modelId: 'gigaam-dev' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, available: true, provider: 'localVoice',
+          providerId: '@local/dsh-voice-whisper', providerLabel: '@local/dsh-voice-whisper', modelId: 'gigaam-dev' }) };
       }
       if (url.includes('/dictation/transcribe')) {
-        return { ok: true, status: 200, json: async () => ({ ok: true, text: 'Надиктовано в чат', provider: 'voice-whisper' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, text: 'Надиктовано в чат', provider: 'localVoice' }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
     },
@@ -1090,8 +1091,14 @@ test('Regression v3: Full Markdown + GFM Tables, DSH Send Button CSS, Agnostic D
   // 5. Agnostic composer dictation calls /dictation/* and NEVER starts a voice call
   await store.loadDictationStatus();
   assert.equal(store.state.dictation.available, true);
-  const dictRes = await store.transcribeDictation({ audioBase64: 'UklGRg==', language: 'ru' });
+  assert.equal(store.state.dictation.providerId, '@local/dsh-voice-whisper');
+  const body = { audioBase64: 'UklGRg==', language: 'ru', previousText:'Draft',
+    expectedProvider: 'localVoice', expectedProviderId: '@local/dsh-voice-whisper' };
+  const dictRes = await store.transcribeDictation(body);
+  assert.deepEqual(fetched.at(-1).body, body);
   assert.equal(dictRes.text, 'Надиктовано в чат');
+  await store.transcribeDictation({ ...body, expectedProvider:'speechToText', expectedProviderId:'service' });
+  assert.equal(Object.hasOwn(fetched.at(-1).body, 'previousText'), false);
   assert.equal(fetched.some(f => f.url.includes('/call/start')), false);
   store.dispose();
 });
