@@ -48,3 +48,23 @@ test('No automatic replay of ambiguous sends. Repeated edits respect cancellatio
   await assert.rejects(stopping.send(lost, { ...opts, messageId: 1 }), { name: 'AbortError' })
   assert.equal(calls, 1)
 })
+
+test('Cooldown survives a cold start, including rate limits during media download', async () => {
+  let now = 55, until = 0
+  const monitor = deliveryMonitor(null, { clock: () => now, onLimit: date => { until = date } })
+  monitor.limit(failure('rate', 76))
+  assert.equal(until, 76055)
+  now += 10_000
+  const delays = []
+  const restarted = deliveryMonitor(null, {
+    clock: () => now, limitedUntil: until,
+    delay: async ms => { now += ms; delays.push(ms) },
+  })
+  const signal = new AbortController().signal
+  await assert.rejects(restarted.send(() => assert.fail('avoid progress during cooldown'), {
+    signal, messageId: 7, mode: 'pulse',
+  }), { code: 'rate' })
+  await restarted.send(() => ({ message_id: 7 }), { signal, messageId: 7, mode: 'finish' })
+  assert.deepEqual(delays, [66_000])
+  assert.equal(deliveryMonitor(null, { limitedUntil: Number.MAX_SAFE_INTEGER }).wait(), 0)
+})

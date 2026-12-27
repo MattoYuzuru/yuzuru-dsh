@@ -252,7 +252,9 @@ test('only private media is fetched; select bounded photo size, check paths, tra
   api.files.set('escape', { path: '../outside', bytes: Buffer.from('OggS') });
   api.queue.push(make(undefined, { from: { id: 12, is_bot: false }, voice: { file_id: 'audio', duration: 1 } }));
   for (const contents of [
-    { photo: [{ file_id: 'large', file_size: 5000000, width: 999, height: 999 }, { file_id: 'photo', width: 400, height: 400 }], caption: 'опиши' },
+    { photo: [{ file_id: 'large', file_size: 5000000, width: 999, height: 999 },
+      { file_id: 'oversized', width: 8192, height: 8192 }, { width: 600, height: 600 },
+      { file_id: 'thumbnail', width: 100, height: 100 }, { file_id: 'photo', width: 400, height: 400 }], caption: 'опиши' },
     { voice: { file_id: 'audio', duration: 1 } },
     { video_note: { file_id: 'video', duration: 6 } },
   ]) {
@@ -262,6 +264,12 @@ test('only private media is fetched; select bounded photo size, check paths, tra
   }
   for (const voice of [{ file_id: 'escape', duration: 1 }, { file_id: 'audio', duration: 181 }, { file_id: 'audio', file_size: 13000000, duration: 1 }]) {
     await next(make(undefined, { voice }), /12 МБ/);
+    await until(async () => !(await get()).running);
+  }
+  for (const invalid of [{ voice: { file_id: 'audio', duration: '5' } },
+    { video_note: { file_id: 'video', duration: 2 }, photo: [{ file_id: 'photo' }] },
+    { photo: { file_id: 'photo' } }, { photo: [{ file_id: 'photo', file_size: -1 }] }]) {
+    await next(make(undefined, invalid), /12 МБ/);
     await until(async () => !(await get()).running);
   }
   assert.deepEqual(received.map(r => [r.media.kind, r.media.mime, r.text]), [
@@ -686,7 +694,7 @@ test('Slow progress and interrupted media download do not repeat or suppress an 
 
 test('A single poller recovers after a stuck response body, and a real 409 remains terminal', async t => {
   const events = [];
-  let hang = true, transportSignal;
+  let hang = true, transportSignal, released = false;
   const { api, make, connect, next, get } = await fixture(t, {
     requestTimeoutMs: 250,
     onDelivery: row => events.push(row),
@@ -694,13 +702,17 @@ test('A single poller recovers after a stuck response body, and a real 409 remai
       if (path === '/getUpdates' && hang) {
         hang = false;
         transportSignal = init.signal;
-        return new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([91])); } }));
+        return new Response(new ReadableStream({
+          start(c) { c.enqueue(new Uint8Array([91])); },
+          cancel() { released = true; },
+        }));
       }
     },
   });
   await connect();
   await until(() => events.some(r => r.stage === 'poll' && r.code === 'timeout'));
   assert.ok(transportSignal.aborted);
+  assert.ok(released);
   await next(make('/start'), /Напишите вопрос/);
   assert.ok(events.some(r => r.stage === 'poll' && r.outcome === 'resumed'));
   api.code = { method: 'getUpdates', status: 409 };
@@ -710,4 +722,93 @@ test('A single poller recovers after a stuck response body, and a real 409 remai
   const count = api.log.length;
   await sleep(200);
   assert.equal(api.log.length, count);
+});
+
+test('A stalled callback toast cannot delay Stop or reissue a paid answer under Telegram backpressure', async t => {
+  let attempts = 0, calls = 0, ack;
+  const { api, connect, next, get, make, click } = await fixture(t, {
+    adapter: adapter(async () => { calls++; return { text: 'Нельзя повторять ответ' }; }),
+    respond({ method, data, res }) {
+      if (method === 'answerCallbackQuery') { ack = res; return true; }
+      if (method === 'editMessageText' && data.text.includes('Нельзя повторять')) {
+        attempts++;
+        res.writeHead(429).end(JSON.stringify({ error_code: 429, parameters: { retry_after: 1 } }));
+        return true;
+      }
+    },
+  });
+  await connect();
+  const progress = await next(make('Вопрос'), /Готовлю ответ/);
+  await until(async () => (await get()).delivery.waitMs > 0);
+  const stopped = await next(click(progress, 'Остановить'), /Ответ остановлен/);
+  assert.equal(stopped.message_id, progress.message_id);
+  assert.ok(ack && !ack.destroyed);
+  ack.end(JSON.stringify({ ok: true, result: true }));
+  assert.equal((await get()).running, false);
+  assert.equal(attempts, 1);
+  assert.equal(calls, 1);
+  assert.ok(!api.out.some(m => m.text.includes('Нельзя повторять')));
+  await next(make('/model'), /Модель ответа/);
+});
+
+test('A rate-limited video note download respects the delay and reports separate speech, frame and model work', async t => {
+  const events = [], starts = [];
+  let runs = 0;
+  const { api, connect, make, next, get } = await fixture(t, {
+    onDelivery: row => events.push(row),
+    adapter: adapter(async ({ media, onStage }) => {
+      runs++;
+      assert.equal(media.kind, 'video_note');
+      onStage('frames');
+      onStage('prepared');
+      return { text: 'В кадре есть окно', transcript: 'Что рядом?' };
+    }),
+    respond({ method, res }) {
+      if (method !== 'getFile') return;
+      starts.push(Date.now());
+      if (starts.length === 1) {
+        res.writeHead(429).end(JSON.stringify({ error_code: 429, parameters: { retry_after: 1 } }));
+        return true;
+      }
+    },
+  });
+  await connect();
+  api.files.set('v', { path: 'video_notes/one.mp4', bytes: Buffer.from('0000ftypmp4') });
+  await next(make(undefined, { video_note: { file_id: 'v', duration: 1 } }), /В кадре есть окно/);
+  await until(async () => !(await get()).running);
+  assert.equal(starts.length, 2);
+  assert.ok(starts[1] - starts[0] >= 980);
+  assert.equal(runs, 1);
+  assert.deepEqual(events.filter(e => e.outcome === 'complete').map(e => e.stage), ['prepare', 'download', 'speech', 'frames', 'model']);
+  assert.ok(events.some(e => e.stage === 'download' && e.code === 'rate'));
+});
+
+test('Stop during a blocked final edit survives a restart and repairs only the cancelled status after retry_after', async t => {
+  let blockedAt, edits = 0, calls = 0;
+  const { api, connect, next, get, make, restart } = await fixture(t, {
+    adapter: adapter(async () => { calls++; return { text: 'Невручённый ответ' }; }),
+    respond({ method, data, res }) {
+      if (method === 'editMessageText' && data.text.includes('Невручённый')) {
+        edits++;
+        blockedAt = Date.now();
+        res.writeHead(429).end(JSON.stringify({ error_code: 429, parameters: { retry_after: 2 } }));
+        return true;
+      }
+    },
+  });
+  await connect();
+  const original = await next(make('Вопрос'), /Готовлю ответ/);
+  await until(async () => (await get()).delivery.waitMs > 0);
+  api.queue.push(make('/stop'));
+  await until(async () => (await get()).delivery.last?.code === 'cancelled');
+  await restart();
+  const reconnected = await until(async () => { const s = await get(); return s.connected && s; });
+  assert.ok(reconnected.delivery.waitMs > 0);
+  const repaired = await until(() => api.out.find(m => m.text.includes('Запрос отменён')));
+  assert.ok(Date.now() - blockedAt >= 1980);
+  assert.equal(repaired.message_id, original.message_id);
+  assert.ok(!api.out.some(m => m.text.includes('Невручённый')));
+  assert.equal(calls, 1);
+  assert.equal(edits, 1);
+  await until(async () => !(await get()).delivery.unresolved);
 });

@@ -264,12 +264,14 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
           bypass ||= shouldBypassMemory(speech) || shouldBypassMemory(spoken)
           skip ||= bypass || shouldSkipMemory(speech) || shouldSkipMemory(spoken)
           transcript = limit(clean(speech), 12000)
-          onStage?.('prepared')
         }
         authorize()
         let frames = [], mediaNote
-        if (media?.kind === 'video_note' && options.videoFrames === true) {
-          if (route.vision === true) {
+        if (media?.kind === 'video_note') {
+          if (options.videoFrames !== true) mediaNote = 'Использована только расшифровка. Анализ кадров выключен.'
+          else if (route.vision !== true) mediaNote = 'Использована только расшифровка. Для кадров выберите модель с поддержкой изображений в /model.'
+          else {
+            onStage?.('frames')
             await onProgress?.('Подготавливаю кадры…')
             try {
               const samples = await extractFrames({
@@ -278,10 +280,11 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
               })
               frames = samples.map(bytes => ({ mime: 'image/jpeg', bytes }))
             } catch { authorize() }
+            mediaNote = frames.length ? 'Кадров из кружка · ' + frames.length
+              : 'Кадры недоступны. Использована только расшифровка.'
           }
-          mediaNote = frames.length ? 'Кадров из кружка: ' + frames.length
-            : 'Кадры недоступны. Использована только расшифровка.'
         }
+        if (media && !photo) onStage?.('prepared')
         authorize()
         const prompt = [clean(text).trim(), transcript].filter(Boolean).join('\n\n')
           || (photo ? 'Опиши фотографию.' : '')

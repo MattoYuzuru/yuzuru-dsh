@@ -117,11 +117,16 @@ test('Cloud video notes send WAV only to ASR and opt-in bounded JPEGs only to vi
     '-c:v', 'mpeg4', '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
   ], { env: {}, timeout: 15000, maxBuffer: 8 * 1024 * 1024 })
   const media = { kind: 'video_note', bytes, duration: 1, mime: 'video/mp4' }
-  await adapter.ask({ ...turn, media })
+  const stages = []
+  const onStage = name => stages.push(name)
+  const plain = await adapter.ask({ ...turn, media, onStage })
+  assert.match(plain.mediaNote, /Анализ кадров выключен/)
+  assert.deepEqual(stages.splice(0), ['prepared'])
   assert.equal(requests[0].body.get('file').type, 'audio/wav')
   assert.equal(typeof requests[1].body.messages.at(-1).content, 'string')
   config.telegramRemote.videoFrames = true
-  const result = await adapter.ask({ ...turn, media })
+  const result = await adapter.ask({ ...turn, media, onStage })
+  assert.deepEqual(stages.splice(0), ['frames', 'prepared'])
   assert.match(result.mediaNote, /2/)
   const images = requests[3].body.messages.at(-1).content.slice(1)
   assert.equal(images.length, 2)
@@ -130,8 +135,10 @@ test('Cloud video notes send WAV only to ASR and opt-in bounded JPEGs only to vi
     assert.match(image.image_url.url, /^data:image\/jpeg;base64,/)
     assert.ok(image.image_url.url.length < 720000)
   }
-  const pro = await adapter.ask({ ...turn, media, modelId: 'pro' })
+  const pro = await adapter.ask({ ...turn, media, modelId: 'pro', onStage })
+  assert.deepEqual(stages, ['prepared'])
   assert.match(pro.mediaNote, /только расшифровка/)
+  assert.match(pro.mediaNote, /\/model/)
   assert.equal(typeof requests[5].body.messages.at(-1).content, 'string')
 })
 

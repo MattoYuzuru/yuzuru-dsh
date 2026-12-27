@@ -12,19 +12,32 @@ export function validUserId(value) {
   return /^[1-9]\d{0,15}$/.test(String(value)) && Number.isSafeInteger(Number(value));
 }
 
-async function boundedBody(response, limit) {
+async function boundedBody(response, limit, signal) {
   if (Number(response.headers.get('content-length')) > limit) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => {});
     throw failure('media');
   }
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
   const chunks = [];
   let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.length;
-    if (length > limit) throw failure('media');
-    chunks.push(chunk);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, length);
+      length += value.length;
+      if (length > limit) {
+        cancel();
+        throw failure('media');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
-  return Buffer.concat(chunks, length);
 }
 
 export class BotApi {
@@ -68,7 +81,7 @@ export class BotApi {
         cache: 'no-store',
       })]);
       guard.throwIfAborted();
-      const bytes = await Promise.race([end.promise, boundedBody(response, limit)]);
+      const bytes = await Promise.race([end.promise, boundedBody(response, limit, guard)]);
       guard.throwIfAborted();
       if (params === null && response.ok) return bytes;
       let json;
@@ -100,19 +113,26 @@ export class BotApi {
 
   async media(message, signal) {
     const photos = Array.isArray(message.photo) ? message.photo : [];
-    const kind = photos.length ? 'photo' : message.voice ? 'voice' : message.video_note ? 'video_note' : '';
-    if (!kind) return null;
+    const kinds = ['photo', 'voice', 'video_note'].filter(key => message[key]);
+    if (!kinds.length) return null;
+    if (kinds.length !== 1) throw failure('media');
+    const [kind] = kinds;
     const limit = kind === 'photo' ? maxPhoto : maxMedia;
+    const fits = size => size === undefined || (Number.isSafeInteger(size) && size > 0 && size <= limit);
+    const valid = file => typeof file?.file_id === 'string' && file.file_id.length > 0 &&
+      file.file_id.length <= 512 && fits(file.file_size);
+    const dimension = n => Number.isSafeInteger(n) && n > 0 && n <= 16_384;
+    const area = p => p.width === undefined && p.height === undefined ? 0
+      : dimension(p.width) && dimension(p.height) && p.width * p.height <= 32_000_000 ? p.width * p.height : -1;
     const file = kind === 'photo'
-      ? photos.filter(p => p && !(p.file_size > limit)).sort((a, b) => b.width * b.height - a.width * a.height)[0]
+      ? photos.filter(p => valid(p) && area(p) >= 0).sort((a, b) => area(b) - area(a))[0]
       : message[kind];
-    const duration = kind === 'photo' ? 0 : Number(file?.duration);
-    if (!file || typeof file.file_id !== 'string' || !file.file_id || file.file_size > limit
-      || !Number.isFinite(duration) || duration < 0 || duration > 180) throw failure('media');
+    const duration = kind === 'photo' ? 0 : file?.duration;
+    if (!valid(file) || !Number.isSafeInteger(duration) || duration < 0 || duration > 180) throw failure('media');
     const info = await this.call('getFile', { file_id: file.file_id }, signal);
     const path = info?.file_path;
     if (typeof path !== 'string' || !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+$/.test(path)
-      || info.file_size > limit || path.length > 255) throw failure('media');
+      || !fits(info.file_size) || path.length > 255) throw failure('media');
     const bytes = await this.#request('/file/bot' + this.#token + '/' + path, null, signal, limit, 25_000);
     const supported = kind === 'photo' ? bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
       : kind === 'voice' ? bytes.toString('ascii', 0, 4) === 'OggS'

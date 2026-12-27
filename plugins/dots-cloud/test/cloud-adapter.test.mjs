@@ -126,7 +126,9 @@ test('Remote media only forwards files to opted-in endpoints, stores text, and b
   assert.match(calls[0].body, /OggS-fake-audio/)
   assert.equal(calls[1].body.messages.at(-1).content, result.transcript)
   assert.equal(app.llmClient.spentCashTodayUsd, 0.012)
-  await adapter.ask({ ...turn, media: { ...audio, kind: 'video_note', mime: 'video/mp4', bytes: Buffer.from('test-video') } })
+  const note = await adapter.ask({ ...turn, media: { ...audio, kind: 'video_note', mime: 'video/mp4', bytes: Buffer.from('test-video') } })
+  assert.match(note.mediaNote, /Анализ кадров выключен/)
+  assert.equal(typeof calls[3].body.messages.at(-1).content, 'string')
   assert.match(calls[2].body, /filename="video.mp4"/)
   await adapter.ask({ ...turn, media: photo })
   const image = calls[4].body.messages.at(-1).content

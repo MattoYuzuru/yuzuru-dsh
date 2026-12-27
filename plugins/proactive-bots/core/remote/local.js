@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { localCarry } from './carry-local.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { isConversationTurn } from '../execution/chat-progress.js';
 import { applyFleetLimits } from '../execution/model-router.js';
 import { canReuseChatMessage, normalizeChatPrompt } from '../shared/chat-reply.js';
@@ -203,7 +204,6 @@ export function createLocalAdapter(services, overrides = {}) {
           await progress(photo ? 'Подготавливаю фото…' : 'Распознаю речь…');
           const prepared = await prepareMedia(services, media, bot.id, signal);
           signal.throwIfAborted();
-          options.onStage?.('prepared');
           attachments = prepared.attachments ?? [];
           transcript = prepared.transcript && clean(prepared.transcript);
           if (media.kind === 'video_note') {
@@ -212,6 +212,7 @@ export function createLocalAdapter(services, overrides = {}) {
             if (!enabled) mediaNote = 'Только звук. Анализ кадров выключен.';
             else if (!framePin) mediaNote = 'Кадры пропущены. Выберите модель с поддержкой изображений в /model.';
             else {
+              options.onStage?.('frames');
               await progress('Подготавливаю кадры…');
               try {
                 attachments = await videoAttachments(services, media, bot.id, signal, prepared.duration);
@@ -244,8 +245,8 @@ export function createLocalAdapter(services, overrides = {}) {
             if (deadline.aborted) throw new LocalFailure('web');
             throw error;
           } finally { stop?.(); }
-          options.onStage?.('prepared');
         }
+        if (web || media) options.onStage?.('prepared');
         await progress('Готовлю ответ…');
         signal.throwIfAborted();
         // Progress and STT may both wait on I/O. Recheck the bot before invoking
@@ -291,7 +292,10 @@ export function createLocalAdapter(services, overrides = {}) {
           if (!answer) throw new LocalFailure('web');
           return { text: answer, sources: collected.sources };
         }
-        return { text: clean(reply.text), ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}) };
+        const noRestore = shouldSkipMemory(text) || shouldSkipMemory(transcript) ||
+          shouldSkipMemory(transcript?.replaceAll('\u0301', '').replace(/[.,!?…:;—–]+/gu, ' '));
+        return { text: clean(reply.text), ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}),
+          ...(noRestore && { noRestore: true }) };
       });
     } catch (error) {
       if (killSwitch?.isBotPaused?.(job.botId) || error?.code === 'proactive_bots/kill_switch') throw new LocalFailure('paused');
