@@ -71,6 +71,33 @@ async function setup(t, respond, timeout = 500) {
     writing: () => events.filter(e => e.type === 'bot/activity' && e.payload.stage === 'writing') };
 }
 
+test('known worker tasks receive a local acknowledgement without a paid routing call', async t => {
+  const f = await setup(t, async function* () { yield delta(header + 'Discarded draft'); });
+  for (const prompt of [
+    'Export failed and printing was skipped. Which check should I repeat first?',
+    'Какие есть способы ускорить код?',
+    'Compare the two options, a direct route and a transfer, without parallel workers.',
+  ]) {
+    const start = f.calls.length;
+    const response = await f.ask(prompt);
+    assert.equal(response.chatMessage.text, 'Готовый ответ');
+    assert.deepEqual(f.calls.slice(start).map(c => c.reflex), [false], prompt);
+    const ack = (await f.messages()).find(m => m.runId === response.run.id && m.metadata?.beat === 'ack');
+    assert.equal(ack?.metadata.route, 'local');
+    assert.doesNotMatch(ack.text, /Discarded/);
+  }
+});
+
+test('open-ended research can still ask the planner and ordinary messages keep the fast route', async t => {
+  const f = await setup(t, async function* () { yield delta(header + 'Быстро'); });
+  const first = await f.ask('Compare the technical architecture of two distributed queues in detail.');
+  assert.equal(first.chatMessage.text, 'Готовый ответ');
+  assert.deepEqual(f.calls.map(c => c.reflex), [true, false]);
+  const second = await f.ask('Как сказать «привет» по-итальянски?');
+  assert.equal(second.chatMessage.text, 'Быстро');
+  assert.deepEqual(f.calls.map(c => c.reflex), [true, false, true]);
+});
+
 test('split direct header, active stream beyond the cutoff, one reply and one model bill', async t => {
   const f = await setup(t, async function* () {
     yield delta('{"mo');

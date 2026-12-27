@@ -64,6 +64,12 @@ const PLUGIN_ROOT_DIR = path.resolve(fileURLToPath(new URL('../..', import.meta.
 
 const CHAT_NEEDS_DEEP_RE = /(?:телеграм|telegram|тг|напиши\s+(?:другу|в\s+|сообщение)|отправь|сесси[ийяю]|посмотри|проверь|найди|поищи|загляни|исследуй|проанализируй|сравни|таблиц|архитектур|бенчмарк|создай\s+(?:\S+\s+){0,2}бот|настрой|переключи|смени\s+модел|почини|исправь|код|файл|репо|гитхаб|github|siyuan|сиян|docker|k8s|kubernetes|unidraw|figma|браузер|сайт|интернет|что\s+ты\s+умеешь|как\s+устроен|память|dendrem|life\s+graph|авторизац|парол|вуз|оценк|дедлайн|lms|погод|новост|бирж|акци|рынок|напомни|напоминалк|вчера|разговор|рисерч|исследован|фич|проект|таймер|check|search|find|inspect|session|create\s+(?:\S+\s+){0,2}bot|compare|table|benchmark|code|file|fix|repair|switch\s+model|what\s+can\s+you\s+do|memory|weather|stock|market|remind|yesterday|grade|university|deadline|timer|research|architecture)/iu;
 
+// The same predicate governs the fast model's output contract and admission.
+// A forced worker may ask for a parallel plan, but cannot reuse a direct draft.
+function requiresChatWorker(prompt, hasAttachments) {
+  return hasAttachments || wantsRawJson(prompt) || CHAT_NEEDS_DEEP_RE.test(String(prompt ?? ''));
+}
+
 const CHAT_MULTI_LANE_RE = /(?:в\s+(?:несколько|2|3|4|два|три|четыре)\s+поток|параллельн\p{L}*\s+(?:рисерч|исследован|поток|ветк)|мульти[- ]?(?:лейн|поточ)|multi[- ]?lane|parallel\s+(?:research|streams|tracks)|(?:архитектур|architecture).{20,}|(?:сравни|compare|исследуй|рисерч|исследован|research|аудит|audit).{25,})/iu;
 
 function awaitWithSignal(promise, signal) {
@@ -1143,7 +1149,7 @@ export class BotRunner {
     const bypassMemory = shouldBypassMemory(prompt);
     const isRu = /[А-Яа-яЁё]/u.test(String(prompt ?? ''));
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
-    const forceDeep = hasAttachments || wantsRawJson(prompt) || CHAT_NEEDS_DEEP_RE.test(String(prompt ?? ''));
+    const forceDeep = requiresChatWorker(prompt, hasAttachments);
     const pinnedRoute = bot.modelRouting?.pinnedRoute ?? null;
     const pinnedIsExternalCli = pinnedRoute ? isExternalCliProvider(pinnedRoute.provider) : false;
     const mustEscalate = forceDeep || pinnedIsExternalCli;
@@ -2470,10 +2476,13 @@ export class BotRunner {
         && !missionId && triggerKind === 'user_chat' && !assignmentStep && !noTools && !isExternalCliProvider(pin?.provider)
         && !wantsRawJson(prompt) && directUserRequest && trustedUserText
         ? explicitParallelPlan(promptOverride) : null;
-      // A pinned request never goes to another model just to generate "one moment".
-      // For known worker tasks we can publish a local receipt and start immediately.
-      const skipReflex = ((intent || webRequired) && !canPlan) || wantsRawJson(prompt)
-        || (pin && (isExternalCliProvider(pin.provider) || CHAT_NEEDS_DEEP_RE.test(prompt)));
+      // When a worker is mandatory and there is no plan to propose, the built-in
+      // fast route could only write an acknowledgement. Emit it locally instead.
+      // Keep explicitly supplied custom acknowledgement hooks for unpinned bots.
+      const workerOnly = requiresChatWorker(prompt, trustedAttachments.length > 0)
+        && (pin || typeof this.fastChatInvoker !== 'function');
+      const skipReflex = ((workerOnly || intent || webRequired) && !canPlan)
+        || wantsRawJson(prompt) || isExternalCliProvider(pin?.provider);
       if (twoBeatEnabled && (ownerPlan || !skipReflex)) {
         if (progress) progress.stage = 'reply';
         const recentForFastMessages = !ownerPlan && !shouldBypassMemory(prompt) && this.repository?.listChatMessages

@@ -15,6 +15,8 @@ test('standalone quantities get an explicit unit and format check, not a second 
     ['Is a foot longer than a meter? Yes or no.', /one word/],
     ['Calculate 310 minus 18% plus 45. Number only', /final number only/],
     ['A trip is 374 km at 88 km/h with one stop for 35 minutes. How many whole minutes are needed, rounded up? Only the number.', /final number only/],
+    ['Entrance costs $9 and a pass costs $26. When does a pass pay off?', /calculation/],
+    ['A single ticket costs $10. A pack costs $43. Compare when bundles pay off. No extras.', /calculation/],
     ['How many cans of 150 ml fit into 2 litres?', /unit conversions/],
   ]) assert.match(quantityQuestion(question), directive, question);
 });
@@ -30,6 +32,10 @@ test('references, mixed tasks, other domains, identifiers, history and tool requ
     'Откуда фраза «Сколько 9 + 12»?', 'Сколько участников было в 2024 и 2025 году?',
     'Сколько стоят продукты в 2 и 3 строках?', 'Сколько будет 55 + 12? Верни JSON.',
     'Встреча в 15:10. Сколько минут до 16:20?', 'Сколько стоит акция, если курс валют 50 или 65?',
+    'A pass costs $10, the other $15. Pay for the cheaper one.',
+    'Compare the $10 and $15 options, then pay off the bill.',
+    'How much debt would $12 or $30 pay off?',
+    'How much of a $700 loan could $50 pay off?',
     'Рассчитай 2 дозировки лекарства на 65 кг.', '/опрос Сколько стоит? 2 ₽ или 4 ₽',
     'Сравни в 2 потока цену за литр 200 ₽ или 500 ₽', 'Какая сумма со скидкой в прошлом месяце? 30% или 50%?',
     '', null, 'Посчитай 55 + 12 ' + 'x'.repeat(510),
