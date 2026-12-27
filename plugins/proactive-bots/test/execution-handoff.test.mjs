@@ -140,11 +140,16 @@ test('explicit parallelism recognizes action requests, never quotes, declined wo
     ['Запусти 4 субагентов для проверки расчёта.', 4],
     ['Use 2 parallel workers to plan a trip.', 2],
     ['Evaluate this in three parallel tracks.', 3],
+    ['Calculate using 2 agents in parallel. Add the material and labour costs.', 2],
+    ['Please compare using three parallel agents. Which route is better?', 3],
   ]) assert.equal(explicitParallelPlan(source)?.lanes?.length, count, source);
   assert.deepEqual(explicitParallelPlan('Используй 2 агента\n1. Расписание\n2. Бюджет').lanes.map(l => l.objective), ['Расписание', 'Бюджет']);
   for (const source of ['Напиши программу обработки в два потока', 'Сравни цены в 2 магазинах',
     'Что значит «запусти 3 субагентов»?', 'Разбери в два потока, но не запускай агентов', 'Use 7 agents',
-    'Split the example into 3 data streams', 'Translate "Use two agents".', 'Explain programming with 3 parallel workers.']) {
+    'Split the example into 3 data streams', 'Translate "Use two agents".', 'Explain programming with 3 parallel workers.',
+    'Calculate using 2 agents paid by the hour.', 'Calculate without using 3 agents in parallel.',
+    'Calculate using two agents in parallel. Actually, do not use any agents.',
+    'Calculate using two agents in parallel. Don’t delegate this.']) {
     assert.equal(explicitParallelPlan(source), null, source);
   }
 });
@@ -394,7 +399,8 @@ test('short parallel calculations count once on a separate end-to-end clock and 
     assert.equal(result.beatMode, 'multi_lane');
     await tick();
     const { research, parallelCalculation, calculation } = performance.snapshot().timings;
-    assert.equal(research.count, 1);
+    assert.equal(research.count, failed === 'none' ? 1 : 0);
+    assert.equal(research.failed, failed === 'none' ? 0 : 1);
     assert.equal(calculation.count, 0);
     assert.equal(parallelCalculation.targetMs, 15000);
     assert.equal(parallelCalculation.count, failed === 'none' ? 1 : 0);

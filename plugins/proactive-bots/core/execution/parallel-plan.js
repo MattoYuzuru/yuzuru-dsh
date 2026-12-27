@@ -14,8 +14,10 @@ const en = new RegExp(
   '^(?:(?:please|can you|could you)[, ]+)?(?:(?:launch|use|start|run|assign|dispatch)\\s+' + count +
   '\\s+(?:parallel\\s+|independent\\s+)?(?:agents|assistants|sub-?agents|streams|lanes|workers)' +
   '|(?:analy[sz]e|research|compare|work|plan|evaluate|calculate|review|audit|split|examine|run|break)(?:\\s+[^\\n"\\x60.!?]{0,112}?)?\\s+' +
-  '(?:into|across|in|with)\\s+' + count + '\\s+(?:parallel\\s+|independent\\s+)?(?:streams|lanes|tracks|agents|sub-?agents))\\b', 'iu');
-const declined = /(?:без\s+(?:параллел|агент|субагент|сабагент|поток)|не\s+(?:надо|нужно|запускай|используй|разбивай|распараллел|делегируй)|в\s+од(?:ин|ном)\s+поток|single[- ](?:thread|lane)|(?:no|without|do\s+not\s+use)\s+(?:parallel|agents|sub[- ]?agents)|do not delegate)/iu;
+  '(?:into|across|in|with)\\s+' + count + '\\s+(?:parallel\\s+|independent\\s+)?(?:streams|lanes|tracks|agents|sub-?agents)' +
+  '|(?:calculate|evaluate|compare|analy[sz]e|review|research|work)\\s+using\\s+' + count +
+  '\\s+(?:parallel\\s+(?:agents|sub-?agents)|(?:agents|sub-?agents)\\s+in\\s+parallel))\\b', 'iu');
+const declined = /(?:без\s+(?:параллел|агент|субагент|сабагент|поток)|не\s+(?:надо|нужно|запускай|используй|разбивай|распараллел|делегируй)|в\s+од(?:ин|ном)\s+поток|single[- ](?:thread|lane)|(?:no|without|do\s+not\s+use)\s+(?:parallel|agents|sub[- ]?agents)|\b(?:do not|don['’]t)\s+(?:delegate|(?:use|launch|start|run)\s+(?:(?:any|two|three|four|[2-4]|parallel|independent)\s+)*(?:agents?|sub-?agents?|workers?|lanes?))\b)/iu;
 export function declinesParallel(text) {
   return declined.test(String(text ?? ''));
 }
@@ -24,7 +26,7 @@ export function explicitParallelPlan(text) {
   if (!input || declinesParallel(input) ||
       /(?:поток\p{L}* (?:данных|ввода|событий|звука|видео|воды|исполнения|в процессоре)|скрипт|пример кода|реализуй|потокобезопасн|data streams|thread[- ]safe|source code|\x60\x60\x60)/iu.test(input)) return null;
   const match = input.match(ru) || input.match(en);
-  const number = match?.[1] || match?.[2];
+  const number = match?.[1] || match?.[2] || match?.[3];
   const size = numbers[number] || Number(number);
   if (!(size >= 2 && size <= 4)) return null;
   const russian = /[а-яё]/iu.test(input);

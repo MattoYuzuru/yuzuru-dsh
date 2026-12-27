@@ -2646,7 +2646,7 @@ export class BotRunner {
             const metrics = final?.metrics ?? {};
             if (!effectiveDryRun) {
               const duration = Date.now() - startMs;
-              telemetry?.elapsed('research', duration, status === 'completed');
+              telemetry?.elapsed('research', duration, status === 'completed' && final?.combinedAll !== false);
               if ((final ?? group)?.parallelCalculation) {
                 telemetry?.elapsed('parallelCalculation', duration, status === 'completed' &&
                   final?.combinedAll === true);

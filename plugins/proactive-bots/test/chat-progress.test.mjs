@@ -221,3 +221,19 @@ test('scoped DSH guard reports only the matching child, once, and never exposes 
   await until(() => !r.botRunner.chatProgress.size);
   assert.equal(guard, null);
 });
+
+test('status distinguishes separate findings from an actual synthesis without new model work', async t => {
+  let calls = 0;
+  const { r, bot, send, chat } = await setup(t, {
+    workerInvoker: () => ++calls === 3 ? { ok:false } : { summary:'test' },
+  });
+  const task = await r.laneManager.launchGroup({
+    bot, originalPrompt:'Изучи варианты', parentRunId:'no-summary', lanes:['A','B'],
+  });
+  await task.donePromise;
+  const msg = (await chat()).find(row => row.metadata?.unmerged);
+  assert.match(msg.text, /отдельности/);
+  const check = () => send('Статус?', { async:true, replyTo:reply(task.ackMessage) });
+  assert.match((await check()).chatMessage.text, /отдельные ответы.*Свести их не удалось.*2\/2/);
+  assert.equal(calls, 3);
+});

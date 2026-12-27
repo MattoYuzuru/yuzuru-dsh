@@ -350,3 +350,24 @@ test('an edit, addition, cancellation or partial result keeps synthesis on the r
     assert.equal(isSynthesis(calls.at(-1)), true);
   }
 });
+
+test('unmerged outputs are marked in both languages and never ingested as a verified result', async t => {
+  for (const [originalPrompt, label] of [['Study', /separate answers/i], ['Изучи', /ответы по отдельности/i]]) {
+    const { manager, chat, memory, calls } = setup(args => {
+      if (isSynthesis(args)) throw new Error('incomplete');
+      return { text: args.runId.includes('_L1_') ? 'First' : 'Second' };
+    });
+    t.after(() => manager.dispose());
+    const done = await (await manager.launchGroup({ ...task, originalPrompt })).donePromise;
+    assert.equal(done.combinedAll, false);
+    assert.equal(done.status, 'completed');
+    const final = chat.at(-1);
+    assert.match(final.text, label);
+    assert.doesNotMatch(final.text, /Research Synthesis|Итоги исследования/);
+    assert.match(final.text, /First[\s\S]*Second/);
+    assert.equal(final.metadata.unmerged, true);
+    assert.equal(final.metadata.lanesCompleted, 2);
+    assert.equal(memory.length, 0);
+    assert.equal(calls.length, 3);
+  }
+});

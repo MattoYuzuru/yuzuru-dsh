@@ -227,7 +227,9 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
   if (final?.runId && (!run || final.runId !== run.id || run.status === 'completed')) {
     const { lanesCompleted, lanesTotal } = final.metadata;
     const outcome = final.metadata.status === 'budget_capped' ? 'budget_capped' : lanesCompleted ? 'completed' : 'failed';
-    const label = TERMINAL[outcome][ru ? 0 : 1];
+    const label = final.metadata.unmerged
+      ? (ru ? 'Есть отдельные ответы. Свести их не удалось.' : 'Separate answers are available. I couldn’t combine them.')
+      : TERMINAL[outcome][ru ? 0 : 1];
     return { text: label + (ru ? ' Готово потоков ' : ' Completed lanes ') + lanesCompleted + '/' + lanesTotal,
       targetRunId: final.runId };
   }

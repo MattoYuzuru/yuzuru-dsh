@@ -765,6 +765,7 @@ export class LaneManager {
 
   async _synthesizeGroup(group, bot, signal, localOnly = false) {
     group.combinedAll = false;
+    group.unmerged = false;
     const completed = group.lanes.filter(l => l.status === 'completed');
     const isRu = /[А-Яа-яЁё]/u.test(group.originalPrompt);
     if (!completed.length) {
@@ -814,7 +815,12 @@ export class LaneManager {
         // A failed synthesis can still deliver verified lane findings without a second model call.
       }
     }
-    return [header, ...completed.map(l => `**${l.index}. ${l.title}**\n${l.bodyMarkdown}`),
+    group.unmerged = true;
+    const count = completed.length + '/' + group.lanes.length;
+    const separate = isRu
+      ? '**Ответы по отдельности · ' + count + '**\n\nНе удалось свести выводы. В расчётах или рекомендациях могут быть расхождения.'
+      : '**Separate answers · ' + count + '**\n\nI couldn’t combine these findings. The figures or recommendations may disagree.';
+    return [separate, ...completed.map(l => `**${l.index}. ${l.title}**\n${l.bodyMarkdown}`),
       ...(notes.length ? [isRu ? 'Уточнения не проверены в общей сводке.' : 'Steering notes were not verified in synthesis.'] : []),
     ].join('\n\n');
   }
@@ -1019,6 +1025,7 @@ export class LaneManager {
             botId: bot.id, role: 'assistant', text: synthesis, runId: group.parentRunId, dryRun: group.dryRun,
             metadata: {
               beat: 'multi_lane_synthesis', groupId, lanesCompleted: completed, tainted: Boolean(group.tainted),
+              ...(completed && group.unmerged ? { unmerged: true } : {}),
               ...(!completed ? { error: true, status: blocked?.error === 'budget_capped' ? 'budget_capped' : 'failed' } : {}),
               lanesTotal: group.lanes.length, steeringCount: group.steeringNotes.length,
             },
@@ -1029,7 +1036,7 @@ export class LaneManager {
           this.eventBus?.publish?.('chat/message', finalMsg);
         }
 
-        if (completed && !group.dryRun && !group.privateHistory && this._isGroupLive(group) && this.memoryIngestor?.ingestTurn) {
+        if (completed && !group.unmerged && !group.dryRun && !group.privateHistory && this._isGroupLive(group) && this.memoryIngestor?.ingestTurn) {
           try {
             await this.memoryIngestor.ingestTurn({
               bot, runId: groupId, userText: group.originalPrompt, assistantText: synthesis,
