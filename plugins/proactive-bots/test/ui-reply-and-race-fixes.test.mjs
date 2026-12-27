@@ -2095,3 +2095,19 @@ test('9d. Accessibility & helper edge cases: MessageReplyQuote aria-label includ
   assert.ok(btn.props['aria-label'].includes('Prime'), 'accessible name must include replied author');
   assert.ok(btn.props['aria-label'].includes('Deploy checklist'), 'accessible name must include quoted text');
 });
+
+test('a blocked or unconfirmed model change keeps the confirmed choice and explains the issue', async () => {
+  const { plugin } = loadClientPluginWithHooks();
+  const body = { botId: BOT_A.id, action: 'pin', target: { provider: 'example', model: 'alpha', reasoningEffort: 'off' } };
+  for (const [result, message] of [
+    [{ ok: false, action: 'blocked_preflight', policy: { pinnedRoute: body.target } }, /cost limit/i],
+    [{ ok: false, action: 'blocked_route', policy: { pinnedRoute: body.target } }, /access/i],
+    [{ ok: true }, /confirmed/i],
+  ]) {
+    const { store } = createBootstrappedStore(plugin, { fetchImpl: async () => createJsonResponse(result) });
+    const initial = store.state.bots[0].modelRouting;
+    await assert.rejects(store.switchRouting(body), message);
+    assert.equal(store.state.bots[0].modelRouting, initial);
+    assert.notEqual(store.state.toast?.tone, 'success');
+  }
+});

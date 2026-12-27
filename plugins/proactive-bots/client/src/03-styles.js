@@ -3410,6 +3410,11 @@
 .dots-chat-topbar-left .dots-popover > * { flex: none; }
 .dots-chat-topbar-left .dots-popover > .dots-card-head { flex-wrap: nowrap; align-items: flex-start; }
 .dots-engine-opt, .dots-model-chip { overflow-wrap: anywhere; }
+.dots-effort-field { display: grid; gap: 5px; font-size: 13px; min-width: 0; }
+.dots-effort-field > label { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-weight: 500; }
+.dots-effort-field .dots-select { margin-inline-start: auto; width: auto; min-width: min(112px, 100%); max-width: 100%; }
+.dots-effort-field > .dots-hint { white-space: normal; font-size: 12px; line-height: 1.4; }
+.dots-popover > .dots-effort-field { padding: 9px 5px; border-block: 1px solid var(--dsw-alias-border-l1); }
 .dots-engine-opt:disabled { cursor: default; opacity: .63; }
 .dots-engine-opt > svg, .dots-model-chip > svg { flex: none; }
 .dots-auto-model, .dots-resume {

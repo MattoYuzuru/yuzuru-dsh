@@ -174,3 +174,32 @@ test('memory labels translate generated fields while preserving user content', (
   assert.ok(text.includes('My original text'));
   assert.ok(!text.includes('stated_fact'));
 });
+
+test('effort belongs to the exact pinned model, supports off and never invents levels', async () => {
+  const { render, store, calls } = renderFixture();
+  const pin = { provider: 'example', model: 'test', reasoningEffort: 'high',
+    fallback: { provider: 'local', model: 'backup' } };
+  const bot = store.state.bots[0];
+  const options = store.state.routing.routes;
+  const levels = selector => selector.children.filter(c => c?.type === 'option').map(c => c.props.value);
+  const control = () => render().control('Глубина рассуждения');
+  assert.equal(control(), undefined);
+  options.push({ provider: 'second', model: 'test', efforts: ['medium', 'ultra'] });
+  options[0].efforts = ['off', 'high', 'max', 'bogus', 'high'];
+  bot.modelRouting = { pinnedRoute: pin };
+  assert.deepEqual(levels(control()), ['auto', 'off', 'high', 'max']);
+  assert.equal(control().props.value, 'high');
+  await control().props.onChange({ target: { value: 'medium' } });
+  assert.equal(calls.length, 0);
+  await control().props.onChange({ target: { value: 'off' } });
+  assert.deepEqual(calls, [{ botId: bot.id, action: 'pin', target: { ...pin, reasoningEffort: 'off' } }]);
+  assert.equal(pin.reasoningEffort, 'high');
+  options[0].efforts = ['low', 'max'];
+  const stale = control();
+  assert.ok(stale.children.find(c => c?.props?.value === 'high').props.disabled);
+  await stale.props.onChange({ target: { value: 'auto' } });
+  assert.deepEqual(calls[1].target, { ...pin, reasoningEffort: 'auto' });
+  assert.equal(render().control(ru['settings.defaultChatModel']).props.value, 'example/test');
+  store.state.interfaceLanguage = 'en';
+  assert.equal(render().control('Reasoning effort').props.value, 'high');
+});

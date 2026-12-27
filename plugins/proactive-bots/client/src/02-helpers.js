@@ -41,6 +41,51 @@
       return 'SUB';
     }
 
+    // The effort belongs to one exact pinned route. Never carry it over to
+    // another provider or create levels from the generic model name.
+    function dotsEfforts(route) {
+      const known = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+      return known.filter(id => Array.isArray(route?.efforts) && route.efforts.includes(id));
+    }
+
+    function dotsEffortLabel(id, t) {
+      if (id === 'auto' || !id) return dotsText(t, 'Auto', 'Авто');
+      return ({ off: 'Off', none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium',
+        high: 'High', xhigh: 'Extra High', max: 'Max', ultra: 'Ultra' })[id] || '';
+    }
+
+    function dotsEffortField({ t, pin, routes, busy, onPin }) {
+      if (!pin) return null;
+      const option = routes.find(r => r.provider === pin.provider && r.model === pin.model);
+      if (!option) return null;
+      const choices = dotsEfforts(option);
+      const current = pin.reasoningEffort || 'auto';
+      if (!choices.length && current === 'auto') return null;
+      const stale = current !== 'auto' && !choices.includes(current);
+      const label = dotsText(t, 'Reasoning effort', 'Глубина рассуждения');
+      const note = stale
+        ? dotsText(t, 'The saved level is no longer listed. Choose an available level or Auto.',
+          'Сохранённого уровня уже нет в списке. Выберите доступный или вернитесь к авто.')
+        : current === 'auto'
+        ? dotsText(t, 'Dots adjusts effort to the question, keeping this model.',
+          'Бот подберёт глубину под вопрос. Модель останется прежней.')
+        : dotsText(t, 'A higher level can take longer and use more tokens.',
+          'На высоких уровнях ответ может занять больше времени и токенов.');
+      return h('div', { className: 'dots-effort-field' },
+        h('label', null, h('span', null, label), h('select', {
+          className: 'dots-select', value: current, 'aria-label': label, disabled: busy,
+          onChange: e => {
+            const id = e.target.value;
+            if (busy || id === current || (id !== 'auto' && !choices.includes(id))) return;
+            return onPin({ ...pin, reasoningEffort: id });
+          },
+        },
+          h('option', { value: 'auto' }, dotsEffortLabel('auto', t)),
+          stale && h('option', { value: current, disabled: true }, dotsEffortLabel(current, t) + ' · ' + dotsText(t, 'Unavailable', 'Недоступно')),
+          ...choices.map(id => h('option', { key: id, value: id }, dotsEffortLabel(id, t))))),
+        h('span', { className: 'dots-hint', role: stale ? 'status' : undefined }, note));
+    }
+
     function parseRouteString(routeStr) {
       const raw = String(routeStr ?? '').trim();
       if (!raw) return { provider: '', model: '' };

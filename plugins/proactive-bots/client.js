@@ -1875,6 +1875,51 @@ window.__ModuleLoader__.load({
       return 'SUB';
     }
 
+    // The effort belongs to one exact pinned route. Never carry it over to
+    // another provider or create levels from the generic model name.
+    function dotsEfforts(route) {
+      const known = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+      return known.filter(id => Array.isArray(route?.efforts) && route.efforts.includes(id));
+    }
+
+    function dotsEffortLabel(id, t) {
+      if (id === 'auto' || !id) return dotsText(t, 'Auto', 'Авто');
+      return ({ off: 'Off', none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium',
+        high: 'High', xhigh: 'Extra High', max: 'Max', ultra: 'Ultra' })[id] || '';
+    }
+
+    function dotsEffortField({ t, pin, routes, busy, onPin }) {
+      if (!pin) return null;
+      const option = routes.find(r => r.provider === pin.provider && r.model === pin.model);
+      if (!option) return null;
+      const choices = dotsEfforts(option);
+      const current = pin.reasoningEffort || 'auto';
+      if (!choices.length && current === 'auto') return null;
+      const stale = current !== 'auto' && !choices.includes(current);
+      const label = dotsText(t, 'Reasoning effort', 'Глубина рассуждения');
+      const note = stale
+        ? dotsText(t, 'The saved level is no longer listed. Choose an available level or Auto.',
+          'Сохранённого уровня уже нет в списке. Выберите доступный или вернитесь к авто.')
+        : current === 'auto'
+        ? dotsText(t, 'Dots adjusts effort to the question, keeping this model.',
+          'Бот подберёт глубину под вопрос. Модель останется прежней.')
+        : dotsText(t, 'A higher level can take longer and use more tokens.',
+          'На высоких уровнях ответ может занять больше времени и токенов.');
+      return h('div', { className: 'dots-effort-field' },
+        h('label', null, h('span', null, label), h('select', {
+          className: 'dots-select', value: current, 'aria-label': label, disabled: busy,
+          onChange: e => {
+            const id = e.target.value;
+            if (busy || id === current || (id !== 'auto' && !choices.includes(id))) return;
+            return onPin({ ...pin, reasoningEffort: id });
+          },
+        },
+          h('option', { value: 'auto' }, dotsEffortLabel('auto', t)),
+          stale && h('option', { value: current, disabled: true }, dotsEffortLabel(current, t) + ' · ' + dotsText(t, 'Unavailable', 'Недоступно')),
+          ...choices.map(id => h('option', { key: id, value: id }, dotsEffortLabel(id, t))))),
+        h('span', { className: 'dots-hint', role: stale ? 'status' : undefined }, note));
+    }
+
     function parseRouteString(routeStr) {
       const raw = String(routeStr ?? '').trim();
       if (!raw) return { provider: '', model: '' };
@@ -6332,6 +6377,11 @@ window.__ModuleLoader__.load({
 .dots-chat-topbar-left .dots-popover > * { flex: none; }
 .dots-chat-topbar-left .dots-popover > .dots-card-head { flex-wrap: nowrap; align-items: flex-start; }
 .dots-engine-opt, .dots-model-chip { overflow-wrap: anywhere; }
+.dots-effort-field { display: grid; gap: 5px; font-size: 13px; min-width: 0; }
+.dots-effort-field > label { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-weight: 500; }
+.dots-effort-field .dots-select { margin-inline-start: auto; width: auto; min-width: min(112px, 100%); max-width: 100%; }
+.dots-effort-field > .dots-hint { white-space: normal; font-size: 12px; line-height: 1.4; }
+.dots-popover > .dots-effort-field { padding: 9px 5px; border-block: 1px solid var(--dsw-alias-border-l1); }
 .dots-engine-opt:disabled { cursor: default; opacity: .63; }
 .dots-engine-opt > svg, .dots-model-chip > svg { flex: none; }
 .dots-auto-model, .dots-resume {
@@ -6886,7 +6936,14 @@ window.__ModuleLoader__.load({
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || data?.ok === false) {
-          const msg = data?.error?.message || data?.error || `HTTP ${res.status}`;
+          const routeFailure = path === API.ROUTING && data?.ok === false && !data.error
+            ? data.action === 'blocked_preflight'
+              ? dotsText(this.t, 'The conversation exceeds this model’s cost limit. Try a different model.',
+                'Для этой модели переписка превысит лимит стоимости. Выберите другую модель.')
+              : dotsText(this.t, 'Could not change the model. Check access and spending limits.',
+                'Не удалось сменить модель. Проверьте доступ и лимиты расходов.')
+            : '';
+          const msg = routeFailure || data?.error?.message || data?.error || `HTTP ${res.status}`;
           const err = new Error(String(msg));
           err.status = res.status;
           err.code = data?.error?.code;
@@ -9936,7 +9993,9 @@ window.__ModuleLoader__.load({
 
       async switchRouting(body) {
         const data = await this.api(API.ROUTING, { method: 'POST', body });
-        if (data?.policy && body?.botId) {
+        if (!data?.policy || data?.ok !== true) throw new Error(dotsText(this.t,
+          'Model change was not confirmed. Open the list again.', 'Смена модели не подтверждена. Откройте список заново.'));
+        if (body?.botId) {
           const primaryRoute = data.policy.primary ? `${data.policy.primary.provider}/${data.policy.primary.model}` : undefined;
           this.setState(prev => ({
             ...prev,
@@ -19063,14 +19122,18 @@ function DotsPerformanceSettings({ store, t }) {
       const [query, setQuery] = useState('');
       const [busy, setBusy] = useState(false);
 
-      const applyAction = async (body) => {
+      const switching = useRef(false);
+      const applyAction = async (body, keepOpen = false) => {
+        if (switching.current) return;
+        switching.current = true;
         setBusy(true);
         try {
           await store.switchRouting({ botId: bot.id, ...body });
-          onClose?.();
+          if (!keepOpen) onClose?.();
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
+          switching.current = false;
           setBusy(false);
         }
       };
@@ -19091,6 +19154,8 @@ function DotsPerformanceSettings({ store, t }) {
             h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'cpu', size: 14 }), t('switcher.title')),
             h('div', { className: 'dots-hint' }, t('switcher.sub'))),
           h('button', { type: 'button', className: 'dots-bare-icon', onClick: onClose, 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 14 }))),
+        dotsEffortField({ t, pin: routing.pinnedRoute, routes: routeOptions, busy,
+          onPin: target => applyAction({ action: 'pin', target }) }),
         routeOptions.length > 6
           ? h('input', { type: 'search', className: 'dots-input', value: query,
               placeholder: dotsText(t, 'Find a model', 'Найти модель'), onChange: e => setQuery(e.target.value) })
@@ -19113,7 +19178,10 @@ function DotsPerformanceSettings({ store, t }) {
                   type: 'button',
                   className: `dots-engine-opt${isSel ? ' is-selected' : ''}`,
                   disabled: busy, 'aria-pressed': isSel,
-                  onClick: () => void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model } }),
+                  onClick: () => {
+                    if (isSel) return onClose?.();
+                    void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model } }, dotsEfforts(opt).length > 0);
+                  },
                 },
                   h('span', null, opt.label || opt.model),
                   h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, opt.billing)));
@@ -19682,7 +19750,8 @@ function DotsPerformanceSettings({ store, t }) {
 
       const routing = manifest.modelRouting ?? {};
       const activeModelShort = routing.pinnedRoute?.model
-        ? String(routing.pinnedRoute.model)
+        ? String(routing.pinnedRoute.model) + (routing.pinnedRoute.reasoningEffort && routing.pinnedRoute.reasoningEffort !== 'auto'
+          ? ' · ' + dotsEffortLabel(routing.pinnedRoute.reasoningEffort, t) : '')
         : dotsText(t, 'Auto', 'Авто');
 
       const customDictationHook = typeof window !== 'undefined' && typeof window.__dshDotsDictationProvider === 'function'
@@ -21335,9 +21404,8 @@ function DotsPerformanceSettings({ store, t }) {
       const inheritVoice = !manifest.voiceConfig?.ttsEngineId && !manifest.voiceConfig?.voice && !manifest.voiceConfig?.style;
       const changingVoice = useRef(false);
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
-      const [pinnedRoute, setPinnedRoute] = useState(
-        routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto',
-      );
+      // Read the confirmed route so a rejected change never looks applied.
+      const pinnedRoute = routing.pinnedRoute ? `${routing.pinnedRoute.provider}/${routing.pinnedRoute.model}` : 'auto';
       const brevity = manifest.chatConfig?.brevity || manifest.brevity || 'inherit';
       const tone = manifest.chatConfig?.tone || manifest.tone || 'inherit';
       const twoBeatChat = manifest.chatConfig?.twoBeat !== false;
@@ -21361,19 +21429,18 @@ function DotsPerformanceSettings({ store, t }) {
 
       useEffect(() => {
         setBillingPolicy(manifest.modelRouting?.billingPolicy || 'subscription_first');
-        setPinnedRoute(manifest.modelRouting?.pinnedRoute ? `${manifest.modelRouting.pinnedRoute.provider}/${manifest.modelRouting.pinnedRoute.model}` : 'auto');
       }, [bot.id, manifest.revision]);
       if (!active) return null;
 
-      const applyModel = async (nextRoute) => {
-        setPinnedRoute(nextRoute);
+      const applyModel = async (nextRoute, target = null) => {
+        if (busy || (nextRoute === pinnedRoute && !target)) return;
         setBusy(true);
         try {
           if (nextRoute === 'auto') {
             await store.switchRouting({ botId: bot.id, action: 'set_policy', policy: billingPolicy });
           } else {
             const parsed = parseRouteString(nextRoute);
-            await store.switchRouting({ botId: bot.id, action: 'pin', target: { provider: parsed.provider, model: parsed.model } });
+            await store.switchRouting({ botId: bot.id, action: 'pin', target: target || { provider: parsed.provider, model: parsed.model } });
           }
           await store.loadBotRuntime(bot.id);
         } catch (err) {
@@ -21510,6 +21577,8 @@ function DotsPerformanceSettings({ store, t }) {
                 h('span', null, o.label),
                 h(Badge, { tone: o.billing === 'CASH' ? 'warn' : (o.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, o.billing)));
             })),
+          dotsEffortField({ t, pin: routing.pinnedRoute, routes: modelOptionsFor(snap), busy,
+            onPin: target => applyModel(pinnedRoute, target) }),
           h('div', { className: 'dots-toggle-row' },
             h('span', { style: { fontSize: 12 } }, t('panel.twoBeatToggle')),
             h(Switch, { checked: twoBeatChat, label: t('panel.twoBeatToggle'), onChange: v => void toggleTwoBeat(v) }))),
@@ -26312,14 +26381,14 @@ function DotsPerformanceSettings({ store, t }) {
       const routeId = r => r.provider + '/' + r.model;
       const currentChatModel = pinned ? routeId(pinned) : 'auto';
       const routes = Array.isArray(snap.routing?.routes) ? snap.routing.routes : [];
-      const applyChatModel = async (value) => {
-        if (!targetBot) return;
+      const applyChatModel = async (value, target = null) => {
+        if (!targetBot || switchingModel || (currentChatModel === value && !target)) return;
         setSwitchingModel(true);
         try {
           const { provider, model } = value === 'auto' ? {} : parseRouteString(value);
           await store.switchRouting(value === 'auto'
             ? { botId: targetBotId, action: 'set_policy', policy: snap.settings.billingPolicy || 'subscription_first' }
-            : { botId: targetBotId, action: 'pin', target: { provider, model } });
+            : { botId: targetBotId, action: 'pin', target: target || { provider, model } });
           await store.loadBotRuntime(targetBotId);
         } catch (err) {
           showError(err);
@@ -26454,6 +26523,8 @@ function DotsPerformanceSettings({ store, t }) {
               ], switchingModel || !targetBot),
               select('config.billingPolicy', draft.billingPolicy || 'subscription_first', billingPolicy => change({ billingPolicy }),
                 BILLING_POLICIES.map(bp => h('option', { key: bp, value: bp }, t('billing.' + bp))))),
+            dotsEffortField({ t, pin: pinned, routes, busy: switchingModel || !targetBot,
+              onPin: target => applyChatModel(currentChatModel, target) }),
             hint('settings.modelHint'),
             h(DotsResponsiveness, { routing: snap.routing, t }),
             details('settings.billingSection',

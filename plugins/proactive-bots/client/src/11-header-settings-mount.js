@@ -145,14 +145,14 @@
       const routeId = r => r.provider + '/' + r.model;
       const currentChatModel = pinned ? routeId(pinned) : 'auto';
       const routes = Array.isArray(snap.routing?.routes) ? snap.routing.routes : [];
-      const applyChatModel = async (value) => {
-        if (!targetBot) return;
+      const applyChatModel = async (value, target = null) => {
+        if (!targetBot || switchingModel || (currentChatModel === value && !target)) return;
         setSwitchingModel(true);
         try {
           const { provider, model } = value === 'auto' ? {} : parseRouteString(value);
           await store.switchRouting(value === 'auto'
             ? { botId: targetBotId, action: 'set_policy', policy: snap.settings.billingPolicy || 'subscription_first' }
-            : { botId: targetBotId, action: 'pin', target: { provider, model } });
+            : { botId: targetBotId, action: 'pin', target: target || { provider, model } });
           await store.loadBotRuntime(targetBotId);
         } catch (err) {
           showError(err);
@@ -287,6 +287,8 @@
               ], switchingModel || !targetBot),
               select('config.billingPolicy', draft.billingPolicy || 'subscription_first', billingPolicy => change({ billingPolicy }),
                 BILLING_POLICIES.map(bp => h('option', { key: bp, value: bp }, t('billing.' + bp))))),
+            dotsEffortField({ t, pin: pinned, routes, busy: switchingModel || !targetBot,
+              onPin: target => applyChatModel(currentChatModel, target) }),
             hint('settings.modelHint'),
             h(DotsResponsiveness, { routing: snap.routing, t }),
             details('settings.billingSection',

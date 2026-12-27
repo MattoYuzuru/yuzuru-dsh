@@ -410,7 +410,14 @@
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || data?.ok === false) {
-          const msg = data?.error?.message || data?.error || `HTTP ${res.status}`;
+          const routeFailure = path === API.ROUTING && data?.ok === false && !data.error
+            ? data.action === 'blocked_preflight'
+              ? dotsText(this.t, 'The conversation exceeds this model’s cost limit. Try a different model.',
+                'Для этой модели переписка превысит лимит стоимости. Выберите другую модель.')
+              : dotsText(this.t, 'Could not change the model. Check access and spending limits.',
+                'Не удалось сменить модель. Проверьте доступ и лимиты расходов.')
+            : '';
+          const msg = routeFailure || data?.error?.message || data?.error || `HTTP ${res.status}`;
           const err = new Error(String(msg));
           err.status = res.status;
           err.code = data?.error?.code;
@@ -3460,7 +3467,9 @@
 
       async switchRouting(body) {
         const data = await this.api(API.ROUTING, { method: 'POST', body });
-        if (data?.policy && body?.botId) {
+        if (!data?.policy || data?.ok !== true) throw new Error(dotsText(this.t,
+          'Model change was not confirmed. Open the list again.', 'Смена модели не подтверждена. Откройте список заново.'));
+        if (body?.botId) {
           const primaryRoute = data.policy.primary ? `${data.policy.primary.provider}/${data.policy.primary.model}` : undefined;
           this.setState(prev => ({
             ...prev,
