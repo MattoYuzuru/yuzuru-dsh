@@ -13,9 +13,11 @@ const ru = 'Поищи в нашей переписке. ';
 const en = 'Search our chat history. ';
 
 function setup(t) {
-  const store = new SqliteDendremStore({ dbPath: ':memory:' });
+  let now = Date.UTC(2026, 6, 3, 10);
+  const clock = () => new Date(now);
+  const store = new SqliteDendremStore({ dbPath: ':memory:', clock });
   t.after(() => store.close());
-  const memory = new AutoMemoryIngestor({ sqliteStore: store, botMemory: new BotMemoryService(store) });
+  const memory = new AutoMemoryIngestor({ clock, sqliteStore: store, botMemory: new BotMemoryService(store, { clock }) });
   let id = 0;
   const say = (userText, assistantText, owner = bot) => memory.ingestTurn({ bot: owner, runId: 'example' + ++id,
     source: 'user_chat', trustedUserText: true, userText, assistantText });
@@ -24,7 +26,7 @@ function setup(t) {
     assert.ok(!stats.memoryUnavailable, queryText);
     return markdown;
   };
-  return { ask, say, memory };
+  return { ask, say, memory, nextDay: () => { now += 86_400_000; } };
 }
 
 for (const sample of historySamples) {
@@ -145,4 +147,19 @@ test('a personal reference to earlier discussion is not a reported command or a 
     assert.equal(shouldBypassMemory(q), true, q);
     assert.equal(shouldSkipMemory(q), true, q);
   }
+});
+
+test('today is a local-day filter for either shortcut, regardless of the question language', async t => {
+  const { ask, say, nextDay } = setup(t);
+  await say('Наш маршрут, ferry?', 'Yesterday-marker');
+  nextDay();
+  await say('Наш маршрут, ferry?', 'Today-marker');
+  for (const q of ['Which ferry today?', 'Какой маршрут сегодня?']) {
+    const a = await ask(ru + q);
+    const b = await ask(en + q);
+    assert.equal(a, b);
+    assert.match(a, /Today-marker/);
+    assert.doesNotMatch(a, /Yesterday-marker/);
+  }
+  assert.match(await ask(en + 'Which ferry yesterday?'), /Yesterday-marker/);
 });

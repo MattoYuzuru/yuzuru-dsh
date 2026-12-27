@@ -82,11 +82,11 @@ function stem(word) {
   return base.length >= 4 ? base : word;
 }
 
-function timeWindow(query, now, zone) {
+function timeWindow(query, now, zone, historyRequest) {
   const explicit = query.match(/\d{4}-\d{2}-\d{2}/u)?.[0];
   const lastWeek = /last week|на прошлой неделе/u.test(query);
   const offset = /позавчера|day before yesterday/u.test(query) ? 2 : /вчера|yesterday/u.test(query) ? 1 : 0;
-  if (!explicit && !lastWeek && !offset && !(/today|сегодня/u.test(query) && HISTORY.test(query))) return null;
+  if (!explicit && !lastWeek && !offset && !(/today|сегодня/u.test(query) && historyRequest)) return null;
 
   // Resolve local midnights independently so a DST day can span 23 or 25 hours.
   const formatter = new Intl.DateTimeFormat('sv-SE', {
@@ -123,12 +123,13 @@ function analyze(query, now, zone, raw) {
   if (GREETING.test(query)) {
     return { topics: new Set(), attributes: new Set(), terms: [], pins: true };
   }
-  const window = timeWindow(query, now, zone);
   const advice = recallsAdvice(query);
   const speech = !advice && priorSpeech(query);
   const request = historyIntent(raw);
   const search = request.kind === 'search';
-  const history = Boolean(window || HISTORY.test(query) || advice || speech || search || /what did i promise|что я обещал/u.test(query));
+  const historyRequest = search || HISTORY.test(query);
+  const window = timeWindow(query, now, zone, historyRequest);
+  const history = Boolean(window || historyRequest || advice || speech || /what did i promise|что я обещал/u.test(query));
   const pendingReminders = !history && /напоминани|reminders?|pending|активн/u.test(query);
   const attributes = new Set();
   const topics = new Set();
