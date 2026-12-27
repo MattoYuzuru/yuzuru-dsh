@@ -34,6 +34,7 @@ func send(_ message: [String: Any]) {
     private var pendingMark = false
     private let standalone: Bool
     private var voice = false
+    private var practice = ""
     private var target: VoiceWindow?
     private var focusCheck = Date()
     private var activeRead: String?
@@ -86,7 +87,7 @@ func send(_ message: [String: Any]) {
 
     private func reflow() {
         guard configured && exercise == nil else { return }
-        if voice && !state.busy { island.panel.orderOut(nil) }
+        if (voice || !practice.isEmpty) && !state.busy { island.panel.orderOut(nil) }
         else { island.present(state) }
     }
 
@@ -118,13 +119,18 @@ func send(_ message: [String: Any]) {
     private func push(_ reason: String = "") {
         if !standalone {
             let suggestions = exercise == nil && state.phase == "review" && mode == "local" && state.source != "snapshot" && LocalSuggestion.supported(state.language)
-            send(["kind":"state", "phase":state.phase, "source":state.source, "count":state.count,
-                  "manual":state.manual, "reason":reason, "seconds":state.seconds, "onDevice":suggestions])
+            var message: [String:Any] = ["kind":"state", "phase":state.phase, "source":state.source, "count":state.count,
+                  "manual":state.manual, "reason":reason, "seconds":state.seconds, "onDevice":suggestions]
+            if practice == "window" && state.live {
+                message["app"] = exercise == nil ? String((target?.name ?? "").prefix(56)) : "Reports"
+            }
+            send(message)
         }
         reflow()
     }
 
     private func release() {
+        state.practice = nil
         generation += 1
         pendingMark = false
         job?.cancel()
@@ -165,8 +171,8 @@ func send(_ message: [String: Any]) {
         guard state.busy else { return }
         let elapsed = max(0, Int(Date().timeIntervalSince(started)))
         if standalone && elapsed >= 300 { NSApp.terminate(nil); return }
-        if elapsed >= 900 || (state.phase == "picking" && elapsed >= 90) {
-            finish(state.count > 0 ? "review" : "idle", "timeout")
+        if elapsed >= (practice.isEmpty ? 900 : 600) || (state.phase == "picking" && elapsed >= 90) {
+            finish(state.count > 0 && practice.isEmpty ? "review" : "idle", "timeout")
             return
         }
         if exercise == nil && state.phase != "picking" && !island.panel.isVisible { finish("idle", "hidden"); return }
@@ -232,7 +238,8 @@ func send(_ message: [String: Any]) {
             state.style = data["style"] as? String ?? "whale"
             state.mode = (data["mode"] as? String) ?? "local"
             exclusions = Array(((data["exclusions"] as? [String]) ?? []).prefix(16))
-            voice = data["voice"] as? Bool == true
+            practice = data["practice"] as? String ?? ""
+            voice = practice == "window" || (practice.isEmpty && data["voice"] as? Bool == true)
             configured = true
             island.expanded = true
             finish("idle")
@@ -243,22 +250,46 @@ func send(_ message: [String: Any]) {
             updateDisplays(ids)
             return
         }
+        if !practice.isEmpty {
+            // Practice can never enter recording, import, suggestion or share
+            // flows. Only the single-window variant accepts a one-shot read.
+            switch cmd {
+            case "practice" where state.phase == "idle":
+                if practice == "window" { start("call", manual: true) }
+                else if practice == "island" {
+                    started = Date()
+                    state.source = "practice"
+                    state.phase = "recording"
+                    push()
+                }
+            case "card" where state.live:
+                guard let card = PracticeCard(data), card.version >= (state.practice?.version ?? 0),
+                      !Guardrail.sensitive(card.text, exclusions: exclusions),
+                      !Guardrail.sensitive(card.app, exclusions: exclusions)
+                else { finish("idle", "private"); return }
+                if card.paused && state.practice?.paused != true { island.expanded = true }
+                state.practice = card
+                reflow()
+            case "toggle": island.expanded.toggle(); reflow()
+            case "stop": finish("idle", "stopped")
+            case "next", "back", "hint", "pause", "resume", "finish":
+                if state.live, let card = state.practice {
+                    send(["kind":"practice", "version":card.version, "action":cmd])
+                }
+            case "read" where voice && state.practice?.reading == true && state.practice?.paused == false:
+                if let request = data["request"] as? String, UUID(uuidString: request) != nil { readWindow(request) }
+            case "cancel": cancelRead(data)
+            default: break
+            }
+            return
+        }
         if voice {
             switch cmd {
             case "toggle": island.expanded.toggle(); reflow()
             case "call": if state.phase == "idle" { start("call", manual: true) }
             case "read":
                 if state.live, let request = data["request"] as? String, UUID(uuidString: request) != nil { readWindow(request) }
-            case "cancel":
-                if let request = data["request"] as? String, request == activeRead {
-                    generation += 1
-                    job?.cancel()
-                    job = nil
-                    activeRead = nil
-                    workingSince = nil
-                    state.message = ""
-                    reflow()
-                }
+            case "cancel": cancelRead(data)
             case "stop", "discard": finish("idle", "stopped")
             default: break
             }
@@ -384,6 +415,18 @@ func send(_ message: [String: Any]) {
         if exercise != nil { return true }
         guard island.panel.isVisible, let filter else { return false }
         return target?.current(filter, exclusions: exclusions) == true
+    }
+
+    private func cancelRead(_ data: [String:Any]) {
+        if let request = data["request"] as? String, request == activeRead {
+            generation += 1
+            job?.cancel()
+            job = nil
+            activeRead = nil
+            workingSince = nil
+            state.message = ""
+            reflow()
+        }
     }
 
     private func readWindow(_ request: String) {
@@ -514,7 +557,8 @@ if arguments.count >= 3 && arguments[1] == "--preview" {
     let phase = ["idle", "paused", "picking", "review", "blocked", "failed"].first { arguments.contains("--" + $0) } ?? "recording"
     try preview(URL(fileURLWithPath: arguments[2]), compact: arguments.contains("--compact"),
                 language: arguments.contains("--en") ? "en" : "ru", style: "whale", palette: "sapphire",
-                phase: phase, flat: arguments.contains("--flat"), voice: arguments.contains("--call"))
+                phase: phase, flat: arguments.contains("--flat"), voice: arguments.contains("--call"),
+                practice: arguments.contains("--practice"))
     exit(0)
 }
 if arguments.contains("--self-test") {

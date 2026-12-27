@@ -83,7 +83,46 @@ private final class ExerciseSheet: NSView {
         state.phase = "paused"
         view.update(state, geometry)
         let actions = view.subviews.compactMap { ($0 as? Pill)?.event }
-        return actions.contains("resume") && actions.contains("stop") && !actions.contains("mark") && !panel.isVisible
+        guard actions.contains("resume"), actions.contains("stop"), !actions.contains("mark") else { return false }
+        geometry.practice = true
+        state = IslandState(phase: "recording", source: "call")
+        var card: [String:Any] = ["version":1, "step":2, "total":4, "app":"Reports", "text":"Check the filter",
+                                  "hint":"", "canRead":true, "reads":0]
+        var selected = [String]()
+        view.action = { selected.append($0) }
+        func button(_ name: String) -> Pill? {
+            view.subviews.compactMap { $0 as? Pill }.first { $0.event == name }
+        }
+        func refresh() {
+            state.practice = PracticeCard(card)
+            view.update(state, geometry)
+        }
+        refresh()
+        guard let next = button("next"), let hint = button("hint"), button("back") != nil,
+              button("pause") != nil, button("stop") != nil else { return false }
+        view.pressed(hint)
+        card["reading"] = true
+        refresh()
+        guard selected == ["hint"], button("hint") == nil, button("next")?.frame == next.frame else { return false }
+        card["reading"] = false
+        card["text"] = String(repeating: "длинный шаг ", count: 40)
+        refresh()
+        guard let more = button("more"), button("next") == nil else { return false }
+        view.pressed(more)
+        guard let less = button("less") else { return false }
+        view.pressed(less)
+        card["paused"] = true
+        refresh()
+        guard state.practice?.text.isEmpty == true, button("resume") != nil, button("next") == nil else { return false }
+        card["paused"] = false
+        card["result"] = true
+        card["text"] = "Review totals"
+        refresh()
+        guard let finish = button("finish"), button("hint") == nil else { return false }
+        view.pressed(finish)
+        geometry.expanded = false
+        refresh()
+        return button("stop") != nil && selected == ["hint", "finish"] && !panel.isVisible
     }
 
     // Only the synthetic fixture has this property. Inspect our own task,
