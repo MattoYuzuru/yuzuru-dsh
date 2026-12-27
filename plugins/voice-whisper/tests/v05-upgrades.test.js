@@ -91,14 +91,14 @@ test('preset dictionary packs are valid, collision-free, and produce zero false 
   assert.equal(vocab1000.length, 1000);
   assert.equal(normalizeWithEntries(prose, vocab1000, {}).replacements.length, 0);
 
-  const tech = normalizeWithEntries('Мы перенесли дипсик харнес на кубернетес и кликхаус через сабагент и антигравити, проверили ебитда и ютуб через макбук.', vocab1000, {});
+  const tech = normalizeWithEntries('Мы перенесли дипсик харнес на кубернетес и кликхаус через сабагент и антигравити, проверили ебитда и ютуб через айфон.', vocab1000, {});
   assert.match(tech.text, /DeepSeek Harness/);
   assert.match(tech.text, /Kubernetes/);
   assert.match(tech.text, /ClickHouse/);
   assert.match(tech.text, /Antigravity/);
   assert.match(tech.text, /EBITDA/);
   assert.match(tech.text, /YouTube/);
-  assert.match(tech.text, /MacBook/);
+  assert.match(tech.text, /iPhone/);
 });
 
 test('smart ranking prevents alphabetical starvation in 1000-word dictionaries for both Whisper and Smart Cleanup', () => {
@@ -106,10 +106,10 @@ test('smart ranking prevents alphabetical starvation in 1000-word dictionaries f
   // Mark Whisper / Parakeet / Qwen3 as user-discovered terms
   const boosted = vocab1000.map(e => ({
     ...e,
-    sourceRefs: /^(Whisper|Parakeet|Qwen3|SuperWhisper)/i.test(e.canonical) ? ['audit:test'] : e.sourceRefs
+    sourceRefs: /^(Whisper|Parakeet|Qwen3)/i.test(e.canonical) ? ['audit:test'] : e.sourceRefs
   }));
-  const promptTerms = rankTermsForPrompt(boosted, { maxTerms: 48, recentText: 'обсуждаем SuperWhisper и Qwen3' });
-  assert.ok(promptTerms.includes('SuperWhisper'), 'SuperWhisper must not be starved alphabetically');
+  const promptTerms = rankTermsForPrompt(boosted, { maxTerms: 48, recentText: 'обсуждаем Whisper и Qwen3' });
+  assert.ok(promptTerms.includes('Whisper'), 'Whisper must not be starved alphabetically');
   assert.ok(promptTerms.includes('Qwen3'), 'Qwen3 must not be starved alphabetically');
 
   const transcript = 'Надо подключить гринплама и кликхаус к оллама и протестировать паракит ультра.';
@@ -152,15 +152,16 @@ test('VoiceService supports shared-first dictionary operations, presets, reasoni
   assert.equal(updated.auditReasoningEffort, 'low');
 
   // Install preset pack idempotently and check presetDelta + live stats
+  const aiCount = st0.presetPacks.find(p => p.id === 'ai-ml').count;
   const installed = await service.dispatch('localVoice/dictionary', {
     operation: 'installPreset', global: true, packIds: ['ai-ml'], expectedRevision: 0, requestId: 'preset-1'
   }, sig());
   assert.ok(installed.entries.length >= 50);
-  assert.equal(installed.presetDelta.added, 60);
+  assert.equal(installed.presetDelta.added, aiCount);
   const stInstalled = await service.status({});
   const aiPackStat = stInstalled.presetPacks.find(p => p.id === 'ai-ml');
-  assert.equal(aiPackStat.installedCount, 60);
-  assert.equal(aiPackStat.removableCount, 60);
+  assert.equal(aiPackStat.installedCount, aiCount);
+  assert.equal(aiPackStat.removableCount, aiCount);
   assert.equal(aiPackStat.editedCount, 0);
 
   // Add a project-only term, then edit it, then shareAll to global
@@ -359,11 +360,14 @@ test('batch preset install/remove preserves manually edited and pre-existing use
   }, sig());
 
   // Batch-install two packs ("companies" + "finance-crypto")
+  const packsMeta = listPresetPacks();
+  const compCount = packsMeta.find(p => p.id === 'companies').count;
+  const finCount = packsMeta.find(p => p.id === 'finance-crypto').count;
   const batchAdded = await service.dispatch('localVoice/dictionary', {
     operation: 'installPreset', global: true, packIds: ['companies', 'finance-crypto'],
     expectedRevision: manual.revision, requestId: 'batch-add-1'
   }, sig());
-  assert.equal(batchAdded.presetDelta.added, 79); // 40 + 40 - 1 pre-existing Google
+  assert.equal(batchAdded.presetDelta.added, compCount + finCount - 1); // - 1 pre-existing Google
   assert.equal(batchAdded.presetDelta.merged, 1);
 
   // Manually edit one preset term from "companies" ("DeepMind")
@@ -376,41 +380,42 @@ test('batch preset install/remove preserves manually edited and pre-existing use
 
   const stBeforeRemove = await service.status({});
   const compStat = stBeforeRemove.presetPacks.find(p => p.id === 'companies');
-  assert.equal(compStat.installedCount, 40);
-  assert.equal(compStat.removableCount, 38); // 40 - Google (manual) - DeepMind (edited)
+  assert.equal(compStat.installedCount, compCount);
+  assert.equal(compStat.removableCount, compCount - 2); // - Google (manual) - DeepMind (edited)
   assert.equal(compStat.editedCount, 2);
 
-  // Batch remove both packs -> removes 38 + 40 = 78 untouched terms, keeps Google + DeepMind
+  // Batch remove both packs -> removes all untouched terms, keeps Google + DeepMind
   const removed = await service.dispatch('localVoice/dictionary', {
     operation: 'removePreset', global: true, packIds: ['companies', 'finance-crypto'],
     expectedRevision: edited.revision, requestId: 'batch-rem-1'
   }, sig());
-  assert.equal(removed.presetDelta.removed, 78);
+  assert.equal(removed.presetDelta.removed, compCount + finCount - 2);
   assert.equal(removed.presetDelta.keptEdited, 2);
   assert.equal(removed.entries.length, 2);
   assert.ok(removed.entries.some(e => e.canonical === 'Google'));
   assert.ok(removed.entries.some(e => e.canonical === 'DeepMind' && e.aliases.includes('дипмайндс')));
 
-  // Undo restores all 78 removed preset entries
+  // Undo restores all removed preset entries
   const restored = await service.dispatch('localVoice/dictionary', {
     operation: 'undo', global: true, journalId: removed.journalId,
     expectedRevision: removed.revision, requestId: 'undo-rem-1'
   }, sig());
-  assert.equal(restored.entries.length, 80);
+  assert.equal(restored.entries.length, compCount + finCount);
 
-  // Install ALL 9 packs at once (415 terms) exceeds old 500 cap safely up to 1000 and works cleanly
+  // Install ALL 9 packs at once exceeds old 500 cap safely up to 1000 and works cleanly
+  const totalPresetItems = getPresetItems('all').length;
   const allInstalled = await service.dispatch('localVoice/dictionary', {
     operation: 'installPreset', global: true, packIds: 'all',
     expectedRevision: restored.revision, requestId: 'install-all'
   }, sig());
-  assert.equal(allInstalled.entries.length, 415);
+  assert.equal(allInstalled.entries.length, totalPresetItems);
 
   // Remove ALL untouched presets -> only the 2 customized terms remain
   const allRemoved = await service.dispatch('localVoice/dictionary', {
     operation: 'removePreset', global: true, packIds: 'all',
     expectedRevision: allInstalled.revision, requestId: 'remove-all'
   }, sig());
-  assert.equal(allRemoved.presetDelta.removed, 413);
+  assert.equal(allRemoved.presetDelta.removed, totalPresetItems - 2);
   assert.equal(allRemoved.presetDelta.keptEdited, 2);
   assert.equal(allRemoved.entries.length, 2);
 
@@ -479,8 +484,9 @@ test('Settings persists audit model choice, displays unmistakable live audit pro
   assert.ok(find(settings.tree, n => String(n.props?.className ?? '').includes('lv-progress-track')));
 
   // Presets summary & installed pack card status + remove button
+  const compCountUi = listPresetPacks().find(p => p.id === 'companies').count;
   assert.ok(txt.includes('presetsSection'));
-  assert.ok(txt.includes('packInstalled · 40/40'));
+  assert.ok(txt.includes(`packInstalled · ${compCountUi}/${compCountUi}`));
   assert.ok(txt.includes('1 packEdited'));
   assert.ok(txt.includes('removeAllPresets'));
 });

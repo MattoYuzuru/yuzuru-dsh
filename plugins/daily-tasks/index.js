@@ -143,8 +143,23 @@ export async function apply(ctx, config = {}) {
   }, 'daily-tasks: lifecycle')
   runtime = await createDailyTasksRuntime(ctx, config)
   if (disposed) return runtime.dispose()
-  const [{ install }, { TypertRemoteService }] = await Promise.all([
-    import('./core/transport/follow.js'), import('@deepseek-ai/dsh-typert-protocol'),
-  ])
-  if (!disposed) install(ctx, runtime.service, 'localDailyTasks', domain => ({ today: domain.today() }), TypertRemoteService)
+
+  let TypertRemoteService = null
+  try {
+    const mod = await import('@deepseek-ai/dsh-typert-protocol')
+    if (typeof mod?.TypertRemoteService === 'function') {
+      TypertRemoteService = mod.TypertRemoteService
+    }
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND' && error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
+      throw error
+    }
+  }
+
+  if (!disposed && typeof TypertRemoteService === 'function') {
+    const { install } = await import('./core/transport/follow.js')
+    if (!disposed) {
+      install(ctx, runtime.service, 'localDailyTasks', domain => ({ today: domain.today() }), TypertRemoteService)
+    }
+  }
 }

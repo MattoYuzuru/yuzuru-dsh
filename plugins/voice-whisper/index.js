@@ -8,11 +8,11 @@ import { createVoiceService, ENDPOINTS, strictObject } from './runtime/service.j
 import { ANALYZER_PRESET } from './runtime/analyzer.js';
 import { routeHandler } from './runtime/transport.js';
 
-export const inject = ['speechToText', 'connection', 'sessions', 'workingDirectory', 'workspaceRegistry', 'sessionQuery', 'storageDomain', 'agents', 'agentPresets', 'agentDefaultModel', 'llm', 'tools'];
+export const inject = ['connection', 'sessions', 'workingDirectory', 'workspaceRegistry', 'sessionQuery', 'storageDomain', 'agents', 'agentPresets', 'agentDefaultModel', 'llm', 'tools'];
 export const Config = schema.object({
   cliPath: schema.string().default('/opt/homebrew/bin/whisper-cli'),
   serverPath: schema.string().default('/opt/homebrew/bin/whisper-server'),
-  modelPath: schema.string().default(join(homedir(), 'Library/Application Support/superwhisper/ggml-large-v3-turbo.bin')),
+  modelPath: schema.string().default(join(homedir(), '.dsh/speech-to-text/models/ggml-large-v3-turbo.bin')),
   timeoutMs: schema.natural().min(1000).max(600000).default(120000),
   maxAudioSeconds: schema.number().min(1).max(120).default(120)
 });
@@ -71,7 +71,25 @@ export async function apply(ctx, config) {
       lastHealth = next;
       for (const listener of listeners) listener();
     };
-    unregister = ctx.speechToText.register({
+    const bindOptionalService = (serviceName, bindFn) => {
+      const isCordis = typeof ctx.get === 'function';
+      const service = isCordis ? ctx.get(serviceName) : ctx[serviceName];
+      if (service) return bindFn(service);
+      if (typeof ctx.inject === 'function') {
+        try {
+          const fork = ctx.inject([serviceName], childCtx => {
+            const target = typeof childCtx.get === 'function' ? childCtx.get(serviceName) : childCtx[serviceName];
+            if (!target) return;
+            const off = bindFn(target);
+            if (typeof off === 'function') childCtx.effect?.(() => off);
+          });
+          if (typeof fork?.dispose === 'function') return () => fork.dispose();
+        } catch { /* optional service absent */ }
+      }
+      return undefined;
+    };
+
+    unregister = bindOptionalService('speechToText', sttService => sttService.register({
         info: { id: 'whisper-local', name: 'Local Voice · Multi-Engine', location: 'host-local', languages: ['auto', 'ru', 'en'] },
         preparation: {
           snapshot: () => lastHealth?.ready ? { phase: 'ready' } : { phase: 'failed', message: 'Local speech runtime or model is unavailable' },
@@ -91,9 +109,13 @@ export async function apply(ctx, config) {
         },
         transcribe: async (input, signal) => {
           const active = api.activeSttOptions?.() ?? {};
-          return api.engine.transcribe({ ...input, ...active, hints: await api.globalHints(), prompt: await api.globalPrompt?.() ?? '' }, signal);
+          const { hints, prompt } = api.globalPromptBundle
+            ? await api.globalPromptBundle()
+            : { hints: await api.globalHints(), prompt: (await api.globalPrompt?.()) ?? '' };
+          const rawResult = await api.engine.transcribe({ ...input, ...active, hints, prompt }, signal);
+          return typeof api.finalizeTranscript === 'function' ? api.finalizeTranscript(rawResult) : rawResult;
         }
-      });
+      }));
     for (const endpoint of ENDPOINTS) removeRoutes.push(ctx.connection.fetch.register({ path: `/api/${endpoint}`, methods: ['POST'], requestBody: 'buffered', fetch: routeHandler(api, endpoint, lifetime.signal, ownership) }));
     removeTool = ctx.tools.register({
         name: 'voice_vocabulary', description: 'Read the current project voice vocabulary or propose terms for human review. Cannot approve entries, read other projects, change settings, access microphone, or start history analysis.',

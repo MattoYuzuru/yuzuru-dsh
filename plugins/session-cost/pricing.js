@@ -1,75 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { z } from 'zod';
 
-const RATE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'];
+let z = null;
+try {
+  const mod = await import('zod');
+  if (typeof mod?.z?.object === 'function') z = mod.z;
+} catch {
+  // Standalone runtime without zod installed
+}
+
+const RATE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'];
 const TARIFF_KEYS = new Set([...RATE_KEYS, 'tiers']);
 const TIER_KEYS = new Set(['inputTokensAbove', ...RATE_KEYS]);
 
-const rate = z.number().finite().nonnegative();
-const fields = { input: rate.optional(), output: rate.optional(), cacheRead: rate.optional(), cacheWrite: rate.optional() };
-
-const TierSchema = z.object({
-  inputTokensAbove: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-  ...fields,
-}).strict();
-
-export const TariffSchema = z.object({
-  ...fields,
-  tiers: z.array(TierSchema).optional(),
-}).strict().superRefine((value, ctx) => {
-  const thresholds = value.tiers?.map((tier) => tier.inputTokensAbove) ?? [];
-  if (new Set(thresholds).size !== thresholds.length) {
-    ctx.addIssue({ code: 'custom', message: 'Pricing tier thresholds must be unique' });
-  }
-});
-
-// Non-strict Config strips benign metadata fields persisted by native config editors
-// while strictly validating rate numbers, required route ids, and unique thresholds.
-const ConfigTierSchema = z.object({
-  inputTokensAbove: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-  ...fields,
-});
-
-const ConfigPriceEntrySchema = z.object({
-  provider: z.string().trim().min(1),
-  model: z.string().trim().min(1),
-  enabled: z.boolean().default(true),
-  ...fields,
-  tiers: z.array(ConfigTierSchema).optional(),
-}).superRefine((value, ctx) => {
-  const thresholds = value.tiers?.map((tier) => tier.inputTokensAbove) ?? [];
-  if (new Set(thresholds).size !== thresholds.length) {
-    ctx.addIssue({ code: 'custom', message: 'Pricing tier thresholds must be unique' });
-  }
-});
-
-export const Config = z.object({
-  useCatalog: z.boolean().default(true),
-  prices: z.array(ConfigPriceEntrySchema).default([]),
-});
-
-const keyOf = (provider, model) => (
-  provider.indexOf('\0') === -1 && model.indexOf('\0') === -1
-    ? `${provider}\0${model}`
-    : `\x01${JSON.stringify([provider, model])}`
-);
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isValidRate = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const isValidThreshold = (value) => Number.isSafeInteger(value) && value >= 0;
 
-function freezeTariff(rates) {
-  if (Array.isArray(rates.tiers)) {
-    for (let i = 0; i < rates.tiers.length; i++) Object.freeze(rates.tiers[i]);
-    Object.freeze(rates.tiers);
-  }
-  return Object.freeze(rates);
-}
-
-/**
- * Pure-JS tariff validator matching TariffSchema invariants without Zod or temporary-array overhead.
- * Rejects unknown keys, negative/NaN/non-finite rates, invalid thresholds, and duplicate tiers.
- */
 function validateTariffFast(raw, label = 'tariff') {
   if (!isPlainObject(raw)) throw new Error(`Invalid ${label}: expected object`);
   for (const key in raw) {
@@ -121,6 +68,147 @@ function validateTariffFast(raw, label = 'tariff') {
   return out;
 }
 
+function validateConfigFallback(raw) {
+  if (raw === undefined) return { useCatalog: true, prices: [] };
+  if (!isPlainObject(raw)) throw new Error('Invalid Config: expected object');
+  const useCatalog = raw.useCatalog === undefined ? true : raw.useCatalog;
+  if (typeof useCatalog !== 'boolean') throw new Error('Invalid Config.useCatalog: expected boolean');
+  const rawPrices = raw.prices === undefined ? [] : raw.prices;
+  if (!Array.isArray(rawPrices)) throw new Error('Invalid Config.prices: expected array');
+  const prices = rawPrices.map((entry, idx) => {
+    if (!isPlainObject(entry)) throw new Error(`Invalid Config.prices[${idx}]: expected object`);
+    if (typeof entry.provider !== 'string' || entry.provider.trim().length < 1) {
+      throw new Error(`Invalid Config.prices[${idx}].provider: expected non-empty string`);
+    }
+    if (typeof entry.model !== 'string' || entry.model.trim().length < 1) {
+      throw new Error(`Invalid Config.prices[${idx}].model: expected non-empty string`);
+    }
+    const enabled = entry.enabled === undefined ? true : entry.enabled;
+    if (typeof enabled !== 'boolean') {
+      throw new Error(`Invalid Config.prices[${idx}].enabled: expected boolean`);
+    }
+    const normalized = {
+      provider: entry.provider.trim(),
+      model: entry.model.trim(),
+      enabled,
+    };
+    for (const key of RATE_KEYS) {
+      if (entry[key] !== undefined) {
+        if (!isValidRate(entry[key])) throw new Error(`Invalid Config.prices[${idx}].${key}: expected finite nonnegative number`);
+        normalized[key] = entry[key];
+      }
+    }
+    if (entry.tiers !== undefined) {
+      if (!Array.isArray(entry.tiers)) throw new Error(`Invalid Config.prices[${idx}].tiers: expected array`);
+      const seen = new Set();
+      normalized.tiers = entry.tiers.map((tier, tIdx) => {
+        if (!isPlainObject(tier)) throw new Error(`Invalid Config.prices[${idx}].tiers[${tIdx}]: expected object`);
+        if (!isValidThreshold(tier.inputTokensAbove)) {
+          throw new Error(`Invalid Config.prices[${idx}].tiers[${tIdx}].inputTokensAbove: expected nonnegative safe integer`);
+        }
+        if (seen.has(tier.inputTokensAbove)) {
+          throw new Error('Pricing tier thresholds must be unique');
+        }
+        seen.add(tier.inputTokensAbove);
+        const normTier = { inputTokensAbove: tier.inputTokensAbove };
+        for (const key of RATE_KEYS) {
+          if (tier[key] !== undefined) {
+            if (!isValidRate(tier[key])) throw new Error(`Invalid Config.prices[${idx}].tiers[${tIdx}].${key}: expected finite nonnegative number`);
+            normTier[key] = tier[key];
+          }
+        }
+        return normTier;
+      });
+    }
+    return normalized;
+  });
+  return { useCatalog, prices };
+}
+
+let TariffSchema;
+let Config;
+if (z) {
+  const rate = z.number().finite().nonnegative();
+  const fields = {
+    input: rate.optional(),
+    output: rate.optional(),
+    cacheRead: rate.optional(),
+    cacheWrite: rate.optional(),
+    reasoning: rate.optional(),
+  };
+
+  const TierSchema = z.object({
+    inputTokensAbove: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    ...fields,
+  }).strict();
+
+  TariffSchema = z.object({
+    ...fields,
+    tiers: z.array(TierSchema).optional(),
+  }).strict().superRefine((value, ctx) => {
+    const thresholds = value.tiers?.map((tier) => tier.inputTokensAbove) ?? [];
+    if (new Set(thresholds).size !== thresholds.length) {
+      ctx.addIssue({ code: 'custom', message: 'Pricing tier thresholds must be unique' });
+    }
+  });
+
+  // Non-strict Config strips benign metadata fields persisted by native config editors
+  // while strictly validating rate numbers, required route ids, and unique thresholds.
+  const ConfigTierSchema = z.object({
+    inputTokensAbove: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    ...fields,
+  });
+
+  const ConfigPriceEntrySchema = z.object({
+    provider: z.string().trim().min(1),
+    model: z.string().trim().min(1),
+    enabled: z.boolean().default(true),
+    ...fields,
+    tiers: z.array(ConfigTierSchema).optional(),
+  }).superRefine((value, ctx) => {
+    const thresholds = value.tiers?.map((tier) => tier.inputTokensAbove) ?? [];
+    if (new Set(thresholds).size !== thresholds.length) {
+      ctx.addIssue({ code: 'custom', message: 'Pricing tier thresholds must be unique' });
+    }
+  });
+
+  Config = z.object({
+    useCatalog: z.boolean().default(true),
+    prices: z.array(ConfigPriceEntrySchema).default([]),
+  });
+} else {
+  TariffSchema = Object.freeze({
+    parse(value) { return validateTariffFast(value, 'tariff'); },
+    safeParse(value) {
+      try { return { success: true, data: validateTariffFast(value, 'tariff') }; }
+      catch (error) { return { success: false, error }; }
+    },
+  });
+  Config = Object.freeze({
+    parse(value) { return validateConfigFallback(value); },
+    safeParse(value) {
+      try { return { success: true, data: validateConfigFallback(value) }; }
+      catch (error) { return { success: false, error }; }
+    },
+  });
+}
+
+export { TariffSchema, Config };
+
+const keyOf = (provider, model) => (
+  provider.indexOf('\0') === -1 && model.indexOf('\0') === -1
+    ? `${provider}\0${model}`
+    : `\x01${JSON.stringify([provider, model])}`
+);
+
+function freezeTariff(rates) {
+  if (Array.isArray(rates.tiers)) {
+    for (let i = 0; i < rates.tiers.length; i++) Object.freeze(rates.tiers[i]);
+    Object.freeze(rates.tiers);
+  }
+  return Object.freeze(rates);
+}
+
 function tierThresholdsOf(rates) {
   if (!Array.isArray(rates?.tiers) || rates.tiers.length === 0) return null;
   return rates.tiers.map((tier) => tier.inputTokensAbove).sort((a, b) => a - b);
@@ -170,6 +258,7 @@ const CURATED_FALLBACKS = [
   [['antigravity'], 'gemini-pro-orchestrator', 'google', 'gemini-4-argon', 'subscription-equivalent', 'Orchestrator (Carbon)'],
 
   // Alibaba Qwen Token Plan subscription equivalents (sourced directly from pi-ai catalog Alibaba API rates)
+  [['qwen-token-plan-individual', 'qwen-token-plan', 'qwen-token-plan-cn'], 'auto', 'opencode', 'qwen3.8-max', 'subscription-equivalent', 'Qwen Auto'],
   [['qwen-token-plan-individual', 'qwen-token-plan', 'qwen-token-plan-cn'], 'qwen4-max', 'opencode', 'qwen3.8-max', 'subscription-equivalent', 'Qwen4 Max'],
   [['qwen-token-plan-individual', 'qwen-token-plan', 'qwen-token-plan-cn'], 'qwen3.8-max', 'opencode', 'qwen3.8-max', 'subscription-equivalent', 'Qwen3.8 Max'],
   [['qwen-token-plan-individual', 'qwen-token-plan', 'qwen-token-plan-cn'], 'qwen3.8-flash', 'opencode', 'qwen3.8-flash', 'subscription-equivalent', 'Qwen3.8 Flash'],
@@ -363,6 +452,25 @@ function getDefaultCatalogIndex() {
   return cachedDefaultIndex;
 }
 
+const MODEL_LOOKUP_PROVIDER_ORDER = [
+  'openai', 'anthropic', 'google', 'deepseek', 'zai', 'xai', 'moonshotai',
+  'mistral', 'minimax', 'opencode', 'openrouter', 'openai-codex', 'antigravity',
+  'venice', 'qwen-token-plan-individual',
+];
+
+function buildModelIndex(entries) {
+  const byModel = new Map();
+  const preferredOrder = new Map(MODEL_LOOKUP_PROVIDER_ORDER.map((p, idx) => [p, idx]));
+  const rankOf = (provider) => preferredOrder.get(provider) ?? 1000;
+  for (const rec of entries.values()) {
+    const existing = byModel.get(rec.model);
+    if (!existing || rankOf(rec.provider) < rankOf(existing.provider)) {
+      byModel.set(rec.model, rec);
+    }
+  }
+  return byModel;
+}
+
 /**
  * Freeze an exact-route catalog at activation.
  * Checkpoint `stateVersion` depends ONLY on tiered threshold boundaries and the accounting generation.
@@ -372,11 +480,33 @@ export function createPricing(rawConfig = {}, catalog = undefined) {
   const base = catalog === undefined ? getDefaultCatalogIndex() : buildCatalogIndex(catalog);
   const info = Object.freeze({ source: base.meta.source, asOf: base.meta.asOf, useCatalog: config.useCatalog });
 
+  const lookupEntry = (entriesMap, overriddenSet, provider, model) => {
+    if (typeof model !== 'string' || model.trim() === '') return undefined;
+    if (typeof provider === 'string' && provider.trim() !== '') {
+      const exactKey = keyOf(provider, model);
+      const direct = entriesMap.get(exactKey);
+      if (direct) return direct;
+      if (overriddenSet?.has(exactKey)) return undefined;
+      if (config.useCatalog && provider.startsWith('qwen-token-plan')) {
+        return entriesMap.get(keyOf('qwen-token-plan-individual', model));
+      }
+      return undefined;
+    }
+    return undefined;
+  };
+
   // Fast path: default catalog with zero overrides avoids cloning the Map or recomputing SHA-256.
   if (config.useCatalog && config.prices.length === 0) {
+    let byModel = null;
+    const findByModel = (model) => {
+      if (typeof model !== 'string' || model.trim() === '') return undefined;
+      if (byModel === null) byModel = buildModelIndex(base.entries);
+      return byModel.get(model);
+    };
     return Object.freeze({
-      resolve: (provider, model) => base.entries.get(keyOf(provider, model))?.rates,
-      describe: (provider, model) => base.entries.get(keyOf(provider, model)),
+      resolve: (provider, model) => lookupEntry(base.entries, null, provider, model)?.rates,
+      describe: (provider, model) => lookupEntry(base.entries, null, provider, model),
+      findByModel,
       stateVersion: base.stateVersion,
       info,
     });
@@ -428,9 +558,17 @@ export function createPricing(rawConfig = {}, catalog = undefined) {
     ? computeStateVersion(tierMap)
     : (config.useCatalog ? base.stateVersion : emptyStateVersion);
 
+  let byModel = null;
+  const findByModel = (model) => {
+    if (typeof model !== 'string' || model.trim() === '') return undefined;
+    if (byModel === null) byModel = buildModelIndex(entries);
+    return byModel.get(model);
+  };
+
   return Object.freeze({
-    resolve: (provider, model) => entries.get(keyOf(provider, model))?.rates,
-    describe: (provider, model) => entries.get(keyOf(provider, model)),
+    resolve: (provider, model) => lookupEntry(entries, overridden, provider, model)?.rates,
+    describe: (provider, model) => lookupEntry(entries, overridden, provider, model),
+    findByModel,
     stateVersion,
     info,
   });

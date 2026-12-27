@@ -287,8 +287,11 @@ window.__ModuleLoader__.load({
       const applyUnifiedCacheTtl = Boolean(draft._ui?.cacheTtlDirty)
 
       const { _ui: _ignoredUi, ...cleanDraft } = draft
+      const { persistDir: _ignoredPersistDir, ...cleanCache } = cleanDraft.cache || {}
+      const { userAgent: _ignoredUserAgent, ...cleanFetch } = cleanDraft.fetch || {}
       return {
         ...cleanDraft,
+        ...(Object.keys(cleanCache).length > 0 || cleanDraft.cache ? { cache: cleanCache } : {}),
         search: {
           ...(cleanDraft.search || {}),
           ...(applyUnifiedCacheTtl ? { cacheTtlMs } : {}),
@@ -298,7 +301,7 @@ window.__ModuleLoader__.load({
           },
         },
         fetch: {
-          ...(cleanDraft.fetch || {}),
+          ...cleanFetch,
           ...(applyUnifiedCacheTtl ? { cacheTtlMs } : {}),
           maxBodyChars,
           timeoutMs,

@@ -6,6 +6,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
 import { nextBudgetResetTime } from '../ledger.js'
 import {
   formatCurrency,
@@ -32,6 +33,7 @@ const NON_BILLING_HOSTS = new Set([
   'api.together.ai',
   'api.fireworks.ai',
   'api.cerebras.ai',
+  'api.venice.ai',
   'inference.baseten.co',
   'integrate.api.nvidia.com',
   'router.huggingface.co',
@@ -120,6 +122,139 @@ export function extractRateLimitWindows(headers, now = Date.now()) {
   return windows
 }
 
+function normalizeBareHost(host) {
+  let bare = String(host ?? '').trim().toLowerCase()
+  if (bare.startsWith('[') && bare.endsWith(']')) {
+    bare = bare.slice(1, -1)
+  }
+  const zoneIdx = bare.indexOf('%')
+  if (zoneIdx !== -1) {
+    bare = bare.slice(0, zoneIdx)
+  }
+  return bare.replace(/\.+$/, '')
+}
+
+function parseIpv4Octets(ip) {
+  if (isIP(ip) !== 4) return null
+  const parts = ip.split('.')
+  if (parts.length !== 4) return null
+  const octets = parts.map(p => Number(p))
+  if (octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null
+  return octets
+}
+
+function isBlockedIpv4Octets([a, b, c]) {
+  if (a === 0) return true // 0.0.0.0/8 ("this host on this network")
+  if (a === 10) return true // 10.0.0.0/8 (RFC 1918)
+  if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 (CGNAT / RFC 6598)
+  if (a === 127) return true // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true // 169.254.0.0/16 (link-local / cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12 (RFC 1918)
+  if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24 (IETF protocol assignments)
+  if (a === 192 && b === 168) return true // 192.168.0.0/16 (RFC 1918)
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15 (benchmarking)
+  if (a >= 224) return true // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + broadcast
+  return false
+}
+
+function parseIpv6Hextets(ip) {
+  if (isIP(ip) !== 6) return null
+  let normalized = ip.toLowerCase()
+  const lastColon = normalized.lastIndexOf(':')
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes('.')) {
+    const tail = normalized.slice(lastColon + 1)
+    const octets = parseIpv4Octets(tail)
+    if (!octets) return null
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`
+  }
+
+  const dblIdx = normalized.indexOf('::')
+  if (dblIdx !== -1) {
+    if (normalized.indexOf('::', dblIdx + 2) !== -1) return null
+    const leftStr = normalized.slice(0, dblIdx)
+    const rightStr = normalized.slice(dblIdx + 2)
+    const left = leftStr === '' ? [] : leftStr.split(':')
+    const right = rightStr === '' ? [] : rightStr.split(':')
+    const missing = 8 - (left.length + right.length)
+    if (missing < 1) return null
+    const groups = [...left, ...Array(missing).fill('0'), ...right]
+    if (groups.length !== 8) return null
+    const hextets = groups.map(g => (/^[0-9a-f]{1,4}$/.test(g) ? Number.parseInt(g, 16) : NaN))
+    return hextets.some(Number.isNaN) ? null : hextets
+  }
+
+  const groups = normalized.split(':')
+  if (groups.length !== 8) return null
+  const hextets = groups.map(g => (/^[0-9a-f]{1,4}$/.test(g) ? Number.parseInt(g, 16) : NaN))
+  return hextets.some(Number.isNaN) ? null : hextets
+}
+
+function extractEmbeddedIpv4(h) {
+  const isAllZeroPrefix = (endIdx) => {
+    for (let i = 0; i < endIdx; i++) {
+      if (h[i] !== 0) return false
+    }
+    return true
+  }
+  const tailOctets = () => [h[6] >> 8, h[6] & 0xff, h[7] >> 8, h[7] & 0xff]
+
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if (isAllZeroPrefix(5) && h[5] === 0xffff) return tailOctets()
+  // ::ffff:0:0:0/96 (IPv4-translated IPv6)
+  if (isAllZeroPrefix(4) && h[4] === 0xffff && h[5] === 0) return tailOctets()
+  // 64:ff9b::/96 (NAT64 Well-Known Prefix, RFC 6052)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return tailOctets()
+  }
+  // ::/96 (deprecated IPv4-compatible IPv6)
+  if (isAllZeroPrefix(6)) return tailOctets()
+  // 2002::/16 (6to4 embedded IPv4 in h[1], h[2])
+  if (h[0] === 0x2002) return [h[1] >> 8, h[1] & 0xff, h[2] >> 8, h[2] & 0xff]
+  return null
+}
+
+function isBlockedIpv6Hextets(h) {
+  // :: (unspecified) and ::1 (loopback)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) {
+    return true
+  }
+  const embedded = extractEmbeddedIpv4(h)
+  if (embedded) return isBlockedIpv4Octets(embedded)
+
+  // fc00::/7 (Unique Local Addresses)
+  if ((h[0] & 0xfe00) === 0xfc00) return true
+  // fe80::/10 (Link-local)
+  if ((h[0] & 0xffc0) === 0xfe80) return true
+  // fec0::/10 (Deprecated site-local)
+  if ((h[0] & 0xffc0) === 0xfec0) return true
+  // ff00::/8 (Multicast)
+  if ((h[0] & 0xff00) === 0xff00) return true
+  // 64:ff9b:1::/48 (NAT64 Local-Use Prefix, RFC 8215)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true
+  // 100::/64 (Discard-Only Address Block, RFC 6666)
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true
+  return false
+}
+
+export function isPrivateOrLoopbackHost(host) {
+  const bare = normalizeBareHost(host)
+  if (bare === '' || bare === 'localhost' || bare.endsWith('.localhost')) {
+    return true
+  }
+  const ipVer = isIP(bare)
+  if (ipVer === 4) {
+    const octets = parseIpv4Octets(bare)
+    return !octets || isBlockedIpv4Octets(octets)
+  }
+  if (ipVer === 6) {
+    const hextets = parseIpv6Hextets(bare)
+    return !hextets || isBlockedIpv6Hextets(hextets)
+  }
+  return false
+}
+
 /** Validate a remote HTTPS baseURL (blocks loopback/private/non-HTTPS for safe billing probes). */
 export function safeHttpsOrigin(baseURL) {
   if (typeof baseURL !== 'string' || baseURL.trim() === '') return null
@@ -127,20 +262,7 @@ export function safeHttpsOrigin(baseURL) {
     const parsed = new URL(baseURL.trim())
     if (parsed.protocol !== 'https:') return null
     if (parsed.username !== '' || parsed.password !== '') return null
-    const host = parsed.hostname.toLowerCase()
-    if (
-      host === 'localhost'
-      || host.endsWith('.localhost')
-      || host === '127.0.0.1'
-      || host === '::1'
-      || host === '0.0.0.0'
-      || /^10\./.test(host)
-      || /^192\.168\./.test(host)
-      || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-      || /^169\.254\./.test(host)
-    ) {
-      return null
-    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) return null
     return parsed.origin
   } catch {
     return null
@@ -151,15 +273,23 @@ export function isLocalBaseURL(baseURL) {
   if (typeof baseURL !== 'string' || baseURL.trim() === '') return false
   try {
     const parsed = new URL(baseURL.trim())
-    const host = parsed.hostname.toLowerCase()
-    return (
-      host === 'localhost'
-      || host.endsWith('.localhost')
-      || host === '127.0.0.1'
-      || host === '::1'
-      || host === '[::1]'
-      || host === '0.0.0.0'
-    )
+    const bare = normalizeBareHost(parsed.hostname)
+    if (bare === 'localhost' || bare.endsWith('.localhost')) return true
+    const ipVer = isIP(bare)
+    if (ipVer === 4) {
+      const octets = parseIpv4Octets(bare)
+      return octets ? (octets[0] === 127 || octets[0] === 0) : false
+    }
+    if (ipVer === 6) {
+      const hextets = parseIpv6Hextets(bare)
+      if (!hextets) return false
+      if (hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0 && hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1)) {
+        return true
+      }
+      const embedded = extractEmbeddedIpv4(hextets)
+      if (embedded) return embedded[0] === 127 || embedded[0] === 0
+    }
+    return false
   } catch {
     return false
   }

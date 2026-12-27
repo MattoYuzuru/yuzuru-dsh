@@ -1,10 +1,12 @@
 import S from '@deepseek-ai/schemastery';
+import { getOptionalService } from './core/shared/cordis-utils.js';
 import {
   buildScopedResearchAllowList,
   getActivationToolPolicy,
   isLocalInstallCommand,
   isMcpToolName,
   isShellToolName,
+  toLocalMcpScopePolicy,
 } from './core/execution/tool-scope.js';
 
 export { buildScopedResearchAllowList };
@@ -60,6 +62,8 @@ export function apply(ctx, config = {}) {
     const known = collectRestrictableNames(tools, agent);
     const filterKnown = names => names.filter(name => name !== 'run_code' && known.has(name));
     const policy = getActivationToolPolicy();
+    const localMcpScope = getOptionalService(ctx, 'localMcpScope')
+      ?? getOptionalService(agent?.ctx, 'localMcpScope');
     const policyAllows = name => {
       if (!policy) return true;
       if (policy.blockShell && isShellToolName(name)) return false;
@@ -74,6 +78,8 @@ export function apply(ctx, config = {}) {
         knownNames: known,
         baseAllow: rawAllow,
         deny: rawDeny,
+        localMcpScope,
+        policy,
       }).filter(policyAllows) });
     } else if (mode === 'allow') {
       tools.restrict({ allow: filterKnown(rawAllow).filter(policyAllows) });
@@ -87,6 +93,30 @@ export function apply(ctx, config = {}) {
       if (deny.length > 0) tools.restrict({ deny });
     }
 
+    // Bind per-agent MCP policy via optional `ctx.localMcpScope` so `mcp-router`'s
+    // discovery filtering, `catalog({ refresh })`, and tool execution enforce the active scope.
+    const shouldEnforceMcpScope = Boolean(localMcpScope && (policy || mode === 'scoped-research'));
+    const mcpPolicy = shouldEnforceMcpScope
+      ? toLocalMcpScopePolicy(policy, { mode, toolProfile: policy?.toolProfile ?? null })
+      : null;
+    if (shouldEnforceMcpScope && typeof localMcpScope.setAgentPolicy === 'function') {
+      const agentKeys = [...new Set([agent?.id, agent?.sessionId, agent?.session?.id].filter(Boolean))];
+      for (const key of agentKeys) {
+        try { localMcpScope.setAgentPolicy(key, mcpPolicy); } catch {}
+      }
+      const clearAll = () => {
+        if (typeof localMcpScope.clearAgentPolicy !== 'function') return;
+        for (const key of agentKeys) {
+          try { localMcpScope.clearAgentPolicy(key); } catch {}
+        }
+      };
+      if (typeof agent?.ctx?.effect === 'function') {
+        agent.ctx.effect(() => clearAll);
+      } else if (typeof ctx?.effect === 'function') {
+        ctx.effect(() => clearAll);
+      }
+    }
+
     // Block `dsh-cua` (`cua_run_code` / `cua_*`) from executing inside isolated factory presets,
     // since CUA attaches directly onto the agent's own layer and bypasses `restrict()`.
     if (blockCua && typeof tools.guard === 'function') {
@@ -94,6 +124,19 @@ export function apply(ctx, config = {}) {
         const toolName = String(exec?.name ?? '');
         if (toolName === 'cua_run_code' || toolName === 'cua' || toolName.startsWith('cua_')) {
           return `Tool "${toolName}" is blocked inside isolated Agent Factory presets`;
+        }
+        return undefined;
+      });
+    }
+
+    // Enforce `localMcpScope.evaluateToolExecution` when `localMcpScope` is bound.
+    if (shouldEnforceMcpScope && typeof localMcpScope.evaluateToolExecution === 'function' && typeof tools.guard === 'function') {
+      tools.guard((exec) => {
+        const toolName = String(exec?.name ?? exec?.toolName ?? exec?.tool?.name ?? '');
+        const rawArgs = exec?.arguments ?? exec?.args ?? exec?.input ?? {};
+        const verdict = localMcpScope.evaluateToolExecution(toolName, rawArgs, mcpPolicy);
+        if (verdict?.decision === 'deny') {
+          return verdict.reason || `MCP tool "${toolName}" is denied by Agent Factory scope policy`;
         }
         return undefined;
       });

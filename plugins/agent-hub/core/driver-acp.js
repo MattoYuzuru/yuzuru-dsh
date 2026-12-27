@@ -21,6 +21,7 @@ import {
   limitSubagentDiagnostic,
   resolveSessionCwd,
   resolveSessionPolicy,
+  waitWithSignal,
 } from './policy.js'
 import {
   ANTIGRAVITY_FALLBACK_LISTING,
@@ -766,6 +767,7 @@ class AcpStreamRun {
     this.signal = combineSignals(options.signal, this.streamAbort.signal)
     this.overrides = {}
     this.toolCalls = new Map()
+    this.lastUsage = undefined
     this.writer = new StreamBlockWriter(chunk => this.push({ type: 'chunk', chunk }))
   }
 
@@ -895,7 +897,7 @@ class AcpStreamRun {
         blocks = await promptBlocks(latest, ref => this.readImage(ref))
         // Send Intelligent UI guidance once per ACP session (and again if it changes or
         // the agent process/session is recreated). It sits right before the user prompt.
-        const uiGuidance = routeUiGuidance(this.driver.config, options.messages)
+        const uiGuidance = routeUiGuidance(this.driver.config, this.ctx)
         if (uiGuidance) {
           uiKey = `${live.sessionId ?? ''}\n${uiGuidance}`
           if (live.uiGuidanceKey !== uiKey) blocks.unshift({ type: 'text', text: uiGuidance })
@@ -962,7 +964,7 @@ class AcpStreamRun {
       if (result?.stopReason === 'max_turn_requests') {
         this.writer.traceLine('[reached remote turn step limit]')
       }
-      const outcome = settleAcp(this.driver.config.id, result, { hasText: this.writer.hasText })
+      const outcome = settleAcp(this.driver.config.id, result, { hasText: this.writer.hasText, fallbackUsage: this.lastUsage })
       if (outcome.reason.kind === 'stop' || outcome.reason.kind === 'max-tokens') {
         commit?.()
         live.dirty = false
@@ -977,8 +979,8 @@ class AcpStreamRun {
       const failure = this.driver.failureOf(error)
       this.end(
         this.signal?.aborted === true
-          ? { kind: 'settled', reason: { kind: 'aborted', failure } }
-          : { kind: 'settled', reason: { kind: 'error', failure } },
+          ? { kind: 'settled', reason: { kind: 'aborted', failure }, ...(this.lastUsage ? { usage: this.lastUsage } : {}) }
+          : { kind: 'settled', reason: { kind: 'error', failure }, ...(this.lastUsage ? { usage: this.lastUsage } : {}) },
       )
     } finally {
       this.detachSignal?.()
@@ -1020,6 +1022,8 @@ class AcpStreamRun {
   onUpdate(update) {
     if (this.ended || !update || typeof update !== 'object') return
     if (this.live) this.live.lastActivity = Date.now()
+    const partialUsage = toUsage(update.usage ?? update.tokenUsage)
+    if (partialUsage) this.lastUsage = partialUsage
     switch (update.sessionUpdate) {
       case 'agent_thought_chunk': {
         const text = extractUpdateText(update.content)
@@ -1094,10 +1098,13 @@ class AcpStreamRun {
     const pick = kinds => choices.find(option => kinds.includes(option.kind))?.optionId
     const tracked = call.toolCallId !== undefined ? this.toolCalls.get(call.toolCallId) : undefined
     const label = call.title ?? call.name ?? tracked?.title ?? tracked?.name ?? 'tool'
-    let mode = this.overrides?.permissions ?? this.driver.config.permissions
+    const rawMode = this.overrides?.permissions ?? this.driver.config.permissions
+    let mode = rawMode
+    const policy = (rawMode === 'auto' || rawMode === 'ask')
+      ? resolveSessionPolicy(this.ctx, this.options.sessionId)
+      : undefined
 
     if (mode === 'auto') {
-      const policy = resolveSessionPolicy(this.ctx, this.options.sessionId)
       if (policy.isFullAccess) {
         mode = 'allow'
       } else if (policy.approvalPolicy === 'never') {
@@ -1109,6 +1116,10 @@ class AcpStreamRun {
       } else {
         mode = 'ask'
       }
+    }
+
+    if (mode === 'ask' && policy?.sandboxMode === 'read-only' && isMutatingAcpToolCall(call, label)) {
+      mode = 'reject'
     }
 
     let optionId
@@ -1206,27 +1217,6 @@ function extractAcpModels(created) {
   return { models: [], modelConfigId, usesConfigOption: false }
 }
 
-function waitWithSignal(promise, signal, abortMessage) {
-  if (!signal) return promise
-  if (signal.aborted) {
-    const err = new Error(abortMessage)
-    err.name = 'AbortError'
-    return Promise.reject(err)
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      const err = new Error(abortMessage)
-      err.name = 'AbortError'
-      reject(err)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (v) => { signal.removeEventListener('abort', onAbort); resolve(v) },
-      (e) => { signal.removeEventListener('abort', onAbort); reject(e) },
-    )
-  })
-}
-
 function extractUpdateText(content) {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
@@ -1273,8 +1263,8 @@ function planText(content) {
   return lines.length === 0 ? '' : `[plan]\n${lines.join('\n')}`
 }
 
-function settleAcp(providerId, result, { hasText = false } = {}) {
-  const usage = toUsage(result?.usage)
+function settleAcp(providerId, result, { hasText = false, fallbackUsage = undefined } = {}) {
+  const usage = toUsage(result?.usage) ?? fallbackUsage
   switch (result?.stopReason) {
     case 'end_turn':
     case 'refusal':
@@ -1295,6 +1285,15 @@ function settleAcp(providerId, result, { hasText = false } = {}) {
         usage,
       }
   }
+}
+
+const READ_ONLY_ACP_KINDS = new Set(['read', 'search', 'think', 'fetch'])
+
+function isMutatingAcpToolCall(call, label) {
+  const kind = String(call?.kind ?? '').trim().toLowerCase()
+  if (kind) return !READ_ONLY_ACP_KINDS.has(kind)
+  const name = String(call?.name ?? label ?? '').trim().toLowerCase()
+  return !/^(?:read|view|get|list|search|find|grep|glob|ls|stat|inspect|think)\b/.test(name)
 }
 
 function toUsage(usage) {

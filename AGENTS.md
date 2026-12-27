@@ -23,14 +23,16 @@ This file helps coding agents install, verify, and configure plugins from `Matto
    npm test
    ```
    Notes:
-   - `chat-ui` and `session-cost` have local dependencies: run `npm ci` in `chat-ui` / `npm install` in `session-cost` first if modules are missing.
-   - Some suites import DSH host peer packages; if they cannot resolve outside a profile, run them inside a test profile or with the host `node_modules` linked. Report exactly what was run and what was skipped.
-   - `agent-factory` and `proactive-bots`: after editing `client/src`, run `npm run build:client` and commit the rebuilt `client.js`.
-   - `web-smart`: also has a standalone MCP executable at `bin/mcp-server.js`; see its README for env/config.
+   - All 12 non-DOTS plugins pass standalone `npm run check && npm test` out of the box without `npm ci` (Host-only packages are optional `peerDependencies`).
+   - `chat-ui` ships prebuilt vendor bundles (`assets/vendor/`); run `npm ci` inside `plugins/chat-ui` only when running `npm run build` to rebuild vendor bundles.
+   - `agent-factory`, `daily-tasks`, and `proactive-bots`: after editing `client/src`, run `npm run build:client` and commit the rebuilt `client.js`.
+   - `voice-whisper`: after editing client sources (`runtime/browser.js`, `ui/*.js`) or `locale/*.json`, run `npm run build` and commit the rebuilt `client.js`.
+   - `mcp-router` and `web-smart` also ship standalone stdio MCP executables (`bin/mcp-router.js` and `bin/mcp-server.js`); see their READMEs for env/config and CLI flags.
    - `dots-cloud`: run `npm run check && npm test`; `npm run deploy:cloud` and compose are optional and must use the user's own config, not defaults from another machine. Read `plugins/dots-cloud/README.md` before exposing any port.
    - `model-quota/native/qwen-quota` is not prebuilt in Git; on macOS arm64 run `npm run build:mac` inside `plugins/model-quota` only when the user wants the optional native Qwen helper.
-   - `session-notify` sound playback and window focus use macOS `/usr/bin/afplay` and `/usr/bin/open`; other platforms degrade gracefully.
+   - `session-notify` sound playback and window focus use macOS `/usr/bin/afplay` and `/usr/bin/open`; other platforms and remote Web browsers degrade gracefully (serving built-in `.mp3` sounds over HTTP).
    - `voice-whisper` defaults target Apple Silicon macOS (Whisper CLI, Parakeet MLX, GigaAM MPS); other engines are optional and documented in its README.
+   - Repository-wide audits: run `node tools/dsh-upgrade-audit.mjs --repo` (or `--all` to also verify a DSH profile) and `node tools/check-shared-primitives.mjs` to check manifest ranges, slot orders, shared primitives, and portability hygiene.
 5. Install requested DSH plugins using DSH's native plugin manager:
    ```bash
    dsh plugin --profile <profile> add "file:/absolute/path/to/yuzuru-dsh/plugins/<name>"

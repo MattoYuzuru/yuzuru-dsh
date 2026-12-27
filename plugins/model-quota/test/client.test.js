@@ -666,3 +666,137 @@ test('Gateway Remote Stream live push updates active routes & clears stale tabs,
   await new Promise(r => setImmediate(r))
   assert.equal(remoteStreamInstance.closed, true, 'Dispose must close Remote Stream cleanly')
 })
+
+test('suppresses redundant 60s HTTP polls when remote stream is active and clamps popover on narrow/short viewports', async () => {
+  const requests = []
+  let pollCallback = null
+  let remoteStreamInstance = null
+  const slots = new Map()
+  const cleanups = []
+
+  const fakeAnchor = {
+    isConnected: true,
+    parentElement: {},
+    getBoundingClientRect: () => ({ top: 140, bottom: 168, left: 240, right: 300 }),
+    focus() {},
+  }
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    Fragment: Symbol('Fragment'),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: () => ({ current: fakeAnchor }),
+    useEffect: (fn) => { const d = fn(); if (typeof d === 'function') cleanups.push(d) },
+  }
+  const fakeZod = {
+    number: () => ({ int: () => ({ nonnegative: () => ({ parse: v => v }) }) }),
+    string: () => ({ min: () => ({ max: () => ({ parse: v => v }) }) }),
+    record: () => ({ parse: v => v }),
+    json: () => ({}),
+    strictObject: () => ({ parse: v => v }),
+  }
+  const fakeGateway = {
+    RemoteStreamCarrierError: class RemoteStreamCarrierError extends Error {},
+    RemoteSnapshotStream: class FakeRemoteSnapshotStream {
+      constructor(stream, handlers) { this.handlers = handlers }
+      start() { remoteStreamInstance = this }
+      emit(type, payload) {
+        if (type === 'baseline') this.handlers.replace({ id: 0, type: 'baseline', payload })
+        else this.handlers.update({ id: 1, type: 'update', payload })
+      }
+      fail() { this.handlers.failed(new Error('stream dropped')) }
+      dispose() {}
+    },
+  }
+
+  const remoteServices = {}
+  const remote = {
+    async $mount() {
+      remoteServices['remote.localModelQuotaStream'] = { async *follow() {} }
+      return async () => {}
+    },
+    $stream(spec) { return spec },
+  }
+  const context = {
+    locale: { register: () => () => {} },
+    remote,
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') cleanups.push(d) },
+    get: (k) => (k === 'remote' ? remote : remoteServices[k]),
+    slots: {
+      inject: (_n, action) => action(),
+      register: ({ name }, render) => slots.set(name, render),
+    },
+  }
+
+  const resp = {
+    status: 'ok',
+    fetchedAt: Date.now(),
+    provider: { id: 'openai', name: 'OpenAI API', adapter: 'openai', aliases: ['openai'] },
+    availableProviders: [{ id: 'openai', name: 'OpenAI API', adapter: 'openai', aliases: ['openai'] }],
+    snapshot: { providerId: 'openai', adapter: 'openai', providerName: 'OpenAI API', kind: 'balance', plan: 'API', balance: { available: true, currency: 'USD', total: null, spent: 1, mode: 'spend', formatted: '$1.00', breakdown: [] }, windows: [], secondaryGroups: [], extras: [], summary: { mode: 'balance', balanceText: '$1.00', tone: 'neutral' } },
+  }
+
+  runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'), {
+    AbortController,
+    URLSearchParams,
+    setInterval: (fn, ms) => { if (ms === 60_000) pollCallback = fn; return 1 },
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    document: { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} },
+    fetch: async (url, opts) => { requests.push({ url: String(url), method: opts.method }); return Response.json(resp) },
+    window: {
+      innerWidth: 320,
+      innerHeight: 260,
+      __ModuleLoader__: {
+        load: ({ factory }) => factory((id) => {
+          if (id === 'react') return react
+          if (id === 'zod') return { z: fakeZod }
+          if (id === '@deepseek-ai/dsh-api-gateway/client') return fakeGateway
+          throw new Error(`unexpected ${id}`)
+        }).apply(context),
+      },
+    },
+  })
+
+  await new Promise(r => setImmediate(r))
+  slots.get('conversation.input.right')({
+    sessionId: 's-poll',
+    useProjection: () => ({ next: { provider: 'openai', model: 'gpt-6.3-astra' } }),
+    t: k => k,
+  })
+  await new Promise(r => setImmediate(r))
+
+  // Remote stream becomes healthy on baseline -> 60s timer poll MUST be suppressed!
+  remoteStreamInstance.emit('baseline', { availableProviders: resp.availableProviders })
+  const countBeforePoll = requests.length
+  assert.ok(pollCallback)
+  pollCallback()
+  await new Promise(r => setImmediate(r))
+  assert.equal(requests.length, countBeforePoll, '60s HTTP poll must be suppressed while remote stream is active')
+
+  // When remote stream fails -> 60s timer poll resumes cleanly!
+  remoteStreamInstance.fail()
+  pollCallback()
+  await new Promise(r => setImmediate(r))
+  assert.ok(requests.length > countBeforePoll, '60s HTTP poll must resume when remote stream fails')
+
+  // Open popover on narrow (320px) & short (260px) viewport -> verify no horizontal or vertical overflow
+  const triggerTree = slots.get('conversation.input.right')({
+    sessionId: 's-poll',
+    useProjection: () => ({ next: { provider: 'openai', model: 'gpt-6.3-astra' } }),
+    t: k => k,
+  })
+  const btn = findElement(triggerTree, el => el.type === 'button')
+  btn.props.onClick()
+  const popTree = slots.get('shell.overlay')({ t: k => k })
+  const cardEl = findElement(popTree, el => el.props?.id === 'mq-quota-popover')
+  assert.ok(cardEl)
+  const leftPx = Number.parseFloat(cardEl.props.style.left)
+  const widthPx = Number.parseFloat(cardEl.props.style.width)
+  const maxHeightPx = Number.parseFloat(cardEl.props.style.maxHeight)
+  assert.ok(widthPx <= 320 - 24, `width ${widthPx} must fit within 320px viewport`)
+  assert.ok(leftPx >= 12 && leftPx + widthPx <= 320 - 12, `left=${leftPx} width=${widthPx} must not overflow 320px`)
+  assert.ok(maxHeightPx <= 120, `maxHeight ${maxHeightPx} must fit available vertical space (never clamp up to 180)`)
+
+  for (const d of cleanups) { try { d() } catch {} }
+})

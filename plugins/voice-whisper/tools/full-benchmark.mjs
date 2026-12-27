@@ -27,7 +27,7 @@ const execFile = promisify(nodeExecFile);
 const HIGHLIGHT_TERMS = [
   'DeepSeek Harness', 'DeepSeek', 'Antigravity', 'Parakeet Ultra', 'Parakeet',
   'GigaAM-v4', 'GigaAM Multilingual-v2', 'GigaAM', 'GigaChat',
-  'Whisper Turbo', 'Whisper Large v3', 'Whisper', 'SuperWhisper',
+  'Whisper Turbo', 'Whisper Large v3', 'Whisper', 'AudioNotes',
   'Greenplum', 'ClickHouse', 'Kotlin', 'Java', 'Python', 'TypeScript',
   'Ollama', 'Qwen3', 'GitHub', 'Docker', 'Kubernetes', 'Paywall',
   'Claude', 'ChatGPT', 'OpenAI', 'Gemini', 'Codex', 'Telegram', 'Linux',
@@ -487,10 +487,10 @@ async function main() {
       // 2B: Whisper Turbo prompt scaling (naive alphabetical vs smart priority ranking)
       if (catalog.find(m => m.id === 'whisper-turbo')?.installed) {
         await manager.prepare('whisper-turbo', undefined, { carryInitialPrompt: true });
-        // Simulate personal terms that exist inside the 200/1000 dictionary (like Whisper, Parakeet, Qwen3, SuperWhisper, Greenplum)
+        // Simulate personal terms that exist inside the 200/1000 dictionary (like Whisper, Parakeet, Qwen3, GigaAM, Greenplum)
         const boostPersonal = entries => entries.map(e => ({
           ...e,
-          sourceRefs: /^(DeepSeek|Parakeet|Whisper|SuperWhisper|GigaAM|Greenplum|ClickHouse|Kotlin|Qwen3|Ollama)/i.test(e.canonical)
+          sourceRefs: /^(DeepSeek|Parakeet|Whisper|GigaAM|Greenplum|ClickHouse|Kotlin|Qwen3|Ollama)/i.test(e.canonical)
             ? ['audit:live'] : e.sourceRefs
         }));
         const whisperCases = [
@@ -615,7 +615,7 @@ async function main() {
       chunkComparison.push(...(existing.chunkComparison ?? []));
     } else if (!args.skipLlm) {
       const ollama = await llm.inspectOllama();
-      const s1MiniPath = join(os.homedir(), 'Library/Application Support/superwhisper/s1-mini.gguf');
+      const s1MiniPath = join(os.homedir(), '.dsh/speech-to-text/models/s1-mini.gguf');
       let hasS1Mini = false;
       try { await fs.stat(s1MiniPath); hasS1Mini = true; } catch {}
 

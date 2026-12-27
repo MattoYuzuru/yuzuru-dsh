@@ -22,15 +22,15 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: true, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '1.6 GB',
       ramEstimateMb: 2018,
-      speedLabel: '~36.6× (M5 Pro, carry on)',
-      recommendedFor: 'Русские и английские термины с подсказками словаря',
+      speedLabel: '~36.6× (Apple Silicon, carry on)',
+      recommendedFor: 'Russian & English technical terms with dictionary prompting',
+      recommendedForKey: 'recWhisperTurbo',
       artifact: {
         kind: 'ggml',
         cliPath: whisperCli,
         serverPath: whisperServer,
         paths: [...new Set([
           ...customWhisperPath,
-          join(home, 'Library/Application Support/superwhisper/ggml-large-v3-turbo.bin'),
           join(home, '.dsh/speech-to-text/models/ggml-large-v3-turbo.bin')
         ])]
       }
@@ -44,14 +44,14 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: true, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '574 MB',
       ramEstimateMb: 956,
-      speedLabel: '~41.7× (M5 Pro, carry on)',
-      recommendedFor: 'Лёгкий и быстрый Whisper для экономии RAM',
+      speedLabel: '~41.7× (Apple Silicon, carry on)',
+      recommendedFor: 'Lightweight fast Whisper for lower RAM usage',
+      recommendedForKey: 'recWhisperTurboQ5',
       artifact: {
         kind: 'ggml',
         cliPath: whisperCli,
         serverPath: whisperServer,
         paths: [
-          join(home, 'Library/Caches/video-evidence/models/ggml-large-v3-turbo-q5_0.bin'),
           join(home, '.dsh/speech-to-text/models/ggml-large-v3-turbo-q5_0.bin')
         ]
       }
@@ -65,15 +65,14 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: true, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '3.1 GB',
       ramEstimateMb: 3946,
-      speedLabel: '~12.2× (M5 Pro, carry on)',
-      recommendedFor: 'Полная модель Whisper с подсказками словаря',
+      speedLabel: '~12.2× (Apple Silicon, carry on)',
+      recommendedFor: 'Full Whisper model with dictionary prompting',
+      recommendedForKey: 'recWhisperLargeV3',
       artifact: {
         kind: 'ggml',
         cliPath: whisperCli,
         serverPath: whisperServer,
         paths: [
-          join(home, 'Library/Caches/video-evidence/models/ggml-large-v3.bin'),
-          join(home, 'Library/Application Support/superwhisper/ggml-large.bin'),
           join(home, '.dsh/speech-to-text/models/ggml-large-v3.bin')
         ]
       }
@@ -87,20 +86,21 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: false, boost: true, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '1.2 GB',
       ramEstimateMb: 1362,
-      speedLabel: '~54.4× (M5 Pro, greedy)',
-      recommendedFor: 'Диктовка на 25 языках с опциональным boost-словарём',
+      speedLabel: '~54.4× (Apple Silicon, greedy)',
+      recommendedFor: '25-language dictation with optional boost vocabulary',
+      recommendedForKey: 'recParakeetUltra',
       artifact: {
         kind: 'mlx-hf',
         hfRepo: 'moondream/parakeet-ultra',
         backend: 'mlx-audio',
         boostBackend: 'parakeet-mlx-ultra',
         pythonPaths: [
-          join(home, 'asr-bench/parakeet/bin/python'),
+          join(home, '.dsh/speech-to-text/venvs/parakeet/bin/python'),
           join(home, '.local/share/uv/tools/parakeet-mlx/bin/python')
         ],
         boostPythonPaths: [
           join(home, '.local/share/uv/tools/parakeet-mlx/bin/python'),
-          join(home, 'asr-bench/parakeet/bin/python')
+          join(home, '.dsh/speech-to-text/venvs/parakeet/bin/python')
         ],
         cacheDirs: [join(home, '.cache/huggingface/hub/models--moondream--parakeet-ultra')]
       }
@@ -114,8 +114,9 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: false, boost: true, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '1.2 GB',
       ramEstimateMb: 592,
-      speedLabel: '~24.7× (M5 Pro, greedy)',
-      recommendedFor: 'Стабильный Parakeet v3 с нативным parakeet-mlx boost',
+      speedLabel: '~24.7× (Apple Silicon, greedy)',
+      recommendedFor: 'Stable Parakeet v3 with native parakeet-mlx boost',
+      recommendedForKey: 'recParakeetV3',
       artifact: {
         kind: 'mlx-hf',
         hfRepo: 'mlx-community/parakeet-tdt-0.6b-v3',
@@ -123,7 +124,7 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
         boostBackend: 'parakeet-mlx',
         pythonPaths: [
           join(home, '.local/share/uv/tools/parakeet-mlx/bin/python'),
-          join(home, 'asr-bench/parakeet/bin/python')
+          join(home, '.dsh/speech-to-text/venvs/parakeet/bin/python')
         ],
         boostPythonPaths: [
           join(home, '.local/share/uv/tools/parakeet-mlx/bin/python')
@@ -140,13 +141,14 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: false, boost: false, warmServer: true, cleanMode: true, punctuation: true },
       sizeLabel: '3.3 GB',
       ramEstimateMb: 2591,
-      speedLabel: '~47.9× (M5 Pro, verbatim)',
-      recommendedFor: 'Parakeet с встроенным удалением паразитов (clean_mode)',
+      speedLabel: '~47.9× (Apple Silicon, verbatim)',
+      recommendedFor: 'Parakeet with built-in filler removal (clean_mode)',
+      recommendedForKey: 'recFluidSpeechPro',
       artifact: {
         kind: 'mlx-hf',
         hfRepo: 'FluidVoice-Labs/fluid-speech-pro-mlx',
         backend: 'mlx-audio',
-        pythonPaths: [join(home, 'asr-bench/parakeet/bin/python')],
+        pythonPaths: [join(home, '.dsh/speech-to-text/venvs/parakeet/bin/python')],
         cacheDirs: [join(home, '.cache/huggingface/hub/models--FluidVoice-Labs--fluid-speech-pro-mlx')]
       }
     },
@@ -159,14 +161,15 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: false, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '1.5 GB',
       ramEstimateMb: 1592,
-      speedLabel: '~36.3× (M5 Pro, auto)',
-      recommendedFor: 'Автоопределение языка на Apple Silicon MPS',
+      speedLabel: '~36.3× (Apple Silicon, auto)',
+      recommendedFor: 'Automatic language detection on Apple Silicon MPS',
+      recommendedForKey: 'recGigaamV2',
       artifact: {
         kind: 'gigaam-hf',
         hfRepo: 'ai-sage/GigaAM-Multilingual-v2',
         revision: 'rnnt',
         multilingual: true,
-        pythonPaths: [join(home, 'asr-bench/gigaam-v4/bin/python')],
+        pythonPaths: [join(home, '.dsh/speech-to-text/venvs/gigaam/bin/python')],
         cacheDirs: [join(home, '.cache/huggingface/hub/models--ai-sage--GigaAM-Multilingual-v2')]
       }
     },
@@ -179,14 +182,15 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
       capabilities: { prompt: false, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '469 MB',
       ramEstimateMb: 1497,
-      speedLabel: '~98.6× (M5 Pro, MPS)',
-      recommendedFor: 'Компактная и быстрая RU+EN модель (469 МБ)',
+      speedLabel: '~98.6× (Apple Silicon, MPS)',
+      recommendedFor: 'Compact and fast RU+EN model (469 MB)',
+      recommendedForKey: 'recGigaamV4',
       artifact: {
         kind: 'gigaam-hf',
         hfRepo: 'ai-sage/GigaAM-v4',
         revision: 'rnnt',
         multilingual: false,
-        pythonPaths: [join(home, 'asr-bench/gigaam-v4/bin/python')],
+        pythonPaths: [join(home, '.dsh/speech-to-text/venvs/gigaam/bin/python')],
         cacheDirs: [join(home, '.cache/huggingface/hub/models--ai-sage--GigaAM-v4')]
       }
     },
@@ -197,41 +201,43 @@ export function defaultModelCatalog({ home = nodeHomedir(), config = {} } = {}) 
     // instead of silently falling back to stock v4 weights.
     {
       id: 'gigaam-dev',
-      name: 'GigaAM-Dev (MPS, IT-термины)',
+      name: 'GigaAM-Dev (MPS, IT terms)',
       family: 'gigaam',
       adapter: 'gigaam-sidecar',
       languages: ['auto', 'ru', 'en'],
       capabilities: { prompt: false, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '469 MB',
       ramEstimateMb: 1497,
-      speedLabel: '≈ GigaAM-v4 (M5 Pro, MPS)',
-      recommendedFor: 'GigaAM-v4, дообученная на IT/AI-терминах (Claude Code, vLLM, GitHub Actions)',
+      speedLabel: '≈ GigaAM-v4 (Apple Silicon, MPS)',
+      recommendedFor: 'GigaAM-v4 fine-tuned on IT/AI terminology (Claude Code, vLLM, GitHub Actions)',
+      recommendedForKey: 'recGigaamDev',
       artifact: {
         kind: 'gigaam-hf',
         hfRepo: 'alesha-pro/GigaAM-Dev-GGUF',
         revision: 'rnnt',
         multilingual: false,
-        pythonPaths: [join(home, 'asr-bench/gigaam-v4/bin/python')],
+        pythonPaths: [join(home, '.dsh/speech-to-text/venvs/gigaam/bin/python')],
         cacheDirs: [join(home, '.dsh/speech-to-text/models/gigaam-dev')]
       }
     },
     {
       id: 'gigaam-dev-10k',
-      name: 'GigaAM-Dev 10K (MPS, эксперимент)',
+      name: 'GigaAM-Dev 10K (MPS, experimental)',
       family: 'gigaam',
       adapter: 'gigaam-sidecar',
       languages: ['auto', 'ru', 'en'],
       capabilities: { prompt: false, boost: false, warmServer: true, cleanMode: false, punctuation: true },
       sizeLabel: '469 MB',
       ramEstimateMb: 1497,
-      speedLabel: '≈ GigaAM-v4 (M5 Pro, MPS)',
-      recommendedFor: '+10 000 редких терминов; иногда латинизирует обычные слова',
+      speedLabel: '≈ GigaAM-v4 (Apple Silicon, MPS)',
+      recommendedFor: '+10,000 rare technical terms; may occasionally Latinize common words',
+      recommendedForKey: 'recGigaamDev10k',
       artifact: {
         kind: 'gigaam-hf',
         hfRepo: 'alesha-pro/GigaAM-Dev-GGUF',
         revision: 'rnnt',
         multilingual: false,
-        pythonPaths: [join(home, 'asr-bench/gigaam-v4/bin/python')],
+        pythonPaths: [join(home, '.dsh/speech-to-text/venvs/gigaam/bin/python')],
         cacheDirs: [join(home, '.dsh/speech-to-text/models/gigaam-dev-10k')]
       }
     }

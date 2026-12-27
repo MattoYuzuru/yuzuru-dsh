@@ -9,7 +9,7 @@ const VALID_MODES = new Set(['read-only', 'ask-writes', 'read-write'])
 
 // Explicitly destructive / high-risk external-mutating tool patterns
 const DESTRUCTIVE_TOOL_PATTERNS = [
-  /^invest_(?:create|cancel|replace|deposit|transfer|delete|close)_/i,
+  /^[a-z0-9]+_(?:create|cancel|replace|deposit|transfer|delete|close)_order$/i,
   /^(?:delete|remove|drop|destroy|purge|wipe|ban|kick|block|uninstall|cleanup)(?:_|$)/i,
   /^kubectl_(?:delete|apply|create|patch|scale|rollout)$/i,
   /^(?:uninstall|install|upgrade)_helm_chart$/i,
@@ -22,23 +22,55 @@ const DESTRUCTIVE_TOOL_PATTERNS = [
 
 // Clearly mutating / side-effecting tool patterns
 const WRITE_TOOL_PATTERNS = [
-  /^invest_(?:edit|open|create|cancel|replace|deposit|transfer|delete|close)_/i,
-  /^(?:send|reply|forward|create|update|edit|set|add|write|post|put|patch|save|pin|unpin|mute|unmute|unban|unblock|archive|unarchive|promote|demote|invite|join|leave|subscribe|vote|toggle|mark|clear|import|upgrade|enable|disable|reorder|assign|fork|start|stop|restart|manage|use|click|fill|type|press|drag|drop|upload|install|uninstall|port_forward|evaluate_script|browser_click|browser_type|browser_fill_form|browser_evaluate|browser_file_upload|browser_drag|browser_drop|browser_press_key|browser_select_option|video_mark_status|video_ingest|video_channel_add|video_cancel_job|weave_run_|weave_cancel_|weave_upload_|weave_build_|save_file_version)(?:_|$)/i,
+  /^[a-z0-9]+_(?:edit|open|create|cancel|replace|deposit|transfer|delete|close|mark|ingest)_/i,
+  /^(?:send|reply|forward|create|update|edit|set|add|write|post|put|patch|save|pin|unpin|mute|unmute|unban|unblock|archive|unarchive|promote|demote|invite|join|leave|subscribe|vote|toggle|mark|clear|import|upgrade|enable|disable|reorder|assign|fork|start|stop|restart|manage|use|click|fill|type|press|drag|drop|upload|install|uninstall|port_forward|evaluate_script|browser_click|browser_type|browser_fill_form|browser_evaluate|browser_file_upload|browser_drag|browser_drop|browser_press_key|browser_select_option|weave_run_|weave_cancel_|weave_upload_|weave_build_|save_file_version)(?:_|$)/i,
   /(?:^|_)(?:write|create|update|delete|remove|send|merge|push|apply|patch|cancel|replace|deposit|transfer|ban|block|mute|pin|unpin|edit|set|save|clear|mark|toggle|enable|disable|install|uninstall|start|stop|restart|exec|upload|import|fork|assign|promote|demote|invite|leave|join|subscribe|vote|reorder|click|fill|type|drag|drop)(?:_|$)/i,
 ]
 
 // Clearly read-only tool patterns
 const READ_ONLY_TOOL_PATTERNS = [
   /^(?:get|list|search|find|read|fetch|describe|explain|inspect|check|probe|preview|view|export|show|resolve|whoami|ping|status|health|catalog|query|open_photo|transcribe_voice|take_screenshot|take_snapshot|container_logs|container_stats|template_info|ui_get|issue_read|pull_request_read)(?:_|$)/i,
-  /^(?:invest|ktalk|video|kubectl|browser)_(?:get|list|search|find|describe|logs|context|snapshot|take_screenshot|console_messages|network_requests|network_request|probe|doctor|channel_list|channel_check|auth_status|preview_)(?:_|$)/i,
+  /^[a-z0-9]+_(?:get|list|search|find|describe|logs|context|snapshot|take_screenshot|console_messages|network_requests|network_request|probe|doctor|channel_list|channel_check|auth_status|preview_)(?:_|$)/i,
   /^browser_(?:snapshot|take_screenshot|console_messages|network_requests|network_request|tabs|pdf_save|wait_for)$/i,
   /^(?:list|get)_[a-z0-9_]+$/i,
 ]
 
-// Polymorphic tools (e.g. SiYuan `block`, `document`, `database`, `file`) whose risk depends on `args.action` / `args.op`
+// Polymorphic tools (e.g. `block`, `document`, `database`, `file`, `sql`) whose risk depends on `args.action` / `args.op`
 const POLYMORPHIC_TOOLS = new Set(['block', 'document', 'database', 'file', 'notebook', 'bazaar', 'template', 'dailynote', 'sql'])
 const READ_ACTIONS = new Set(['get', 'list', 'read', 'search', 'query', 'info', 'ls', 'tree', 'stat', 'inspect', 'export', 'select', 'exists'])
 const WRITE_ACTIONS = new Set(['create', 'insert', 'append', 'prepend', 'update', 'edit', 'set', 'delete', 'remove', 'move', 'rename', 'write', 'put', 'patch', 'fold', 'unfold', 'transfer'])
+
+export function isPolymorphicTool(toolName) {
+  const lower = String(toolName ?? '').trim().toLowerCase()
+  return POLYMORPHIC_TOOLS.has(lower)
+}
+
+export function hasPolymorphicReadCapability(toolName, description = '', inputSchema = null) {
+  if (!isPolymorphicTool(toolName)) return false
+  const lower = String(toolName ?? '').trim().toLowerCase()
+
+  if (inputSchema && typeof inputSchema === 'object' && inputSchema.properties && typeof inputSchema.properties === 'object') {
+    for (const key of ['action', 'op', 'operation', 'method']) {
+      const prop = inputSchema.properties[key]
+      if (prop && Array.isArray(prop.enum) && prop.enum.length > 0) {
+        const hasRead = prop.enum.some((val) => READ_ACTIONS.has(String(val ?? '').trim().toLowerCase()))
+        if (!hasRead) return false
+        return true
+      }
+    }
+  }
+
+  if (lower === 'sql') {
+    return true
+  }
+
+  const desc = String(description ?? '').trim().toLowerCase()
+  if (desc) {
+    const mentionsWriteOnly = /\b(?:delete|remove|drop|destroy|write|mutate|insert)\s+only\b/.test(desc)
+    if (mentionsWriteOnly) return false
+  }
+  return true
+}
 
 /**
  * Compile a simple `*` / `?` glob pattern into a case-insensitive RegExp.
@@ -74,7 +106,7 @@ export function classifyToolRisk(server, tool, args = {}) {
     return { risk: 'write', mutating: true, reason: 'missing tool name (fail-closed)' }
   }
 
-  // Handle polymorphic tools (e.g., SiYuan `block`, `document`, `database`, `sql`)
+  // Handle polymorphic tools (e.g. `block`, `document`, `database`, `sql`)
   if (POLYMORPHIC_TOOLS.has(lower)) {
     const action = String(args?.action ?? args?.op ?? args?.operation ?? args?.method ?? '').trim().toLowerCase()
     if (lower === 'sql') {
@@ -159,16 +191,33 @@ export function normalizePolicy(raw = {}) {
  * Evaluate whether an MCP call `{ server, tool, args }` is allowed, denied, or
  * requires interactive approval under `policy`.
  *
- * @param {{ server?: string, tool?: string, args?: Record<string, unknown> }} call
+ * When `options.discovery === true` (used exclusively by discovery result filtering),
+ * polymorphic tools that support read-only actions remain visible in `read-only` mode;
+ * actual call execution (`discovery !== true`) ALWAYS remains strictly fail-closed.
+ *
+ * @param {{ server?: string, tool?: string, args?: Record<string, unknown>, description?: string, inputSchema?: object }} call
  * @param {object} rawPolicy
+ * @param {{ discovery?: boolean }} [options]
  * @returns {{ decision: 'allow' | 'deny' | 'ask', code?: string, reason?: string, risk: ReturnType<typeof classifyToolRisk> }}
  */
-export function evaluateCall(call = {}, rawPolicy = {}) {
+export function evaluateCall(call = {}, rawPolicy = {}, options = {}) {
   const policy = normalizePolicy(rawPolicy)
   const server = String(call?.server ?? '').trim().toLowerCase()
   const tool = String(call?.tool ?? '').trim()
   const args = call?.args && typeof call.args === 'object' ? call.args : {}
-  const risk = classifyToolRisk(server, tool, args)
+  let risk = classifyToolRisk(server, tool, args)
+
+  if (
+    options?.discovery === true &&
+    risk.mutating &&
+    hasPolymorphicReadCapability(tool, call?.description, call?.inputSchema)
+  ) {
+    risk = {
+      risk: 'read',
+      mutating: false,
+      reason: `polymorphic tool "${tool}" supports read-only actions`,
+    }
+  }
 
   if (!server || !tool) {
     return {
@@ -253,42 +302,69 @@ export function isServerAllowedByPolicy(server, rawPolicy = {}) {
 
 /**
  * Deterministic <1ms bilingual RU/EN intent matcher for Turn-1 background pre-warming.
+ * Contains only generic developer/platform tools; user-configured servers are matched
+ * dynamically via `servers.<id>.tags` and `servers.<id>.searchAliases`.
  * NEVER mutates tools or prompts — used purely to trigger async `POST /prewarm`.
  */
 const PREWARM_INTENT_RULES = Object.freeze([
   [/https?:\/\/(?:www\.)?figma\.com\/|\b(?:figma|figjam)\b|фигм[ауеы]/i, ['figma']],
-  [/https?:\/\/(?:[\w-]+\.)?unidraw\.io\/|\b(?:unidraw|bpmn|whiteboard)\b|юнидро|унидро|блок-схем|диаграмм[ауые]|вайтборд/i, ['unidraw']],
-  [/https?:\/\/t\.me\/|\b(?:telegram|telethon|tg)\b|телеграм|телеге|телегу|\bтг\b/i, ['telegram']],
-  [/\b(?:tinvest|t-invest|tinkoff|broker\s+account|portfolio)\b|тинькофф|тинвест|портфел[ьяюе]|облигац|дивиденд/i, ['tinvest-prod']],
-  [/\b(?:siyuan|notebook)\b|сиюан[ьяюе]|баз[ауеы]\s+знаний|заметк[иау]/i, ['siyuan']],
   [/https?:\/\/github\.com\/|\b(?:github|pull\s+request|gh\s+pr)\b|гитхаб|пулреквест/i, ['github']],
   [/\b(?:chrome|devtools|cdp|playwright|browser)\b|браузер|хром|вкладк[ауие]|скриншот/i, ['chrome-devtools', 'playwright']],
-  [/https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\/|\b(?:youtube|video[\s_-]*evidence)\b|ютуб|видео[\s-]*доказ|транскрипт\s+видео/i, ['video-evidence']],
-  [/\b(?:ktalk|kontur\s*talk)\b|контур[\s-]*толк|толк[еа]?\b|созвон|запис[ьи]\s+встреч/i, ['ktalk']],
   [/\b(?:kubernetes|kubectl|k8s|helm)\b|кубер|кластер|поды\b/i, ['kubernetes']],
   [/\b(?:docker|container)\b|докер|контейнер/i, ['docker']],
   [/\b(?:context7|library\s+docs|sdk\s+docs)\b|документац[ию]\s+библиотек/i, ['context7']],
 ])
 
 /**
- * Detect relevant MCP servers from a user message in <1ms (pure regex, zero I/O).
+ * Detect relevant MCP servers from a user message in <1ms (pure regex/token match, zero I/O).
+ * Matches both generic built-in rules and user-configured `serverConfigs` (`tags`, `searchAliases`, `name`).
  *
  * @param {string} text
  * @param {object} [policy]
+ * @param {Record<string, object>} [serverConfigs]
  * @returns {string[]}
  */
-export function detectPrewarmServers(text, policy = null) {
+export function detectPrewarmServers(text, policy = null, serverConfigs = null) {
   const raw = String(text ?? '')
   if (!raw.trim()) return []
   const matched = new Set()
+  const configuredNames =
+    serverConfigs && typeof serverConfigs === 'object' ? Object.keys(serverConfigs) : null
+  const hasConfiguredServers = Boolean(configuredNames && configuredNames.length > 0)
+
   for (const [re, servers] of PREWARM_INTENT_RULES) {
     if (re.test(raw)) {
       for (const srv of servers) {
+        if (hasConfiguredServers && (!serverConfigs[srv] || serverConfigs[srv].disabled)) continue
         if (!policy || isServerAllowedByPolicy(srv, policy)) {
           matched.add(srv)
         }
       }
     }
   }
+
+  if (serverConfigs && typeof serverConfigs === 'object') {
+    const lowerText = raw.toLowerCase()
+    for (const [srvName, cfg] of Object.entries(serverConfigs)) {
+      if (!cfg || cfg.disabled) continue
+      if (policy && !isServerAllowedByPolicy(srvName, policy)) continue
+      const terms = [
+        srvName,
+        ...(Array.isArray(cfg.tags) ? cfg.tags : []),
+        ...(Array.isArray(cfg.searchAliases) ? cfg.searchAliases : []),
+      ]
+        .map((t) => String(t ?? '').trim().toLowerCase())
+        .filter((t) => t.length >= 2)
+      for (const term of terms) {
+        const escaped = term.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, 'iu')
+        if (re.test(lowerText)) {
+          matched.add(srvName)
+          break
+        }
+      }
+    }
+  }
+
   return [...matched]
 }

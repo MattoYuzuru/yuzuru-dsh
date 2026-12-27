@@ -119,7 +119,7 @@ export class HubLlmAdapter {
     }
     const preamble = this.config.driver === 'openai-compat'
       ? ''
-      : (this.getDelegationPreamble?.(this.config.id, Boolean(routeUiGuidance(this.config, options.messages))) ?? '')
+      : (this.getDelegationPreamble?.(this.config.id, Boolean(routeUiGuidance(this.config, this.driver?.ctx))) ?? '')
     yield* this.driver.stream(options, preamble)
   }
 }

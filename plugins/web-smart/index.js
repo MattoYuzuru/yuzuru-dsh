@@ -14,7 +14,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { normalizeConfig, sanitizeConfigObject, serializeConfigForPatch } from './core/config.js'
+import { DEFAULT_CONFIG, normalizeConfig, sanitizeConfigObject, serializeConfigForPatch } from './core/config.js'
 import { getOptionalService, getSafeLogger } from './core/errors.js'
 import { SmartWebCache } from './core/cache.js'
 import { TelemetryStore } from './core/telemetry.js'
@@ -137,6 +137,17 @@ function bindOptionalService(ctx, serviceName, disposers, bindFn) {
  */
 function initWebSmartRuntime(ctx, rawConfig = {}, overrides = {}) {
   const shared = overrides.useSharedState ? getSharedState(ctx) : null
+  const defaultExpandedPersistDir = normalizeConfig({}).cache.persistDir
+  let hasExplicitPersistDir = Boolean(
+    typeof rawConfig?.cache?.persistDir === 'string' &&
+    rawConfig.cache.persistDir.trim() &&
+    normalizeConfig({ cache: { persistDir: rawConfig.cache.persistDir } }).cache.persistDir !== defaultExpandedPersistDir,
+  )
+  let hasExplicitUserAgent = Boolean(
+    typeof rawConfig?.fetch?.userAgent === 'string' &&
+    rawConfig.fetch.userAgent.trim() &&
+    rawConfig.fetch.userAgent.trim() !== DEFAULT_CONFIG.fetch.userAgent,
+  )
   let currentConfig = normalizeConfig(rawConfig)
   const getConfig = () => currentConfig
 
@@ -187,13 +198,31 @@ function initWebSmartRuntime(ctx, rawConfig = {}, overrides = {}) {
   let runtimeObj = null
 
   const updateConfig = async (patch = {}) => {
-    const merged = mergeDeep(currentConfig, sanitizeConfigObject(patch))
+    const cleanPatch = sanitizeConfigObject(patch)
+    if (
+      typeof cleanPatch?.cache?.persistDir === 'string' &&
+      cleanPatch.cache.persistDir.trim() &&
+      normalizeConfig({ cache: { persistDir: cleanPatch.cache.persistDir } }).cache.persistDir !== defaultExpandedPersistDir
+    ) {
+      hasExplicitPersistDir = true
+    }
+    if (typeof cleanPatch?.fetch?.userAgent === 'string' && cleanPatch.fetch.userAgent.trim()) {
+      hasExplicitUserAgent = cleanPatch.fetch.userAgent.trim() !== DEFAULT_CONFIG.fetch.userAgent
+    }
+
+    const merged = mergeDeep(currentConfig, cleanPatch)
     const validated = normalizeConfig(merged)
 
     const entry = ctx?.fiber?.entry
     const editor = getOptionalService(ctx, 'configEditor')
     if (entry !== undefined && editor !== undefined && typeof editor.edit === 'function') {
-      await editor.edit(entry, () => serializeConfigForPatch(validated))
+      await editor.edit(entry, () =>
+        serializeConfigForPatch(validated, {
+          omitMachineDefaults: true,
+          keepPersistDir: hasExplicitPersistDir,
+          keepUserAgent: hasExplicitUserAgent,
+        }),
+      )
       if (!disposed) {
         writeRuntimeConfigMirrorBestEffort(validated)
         currentConfig = validated
@@ -270,6 +299,12 @@ function initWebSmartRuntime(ctx, rawConfig = {}, overrides = {}) {
       for (const item of settled) {
         if (item.status === 'rejected') errors.push(item.reason)
       }
+    }
+
+    try {
+      await fetchProvider.dispose?.()
+    } catch (error) {
+      errors.push(error)
     }
 
     try {

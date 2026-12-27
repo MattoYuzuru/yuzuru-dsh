@@ -88,6 +88,7 @@
     "postProcessBackend": "Бэкенд",
     "ppBackendOllama": "Ollama",
     "ppBackendLlama": "llama-server",
+    "ppBackendDshLlm": "DSH LLM",
     "postProcessModel": "Модель",
     "postProcessGguf": "Путь к GGUF",
     "postProcessKeepAlive": "Держать в RAM",
@@ -230,6 +231,17 @@
     "recordingInChat": "Идёт диктовка",
     "confirmCancel": "Нажмите ещё раз, чтобы удалить запись",
     "partialFailure": "Часть записи не распознана",
-    "waveform": "Громкость микрофона"
+    "waveform": "Громкость микрофона",
+    "micPermissionDenied": "Нет доступа к микрофону. В macOS откройте «Системные настройки» → «Конфиденциальность и безопасность» → «Микрофон» и разрешите доступ для DeepSeek Harness (или браузера).",
+    "recWhisperTurbo": "Русские и английские термины с подсказками словаря",
+    "recWhisperTurboQ5": "Лёгкий и быстрый Whisper для экономии RAM",
+    "recWhisperLargeV3": "Полная модель Whisper с подсказками словаря",
+    "recParakeetUltra": "Диктовка на 25 языках с опциональным boost-словарём",
+    "recParakeetV3": "Стабильный Parakeet v3 с нативным parakeet-mlx boost",
+    "recFluidSpeechPro": "Parakeet с встроенным удалением паразитов (clean_mode)",
+    "recGigaamV2": "Автоопределение языка на Apple Silicon MPS",
+    "recGigaamV4": "Компактная и быстрая RU+EN модель (469 МБ)",
+    "recGigaamDev": "GigaAM-v4, дообученная на IT/AI-терминах (Claude Code, vLLM, GitHub Actions)",
+    "recGigaamDev10k": "+10 000 редких терминов; иногда латинизирует обычные слова"
   }
 }

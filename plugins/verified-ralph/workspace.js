@@ -28,6 +28,18 @@ const FILE_READ_CONCURRENCY = 8;
 const GIT_ANCESTOR_TTL_MS = 5_000;
 const GIT_ANCESTOR_CACHE_MAX = 64;
 const MAKEFILE_MAX_READ_BYTES = 64 * 1024;
+const REPO_SAFE_CACHE_TTL_MS = 5_000;
+
+export const GIT_SAFE_ARGS = Object.freeze([
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'diff.external=',
+  '-c', 'core.pager=cat',
+  '-c', 'credential.helper=',
+]);
+
+const UNSAFE_LOCAL_GIT_KEY_RE = /^(?:filter\..+\.(?:clean|smudge|process)|diff\..+\.(?:command|textconv)|core\.(?:sshcommand|askpass))$/i;
+const repoSafeArgsCache = new Map();
 
 export const DEFAULT_SNAPSHOT_LIMITS = Object.freeze({
   maxTotalBytes: 32 * 1024 * 1024,
@@ -144,10 +156,51 @@ export function shellQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+async function resolveRepoSafeGitArgs(cwd, signal) {
+  if (typeof cwd !== 'string' || !cwd) return GIT_SAFE_ARGS;
+  const now = Date.now();
+  const cached = repoSafeArgsCache.get(cwd);
+  if (cached && now - cached.at < REPO_SAFE_CACHE_TTL_MS) {
+    return cached.args;
+  }
+  const extra = [];
+  try {
+    const { stdout } = await execute(
+      'git',
+      [...GIT_SAFE_ARGS, 'config', '--local', '--name-only', '--get-regexp', '^(filter\\.|diff\\.|core\\.(sshCommand|askPass))'],
+      {
+        cwd,
+        signal,
+        encoding: 'utf8',
+        maxBuffer: 256 * 1024,
+        timeout: 5_000,
+        env: baseGitEnv(),
+      },
+    );
+    const seen = new Set();
+    for (const rawLine of String(stdout ?? '').split(/\r?\n/)) {
+      const key = rawLine.trim();
+      if (!key || !UNSAFE_LOCAL_GIT_KEY_RE.test(key) || seen.has(key.toLowerCase())) continue;
+      seen.add(key.toLowerCase());
+      extra.push('-c', `${key}=`);
+    }
+  } catch {
+    // Non-git dir, empty local config, or no matching keys — safe to ignore.
+  }
+  const combined = extra.length > 0 ? Object.freeze([...GIT_SAFE_ARGS, ...extra]) : GIT_SAFE_ARGS;
+  if (repoSafeArgsCache.size >= GIT_ANCESTOR_CACHE_MAX) {
+    const oldest = repoSafeArgsCache.keys().next().value;
+    if (oldest !== undefined) repoSafeArgsCache.delete(oldest);
+  }
+  repoSafeArgsCache.set(cwd, { args: combined, at: now });
+  return combined;
+}
+
 async function git(cwd, args, signal, maxBuffer = DEFAULT_SNAPSHOT_LIMITS.gitMaxBuffer, envExtra = {}, timeout = 30_000) {
   throwIfAborted(signal);
   try {
-    const { stdout } = await execute('git', ['-c', 'core.fsmonitor=false', ...args], {
+    const safeArgs = await resolveRepoSafeGitArgs(cwd, signal);
+    const { stdout } = await execute('git', [...safeArgs, ...args], {
       cwd,
       signal,
       encoding: 'buffer',
@@ -164,8 +217,9 @@ async function git(cwd, args, signal, maxBuffer = DEFAULT_SNAPSHOT_LIMITS.gitMax
 
 async function gitWithInput(cwd, args, inputBuffer, signal, envExtra = {}, timeout = 30_000) {
   throwIfAborted(signal);
+  const safeArgs = await resolveRepoSafeGitArgs(cwd, signal);
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
+    const child = spawn('git', [...safeArgs, ...args], {
       cwd,
       env: baseGitEnv(envExtra),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -447,8 +501,19 @@ async function exists(filePath) {
   }
 }
 
+async function isRegularFile(filePath) {
+  try {
+    const info = await lstat(filePath);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function isExecutable(filePath) {
   try {
+    const info = await lstat(filePath);
+    if (!info.isFile()) return false;
     await access(filePath, constants.X_OK);
     return true;
   } catch {
@@ -817,9 +882,41 @@ export async function checkWhitespaceDelta(baselineCtx, currentSnap, signal, opt
   }
 }
 
+async function assertRollbackPathContained(realRoot, relPath) {
+  const target = resolve(realRoot, relPath);
+  if (!containsPath(realRoot, target) || target === realRoot) {
+    throw new Error(`Refusing rollback path outside worktree: ${relPath}`);
+  }
+  // Check deepest existing ancestor via realpath so symlinked parent directories cannot escape realRoot.
+  let cur = dirname(target);
+  while (cur !== realRoot && containsPath(realRoot, cur)) {
+    const info = await lstat(cur).catch(() => null);
+    if (info) {
+      const resolvedCur = await realpath(cur);
+      if (!containsPath(realRoot, resolvedCur)) {
+        throw new Error(`Refusing rollback through symlink outside worktree: ${relPath}`);
+      }
+      break;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const targetInfo = await lstat(target).catch(() => null);
+  if (targetInfo && !targetInfo.isSymbolicLink()) {
+    const resolvedTarget = await realpath(target);
+    if (!containsPath(realRoot, resolvedTarget) || resolvedTarget === realRoot) {
+      throw new Error(`Refusing rollback target outside worktree: ${relPath}`);
+    }
+  }
+  return target;
+}
+
 async function pruneEmptyParents(realRoot, filePath) {
   let cur = dirname(filePath);
   while (cur !== realRoot && containsPath(realRoot, cur)) {
+    const resolvedCur = await realpath(cur).catch(() => null);
+    if (!resolvedCur || resolvedCur === realRoot || !containsPath(realRoot, resolvedCur)) break;
     const entries = await readdir(cur).catch(() => null);
     if (!entries || entries.length > 0) break;
     await rmdir(cur).catch(() => undefined);
@@ -837,7 +934,8 @@ async function pruneEmptyParents(realRoot, filePath) {
 export async function rollbackToBaseline(baselineCtx, options = {}) {
   const signal = AbortSignal.timeout(options.timeoutMs ?? 15_000);
   try {
-    const currentRev = (await resolveHeadRevision(baselineCtx.realRoot, signal)) ?? 'UNBORN';
+    const realRoot = await realpath(baselineCtx.realRoot);
+    const currentRev = (await resolveHeadRevision(realRoot, signal)) ?? 'UNBORN';
     if (currentRev !== baselineCtx.revision) {
       return { rolledBack: false, rollbackSkipped: 'head-changed' };
     }
@@ -852,7 +950,7 @@ export async function rollbackToBaseline(baselineCtx, options = {}) {
       GIT_ALTERNATE_OBJECT_DIRECTORIES: baselineCtx.realObjectsDir,
     };
     const nsBuf = await git(
-      baselineCtx.realRoot,
+      realRoot,
       ['diff', '--name-status', '-z', '--no-renames', baselineCtx.baselineTree, captured.worktreeTree],
       signal,
       baselineCtx.limits.gitMaxBuffer,
@@ -874,18 +972,18 @@ export async function rollbackToBaseline(baselineCtx, options = {}) {
       }
     }
 
-    // 1. Remove added / type-changed paths first (handles file <-> directory swaps safely).
+    // 1. Validate & remove added / type-changed paths first (handles file <-> directory swaps safely).
     for (const relPath of removePaths) {
-      const target = resolve(baselineCtx.realRoot, relPath);
-      if (!containsPath(baselineCtx.realRoot, target) || target === baselineCtx.realRoot) {
-        throw new Error(`Refusing to remove path outside worktree: ${relPath}`);
-      }
+      const target = await assertRollbackPathContained(realRoot, relPath);
       await rm(target, { force: true, recursive: true });
-      await pruneEmptyParents(baselineCtx.realRoot, target);
+      await pruneEmptyParents(realRoot, target);
     }
 
-    // 2. Restore modified / deleted / type-changed paths from baselineTree via disposable index.
+    // 2. Validate & restore modified / deleted / type-changed paths from baselineTree via disposable index.
     if (restorePaths.length > 0) {
+      for (const relPath of restorePaths) {
+        await assertRollbackPathContained(realRoot, relPath);
+      }
       const tmpIndex = join(baselineCtx.scratchDir, `rollback-index-${++baselineCtx.indexSeq}`);
       const checkoutEnv = {
         ...objEnv,
@@ -894,8 +992,8 @@ export async function rollbackToBaseline(baselineCtx, options = {}) {
       try {
         const nulPaths = Buffer.from(restorePaths.join('\0') + '\0', 'utf8');
         await gitWithInput(
-          baselineCtx.realRoot,
-          ['-c', 'core.hooksPath=/dev/null', 'checkout', baselineCtx.baselineTree, '--pathspec-from-file=-', '--pathspec-file-nul'],
+          realRoot,
+          ['checkout', baselineCtx.baselineTree, '--pathspec-from-file=-', '--pathspec-file-nul'],
           nulPaths,
           signal,
           checkoutEnv,
@@ -1101,7 +1199,7 @@ async function detectChecksInDir(dir, root) {
   const wrap = cmd => buildSubdirCommand(relDir, cmd);
 
   const pkgPath = join(dir, 'package.json');
-  if (await exists(pkgPath)) {
+  if (await isRegularFile(pkgPath)) {
     try {
       const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
       const scripts = pkg?.scripts ?? {};
@@ -1133,20 +1231,20 @@ async function detectChecksInDir(dir, root) {
     hasMvnw, hasPom,
     hasMakefile, hasGnuMakefile,
   ] = await Promise.all([
-    exists(join(dir, 'pyproject.toml')),
-    exists(join(dir, 'pytest.ini')),
-    exists(join(dir, 'setup.cfg')),
-    exists(join(dir, 'tox.ini')),
-    exists(join(dir, 'Cargo.toml')),
-    exists(join(dir, 'go.mod')),
-    exists(join(dir, 'Package.swift')),
+    isRegularFile(join(dir, 'pyproject.toml')),
+    isRegularFile(join(dir, 'pytest.ini')),
+    isRegularFile(join(dir, 'setup.cfg')),
+    isRegularFile(join(dir, 'tox.ini')),
+    isRegularFile(join(dir, 'Cargo.toml')),
+    isRegularFile(join(dir, 'go.mod')),
+    isRegularFile(join(dir, 'Package.swift')),
     isExecutable(join(dir, 'gradlew')),
-    exists(join(dir, 'build.gradle')),
-    exists(join(dir, 'build.gradle.kts')),
+    isRegularFile(join(dir, 'build.gradle')),
+    isRegularFile(join(dir, 'build.gradle.kts')),
     isExecutable(join(dir, 'mvnw')),
-    exists(join(dir, 'pom.xml')),
-    exists(join(dir, 'Makefile')),
-    exists(join(dir, 'GNUmakefile')),
+    isRegularFile(join(dir, 'pom.xml')),
+    isRegularFile(join(dir, 'Makefile')),
+    isRegularFile(join(dir, 'GNUmakefile')),
   ]);
 
   if (hasPyproject || hasPytestIni || hasSetupCfg || hasToxIni) {
@@ -1211,17 +1309,21 @@ async function detectChecksInDir(dir, root) {
   }
 
   const makefilePath = hasMakefile ? join(dir, 'Makefile') : hasGnuMakefile ? join(dir, 'GNUmakefile') : null;
-  if (makefilePath) {
+  if (makefilePath && await isRegularFile(makefilePath)) {
     try {
-      const handle = await open(makefilePath, 'r');
+      const flags = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
+      const handle = await open(makefilePath, flags);
       try {
-        const buf = Buffer.alloc(MAKEFILE_MAX_READ_BYTES);
-        const { bytesRead } = await handle.read(buf, 0, MAKEFILE_MAX_READ_BYTES, 0);
-        const content = buf.subarray(0, bytesRead).toString('utf8');
-        if (/^test\s*:/m.test(content)) {
-          checks.push({ name: clampCheckName(`make test${suffix}`), command: wrap('make test'), timeoutMs: 180_000 });
-        } else if (/^check\s*:/m.test(content)) {
-          checks.push({ name: clampCheckName(`make check${suffix}`), command: wrap('make check'), timeoutMs: 180_000 });
+        const info = await handle.stat();
+        if (info.isFile()) {
+          const buf = Buffer.alloc(MAKEFILE_MAX_READ_BYTES);
+          const { bytesRead } = await handle.read(buf, 0, MAKEFILE_MAX_READ_BYTES, 0);
+          const content = buf.subarray(0, bytesRead).toString('utf8');
+          if (/^test\s*:/m.test(content)) {
+            checks.push({ name: clampCheckName(`make test${suffix}`), command: wrap('make test'), timeoutMs: 180_000 });
+          } else if (/^check\s*:/m.test(content)) {
+            checks.push({ name: clampCheckName(`make check${suffix}`), command: wrap('make check'), timeoutMs: 180_000 });
+          }
         }
       } finally {
         await handle.close();
@@ -1261,11 +1363,11 @@ export async function detectWorkspaceChecks(root, options = {}) {
 
   // Monorepo root fallback: if root declares workspaces but has no root test script,
   // inspect up to 4 immediate workspace packages cleanly.
-  const hasWorkspaceManifest = await exists(join(realRoot, 'pnpm-workspace.yaml'));
+  const hasWorkspaceManifest = await isRegularFile(join(realRoot, 'pnpm-workspace.yaml'));
   let workspaceRoots = [];
   if (hasWorkspaceManifest) {
     workspaceRoots = ['packages', 'apps'];
-  } else if (await exists(join(realRoot, 'package.json'))) {
+  } else if (await isRegularFile(join(realRoot, 'package.json'))) {
     try {
       const pkg = JSON.parse(await readFile(join(realRoot, 'package.json'), 'utf8'));
       const rawWs = Array.isArray(pkg?.workspaces)

@@ -4,8 +4,15 @@
  * and the Codex app-server driver (`codex app-server --stdio`).
  */
 
-export const MAX_LINE_BUFFER_BYTES = 16 * 1024 * 1024
-const EXIT_DRAIN_MS = 150
+import {
+  EXIT_DRAIN_MS,
+  MAX_STDOUT_BYTES,
+  closeSubprocessHandle,
+  pumpBoundedStdio,
+  readCollectedStderr,
+} from './stdio-transport.js'
+
+export const MAX_LINE_BUFFER_BYTES = MAX_STDOUT_BYTES
 
 export class JsonRpcExitError extends Error {
   constructor(prefix, outcome, stderr = '', causeError = undefined, pendingMethod = undefined) {
@@ -75,39 +82,32 @@ export class JsonRpcStdioConnection {
       : MAX_LINE_BUFFER_BYTES
     this.nextId = 1
     this.pending = new Map()
-    this.buffer = ''
-    this.decoder = new TextDecoder()
     this.closed = false
-    this.draining = false
     this.closeReason = undefined
 
-    let finishRead
-    const stdoutDone = new Promise(resolve => { finishRead = resolve })
-    const read = chunk => this.onData(chunk)
-    for (const event of ['end', 'close', 'error']) handle.stdout.on(event, finishRead)
-    handle.stdout.on('data', read)
-    this.detachStdout = () => {
-      handle.stdout.off?.('data', read)
-      for (const event of ['end', 'close', 'error']) handle.stdout.off?.(event, finishRead)
-      finishRead()
-      // A descendant may hold the caller-owned read end open past process exit.
-      if (this.draining) handle.stdout.destroy?.()
-    }
     handle.stdin?.on?.('error', () => {})
-    handle.done.then(
-      async outcome => {
+    this.pump = pumpBoundedStdio(handle, {
+      maxBytes: this.maxLineBufferBytes,
+      drainMs: EXIT_DRAIN_MS,
+      mode: 'lines',
+      trimLines: true,
+      onLine: line => this.onLine(line),
+      onOverflow: () => {
         if (this.closed) return
-        // DSH reports the process outcome independently of raw stdout. Consume
-        // already-written replies and notifications, but don't start more work
-        // or hang forever if a descendant inherited the pipe.
-        this.draining = true
-        let timer
-        await Promise.race([stdoutDone, new Promise(resolve => { timer = setTimeout(resolve, EXIT_DRAIN_MS) })])
-        clearTimeout(timer)
-        this.onExit(outcome)
+        const err = new JsonRpcProtocolError(this.prefix, 'stream', {
+          message: `line buffer exceeded ${this.maxLineBufferBytes} byte limit without newline`,
+        })
+        this.closed = true
+        this.closeReason = 'buffer-overflow'
+        this.rejectAll(err)
+        this.hooks.onExit?.(undefined, err)
       },
-      error => this.onExit(undefined, error),
-    )
+      onExit: (outcome, causeError) => this.onExit(outcome, causeError),
+    })
+  }
+
+  get draining() {
+    return this.pump.isDraining()
   }
 
   request(method, params, signal) {
@@ -152,12 +152,9 @@ export class JsonRpcStdioConnection {
     if (this.closed) return
     this.closed = true
     this.closeReason = reason
-    this.detachStdout()
-    this.buffer = ''
+    this.pump.stop({ destroyStdout: true })
     this.rejectAll(new JsonRpcClosedError(this.prefix, reason))
-    try { this.handle.stdin?.end?.() } catch {}
-    try { this.handle.terminate?.() } catch {}
-    await this.handle.waitForExit?.(AbortSignal.timeout(8_000)).catch(() => false)
+    await closeSubprocessHandle(this.handle, 8_000)
   }
 
   write(message) {
@@ -169,32 +166,8 @@ export class JsonRpcStdioConnection {
     }
   }
 
-  onData(chunk) {
-    if (this.closed) return
-    this.buffer += this.decoder.decode(chunk, { stream: true })
-    let idx
-    while ((idx = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, idx)
-      this.buffer = this.buffer.slice(idx + 1)
-      if (line.trim() !== '') this.onLine(line)
-      if (this.closed) return
-    }
-    if (Buffer.byteLength(this.buffer, 'utf8') > this.maxLineBufferBytes) {
-      const err = new JsonRpcProtocolError(this.prefix, 'stream', {
-        message: `line buffer exceeded ${this.maxLineBufferBytes} byte limit without newline`,
-      })
-      this.buffer = ''
-      this.closed = true
-      this.closeReason = 'buffer-overflow'
-      this.detachStdout()
-      this.rejectAll(err)
-      this.hooks.onExit?.(undefined, err)
-      try { this.handle.stdin?.end?.() } catch {}
-      try { this.handle.terminate?.() } catch {}
-    }
-  }
-
   onLine(line) {
+    if (this.closed) return
     let message
     try {
       message = JSON.parse(line)
@@ -237,8 +210,8 @@ export class JsonRpcStdioConnection {
     if (this.closed) return
     this.closed = true
     this.closeReason = 'exited'
-    this.detachStdout()
-    const stderr = this.handle?.collected?.stderr?.readFrom?.(0)?.text || outcome?.stderr || ''
+    this.pump.stop()
+    const stderr = readCollectedStderr(this.handle, outcome)
     const pendingMethod = this.pending.values().next().value?.method
     const exitError = new JsonRpcExitError(this.prefix, outcome, stderr, causeError, pendingMethod)
     this.rejectAll(exitError)

@@ -748,7 +748,7 @@ test('apply() performs 0 eager CLI spawns, mounts subagentBridge once, hydrates 
           command: process.execPath,
           args: [fixture('fake-codex.mjs'), 'app-server', '--stdio'],
           statusArgs: [fixture('fake-codex.mjs'), 'login', 'status'],
-          env: { FAKE_CODEX_STATUS_DELAY_MS: '120' },
+          env: { FAKE_CODEX_STATUS_DELAY_MS: '300' },
         },
         {
           id: 'cli-a',
@@ -757,7 +757,7 @@ test('apply() performs 0 eager CLI spawns, mounts subagentBridge once, hydrates 
           command: process.execPath,
           args: [fixture('fake-cli.mjs')],
           statusArgs: [fixture('fake-cli.mjs'), '--version'],
-          env: { FAKE_CLI_VERSION_DELAY_MS: '120' },
+          env: { FAKE_CLI_VERSION_DELAY_MS: '300' },
         },
         {
           id: 'cli-b',
@@ -766,7 +766,7 @@ test('apply() performs 0 eager CLI spawns, mounts subagentBridge once, hydrates 
           command: process.execPath,
           args: [fixture('fake-cli.mjs')],
           statusArgs: [fixture('fake-cli.mjs'), '--version'],
-          env: { FAKE_CLI_VERSION_DELAY_MS: '120' },
+          env: { FAKE_CLI_VERSION_DELAY_MS: '300' },
         },
       ],
     }, env1.applyOpts)
@@ -783,7 +783,7 @@ test('apply() performs 0 eager CLI spawns, mounts subagentBridge once, hydrates 
       assert.equal(rawCache.version, 1)
       assert.ok(Array.isArray(rawCache.entries.codex.models))
 
-      // Parallel probeAll across 3 providers (~120ms each) completes well under sequential 360ms
+      // Parallel probeAll across 3 providers (~300ms each) completes well under sequential ~900ms
       const t0 = Date.now()
       const probeRes = await (await env1.fetchRoutes.get('/api/agent-hub').fetch(new Request('http://localhost/api/agent-hub', {
         method: 'POST',
@@ -792,9 +792,10 @@ test('apply() performs 0 eager CLI spawns, mounts subagentBridge once, hydrates 
       }))).json()
       const elapsed = Date.now() - t0
       assert.equal(probeRes.ok, true)
+      assert.equal(probeRes.results.codex.ok, true)
       assert.equal(probeRes.results['cli-a'].ok, true)
       assert.equal(probeRes.results['cli-b'].ok, true)
-      assert.ok(elapsed < 340, `expected parallel probeAll < 340ms, took ${elapsed}ms`)
+      assert.ok(elapsed < 800, `expected parallel probeAll < 800ms, took ${elapsed}ms`)
     } finally {
       await hub1.dispose()
       await env1.ctx.disposeAll()
@@ -811,7 +812,7 @@ test('apply() performs 0 eager CLI spawns, mounts subagentBridge once, hydrates 
           command: process.execPath,
           args: [fixture('fake-codex.mjs'), 'app-server', '--stdio'],
           statusArgs: [fixture('fake-codex.mjs'), 'login', 'status'],
-          env: { FAKE_CODEX_STATUS_DELAY_MS: '120' },
+          env: { FAKE_CODEX_STATUS_DELAY_MS: '300' },
         },
       ],
     }, env2.applyOpts)

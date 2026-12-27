@@ -213,7 +213,7 @@ test('rejects invalid graphs, data paths, and exhausted budgets', () => {
   assert.throws(() => validateA2UI([form(), message('updateDataModel', { path: '/__proto__/x', value: 0 })]), /недопустимое сообщение/)
   assert.throws(() => validateA2UI([form(), message('updateDataModel', { path: '/bad~3', value: 0 })]), /недопустимое сообщение/)
   assert.throws(() => validateA2UI([create([text('root', 'Текст')], { rows: [] }), message('updateDataModel', { path: '/rows/100000', value: 0 })]), /границы массива/)
-  assert.throws(() => validateA2UI(create([text('root', 'a'.repeat(100001))])), /слишком много текста/)
+  assert.throws(() => validateA2UI(create([text('root', 'a'.repeat(262145))])), /слишком много текста/)
   const deepTree = [column('root', 'n1'), ...Array.from({ length: 20 }, (_, i) => column(`n${i + 1}`, `n${i + 2}`)), text('n21', 'Текст')]
   assert.throws(() => validateA2UI(create(deepTree)), /слишком глубокое/)
 })
@@ -326,7 +326,7 @@ test('accepts custom components only in their registered catalog and validates r
     message('updateComponents', { components: [invalidChart] }),
     message('deleteSurface', {}),
   ]), /по одному значению/)
-  assert.throws(() => validateA2UI(local([custom('root', 'DataTable', { dataset: 'https://other.invalid/data' })])), /набор данных/i)
+  assert.throws(() => validateA2UI(local([custom('root', 'DataTable', { dataset: 'https://other.invalid/data' })])), /поддерживаемый тип/i)
 })
 
 test('composes the chart, table and mortgage renderers in one surface and disposes them', () => {
@@ -339,7 +339,7 @@ test('composes the chart, table and mortgage renderers in one surface and dispos
   const cleanup = mountA2UI(root, local([
     column('root', 'plot', 'table', 'mortgage'),
     custom('plot', 'Chart', chart),
-    custom('table', 'DataTable', { dataset: 'demo-monthly' }),
+    custom('table', 'DataTable', chart),
     custom('mortgage', 'Mortgage', mortgage),
   ]), { dark: true })
   const cards = root.children[1].children[0].children[0].children
@@ -433,7 +433,7 @@ test('chart preferences carry forward only explicitly saved fields from each sur
 
 test('rejects repeated data binding expansion and aggregate chart work before mounting DOM', () => {
   const root = { get ownerDocument() { assert.fail('Budget must be checked before accessing the DOM') } }
-  const large = 'а'.repeat(26_000)
+  const large = 'а'.repeat(66_000)
   const pick = {
     id: 'choices', component: 'ChoicePicker',
     options: Array.from({ length: 4 }, (_, n) => ({ label: at('/label'), value: String(n) })),
@@ -444,13 +444,13 @@ test('rejects repeated data binding expansion and aggregate chart work before mo
   const canvasIds = Array.from({ length: 9 }, (_, n) => `plot${n}`)
   assert.throws(() => mountA2UI(root, local([
     column('root', ...canvasIds),
-    ...canvasIds.map(id => custom(id, 'Chart', { dataset: 'demo-monthly' })),
+    ...canvasIds.map(id => custom(id, 'Chart', chart)),
   ])), /лимит отображаемых данных/)
   const denseChart = {
     ...chart, labels: Array.from({ length: 100 }, (_, n) => String(n)),
     series: Array.from({ length: 10 }, (_, n) => ({ name: String(n), data: Array(100).fill(1) })),
   }
-  const tableIds = ['first', 'second', 'third', 'fourth']
+  const tableIds = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']
   assert.throws(() => mountA2UI(root, local([
     column('root', ...tableIds),
     ...tableIds.map(id => custom(id, 'DataTable', denseChart)),

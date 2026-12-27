@@ -136,17 +136,10 @@ test('caps dataset dimensions and cell count', () => {
   }));
 });
 
-test('resolves registered local data, without mutable presets or remote references', () => {
-  const reference = { dataset: 'demo-monthly' };
-  const resolved = validateChart(reference);
-  assert.equal(resolved.type, 'bar');
-  assert.equal(resolved.source, 'Демонстрационные данные');
-  assert.deepEqual(resolved.series[0].data, [14, 21, 17, 26]);
-  resolved.series[0].data[0] = 999;
-  assert.equal(validateChart(reference).series[0].data[0], 14);
-  assert.throws(() => validateChart({ dataset: 'https://example.com/data.json' }), /не зарегистрирован/);
-  assert.throws(() => validateChart({ dataset: '__proto__' }), /не зарегистрирован/);
-  assert.throws(() => validateChart({ ...reference, title: 'Замена заголовка' }));
+test('rejects unregistered dataset placeholders and prototype keys', () => {
+  assert.throws(() => validateChart({ dataset: 'demo-monthly' }), /поддерживаемый тип/);
+  assert.throws(() => validateChart({ dataset: 'https://example.com/data.json' }), /поддерживаемый тип/);
+  assert.throws(() => validateChart({ dataset: '__proto__' }), /поддерживаемый тип/);
 });
 
 test('keeps gaps open and shows isolated line and area measurements beyond the symbol threshold', () => {

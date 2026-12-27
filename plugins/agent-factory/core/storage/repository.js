@@ -46,7 +46,7 @@ export class InMemoryFactoryRepository extends FactoryRepository {
   async saveRun(run) {
     const copy = structuredClone(run);
     this.runs.set(copy.id, copy);
-    return structuredClone(copy);
+    return copy;
   }
 
   async deleteRun(runId) {

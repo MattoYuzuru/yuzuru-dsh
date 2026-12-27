@@ -1,7 +1,7 @@
 import { redactSecrets } from './excerpts.js';
 
 export const POST_PROCESS_MODES = Object.freeze(['off', 'light', 'clean', 'structured']);
-export const POST_PROCESS_BACKENDS = Object.freeze(['ollama', 'llama-server']);
+export const POST_PROCESS_BACKENDS = Object.freeze(['ollama', 'llama-server', 'dsh-llm']);
 export const POST_PROCESS_LIMITS = Object.freeze({
   maxInputChars: 12000,
   maxContextChars: 650,

@@ -350,7 +350,7 @@ test('v0.7.0 Live & Paused Route Editing: swap critic while worker runs (zero di
   await worker1Started;
 
   // Swap n1's CRITIC live while n1's WORKER is running (zero disruption!)
-  ctrl.swapNodeRoute('n1', { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' }, { target: 'critic', applyMode: 'in-place' });
+  ctrl.swapNodeRoute('n1', { provider: 'codex', model: 'gpt-6.2-sol', reasoningEffort: 'high' }, { target: 'critic', applyMode: 'in-place' });
   // Batch swap upcoming pending stage n2's worker & critic while n1 is still running!
   ctrl.batchSwapRoutes([
     { nodeId: 'n2', target: 'worker', route: { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' } },
@@ -361,7 +361,7 @@ test('v0.7.0 Live & Paused Route Editing: swap critic while worker runs (zero di
   const done = await runPromise;
   assert.equal(done.status, 'completed');
   assert.equal(n1WorkerInvocations, 1, 'Live critic swap must NEVER interrupt or respawn the running worker!');
-  assert.equal(n1CriticRouteSeen?.model, 'gpt-6.3-astra', 'Stage D must dynamically pick up live-swapped criticRoute!');
+  assert.equal(n1CriticRouteSeen?.model, 'gpt-6.2-sol', 'Stage D must dynamically pick up live-swapped criticRoute!');
   assert.equal(n2WorkerRouteSeen?.model, 'deepseek-v4-pro', 'batchSwapRoutes must update pending worker route');
   assert.equal(n2CriticRouteSeen?.model, 'gemini-4-neon', 'batchSwapRoutes must update pending critic route');
 });
@@ -516,7 +516,7 @@ test('v0.7.0 CostTracker finalizeInFlight + Client v0.7.0 readableZoom, error hu
   assert.equal(pausedRes.status, 'paused', 'cost:tick RAF paint must NOT drop runAction response');
   assert.equal(store.state.runsById.r1.status, 'paused');
 
-  await store.swapNodeRoute('r1', 'n1', { provider: 'codex', model: 'gpt-6.3-astra' }, { target: 'critic', applyMode: 'in-place' });
+  await store.swapNodeRoute('r1', 'n1', { provider: 'codex', model: 'gpt-6.2-sol' }, { target: 'critic', applyMode: 'in-place' });
   await store.batchSwapRoutes('r1', [{ nodeId: 'n2', target: 'worker', route: { provider: 'zai-54', model: 'glm-5.4' } }]);
   await store.retryCriticOnly('r1', 'n1');
   assert.equal(sentBodies[1].action, 'swap_node_route');
@@ -533,7 +533,7 @@ test('v0.7.0 CostTracker finalizeInFlight + Client v0.7.0 readableZoom, error hu
     id: 'r-ui', status: 'running', qualityPreset: 'balanced',
     graph: {
       nodes: [
-        { id: 'n1', title: 'Builder 1', role: 'builder', status: 'running', currentPhase: { phase: 'worker' }, route: { provider: 'zai-54', model: 'glm-5.4' }, ralph: { enabled: true, criticRoute: { provider: 'codex', model: 'gpt-6.3-astra' } }, attempts: [] },
+        { id: 'n1', title: 'Builder 1', role: 'builder', status: 'running', currentPhase: { phase: 'worker' }, route: { provider: 'zai-54', model: 'glm-5.4' }, ralph: { enabled: true, criticRoute: { provider: 'codex', model: 'gpt-6.2-sol' } }, attempts: [] },
         { id: 'n2', title: 'Reviewer', role: 'reviewer', status: 'pending', route: { provider: 'antigravity', model: 'gemini-4-neon' }, ralph: { enabled: true }, attempts: [] },
       ],
     },

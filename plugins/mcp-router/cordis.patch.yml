@@ -5,5 +5,5 @@
         routerServerName: mcp
         enablePrewarm: true
         defaultMode: read-write
-        askOnMutatingCalls: false
+        askOnMutatingCalls: true
         controlFile: ~/.dsh/cache/mcp-router/control.json

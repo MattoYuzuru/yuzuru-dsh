@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { spawn, spawnSync } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +16,7 @@ import {
   startControlServer,
   startStdioRouterServer,
 } from '../core/router-server.js'
+import { UpstreamPool } from '../core/upstream-pool.js'
 import { validateArguments } from '../core/validator.js'
 import { buildMigratedCordisPatch, buildRouterConfigFromCordis } from '../scripts/migrate-from-cordis.mjs'
 
@@ -306,7 +308,7 @@ test('router E2E: stdio + streamable-http SSE + image passthrough + 404 session 
         args: [mockStdioScript],
         description: 'Live market quotes',
         category: 'finance',
-        tags: ['tinvest', 'stocks'],
+        tags: ['finance', 'stocks'],
         idleTtlMs: 220,
       },
       design: {
@@ -503,24 +505,18 @@ test('migrate-from-cordis safely parses real snapshot cordis.patch.yml and YAML 
   assert.equal(migratedCount, 15)
   assert.equal(enabledCount, 14)
   assert.equal(routerConfig.servers.agenttransfer.disabled, true)
-  assert.ok(Array.isArray(routerConfig.servers.siyuan.headersCommand))
-  assert.equal(routerConfig.servers.siyuan.transport, 'streamable-http')
-  assert.equal(routerConfig.servers.telegram.url, 'http://127.0.0.1:8765/mcp')
-  assert.equal(typeof routerConfig.servers['video-evidence'].cwd, 'string')
-  assert.deepEqual(routerConfig.servers['tinvest-prod'].args, ['prod'])
 
   // Ensure normalized config validates cleanly
   const normalized = normalizeRouterConfig(routerConfig)
   assert.equal(Object.keys(normalized.servers).length, 15)
 
-  // Preview patch replaces all 15 MCP blocks and adds gpt-6.3-astra compat flags
-  const { patchedYaml, removedMcpBlocks, addedAstraCompat } = buildMigratedCordisPatch(rawYaml)
+  // Preview patch replaces all 15 MCP blocks
+  const { patchedYaml, removedMcpBlocks } = buildMigratedCordisPatch(rawYaml)
   assert.equal(removedMcpBlocks, 15)
-  assert.equal(addedAstraCompat, true)
   assert.ok(patchedYaml.includes('serverName: mcp'))
   assert.ok(patchedYaml.includes('toolLoading: eager'))
-  assert.ok(patchedYaml.includes('supportsAdditionalTools: true'))
   assert.ok(patchedYaml.includes("name: '@local/dsh-mcp-router'"))
+  assert.ok(patchedYaml.includes('askOnMutatingCalls: true'))
 
   // Also test YAML parsing directly via core/config.js
   const yamlSample = `
@@ -561,7 +557,7 @@ test('CLI subprocess E2E: --refresh-cache + live stdio bin/mcp-router.js + valid
           args: [mockStdioScript],
           description: 'Mock quotes server',
           category: 'finance',
-          tags: ['tinvest'],
+          tags: ['finance'],
         },
       },
     }),
@@ -639,9 +635,9 @@ test('CLI subprocess E2E: --refresh-cache + live stdio bin/mcp-router.js + valid
     assert.equal(validateArguments({ optNode: {} }, refSchema).valid, false)
 
     // 4. headersCommand NEVER invokes a shell (shell metacharacters fail cleanly)
-    assert.throws(() => resolveHeadersCommand('/bin/echo "{\\"a\\":\\"b\\"}"; echo pwned'))
+    await assert.rejects(() => resolveHeadersCommand('/bin/echo "{\\"a\\":\\"b\\"}"; echo pwned'))
 
-    // 5. Package manifest invariants (zero runtime dependencies, valid exports & engines)
+    // 5. Package manifest invariants (zero runtime dependencies, valid exports & engines, executable bin)
     const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'))
     assert.equal(pkg.name, '@local/dsh-mcp-router')
@@ -652,7 +648,434 @@ test('CLI subprocess E2E: --refresh-cache + live stdio bin/mcp-router.js + valid
       assert.equal(fs.existsSync(path.join(pkgRoot, target)), true, `Missing export target: ${target}`)
     }
     assert.equal(fs.existsSync(path.join(pkgRoot, pkg.bin['dsh-mcp-router'])), true)
+    assert.ok((fs.statSync(binPath).mode & 0o111) !== 0, 'bin/mcp-router.js must be executable')
+
+    // 6. SchemaCache writes compact JSON (no 2-space indent bloat)
+    const rawCache = fs.readFileSync(cachePath, 'utf8')
+    assert.equal(rawCache.includes('\n  '), false, 'schemas.json should be compact JSON')
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('scope-filtered catalog refresh, cold search_tools warming, single inspectServer on call, and HTTP 413 on /prewarm', async () => {
+  const tmpDir = makeTempDir('mcp-router-scope-engine-')
+  const mockStdioScript = writeMockStdioServer(tmpDir)
+  const deniedSpawnFlag = path.join(tmpDir, 'denied-spawned.txt')
+  const deniedScript = path.join(tmpDir, 'denied-stdio.mjs')
+  fs.writeFileSync(deniedScript, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(deniedSpawnFlag)}, 'spawned');`)
+
+  const config = normalizeRouterConfig({
+    cachePath: path.join(tmpDir, 'schemas.json'),
+    controlPath: path.join(tmpDir, 'control.json'),
+    servers: {
+      'docs-mock': {
+        transport: 'stdio',
+        command: process.execPath,
+        args: [mockStdioScript],
+        description: 'Allowed docs mock',
+        tags: ['docs'],
+      },
+      'denied-mock': {
+        transport: 'stdio',
+        command: process.execPath,
+        args: [deniedScript],
+        description: 'Denied server that must never spawn',
+      },
+    },
+  })
+
+  const engine = createRouterEngine(config, {
+    logger: () => {},
+    scopePolicy: { allowServers: ['docs-mock'], mode: 'read-only' },
+    skipCacheLoad: true,
+  })
+  const control = await startControlServer(engine, { port: 0, controlPath: config.controlPath })
+
+  try {
+    // 1. catalog({ refresh: true }) refreshes ONLY allowed servers and NEVER spawns denied-mock
+    const catRes = await engine.executeTool('catalog', { refresh: true })
+    const catJson = JSON.parse(catRes.content[0].text)
+    assert.equal(catJson.refresh['docs-mock']?.ok, true)
+    assert.equal(catJson.refresh['denied-mock'], undefined)
+    assert.equal(fs.existsSync(deniedSpawnFlag), false, 'denied server must never be spawned during scoped catalog refresh')
+
+    // Clear cache to test cold search_tools warming
+    engine.cache.deleteServer('docs-mock')
+    engine.rebuildIndex()
+    assert.equal(engine.cache.hasServer('docs-mock'), false)
+
+    // 2. search_tools warms cold allowed servers on demand without touching denied servers
+    const searchRes = await engine.executeTool('search_tools', { query: 'quote ticker' })
+    const searchJson = JSON.parse(searchRes.content[0].text)
+    assert.equal(searchJson.results.length, 1)
+    assert.equal(searchJson.results[0].server, 'docs-mock')
+    assert.equal(fs.existsSync(deniedSpawnFlag), false, 'denied server must never be spawned during scoped search_tools')
+
+    // 3. call() inspects an uncached server AT MOST ONCE even when tool is unknown
+    let inspectCalls = 0
+    const origInspect = engine.pool.inspectServer.bind(engine.pool)
+    engine.pool.inspectServer = async (srv, opts) => {
+      inspectCalls++
+      return await origInspect(srv, opts)
+    }
+    engine.cache.deleteServer('docs-mock')
+    engine.rebuildIndex()
+    const missingToolRes = await engine.executeTool('call', {
+      server: 'docs-mock',
+      tool: 'get_nonexistent',
+      arguments: {},
+    })
+    assert.equal(missingToolRes.isError, true)
+    assert.equal(inspectCalls, 1, 'call must not run inspectServer twice for the same uncached server')
+
+    // 4. POST /prewarm returns HTTP 413 JSON for >16 KB payload instead of resetting socket
+    const bigBody = JSON.stringify({ servers: ['docs-mock'], padding: 'x'.repeat(20 * 1024) })
+    const res413 = await fetch(`${control.url}/prewarm`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${control.token}`,
+      },
+      body: bigBody,
+    })
+    assert.equal(res413.status, 413)
+    const body413 = await res413.json()
+    assert.equal(body413.ok, false)
+    assert.match(body413.error, /too large/i)
+  } finally {
+    await control.close().catch(() => {})
+    await engine.dispose().catch(() => {})
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('UpstreamPool: 16MB stdout cap, detached process-group teardown, leader-abort isolation, and forceRefreshHeaders upgrade', async () => {
+  const tmpDir = makeTempDir('mcp-pool-hardening-')
+  const subChildPidFile = path.join(tmpDir, 'grandchild.pid')
+  const floodScript = path.join(tmpDir, 'flood-stdio.mjs')
+  const groupScript = path.join(tmpDir, 'group-stdio.mjs')
+
+  // Script 1: responds to initialize, then floods >16MB single stdout line without newline
+  fs.writeFileSync(
+    floodScript,
+    `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    process.stdout.write('A'.repeat(17 * 1024 * 1024));
+  }
+});
+`,
+  )
+
+  // Script 2: spawns a grandchild process in the same process group and records its PID
+  fs.writeFileSync(
+    groupScript,
+    `
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import readline from 'node:readline';
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+fs.writeFileSync(${JSON.stringify(subChildPidFile)}, String(child.pid));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }) + '\\n');
+  }
+});
+`,
+  )
+
+  // 1. Test 16MB stdout cap + process-group teardown
+  const pool = new UpstreamPool(
+    normalizeRouterConfig({
+      servers: {
+        flood: { transport: 'stdio', command: process.execPath, args: [floodScript] },
+        grouped: { transport: 'stdio', command: process.execPath, args: [groupScript] },
+      },
+    }),
+    { logger: () => {} },
+  )
+
+  try {
+    await assert.rejects(
+      () => pool.callTool('flood', 'boom', {}),
+      (err) => err instanceof Error && /exceeded|closed/i.test(err.message),
+    )
+
+    await pool.connect('grouped')
+    const grandchildPid = Number(fs.readFileSync(subChildPidFile, 'utf8').trim())
+    assert.ok(grandchildPid > 0)
+
+    await pool.dispose()
+    // Give OS a brief moment to reap the signaled process group
+    await new Promise((r) => setTimeout(r, 80))
+    let alive = true
+    try {
+      process.kill(grandchildPid, 0)
+    } catch {
+      alive = false
+    }
+    assert.equal(alive, false, 'detached process-group teardown must kill grandchild processes')
+  } finally {
+    await pool.dispose().catch(() => {})
+  }
+
+  // 2. Test leader-abort isolation + forceRefreshHeaders upgrade on Streamable-HTTP
+  const headersScript = path.join(tmpDir, 'dyn-headers.mjs')
+  const tokenFile = path.join(tmpDir, 'token.txt')
+  fs.writeFileSync(tokenFile, 'tok-v1')
+  fs.writeFileSync(
+    headersScript,
+    `import fs from 'node:fs'; const t = fs.readFileSync(${JSON.stringify(tokenFile)}, 'utf8').trim(); process.stdout.write(JSON.stringify({ Authorization: 'Bearer ' + t }));`,
+  )
+
+  let initGateResolve = null
+  let onInitWaiting = null
+  let initCallCount = 0
+  let seenAuths = []
+  const waitForInitStart = () =>
+    initGateResolve
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          onInitWaiting = resolve
+        })
+  const srv = http.createServer((req, res) => {
+    if (req.method === 'DELETE') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', async () => {
+      seenAuths.push(req.headers.authorization || '')
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (body.method === 'initialize') {
+        initCallCount++
+        if (initCallCount === 1 || initCallCount === 2) {
+          await new Promise((r) => {
+            initGateResolve = r
+            onInitWaiting?.()
+            onInitWaiting = null
+          })
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': `s-${initCallCount}` })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }))
+        return
+      }
+      if (body.method === 'notifications/initialized') {
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'ok' }] } }))
+    })
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const { port } = srv.address()
+
+  const httpPool = new UpstreamPool(
+    normalizeRouterConfig({
+      servers: {
+        api: {
+          transport: 'streamable-http',
+          url: `http://127.0.0.1:${port}/mcp`,
+          headersCommand: [process.execPath, headersScript],
+        },
+      },
+    }),
+    { logger: () => {} },
+  )
+
+  try {
+    // Leader aborts while follower is waiting on the same single-flight connect!
+    const ac1 = new AbortController()
+    const p1 = httpPool.connect('api', { signal: ac1.signal })
+    const p2 = httpPool.connect('api')
+    await waitForInitStart()
+    ac1.abort(new Error('leader cancelled'))
+    await assert.rejects(p1, /leader cancelled/)
+    initGateResolve?.()
+    initGateResolve = null
+    const conn = await p2
+    assert.ok(conn, 'follower connect must succeed even after leader aborted')
+
+    // Now test _reinitializeSingleFlight forceRefreshHeaders upgrade when non-refresh reinit is in-flight
+    initGateResolve = null
+    fs.writeFileSync(tokenFile, 'tok-v2')
+    const r1 = conn._reinitializeSingleFlight(undefined, false)
+    await waitForInitStart()
+    const r2 = conn._reinitializeSingleFlight(undefined, true)
+    initGateResolve?.()
+    initGateResolve = null
+    await Promise.all([r1, r2])
+    assert.ok(seenAuths.includes('Bearer tok-v2'), 'forceRefreshHeaders: true must re-run headersCommand after in-flight non-refresh reinit')
+  } finally {
+    initGateResolve?.()
+    await httpPool.dispose().catch(() => {})
+    await new Promise((r) => srv.close(r))
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('validator supports boolean schemas, $ref to boolean schema, multipleOf, uniqueItems, minProperties/maxProperties, and patternProperties', () => {
+  const schema = {
+    type: 'object',
+    minProperties: 1,
+    maxProperties: 3,
+    properties: {
+      alwaysValid: true,
+      neverAllowed: false,
+      refDenied: { $ref: '#/$defs/Denied' },
+      step: { type: 'number', multipleOf: 0.1 },
+      tags: { type: 'array', uniqueItems: true },
+    },
+    patternProperties: {
+      '^x-': { type: 'integer', minimum: 1 },
+    },
+    additionalProperties: false,
+    $defs: {
+      Denied: false,
+    },
+  }
+
+  assert.equal(validateArguments({ alwaysValid: { anything: 1 }, step: 0.3, tags: [{ a: 1 }, { a: 2 }] }, schema).valid, true)
+  assert.equal(validateArguments({ 'x-count': 5 }, schema).valid, true)
+  assert.equal(validateArguments({ 'x-count': 0 }, schema).valid, false)
+  assert.equal(validateArguments({ unknown: 1 }, schema).valid, false)
+  assert.equal(validateArguments({}, schema).valid, false)
+  assert.equal(validateArguments({ a: 1, b: 2, c: 3, d: 4 }, { type: 'object', maxProperties: 3 }).valid, false)
+  assert.equal(validateArguments({ neverAllowed: 1 }, schema).valid, false)
+  assert.equal(validateArguments({ refDenied: 'x' }, schema).valid, false)
+  assert.equal(validateArguments({ step: 0.35 }, schema).valid, false)
+  assert.equal(validateArguments({ tags: [{ a: 1 }, { a: 1 }] }, schema).valid, false)
+  assert.equal(validateArguments('anything', false).valid, false)
+  assert.equal(validateArguments('anything', true).valid, true)
+})
+
+test('CLI subprocess supports --allow-servers, --deny-servers, and --mode read-only flags', async () => {
+  const tmpDir = makeTempDir('mcp-router-cli-scope-')
+  const mockStdioScript = writeMockStdioServer(tmpDir)
+  const configPath = path.join(tmpDir, 'mcp-router.json')
+  const cachePath = path.join(tmpDir, 'schemas.json')
+  const binPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'mcp-router.js')
+
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      version: 1,
+      cachePath,
+      servers: {
+        'docs-mock': { transport: 'stdio', command: process.execPath, args: [mockStdioScript] },
+        'other-mock': { transport: 'stdio', command: process.execPath, args: [mockStdioScript] },
+      },
+    }),
+  )
+
+  const child = spawn(
+    process.execPath,
+    [
+      binPath,
+      '--config', configPath,
+      '--cache', cachePath,
+      '--no-control-server',
+      '--allow-servers', 'docs-mock,other-mock',
+      '--deny-servers', 'other-mock',
+      '--mode', 'read-only',
+    ],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  )
+
+  const received = []
+  let stdoutBuf = ''
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk
+    let nl
+    while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
+      const line = stdoutBuf.slice(0, nl).trim()
+      stdoutBuf = stdoutBuf.slice(nl + 1)
+      if (line) received.push(JSON.parse(line))
+    }
+  })
+
+  try {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`)
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'catalog', arguments: { refresh: true } } })}\n`)
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'call', arguments: { server: 'other-mock', tool: 'invest_get_quote', arguments: { ticker: 'ABC' } } } })}\n`)
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'call', arguments: { server: 'docs-mock', tool: 'write_something', arguments: {} } } })}\n`)
+
+    const deadline = Date.now() + 5000
+    while (received.length < 4 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.equal(received.length, 4)
+
+    const catResp = received.find((r) => r.id === 2)
+    const deniedSrvResp = received.find((r) => r.id === 3)
+    const readOnlyResp = received.find((r) => r.id === 4)
+    const catPayload = JSON.parse(catResp.result.content[0].text)
+    assert.deepEqual(catPayload.servers.map((s) => s.server), ['docs-mock'])
+    assert.equal(deniedSrvResp.result.isError, true)
+    assert.equal(readOnlyResp.result.isError, true)
+
+    child.stdin.end()
+    await new Promise((resolve) => child.once('exit', resolve))
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL')
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('client.js registers read-only plugins.bundle.config panel cleanly with EN/RU locales', async () => {
+  const clientPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js')
+  const source = fs.readFileSync(clientPath, 'utf8')
+  let registeredModule = null
+  vm.runInNewContext(source, {
+    window: {
+      __ModuleLoader__: {
+        load(mod) {
+          registeredModule = mod
+        },
+      },
+    },
+  })
+  assert.equal(registeredModule.id, '@local/dsh-mcp-router')
+  const plugin = registeredModule.factory((id) => {
+    if (id === 'react') {
+      return {
+        createElement: (type, props, ...children) => ({ type, props, children }),
+        useCallback: (fn) => fn,
+        useEffect: () => {},
+        useState: (init) => [init, () => {}],
+      }
+    }
+    throw new Error(`Unexpected require: ${id}`)
+  })
+
+  let locales = null
+  let slotReg = null
+  plugin.apply({
+    locale: { register: (_ns, dict) => { locales = dict } },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register: (reg, comp) => { slotReg = { reg, comp } },
+    },
+    effect: (fn) => fn(),
+  })
+  assert.ok(locales.en.title && locales.ru.title)
+  assert.equal(slotReg.reg.name, 'plugins.bundle.config')
+  assert.equal(slotReg.reg.key, '@local/dsh-mcp-router')
+  const tree = slotReg.comp({ t: (k) => locales.en[k] ?? k })
+  assert.equal(tree.type, 'div')
 })

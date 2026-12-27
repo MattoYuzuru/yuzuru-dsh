@@ -20,4 +20,4 @@ __pycache__/
 .dsh-factory/
 .playwright-mcp/
 artifacts/
-native/qwen-quota
+plugins/model-quota/native/qwen-quota

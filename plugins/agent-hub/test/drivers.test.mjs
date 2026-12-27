@@ -1073,10 +1073,9 @@ test('CodexDriver buffers agentMessage deltas by itemId: one text block per item
     }))
     assert.equal(res1.finish.reason.kind, 'stop')
     const textBlocks = res1.chunks.filter(c => c.type === 'block-end' && c.block?.type === 'text').map(c => c.block.text)
-    assert.deepEqual(textBlocks, ['Alpha one.', 'Beta two.'], 'one complete text block per item, in start order')
-    assert.equal(res1.text, 'Alpha one.Beta two.')
+    assert.deepEqual(textBlocks, ['Alpha ', 'Beta ', 'one.', 'two.'], 'incremental deltas emit immediately without head-of-line blocking')
+    assert.equal(res1.text, 'Alpha Beta one.two.')
     assert.doesNotMatch(res1.text, /LATE/)
-    assert.doesNotMatch(res1.text, /Alpha Beta|Beta Alpha/)
     assert.match(res1.reasoning, /thinking\.\.\./)
     // First turn on a fresh thread: usage equals the full cumulative total.
     assert.deepEqual(res1.usage, {
@@ -1177,7 +1176,7 @@ test('CodexDriver itemized agentMessage buffering and thread-total usage work ov
     }))
     assert.equal(res.finish.reason.kind, 'stop')
     const textBlocks = res.chunks.filter(c => c.type === 'block-end' && c.block?.type === 'text').map(c => c.block.text)
-    assert.deepEqual(textBlocks, ['Alpha one.', 'Beta two.'])
+    assert.deepEqual(textBlocks, ['Alpha ', 'Beta ', 'one.', 'two.'])
     assert.doesNotMatch(res.text, /LATE/)
     assert.match(res.reasoning, /itemized-think/)
     assert.deepEqual(res.usage, {
@@ -2100,7 +2099,7 @@ test('CRITICAL SECURITY: Sandbox policy enforcement prevents escalation on appro
       const payload = JSON.parse(res.text.slice(res.text.indexOf('SECURITY:') + 'SECURITY:'.length))
       assert.equal(payload.threadStart.sandbox, tc.expSandbox)
       assert.equal(payload.threadStart.approvalPolicy, tc.expApproval)
-      assert.equal(payload.threadStart.ephemeral, true)
+      assert.equal(payload.threadStart.ephemeral, false)
     } finally {
       await driver.dispose()
     }

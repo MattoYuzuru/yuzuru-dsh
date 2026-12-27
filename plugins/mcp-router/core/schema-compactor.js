@@ -247,10 +247,15 @@ function compactNode(node, opts, depth = 0) {
       continue
     }
 
+    if (key === 'const' || key === 'enum') {
+      out[key] = structuredClone(value)
+      continue
+    }
+
     if (key === 'default') {
-      // Strip redundant `default: null` when nullable; keep meaningful non-null defaults.
+      // Strip redundant `default: null` when nullable; keep meaningful non-null defaults intact.
       if (value === null && nullable) continue
-      out.default = value
+      out.default = value !== null && typeof value === 'object' ? structuredClone(value) : value
       continue
     }
 

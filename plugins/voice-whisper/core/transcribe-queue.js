@@ -48,6 +48,7 @@ export class TranscribeQueue {
         const job = {
           ...input,
           ...validated,
+          ...(validated.canonicalBase64 ? { audioBase64: validated.canonicalBase64 } : {}),
           language,
           hints: [...hints],
           prompt: prompt.trim(),

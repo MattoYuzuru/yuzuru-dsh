@@ -19,7 +19,8 @@
     "README.ru.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.3.0-rc.1",
+    "node": ">=22"
   },
   "dsh": {
     "manifestVersion": 1,

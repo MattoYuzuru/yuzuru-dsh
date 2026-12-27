@@ -315,6 +315,41 @@ test('Crash-safe 2-day moveTasks persists destination BEFORE deleting source and
   assert.equal(service.getDay('2026-12-09').items.length, 1, 'Source task must remain intact when destination save fails')
 })
 
+test('moveTasks emits day.updated for dstKey immediately after saveDay(dstDay) commits even if source cleanup fails', async () => {
+  const repo = new InMemoryChecklistRepository()
+  const service = new ChecklistService(repo, { clock: () => new Date(2026, 11, 10, 10, 0, 0) })
+  await service.addTasks({ date: '2026-12-09', items: [{ title: 'Partial failure move' }] })
+
+  const events = []
+  const off = service.eventBus.subscribe((ev) => events.push(ev))
+  repo.deleteDay = async () => {
+    throw new Error('simulated deleteDay failure on src')
+  }
+
+  await assert.rejects(
+    () => service.moveTasks({ fromDate: '2026-12-09', toDate: '2026-12-10', targets: ['#1'] }),
+    /simulated deleteDay failure/,
+  )
+  off()
+
+  const dstEvents = events.filter((e) => e.type === 'day.updated' && e.payload.dateKey === '2026-12-10')
+  assert.equal(dstEvents.length, 1, 'dstKey day.updated must emit immediately after dst commit even if src cleanup throws')
+  assert.equal(dstEvents[0].payload.reason, 'move-in')
+  assert.equal(service.getDay('2026-12-10').items.length, 1)
+})
+
+test('domain-repository only catches ERR_MODULE_NOT_FOUND for optional peers and rethrows real errors', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const root = dirname(dirname(fileURLToPath(import.meta.url)))
+  const repoSrc = await readFile(join(root, 'core/storage/domain-repository.js'), 'utf8')
+  assert.match(repoSrc, /ERR_MODULE_NOT_FOUND/)
+  assert.doesNotMatch(repoSrc, /catch\s*\{\s*return\s*\{/, 'must not swallow arbitrary schema/defineDomain errors')
+  const spec = await (await import('../core/storage/domain-repository.js')).createDailyTasksDomainSpec()
+  assert.equal(spec.name, 'local_daily_tasks')
+})
+
 test('DomainChecklistRepository persists per-record days, deletes tombstones, prunes empty days, and maintains HistoryIndex', async () => {
   const backing = { days: new Map(), settings: new Map() }
   let openedSpec = null

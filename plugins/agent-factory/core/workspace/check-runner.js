@@ -552,11 +552,12 @@ export async function runChecks(checks, {
         result = {
           kind: 'shell',
           name: check.name,
-          passed: true,
+          passed: false,
           skipped: true,
-          exitCode: 0,
+          reason: 'shell-disabled',
+          exitCode: null,
           timedOut: false,
-          denied: false,
+          denied: true,
           durationMs: 0,
           outputTail: 'Skipped shell check: shell execution disabled by intake permissions (allowRunServers=false).',
         };

@@ -1,7 +1,7 @@
 // Pure, JSON-checkpointable accounting over committed DSH session events.
 // inputTokens is UNCACHED input; cache reads/writes must not be subtracted again.
-const BUCKETS = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
-const RATES = ['input', 'output', 'cacheRead', 'cacheWrite'];
+const BUCKETS = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'];
+const RATES = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'];
 const ISSUE_KEYS = [
   'retriedErrorAttempts',
   'erroredAttemptsWithoutUsage',
@@ -57,11 +57,49 @@ export function initialState(header, inheritedEventCount = 0) {
   };
 }
 
-function bucketsOf(usage) {
+function isSeparateReasoningRoute(route) {
+  const p = typeof route?.provider === 'string' ? route.provider.toLowerCase() : '';
+  const m = typeof route?.model === 'string' ? route.model.toLowerCase() : '';
+  if (p === 'antigravity' || p === 'google' || p === 'google-vertex') {
+    if (p === 'antigravity' && (m.includes('claude') || m.includes('gpt'))) return false;
+    return true;
+  }
+  if (m.includes('gemini')) return true;
+  return false;
+}
+
+export function separateReasoningTokens(usage, route = null) {
+  if (!record(usage) || usage.reasoningTokens === undefined) return 0;
+  const r = usage.reasoningTokens;
+  if (!count(r) || r === 0) return 0;
+  const input = count(usage.inputTokens) ? usage.inputTokens : 0;
+  const output = count(usage.outputTokens) ? usage.outputTokens : 0;
+  const cacheRead = count(usage.cacheReadTokens) ? usage.cacheReadTokens : 0;
+  const cacheWrite = count(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0;
+  if (r > output) return r;
+  if (count(usage.totalTokens)) {
+    const baseWithoutCacheWrite = input + output + cacheRead;
+    const baseWithCacheWrite = baseWithoutCacheWrite + cacheWrite;
+    if (usage.totalTokens >= baseWithCacheWrite + r || usage.totalTokens === baseWithoutCacheWrite + r) {
+      return r;
+    }
+    if (usage.totalTokens === baseWithoutCacheWrite || usage.totalTokens === baseWithCacheWrite) {
+      return 0;
+    }
+  }
+  return isSeparateReasoningRoute(route) ? r : 0;
+}
+
+function bucketsOf(usage, route = null) {
   if (!record(usage)) return null;
-  const values = [usage.inputTokens, usage.outputTokens,
+  if (usage.reasoningTokens !== undefined && !count(usage.reasoningTokens)) return null;
+  const values = [
+    usage.inputTokens,
+    usage.outputTokens,
     usage.cacheReadTokens === undefined ? 0 : usage.cacheReadTokens,
-    usage.cacheWriteTokens === undefined ? 0 : usage.cacheWriteTokens];
+    usage.cacheWriteTokens === undefined ? 0 : usage.cacheWriteTokens,
+    separateReasoningTokens(usage, route),
+  ];
   return values.every(count) ? Object.fromEntries(BUCKETS.map((key, i) => [key, values[i]])) : null;
 }
 
@@ -107,7 +145,10 @@ function classifyStream(stream) {
       continue;
     }
     if (item.type === 'tool-call-chunks') {
-      if (item.name) hasGeneration = true;
+      if (item.name !== undefined) {
+        if (typeof item.name !== 'string') { malformed = true; hasGeneration = true; }
+        else if (item.name.length > 0) hasGeneration = true;
+      }
       if (!Array.isArray(item.args)) {
         malformed = true;
         hasGeneration = true;
@@ -130,14 +171,32 @@ function classifyStream(stream) {
       if (kind !== null) finishKind = kind;
       if (kind === 'stop' || kind === 'tool-calls' || kind === 'max-tokens') hasGeneration = true;
     } else if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
-      if (chunk.text) hasGeneration = true;
+      if (chunk.text !== undefined) {
+        if (typeof chunk.text !== 'string') { malformed = true; hasGeneration = true; }
+        else if (chunk.text.length > 0) hasGeneration = true;
+      }
     } else if (chunk.type === 'tool-call-delta') {
-      if (chunk.name || chunk.argumentsDelta) hasGeneration = true;
+      if (chunk.name !== undefined) {
+        if (typeof chunk.name !== 'string') { malformed = true; hasGeneration = true; }
+        else if (chunk.name.length > 0) hasGeneration = true;
+      }
+      if (chunk.argumentsDelta !== undefined) {
+        if (typeof chunk.argumentsDelta !== 'string') { malformed = true; hasGeneration = true; }
+        else if (chunk.argumentsDelta.length > 0) hasGeneration = true;
+      }
     } else if (chunk.type === 'block-end') {
-      if (chunk.block?.type === 'text' || chunk.block?.type === 'reasoning') {
-        if (chunk.block.text) hasGeneration = true;
-      } else if (record(chunk.block)) {
+      if (chunk.block !== undefined && !record(chunk.block)) {
+        malformed = true;
         hasGeneration = true;
+      } else if (record(chunk.block)) {
+        if (chunk.block.type === 'text' || chunk.block.type === 'reasoning') {
+          if (chunk.block.text !== undefined) {
+            if (typeof chunk.block.text !== 'string') { malformed = true; hasGeneration = true; }
+            else if (chunk.block.text.length > 0) hasGeneration = true;
+          }
+        } else {
+          hasGeneration = true;
+        }
       }
     }
   }
@@ -302,10 +361,10 @@ export function foldUsage(state, event, resolvePrice) {
     }
   }
 
-  const buckets = sample.present ? bucketsOf(sample.value) : null;
   const exact = data.message?.source;
   const route = exact?.kind === 'model' ? routeOf(exact)
     : previous?.buckets ? previous.route : state.route;
+  const buckets = sample.present ? bucketsOf(sample.value, route) : null;
   const threshold = buckets === null ? previous?.threshold ?? null : bandOf(route, buckets, resolvePrice);
 
   let routes = state.view.routes;
@@ -374,15 +433,18 @@ function priceBand(band, rates) {
   const missingRates = [];
   let knownUsd = 0;
   for (let i = 0; i < BUCKETS.length; i++) {
-    const tokens = band[BUCKETS[i]];
-    const rate = rates?.[RATES[i]];
+    const bucketKey = BUCKETS[i];
+    const rateKey = RATES[i];
+    const tokens = band[bucketKey] ?? 0;
+    const isReasoning = bucketKey === 'reasoningTokens';
+    const rate = isReasoning && rates?.reasoning === undefined ? rates?.output : rates?.[rateKey];
     if (rate === undefined && tokens === 0) continue;
     if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) {
-      missingRates.push(RATES[i]);
+      missingRates.push(isReasoning && rates?.reasoning === undefined ? 'output' : rateKey);
       continue;
     }
     const usd = tokens * (rate / 1_000_000);
-    if (!Number.isFinite(usd) || !Number.isFinite(knownUsd + usd)) missingRates.push(RATES[i]);
+    if (!Number.isFinite(usd) || !Number.isFinite(knownUsd + usd)) missingRates.push(rateKey);
     else knownUsd += usd;
   }
 

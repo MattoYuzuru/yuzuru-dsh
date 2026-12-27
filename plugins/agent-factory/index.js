@@ -26,14 +26,15 @@ import { FactoryHttpController } from './core/transport/http-controller.js';
 import { registerFactoryTools } from './core/agent/tools.js';
 import { registerFactoryPromptSections } from './core/agent/prompt-section.js';
 import { registerFactoryCommands } from './core/agent/commands.js';
+import { bindOptionalService, getOptionalService } from './core/shared/cordis-utils.js';
 
 export const name = 'agent-factory';
 // Keep `inject` minimal for headless/test compatibility; optional services (`agents`,
 // `sessionController`, `agentDefaultModel`, `connection`, `systemPrompt`, `commands`,
-// `localModelQuota`) are read dynamically via `ctx.get(...)`.
+// `localModelQuota`, `localAgentHub`, `localMcpScope`, `modelPricing`) are read dynamically via `ctx.get(...)`.
 export const inject = ['jobs', 'storageDomain', 'tools', 'subagents', 'agentPresets', 'workingDirectory', 'shell', 'sandboxPolicy', 'sessionQuery', 'llm'];
 
-const getService = (ctx, key) => (typeof ctx?.get === 'function' ? ctx.get(key) : ctx?.[key]);
+const getService = getOptionalService;
 
 export async function createAgentFactoryRuntime(ctx, rawConfig = {}, overrides = {}) {
   const defaults = normalizeSettings(rawConfig);
@@ -70,28 +71,7 @@ export async function createAgentFactoryRuntime(ctx, rawConfig = {}, overrides =
 
   let catalogService, executor, orchestrator, narratorService, intakeEngine, flowObserver, http;
 
-  const bindOptionalService = (serviceKey, attach) => {
-    if (typeof ctx?.inject === 'function') {
-      try {
-        const fork = ctx.inject([serviceKey], (childCtx) => {
-          const off = attach(childCtx);
-          if (typeof off === 'function' && typeof childCtx.effect === 'function') {
-            childCtx.effect(() => off);
-          }
-        });
-        if (typeof fork?.dispose === 'function') {
-          disposers.push(() => fork.dispose());
-          return;
-        }
-      } catch {
-        // fall through to direct binding in minimal test contexts
-      }
-    }
-    if (getService(ctx, serviceKey)) {
-      const off = attach(ctx);
-      if (typeof off === 'function') disposers.push(off);
-    }
-  };
+  const bindOptional = (serviceKey, attach) => bindOptionalService(ctx, serviceKey, disposers, attach);
 
   try {
     catalogService = overrides.catalogService ?? new ModelCatalogService(ctx);
@@ -115,17 +95,22 @@ export async function createAgentFactoryRuntime(ctx, rawConfig = {}, overrides =
 
     disposers.push(registerFactoryTools(ctx, service));
     disposers.push(registerPlanner(ctx, service));
-    bindOptionalService('skills', childCtx => getService(childCtx, 'skills')?.register?.(factorySkill));
+    bindOptional('skills', childCtx => getService(childCtx, 'skills')?.register?.(factorySkill));
 
     // Bind optional Host services reactively via `ctx.inject` when available so hot-reloads
     // cleanly tear down and re-bind across headless, web, and desktop profiles.
-    bindOptionalService('connection', childCtx => http.register(childCtx));
-    bindOptionalService('systemPrompt', childCtx => registerFactoryPromptSections(childCtx, service));
-    bindOptionalService('commands', childCtx => registerFactoryCommands(childCtx, service));
-    bindOptionalService('localModelQuota', (childCtx) => {
+    bindOptional('connection', childCtx => http.register(childCtx));
+    bindOptional('systemPrompt', childCtx => registerFactoryPromptSections(childCtx, service));
+    bindOptional('commands', childCtx => registerFactoryCommands(childCtx, service));
+    bindOptional('localModelQuota', (childCtx) => {
       const svc = getService(childCtx, 'localModelQuota');
       catalogService.setQuotaService(svc);
       return () => catalogService.setQuotaService(null);
+    });
+    bindOptional('localAgentHub', (childCtx) => {
+      const svc = getService(childCtx, 'localAgentHub');
+      catalogService.setAgentHubService(svc);
+      return () => catalogService.setAgentHubService(null);
     });
   } catch (error) {
     await dispose().catch(() => {});

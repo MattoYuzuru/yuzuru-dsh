@@ -50,6 +50,7 @@ export const Config = S.object({
   allowAutoWorkspace: S.boolean().default(true).volatile(),
   allowDirtyBaseline: S.boolean().default(true).volatile(),
   allowBinary: S.boolean().default(false).volatile(),
+  allowShell: S.boolean().default(true).volatile(),
   requireAcceptanceChecks: S.boolean().default(true).volatile(),
   rollbackOnFailure: S.boolean().default(false).volatile(),
   workerProvider: S.string().default('').volatile(),
@@ -68,17 +69,39 @@ export const Config = S.object({
   })).default([]),
 });
 
-export function validateCheckList(checks) {
+const ALLOWED_CHECK_KEYS = new Set(['name', 'command', 'timeoutMs']);
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const COMMAND_UNSAFE_CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+
+export function sanitizeCheckList(checks, options = {}) {
   if (!Array.isArray(checks) || checks.length > 16) {
     throw new Error('Provide up to 16 acceptance checks');
   }
+  if (options.allowShell === false && checks.length > 0) {
+    throw new Error('Caller-supplied shell checks are disabled by policy (allowShell=false)');
+  }
+  const sanitized = [];
   const checkNames = new Set();
   for (const check of checks) {
-    if (!check || typeof check.name !== 'string' || !check.name.trim() || check.name.length > 90
-        || typeof check.command !== 'string' || !check.command.trim() || check.command.length > 2048) {
+    if (!check || typeof check !== 'object' || Array.isArray(check)) {
       throw new Error('Invalid or duplicate acceptance check');
     }
-    const normalizedName = check.name.trim().toLowerCase();
+    const extraKeys = Object.keys(check).filter(k => !ALLOWED_CHECK_KEYS.has(k));
+    if (extraKeys.length > 0) {
+      throw new Error(`Unsupported check field(s): ${extraKeys.join(', ')}`);
+    }
+    if (typeof check.name !== 'string' || typeof check.command !== 'string') {
+      throw new Error('Invalid or duplicate acceptance check');
+    }
+    if (CONTROL_CHAR_RE.test(check.name) || COMMAND_UNSAFE_CONTROL_RE.test(check.command)) {
+      throw new Error('Acceptance check contains disallowed control characters or NUL bytes');
+    }
+    const trimmedName = check.name.trim();
+    const trimmedCommand = check.command.trim();
+    if (!trimmedName || check.name.length > 90 || !trimmedCommand || check.command.length > 2048) {
+      throw new Error('Invalid or duplicate acceptance check');
+    }
+    const normalizedName = trimmedName.toLowerCase();
     if (normalizedName === 'git whitespace') {
       throw new Error('Check name "Git whitespace" is reserved by Verified Ralph');
     }
@@ -87,10 +110,20 @@ export function validateCheckList(checks) {
     }
     if (check.timeoutMs !== undefined
         && (!Number.isSafeInteger(check.timeoutMs) || check.timeoutMs < 1000 || check.timeoutMs > 600_000)) {
-      throw new Error(`Invalid timeoutMs for check "${check.name}": expected integer between 1000 and 600000`);
+      throw new Error(`Invalid timeoutMs for check "${trimmedName}": expected integer between 1000 and 600000`);
     }
     checkNames.add(normalizedName);
+    sanitized.push({
+      name: trimmedName,
+      command: trimmedCommand,
+      ...(check.timeoutMs !== undefined ? { timeoutMs: check.timeoutMs } : {}),
+    });
   }
+  return sanitized;
+}
+
+export function validateCheckList(checks, options = {}) {
+  sanitizeCheckList(checks, options);
 }
 
 function validateWorkspace(workspace) {
@@ -321,6 +354,7 @@ export function apply(ctx, config) {
         allowAutoWorkspace: readVolatile(config.allowAutoWorkspace, true),
         allowDirtyBaseline: readVolatile(config.allowDirtyBaseline, true),
         allowBinary: readVolatile(config.allowBinary, false),
+        allowShell: readVolatile(config.allowShell, true),
         requireAcceptanceChecks: readVolatile(config.requireAcceptanceChecks, true),
         rollbackOnFailure: readVolatile(config.rollbackOnFailure, false),
         workerProvider: readVolatile(config.workerProvider, ''),
@@ -342,15 +376,24 @@ export function apply(ctx, config) {
       })));
       const matches = workspaces.filter(entry => entry.physical === cwd);
 
+      if (args.checks !== undefined && !Array.isArray(args.checks)) {
+        throw new Error('Invalid acceptance checks: expected an array');
+      }
+      const sandbox = ctx.sandboxPolicy?.resolve?.({ session: parent.session });
+      const effectiveAllowShell =
+        policy.allowShell !== false &&
+        sandbox?.allowShell !== false &&
+        sandbox?.mode !== 'read-only';
+
       let checks;
       if (matches.length === 1) {
         checks = [...matches[0].checks];
         // Honor caller-supplied extra checks ONLY when allowAutoWorkspace is enabled;
         // when allowAutoWorkspace is false, strictly enforce operator-configured static checks.
         if (policy.allowAutoWorkspace && Array.isArray(args.checks) && args.checks.length > 0) {
-          validateCheckList(args.checks);
+          const callerChecks = sanitizeCheckList(args.checks, { allowShell: effectiveAllowShell });
           const existingNames = new Set(checks.map(c => c.name.trim().toLowerCase()));
-          for (const extraCheck of args.checks) {
+          for (const extraCheck of callerChecks) {
             const norm = extraCheck.name.trim().toLowerCase();
             if (!existingNames.has(norm)) {
               existingNames.add(norm);
@@ -363,8 +406,7 @@ export function apply(ctx, config) {
         throw new Error('Configure at most one acceptance check profile per Git worktree');
       } else if (policy.allowAutoWorkspace) {
         if (Array.isArray(args.checks) && args.checks.length > 0) {
-          validateCheckList(args.checks);
-          checks = args.checks;
+          checks = sanitizeCheckList(args.checks, { allowShell: effectiveAllowShell });
         } else {
           checks = await detectWorkspaceChecks(cwd, { startDir: initialDir });
         }

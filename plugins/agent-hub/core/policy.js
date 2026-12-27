@@ -22,6 +22,36 @@ export function getService(ctx, name) {
   return typeof ctx.get === 'function' ? ctx.get(name) : ctx[name]
 }
 
+export const getOptionalService = getService
+
+/**
+ * Bind an optional Cordis service reactively (via `ctx.inject` when present)
+ * or synchronously via `getService`, collecting disposers for clean teardown.
+ */
+export function bindOptionalService(ctx, name, disposers, bindFn) {
+  if (!ctx || typeof ctx !== 'object' || typeof bindFn !== 'function') return
+  if (typeof ctx.inject === 'function') {
+    ctx.inject([name], (scope) => {
+      const svc = getService(scope, name)
+      if (svc === undefined) return
+      const cleanup = bindFn(svc, scope)
+      if (typeof cleanup === 'function') {
+        if (typeof scope?.effect === 'function') {
+          scope.effect(() => cleanup, `agent-hub: optional ${name}`)
+        } else {
+          disposers?.push(cleanup)
+        }
+      }
+    })
+    return
+  }
+  const svc = getService(ctx, name)
+  if (svc !== undefined) {
+    const cleanup = bindFn(svc, ctx)
+    if (typeof cleanup === 'function') disposers?.push(cleanup)
+  }
+}
+
 /**
  * Resolve effective session approval & sandbox policy from DSH `0.2.2-rc.5`
  * `ctx.approval` and `ctx.sandboxPolicy`.
@@ -231,4 +261,26 @@ export function combineSignals(...signals) {
   if (active.length === 0) return undefined
   if (active.length === 1) return active[0]
   return AbortSignal.any(active)
+}
+
+/** Await `promise` while honoring an optional `AbortSignal`. */
+export function waitWithSignal(promise, signal, abortMessage = 'Operation aborted') {
+  if (!signal) return promise
+  if (signal.aborted) {
+    const err = new Error(abortMessage)
+    err.name = 'AbortError'
+    return Promise.reject(err)
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error(abortMessage)
+      err.name = 'AbortError'
+      reject(err)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v) },
+      (e) => { signal.removeEventListener('abort', onAbort); reject(e) },
+    )
+  })
 }

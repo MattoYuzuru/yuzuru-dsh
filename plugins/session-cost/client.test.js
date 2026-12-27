@@ -324,3 +324,93 @@ test('resolveBandRates handles flat null/-1 deduplication and protects tiered nu
   });
   assert.deepEqual(resolveBandRates(unclassifiedTiered), []);
 });
+
+test('collectSessionCost aggregates reasoningTokens cleanly and CostPill narrows sessions.list updates', () => {
+  const rootRoute = makeRoute({
+    provider: 'google',
+    model: 'gemini-4-neon',
+    uncachedInputTokens: 1000,
+    outputTokens: 200,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 300,
+  });
+  const rootView = makeView({ knownUsd: 0.5, totalUsd: 0.5, perRoute: [rootRoute] });
+  const totals = collectSessionCost('yuzuruSessionCost', 'root', rootView, [], { byId: {}, projectionsBySession: {} });
+  assert.equal(totals.root.tokens, 1500);
+  assert.equal(totals.perRoute[0].reasoningTokens, 300);
+
+  // Verify CostPill narrows sessions.list subscription so unrelated session changes do not notify listener
+  let listSnap = {
+    byId: {
+      child1: { id: 'child1', running: false, projectionValues: { yuzuruSessionCost: rootView, subagentCatalog: [] } },
+      unrelated: { id: 'unrelated', running: true, projectionValues: {} },
+    },
+    projectionsBySession: {},
+  };
+  const listSubs = new Set();
+  const mockSessions = {
+    list: {
+      subscribe(fn) { listSubs.add(fn); return () => listSubs.delete(fn); },
+      getSnapshot() { return listSnap; },
+    },
+    refreshProjections: async () => {},
+  };
+  let notifyCount = 0;
+  let capturedGetSnap = null;
+  let loadedDef = null;
+  const mockReact = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) { return { type, props: props ?? {}, children }; },
+    useState(init) { return [typeof init === 'function' ? init() : init, () => {}]; },
+    useReducer(r, init) { return [init, () => {}]; },
+    useRef(init) { return { current: init }; },
+    useMemo(fn) { return fn(); },
+    useCallback(fn) { return fn; },
+    useEffect() {},
+    useSyncExternalStore(sub, getSnap) {
+      capturedGetSnap = getSnap;
+      sub(() => { notifyCount++; });
+      return getSnap();
+    },
+  };
+  const modFactory = vm.runInThisContext(
+    `(function(window) {\n${clientSource}\nreturn window.__loaded;\n})`,
+    { filename: 'client.js' },
+  );
+  const loaded = modFactory({ __ModuleLoader__: { load(d) { loadedDef = d; } } }) || loadedDef;
+  const slots = new Map();
+  loaded.factory(() => mockReact).apply({
+    locale: { register: () => () => {} },
+    effect: () => {},
+    slots: { inject: (_n, fn) => fn(), register: (m, c) => { slots.set(m.id, c); return () => {}; } },
+    sessions: mockSessions,
+    inject: () => {},
+  });
+  const CostPillSlot = slots.get('session-cost');
+  const pillEl = CostPillSlot({
+    sessionId: 'root',
+    t: k => (k === 'numberLocale' ? 'en-US' : k),
+    useProjection: (k) => (k === 'yuzuruSessionCost' ? rootView : [{ id: 'child1', mode: 'continuable' }]),
+  });
+  pillEl.type(pillEl.props);
+
+  const snap1 = capturedGetSnap();
+  // Mutate ONLY unrelated session
+  listSnap = {
+    ...listSnap,
+    byId: { ...listSnap.byId, unrelated: { id: 'unrelated', running: false, projectionValues: {} } },
+  };
+  for (const fn of listSubs) fn();
+  assert.equal(notifyCount, 0, 'Unrelated session updates must NOT trigger CostPill subscriber');
+  assert.equal(capturedGetSnap(), snap1);
+
+  // Mutate descendant child1 -> MUST notify subscriber and return new slice
+  listSnap = {
+    ...listSnap,
+    byId: { ...listSnap.byId, child1: { id: 'child1', running: true, projectionValues: { yuzuruSessionCost: rootView, subagentCatalog: [] } } },
+  };
+  for (const fn of listSubs) fn();
+  assert.equal(notifyCount, 1);
+  assert.notEqual(capturedGetSnap(), snap1);
+});

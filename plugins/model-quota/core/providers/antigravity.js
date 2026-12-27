@@ -13,6 +13,7 @@ import { createNoAuthError } from '../http.js'
 import { makeSnapshot, makeWindow, parseResetTimestamp, roundPercent, sortWindows } from '../schema.js'
 
 export const ADAPTER_ID = 'antigravity'
+export const MAX_STDOUT_BYTES = 2 * 1024 * 1024
 
 const AGY_NO_AUTH_RE = /not\s+(?:logged|signed)\s+in|login\s+required|please\s+(?:log|sign)\s*in|run\s+[`'"]?agy\s+login|unauthori[sz]ed|unauthenticated|no\s+(?:active\s+)?credentials|authentication\s+(?:required|failed|expired)|session\s+expired/i
 
@@ -134,14 +135,24 @@ export async function runAgyUsage({ command, subprocess, timeoutMs = 12_000, sig
     timer.unref?.()
     try {
       const chunks = []
+      let totalBytes = 0
+      let stdoutOverflow = false
       if (handle.stdout) {
         for await (const chunk of handle.stdout) {
-          chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk)
+          totalBytes += buf.byteLength
+          if (totalBytes > MAX_STDOUT_BYTES) {
+            stdoutOverflow = true
+            try { handle.kill?.() } catch {}
+            break
+          }
+          chunks.push(buf.toString('utf8'))
         }
       }
       const outcome = await handle.done
       if (aborted) throw new Error('aborted')
       if (timedOut) throw new Error('agy usage timed out')
+      if (stdoutOverflow) throw new Error('agy usage stdout exceeded 2 MB limit')
 
       const stdout = chunks.join('').trim()
       const stderr = typeof outcome?.stderr === 'string' ? outcome.stderr.trim() : ''
@@ -189,7 +200,7 @@ export async function runAgyUsage({ command, subprocess, timeoutMs = 12_000, sig
     }
 
     const child = execFile(bin, args, {
-      maxBuffer: 1024 * 1024,
+      maxBuffer: MAX_STDOUT_BYTES,
     }, (error, out, errOut) => {
       if (aborted) { finish(new Error('aborted')); return }
       if (timedOut) { finish(new Error('agy usage timed out')); return }

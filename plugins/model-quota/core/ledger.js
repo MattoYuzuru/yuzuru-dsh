@@ -274,6 +274,7 @@ export class UsageLedger {
         since: null,
         requests: 0,
         totalTokens: 0,
+        reasoningTokens: 0,
         totalUsd: 0,
         todayUsd: 0,
         weekUsd: 0,
@@ -294,12 +295,17 @@ export class UsageLedger {
       if (day.startsWith(curMonth)) monthUsd = roundUsd(monthUsd + b.spendUsd)
     }
 
-    const totalTokens = rec.total.inputTokens + rec.total.outputTokens + rec.total.cacheReadTokens + rec.total.cacheWriteTokens
+    const totalTokens = rec.total.inputTokens
+      + rec.total.outputTokens
+      + rec.total.cacheReadTokens
+      + rec.total.cacheWriteTokens
+      + rec.total.reasoningTokens
     return {
       hasActivity: rec.total.requests > 0,
       since: rec.since,
       requests: rec.total.requests,
       totalTokens,
+      reasoningTokens: rec.total.reasoningTokens,
       totalUsd: rec.total.spendUsd,
       todayUsd,
       weekUsd,

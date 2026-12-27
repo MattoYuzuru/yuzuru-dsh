@@ -223,7 +223,6 @@ export async function runVerifiedRalph(deps, input, policy, parentSignal) {
     if (Number.isSafeInteger(tokens) && tokens >= 1) {
       round[key] = (typeof round[key] === 'number' && round[key] > 0 ? round[key] : 0) + tokens;
       spent += tokens;
-      if (spent >= maxDelegatedTokens) return 'token-limit';
       return undefined;
     }
     if (round[key] === undefined) {
@@ -232,31 +231,40 @@ export async function runVerifiedRalph(deps, input, policy, parentSignal) {
     return requireUsage ? 'usage-unavailable' : undefined;
   }
 
-  async function runStage(round, kind, prompt, schema) {
+  async function runStage(round, kind, prompt, schema, { allowBudgetReachedAtEnd = false } = {}) {
     const tokenKey = kind === 'worker' ? 'workerTokens' : 'reviewerTokens';
     let attemptPrompt = prompt;
     let activateOpts = undefined;
 
     for (let attempt = 0; attempt <= maxTokensRetries; attempt++) {
       throwIfAborted(signal);
+      if (spent >= maxDelegatedTokens) {
+        return { terminal: 'token-limit' };
+      }
       const outcome = await deps.activate(kind, attemptPrompt, schema, signal, activateOpts);
       recordChildAttempt(round, kind, outcome?.id);
       const stopReason = outcome?.stopReason ?? 'completed';
 
       if (stopReason === 'completed') {
-        const budgetStatus = recordTokens(round, tokenKey, outcome?.tokens, { requireUsage: true });
-        if (budgetStatus) return { terminal: budgetStatus };
+        const usageStatus = recordTokens(round, tokenKey, outcome?.tokens, { requireUsage: true });
+        if (usageStatus) return { terminal: usageStatus };
+        if (!allowBudgetReachedAtEnd && spent >= maxDelegatedTokens) {
+          return { terminal: 'token-limit' };
+        }
         if (attempt > 0) round.recoveredFromMaxTokens = true;
         return { ok: true, outcome };
       }
 
       if (stopReason === 'max-tokens') {
         const canRetry = attempt < maxTokensRetries;
-        const budgetStatus = recordTokens(round, tokenKey, outcome?.tokens, { requireUsage: canRetry });
-        if (budgetStatus) return { terminal: budgetStatus };
+        const usageStatus = recordTokens(round, tokenKey, outcome?.tokens, { requireUsage: canRetry });
+        if (usageStatus) return { terminal: usageStatus };
         throwIfAborted(parentSignal);
         if (deadline.aborted) return { terminal: 'time-limit' };
         if (canRetry) {
+          if (spent >= maxDelegatedTokens) {
+            return { terminal: 'token-limit' };
+          }
           const minMaxTokens = computeRetryOutputBudget(outcome?.usedMaxTokens, outcome?.modelMaxTokens);
           attemptPrompt = maxTokensRecoveryPrompt(kind, prompt);
           activateOpts = { retryAttempt: attempt + 1, minMaxTokens };
@@ -302,11 +310,14 @@ export async function runVerifiedRalph(deps, input, policy, parentSignal) {
 
     for (let number = 1; number <= maxRounds; number++) {
       throwIfAborted(signal);
+      if (spent >= maxDelegatedTokens) {
+        return await finalizeFailure('token-limit');
+      }
       const round = { number };
       rounds.push(round);
       workerStarted = true;
 
-      const workerStage = await runStage(round, 'worker', workerPrompt(objective, criteria, feedback, baseline), WORK_SCHEMA);
+      const workerStage = await runStage(round, 'worker', workerPrompt(objective, criteria, feedback, baseline), WORK_SCHEMA, { allowBudgetReachedAtEnd: false });
       if (!workerStage.ok) {
         return await finalizeFailure(workerStage.terminal, workerStage.detail);
       }
@@ -340,7 +351,7 @@ export async function runVerifiedRalph(deps, input, policy, parentSignal) {
       let reviewPromptText = baseReviewPrompt;
 
       for (let digestAttempt = 0; digestAttempt <= maxDigestRetries; digestAttempt++) {
-        const reviewerStage = await runStage(round, 'reviewer', reviewPromptText, REVIEW_SCHEMA);
+        const reviewerStage = await runStage(round, 'reviewer', reviewPromptText, REVIEW_SCHEMA, { allowBudgetReachedAtEnd: true });
         if (!reviewerStage.ok) {
           return await finalizeFailure(reviewerStage.terminal, reviewerStage.detail);
         }
@@ -349,6 +360,9 @@ export async function runVerifiedRalph(deps, input, policy, parentSignal) {
           break;
         } catch (error) {
           if (error?.code === 'STALE_DIGEST' && digestAttempt < maxDigestRetries) {
+            if (spent >= maxDelegatedTokens) {
+              return await finalizeFailure('token-limit');
+            }
             // Do NOT call an extra deps.snapshot() before retry; the post-review sameSnapshot check covers the full window.
             reviewPromptText = staleDigestRetryPrompt(baseReviewPrompt, current.digest);
             continue;
@@ -367,6 +381,9 @@ export async function runVerifiedRalph(deps, input, policy, parentSignal) {
       }
       feedback = { summary: report.summary, checks: round.checks, findings: review.findings };
       round.findings = review.findings;
+      if (spent > maxDelegatedTokens || (number < maxRounds && spent >= maxDelegatedTokens)) {
+        return await finalizeFailure('token-limit');
+      }
     }
     return await finalizeFailure('round-limit');
   } catch (error) {

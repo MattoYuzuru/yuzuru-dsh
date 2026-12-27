@@ -122,8 +122,11 @@ export async function createUiFixture({ generated = false, timer = setTimeout, s
     vm.runInContext(await readFile(new URL('../client.js', import.meta.url), 'utf8'), sandbox, { timeout: 1000 });
     plugin = definition.factory(name => { assert.equal(name, 'react'); return React; });
   } else {
-    const source = (await readFile(new URL('../ui/module.js', import.meta.url), 'utf8')).replace(/^export /gm, '');
-    vm.runInContext(`${source}\nglobalThis.makeClient = createClientPlugin;`, sandbox, { timeout: 1000 });
+    const sources = [];
+    for (const rel of ['../ui/composer.js', '../ui/settings.js', '../ui/module.js']) {
+      sources.push((await readFile(new URL(rel, import.meta.url), 'utf8')).replace(/^export /gm, ''));
+    }
+    vm.runInContext(`${sources.join('\n')}\nglobalThis.makeClient = createClientPlugin;`, sandbox, { timeout: 1000 });
     plugin = sandbox.makeClient(name => { assert.equal(name, 'react'); return React; }, dictionaries, { VoiceCapture: Capture, toBase64: () => 'synthetic-not-audio' });
   }
   const ctx = { effect(fn) { effects.push(fn()); }, locale: { register: () => () => {} }, pluginNavigation: { openBundle: fail('navigation') },

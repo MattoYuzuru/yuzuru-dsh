@@ -47,71 +47,18 @@ export async function createDailyTasksDomainSpec() {
 }
 
 async function buildDailyTasksDomainSpec() {
+  let defineDomain
+  let domainTable
+  let z
   try {
-    const [{ defineDomain, domainTable }, { z }] = await Promise.all([
+    ;([{ defineDomain, domainTable }, { z }] = await Promise.all([
       import('@deepseek-ai/dsh-storage-domain'),
       import('zod'),
-    ])
-
-    const scheduleSchema = z.object({
-      startTime: z.string().nullable(),
-      durationMin: z.number().int().nullable(),
-      allDay: z.boolean(),
-    }).nullable()
-
-    const taskItemSchema = z.object({
-      id: z.string().min(1),
-      title: z.string().min(1),
-      notes: z.string(),
-      status: z.enum(['open', 'done']),
-      priority: z.enum(['low', 'normal', 'high']),
-      tags: z.array(z.string()),
-      schedule: scheduleSchema,
-      source: z.enum(['user', 'agent']),
-      linkedSessionId: z.string().nullable(),
-      linkedWorkspace: z.string().nullable(),
-      order: z.number().int().nonnegative(),
-      createdAt: z.string(),
-      completedAt: z.string().nullable(),
-      updatedAt: z.string(),
-      originTaskId: z.string().nullable().optional(),
-      originDateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-      carriedToDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-    })
-
-    const dayRecordSchema = z.object({
-      schemaVersion: z.literal(1),
-      dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      revision: z.number().int().nonnegative(),
-      updatedAt: z.string(),
-      items: z.array(taskItemSchema),
-    })
-
-    const settingsRecordSchema = z.object({
-      schemaVersion: z.literal(1),
-      payload: z.object({
-        defaultCopyFormat: z.enum(['bullets', 'numbered', 'checkboxes', 'standup']),
-        defaultCopyStyle: z.enum(['rich', 'markdown', 'unicode']),
-        completedPlacement: z.enum(['keep', 'bottom']),
-        obsidianVaultPath: z.string(),
-        obsidianFolder: z.string(),
-        obsidianFilenameTemplate: z.string(),
-        defaultSlotDurationMin: z.number().int(),
-        defaultDayStartTime: z.string(),
-        dismissedRollover: z.string().nullable().optional(),
-      }),
-    })
-
-    return defineDomain({
-      name: STORAGE_DOMAIN_NAME,
-      version: STORAGE_DOMAIN_VERSION,
-      layout: 'per-record',
-      tables: {
-        days: domainTable(dayRecordSchema),
-        settings: domainTable(settingsRecordSchema),
-      },
-    })
-  } catch {
+    ]))
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND' && error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
+      throw error
+    }
     return {
       name: STORAGE_DOMAIN_NAME,
       version: STORAGE_DOMAIN_VERSION,
@@ -131,6 +78,65 @@ async function buildDailyTasksDomainSpec() {
       },
     }
   }
+
+  const scheduleSchema = z.object({
+    startTime: z.string().nullable(),
+    durationMin: z.number().int().nullable(),
+    allDay: z.boolean(),
+  }).nullable()
+
+  const taskItemSchema = z.object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    notes: z.string(),
+    status: z.enum(['open', 'done']),
+    priority: z.enum(['low', 'normal', 'high']),
+    tags: z.array(z.string()),
+    schedule: scheduleSchema,
+    source: z.enum(['user', 'agent']),
+    linkedSessionId: z.string().nullable(),
+    linkedWorkspace: z.string().nullable(),
+    order: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    completedAt: z.string().nullable(),
+    updatedAt: z.string(),
+    originTaskId: z.string().nullable().optional(),
+    originDateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    carriedToDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  })
+
+  const dayRecordSchema = z.object({
+    schemaVersion: z.literal(1),
+    dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    revision: z.number().int().nonnegative(),
+    updatedAt: z.string(),
+    items: z.array(taskItemSchema),
+  })
+
+  const settingsRecordSchema = z.object({
+    schemaVersion: z.literal(1),
+    payload: z.object({
+      defaultCopyFormat: z.enum(['bullets', 'numbered', 'checkboxes', 'standup']),
+      defaultCopyStyle: z.enum(['rich', 'markdown', 'unicode']),
+      completedPlacement: z.enum(['keep', 'bottom']),
+      obsidianVaultPath: z.string(),
+      obsidianFolder: z.string(),
+      obsidianFilenameTemplate: z.string(),
+      defaultSlotDurationMin: z.number().int(),
+      defaultDayStartTime: z.string(),
+      dismissedRollover: z.string().nullable().optional(),
+    }),
+  })
+
+  return defineDomain({
+    name: STORAGE_DOMAIN_NAME,
+    version: STORAGE_DOMAIN_VERSION,
+    layout: 'per-record',
+    tables: {
+      days: domainTable(dayRecordSchema),
+      settings: domainTable(settingsRecordSchema),
+    },
+  })
 }
 
 export class DomainChecklistRepository extends ChecklistRepository {

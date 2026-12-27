@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { compactSchema, compactTool, measureSchemaCompression } from '../core/schema-compactor.js'
 
-function buildBloatedUnidrawBpmnSchema() {
+function buildBloatedDiagramBpmnSchema() {
   const nullableString = (title, desc) => ({
     title,
     description: `${desc}\n\n   Defaults to None. Optional. Defaults: null.   `,
@@ -21,7 +21,7 @@ function buildBloatedUnidrawBpmnSchema() {
 
   return {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
-    $id: 'https://unidraw.local/schemas/create_bpmn_diagram.json',
+    $id: 'https://diagram-mock.local/schemas/create_bpmn_diagram.json',
     title: 'CreateBpmnDiagramArguments',
     type: 'object',
     additionalProperties: true,
@@ -30,7 +30,7 @@ function buildBloatedUnidrawBpmnSchema() {
       board_id: {
         title: 'Board Id',
         type: 'string',
-        description: 'Target UniDraw board identifier.   Must be a valid UUID string.',
+        description: 'Target diagram board identifier.   Must be a valid UUID string.',
         examples: ['board-1234567890'],
       },
       title: nullableString('Diagram Title', 'Optional top-level diagram heading shown above the pool.'),
@@ -152,8 +152,8 @@ function buildBloatedUnidrawBpmnSchema() {
   }
 }
 
-test('schema-compactor achieves >50% reduction on Unidraw-style bloated polymorphic schema while preserving all fields/enums/required', () => {
-  const raw = buildBloatedUnidrawBpmnSchema()
+test('schema-compactor achieves >50% reduction on bloated polymorphic schema while preserving all fields/enums/required', () => {
+  const raw = buildBloatedDiagramBpmnSchema()
   const compacted = compactSchema(raw, { detail: 'compact' })
   const stats = measureSchemaCompression(raw, compacted)
 
@@ -232,4 +232,47 @@ test('schema-compactor supports detail="full" without mutation and collapses typ
   assert.equal(tool.name, 'demo_tool')
   assert.equal(tool.description, 'Line 1. Line 2.')
   assert.equal(tool.inputSchema.properties.tag.nullable, true)
+})
+
+test('schema-compactor preserves const/enum/default literals intact and keeps input $defs immutable', () => {
+  const raw = {
+    type: 'object',
+    properties: {
+      literalConst: {
+        const: { title: 'DataTitle', $schema: 'literal-value', type: 'keep-me' },
+      },
+      literalEnum: {
+        enum: [{ title: 'OptA', examples: ['keep'] }, { title: 'OptB', default: null }],
+      },
+      literalDefault: {
+        type: 'object',
+        default: { title: 'DefaultTitle', $id: 'keep-default-id' },
+      },
+      usedRef: { $ref: '#/$defs/UsedDef' },
+    },
+    $defs: {
+      UsedDef: { title: 'StripSchemaTitle', type: 'string' },
+      DeadDef: { title: 'Unused', type: 'number' },
+    },
+  }
+  const snapshotBefore = JSON.stringify(raw)
+  const compacted = compactSchema(raw, { detail: 'compact' })
+
+  assert.equal(JSON.stringify(raw), snapshotBefore, 'input schema and $defs must not be mutated')
+  assert.deepEqual(compacted.properties.literalConst.const, {
+    title: 'DataTitle',
+    $schema: 'literal-value',
+    type: 'keep-me',
+  })
+  assert.deepEqual(compacted.properties.literalEnum.enum, [
+    { title: 'OptA', examples: ['keep'] },
+    { title: 'OptB', default: null },
+  ])
+  assert.deepEqual(compacted.properties.literalDefault.default, {
+    title: 'DefaultTitle',
+    $id: 'keep-default-id',
+  })
+  assert.equal(compacted.$defs.UsedDef.title, undefined)
+  assert.equal(compacted.$defs.DeadDef, undefined)
+  assert.notEqual(compacted.$defs, raw.$defs)
 })

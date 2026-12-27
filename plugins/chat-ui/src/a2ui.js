@@ -1,4 +1,3 @@
-import validateProtocol from './a2ui-schema.generated.cjs'
 import localCatalog from './a2ui-catalog.json' with { type: 'json' }
 import { customComponents } from './a2ui-widgets.js'
 
@@ -8,7 +7,7 @@ const MAX_COMPONENTS = 128
 const MAX_EDITS = 128
 const MAX_INPUT = 2048
 const MAX_DRAFT = 4096
-const MAX_RENDERED_CHARS = 100000
+const MAX_RENDERED_CHARS = 262144
 const MAX_RENDERED_ITEMS = 6000
 const MAX_WIDGETS = 16
 const MAX_ACTIVE_CHARTS = 8
@@ -217,23 +216,22 @@ function setComponents(surface, entries) {
   requireA2UI(surface.definitions.size <= MAX_COMPONENTS, 'слишком много компонентов')
 }
 
-function parse(input) {
-  checkJson(input, { nodes: 10000, chars: 100000 })
+function buildSurfaces(input, { validate = true } = {}) {
+  if (validate) checkJson(input, { nodes: 10000, chars: 262144 })
   const stream = Array.isArray(input) ? input : [input]
-  requireA2UI(stream.length > 0 && stream.length <= 64, 'ожидалось от 1 до 64 сообщений')
+  if (validate) requireA2UI(stream.length > 0 && stream.length <= 64, 'ожидалось от 1 до 64 сообщений')
   const surfaces = new Map()
   for (const [index, envelope] of stream.entries()) {
-    requireA2UI(record(envelope) && envelope.version === '1.0' && Object.keys(envelope).length === 2, `сообщение ${index + 1} должно содержать версию 1.0 и одну операцию`)
+    if (validate) requireA2UI(record(envelope) && envelope.version === '1.0' && Object.keys(envelope).length === 2, `сообщение ${index + 1} должно содержать версию 1.0 и одну операцию`)
     const command = Object.keys(envelope).find(key => key !== 'version')
     const payload = envelope[command]
     const message = Array.isArray(payload?.components)
       ? { ...payload, components: payload.components.map(canonicalComponent) }
       : payload
-    requireA2UI(messages.get(command)?.(message), `недопустимое сообщение ${index + 1} (${command})`)
-    requireA2UI(validateProtocol({ ...envelope, [command]: message }), `недопустимое сообщение ${index + 1} (${command}, схема 1.0)`)
+    if (validate) requireA2UI(messages.get(command)?.(message), `недопустимое сообщение ${index + 1} (${command})`)
     const key = message.surfaceId
     if (command === 'createSurface') {
-      requireA2UI(!surfaces.has(key) && surfaces.size < 8, 'поверхность уже создана или исчерпан лимит поверхностей')
+      if (validate) requireA2UI(!surfaces.has(key) && surfaces.size < 8, 'поверхность уже создана или исчерпан лимит поверхностей')
       const surface = {
         id: key, catalog: message.catalogId, definitions: new Map(), fields: new Map(), customValues: new Map(),
         data: message.dataModel ?? {}, edits: new Map(), committedEdits: new Map(), widgets: new Map(), changes: [],
@@ -242,17 +240,28 @@ function parse(input) {
       surfaces.set(key, surface)
     } else {
       const surface = surfaces.get(key)
-      requireA2UI(surface, `неизвестная поверхность «${key}»`)
+      if (validate) requireA2UI(surface, `неизвестная поверхность «${key}»`)
       if (command === 'updateComponents') setComponents(surface, message.components)
       if (command === 'updateDataModel') surface.data = changePath(surface.data, pointer(message.path ?? '/'), message.value)
       if (command === 'deleteSurface') surfaces.delete(key)
     }
   }
   for (const surface of surfaces.values()) {
-    checkTree(surface)
-    prepareFields(surface)
+    if (validate) {
+      checkTree(surface)
+    } else {
+      const reachable = new Set()
+      const walk = (key) => {
+        if (!surface.definitions.has(key) || reachable.has(key)) return
+        reachable.add(key)
+        childrenOf(surface.definitions.get(key)).forEach(walk)
+      }
+      walk('root')
+      surface.reachable = reachable
+    }
+    prepareFields(surface, validate)
   }
-  checkRenderBudget(surfaces)
+  if (validate) checkRenderBudget(surfaces)
   return surfaces
 }
 
@@ -313,7 +322,7 @@ function checkRenderBudget(surfaces) {
 }
 
 export function validateA2UI(value) {
-  parse(value)
+  buildSurfaces(value, { validate: true })
 }
 
 function textContract(component) {
@@ -363,7 +372,7 @@ const fieldContracts = new Map([
   ['ChoicePicker', choiceContract],
 ])
 
-function prepareFields(surface) {
+function prepareFields(surface, validate = true) {
   const bound = []
   for (const id of surface.reachable) {
     const component = surface.definitions.get(id)
@@ -372,18 +381,20 @@ function prepareFields(surface) {
     const path = binding(component.value) ? pointer(component.value['@path']) : null
     surface.fields.set(id, { ...contract, path })
     if (!path) {
-      requireA2UI(contract.valid(component.value), `недопустимое значение поля «${id}»`)
+      if (validate) requireA2UI(contract.valid(component.value), `недопустимое значение поля «${id}»`)
       continue
     }
-    for (const other of bound) {
-      const shared = path.slice(0, Math.min(path.length, other.path.length)).every((key, index) => key === other.path[index])
-      requireA2UI(!shared || (path.length === other.path.length && contract.kind === other.kind), `несовместимые привязки полей «${other.id}» и «${id}»`)
+    if (validate) {
+      for (const other of bound) {
+        const shared = path.slice(0, Math.min(path.length, other.path.length)).every((key, index) => key === other.path[index])
+        requireA2UI(!shared || (path.length === other.path.length && contract.kind === other.kind), `несовместимые привязки полей «${other.id}» и «${id}»`)
+      }
+      bound.push({ id, path, kind: contract.kind })
     }
-    bound.push({ id, path, kind: contract.kind })
     if (surface.data === null) surface.data = {}
     const value = readPath(surface.data, path)
     if (value === undefined) surface.data = changePath(surface.data, path, contract.initial, true)
-    else requireA2UI(contract.valid(value), `недопустимое значение поля «${id}»`)
+    else if (validate) requireA2UI(contract.valid(value), `недопустимое значение поля «${id}»`)
   }
 }
 
@@ -461,7 +472,7 @@ const css = `
 `
 
 export function mountA2UI(root, value, ctx = {}) {
-  const surfaces = parse(value)
+  const surfaces = buildSurfaces(value, { validate: !ctx.prevalidated })
   restore(surfaces, ctx.state)
   const doc = root.ownerDocument
   const lifetime = new AbortController()

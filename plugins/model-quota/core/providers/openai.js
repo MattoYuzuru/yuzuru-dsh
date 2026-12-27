@@ -32,6 +32,22 @@ function resolveOpenAiOrigin(baseURL) {
   return safeHttpsOrigin(baseURL) ?? DEFAULT_ORIGIN
 }
 
+export function resolveOpenAiModelsUrl(baseURL) {
+  if (typeof baseURL !== 'string' || baseURL.trim() === '') {
+    return `${DEFAULT_ORIGIN}/v1/models`
+  }
+  const origin = safeHttpsOrigin(baseURL)
+  if (!origin) {
+    throw new Error('OpenAI baseURL must be a public HTTPS URL without credentials.')
+  }
+  const parsed = new URL(baseURL.trim())
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '')
+  const modelsPath = /(?:^|\/)v1$/i.test(normalizedPath)
+    ? `${normalizedPath}/models`
+    : (normalizedPath && normalizedPath !== '/' ? `${normalizedPath}/v1/models` : '/v1/models')
+  return `${origin}${modelsPath}`
+}
+
 /** Parse OpenAI `GET /v1/organization/costs` buckets into today / 7d / month USD totals. */
 export function parseOpenAiCosts(body, now = Date.now()) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.data)) {
@@ -108,7 +124,8 @@ export function normalizeOpenAiQuota(data, {
 }
 
 export async function fetchOpenAiQuota(target, runtime) {
-  const origin = resolveOpenAiOrigin(target.baseURL)
+  const modelsUrl = resolveOpenAiModelsUrl(target.baseURL)
+  const origin = new URL(modelsUrl).origin
   const apiKeyEnv = target.apiKeyEnv || DEFAULT_API_KEY_ENV
   const adminKeyEnv = target.adminKeyEnv || DEFAULT_ADMIN_KEY_ENV
 
@@ -154,11 +171,8 @@ export async function fetchOpenAiQuota(target, runtime) {
     }
   }
 
-  // 2. Standard OpenAI API key health check (`GET /v1/models`) + rate-limit header capture
+  // 2. Standard OpenAI API key health check (`GET <origin><normalizedPath>/models`) + rate-limit header capture
   if (!authoritativeSpend && apiKey) {
-    const modelsUrl = target.baseURL && target.baseURL.includes('/v1')
-      ? `${target.baseURL.replace(/\/+$/, '')}/models`
-      : `${origin}/v1/models`
     const res = await fetch(modelsUrl, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
       redirect: 'error',

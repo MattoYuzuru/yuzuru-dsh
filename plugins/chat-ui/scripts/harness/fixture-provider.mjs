@@ -78,8 +78,8 @@ const mixed=[fixture,
   'Вторая схема после ошибки',
   fence('mermaid','sequenceDiagram\nAPI->>Data: Query'),
   fence('dsh-ui',JSON.stringify({v:1,template:'mortgage',priceRub:8000000,downRub:2000000,annualPct:12,years:20})),
-  fence('dsh-chart','{"dataset":"demo-monthly"}'),
-  fence('dsh-ui','{"v":1,"template":"cinema"}'),
+  fence('dsh-chart','{"type":"unknown"}'),
+  fence('dsh-ui','{"v":1,"template":"unknown"}'),
   fence('a2ui',JSON.stringify(form))].join('\n\n')
 
 const fallbackFixture = [

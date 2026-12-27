@@ -73,7 +73,7 @@ export function registerFactoryPromptSections(ctx, service) {
   if (sp && typeof sp.section === 'function') {
     disposers.push(sp.section({
       name: BASELINE_SECTION_NAME,
-      order: 2560,
+      order: 2570,
       interpolate: false,
       text: assembly => admitted(assembly) ? BASELINE_PROMPT_TEXT : '',
     }));
@@ -82,7 +82,7 @@ export function registerFactoryPromptSections(ctx, service) {
     // during a plugin reload. Both registrations belong to this plugin's fiber.
     disposers.push(sp.section({
       name: ARMED_SECTION_NAME,
-      order: 2565,
+      order: 2575,
       interpolate: false,
       text: assembly => {
         if (!admitted(assembly)) return '';

@@ -678,7 +678,7 @@ async function resolveSecToken({ consoleOrigin, dashboardUrl, cookieHeader, sign
         }
         const token = extractSecTokenFromHtml(html)
         if (token) return token
-        sawAuthFailure = true
+        if (!lastTransientError) sawAuthFailure = true
       } else {
         await handleHttpError(res, {
           providerLabel: 'Qwen Cloud console endpoint',

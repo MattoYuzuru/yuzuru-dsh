@@ -7,8 +7,108 @@
 
 import { LIMIT_MODES, normalizeProviderQuotaLimits } from '../domain/schemas.js';
 import { matchQuotaPoolForModel, resolveProviderQuotaLimit } from '../catalog/model-benchmarks.js';
+import { getOptionalService } from '../shared/cordis-utils.js';
 
 export const SESSION_COST_PROJECTION_KEY = 'yuzuruSessionCost';
+
+const BUILTIN_FALLBACK_PRICES = Object.freeze([
+  [/claude[-_.]?opus/i, { inputPerM: 15.0, outputPerM: 75.0, cachedInputPerM: 1.5 }],
+  [/claude[-_.]?sonnet/i, { inputPerM: 3.0, outputPerM: 15.0, cachedInputPerM: 0.3 }],
+  [/claude[-_.]?haiku/i, { inputPerM: 0.8, outputPerM: 4.0, cachedInputPerM: 0.08 }],
+  [/gemini[-_.]?4[-_.]?(?:carbon|flash)|flash/i, { inputPerM: 0.15, outputPerM: 0.6, cachedInputPerM: 0.0375 }],
+  [/gemini/i, { inputPerM: 1.25, outputPerM: 10.0, cachedInputPerM: 0.31 }],
+  [/deepseek[-_.]?v4(?:\.\d+)?[-_.]?flash/i, { inputPerM: 0.14, outputPerM: 0.28, cachedInputPerM: 0.014 }],
+  [/deepseek/i, { inputPerM: 0.55, outputPerM: 2.19, cachedInputPerM: 0.14 }],
+  [/qwen/i, { inputPerM: 0.4, outputPerM: 1.6, cachedInputPerM: 0.08 }],
+  [/glm/i, { inputPerM: 0.5, outputPerM: 2.0, cachedInputPerM: 0.1 }],
+  [/gpt/i, { inputPerM: 2.5, outputPerM: 10.0, cachedInputPerM: 0.625 }],
+]);
+
+export function resolveModelPricing(ctx, modelId, providerId = null) {
+  const model = String(modelId ?? '').trim();
+  if (!model) return null;
+  const pricingSvc = getOptionalService(ctx, 'modelPricing');
+  if (pricingSvc && typeof pricingSvc.resolve === 'function') {
+    try {
+      const resolved = pricingSvc.resolve(model, providerId || undefined);
+      if (resolved && resolved.matched) {
+        return resolved;
+      }
+    } catch {
+      // fall back cleanly to built-in minimal estimates
+    }
+  }
+  for (const [re, rates] of BUILTIN_FALLBACK_PRICES) {
+    if (re.test(model)) {
+      return {
+        matched: true,
+        key: model,
+        inputPerM: rates.inputPerM,
+        outputPerM: rates.outputPerM,
+        cachedInputPerM: rates.cachedInputPerM,
+        currency: 'USD',
+        source: 'agent-factory-fallback',
+      };
+    }
+  }
+  return null;
+}
+
+export function estimateUsageCost(ctx, { model = '', provider = '', usage = null } = {}) {
+  if (!usage || !model) {
+    return { costUsd: null, costComplete: false, source: null };
+  }
+  const uncachedIn = Math.max(0, Number(usage.uncachedInputTokens ?? usage.inputTokens ?? 0));
+  const outTok = Math.max(0, Number(usage.outputTokens ?? 0));
+  const cacheRead = Math.max(0, Number(usage.cacheReadTokens ?? usage.cachedInputTokens ?? 0));
+  const cacheWrite = Math.max(0, Number(usage.cacheWriteTokens ?? 0));
+  const reasoningTok = Math.max(0, Number(usage.reasoningTokens ?? 0));
+  if (uncachedIn + outTok + cacheRead + cacheWrite + reasoningTok <= 0) {
+    return { costUsd: null, costComplete: false, source: null };
+  }
+
+  const pricingSvc = getOptionalService(ctx, 'modelPricing');
+  if (pricingSvc && typeof pricingSvc.priceUsage === 'function') {
+    try {
+      const priced = pricingSvc.priceUsage({
+        model,
+        ...(provider ? { provider } : {}),
+        inputTokens: uncachedIn,
+        outputTokens: outTok,
+        cacheReadTokens: cacheRead,
+        cacheWriteTokens: cacheWrite,
+        reasoningTokens: reasoningTok,
+      });
+      if (priced && priced.matched && Number.isFinite(priced.totalUsd)) {
+        return { costUsd: priced.totalUsd, costComplete: true, source: 'modelPricing' };
+      }
+    } catch {
+      // fall through to resolve / fallback
+    }
+  }
+
+  const resolved = resolveModelPricing(ctx, model, provider);
+  if (!resolved) {
+    return { costUsd: null, costComplete: false, source: null };
+  }
+  const inputRate = Number(resolved.inputPerM ?? 0);
+  const outputRate = Number(resolved.outputPerM ?? 0);
+  const cachedRate = Number(resolved.cachedInputPerM ?? inputRate);
+  const cacheWriteRate = Number(resolved.cacheWritePerM ?? inputRate);
+  const reasoningRate = Number(resolved.reasoningPerM ?? outputRate);
+  const totalUsd = (
+    uncachedIn * inputRate
+    + outTok * outputRate
+    + cacheRead * cachedRate
+    + cacheWrite * cacheWriteRate
+    + reasoningTok * reasoningRate
+  ) / 1_000_000;
+  return {
+    costUsd: Number.isFinite(totalUsd) ? Number(totalUsd.toFixed(8)) : null,
+    costComplete: resolved.source !== 'agent-factory-fallback',
+    source: resolved.source ?? 'modelPricing',
+  };
+}
 
 const ROLE_WORKER_TURN_MS = Object.freeze({
   orchestrator: 90_000,
@@ -180,9 +280,9 @@ function worstStatus(a, b) {
   return (STATUS_RANK[b] ?? 0) > (STATUS_RANK[a] ?? 0) ? b : a;
 }
 
-/** Observe a settled child session's token usage and `yuzuruSessionCost` projection. */
-export async function readChildSessionMetrics(ctx, sessionId, signal) {
-  const sessionQuery = typeof ctx?.get === 'function' ? ctx.get('sessionQuery') : ctx?.sessionQuery;
+/** Observe a settled child session's token usage and `yuzuruSessionCost` projection (falling back to `ctx.modelPricing`). */
+export async function readChildSessionMetrics(ctx, sessionId, signal, route = null) {
+  const sessionQuery = getOptionalService(ctx, 'sessionQuery');
   if (!sessionQuery?.observeSession || !sessionId) {
     return { usage: null, costUsd: null, costComplete: false, perRoute: [] };
   }
@@ -198,6 +298,9 @@ export async function readChildSessionMetrics(ctx, sessionId, signal) {
         outputTokens: Number(tu.outputTokens ?? 0),
         cacheReadTokens: Number(tu.cacheReadTokens ?? 0),
         cacheWriteTokens: Number(tu.cacheWriteTokens ?? 0),
+        ...(Number.isSafeInteger(Number(tu.reasoningTokens)) && Number(tu.reasoningTokens) > 0
+          ? { reasoningTokens: Number(tu.reasoningTokens) }
+          : {}),
       };
       const totalTokens = buckets.uncachedInputTokens + buckets.outputTokens + buckets.cacheReadTokens + buckets.cacheWriteTokens;
       if (Number.isSafeInteger(totalTokens) && totalTokens >= 0) {
@@ -207,9 +310,21 @@ export async function readChildSessionMetrics(ctx, sessionId, signal) {
 
     const sc = values[SESSION_COST_PROJECTION_KEY];
     const priced = sc ? (sc.inheritedEventCount > 0 && sc.own ? sc.own : sc) : null;
-    const costUsd = priced && Number.isFinite(priced.knownUsd) ? priced.knownUsd : null;
-    const costComplete = Boolean(priced && priced.totalUsd !== null && Number.isFinite(priced.totalUsd));
+    let costUsd = priced && Number.isFinite(priced.knownUsd) ? priced.knownUsd : null;
+    let costComplete = Boolean(priced && priced.totalUsd !== null && Number.isFinite(priced.totalUsd));
     const perRoute = Array.isArray(priced?.perRoute) ? priced.perRoute : [];
+
+    if (costUsd === null && usage && usage.totalTokens > 0) {
+      const model = route?.model || observation?.header?.model || values?.model || '';
+      const provider = route?.provider || observation?.header?.provider || values?.provider || '';
+      if (model) {
+        const est = estimateUsageCost(ctx, { model, provider, usage });
+        if (est.costUsd !== null) {
+          costUsd = est.costUsd;
+          costComplete = est.costComplete;
+        }
+      }
+    }
 
     return { usage, costUsd, costComplete, perRoute };
   } catch {
@@ -231,7 +346,9 @@ export class RunCostTracker {
     providerQuotaLimits = {},
     initialQuotaOverview = null,
     initialTelemetry = null,
+    ctx = null,
   } = {}) {
+    this.ctx = ctx;
     this.limitMode = LIMIT_MODES.includes(limitMode) ? limitMode : 'none';
     this.budgetUsd = parsePositiveUsd(budgetUsd);
     this.maxTokens = parsePositiveTokens(maxTokens);
@@ -752,12 +869,26 @@ export class RunCostTracker {
       if (nEntry) addBuckets(nEntry.buckets, effectiveUsage);
     }
 
-    if (costUsd !== null && Number.isFinite(costUsd) && costUsd >= 0) {
-      this.totalUsd += costUsd;
-      rEntry.usd += costUsd;
-      rtEntry.usd += costUsd;
-      if (nEntry) nEntry.usd += costUsd;
-      if (!costComplete) this.costIncomplete = true;
+    let effectiveCostUsd = costUsd;
+    let effectiveCostComplete = costComplete;
+    if ((effectiveCostUsd === null || effectiveCostUsd === undefined) && this.ctx && effectiveUsage && route?.model) {
+      const est = estimateUsageCost(this.ctx, {
+        model: route.model,
+        provider: route.provider,
+        usage: effectiveUsage,
+      });
+      if (est.costUsd !== null) {
+        effectiveCostUsd = est.costUsd;
+        effectiveCostComplete = est.costComplete;
+      }
+    }
+
+    if (effectiveCostUsd !== null && Number.isFinite(effectiveCostUsd) && effectiveCostUsd >= 0) {
+      this.totalUsd += effectiveCostUsd;
+      rEntry.usd += effectiveCostUsd;
+      rtEntry.usd += effectiveCostUsd;
+      if (nEntry) nEntry.usd += effectiveCostUsd;
+      if (!effectiveCostComplete) this.costIncomplete = true;
     } else {
       this.costIncomplete = true;
     }
@@ -863,9 +994,18 @@ export class RunCostTracker {
 
   snapshot() {
     const buckets = { ...this.buckets };
-    const byRole = structuredClone(this.byRole);
-    const byRoute = structuredClone(this.byRoute);
-    const byNode = structuredClone(this.byNode);
+    const cloneBucketMap = (src) => {
+      const out = {};
+      for (const [k, v] of Object.entries(src)) {
+        out[k] = v && typeof v === 'object'
+          ? { ...v, ...(v.buckets ? { buckets: { ...v.buckets } } : {}) }
+          : v;
+      }
+      return out;
+    };
+    const byRole = cloneBucketMap(this.byRole);
+    const byRoute = cloneBucketMap(this.byRoute);
+    const byNode = cloneBucketMap(this.byNode);
     let totalUsd = this.totalUsd;
     let costIncomplete = this.costIncomplete;
 

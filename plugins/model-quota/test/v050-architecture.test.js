@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../index.js'
+import { UsageLedger } from '../core/ledger.js'
 import { normalizeMoonshotBalance } from '../core/providers/moonshot.js'
 import { normalizeOpenAiQuota, parseOpenAiCosts } from '../core/providers/openai.js'
 import { extractRateLimitWindows, parseGatewayBillingPayload, parseRateLimitReset } from '../core/providers/metered-shared.js'
@@ -558,4 +559,86 @@ test('pricing calculator prices GPT-6 tiered models accurately and leaves unknow
   assert.equal(unknown.priced, false)
   assert.equal(unknown.usd, null)
   assert.equal(unknown.tokens, 1500)
+})
+
+test('UsageLedger.getStats includes reasoningTokens in totalTokens, priceTokenUsage prefers ctx.modelPricing, and currentDiscovery memoizes + invalidates on localAgentHub.onChange', async (t) => {
+  // 1. UsageLedger.getStats includes reasoningTokens
+  const ledger = new UsageLedger()
+  ledger.recordUsage('gemini:test', {
+    usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300, cacheWriteTokens: 50, reasoningTokens: 450 },
+    spendUsd: 0.01,
+    priced: true,
+  })
+  const stats = ledger.getStats('gemini:test')
+  assert.equal(stats.totalTokens, 2000)
+  assert.equal(stats.reasoningTokens, 450)
+
+  // 2. priceTokenUsage queries ctx.modelPricing first and falls back cleanly when absent
+  const calls = []
+  const fakeModelPricing = {
+    priceUsage(u) {
+      calls.push(u)
+      if (u.provider === 'custom-proxy') return null
+      if (u.model === 'custom-cloud-model') {
+        return { matched: true, matchedModel: 'p/custom-cloud-model', totalUsd: 1.234567 }
+      }
+      return null
+    },
+  }
+  const viaService = priceTokenUsage(
+    'custom-cloud-model',
+    { inputTokens: 100, outputTokens: 50, reasoningTokens: 25 },
+    null,
+    { modelPricing: fakeModelPricing, providerId: 'custom-proxy' },
+  )
+  assert.equal(viaService.priced, true)
+  assert.equal(viaService.usd, 1.234567)
+  assert.equal(calls.length, 2, 'Retries without provider alias when custom provider lookup misses')
+
+  // 3. Memoized currentDiscovery() avoids redundant scans and invalidates on localAgentHub.onChange
+  let listCalls = 0
+  let hubProviders = [{ id: 'codex', kind: 'codex', displayName: 'OpenAI Codex', enabled: true, ready: true, modelCount: 2, supportsSubagent: true }]
+  const hubListeners = new Set()
+  const cleanups = []
+  let route
+  const ctx = {
+    get(name) {
+      if (name === 'credentials') return ctx.credentials
+      if (name === 'connection') return ctx.connection
+      if (name === 'modelPricing') return fakeModelPricing
+      if (name === 'localAgentHub') {
+        return {
+          listProviders: () => { listCalls++; return hubProviders },
+          getCatalog: () => ({ updatedAt: 0, providers: {} }),
+          onChange(fn) { hubListeners.add(fn); return () => hubListeners.delete(fn) },
+        }
+      }
+      return undefined
+    },
+    credentials: { async resolve() { return undefined }, async readRecord() { return undefined }, async listRecords() { return [] } },
+    connection: { fetch: { register(e) { route = e; return () => {} } } },
+    effect(cb) { cleanups.push(cb()) },
+    on() { return () => {} },
+  }
+  t.after(() => { for (const fn of cleanups.reverse()) fn?.() })
+  apply(ctx, { startupDelayMs: 60_000, allowCodexRpc: false, allowKeychain: false })
+
+  const ov1 = ctx.localModelQuota.getOverview()
+  const ov2 = ctx.localModelQuota.getOverview()
+  const ov3 = ctx.localModelQuota.getOverview()
+  assert.equal(ov1.providers.length, 1)
+  assert.equal(ov2.providers.length, 1)
+  assert.equal(ov3.providers.length, 1)
+  assert.equal(listCalls, 1, 'Memoized currentDiscovery() must NOT re-scan on repeated getOverview calls')
+
+  // Emit localAgentHub.onChange -> invalidates discovery cache after debounce
+  hubProviders = [
+    ...hubProviders,
+    { id: 'claude-code', kind: 'claude-code', displayName: 'Claude Code', enabled: true, ready: true, modelCount: 1, supportsSubagent: true },
+  ]
+  for (const fn of hubListeners) fn()
+  await new Promise(r => setTimeout(r, 450))
+  const ovAfter = ctx.localModelQuota.getOverview()
+  assert.equal(ovAfter.providers.length, 2)
+  assert.ok(route)
 })

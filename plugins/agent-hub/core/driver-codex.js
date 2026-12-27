@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { JsonRpcClosedError, JsonRpcExitError, JsonRpcStdioConnection } from './protocol-acp.js'
+import { readCollectedStderr } from './stdio-transport.js'
 import { StreamBlockWriter } from './stream-blocks.js'
 import { disarmGoalRound, readGoalStep, validateGoalResult, verifyGoalPtcWrapup } from './goal-bridge.js'
 import {
@@ -36,6 +37,7 @@ import {
   limitSubagentDiagnostic,
   resolveSessionCwd,
   resolveSessionPolicy,
+  waitWithSignal,
 } from './policy.js'
 import { makePtcCall, ptcSessionReady } from './ptc-bridge.js'
 import { resolveCodexBinary } from './schema.js'
@@ -94,6 +96,15 @@ export class CodexDriver {
     this.lastRefresh = options.initialCatalogUpdatedAt ?? 0
     this.lastAttempt = 0
     this.catalogSource = options.initialCatalog ? 'cache' : 'fallback'
+    this.heartbeatThresholdMs = Number.isFinite(options.heartbeatThresholdMs) && options.heartbeatThresholdMs > 0
+      ? options.heartbeatThresholdMs
+      : 15_000
+    this.heartbeatIntervalMs = Number.isFinite(options.heartbeatIntervalMs) && options.heartbeatIntervalMs > 0
+      ? options.heartbeatIntervalMs
+      : 5_000
+    this.rolloutRecoveryTimeoutMs = Number.isFinite(options.rolloutRecoveryTimeoutMs) && options.rolloutRecoveryTimeoutMs >= 0
+      ? options.rolloutRecoveryTimeoutMs
+      : 200
     this.reaper = setInterval(() => this.reapIdle(), REAP_INTERVAL_MS)
     this.reaper.unref?.()
     this.offAgentDisposed = undefined
@@ -388,6 +399,7 @@ export class CodexDriver {
     const streamAbort = new AbortController()
     const turnSignal = combineSignals(options.signal, streamAbort.signal)
     let streamCompleted = false
+    let streamEnded = false
 
     const push = (item) => {
       if (waiter) { const w = waiter; waiter = undefined; w.resolve(item) }
@@ -396,6 +408,12 @@ export class CodexDriver {
     const next = () => queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = { resolve: r } })
 
     const writer = new StreamBlockWriter(chunk => push({ type: 'chunk', chunk }))
+    const emitEnd = (outcome) => {
+      if (streamEnded) return
+      streamEnded = true
+      writer.closeAll()
+      push({ type: 'end', outcome })
+    }
 
     const drivePromise = (async () => {
       let live
@@ -419,8 +437,8 @@ export class CodexDriver {
         const reviews = isOneShot ? undefined : await planReviewResult(mode, options.messages)
         const review = reviewContinuation(mode, reviews)
         const stop = (text, usage) => {
-          if (text) writer.text(text)
-          push({ type: 'end', outcome: { reason: { kind: 'stop' }, usage } })
+          if (text && !streamEnded) writer.text(text)
+          emitEnd({ reason: { kind: 'stop' }, usage })
         }
         if (goal?.skipAutomaticRound || (goal?.ptcWrapup && !await verifyGoalPtcWrapup(this.ctx, options, goal))) return stop()
         const unsupportedGoal = () => {
@@ -450,7 +468,7 @@ export class CodexDriver {
           ? String(options.reasoningEffort).toLowerCase()
           : undefined
         const checkpoint = isOneShot ? undefined : options.messages?.findLast(message => message.source?.kind === 'compact-checkpoint')
-        const uiGuidance = !isOneShot && !mode.planning ? routeUiGuidance(this.config, options.messages) : undefined
+        const uiGuidance = !isOneShot && !mode.planning ? routeUiGuidance(this.config, this.ctx) : undefined
         const liveStepKey = activeStepKey(mode)
         live = this.getOrCreateSession(sessionKey, cwd, chosenModel, security, isOneShot)
         releaseTurn = await live.acquireTurn(turnSignal)
@@ -551,17 +569,23 @@ export class CodexDriver {
         }
         if (!sameGoalAdmission(goal, readGoalStep(this.ctx, options))) return stop()
         turnSignal?.throwIfAborted()
+        let activeTextItemKey
         const outcome = await live.runTurn(turnInput, {
           signal: turnSignal,
           model: chosenModel,
           effort,
           askApproval,
           outputSchema,
-          onReasoning: text => writer.thought(text),
-          onTrace: line => writer.traceLine(line),
-          // onText now delivers one complete agentMessage item per call: close any
-          // open reasoning/text block first so each item becomes its own text block.
-          onText: outputSchema ? undefined : text => { writer.closeActive(); writer.text(text) },
+          onReasoning: text => { if (!streamEnded) writer.thought(text) },
+          onTrace: line => { if (!streamEnded) writer.traceLine(line) },
+          onText: outputSchema ? undefined : (delta, itemKey) => {
+            if (streamEnded || !delta) return
+            if (activeTextItemKey !== undefined && activeTextItemKey !== itemKey) {
+              writer.closeActive()
+            }
+            activeTextItemKey = itemKey
+            writer.text(delta)
+          },
         })
 
         if (outcome.status === 'completed' && !turnSignal?.aborted) {
@@ -597,34 +621,34 @@ export class CodexDriver {
           if (call) {
             turnSignal?.throwIfAborted()
             writer.emitToolCall({ id: `agent-hub-${randomUUID()}`, ...call })
-            return push({ type: 'end', outcome: { reason: { kind: 'tool-calls' }, usage: outcome.usage } })
+            return emitEnd({ reason: { kind: 'tool-calls' }, usage: outcome.usage })
           }
           if (goal?.automatic && goal.triggerId) disarmGoalRound(this.ctx, options, goal)
           return stop(mode.planning
             ? 'Codex не вернул корректный план или уточнение. Запросите новую версию или используйте `/plan off`.'
             : 'Codex не вернул корректный результат для цели DSH.', outcome.usage)
         } else if (turnSignal?.aborted || outcome.status === 'interrupted') {
-          push({ type: 'end', outcome: { reason: { kind: 'aborted', failure: { code: 'ABORTED', message: `${this.config.id}: cancelled` } }, usage: outcome.usage } })
+          emitEnd({ reason: { kind: 'aborted', failure: { code: 'ABORTED', message: `${this.config.id}: cancelled` } }, usage: outcome.usage })
         } else {
-          push({ type: 'end', outcome: { reason: { kind: 'error', failure: classifyCodexError(this.config.id, outcome.errorMessage || `status: ${outcome.status}`) }, usage: outcome.usage } })
+          emitEnd({ reason: { kind: 'error', failure: classifyCodexError(this.config.id, outcome.errorMessage || `status: ${outcome.status}`) }, usage: outcome.usage })
         }
       } catch (error) {
         if (outputSchema && error?.method === 'turn/start' && error.rpcCode === -32602 && !turnSignal?.aborted) {
           if (goal?.automatic && goal.triggerId) disarmGoalRound(this.ctx, options, goal)
-          writer.text(outputSchema === PLAN_OUTPUT_SCHEMA
-            ? 'Codex отклонил структурированный формат. Для планирования выберите совместимый маршрут или используйте `/plan off`.'
-            : 'Codex отклонил структурированный формат для цели. Выберите совместимый маршрут с инструментами целей DSH.')
-          push({ type: 'end', outcome: { reason: { kind: 'stop' } } })
+          if (!streamEnded) {
+            writer.text(outputSchema === PLAN_OUTPUT_SCHEMA
+              ? 'Codex отклонил структурированный формат. Для планирования выберите совместимый маршрут или используйте `/plan off`.'
+              : 'Codex отклонил структурированный формат для цели. Выберите совместимый маршрут с инструментами целей DSH.')
+          }
+          emitEnd({ reason: { kind: 'stop' } })
           return
         }
         const failure = classifyCodexError(this.config.id, error?.message ?? String(error), error?.code)
-        push({
-          type: 'end',
-          outcome: {
-            reason: (turnSignal?.aborted || error?.name === 'AbortError')
-              ? { kind: 'aborted', failure: { code: 'ABORTED', message: failure.message } }
-              : { kind: 'error', failure },
-          },
+        emitEnd({
+          reason: (turnSignal?.aborted || error?.name === 'AbortError')
+            ? { kind: 'aborted', failure: { code: 'ABORTED', message: failure.message } }
+            : { kind: 'error', failure },
+          usage: error?.partialUsage,
         })
       } finally {
         releaseTurn?.()
@@ -645,7 +669,6 @@ export class CodexDriver {
       await drivePromise
       streamCompleted = true
 
-      writer.closeAll()
       while (queue.length > 0) {
         const item = queue.shift()
         if (item.type === 'chunk') yield item.chunk
@@ -703,7 +726,17 @@ export class CodexDriver {
 
     let cancelled = false
     let settled = false
-    const textParts = []
+    const itemOrder = []
+    const itemTexts = new Map()
+    const appendSubText = (delta, itemKey = '') => {
+      if (!delta) return
+      if (!itemTexts.has(itemKey)) {
+        itemOrder.push(itemKey)
+        itemTexts.set(itemKey, '')
+      }
+      itemTexts.set(itemKey, itemTexts.get(itemKey) + delta)
+    }
+    const joinSubText = () => itemOrder.map(k => itemTexts.get(k)).filter(Boolean).join('\n\n')
 
     const triggerCancel = () => {
       cancelled = true
@@ -739,10 +772,9 @@ export class CodexDriver {
         }
         const outcome = await live.runTurn([{ type: 'text', text: promptText, text_elements: [] }], {
           signal: runAc.signal,
-          onText: text => textParts.push(text),
+          onText: appendSubText,
         })
-        // onText delivers whole agentMessage items: separate them like paragraphs.
-        const finalText = (textParts.join('\n\n') || outcome.finalText || '').trim()
+        const finalText = (joinSubText() || outcome.finalText || '').trim()
         const output = finalText ? [{ type: 'text', text: finalText }] : []
         if (cancelled || request.signal?.aborted || runAc.signal.aborted || outcome.status === 'interrupted') {
           return { output, stopReason: 'aborted' }
@@ -756,7 +788,7 @@ export class CodexDriver {
         }
         return { output, stopReason: 'completed' }
       } catch (error) {
-        const finalText = textParts.join('\n\n').trim()
+        const finalText = joinSubText().trim()
         const output = finalText ? [{ type: 'text', text: finalText }] : []
         if (cancelled || request.signal?.aborted || runAc.signal.aborted) {
           return { output, stopReason: 'aborted' }
@@ -1048,9 +1080,10 @@ class LiveCodexThread {
         onServerRequest: (method, params) => this.conn === conn ? this.onServerRequest(method, params) : undefined,
         onExit: (_outcome, exitError) => {
           if (this.conn !== conn) return
+          const rolloutPath = this.rolloutPath
           this.conn = undefined
           this.threadId = undefined
-          this.threadUsageTotal = undefined
+          this.rolloutPath = undefined
           this.settledTurnIds.clear()
           // Reset turn counters so the next turn replays prior conversation transcript (no amnesia!).
           this.processedTurns = 0
@@ -1058,10 +1091,20 @@ class LiveCodexThread {
           if (this.activeTurn) {
             const turn = this.activeTurn
             this.activeTurn = undefined
+            if (rolloutPath && !turn.hooks?.outputSchema) {
+              applyRolloutRecovery(turn, readRolloutFileFallback(rolloutPath, turn.turnId))
+            }
             flushTextItems(turn, { includeIncomplete: true })
-            turn.reject(exitError ?? new JsonRpcExitError(this.driver.config.id, undefined))
-          } else if (!this.busy && this.driver.sessions.get(this.key) === this) {
-            this.driver.sessions.delete(this.key)
+            const partialUsage = diffThreadUsage(this.threadUsageTotal, turn.usageBaseline) ?? turn.latestUsage
+            this.threadUsageTotal = undefined
+            const err = exitError ?? new JsonRpcExitError(this.driver.config.id, undefined)
+            if (partialUsage) err.partialUsage = partialUsage
+            turn.reject(err)
+          } else {
+            this.threadUsageTotal = undefined
+            if (!this.busy && this.driver.sessions.get(this.key) === this) {
+              this.driver.sessions.delete(this.key)
+            }
           }
         },
       })
@@ -1078,11 +1121,9 @@ class LiveCodexThread {
 
       const startParams = {
         cwd: this.cwd,
-        // Always ephemeral on disk: DSH persists its own session history and keeps
-        // this thread stateful in memory inside the live app-server without ever
-        // calling `thread/resume`. Persisting rollouts into `~/.codex` leaks DSH
-        // chats into the ChatGPT / Codex desktop app sidebar.
-        ephemeral: true,
+        // Configurable non-ephemeral rollout recovery (defaults to false so partial
+        // turns/subagents can be recovered via `thread/read` or rollout file).
+        ephemeral: this.driver.config.ephemeralRollout ?? false,
         approvalPolicy: this.security.approvalPolicy,
         sandbox: this.security.sandbox,
         ...(this.security.approvalsReviewer ? { approvalsReviewer: this.security.approvalsReviewer } : {}),
@@ -1094,6 +1135,7 @@ class LiveCodexThread {
         throw new Error(`${this.driver.config.id}: thread/start returned no thread id`)
       }
       this.threadId = threadId
+      this.rolloutPath = typeof threadResp?.thread?.path === 'string' ? threadResp.thread.path : undefined
       this.threadUsageTotal = undefined
       this.settledTurnIds.clear()
       this.processedTurns = 0
@@ -1132,6 +1174,7 @@ class LiveCodexThread {
     const completedPromise = new Promise((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject })
     // Keep the rejection handled even if `turn/start` itself throws/aborts first.
     completedPromise.catch(() => {})
+    const now = Date.now()
     const state = {
       turnId: undefined,
       finalText: '',
@@ -1139,13 +1182,17 @@ class LiveCodexThread {
       // Cumulative thread usage at turn start; the turn's own consumption is the
       // diff against the total observed at turn end.
       usageBaseline: this.threadUsageTotal,
-      // itemId -> { text, completed, emitted }; buffered per Codex agentMessage item.
+      // itemId -> { itemKey, text, emittedLen, completed, anonymous }
       textItems: new Map(),
       textOrder: [],
       structuredOpenItems: new Set(),
       pendingStructuredEvents: [],
       // Generation counter for anonymous (id-less) agentMessage items.
       anonSeq: 0,
+      lastEventAt: now,
+      lastHeartbeatAt: now,
+      streamedReasoning: false,
+      contextWarned: false,
       hooks,
       resolve: resolveTurn,
       reject: rejectTurn,
@@ -1153,14 +1200,63 @@ class LiveCodexThread {
     this.activeTurn = state
     this.startedItems.clear()
 
+    const thresholdMs = this.driver.heartbeatThresholdMs
+    const intervalMs = Math.min(this.driver.heartbeatIntervalMs, thresholdMs)
+    const heartbeatTimer = hooks.onTrace
+      ? setInterval(() => {
+          if (this.activeTurn !== state || hooks.signal?.aborted) return
+          const t = Date.now()
+          if (t - state.lastEventAt >= thresholdMs && t - state.lastHeartbeatAt >= intervalMs) {
+            state.lastHeartbeatAt = t
+            const waitSec = Math.max(1, Math.round((t - state.lastEventAt) / 1000))
+            hooks.onTrace?.(`[codex: waiting for model response (${waitSec}s)]`)
+          }
+        }, intervalMs)
+      : null
+    heartbeatTimer?.unref?.()
+
     const detachAbort = bindAbortListener(hooks.signal, () => {
-      this.markTurnSettled(state.turnId)
+      const abortThreadId = this.threadId
+      const abortTurnId = state.turnId
+      const abortConn = this.conn
+      const abortRolloutPath = this.rolloutPath
+      this.markTurnSettled(abortTurnId)
       this.interruptActiveTurn()
-      // Settle synchronously so a follow-up interrupt (runSubagent) or id-less
-      // notification in the same tick cannot reach the aborted turn.
+      // Detach activeTurn synchronously so follow-up notifications in the same tick
+      // cannot leak into the aborted turn.
       if (this.activeTurn === state) this.activeTurn = undefined
-      flushTextItems(state, { includeIncomplete: true })
-      rejectTurn(Object.assign(new Error('cancelled'), { name: 'AbortError' }))
+      const finishAbort = () => {
+        flushTextItems(state, { includeIncomplete: true })
+        const partialUsage = diffThreadUsage(this.threadUsageTotal, state.usageBaseline) ?? state.latestUsage
+        const err = Object.assign(new Error('cancelled'), { name: 'AbortError' })
+        if (partialUsage) err.partialUsage = partialUsage
+        rejectTurn(err)
+      }
+      const needsRolloutRecovery = Boolean(
+        !hooks.outputSchema
+        && abortTurnId
+        && (state.textItems.size === 0 || (abortRolloutPath && existsSync(abortRolloutPath))),
+      )
+      if (!needsRolloutRecovery) {
+        finishAbort()
+        return
+      }
+      void (async () => {
+        try {
+          if (abortConn && !abortConn.closed && abortThreadId && state.textItems.size === 0 && this.driver.rolloutRecoveryTimeoutMs > 0) {
+            const resp = await abortConn.request(
+              'thread/read',
+              { threadId: abortThreadId, includeTurns: true },
+              AbortSignal.timeout(this.driver.rolloutRecoveryTimeoutMs),
+            ).catch(() => null)
+            if (resp) applyThreadReadRecovery(state, resp, abortTurnId)
+          }
+          if (abortRolloutPath && state.textItems.size === 0) {
+            applyRolloutRecovery(state, readRolloutFileFallback(abortRolloutPath, abortTurnId))
+          }
+        } catch {}
+        finishAbort()
+      })()
     })
 
     try {
@@ -1176,6 +1272,7 @@ class LiveCodexThread {
       if (hooks.outputSchema) turnParams.outputSchema = hooks.outputSchema
       const resp = await this.conn.request('turn/start', turnParams, hooks.signal)
       state.turnId = resp?.turn?.id
+      state.lastEventAt = Date.now()
       if (hooks.outputSchema) {
         if (typeof state.turnId !== 'string' || state.turnId === '' || this.settledTurnIds.has(state.turnId)) {
           throw new Error('Codex did not acknowledge a new structured turn')
@@ -1189,6 +1286,7 @@ class LiveCodexThread {
       }
       return await completedPromise
     } finally {
+      if (heartbeatTimer) clearInterval(heartbeatTimer)
       detachAbort()
       this.activeTurn = undefined
       this.startedItems.clear()
@@ -1207,11 +1305,26 @@ class LiveCodexThread {
       }
       const active = this.activeTurn
       if (active) {
+        active.lastEventAt = Date.now()
         const usageTurnId = params?.turnId
         if (typeof usageTurnId !== 'string' || usageTurnId === ''
           || (!this.settledTurnIds.has(usageTurnId) && (active.turnId === undefined || usageTurnId === active.turnId))) {
-          const mapped = mapCodexUsage(tokenUsage?.last ?? tokenUsage?.total)
+          const usageSource = tokenUsage?.last ?? tokenUsage?.total
+          const mapped = mapCodexUsage(usageSource)
           if (mapped) active.latestUsage = mapped
+          const modelId = active.hooks?.model || this.model
+          const contextWindow = Number(tokenUsage?.modelContextWindow)
+            || this.driver.catalog?.byId?.get(modelId)?.contextWindow
+            || 0
+          const lastRaw = tokenUsage?.last ?? tokenUsage?.total
+          const used = totalRawTokens(lastRaw)
+          if (contextWindow > 0 && used > 0 && !active.contextWarned) {
+            const pct = Math.round((used / contextWindow) * 100)
+            if (pct >= 80) {
+              active.contextWarned = true
+              active.hooks?.onTrace?.(`⚠ Context window ${pct}% full (${used}/${contextWindow} tokens)`)
+            }
+          }
         }
       }
       return
@@ -1237,18 +1350,22 @@ class LiveCodexThread {
       if (this.settledTurnIds.has(eventTurnId)) return
       if (turn.turnId !== undefined && eventTurnId !== turn.turnId) return
     }
+    turn.lastEventAt = Date.now()
     if (method === 'item/agentMessage/delta' && typeof params?.delta === 'string') {
       if (turn.hooks.outputSchema) {
         turn.structuredOpenItems.add(textItemKey(params.itemId))
         return
       }
-      // Route by itemId: one Codex turn can stream several agentMessage items
-      // (commentary / partial_answer / final_answer) concurrently. Buffer each
-      // item separately so their deltas never interleave into one text block.
+      // Stream deltas immediately per itemId without head-of-line blocking.
       const key = textItemKey(params?.itemId)
       const item = key === ANON_TEXT_ITEM ? currentAnonymousItem(turn) : registerTextItem(turn, key)
-      if (!item.completed) item.text += params.delta
+      if (!item.completed && params.delta !== '') {
+        item.text += params.delta
+        item.emittedLen = item.text.length
+        turn.hooks.onText?.(params.delta, item.itemKey)
+      }
     } else if ((method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') && typeof params?.delta === 'string') {
+      turn.streamedReasoning = true
       turn.hooks.onReasoning?.(params.delta)
     } else if (method === 'item/started') {
       const item = params?.item
@@ -1259,9 +1376,14 @@ class LiveCodexThread {
           turn.structuredOpenItems.add(textItemKey(item.id))
           return
         }
-        // Register at start so emission order follows item start order.
         if (item.id) registerTextItem(turn, item.id)
         else currentAnonymousItem(turn)
+      } else if (item.type === 'reasoning') {
+        const initial = extractCodexReasoningText(item)
+        if (initial && !turn.streamedReasoning) {
+          turn.startedReasoningText = `${turn.startedReasoningText ?? ''}${initial}`
+          turn.hooks.onReasoning?.(initial)
+        }
       } else if (item.type === 'webSearch') {
         turn.hooks.onTrace?.(`▶ ${codexWebSearchLabel(item)}`)
       } else if (item.type === 'mcpToolCall') {
@@ -1270,6 +1392,12 @@ class LiveCodexThread {
         turn.hooks.onTrace?.(`▶ ${codexCommandLabel(item)}`)
       } else if (item.type === 'fileChange') {
         turn.hooks.onTrace?.(`▶ ${codexFileChangeLabel(item)}`)
+      } else if (item.type === 'collabAgentToolCall') {
+        turn.hooks.onTrace?.(`▶ ${codexCollabLabel(item)}`)
+      } else if (item.type === 'dynamicToolCall') {
+        turn.hooks.onTrace?.(`▶ ${codexDynamicToolLabel(item)}`)
+      } else if (item.type === 'contextCompaction') {
+        turn.hooks.onTrace?.('▶ contextCompaction')
       }
     } else if (method === 'item/completed') {
       const item = params?.item
@@ -1302,7 +1430,7 @@ class LiveCodexThread {
           const openItemized = [...turn.textItems.values()].filter(e => !e.anonymous && !e.completed)
           if ((!existingAnon || existingAnon.text === '') && openItemized.length === 1) {
             entry = openItemized[0]
-            if (existingAnon && !existingAnon.emitted) {
+            if (existingAnon && existingAnon.emittedLen === 0) {
               turn.textItems.delete(anonKey)
               const idx = turn.textOrder.indexOf(anonKey)
               if (idx >= 0) turn.textOrder.splice(idx, 1)
@@ -1311,19 +1439,53 @@ class LiveCodexThread {
             entry = currentAnonymousItem(turn)
           }
         }
-        // The completed item carries the authoritative full text.
+        // The completed item carries the authoritative full text; emit only un-emitted suffix.
         entry.text = item.text
         entry.completed = true
         if (entry.anonymous) turn.anonSeq += 1
-        flushTextItems(turn)
-      } else if (item.type === 'webSearch' || item.type === 'mcpToolCall' || item.type === 'commandExecution' || item.type === 'fileChange') {
+        emitUnemittedSuffix(turn, entry)
+      } else if (item.type === 'reasoning') {
+        if (!turn.streamedReasoning) {
+          const text = extractCodexReasoningText(item)
+          const startedText = turn.startedReasoningText ?? ''
+          const remaining = startedText && text.startsWith(startedText)
+            ? text.slice(startedText.length)
+            : (text === startedText ? '' : text)
+          if (remaining) turn.hooks.onReasoning?.(remaining)
+        }
+        turn.streamedReasoning = false
+        turn.startedReasoningText = undefined
+      } else if (item.type === 'contextCompaction') {
+        turn.contextWarned = false
+        const durMs = Number.isFinite(item.durationMs)
+          ? item.durationMs
+          : (startedAt !== undefined ? Date.now() - startedAt : undefined)
+        const durText = formatElapsed(durMs)
+        if (isCodexItemFailed(item)) {
+          const errSummary = extractCodexItemError(item)
+          turn.hooks.onTrace?.(`✘ contextCompaction${durText}${errSummary ? `: ${errSummary}` : ''}`)
+        } else {
+          turn.hooks.onTrace?.(`✔ contextCompaction${durText}`)
+        }
+      } else if (
+        item.type === 'webSearch'
+        || item.type === 'mcpToolCall'
+        || item.type === 'commandExecution'
+        || item.type === 'fileChange'
+        || item.type === 'collabAgentToolCall'
+        || item.type === 'dynamicToolCall'
+      ) {
         const label = item.type === 'webSearch'
           ? codexWebSearchLabel(item)
           : item.type === 'mcpToolCall'
             ? codexMcpToolLabel(item)
             : item.type === 'commandExecution'
               ? codexCommandLabel(item)
-              : codexFileChangeLabel(item)
+              : item.type === 'fileChange'
+                ? codexFileChangeLabel(item)
+                : item.type === 'collabAgentToolCall'
+                  ? codexCollabLabel(item)
+                  : codexDynamicToolLabel(item)
         const durMs = Number.isFinite(item.durationMs)
           ? item.durationMs
           : (startedAt !== undefined ? Date.now() - startedAt : undefined)
@@ -1405,6 +1567,7 @@ class LiveCodexThread {
     const conn = this.conn
     this.conn = undefined
     this.threadId = undefined
+    this.rolloutPath = undefined
     this.threadUsageTotal = undefined
     this.settledTurnIds.clear()
     this.processedTurns = 0
@@ -1458,7 +1621,7 @@ function textItemKey(itemId) {
 function registerTextItem(turn, itemId) {
   let item = turn.textItems.get(itemId)
   if (!item) {
-    item = { text: '', completed: false, emitted: false, anonymous: false }
+    item = { itemKey: itemId, text: '', emittedLen: 0, completed: false, anonymous: false }
     turn.textItems.set(itemId, item)
     turn.textOrder.push(itemId)
   }
@@ -1470,25 +1633,150 @@ function currentAnonymousItem(turn) {
   const key = `anon#${turn.anonSeq}`
   let item = turn.textItems.get(key)
   if (!item) {
-    item = { text: '', completed: false, emitted: false, anonymous: true }
+    item = { itemKey: key, text: '', emittedLen: 0, completed: false, anonymous: true }
     turn.textItems.set(key, item)
     turn.textOrder.push(key)
   }
   return item
 }
 
+function emitUnemittedSuffix(turn, item) {
+  if (!item || item.text === '') return
+  if (item.emittedLen === 0) {
+    item.emittedLen = item.text.length
+    turn.hooks.onText?.(item.text, item.itemKey)
+  } else if (item.text.length > item.emittedLen) {
+    const suffix = item.text.slice(item.emittedLen)
+    item.emittedLen = item.text.length
+    if (suffix !== '') turn.hooks.onText?.(suffix, item.itemKey)
+  }
+}
+
 /**
- * Emit buffered agentMessage items through `onText`, one complete text block per
- * item, in item start order. Stops at the first incomplete item so concurrent
- * items never reorder; `includeIncomplete` flushes everything (turn end/abort).
+ * Flush any un-emitted text across buffered items (e.g. on item completion, turn end, or abort).
  */
 function flushTextItems(turn, { includeIncomplete = false } = {}) {
   for (const itemId of turn.textOrder) {
     const item = turn.textItems.get(itemId)
-    if (!item || item.emitted) continue
-    if (!item.completed && !includeIncomplete) break
-    item.emitted = true
-    if (item.text !== '') turn.hooks.onText?.(item.text)
+    if (!item) continue
+    if (!item.completed && !includeIncomplete) continue
+    emitUnemittedSuffix(turn, item)
+  }
+}
+
+function totalRawTokens(raw) {
+  if (!raw || typeof raw !== 'object') return 0
+  const num = v => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0)
+  const total = num(raw.totalTokens ?? raw.total_tokens)
+  if (total > 0) return total
+  return num(raw.inputTokens ?? raw.input_tokens)
+    + num(raw.cachedInputTokens ?? raw.cached_input_tokens)
+    + num(raw.outputTokens ?? raw.output_tokens)
+    + num(raw.reasoningOutputTokens ?? raw.reasoning_output_tokens)
+}
+
+function extractCodexReasoningText(item) {
+  if (!item || typeof item !== 'object') return ''
+  if (typeof item.text === 'string' && item.text.trim()) return item.text
+  if (Array.isArray(item.summary)) {
+    return item.summary
+      .map(s => (typeof s === 'string' ? s : (typeof s?.text === 'string' ? s.text : '')))
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (typeof item.summary === 'string' && item.summary.trim()) return item.summary
+  if (Array.isArray(item.content)) {
+    return item.content
+      .map(s => (typeof s === 'string' ? s : (typeof s?.text === 'string' ? s.text : '')))
+      .filter(Boolean)
+      .join('\n')
+  }
+  return ''
+}
+
+function codexCollabLabel(item) {
+  const tool = collapseWhitespace(item?.tool ?? item?.name ?? 'collab')
+  const receivers = Array.isArray(item?.receiverThreadIds)
+    ? item.receiverThreadIds.map(id => String(id).slice(0, 8)).filter(Boolean)
+    : []
+  const target = receivers.length > 0 ? ` [${receivers.join(', ')}]` : ''
+  const prompt = typeof item?.prompt === 'string' && item.prompt.trim()
+    ? ` — ${collapseWhitespace(item.prompt).slice(0, 80)}`
+    : ''
+  return `collabAgent: ${tool}${target}${prompt}`
+}
+
+function codexDynamicToolLabel(item) {
+  const tool = collapseWhitespace(item?.tool ?? item?.name ?? 'tool')
+  const args = item?.arguments !== undefined ? ` ${collapseWhitespace(typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments)).slice(0, 80)}` : ''
+  return `dynamicToolCall: ${tool}${args}`
+}
+
+function applyThreadReadRecovery(turn, resp, turnId) {
+  const turns = Array.isArray(resp?.thread?.turns) ? resp.thread.turns : []
+  const target = (turnId ? turns.find(t => t?.id === turnId) : undefined) ?? turns.at(-1)
+  if (!target) return
+  const items = Array.isArray(target.items) ? target.items : []
+  const recoveredItems = []
+  for (const it of items) {
+    if (it?.type === 'agentMessage' && typeof it.text === 'string' && it.text !== '') {
+      recoveredItems.push({ id: it.id, text: it.text })
+    }
+  }
+  const usage = mapCodexUsage(target.tokenUsage?.last ?? target.tokenUsage?.total ?? target.usage)
+  applyRolloutRecovery(turn, { items: recoveredItems, usage })
+}
+
+export function readRolloutFileFallback(rolloutPath, turnId) {
+  const items = []
+  let usage
+  try {
+    if (!rolloutPath || !existsSync(rolloutPath)) return { items, usage }
+    const raw = readFileSync(rolloutPath, 'utf8')
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      let rec
+      try { rec = JSON.parse(line) } catch { continue }
+      const p = rec?.payload ?? rec
+      const recTurnId = rec?.turnId ?? p?.turnId ?? p?.turn_id
+      if (turnId && recTurnId && recTurnId !== turnId) continue
+      if (rec?.type === 'event_msg' && p?.type === 'agent_message' && typeof p.message === 'string' && p.message !== '') {
+        items.push({ id: p.itemId ?? p.id, text: p.message })
+      } else if (rec?.type === 'response_item' && p?.type === 'message' && p?.role === 'assistant' && Array.isArray(p.content)) {
+        const text = p.content.filter(c => c?.type === 'output_text' && typeof c.text === 'string').map(c => c.text).join('')
+        if (text) items.push({ id: p.id, text })
+      } else if (p?.type === 'agentMessage' && typeof p.text === 'string' && p.text !== '') {
+        items.push({ id: p.id, text: p.text })
+      } else if (rec?.item?.type === 'agentMessage' && typeof rec.item.text === 'string' && rec.item.text !== '') {
+        items.push({ id: rec.item.id, text: rec.item.text })
+      } else if (rec?.type === 'event_msg' && p?.type === 'token_count') {
+        const mapped = mapCodexUsage(p.info?.last_token_usage ?? p.info?.total_token_usage)
+        if (mapped) usage = mapped
+      } else if (p?.tokenUsage || rec?.tokenUsage) {
+        const tu = p?.tokenUsage ?? rec?.tokenUsage
+        const mapped = mapCodexUsage(tu?.last ?? tu?.total ?? tu)
+        if (mapped) usage = mapped
+      }
+    }
+  } catch {}
+  return { items, usage }
+}
+
+function applyRolloutRecovery(turn, recovered) {
+  if (!recovered) return
+  if (Array.isArray(recovered.items)) {
+    for (let i = 0; i < recovered.items.length; i++) {
+      const it = recovered.items[i]
+      if (!it || typeof it.text !== 'string' || it.text === '') continue
+      const entry = it.id ? registerTextItem(turn, it.id) : registerTextItem(turn, `recovered#${i}`)
+      if (it.text.length > entry.text.length) {
+        entry.text = it.text
+        entry.completed = true
+      }
+    }
+  }
+  if (recovered.usage && !turn.latestUsage) {
+    turn.latestUsage = recovered.usage
   }
 }
 
@@ -1571,7 +1859,7 @@ function formatElapsed(ms) {
 
 function isCodexItemFailed(item) {
   if (!item || typeof item !== 'object') return false
-  if (item.status === 'failed' || item.status === 'error' || item.status === 'declined' || item.status === 'cancelled') {
+  if (item.status === 'failed' || item.status === 'error' || item.status === 'declined' || item.status === 'cancelled' || item.success === false) {
     return true
   }
   if (typeof item.error === 'string' && item.error.trim() !== '') return true
@@ -1614,31 +1902,6 @@ export function classifyCodexError(providerId, message, code) {
   if (/rate|limit|429/.test(lower)) return { code: 'RATE_LIMIT', message: `${providerId}: ${message}` }
   if (/quota|billing|plan/.test(lower)) return { code: 'QUOTA', message: `${providerId}: ${message}` }
   return { code: 'TRANSPORT', message: `${providerId}: ${message}` }
-}
-
-function waitWithSignal(promise, signal, abortMessage) {
-  if (!signal) return promise
-  if (signal.aborted) {
-    const err = new Error(abortMessage)
-    err.name = 'AbortError'
-    return Promise.reject(err)
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      const err = new Error(abortMessage)
-      err.name = 'AbortError'
-      reject(err)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (v) => { signal.removeEventListener('abort', onAbort); resolve(v) },
-      (e) => { signal.removeEventListener('abort', onAbort); reject(e) },
-    )
-  })
-}
-
-function readCollectedStderr(handle, outcome) {
-  return handle?.collected?.stderr?.readFrom?.(0)?.text || outcome?.stderr || ''
 }
 
 function readCodexContextWindows(env = {}) {

@@ -2,13 +2,27 @@ import { fail, plainObject } from './errors.js';
 
 export const AUDIO_FORMAT = Object.freeze({ sampleRate: 16000, channels: 1, bitsPerSample: 16 });
 
-/** Validate without converting, resampling, or accepting ambiguous base64. */
+const PAD2_ALLOWED = 'AQgw';
+const PAD1_ALLOWED = 'AEIMQUYcgkosw048';
+
+function isCanonicalBase64(data, maxChars) {
+  if (typeof data !== 'string' || !data.length || data.length > maxChars) return false;
+  if ((data.length & 3) !== 0) return false;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return false;
+  if (data.endsWith('==')) return PAD2_ALLOWED.includes(data[data.length - 3]);
+  if (data.endsWith('=')) return PAD1_ALLOWED.includes(data[data.length - 2]);
+  return true;
+}
+
+/** Validate without converting, resampling, or redundant base64 re-encoding. */
 export function validateWav(audio, { maxAudioSeconds = 120 } = {}) {
   if (!Number.isFinite(maxAudioSeconds) || maxAudioSeconds <= 0 || maxAudioSeconds > 600) {
     fail('INVALID_CONFIG', 'maxAudioSeconds must be within (0, 600]');
   }
   const maxBytes = 44 + Math.ceil(maxAudioSeconds * 32000);
   let bytes;
+  let ownedFreshBuffer = false;
+  let canonicalBase64;
   if (audio instanceof Uint8Array) {
     if (audio.byteLength > maxBytes) fail('AUDIO_TOO_LARGE', 'Audio exceeds configured duration limit');
     bytes = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
@@ -18,11 +32,12 @@ export function validateWav(audio, { maxAudioSeconds = 120 } = {}) {
     if (typeof data !== 'string' || !data.length || data.length > Math.ceil(maxBytes / 3) * 4) {
       fail('INVALID_AUDIO', 'Expected PCM16 mono 16 kHz WAV bytes or bounded base64');
     }
-    if (data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+    if (!isCanonicalBase64(data, Math.ceil(maxBytes / 3) * 4)) {
       fail('INVALID_AUDIO', 'Audio base64 is not canonical');
     }
     bytes = Buffer.from(data, 'base64');
-    if (bytes.toString('base64') !== data) fail('INVALID_AUDIO', 'Audio base64 is not canonical');
+    ownedFreshBuffer = true;
+    canonicalBase64 = data;
   }
   // Deliberately require the canonical 44-byte PCM header; accepting arbitrary chunks
   // makes duration/admission checks and malformed-file behavior needlessly ambiguous.
@@ -51,5 +66,11 @@ export function validateWav(audio, { maxAudioSeconds = 120 } = {}) {
   const rms = sampleCount > 0 ? Math.sqrt(sumSq / sampleCount) : 0;
   const toDb = v => v > 1e-6 ? Math.max(-120, Math.round(20 * Math.log10(v) * 10) / 10) : -120;
   // Own a copy: a caller must not mutate queued data after it passes validation.
-  return { bytes: Buffer.from(bytes), audioSeconds, rmsDb: toDb(rms), peakDb: toDb(peak) };
+  return {
+    bytes: ownedFreshBuffer ? bytes : Buffer.from(bytes),
+    ...(canonicalBase64 ? { canonicalBase64 } : {}),
+    audioSeconds,
+    rmsDb: toDb(rms),
+    peakDb: toDb(peak)
+  };
 }

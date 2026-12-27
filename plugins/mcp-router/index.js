@@ -9,12 +9,22 @@
  *  - `tools/post-execute` waterfall filtering forbidden servers/tools out of `search_tools` / `catalog`
  *  - `agent/pre-step` Turn-1 `<1ms` bilingual intent detection -> async fire-and-forget `POST /prewarm`
  *    (ZERO mutation of `messages`, `tools`, or `systemPrompt` — 100% KV-cache safe!)
+ *  - Authenticated `GET /api/mcp-router/status` read-only observability endpoint (zero secrets)
  *
  * Zero external runtime dependencies; safe when optional DSH services are absent.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
-import { DEFAULT_CONTROL_PATH, expandHome } from './core/config.js'
+import {
+  DEFAULT_CONTROL_PATH,
+  expandHome,
+  loadRouterConfig,
+  normalizeRouterConfig,
+  parseConfigTextSync,
+  resolveConfigPath,
+  watchRouterConfig,
+} from './core/config.js'
 import {
   classifyToolRisk,
   detectPrewarmServers,
@@ -33,6 +43,7 @@ try {
 
 export const name = 'local-mcp-scope'
 export const inject = []
+export const provide = ['localMcpScope']
 
 export {
   classifyToolRisk,
@@ -41,6 +52,9 @@ export {
   isServerAllowedByPolicy,
   normalizePolicy,
 }
+
+const MAX_RECENT_SCOPE_EVENTS = 50
+const STATUS_ROUTE_PATH = '/api/mcp-router/status'
 
 function getOptionalService(ctx, serviceName) {
   if (!ctx || typeof ctx !== 'object') return undefined
@@ -105,7 +119,27 @@ function extractPolicyKeys(agentOrId) {
 
 function extractExecArgs(exec) {
   const raw = exec?.arguments !== undefined ? exec.arguments : exec?.args
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+}
+
+function normalizeArgsInput(rawArgs) {
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed = JSON.parse(rawArgs)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+  return rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
 }
 
 function extractPlainTextFromMessages(messages) {
@@ -139,6 +173,11 @@ function isRestrictivePolicy(policy) {
   )
 }
 
+function isServerRestrictedPolicy(policy) {
+  if (!policy) return false
+  return Array.isArray(policy.allowServers) || (Array.isArray(policy.denyServers) && policy.denyServers.length > 0)
+}
+
 function filterDiscoveryResultContent(toolKind, contentBlocks, policy) {
   if (!Array.isArray(contentBlocks) || contentBlocks.length === 0) return null
   let modified = false
@@ -156,8 +195,15 @@ function filterDiscoveryResultContent(toolKind, contentBlocks, policy) {
       const filteredResults = parsed.results.filter((entry) => {
         if (!entry || typeof entry !== 'object') return false
         const res = evaluateCall(
-          { server: entry.server, tool: entry.tool, args: {} },
+          {
+            server: entry.server,
+            tool: entry.tool,
+            description: entry.description,
+            inputSchema: entry.inputSchema,
+            args: {},
+          },
           policy,
+          { discovery: true },
         )
         return res.decision !== 'deny'
       })
@@ -225,8 +271,14 @@ function filterDiscoveryResultContent(toolKind, contentBlocks, policy) {
             if (!Array.isArray(items)) continue
             const kept = items.filter((item) => {
               const res = evaluateCall(
-                { server: parsed.server, tool: item?.tool, args: {} },
+                {
+                  server: parsed.server,
+                  tool: item?.tool,
+                  description: item?.summary,
+                  args: {},
+                },
                 policy,
+                { discovery: true },
               )
               if (res.decision === 'deny') {
                 dropped++
@@ -256,6 +308,31 @@ function filterDiscoveryResultContent(toolKind, contentBlocks, policy) {
   return modified ? nextBlocks : null
 }
 
+function loadInitialRouterConfigSync(configPath, overrideConfig) {
+  if (overrideConfig && typeof overrideConfig === 'object') {
+    return { exists: true, config: normalizeRouterConfig(overrideConfig) }
+  }
+  try {
+    if (configPath && fs.existsSync(configPath)) {
+      const raw = fs.readFileSync(configPath, 'utf8')
+      const parsed = parseConfigTextSync(raw, configPath)
+      return { exists: true, config: normalizeRouterConfig(parsed) }
+    }
+  } catch {
+    // Degrade cleanly to empty config when config file is missing or malformed at startup.
+  }
+  return { exists: false, config: normalizeRouterConfig({}) }
+}
+
+function toPublicRisk(risk) {
+  if (!risk || typeof risk !== 'object') return undefined
+  return {
+    kind: risk.risk ?? risk.kind ?? 'write',
+    reason: risk.reason ?? '',
+    mutating: Boolean(risk.mutating),
+  }
+}
+
 /**
  * Create and mount the `@local/dsh-mcp-scope` runtime onto `ctx`.
  */
@@ -266,6 +343,7 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
       : 'mcp'
   const enablePrewarm = rawConfig.enablePrewarm !== false
   const controlFile = expandHome(rawConfig.controlFile || DEFAULT_CONTROL_PATH)
+  const configPath = resolveConfigPath(rawConfig.configPath ?? overrides.configPath ?? null)
   const fetchImpl = overrides.fetchImpl ?? globalThis.fetch
 
   const callToolName = `mcp__${routerServerName}__call`
@@ -283,16 +361,39 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     allowToolPatterns: rawConfig.allowToolPatterns ?? [],
   })
 
+  const initialRouter = loadInitialRouterConfigSync(configPath, overrides.routerConfig ?? (rawConfig.servers ? rawConfig : null))
+  let routerConfig = initialRouter.config
+  let routerConfigExists = initialRouter.exists
+
+  /** @type {AsyncLocalStorage<ReturnType<typeof normalizePolicy>>} */
+  const policyStorage = new AsyncLocalStorage()
   /** @type {Map<string, ReturnType<typeof normalizePolicy>>} */
   const policiesById = new Map()
   /** @type {WeakMap<object, ReturnType<typeof normalizePolicy>>} */
   const policiesByObj = new WeakMap()
   /** @type {Set<string>} */
   const prewarmedSessions = new Set()
+  /** @type {Array<{ timestamp: string, kind: string, server: string, tool: string, decision: string, code?: string, reason: string }>} */
+  const recentBlocks = []
   const disposers = []
   let disposed = false
 
-  function resolvePolicyFor(agentOrId) {
+  function recordScopeEvent(entry) {
+    recentBlocks.push({
+      timestamp: new Date().toISOString(),
+      kind: String(entry.kind ?? 'call'),
+      server: String(entry.server ?? ''),
+      tool: String(entry.tool ?? ''),
+      decision: String(entry.decision ?? 'deny'),
+      ...(entry.code ? { code: String(entry.code) } : {}),
+      reason: String(entry.reason ?? ''),
+    })
+    if (recentBlocks.length > MAX_RECENT_SCOPE_EVENTS) {
+      recentBlocks.splice(0, recentBlocks.length - MAX_RECENT_SCOPE_EVENTS)
+    }
+  }
+
+  function resolveExplicitPolicy(agentOrId) {
     if (agentOrId && typeof agentOrId === 'object') {
       const direct = policiesByObj.get(agentOrId)
       if (direct) return direct
@@ -301,7 +402,26 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
       const found = policiesById.get(key)
       if (found) return found
     }
-    return defaultPolicy
+    return policyStorage.getStore()
+  }
+
+  function resolvePolicyFor(agentOrId) {
+    return resolveExplicitPolicy(agentOrId) ?? defaultPolicy
+  }
+
+  function getAgentPolicy(agentOrSessionId) {
+    if (agentOrSessionId === 'default') return defaultPolicy
+    return resolveExplicitPolicy(agentOrSessionId)
+  }
+
+  function runWithPolicy(policy, fn) {
+    if (typeof fn !== 'function') {
+      throw new TypeError('runWithPolicy(policy, fn) requires a callback function')
+    }
+    if (policy === undefined || policy === null) {
+      return fn()
+    }
+    return policyStorage.run(normalizePolicy(policy), fn)
   }
 
   function setAgentPolicy(agentOrSessionId, policy) {
@@ -338,6 +458,50 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     for (const key of extractPolicyKeys(agentOrSessionId)) {
       policiesById.delete(key)
     }
+  }
+
+  function listConfiguredServers() {
+    const servers = routerConfig?.servers ?? {}
+    return Object.keys(servers)
+      .sort()
+      .map((id) => {
+        const srv = servers[id]
+        return {
+          id,
+          name: srv.name ?? id,
+          description: srv.description || '',
+          tags: Array.isArray(srv.tags) ? [...srv.tags] : [],
+          ...(typeof srv.readOnlyHint === 'boolean' ? { readOnlyHint: srv.readOnlyHint } : {}),
+          enabled: !srv.disabled,
+        }
+      })
+  }
+
+  async function reloadRouterConfig() {
+    if (overrides.routerConfig) {
+      routerConfig = normalizeRouterConfig(overrides.routerConfig)
+      routerConfigExists = true
+      return routerConfig
+    }
+    const loaded = await loadRouterConfig({ configPath })
+    routerConfig = loaded.config
+    routerConfigExists = loaded.exists
+    return routerConfig
+  }
+
+  if (!overrides.routerConfig && !rawConfig.servers && overrides.watchConfig !== false) {
+    const watcher = watchRouterConfig(
+      configPath,
+      (loaded) => {
+        routerConfig = loaded.config
+        routerConfigExists = loaded.exists
+      },
+      {
+        debounceMs: 100,
+        pollIntervalMs: overrides.configPollIntervalMs ?? 1500,
+      },
+    )
+    disposers.push(() => watcher.close())
   }
 
   function readControlMetadata() {
@@ -384,7 +548,7 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     }
   }
 
-  function evaluateToolExecution(exec) {
+  function evaluateExec(exec) {
     const toolName = String(exec?.name ?? '')
     const policy = resolvePolicyFor(exec?.agent)
     const args = extractExecArgs(exec)
@@ -407,10 +571,11 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     }
 
     if (toolName === searchToolName || toolName === catalogToolName) {
+      const kind = toolName === searchToolName ? 'search_tools' : 'catalog'
       const explicitServer = typeof args.server === 'string' ? args.server.trim() : ''
       if (explicitServer && !isServerAllowedByPolicy(explicitServer, policy)) {
         return {
-          kind: toolName === searchToolName ? 'search_tools' : 'catalog',
+          kind,
           policy,
           server: explicitServer,
           tool: '',
@@ -422,8 +587,22 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
           },
         }
       }
+      if (kind === 'catalog' && args.refresh === true && !explicitServer && isServerRestrictedPolicy(policy)) {
+        return {
+          kind,
+          policy,
+          server: '',
+          tool: '',
+          evaluation: {
+            decision: 'deny',
+            code: 'MCP_SCOPE_REFRESH_SCOPE_REQUIRED',
+            reason: 'Scoped policy requires an explicit allowed "server" when calling catalog({ refresh: true }).',
+            risk: { risk: 'read', mutating: false, reason: 'unscoped catalog refresh denied under server scope' },
+          },
+        }
+      }
       return {
-        kind: toolName === searchToolName ? 'search_tools' : 'catalog',
+        kind,
         policy,
         server: explicitServer,
         tool: '',
@@ -434,12 +613,130 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     return null
   }
 
+  /**
+   * Public policy-evaluation API for orchestrators (e.g. `agent-factory`).
+   */
+  function evaluateToolExecution(toolName, args, policyOverride) {
+    const rawName = String(toolName ?? '').trim()
+    const parsedArgs = normalizeArgsInput(args)
+    const effectivePolicy =
+      policyOverride !== undefined && policyOverride !== null
+        ? normalizePolicy(policyOverride)
+        : (policyStorage.getStore() ?? defaultPolicy)
+
+    if (!rawName) {
+      return {
+        decision: 'deny',
+        reason: 'Missing tool name',
+        risk: { kind: 'write', mutating: true, reason: 'missing tool name (fail-closed)' },
+      }
+    }
+
+    const gatewayMatch =
+      rawName === callToolName
+        ? 'call'
+        : rawName === searchToolName
+          ? 'search_tools'
+          : rawName === catalogToolName
+            ? 'catalog'
+            : /^mcp__[^_]+__(call|search_tools|catalog)$/.exec(rawName)?.[1] ??
+              (rawName === 'call' || rawName === 'search_tools' || rawName === 'catalog' ? rawName : null)
+
+    if (gatewayMatch === 'catalog' || gatewayMatch === 'search_tools') {
+      const explicitServer = typeof parsedArgs.server === 'string' ? parsedArgs.server.trim() : ''
+      if (explicitServer && !isServerAllowedByPolicy(explicitServer, effectivePolicy)) {
+        return {
+          decision: 'deny',
+          reason: `MCP server "${explicitServer}" is not permitted by this agent's scope policy.`,
+          matchedServer: explicitServer.toLowerCase(),
+          risk: { kind: 'read', mutating: false, reason: 'discovery denied by server scope' },
+        }
+      }
+      if (gatewayMatch === 'catalog' && parsedArgs.refresh === true && !explicitServer && isServerRestrictedPolicy(effectivePolicy)) {
+        return {
+          decision: 'deny',
+          reason: 'Scoped policy requires an explicit allowed "server" when calling catalog({ refresh: true }).',
+          risk: { kind: 'read', mutating: false, reason: 'unscoped catalog refresh denied under server scope' },
+        }
+      }
+      return {
+        decision: 'allow',
+        reason: 'discovery-allowed',
+        ...(explicitServer ? { matchedServer: explicitServer.toLowerCase() } : {}),
+        risk: { kind: 'read', mutating: false, reason: 'discovery' },
+      }
+    }
+
+    if (gatewayMatch === 'call') {
+      const srv = typeof parsedArgs.server === 'string' ? parsedArgs.server.trim() : ''
+      const tl = typeof parsedArgs.tool === 'string' ? parsedArgs.tool.trim() : ''
+      const innerArgs =
+        parsedArgs.arguments && typeof parsedArgs.arguments === 'object' && !Array.isArray(parsedArgs.arguments)
+          ? parsedArgs.arguments
+          : {}
+      const res = evaluateCall({ server: srv, tool: tl, args: innerArgs }, effectivePolicy)
+      return {
+        decision: res.decision,
+        reason: res.reason ?? 'allowed',
+        ...(srv ? { matchedServer: srv.toLowerCase() } : {}),
+        ...(tl ? { matchedTool: tl } : {}),
+        risk: toPublicRisk(res.risk),
+      }
+    }
+
+    // Direct MCP tool: `mcp__<server>__<tool>`
+    const mcpPrefixMatch = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(rawName)
+    if (mcpPrefixMatch) {
+      const matchedServer = mcpPrefixMatch[1].toLowerCase()
+      const matchedTool = mcpPrefixMatch[2]
+      const res = evaluateCall({ server: matchedServer, tool: matchedTool, args: parsedArgs }, effectivePolicy)
+      return {
+        decision: res.decision,
+        reason: res.reason ?? 'allowed',
+        matchedServer,
+        matchedTool,
+        risk: toPublicRisk(res.risk),
+      }
+    }
+
+    // Direct MCP tool matching configured server prefix `<server>_<tool>`
+    const configuredIds = Object.keys(routerConfig?.servers ?? {}).sort((a, b) => b.length - a.length)
+    const lowerRaw = rawName.toLowerCase()
+    for (const srvId of configuredIds) {
+      const prefix = `${srvId.toLowerCase()}_`
+      if (lowerRaw.startsWith(prefix) && rawName.length > prefix.length) {
+        const matchedTool = rawName.slice(prefix.length)
+        const res = evaluateCall({ server: srvId, tool: matchedTool, args: parsedArgs }, effectivePolicy)
+        return {
+          decision: res.decision,
+          reason: res.reason ?? 'allowed',
+          matchedServer: srvId.toLowerCase(),
+          matchedTool,
+          risk: toPublicRisk(res.risk),
+        }
+      }
+    }
+
+    return {
+      decision: 'allow',
+      reason: 'non-mcp-tool',
+    }
+  }
+
   // 1. Register monotonic `tools.guard` (cannot be bypassed by listener ordering)
   bindOptionalService(ctx, 'tools', disposers, (_targetCtx, toolsService) => {
     if (typeof toolsService?.guard !== 'function') return null
     return toolsService.guard((exec) => {
-      const verdict = evaluateToolExecution(exec)
+      const verdict = evaluateExec(exec)
       if (!verdict || verdict.evaluation.decision !== 'deny') return undefined
+      recordScopeEvent({
+        kind: verdict.kind,
+        server: verdict.server,
+        tool: verdict.tool,
+        decision: 'deny',
+        code: verdict.evaluation.code,
+        reason: verdict.evaluation.reason,
+      })
       return {
         reason: verdict.evaluation.reason,
         info: { code: verdict.evaluation.code ?? 'MCP_SCOPE_DENIED' },
@@ -450,11 +747,19 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
   // 2. Register `tools/pre-execute` waterfall for deny & `ask-writes` approval
   if (typeof ctx?.on === 'function') {
     const offPre = ctx.on('tools/pre-execute', async (exec, next) => {
-      const verdict = evaluateToolExecution(exec)
+      const verdict = evaluateExec(exec)
       if (!verdict) return next()
 
-      const { evaluation, server, tool } = verdict
+      const { evaluation, server, tool, kind } = verdict
       if (evaluation.decision === 'deny') {
+        recordScopeEvent({
+          kind,
+          server,
+          tool,
+          decision: 'deny',
+          code: evaluation.code,
+          reason: evaluation.reason,
+        })
         return {
           kind: 'deny',
           reason: evaluation.reason,
@@ -483,13 +788,16 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
           if (outcome === 'cancelled') {
             return { kind: 'cancel' }
           }
+          const denyReason =
+            outcome === 'rejected'
+              ? `User rejected mutating MCP call ${server}:${tool}.`
+              : `Approval unavailable for mutating MCP call ${server}:${tool} (fail-closed).`
+          const denyCode = outcome === 'rejected' ? 'APPROVAL_REJECTED' : 'APPROVAL_UNAVAILABLE'
+          recordScopeEvent({ kind, server, tool, decision: 'deny', code: denyCode, reason: denyReason })
           return {
             kind: 'deny',
-            reason:
-              outcome === 'rejected'
-                ? `User rejected mutating MCP call ${server}:${tool}.`
-                : `Approval unavailable for mutating MCP call ${server}:${tool} (fail-closed).`,
-            info: { code: outcome === 'rejected' ? 'APPROVAL_REJECTED' : 'APPROVAL_UNAVAILABLE' },
+            reason: denyReason,
+            info: { code: denyCode },
           }
         }
 
@@ -541,7 +849,7 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
               }
               const userText = extractPlainTextFromMessages(payload.messages)
               const policy = resolvePolicyFor(payload.agent)
-              const servers = detectPrewarmServers(userText, policy)
+              const servers = detectPrewarmServers(userText, policy, routerConfig?.servers)
               if (servers.length > 0) {
                 // Async fire-and-forget — NEVER await or delay Turn 1, NEVER mutate payload!
                 void triggerPrewarm(servers).catch(() => {})
@@ -557,22 +865,131 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     }
   }
 
+  async function buildStatusPayload() {
+    const servers = listConfiguredServers()
+    let cacheSummary = {
+      serverCount: 0,
+      toolCount: 0,
+      updatedAt: null,
+      servers: {},
+    }
+    const cacheFilePath = routerConfig?.cachePath
+    if (cacheFilePath && fs.existsSync(cacheFilePath)) {
+      try {
+        const rawCache = JSON.parse(await fs.promises.readFile(cacheFilePath, 'utf8'))
+        const map = rawCache?.servers && typeof rawCache.servers === 'object' ? rawCache.servers : {}
+        let total = 0
+        const perServer = {}
+        for (const [srvName, snap] of Object.entries(map)) {
+          const count = Array.isArray(snap?.tools) ? snap.tools.length : 0
+          total += count
+          perServer[srvName] = { toolCount: count, fetchedAt: snap?.fetchedAt ?? null }
+        }
+        cacheSummary = {
+          serverCount: Object.keys(map).length,
+          toolCount: total,
+          updatedAt: typeof rawCache?.updatedAt === 'string' ? rawCache.updatedAt : null,
+          servers: perServer,
+        }
+      } catch {}
+    }
+
+    let controlStatus = {
+      running: false,
+      pid: null,
+      uptimeMs: null,
+      poolServers: null,
+    }
+    const control = readControlMetadata()
+    if (control?.url && control?.token && typeof fetchImpl === 'function') {
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 500)
+      timer.unref?.()
+      try {
+        const res = await fetchImpl(`${control.url.replace(/\/+$/, '')}/health`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${control.token}` },
+          signal: ac.signal,
+        })
+        if (res.ok) {
+          const health = await res.json()
+          controlStatus = {
+            running: true,
+            pid: health?.pid ?? null,
+            uptimeMs: health?.uptimeMs ?? null,
+            poolServers: health?.servers ?? null,
+          }
+        }
+      } catch {
+        // Control daemon offline or unreachable; degrade cleanly.
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    return {
+      ok: true,
+      routerServerName,
+      defaultMode: defaultPolicy.mode,
+      configExists: routerConfigExists,
+      servers: servers.map((s) => ({
+        ...s,
+        cachedTools: cacheSummary.servers[s.id]?.toolCount ?? 0,
+        fetchedAt: cacheSummary.servers[s.id]?.fetchedAt ?? null,
+        poolState: controlStatus.poolServers?.[s.id]?.state ?? (s.enabled ? 'idle' : 'disabled'),
+        inFlight: controlStatus.poolServers?.[s.id]?.inFlight ?? 0,
+        lastError: controlStatus.poolServers?.[s.id]?.lastError ?? null,
+      })),
+      cache: {
+        serverCount: cacheSummary.serverCount,
+        toolCount: cacheSummary.toolCount,
+        updatedAt: cacheSummary.updatedAt,
+      },
+      control: {
+        running: controlStatus.running,
+        pid: controlStatus.pid,
+        uptimeMs: controlStatus.uptimeMs,
+      },
+      activeAgentPolicies: policiesById.size,
+      recentBlocks: [...recentBlocks].reverse(),
+    }
+  }
+
+  // 5. Register authenticated read-only HTTP observability route `/api/mcp-router/status`
+  bindOptionalService(ctx, 'connection', disposers, (_targetCtx, connection) => {
+    const fetchRegistry = connection?.fetch
+    if (!fetchRegistry || typeof fetchRegistry.register !== 'function') return null
+    return fetchRegistry.register({
+      path: STATUS_ROUTE_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        const payload = await buildStatusPayload()
+        return Response.json(payload, { status: 200, headers: { 'cache-control': 'no-store' } })
+      },
+    })
+  })
+
   const serviceApi = Object.freeze({
     routerServerName,
     callToolName,
     searchToolName,
     catalogToolName,
     setAgentPolicy,
-    getAgentPolicy: (agentOrSessionId) => resolvePolicyFor(agentOrSessionId),
+    getAgentPolicy,
     clearAgentPolicy,
+    runWithPolicy,
     setDefaultPolicy: (policy) => {
       defaultPolicy = normalizePolicy(policy)
       return defaultPolicy
     },
-    evaluateCall: (call, policy) => evaluateCall(call, policy ?? defaultPolicy),
+    evaluateCall: (call, policy) => evaluateCall(call, policy ?? policyStorage.getStore() ?? defaultPolicy),
+    evaluateToolExecution,
+    listConfiguredServers,
+    reloadRouterConfig,
     classifyToolRisk,
     detectPrewarmServers: (text, agentOrId = null) =>
-      detectPrewarmServers(text, agentOrId ? resolvePolicyFor(agentOrId) : null),
+      detectPrewarmServers(text, agentOrId ? resolvePolicyFor(agentOrId) : null, routerConfig?.servers),
     triggerPrewarm,
     listPolicies: () => ({
       default: defaultPolicy,
@@ -593,8 +1010,12 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
       setAgentPolicy(agentOrSessionId, policy) { return serviceApi.setAgentPolicy(agentOrSessionId, policy) }
       getAgentPolicy(agentOrSessionId) { return serviceApi.getAgentPolicy(agentOrSessionId) }
       clearAgentPolicy(agentOrSessionId) { return serviceApi.clearAgentPolicy(agentOrSessionId) }
+      runWithPolicy(policy, fn) { return serviceApi.runWithPolicy(policy, fn) }
       setDefaultPolicy(policy) { return serviceApi.setDefaultPolicy(policy) }
       evaluateCall(call, policy) { return serviceApi.evaluateCall(call, policy) }
+      evaluateToolExecution(toolName, args, policy) { return serviceApi.evaluateToolExecution(toolName, args, policy) }
+      listConfiguredServers() { return serviceApi.listConfiguredServers() }
+      reloadRouterConfig() { return serviceApi.reloadRouterConfig() }
       classifyToolRisk(server, tool, args) { return serviceApi.classifyToolRisk(server, tool, args) }
       detectPrewarmServers(text, agentOrId) { return serviceApi.detectPrewarmServers(text, agentOrId) }
       triggerPrewarm(servers, options) { return serviceApi.triggerPrewarm(servers, options) }
@@ -621,10 +1042,12 @@ export function createMcpScopeRuntime(ctx, rawConfig = {}, overrides = {}) {
     disposers.length = 0
     policiesById.clear()
     prewarmedSessions.clear()
+    recentBlocks.length = 0
   }
 
   return {
     service: serviceApi,
+    buildStatusPayload,
     dispose,
   }
 }

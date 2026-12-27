@@ -30,7 +30,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check bin/mcp-server.js && node --check core/errors.js && node --check core/config.js && node --check core/http-transport.js && node --check core/safe-http.js && node --check core/cache.js && node --check core/telemetry.js && node --check core/gemini-client.js && node --check core/search-provider.js && node --check core/html-cleaner.js && node --check core/adapters.js && node --check core/pdf-extractor.js && node --check core/fetch-provider.js && node --check core/extract-service.js && node --check core/tools.js && node --check core/http-controller.js && node --check core/mcp-server.js"
+    "check": "node --check index.js && node --check client.js && node --check bin/mcp-server.js && node --check core/errors.js && node --check core/config.js && node --check core/http-transport.js && node --check core/safe-http.js && node --check core/cache.js && node --check core/telemetry.js && node --check core/gemini-client.js && node --check core/search-provider.js && node --check core/html-tokenizer.js && node --check core/html-cleaner.js && node --check core/adapters.js && node --check core/pdf-extractor.js && node --check core/fetch-provider.js && node --check core/local-ranker.js && node --check core/extract-service.js && node --check core/tools.js && node --check core/http-controller.js && node --check core/mcp-server.js"
   },
   "engines": {
     "dsh": "^0.3.0-rc.1",

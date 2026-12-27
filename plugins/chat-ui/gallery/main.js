@@ -1,5 +1,3 @@
-import {createCinemaConnector} from '../cinema/host.js'
-const cinema=createCinemaConnector()
 import { mount } from '../src/render.js';
 import { examples } from './examples.js';
 
@@ -90,7 +88,7 @@ function renderPreview() {
   const exampleId = selected.id;
   try {
     cleanup = mount(renderer, selected.lang, workingCopy().applied, {
-      dark, cinema, invalidate:invalidateReply,
+      dark, invalidate:invalidateReply,
       key: 'gallery:' + exampleId,
       reply(text) {
         if (selected.id !== exampleId) return;

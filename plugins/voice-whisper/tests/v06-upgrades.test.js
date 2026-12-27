@@ -642,8 +642,11 @@ test('UI: single <style> in document.head with hot-reload cleanup, Escape skips 
   const { React, mount } = fakeReact();
   const slots = [], effects = [];
   const sandbox = vm.createContext({ window: win, document: doc, AbortController, AbortSignal, setTimeout, clearTimeout, crypto: { randomUUID: () => 'id' } });
-  const source = (await fs.readFile(new URL('../ui/module.js', import.meta.url), 'utf8')).replace(/^export /gm, '');
-  vm.runInContext(`${source}\nglobalThis.make = createClientPlugin;`, sandbox, { timeout: 1000 });
+  const sourceParts = [];
+  for (const rel of ['../ui/composer.js', '../ui/settings.js', '../ui/module.js']) {
+    sourceParts.push((await fs.readFile(new URL(rel, import.meta.url), 'utf8')).replace(/^export /gm, ''));
+  }
+  vm.runInContext(`${sourceParts.join('\n')}\nglobalThis.make = createClientPlugin;`, sandbox, { timeout: 1000 });
   const plugin = sandbox.make(() => React, { en: {} }, { VoiceCapture: class {}, toBase64: () => '' });
   plugin.apply({
     effect(fn) { effects.push(fn()); }, locale: { register: () => () => {} }, pluginNavigation: { openBundle() {} },

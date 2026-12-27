@@ -8,6 +8,7 @@
 
 import fs from 'node:fs'
 import readline from 'node:readline'
+import { RuntimeConfigReloader } from './config.js'
 import { stripTruncationFooter, truncateSafe } from './html-cleaner.js'
 import { formatExtractOutput } from './tools.js'
 
@@ -184,11 +185,48 @@ export function createMcpHandler({
   searchProvider,
   fetchProvider,
   extractService,
+  geminiClient = null,
   telemetry = null,
+  persistDir = null,
+  configReloader = null,
   getConfig = null,
   onBeforeRequest = null,
   onAfterToolCall = null,
 }) {
+  let internalReloader = configReloader ?? null
+  if (!internalReloader && typeof getConfig !== 'function' && typeof onBeforeRequest !== 'function') {
+    const resolvedPersistDir = [
+      persistDir,
+      fetchProvider?.cache?.persistDir,
+      searchProvider?.cache?.persistDir,
+      extractService?.cache?.persistDir,
+    ].find((dir) => typeof dir === 'string' && dir.trim().length > 0)
+
+    if (resolvedPersistDir) {
+      const applyLiveConfig = (nextCfg) => {
+        geminiClient?.updateConfig?.(nextCfg)
+        searchProvider?.updateConfig?.(nextCfg)
+        fetchProvider?.updateConfig?.(nextCfg)
+        extractService?.updateConfig?.(nextCfg)
+      }
+      internalReloader = new RuntimeConfigReloader({
+        env: { ...process.env, DSH_WEB_SMART_CACHE_DIR: resolvedPersistDir },
+        minCheckIntervalMs: 0,
+        onUpdate: applyLiveConfig,
+      })
+      if (internalReloader._lastStatKey && internalReloader._lastStatKey !== 'ENOENT') {
+        applyLiveConfig(internalReloader.getConfig())
+      }
+    }
+  }
+
+  const effectiveGetConfig = typeof getConfig === 'function'
+    ? getConfig
+    : (internalReloader ? () => internalReloader.getConfig() : null)
+  const effectiveOnBeforeRequest = typeof onBeforeRequest === 'function'
+    ? onBeforeRequest
+    : (internalReloader ? () => internalReloader.checkAndReload() : null)
+
   function recordMcpRejectedCall(toolName, args, code) {
     if (!telemetry) return
     if (toolName === 'smart_web_search') {
@@ -201,11 +239,11 @@ export function createMcpHandler({
   }
 
   async function callTool(name, args = {}, signal) {
-    if (typeof onBeforeRequest === 'function') {
-      await onBeforeRequest()
+    if (typeof effectiveOnBeforeRequest === 'function') {
+      await effectiveOnBeforeRequest()
     }
 
-    const cfg = typeof getConfig === 'function' ? getConfig() : null
+    const cfg = typeof effectiveGetConfig === 'function' ? effectiveGetConfig() : null
     if (cfg?.mcp?.enabled === false) {
       recordMcpRejectedCall(name, args, 'WEB_MCP_DISABLED')
       onAfterToolCall?.()
@@ -254,14 +292,20 @@ export function createMcpHandler({
         onAfterToolCall?.()
         return { content: [{ type: 'text', text: 'Error: `url` must be a non-empty string.' }], isError: true }
       }
-      const maxChars = Number.isInteger(args.maxChars)
-        ? Math.max(500, Math.min(100_000, args.maxChars))
-        : DEFAULT_MCP_FETCH_MAX_CHARS
       if (args.maxChars !== undefined && !Number.isInteger(args.maxChars)) {
         recordMcpRejectedCall(name, args, 'WEB_INVALID_REQUEST')
         onAfterToolCall?.()
         return { content: [{ type: 'text', text: 'Error: `maxChars` must be an integer.' }], isError: true }
       }
+      const cfgFetchMaxChars = Number.isFinite(cfg?.fetch?.maxBodyChars)
+        ? Math.max(500, Math.min(100_000, Math.trunc(cfg.fetch.maxBodyChars)))
+        : null
+      const defaultMaxChars = cfgFetchMaxChars !== null
+        ? Math.min(DEFAULT_MCP_FETCH_MAX_CHARS, cfgFetchMaxChars)
+        : DEFAULT_MCP_FETCH_MAX_CHARS
+      const maxChars = Number.isInteger(args.maxChars)
+        ? Math.max(500, Math.min(100_000, args.maxChars))
+        : defaultMaxChars
       let res
       let meta = null
       if (typeof fetchProvider.fetchWithMeta === 'function') {
@@ -281,10 +325,20 @@ export function createMcpHandler({
             const tip = meta?.snapshotPath
               ? `\n\n[Truncated at ${shownCap}/${totalChars} chars. Full snapshot: ${meta.snapshotPath}. Tip: use smart_web_extract(url, focus) for specific facts.]`
               : `\n\n[Truncated at ${shownCap}/${totalChars} chars. Tip: use smart_web_extract(url, focus) for specific facts.]`
+            const compactTip = meta?.snapshotPath
+              ? `\n\n[Truncated at ${shownCap}/${totalChars} chars. Snapshot: ${meta.snapshotPath}]`
+              : `\n\n[Truncated at ${shownCap}/${totalChars} chars.]`
+            const minTip = meta?.snapshotPath ? `\n[Snapshot: ${meta.snapshotPath}]` : ''
             let finalText
-            if (maxChars > tip.length + 200) {
+            if (maxChars >= tip.length + 120) {
               const prefix = truncateSafe(stripped, maxChars - tip.length)
               finalText = `${prefix.text}${tip}`
+            } else if (maxChars >= compactTip.length + 40) {
+              const prefix = truncateSafe(stripped, maxChars - compactTip.length)
+              finalText = `${prefix.text}${compactTip}`
+            } else if (minTip && maxChars > minTip.length) {
+              const prefix = truncateSafe(stripped, maxChars - minTip.length)
+              finalText = `${prefix.text}${minTip}`
             } else {
               finalText = truncateSafe(stripped, maxChars).text
             }
@@ -300,6 +354,14 @@ export function createMcpHandler({
     }
 
     if (name === 'smart_web_extract') {
+      if (cfg?.extract?.enabled === false) {
+        recordMcpRejectedCall(name, args, 'WEB_EXTRACT_DISABLED')
+        onAfterToolCall?.()
+        return {
+          content: [{ type: 'text', text: 'Error: web-smart extraction is disabled in configuration (extract.enabled = false).' }],
+          isError: true,
+        }
+      }
       const url = typeof args.url === 'string' ? args.url.trim() : ''
       const focus = typeof args.focus === 'string' ? args.focus.trim() : ''
       if (!url || !focus) {
@@ -318,7 +380,10 @@ export function createMcpHandler({
         onAfterToolCall?.()
         return { content: [{ type: 'text', text: 'Error: `maxChars` must be an integer.' }], isError: true }
       }
-      const maxChars = Number.isInteger(args.maxChars) ? Math.max(500, Math.min(30_000, args.maxChars)) : 8000
+      const cfgExtractMaxChars = Number.isFinite(cfg?.extract?.maxOutputChars)
+        ? Math.max(500, Math.min(30_000, Math.trunc(cfg.extract.maxOutputChars)))
+        : 8000
+      const maxChars = Number.isInteger(args.maxChars) ? Math.max(500, Math.min(30_000, args.maxChars)) : cfgExtractMaxChars
       const result = await extractService.extract({ url, focus, mode, maxChars }, signal)
       onAfterToolCall?.()
       return { content: [{ type: 'text', text: formatExtractOutput(result) }] }
@@ -365,8 +430,8 @@ export function createMcpHandler({
     }
 
     if (method === 'tools/list') {
-      if (typeof onBeforeRequest === 'function') {
-        await onBeforeRequest()
+      if (typeof effectiveOnBeforeRequest === 'function') {
+        await effectiveOnBeforeRequest()
       }
       return rpcResult(id, { tools: MCP_TOOLS })
     }
@@ -481,11 +546,10 @@ export function startStdioMcpServer(deps, { stdin = process.stdin, stdout = proc
 
   const done = new Promise((resolve) => {
     rl.once('close', async () => {
-      for (const controller of activeControllers.values()) {
-        try { controller.abort(new Error('MCP server closing')) } catch {}
+      while (pending.size > 0) {
+        await Promise.allSettled([...pending])
       }
       activeControllers.clear()
-      await Promise.allSettled([...pending])
       closed = true
       resolve()
     })
@@ -495,6 +559,10 @@ export function startStdioMcpServer(deps, { stdin = process.stdin, stdout = proc
     done,
     async close() {
       if (closed) return
+      for (const controller of activeControllers.values()) {
+        try { controller.abort(new Error('MCP server closing')) } catch {}
+      }
+      activeControllers.clear()
       rl.close()
       await done
     },

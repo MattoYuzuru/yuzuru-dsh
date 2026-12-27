@@ -36,14 +36,6 @@ test('validates the four version 1 widget contracts', () => {
   assert.throws(() => validateWidget({ ...seats, checkoutUrl: 'https://example.com' }), TypeError);
 });
 
-test('cinema accepts only its version and template', () => {
-  const cinema = { v: 1, template: 'cinema' };
-  assert.equal(validateWidget(cinema), cinema);
-  for (const change of [{ v: '1' }, { title: 'Премьера' }, { source: 'Демо' }, { url: 'https://example.com' }]) {
-    assert.throws(() => validateWidget({ ...cinema, ...change }), TypeError);
-  }
-});
-
 test('mortgage uses rounded cents and settles the remaining balance on the last month', () => {
   const { balances, monthly, lastPayment, principal, interest } = calculateMortgage(mortgage);
   assert.equal(monthly, 66_065.17);

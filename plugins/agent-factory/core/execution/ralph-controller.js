@@ -2,6 +2,7 @@ import { snapshotArtifactWorkspace, snapshotGitWorkspace } from '../workspace/sn
 import { runChecks } from '../workspace/check-runner.js';
 import { deriveActivationPolicy } from './tool-scope.js';
 import { redactSecrets } from '../domain/redaction.js';
+import { appendDedupLearning, isRouteQuotaExceeded } from './runtime-helpers.js';
 
 const str = { type: 'string' };
 const strict = properties => ({
@@ -205,33 +206,6 @@ function buildReadOnlyPrompt(node, { upstreamHandoffs, learnings, userHints, ext
   ].filter(Boolean).join('\n\n');
 }
 
-function appendDedupLearning(node, rawText) {
-  const text = String(rawText ?? '').trim().slice(0, 600);
-  if (!text) return;
-  if (!Array.isArray(node.learnings)) node.learnings = [];
-  const normalizeKey = s => s
-    .replace(/\s+\(×\d+\)$/, '')
-    .replace(/^Round\s+\d+\s*(?:\([^)]*\))?:\s*/i, '')
-    .trim()
-    .toLowerCase();
-  const targetKey = normalizeKey(text);
-  const idx = node.learnings.findIndex(existing => normalizeKey(existing) === targetKey);
-  if (idx >= 0) {
-    const match = /\(×(\d+)\)$/.exec(node.learnings[idx]);
-    const nextCount = match ? Number(match[1]) + 1 : 2;
-    node.learnings[idx] = `${text} (×${nextCount})`;
-  } else {
-    node.learnings.push(text);
-  }
-  // Keep sliding window of at most 8 learnings and ~4 KB total so prompts never bloat
-  while (node.learnings.length > 8) node.learnings.shift();
-  let totalChars = node.learnings.reduce((s, item) => s + item.length, 0);
-  while (totalChars > 4096 && node.learnings.length > 1) {
-    const dropped = node.learnings.shift();
-    totalChars -= dropped.length;
-  }
-}
-
 function mergeDedupChecks(nodeChecks, ralphChecks) {
   const seen = new Set();
   const out = [];
@@ -244,16 +218,6 @@ function mergeDedupChecks(nodeChecks, ralphChecks) {
     }
   }
   return out;
-}
-
-function isRouteQuotaExceeded(costTracker, route, budgetStatus) {
-  if (!route?.provider) return false;
-  if (typeof costTracker?.getQuotaForRoute === 'function') {
-    const rq = costTracker.getQuotaForRoute(route.provider, route.model ?? null);
-    if (rq) return rq.status === 'exceeded';
-  }
-  const exceeded = Array.isArray(budgetStatus?.exceededProviders) ? budgetStatus.exceededProviders : [];
-  return exceeded.includes(route.provider);
 }
 
 /**

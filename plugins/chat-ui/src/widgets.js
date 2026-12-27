@@ -130,9 +130,6 @@ export function validateWidget(value) {
     case 'compare':
       validateCompare(value);
       break;
-    case 'cinema':
-      fields(value, ['v', 'template']);
-      break;
     default:
       throw new TypeError('Неизвестный шаблон виджета');
   }
@@ -774,7 +771,7 @@ const renderers = Object.freeze({
 });
 
 export function mountWidget(root, value, ctx = {}) {
-  validateWidget(value);
+  if (!ctx.prevalidated) validateWidget(value);
   const container = root.ownerDocument.createDocumentFragment();
   element(container, 'style', '', styles);
   const panel = element(container, 'section', 'wg');

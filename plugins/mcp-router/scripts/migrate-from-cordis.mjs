@@ -2,8 +2,8 @@
 /**
  * Safe migration generator from DSH `cordis.patch.yml` -> `~/.dsh/mcp-router.json`
  * plus a clean preview patch replacing N `dsh-mcp-client` entries with 1
- * `mcp-router` client (`serverName: mcp`, `toolLoading: eager`), mounting
- * `@local/dsh-mcp-router` scope guard, and adding `openai/gpt-6.3-astra` `compat` flags.
+ * `mcp-router` client (`serverName: mcp`, `toolLoading: eager`) and mounting
+ * `@local/dsh-mcp-router` scope guard.
  *
  * SAFETY: NEVER mutates `cordis.patch.yml` unless `--write-cordis` is explicitly passed!
  */
@@ -24,30 +24,10 @@ const SERVER_METADATA = Object.freeze({
     description: 'Telegram chats, messages, folders, search, media, drafts, and polls.',
     tags: ['telegram', 'tg', 'messaging', 'chat', 'телеграм', 'тг'],
   },
-  unidraw: {
-    category: 'design',
-    description: 'UniDraw whiteboards, BPMN diagrams, elements, templates, and access.',
-    tags: ['unidraw', 'diagram', 'bpmn', 'whiteboard', 'юнидро', 'диаграмма', 'доска'],
-  },
   figma: {
     category: 'design',
     description: 'Figma design context, screenshots, variables, Code Connect, shaders, and Weave.',
     tags: ['figma', 'design', 'ui', 'figjam', 'фигма', 'макет', 'дизайн'],
-  },
-  'tinvest-prod': {
-    category: 'finance',
-    description: 'T-Invest production brokerage accounts, portfolio, candles, dividends, and orders.',
-    tags: ['tinvest', 'broker', 'portfolio', 'stocks', 'bonds', 'тинькофф', 'портфель', 'акции', 'облигации'],
-  },
-  'tinvest-sandbox': {
-    category: 'finance',
-    description: 'T-Invest sandbox brokerage accounts, test orders, and market data.',
-    tags: ['tinvest', 'sandbox', 'broker', 'portfolio', 'тинькофф'],
-  },
-  siyuan: {
-    category: 'knowledge',
-    description: 'SiYuan local knowledge base: notebooks, blocks, documents, databases, and SQL.',
-    tags: ['siyuan', 'notes', 'knowledge', 'sql', 'заметки', 'база', 'сиюань'],
   },
   github: {
     category: 'dev',
@@ -74,31 +54,16 @@ const SERVER_METADATA = Object.freeze({
     description: 'Docker containers, images, logs, stats, and lifecycle management.',
     tags: ['docker', 'container', 'image', 'докер', 'контейнер'],
   },
-  ktalk: {
-    category: 'meetings',
-    description: 'Kontur Talk meetings, recordings, transcripts, summaries, and calendar.',
-    tags: ['ktalk', 'meeting', 'recording', 'transcript', 'толк', 'созвон', 'встреча', 'запись'],
-  },
-  'video-evidence': {
-    category: 'media',
-    description: 'YouTube & local video ingestion, transcripts, timelines, frames, and links.',
-    tags: ['youtube', 'video', 'transcript', 'frames', 'ютуб', 'видео', 'транскрипт'],
-  },
   context7: {
     category: 'dev',
     description: 'Up-to-date library and SDK documentation lookup via Context7.',
     tags: ['context7', 'docs', 'library', 'sdk', 'доки', 'библиотека'],
   },
-  agenttransfer: {
-    category: 'dev',
-    description: 'AgentTransfer cross-agent transfer bridge.',
-    tags: ['agenttransfer'],
-  },
 })
 
 /**
  * Extract safe declarative `headersCommand` from a `!!js` execFileSync scalar
- * (such as SiYuan's `~/.local/bin/siyuan-mcp-headers`) without eval!
+ * without eval!
  */
 export function extractHeadersCommandFromJsTag(headersValue) {
   if (!headersValue || typeof headersValue !== 'object') return null
@@ -235,9 +200,8 @@ export function buildRouterConfigFromCordis(yamlText, options = {}) {
 
 /**
  * Build a clean preview patch for `cordis.patch.yml`:
- *  1. Replaces individual `dsh-mcp-client` insert blocks with ONE `mcp-router`
- *     entry (`serverName: mcp`, `toolLoading: eager`).
- *  2. Adds `compat` flags to `openai` -> `gpt-6.3-astra` if absent.
+ * Replaces individual `dsh-mcp-client` insert blocks with ONE `mcp-router`
+ * entry (`serverName: mcp`, `toolLoading: eager`).
  */
 export function buildMigratedCordisPatch(yamlText, options = {}) {
   const routerBin = options.routerBin ?? ROUTER_BIN_PATH
@@ -275,41 +239,7 @@ export function buildMigratedCordisPatch(yamlText, options = {}) {
     i++
   }
 
-  let updated = keptLines.join('\n')
-
-  // Inject missing `openai/gpt-6.3-astra` compat flags whether `compat:` is absent or partial
-  const astraPattern = /(^[ \t]*- id:\s*gpt-6\.3-astra\b[\s\S]*?)(?=^[ \t]*- id:|^[ \t]*displayName:|^- |(?![\s\S]))/m
-  const astraMatch = astraPattern.exec(updated)
-  let addedAstraCompat = false
-  if (astraMatch) {
-    const block = astraMatch[1]
-    const requiredFlags = [
-      'supportsMidConvoSystemMessages',
-      'supportsAdditionalTools',
-      'supportsMidConvoEffort',
-    ]
-    const missingFlags = requiredFlags.filter((flag) => !new RegExp(`\\b${flag}\\s*:`).test(block))
-    if (missingFlags.length > 0) {
-      const indentMatch = /^([ \t]*)- id:\s*gpt-6\.3-astra/.exec(block)
-      const fieldIndent = `${indentMatch ? indentMatch[1] : '          '}  `
-      const existingCompat = /^([ \t]*)compat:\s*$/m.exec(block)
-      let replacement
-      if (existingCompat) {
-        const compatIndent = existingCompat[1]
-        const insertLines = missingFlags.map((flag) => `${compatIndent}  ${flag}: true`).join('\n')
-        const pos = existingCompat.index + existingCompat[0].length
-        replacement = `${block.slice(0, pos)}\n${insertLines}${block.slice(pos)}`
-      } else {
-        const compatBlock = [
-          `${fieldIndent}compat:`,
-          ...missingFlags.map((flag) => `${fieldIndent}  ${flag}: true`),
-        ].join('\n')
-        replacement = `${block.trimEnd()}\n${compatBlock}\n`
-      }
-      updated = `${updated.slice(0, astraMatch.index)}${replacement}${updated.slice(astraMatch.index + astraMatch[0].length)}`
-      addedAstraCompat = true
-    }
-  }
+  const updated = keptLines.join('\n')
 
   const scopeLines =
     scopeEntryMode === 'override'
@@ -320,7 +250,7 @@ export function buildMigratedCordisPatch(yamlText, options = {}) {
           '    routerServerName: mcp',
           '    enablePrewarm: true',
           '    defaultMode: read-write',
-          '    askOnMutatingCalls: false',
+          '    askOnMutatingCalls: true',
         ]
       : [
           '- insert:',
@@ -330,7 +260,7 @@ export function buildMigratedCordisPatch(yamlText, options = {}) {
           '        routerServerName: mcp',
           '        enablePrewarm: true',
           '        defaultMode: read-write',
-          '        askOnMutatingCalls: false',
+          '        askOnMutatingCalls: true',
         ]
 
   const routerSnippet = [
@@ -356,7 +286,6 @@ export function buildMigratedCordisPatch(yamlText, options = {}) {
     patchedYaml: `${updated.trimEnd()}\n${routerSnippet}`,
     routerSnippet: routerSnippet.trim(),
     removedMcpBlocks,
-    addedAstraCompat,
   }
 }
 
@@ -417,7 +346,7 @@ Options:
 
   const rawYaml = fs.readFileSync(opts.cordisPath, 'utf8')
   const { routerConfig, migratedCount, enabledCount, skipped } = buildRouterConfigFromCordis(rawYaml)
-  const { patchedYaml, routerSnippet, removedMcpBlocks, addedAstraCompat } = buildMigratedCordisPatch(
+  const { patchedYaml, routerSnippet, removedMcpBlocks } = buildMigratedCordisPatch(
     rawYaml,
     { routerConfigPath: opts.outPath, scopeEntryMode: opts.bundleInstalled ? 'override' : 'insert' },
   )
@@ -425,7 +354,7 @@ Options:
   if (opts.dryRun) {
     process.stdout.write(`${JSON.stringify(routerConfig, null, 2)}\n`)
     process.stderr.write(
-      `[migrate-from-cordis] dry-run: ${migratedCount} server(s) extracted (${enabledCount} enabled, ${skipped.length} skipped); ${removedMcpBlocks} MCP block(s) replaceable; astraCompatAdded=${addedAstraCompat}\n`,
+      `[migrate-from-cordis] dry-run: ${migratedCount} server(s) extracted (${enabledCount} enabled, ${skipped.length} skipped); ${removedMcpBlocks} MCP block(s) replaceable\n`,
     )
     if (opts.printPatch) {
       process.stdout.write(`\n# --- Preview cordis.patch.yml ---\n${patchedYaml}\n`)
@@ -443,7 +372,7 @@ Options:
     fs.copyFileSync(opts.cordisPath, backupPath)
     writeAtomic(opts.cordisPath, patchedYaml)
     process.stderr.write(
-      `[migrate-from-cordis] backed up ${opts.cordisPath} -> ${backupPath} and wrote migrated cordis.patch.yml (${removedMcpBlocks} MCP blocks replaced, astraCompatAdded=${addedAstraCompat}).\n`,
+      `[migrate-from-cordis] backed up ${opts.cordisPath} -> ${backupPath} and wrote migrated cordis.patch.yml (${removedMcpBlocks} MCP blocks replaced).\n`,
     )
   } else {
     process.stderr.write(

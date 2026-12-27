@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { name as pluginName, apply as pluginApply } from '../index.js';
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 test('accent style is scoped to session rows, uses a real token, and cleans up on dispose', () => {
   let loaded;
@@ -27,4 +29,19 @@ test('accent style is scoped to session rows, uses a real token, and cleans up o
   assert.doesNotMatch(css, /--dsw-alias-state-success-primary/, 'must not recolor success badges globally');
   for (const dispose of effects.reverse()) dispose?.();
   assert.equal(appended.length, 0);
+});
+
+test('accent-theme is standalone, portable, and declares valid engines and files', () => {
+  assert.equal(pluginName, 'accent-theme');
+  assert.equal(typeof pluginApply, 'function');
+  assert.doesNotThrow(() => pluginApply({}));
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.engines?.dsh, '^0.3.0-rc.1');
+  assert.ok(pkg.engines?.node);
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('client.js') && pkg.files.includes('index.js'));
+  for (const entry of pkg.files) {
+    if (!entry.includes('*')) {
+      assert.ok(existsSync(new URL(`../${entry}`, import.meta.url)), `files entry must exist: ${entry}`);
+    }
+  }
 });

@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import {
   VocabularyStore, DictationLog, buildWhisperPrompt, rankTermsForPrompt, rankTermsForTranscript, normalizeWithEntries,
-  filterSttHallucination,
+  filterSttHallucination, validateWav,
   AUDIT_LIMITS, prepareAuditData, planBatches, runAudit, scopeKey, validateContextText,
   POST_PROCESS_MODES, POST_PROCESS_BACKENDS, buildChatContextSnippet,
   listPresetPacks, getPresetItems
@@ -24,6 +24,8 @@ const ESTIMATE_TTL_MS = 90000;
 const MAX_AUDIT_HISTORY = 15;
 
 const projectKey = root => createHash('sha256').update(root).digest('hex').slice(0, 24);
+const getOptionalService = (ctx, name) => (typeof ctx?.get === 'function' ? ctx.get(name) : ctx?.[name]);
+const DEFAULT_LOCAL_PROVIDERS = Object.freeze([{ id: 'whisper-local', name: 'Local Voice · Multi-Engine', languages: ['auto', 'ru', 'en'] }]);
 const fail = (code, message) => { const error = new Error(message); error.code = `voice/${code}`; throw error; };
 export function strictObject(value, keys) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) fail('invalid-input', 'Expected a plain request object');
@@ -57,7 +59,65 @@ export async function createVoiceService(ctx, {
 }) {
   const managedRuntime = !suppliedEngine;
   const engine = suppliedEngine ?? new RuntimeManager({ config, maxAudioSeconds: config.maxAudioSeconds, now });
-  const llmRuntime = suppliedLlmRuntime ?? (managedRuntime ? new LocalLlmRuntime() : null);
+  const hasDshLlm = () => typeof getOptionalService(ctx, 'llm')?.prepareCall === 'function';
+  const dshLlmPolish = async ({ messages, model: modelSpec, maxTokens, timeoutMs }, signal) => {
+    const llmService = getOptionalService(ctx, 'llm');
+    if (typeof llmService?.prepareCall !== 'function') {
+      throw new Error('dsh-llm-unavailable');
+    }
+    let provider = '';
+    let model = '';
+    const spec = String(modelSpec ?? '').trim();
+    const sep = spec.indexOf('::');
+    if (sep > 0) {
+      provider = spec.slice(0, sep);
+      model = spec.slice(sep + 2);
+    } else {
+      const def = getOptionalService(ctx, 'agentDefaultModel')?.currentSelection?.() ?? {};
+      provider = def.provider ?? '';
+      model = spec && spec !== 'qwen3.5:4b' ? spec : (def.model ?? '');
+    }
+    if (!provider || !model) {
+      const providers = llmService.listProviders?.() ?? [];
+      for (const p of providers) {
+        const list = await llmService.listModels?.(p.id).catch(() => []);
+        if (list?.length) { provider = p.id; model = list[0].id; break; }
+      }
+    }
+    if (!provider || !model) throw new Error('dsh-llm-unavailable');
+
+    const local = new AbortController();
+    const combined = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
+    const timer = setTimeout(() => local.abort(new Error('Super-Edit deadline exceeded')), timeoutMs ?? 30000);
+    try {
+      const prepared = await llmService.prepareCall({ provider, model }, combined, (controls, info) => {
+        const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : [];
+        const fastEffort = efforts.find(e => /^(?:off|none|minimal|low)$/i.test(e.id));
+        const next = { ...controls, maxTokens: Math.max(128, Math.min(2400, maxTokens ?? 1024)) };
+        if (fastEffort) next.reasoningEffort = fastEffort.id;
+        else delete next.reasoningEffort;
+        return next;
+      });
+      if (typeof prepared?.stream !== 'function') throw new Error('dsh-llm-unavailable');
+      const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
+      const reqMessages = messages.filter(m => m.role !== 'system').map(m => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: [{ type: 'text', text: String(m.content ?? '') }]
+      }));
+      let text = '';
+      let evalTokens = null;
+      for await (const chunk of prepared.stream({ ...prepared.config, system, messages: reqMessages, signal: combined })) {
+        combined.throwIfAborted();
+        if (!chunk || typeof chunk !== 'object') continue;
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
+        else if (chunk.type === 'usage' && Number.isFinite(chunk.usage?.outputTokens)) evalTokens = chunk.usage.outputTokens;
+      }
+      return { text, evalTokens };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const llmRuntime = suppliedLlmRuntime ?? (managedRuntime ? new LocalLlmRuntime({ dshLlmPolish, hasDshLlm }) : null);
   const store = new VocabularyStore({ load: loadState, save: saveState });
   let memLog = null;
   const log = new DictationLog({
@@ -203,22 +263,23 @@ export async function createVoiceService(ctx, {
   }
 
   function defaultModel() {
-    const { provider, model } = ctx.agentDefaultModel.currentSelection();
-    return { provider: settings.model?.provider || provider, model: settings.model?.model || model };
+    const def = getOptionalService(ctx, 'agentDefaultModel')?.currentSelection?.() ?? {};
+    return { provider: settings.model?.provider || def.provider || '', model: settings.model?.model || def.model || '' };
   }
 
   async function listAvailableModels() {
-    if (!ctx.llm?.listProviders || !ctx.llm?.listModels) return [];
-    const providers = ctx.llm.listProviders() ?? [];
+    const llmService = getOptionalService(ctx, 'llm');
+    if (!llmService?.listProviders || !llmService?.listModels) return [];
+    const providers = llmService.listProviders() ?? [];
     const perProvider = await Promise.all(providers.map(async provider => {
       try {
-        const models = await ctx.llm.listModels(provider.id);
+        const models = await llmService.listModels(provider.id);
         const valid = (models ?? []).filter(item => Boolean(item?.id));
         return Promise.all(valid.map(async item => {
           let efforts = null, defaultEffort = null;
-          if (typeof ctx.llm.resolveModelInfo === 'function') {
+          if (typeof llmService.resolveModelInfo === 'function') {
             try {
-              const info = await ctx.llm.resolveModelInfo(provider.id, item.id);
+              const info = await llmService.resolveModelInfo(provider.id, item.id);
               if (Array.isArray(info?.reasoning?.efforts) && info.reasoning.efforts.length) {
                 efforts = info.reasoning.efforts.map(e => ({ id: e.id, name: e.name ?? e.id }));
                 defaultEffort = info.reasoning.defaultEffort ?? null;
@@ -234,6 +295,12 @@ export async function createVoiceService(ctx, {
       } catch { return []; }
     }));
     return perProvider.flat();
+  }
+
+  function listSttProviders() {
+    const stt = getOptionalService(ctx, 'speechToText');
+    const list = stt?.listProviders?.();
+    return Array.isArray(list) && list.length ? list : [...DEFAULT_LOCAL_PROVIDERS];
   }
 
   function persistAudits(next) {
@@ -348,7 +415,7 @@ export async function createVoiceService(ctx, {
       postProcessStatus,
       currentProject,
       projects: projects(),
-      providers: ctx.speechToText.listProviders(),
+      providers: listSttProviders(),
       models,
       settings: structuredClone(settings),
       model: defaultModel(),
@@ -379,16 +446,16 @@ export async function createVoiceService(ctx, {
       if (request.expectedRevision !== settings.revision) fail('stale-revision', 'Settings changed; refresh and review again');
       const next = { ...settings, postProcess: { ...settings.postProcess } };
       if (request.providerId !== undefined) {
-        if (!ctx.speechToText.listProviders().some(p => p.id === request.providerId)) fail('invalid-input', 'Unknown recognizer');
+        if (!listSttProviders().some(p => p.id === request.providerId)) fail('invalid-input', 'Unknown recognizer');
         next.providerId = request.providerId;
       }
       if (request.language !== undefined) {
-        if (!str(request.language, 12) || !ctx.speechToText.listProviders().find(p => p.id === next.providerId)?.languages.includes(request.language)) {
+        if (!str(request.language, 12) || !listSttProviders().find(p => p.id === next.providerId)?.languages.includes(request.language)) {
           fail('invalid-input', 'The recognizer does not support this language');
         }
         next.language = request.language;
       }
-      if (!ctx.speechToText.listProviders().find(p => p.id === next.providerId)?.languages.includes(next.language)) {
+      if (!listSttProviders().find(p => p.id === next.providerId)?.languages.includes(next.language)) {
         fail('invalid-input', 'Select a language supported by this recognizer');
       }
       if (request.hotkey !== undefined) {
@@ -727,9 +794,18 @@ export async function createVoiceService(ctx, {
         : { audio, language, hints, prompt };
       result = await engine.transcribe(payload, signal);
     } else {
-      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(audio)) fail('invalid-audio', 'Invalid base64 audio');
-      const bytes = Buffer.from(audio, 'base64');
-      result = await ctx.speechToText.transcribe(ctx.speechToText.resolve({ audio: bytes, providerId, language }), signal);
+      const stt = getOptionalService(ctx, 'speechToText');
+      if (typeof stt?.transcribe !== 'function' || typeof stt?.resolve !== 'function') {
+        fail('provider-unavailable', 'External speech-to-text service is unavailable');
+      }
+      let bytes;
+      try {
+        bytes = validateWav(audio, { maxAudioSeconds: config.maxAudioSeconds }).bytes;
+      } catch (err) {
+        if (err?.code === 'INVALID_AUDIO' || err?.code === 'AUDIO_TOO_LARGE') fail('invalid-audio', err.message);
+        throw err;
+      }
+      result = await stt.transcribe(stt.resolve({ audio: bytes, providerId, language }), signal);
     }
     signal.throwIfAborted();
     if (!field) {
@@ -1353,16 +1429,54 @@ export async function createVoiceService(ctx, {
     return audit(payload, caller, signal);
   }
 
+  let cachedGlobalBundle = null;
+  async function globalPromptBundle() {
+    const snapshot = await store.snapshot();
+    if (cachedGlobalBundle && cachedGlobalBundle.revision === snapshot.revision) {
+      return cachedGlobalBundle.value;
+    }
+    const hitCounts = await log.hitCounts().catch(() => null);
+    const { hints, prompt } = promptFor(snapshot, null, '', hitCounts);
+    const value = Object.freeze({ hints: Object.freeze([...hints]), prompt });
+    cachedGlobalBundle = { revision: snapshot.revision, value };
+    return value;
+  }
+
+  async function finalizeTranscript(result) {
+    const rawText = typeof result?.text === 'string' ? result.text : '';
+    const guard = filterSttHallucination(rawText, {
+      audioSeconds: result?.audioSeconds,
+      rmsDb: result?.rmsDb,
+      peakDb: result?.peakDb,
+      avgNoSpeechProb: result?.avgNoSpeechProb,
+      avgLogprob: result?.avgLogprob
+    });
+    if (guard.filtered && !guard.text) {
+      return {
+        ...result,
+        text: '',
+        rawText,
+        replacements: [],
+        filteredHallucination: guard.reason
+      };
+    }
+    const snapshot = await store.snapshot();
+    const corrected = normalizeWithEntries(guard.text, snapshot.entries, {});
+    return {
+      ...result,
+      text: corrected.text,
+      rawText: guard.text,
+      replacements: corrected.replacements,
+      ...(guard.filtered ? { filteredHallucination: guard.reason } : {})
+    };
+  }
+
   return {
     status, composerStatus, engineHealth, dispatch, transcribeCallChunk, prepareModel, store, log, engine, llmRuntime,
-    globalHints: async () => {
-      const [snapshot, hitCounts] = await Promise.all([store.snapshot(), log.hitCounts().catch(() => null)]);
-      return promptFor(snapshot, null, '', hitCounts).hints;
-    },
-    globalPrompt: async () => {
-      const [snapshot, hitCounts] = await Promise.all([store.snapshot(), log.hitCounts().catch(() => null)]);
-      return promptFor(snapshot, null, '', hitCounts).prompt;
-    },
+    globalPromptBundle,
+    finalizeTranscript,
+    globalHints: async () => (await globalPromptBundle()).hints,
+    globalPrompt: async () => (await globalPromptBundle()).prompt,
     activeSttOptions: () => ({ modelId: settings.sttModelId, options: engineOptions() }),
     async dispose() {
       lifetime.abort();

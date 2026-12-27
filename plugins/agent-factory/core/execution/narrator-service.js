@@ -276,7 +276,7 @@ export class NarratorService {
     if (pool.length > 0) {
       // 1. Qwen Token Plan Flash (zero marginal USD on Token Plan)
       const qwenFlash = pool.find(m =>
-        m.provider === 'qwen-token-plan-individual' && /qwen[-_.]?3\.8[-_.]?flash/i.test(m.id),
+        /qwen/i.test(m.provider) && /qwen[-_.]?3\.8[-_.]?flash/i.test(m.id),
       ) ?? pool.find(m => /qwen.*token.*plan/i.test(m.provider) && /flash/i.test(m.id));
       if (qwenFlash) return { provider: qwenFlash.provider, model: qwenFlash.id };
 

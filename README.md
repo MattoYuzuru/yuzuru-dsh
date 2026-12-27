@@ -29,13 +29,13 @@
 
 ## Plugins
 
-Every DSH bundle below targets `engines.dsh: ^0.3.0-rc.1` and was checked against DeepSeek Harness `0.3.0-rc.4`. Each plugin folder contains `README.md` (English) and `README.ru.md` (Russian).
+Every DSH bundle below targets `engines.dsh: ^0.3.0-rc.1` and was checked against DeepSeek Harness `0.3.0-rc.5`. Each plugin folder contains `README.md` (English) and `README.ru.md` (Russian).
 
 ### Visual UI and daily flow
 
 | Plugin | DSH | What it does |
 | --- | --- | --- |
-| [`chat-ui`](plugins/chat-ui) `0.3.2` | `0.3.x` | Rich blocks inside chat: editorial notes, sandboxed Mermaid, charts, interactive calculators, and A2UI forms. |
+| [`chat-ui`](plugins/chat-ui) `0.3.3` | `0.3.x` | Rich blocks inside chat: editorial notes, sandboxed Mermaid, charts, interactive calculators, and A2UI forms. |
 | [`daily-tasks`](plugins/daily-tasks) `0.3.0` | `0.3.x` | Persistent daily checklist and planner with monthly history, Obsidian export, and `.ics` / Google / Outlook calendar links. |
 | [`session-notify`](plugins/session-notify) `0.4.1` | `0.3.x` | Completion and attention alerts with click-to-open navigation and bundled sounds (playback and focus are macOS-first). |
 | [`accent-theme`](plugins/accent-theme) `0.1.0` | `0.3.x` | Minimal web tweak that recolors sidebar session completion dots to the accent blue. |
@@ -91,7 +91,7 @@ cd plugins/agent-factory
 npm run check && npm test
 ```
 
-Some suites use their own development or host packages; see the plugin README if a check reports missing modules. Every DSH plugin declares its `engines.dsh` range in `package.json`.
+Every non-DOTS plugin passes standalone `npm run check && npm test` out of the box without `npm ci` (`chat-ui` only requires `npm ci` when rebuilding vendor bundles via `npm run build`). Every DSH plugin declares its `engines.dsh` range in `package.json`, and repo-wide checks live in `tools/dsh-upgrade-audit.mjs` and `tools/check-shared-primitives.mjs`.
 
 ## Install and configure with an agent
 

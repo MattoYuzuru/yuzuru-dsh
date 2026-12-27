@@ -508,3 +508,19 @@ test('Strict Cordis 4.2 Proxy host context: zero crashes on uninjected services,
   assert.equal(closedSync, true, 'Synchronously early-disposed apply() must still close opened domain')
   assert.equal(routes.size, 0)
 })
+
+test('apply() degrades cleanly when optional @deepseek-ai/dsh-typert-protocol peer is absent', async () => {
+  const { ctx, routes, tools } = createMockHostCtx()
+  const effects = []
+  ctx.effect = (fn) => {
+    const clean = fn()
+    if (typeof clean === 'function') effects.push(clean)
+    return clean
+  }
+  await apply(ctx, {})
+  assert.equal(routes.size, 6)
+  assert.equal(tools.size, 3)
+  for (const clean of [...effects].reverse()) await clean?.()
+  assert.equal(routes.size, 0)
+  assert.equal(tools.size, 0)
+})

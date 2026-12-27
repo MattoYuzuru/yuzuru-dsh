@@ -4,8 +4,9 @@
  * Provider-agnostic, event-driven quota engine for DeepSeek Harness:
  *  - Dynamically discovers all configured providers via DSH's official provider directory
  *    (`ctx.llm.listConfigurableProviders()`, `ctx.llm.listProviders()`), non-secret
- *    credential topology (`ctx.credentials.listRecords()`), loader entries (`agent-hub`,
- *    `llm-pi-ai`, `llm-pi-ai/provider`, `llm-deepseek`), and plugin-registered sources.
+ *    credential topology (`ctx.credentials.listRecords()`), read-only `ctx.localAgentHub`,
+ *    DSH LLM loader entries (`llm-pi-ai`, `llm-pi-ai/provider`, `llm-deepseek`), and
+ *    plugin-registered sources.
  *  - Resolves every provider through a dynamic, self-describing `QuotaRegistry`
  *    supporting native quota/balance adapters (Antigravity, Codex, Claude Code, OpenAI API,
  *    Z.AI GLM, Qwen Token Plan, DeepSeek, OpenRouter, Copilot, Kimi, Moonshot, MiniMax),
@@ -298,6 +299,21 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
   let disposed = false
   let revision = 0
   let resetWakeupTimer = null
+  let cachedDiscovery = null
+  let boundAgentHub = null
+  let boundModelPricing = null
+
+  function invalidateDiscovery() {
+    cachedDiscovery = null
+  }
+
+  function currentModelPricing() {
+    return boundModelPricing ?? getService(ctx, 'modelPricing') ?? null
+  }
+
+  const unsubRegistry = registry.subscribe(() => {
+    invalidateDiscovery()
+  })
 
   // Resolve disk cache & usage ledger safely: activate `~/.dsh/cache/model-quota` ONLY in live Cordis Host
   // (never inside `node --test` or isolated benchmarks unless an isolated `cacheDir` is explicitly supplied!).
@@ -364,6 +380,7 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
 
   function invalidateCredentialTopology() {
     topologyEpoch += 1
+    invalidateDiscovery()
   }
 
   async function ensureCredentialTopologyProbed() {
@@ -373,17 +390,12 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
       const targetEpoch = topologyEpoch
       topologyInFlight = (async () => {
         try {
-          const prelim = discoverProviders(ctx, settings, {
-            registry,
-            credentialTopology,
-            discoverySources: [...discoverySources],
-            ledger,
-            telemetry,
-          })
+          const prelim = currentDiscovery()
           const next = await probeCredentialTopology(ctx, prelim.targets)
           if (!disposed) {
             credentialTopology = next
             probedEpoch = targetEpoch
+            invalidateDiscovery()
           }
         } catch {
           if (!disposed) probedEpoch = targetEpoch
@@ -406,13 +418,15 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
   }
 
   function currentDiscovery() {
-    return discoverProviders(ctx, discoveryConfig(), {
+    if (cachedDiscovery) return cachedDiscovery
+    cachedDiscovery = discoverProviders(ctx, discoveryConfig(), {
       registry,
       credentialTopology,
       discoverySources: [...discoverySources],
       ledger,
       telemetry,
     })
+    return cachedDiscovery
   }
 
   function defaultSelection() {
@@ -679,6 +693,7 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
 
   async function refreshAllActive({ background = false, force = false, respectRetryAfter = false, prune = false } = {}) {
     if (disposed) return []
+    if (force) invalidateDiscovery()
     await ensureCredentialTopologyProbed()
     if (disposed) return []
 
@@ -978,13 +993,18 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
 
     // 2. Token usage delta -> record into persistent ledger
     if (payload.usage && typeof payload.usage === 'object') {
-      const priced = priceTokenUsage(payload.model || '', payload.usage, target.rates)
+      const hadDataBefore = ledger.hasAccountData(key)
+      const priced = priceTokenUsage(payload.model || '', payload.usage, target.rates, {
+        modelPricing: currentModelPricing(),
+        providerId: target.providerId,
+      })
       ledger.recordUsage(key, {
         usage: payload.usage,
         spendUsd: priced.usd,
         priced: priced.priced,
         timestamp: now,
       })
+      if (!hadDataBefore) invalidateDiscovery()
       // Clear stale exhausted mark once a new successful turn produces usage!
       const prevTel = telemetry.get(key)
       if (prevTel?.exhausted) {
@@ -1047,6 +1067,7 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
       throw new Error(`Provider "${cleanId}" is not active or does not support quota tracking.`)
     }
     const saved = ledger.setBudget(target.cacheKey, spec)
+    invalidateDiscovery()
     const entry = cache.get(target.cacheKey)
     if (entry?.project && entry.status === 'ok' && (target.adapter === 'openai' || target.adapter === 'metered-api')) {
       entry.fetchedAt = Date.now()
@@ -1132,10 +1153,12 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
     registerDiscoverySource(sourceFn) {
       if (typeof sourceFn !== 'function') throw new TypeError('model-quota: discovery source must be a function')
       discoverySources.add(sourceFn)
+      invalidateDiscovery()
       emitChange({ type: 'providers' })
       void refreshAllActive({ background: true, prune: true })
       return () => {
         if (discoverySources.delete(sourceFn) && !disposed) {
+          invalidateDiscovery()
           emitChange({ type: 'providers' })
           void refreshAllActive({ background: true, prune: true })
         }
@@ -1246,6 +1269,7 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
       const requestedModel = url.searchParams.get('model') || null
       const isAuto = url.searchParams.get('auto') === '1' || url.searchParams.get('auto') === 'true'
       const isForce = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true'
+      if (isForce) invalidateDiscovery()
       const discovered = currentDiscovery()
       const target = resolveTargetForRequest(discovered, requestedProvider, discoveryConfig(), {
         registry,
@@ -1337,7 +1361,56 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
       debounceTimer.unref?.()
     }
 
-    const offs = []
+    const offs = [unsubRegistry]
+    const bindOptionalService = (serviceName, bindFn) => {
+      const available = getService(ctx, serviceName)
+      if (available) {
+        const off = bindFn(available, false)
+        if (typeof off === 'function') offs.push(off)
+        return
+      }
+      try {
+        if (typeof ctx?.inject === 'function') {
+          const fork = ctx.inject([serviceName], (childCtx) => {
+            const svc = getService(childCtx, serviceName)
+            if (!svc) return
+            const off = bindFn(svc, true)
+            if (typeof off === 'function') {
+              childCtx.effect?.(() => off, `model-quota:${serviceName}`)
+            }
+          })
+          if (typeof fork?.dispose === 'function') {
+            offs.push(() => fork.dispose())
+          }
+        }
+      } catch {
+        // Optional service or ctx.inject unavailable in strict mock context
+      }
+    }
+
+    bindOptionalService('localAgentHub', (agentHub, isLate) => {
+      boundAgentHub = agentHub
+      invalidateDiscovery()
+      const offHub = typeof agentHub.onChange === 'function'
+        ? agentHub.onChange(() => { scheduleDebouncedDiscoveryRefresh() })
+        : null
+      if (isLate && !disposed) {
+        scheduleDebouncedDiscoveryRefresh()
+      }
+      return () => {
+        if (boundAgentHub === agentHub) boundAgentHub = null
+        try { offHub?.() } catch {}
+        if (!disposed) invalidateDiscovery()
+      }
+    })
+
+    bindOptionalService('modelPricing', (pricingSvc) => {
+      boundModelPricing = pricingSvc
+      return () => {
+        if (boundModelPricing === pricingSvc) boundModelPricing = null
+      }
+    })
+
     const listen = (eventName, handler) => {
       if (typeof ctx.on !== 'function') return
       try {
@@ -1374,6 +1447,7 @@ export function apply(ctx, config = {}, runtimeOptions = {}) {
 
     listen('credentials/reference-updated', (ref) => {
       const refName = String(ref)
+      invalidateDiscovery()
       invalidateMatching((key, _entry, target, adapterId) => (
         registry.matchesCredentialRef(adapterId, refName, target, key)
       ))

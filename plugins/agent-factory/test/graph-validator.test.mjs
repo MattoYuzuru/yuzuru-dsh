@@ -98,21 +98,19 @@ test('blueprints instantiate cleanly for both code and non-code tasks and extrac
 test('ModelCatalogService discovers heterogeneous native + agent-hub providers and assigns cross-model critic', async () => {
   const mockCtx = {
     agentDefaultModel: { currentSelection: () => ({ provider: 'zai-54', model: 'glm-5.4' }) },
-    loader: {
-      entries: () => [
-        {
-          options: {
-            id: 'agent-hub',
-            name: '@local/dsh-agent-hub',
-            config: {
-              providers: [
-                { id: 'codex', displayName: 'OpenAI Codex', driver: 'codex', enabled: true, roles: { orchestrator: true, subagent: true } },
-                { id: 'antigravity', displayName: 'Antigravity', driver: 'acp', enabled: true, roles: { orchestrator: false, subagent: true }, subagentProviderName: 'hub-antigravity', defaultModel: 'gemini-4' },
-              ],
-            },
-          },
-        },
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'codex', displayName: 'OpenAI Codex', kind: 'codex', enabled: true, ready: true, modelCount: 1, supportsSubagent: true },
+        { id: 'antigravity', displayName: 'Antigravity', kind: 'acp', enabled: true, ready: true, modelCount: 1, supportsSubagent: true, subagentProviderName: 'hub-antigravity', defaultModel: 'gemini-4' },
       ],
+      getCatalog: () => ({
+        updatedAt: Date.now(),
+        providers: {
+          codex: { models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }] },
+          antigravity: { models: [{ id: 'gemini-4', name: 'Gemini 4' }] },
+        },
+      }),
+      onChange: () => () => {},
     },
     subagents: {
       getProvider: name => (name === 'hub-antigravity' ? { name } : null),

@@ -20,8 +20,9 @@ function row(id, extra = {}) {
 
 async function boot(overrides = {}) {
   const calls = {
-    notes: [], noteCloses: 0, plays: [], focus: 0, opens: [], selectPanels: [],
+    notes: [], noteCloses: 0, plays: [], audios: [], focus: 0, opens: [], selectPanels: [],
     slots: [], formSets: [], permRequests: 0, eventUrls: [], remoteStreams: [], infos: [], modalClosed: 0,
+    soundFetches: 0, retryDelays: [], stylesAppended: [], stylesRemoved: 0,
   };
   let activeLang = overrides.lang ?? 'en';
   let dictionaries = null;
@@ -336,22 +337,47 @@ async function boot(overrides = {}) {
     }
   }
 
+  const stylesById = new Map();
   const doc = {
     hasFocus: () => focusedFlag,
     visibilityState: visibility,
     documentElement: { lang: activeLang },
     querySelector: (selector) => (modalOpen && selector === fakePrimitives.modalSelector ? {} : null),
+    getElementById: (id) => stylesById.get(id) ?? null,
+    createElement: (tag) => {
+      const attrs = new Map();
+      const el = {
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        textContent: '',
+        setAttribute(k, v) { attrs.set(k, v); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        remove() {
+          if (stylesById.get(this.id) === this) stylesById.delete(this.id);
+          calls.stylesRemoved += 1;
+        },
+      };
+      return el;
+    },
+    head: {
+      appendChild(el) {
+        stylesById.set(el.id, el);
+        calls.stylesAppended.push(el);
+      },
+    },
   };
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
   const fetchImpl = async (url, init = {}) => {
     if (url === '/api/session-notify/sounds') {
+      calls.soundFetches += 1;
       if (overrides.catalogFail) return { ok: false, status: 500, json: async () => ({}) };
       return { ok: true, status: 200, json: async () => structuredClone(overrides.catalog ?? CATALOG) };
     }
     if (url === '/api/session-notify/play') {
       const body = JSON.parse(init.body);
       calls.plays.push(body);
+      if (overrides.playResult) {
+        return { ok: true, status: 200, json: async () => ({ ...overrides.playResult, soundId: body.soundId }) };
+      }
       return { ok: true, status: 200, json: async () => ({ played: true, soundId: body.soundId }) };
     }
     if (url === '/api/session-notify/focus') {
@@ -361,15 +387,59 @@ async function boot(overrides = {}) {
     throw new Error(`unexpected fetch ${url}`);
   };
 
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.paused = false;
+      this.played = false;
+      this.listeners = new Map();
+      calls.audios.push(this);
+    }
+    addEventListener(name, fn) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(fn);
+    }
+    removeEventListener(name, fn) {
+      const arr = this.listeners.get(name);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
+    play() {
+      this.played = true;
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
   const sandbox = vm.createContext({
     __ModuleLoader__: { load(module) { loaded = module; } },
     console: { info: (...args) => calls.infos.push(args.map(String).join(' ')), warn: (...args) => calls.infos.push(args.map(String).join(' ')) },
     document: doc,
-    location: { protocol: 'dsh-app:', hostname: 'app' },
+    location: overrides.location ?? { protocol: 'dsh-app:', hostname: 'app' },
     Notification: FakeNotification,
+    Audio: overrides.omitAudio ? undefined : FakeAudio,
     AbortController, TextDecoder, TextEncoder, ReadableStream,
-    setTimeout: (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; },
-    clearTimeout: (t) => { timers.delete(t); clearTimeout(t); },
+    setTimeout: (fn, ms) => {
+      if (ms >= 1000 && ms <= 60000) calls.retryDelays.push(ms);
+      if (overrides.captureTimers) {
+        const handle = { fn, ms, cleared: false };
+        timers.add(handle);
+        return handle;
+      }
+      const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
+      timers.add(t);
+      return t;
+    },
+    clearTimeout: (t) => {
+      timers.delete(t);
+      if (t && typeof t === 'object' && 'cleared' in t) t.cleared = true;
+      else clearTimeout(t);
+    },
     Date: { now: () => Date.now() },
     fetch: fetchImpl,
   });
@@ -392,7 +462,7 @@ async function boot(overrides = {}) {
   await settle();
 
   const app = {
-    calls, form, plugin, services, sandbox, FakeNotification,
+    calls, form, plugin, services, sandbox, FakeNotification, stylesById, timers,
     async settle() { await settle(); },
     async pushBaseline(payload) {
       const conn = calls.remoteStreams.at(-1);
@@ -714,14 +784,75 @@ test('late-mounting uiWorkspace flushes a navigation requested by click and clea
   await app.dispose();
 });
 
-test('HMR leaves a visible banner handler alive and navigable', async () => {
-  const app = await boot({ rows: { s1: row('s1') } });
+test('dispose closes active notifications, stops active audio, clears uiWorkspace, and removes deduplicated styles', async () => {
+  const app = await boot({
+    location: { protocol: 'https:', hostname: 'remote.example' },
+    rows: { s1: row('s1') },
+  });
+  app.mount('settings.general.group.notifications.item');
+  app.mount('plugins.bundle.config', '@local/dsh-session-notify');
+  assert.equal(app.calls.stylesAppended.length, 1, 'style tag must be injected once and deduplicated');
+  assert.equal(app.calls.stylesAppended[0].id, 'dsh-session-notify-styles');
+
   await app.pushSse(doneEvent(1));
   const oldNote = app.calls.notes[0];
+  assert.equal(app.calls.audios.length, 1);
+  const audio = app.calls.audios[0];
+
   await app.dispose();
-  assert.equal(typeof oldNote.onclick, 'function', 'HMR leaves visible banner handlers navigable');
-  oldNote.onclick();
-  assert.deepEqual(app.calls.opens, ['s1']);
+  assert.equal(oldNote.closed, true, 'dispose must close active Notification instances');
+  assert.equal(audio.paused, true, 'dispose must pause active <audio> playback');
+  assert.equal(audio.src, '', 'dispose must clear <audio> src');
+  assert.equal(app.stylesById.has('dsh-session-notify-styles'), false, 'dispose must remove style tag');
+  assert.equal(app.plugin.internals.parseSseBlock, undefined, 'dead SSE parser must be removed');
+});
+
+test('sound catalog failure does not disable browser notifications and retries with bounded exponential backoff', async () => {
+  const app = await boot({
+    catalogFail: true,
+    captureTimers: true,
+    rows: { s1: row('s1', { displayTitle: 'Remote Turn' }) },
+  });
+  await app.pushSse(doneEvent(1));
+  assert.equal(app.calls.notes.length, 1, 'browser notifications must still deliver when /sounds fails');
+  assert.equal(app.calls.notes[0].title, 'Remote Turn · deepseek-harness');
+
+  const maxRetries = app.plugin.internals.MAX_CATALOG_RETRIES;
+  assert.equal(maxRetries, 5);
+  for (let i = 0; i < maxRetries + 2; i += 1) {
+    const pendingRetry = [...app.timers].find((t) => !t.cleared && t.ms !== 2500 && t.ms >= 1000);
+    if (!pendingRetry) break;
+    app.timers.delete(pendingRetry);
+    pendingRetry.fn();
+    await app.settle();
+  }
+  assert.equal(app.calls.soundFetches, 1 + maxRetries, 'must stop retrying after MAX_CATALOG_RETRIES');
+  assert.deepEqual(app.calls.retryDelays.filter((ms) => ms !== 2500), [2000, 4000, 8000, 16000, 32000]);
+  await app.dispose();
+});
+
+test('remote Web uses <audio> against /api/session-notify/sounds/<file> and non-macOS Desktop falls back to <audio>', async () => {
+  const webApp = await boot({
+    location: { protocol: 'https:', hostname: 'remote.example' },
+    rows: { s1: row('s1') },
+  });
+  await webApp.pushSse(doneEvent(1));
+  assert.equal(webApp.calls.plays.length, 0, 'remote Web must not trigger afplay on Host Mac');
+  assert.equal(webApp.calls.audios.length, 1);
+  assert.equal(webApp.calls.audios[0].src, '/api/session-notify/sounds/neon-bell.mp3');
+  assert.equal(webApp.calls.audios[0].volume, 0.5);
+  assert.equal(webApp.calls.audios[0].played, true);
+  await webApp.dispose();
+
+  const linuxApp = await boot({
+    playResult: { played: false, reason: 'unsupported-platform' },
+    rows: { s1: row('s1') },
+  });
+  await linuxApp.pushSse(doneEvent(1));
+  assert.equal(linuxApp.calls.plays.length, 1);
+  assert.equal(linuxApp.calls.audios.length, 1, 'non-macOS Desktop must fall back to <audio>');
+  assert.equal(linuxApp.calls.audios[0].src, '/api/session-notify/sounds/neon-bell.mp3');
+  await linuxApp.dispose();
 });
 
 test('a stale workspace service never blocks a newer live workspace from opening the chat', async () => {

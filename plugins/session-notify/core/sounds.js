@@ -24,12 +24,33 @@ export const BUILTIN_SOUNDS = Object.freeze([
 ]);
 
 const SOUND_BY_ID = new Map(BUILTIN_SOUNDS.map((sound) => [sound.id, sound]));
+const SOUND_BY_SLUG = new Map(BUILTIN_SOUNDS.map((sound) => [sound.id.replace(/^builtin:/, ''), sound]));
+const SOUND_BY_FILE = new Map(BUILTIN_SOUNDS.map((sound) => [sound.file, sound]));
 const SAFE_FILE_RE = /^[a-z0-9][a-z0-9_-]{0,80}\.(mp3|wav|m4a)$/;
+
+export function resolveBuiltinSoundEntry(rawId) {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+    return null;
+  }
+  return SOUND_BY_ID.get(trimmed) ?? SOUND_BY_SLUG.get(trimmed) ?? SOUND_BY_FILE.get(trimmed) ?? null;
+}
+
+export function soundAssetUrl(soundId) {
+  const entry = resolveBuiltinSoundEntry(soundId);
+  return entry ? `/api/session-notify/sounds/${entry.file}` : null;
+}
 
 export function soundCatalog() {
   return {
     defaultSound: DEFAULT_SOUND,
-    sounds: BUILTIN_SOUNDS.map(({ id, label, labelRu }) => ({ id, label, labelRu })),
+    sounds: BUILTIN_SOUNDS.map(({ id, file, label, labelRu }) => ({
+      id,
+      label,
+      labelRu,
+      url: `/api/session-notify/sounds/${file}`,
+    })),
   };
 }
 

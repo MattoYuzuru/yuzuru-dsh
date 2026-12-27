@@ -428,7 +428,8 @@ test('intake permissions deterministically block shell, MCP, external agents, an
     { kind: 'required-files', name: 'present', files: ['present.md'] },
   ], { cwd: dir, allowUnsandboxedShell: true, allowShell: false });
   assert.equal(skipped[0].skipped, true);
-  assert.equal(skipped[0].passed, true);
+  assert.equal(skipped[0].passed, false);
+  assert.equal(skipped[0].reason, 'shell-disabled');
   assert.equal(skipped[1].passed, true);
   await assert.rejects(readFile(marker, 'utf8'), { code: 'ENOENT' });
 

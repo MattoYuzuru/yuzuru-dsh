@@ -192,7 +192,7 @@ export class SchemaCache {
       dir,
       `.tmp-schemas-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`,
     )
-    const payload = JSON.stringify(this.toJSON(), null, 2)
+    const payload = JSON.stringify(this.toJSON())
     try {
       fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
       fs.renameSync(tmpPath, this.cachePath)
@@ -207,7 +207,7 @@ export class SchemaCache {
   /** Serialized async atomic write to disk (`.tmp` + rename, `0o600`). */
   save() {
     if (!this.cachePath) return Promise.resolve()
-    const payload = JSON.stringify(this.toJSON(), null, 2)
+    const payload = JSON.stringify(this.toJSON())
     const targetPath = this.cachePath
     const dir = path.dirname(targetPath)
 

@@ -1,4 +1,5 @@
 import { normalizeModelRoute, QUALITY_PRESETS } from '../domain/schemas.js';
+import { getOptionalService } from '../shared/cordis-utils.js';
 import {
   classifyTaskDomain,
   getModelBenchmarkProfile,
@@ -8,7 +9,7 @@ import {
   scoreModelForRole,
 } from './model-benchmarks.js';
 
-const EXTERNAL_CLI_DRIVERS = new Set(['acp', 'codex', 'claude-code', 'cli-exec']);
+const EXTERNAL_CLI_DRIVERS = new Set(['acp', 'codex', 'claude-code', 'cli-exec', 'cli']);
 
 const EFFORT_OUTPUT_DEFAULTS = Object.freeze({
   off: 16_384,
@@ -76,56 +77,55 @@ export function matchSupportedEffort(desiredEffort, efforts = [], defaultEffort 
   return defaultEffort && ids.includes(defaultEffort) ? defaultEffort : ids[0];
 }
 
-/** Inspect Cordis loader entries to enrich provider metadata (especially `@local/dsh-agent-hub` drivers and subagent-only providers). */
-function getSvc(ctx, key) {
-  return typeof ctx?.get === 'function' ? ctx.get(key) : ctx?.[key];
-}
-
-function discoverHubMetadata(ctx) {
+/** Read optional `ctx.localAgentHub` service (never snooping `ctx.loader.entries()`). */
+function discoverHubMetadata(ctx, hubService = null, hubSnapshot = null) {
   const byId = new Map();
   const subagentOnly = [];
-  const loader = getSvc(ctx, 'loader');
-  if (!loader || typeof loader.entries !== 'function') {
-    return { byId, subagentOnly };
+  const hub = hubService ?? getOptionalService(ctx, 'localAgentHub');
+  if (!hub) {
+    return { byId, subagentOnly, hubCatalog: null };
   }
   try {
-    for (const entry of loader.entries()) {
-      const opts = entry?.options;
-      if (!opts || opts.disabled) continue;
-      const pkgName = String(opts.name ?? '');
-      const cfg = opts.config;
-      if (!cfg || typeof cfg !== 'object') continue;
+    const rawProviders = hubSnapshot?.providers
+      ?? (typeof hub.listProviders === 'function' ? hub.listProviders() : []);
+    const hubCatalog = hubSnapshot?.catalog
+      ?? (typeof hub.getCatalog === 'function' ? hub.getCatalog() : null);
+    const providers = Array.isArray(rawProviders) ? rawProviders : [];
+    const catalogProviders = hubCatalog?.providers && typeof hubCatalog.providers === 'object'
+      ? hubCatalog.providers
+      : {};
 
-      if (pkgName === '@local/dsh-agent-hub' || opts.id === 'agent-hub') {
-        const providers = Array.isArray(cfg.providers) ? cfg.providers : [];
-        for (const p of providers) {
-          if (!p || typeof p !== 'object' || !p.id) continue;
-          const driver = String(p.driver ?? 'openai-compat');
-          const isExternalCli = EXTERNAL_CLI_DRIVERS.has(driver);
-          const meta = {
-            id: p.id,
-            name: p.displayName || p.id,
-            driver,
-            source: 'agent-hub',
-            enabled: p.enabled !== false,
-            isExternalCli,
-            transportKind: isExternalCli ? 'external-cli' : 'native-spawn',
-            roles: p.roles ?? { orchestrator: true, subagent: false },
-            subagentProviderName: p.subagentProviderName || `agent-hub:${p.id}`,
-            defaultModel: p.defaultModel || '',
-            roleHint: p.roleHint || '',
-          };
-          byId.set(p.id, meta);
-          if (meta.enabled && meta.roles?.subagent && !meta.roles?.orchestrator) {
-            subagentOnly.push(meta);
-          }
-        }
+    for (const p of providers) {
+      if (!p || typeof p !== 'object' || !p.id) continue;
+      const driver = String(p.kind ?? p.driver ?? 'openai-compat');
+      const isExternalCli = EXTERNAL_CLI_DRIVERS.has(driver);
+      const hubProvCat = catalogProviders[p.id];
+      const hubModels = Array.isArray(hubProvCat?.models) ? hubProvCat.models : [];
+      const supportsSubagent = Boolean(p.supportsSubagent ?? p.roles?.subagent);
+      const meta = {
+        id: p.id,
+        name: p.displayName || p.id,
+        driver,
+        source: 'agent-hub',
+        enabled: p.enabled !== false,
+        ready: p.ready !== false,
+        isExternalCli,
+        transportKind: isExternalCli ? 'external-cli' : 'native-spawn',
+        supportsSubagent,
+        subagentProviderName: p.subagentProviderName || `agent-hub:${p.id}`,
+        defaultModel: p.defaultModel || hubModels[0]?.id || '',
+        roleHint: p.roleHint || '',
+        hubModels,
+      };
+      byId.set(p.id, meta);
+      if (meta.enabled && supportsSubagent) {
+        subagentOnly.push(meta);
       }
     }
+    return { byId, subagentOnly, hubCatalog };
   } catch {
-    // Defensive: loader tree may be mocked or mid-reload.
+    return { byId: new Map(), subagentOnly: [], hubCatalog: null };
   }
-  return { byId, subagentOnly };
 }
 
 export function isQuotaHealthy(entry, quotaGuardPercent = 15, providerQuotaLimits = {}, modelId = null) {
@@ -170,14 +170,39 @@ export class ModelCatalogService {
   constructor(ctx) {
     this.ctx = ctx;
     this.quotaService = null;
+    this.agentHubService = null;
+    this._hubSnapshot = null;
+    this._hubUnsub = null;
   }
 
   setQuotaService(svc) {
     this.quotaService = svc ?? null;
   }
 
+  setAgentHubService(svc) {
+    if (this._hubUnsub) {
+      try { this._hubUnsub(); } catch {}
+      this._hubUnsub = null;
+    }
+    this.agentHubService = svc ?? null;
+    this._hubSnapshot = null;
+    if (svc && typeof svc.onChange === 'function') {
+      try {
+        this._hubUnsub = svc.onChange((snapshot) => {
+          this._hubSnapshot = snapshot ?? null;
+        });
+      } catch {
+        this._hubUnsub = null;
+      }
+    }
+  }
+
+  getAgentHubService() {
+    return this.agentHubService ?? getOptionalService(this.ctx, 'localAgentHub') ?? null;
+  }
+
   getQuotaService() {
-    return this.quotaService ?? getSvc(this.ctx, 'localModelQuota') ?? null;
+    return this.quotaService ?? getOptionalService(this.ctx, 'localModelQuota') ?? null;
   }
 
   readQuotaFor(providerId, modelId = null) {
@@ -192,7 +217,7 @@ export class ModelCatalogService {
 
   currentDefaultSelection() {
     try {
-      const dm = getSvc(this.ctx, 'agentDefaultModel');
+      const dm = getOptionalService(this.ctx, 'agentDefaultModel');
       const sel = dm?.currentSelection?.();
       if (sel?.provider && sel?.model) {
         return {
@@ -209,9 +234,10 @@ export class ModelCatalogService {
 
   /** Return complete structured catalog of all live providers, models, efforts, benchmarks, and external subagents. */
   async listCatalog({ benchmarkOverrides = {} } = {}) {
-    const llm = getSvc(this.ctx, 'llm');
-    const subagents = getSvc(this.ctx, 'subagents');
-    const { byId: hubMeta, subagentOnly } = discoverHubMetadata(this.ctx);
+    const llm = getOptionalService(this.ctx, 'llm');
+    const subagents = getOptionalService(this.ctx, 'subagents');
+    const hubSvc = this.getAgentHubService();
+    const { byId: hubMeta, subagentOnly } = discoverHubMetadata(this.ctx, hubSvc, this._hubSnapshot);
     const providers = [];
     const flatModels = [];
 
@@ -220,6 +246,7 @@ export class ModelCatalogService {
       const resolvedProviders = await Promise.all(registered.map(async (prov) => {
         const meta = hubMeta.get(prov.id);
         const transportKind = meta?.transportKind ?? 'native-spawn';
+        const hubModelsById = new Map((meta?.hubModels ?? []).filter(m => m?.id).map(m => [m.id, m]));
         let rawModels = [];
         try {
           rawModels = (await llm.listModels(prov.id)) ?? [];
@@ -233,12 +260,15 @@ export class ModelCatalogService {
 
         const models = validItems.map((item, idx) => {
           const info = modelInfos[idx] ?? null;
+          const hubItem = hubModelsById.get(item.id) ?? null;
           const efforts = Array.isArray(info?.reasoning?.efforts) && info.reasoning.efforts.length > 0
             ? info.reasoning.efforts.map(e => ({ id: e.id, name: e.name ?? e.id }))
             : (Array.isArray(item.reasoningEfforts)
               ? item.reasoningEfforts.map(id => ({ id: String(id), name: String(id) }))
-              : []);
-          const defaultEffort = info?.reasoning?.defaultEffort ?? item.defaultEffort ?? null;
+              : (Array.isArray(hubItem?.reasoningEfforts)
+                ? hubItem.reasoningEfforts.map(id => ({ id: String(id), name: String(id) }))
+                : []));
+          const defaultEffort = info?.reasoning?.defaultEffort ?? item.defaultEffort ?? hubItem?.defaultEffort ?? null;
           const quota = this.readQuotaFor(prov.id, item.id);
           const baseEntry = {
             provider: prov.id,
@@ -246,9 +276,9 @@ export class ModelCatalogService {
             driver: meta?.driver ?? 'native',
             transportKind,
             id: item.id,
-            name: item.name ?? item.id,
-            contextWindow: info?.contextWindow ?? item.contextWindow ?? null,
-            maxTokens: info?.maxTokens ?? item.maxTokens ?? null,
+            name: item.name ?? hubItem?.name ?? item.id,
+            contextWindow: info?.contextWindow ?? item.contextWindow ?? hubItem?.contextWindow ?? null,
+            maxTokens: info?.maxTokens ?? item.maxTokens ?? hubItem?.maxTokens ?? null,
             efforts,
             defaultEffort,
             quota,
@@ -287,27 +317,35 @@ export class ModelCatalogService {
         ? Boolean(subagents.getProvider(meta.subagentProviderName))
         : true;
       if (!available) continue;
-      const modelId = meta.defaultModel || 'default';
-      const baseEntry = {
-        provider: meta.subagentProviderName,
-        providerName: meta.name,
-        driver: meta.driver,
-        transportKind: 'external-subagent',
-        id: modelId,
-        name: `${meta.name} (Subagent)`,
-        contextWindow: null,
-        maxTokens: null,
-        efforts: [],
-        defaultEffort: null,
-        quota: this.readQuotaFor(meta.id, modelId),
-      };
-      const benchmarks = getModelBenchmarkProfile(baseEntry, benchmarkOverrides);
-      const entry = {
-        ...baseEntry,
-        benchmarks,
-        family: benchmarks.family,
-      };
-      flatModels.push(entry);
+      const sourceModels = meta.hubModels?.length > 0
+        ? meta.hubModels
+        : [{ id: meta.defaultModel || 'default', name: `${meta.name} (Subagent)` }];
+      const entries = sourceModels.map((hm) => {
+        const modelId = hm.id || meta.defaultModel || 'default';
+        const efforts = Array.isArray(hm.reasoningEfforts)
+          ? hm.reasoningEfforts.map(id => ({ id: String(id), name: String(id) }))
+          : [];
+        const baseEntry = {
+          provider: meta.subagentProviderName,
+          providerName: meta.name,
+          driver: meta.driver,
+          transportKind: 'external-subagent',
+          id: modelId,
+          name: hm.name || `${meta.name} (Subagent)`,
+          contextWindow: hm.contextWindow ?? null,
+          maxTokens: hm.maxTokens ?? null,
+          efforts,
+          defaultEffort: hm.defaultEffort ?? null,
+          quota: this.readQuotaFor(meta.id, modelId),
+        };
+        const benchmarks = getModelBenchmarkProfile(baseEntry, benchmarkOverrides);
+        return {
+          ...baseEntry,
+          benchmarks,
+          family: benchmarks.family,
+        };
+      });
+      for (const entry of entries) flatModels.push(entry);
       providers.push({
         id: meta.subagentProviderName,
         name: meta.name,
@@ -316,7 +354,7 @@ export class ModelCatalogService {
         transportKind: 'external-subagent',
         roleHint: meta.roleHint,
         quota: this.readQuotaFor(meta.id, null),
-        models: [entry],
+        models: entries,
       });
     }
 

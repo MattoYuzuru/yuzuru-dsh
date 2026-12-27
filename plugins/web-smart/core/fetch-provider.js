@@ -33,7 +33,7 @@ import {
 } from "./html-cleaner.js";
 import { defaultDnsLookup } from "./http-transport.js";
 import { extractPdfText } from "./pdf-extractor.js";
-import { createSafeFetchSession } from "./safe-http.js";
+import { SafeFetchSessionPool } from "./safe-http.js";
 
 export const SMART_FETCH_PROVIDER_ID = "smart-fetch";
 
@@ -310,6 +310,12 @@ export class SmartFetchProvider {
 		this.dnsLookup = this._hasCustomDnsLookup ? dnsLookup : defaultDnsLookup;
 		this.pdfExtractor = pdfExtractor;
 		this.logger = getSafeLogger(ctx, logger);
+		this._sessionPool = this._usesDefaultFetch || this._hasCustomDnsLookup
+			? new SafeFetchSessionPool({
+				dnsLookup: this.dnsLookup,
+				allowLocalhost: this.config.fetch.allowLocalhost === true
+			})
+			: null;
 	}
 
 	async _getSession() {
@@ -321,10 +327,17 @@ export class SmartFetchProvider {
 				close: async () => {}
 			};
 		}
-		return await createSafeFetchSession({
-			dnsLookup: this.dnsLookup,
-			allowLocalhost: this.config.fetch.allowLocalhost === true
-		});
+		if (!this._sessionPool) {
+			this._sessionPool = new SafeFetchSessionPool({
+				dnsLookup: this.dnsLookup,
+				allowLocalhost: this.config.fetch.allowLocalhost === true
+			});
+		}
+		return await this._sessionPool.acquire();
+	}
+
+	async dispose() {
+		await this._sessionPool?.dispose();
 	}
 
 	async _assertDnsSafe(urlObj, errorCode, session = null) {
@@ -357,6 +370,9 @@ export class SmartFetchProvider {
 
 	updateConfig(nextConfig) {
 		this.config = normalizeConfig(nextConfig);
+		this._sessionPool?.updateOptions({
+			allowLocalhost: this.config.fetch.allowLocalhost === true
+		});
 	}
 
 	available() {

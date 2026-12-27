@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import vm from 'node:vm';
-import { createDefinition, Config as NativeConfig, StateSchema, CostViewSchema, PROJECTION_KEY } from './index.js';
+import { apply as applyPlugin, createDefinition, createModelPricingService, Config as NativeConfig, StateSchema, CostViewSchema, PROJECTION_KEY } from './index.js';
 import { createPricing, Config } from './pricing.js';
 
 const usage = (input, output, read = 0, write = 0) => ({ inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: write });
@@ -191,9 +191,17 @@ test('pi-ai 1.3.0 catalog updates and principled subscription-equivalent / refer
     ['zai', 'glm-5.3-flash', 'catalog', null],
     ['antigravity', 'claude-opus-5-5', 'subscription-equivalent', 'anthropic/claude-opus-5-5'],
     ['antigravity', 'claude-sonnet-5-5', 'subscription-equivalent', 'anthropic/claude-sonnet-5-5'],
-    ['antigravity', 'gemini-4-neon', 'subscription-equivalent', 'google/gemini-4-argon'],
+    ['antigravity', 'gemini-4-neon', 'subscription-equivalent', 'google/gemini-4-neon'],
     ['antigravity', 'gemini-pro-orchestrator-neon', 'subscription-equivalent', 'google/gemini-4-argon'],
     ['antigravity', 'gemini-pro-orchestrator', 'subscription-equivalent', 'google/gemini-4-argon'],
+    ['google', 'gemini-4-carbon', 'catalog', null],
+    ['google', 'gemini-4-neon', 'catalog', null],
+    ['google', 'gemini-4-hydrogen', 'catalog', null],
+    ['deepseek', 'deepseek-v4.1-flash', 'catalog', null],
+    ['deepseek-official', 'deepseek-v4.1-flash', 'catalog-reference', 'deepseek/deepseek-v4.1-flash'],
+    ['venice', 'venice-uncensored', 'catalog', null],
+    ['venice', 'llama-3.3-70b', 'catalog', null],
+    ['qwen-token-plan-individual', 'auto', 'subscription-equivalent', 'opencode/qwen3.8-max'],
     ['qwen-token-plan-individual', 'qwen4-max', 'subscription-equivalent', 'opencode/qwen3.8-max'],
     ['qwen-token-plan-individual', 'qwen3.8-max', 'subscription-equivalent', 'opencode/qwen3.8-max'],
     ['qwen-token-plan-individual', 'qwen3.8-flash', 'subscription-equivalent', 'opencode/qwen3.8-flash'],
@@ -313,4 +321,76 @@ test('local bundle manifest exports real runtime/display resources', () => {
   const client = readFileSync(new URL('client.js', root), 'utf8');
   assert.ok(!client.includes("require('@deepseek-ai/"));
   assert.ok(client.includes("id: 'session-cost', order: 2"));
+  assert.ok(client.includes("id: 'session-cost-popover', order: 52"));
+});
+
+test('generic qwen-token-plan* fallback respects disabled overrides and ctx.modelPricing exposes resolve/priceUsage', () => {
+  const pricing = createPricing({
+    prices: [{ provider: 'qwen-token-plan-custom', model: 'qwen4-max', enabled: false }],
+  });
+  assert.ok(pricing.resolve('qwen-token-plan-plus', 'qwen4-max'));
+  assert.ok(pricing.resolve('qwen-token-plan-plus', 'auto'));
+  assert.equal(pricing.resolve('qwen-token-plan-custom', 'qwen4-max'), undefined);
+
+  const cleanups = [];
+  let registeredDef = null;
+  const mockCtx = {
+    sessionProjections: { register(def) { registeredDef = def; } },
+    effect(fn) { const d = fn(); if (typeof d === 'function') cleanups.push(d); },
+  };
+  applyPlugin(mockCtx, {});
+  assert.ok(registeredDef);
+  assert.ok(mockCtx.modelPricing);
+
+  const resolvedDirect = mockCtx.modelPricing.resolve('gpt-6.3-astra', 'openai');
+  assert.equal(resolvedDirect.matched, true);
+  assert.equal(resolvedDirect.key, 'openai/gpt-6.3-astra');
+  assert.equal(resolvedDirect.inputPerM, 8);
+  assert.equal(resolvedDirect.outputPerM, 40);
+  assert.equal(resolvedDirect.cachedInputPerM, 0.4);
+  assert.equal(resolvedDirect.currency, 'USD');
+
+  const resolvedByModel = mockCtx.modelPricing.resolve('gemini-4-carbon');
+  assert.equal(resolvedByModel.matched, true);
+  assert.equal(resolvedByModel.key, 'google/gemini-4-carbon');
+
+  assert.equal(mockCtx.modelPricing.resolve('nonexistent-model', 'unknown-provider'), null);
+  assert.equal(mockCtx.modelPricing.priceUsage(null), null);
+  assert.equal(mockCtx.modelPricing.priceUsage({ model: 'nonexistent-model', inputTokens: 100 }), null);
+
+  const gemPriced = mockCtx.modelPricing.priceUsage({
+    provider: 'google',
+    model: 'gemini-4-neon',
+    inputTokens: 500_000,
+    outputTokens: 100_000,
+    cachedInputTokens: 1_000_000,
+    reasoningTokens: 50_000,
+  });
+  assert.equal(gemPriced.matched, true);
+  assert.equal(gemPriced.matchedModel, 'google/gemini-4-neon');
+  close(gemPriced.inputUsd, 1.0);
+  close(gemPriced.outputUsd, 1.0);
+  close(gemPriced.cachedUsd, 0.1);
+  close(gemPriced.reasoningUsd, 0.5);
+  close(gemPriced.cacheSavingsUsd, 1.9);
+  close(gemPriced.totalUsd, 2.6);
+
+  // Tiered pricing + Codex double-count prevention via ctx.modelPricing.priceUsage
+  const tieredPriced = mockCtx.modelPricing.priceUsage({
+    provider: 'openai',
+    model: 'gpt-6.3-astra',
+    inputTokens: 300_000,
+    outputTokens: 100_000,
+    reasoningTokens: 40_000,
+  });
+  close(tieredPriced.inputUsd, 4.8);
+  close(tieredPriced.outputUsd, 6.0);
+  assert.equal(tieredPriced.reasoningUsd, 0);
+  close(tieredPriced.totalUsd, 10.8);
+
+  const svc = createModelPricingService(pricing);
+  assert.equal(svc.resolve('venice-uncensored', 'venice').inputPerM, 0.2);
+
+  for (const fn of cleanups) fn?.();
+  assert.equal(mockCtx.modelPricing, undefined);
 });

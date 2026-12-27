@@ -100,7 +100,7 @@ async function reqJson(route, method, path, body = null) {
 
 test('Host runtime: HTTP API, Remote event subscription, Composer arming, /factory commands, Review -> Edit -> Approve -> Save Blueprint', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-host-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const ctx = createMockHostContext();
 
   const runtime = await createAgentFactoryRuntime(ctx, {}, {
@@ -246,7 +246,7 @@ test('Host runtime: HTTP API, Remote event subscription, Composer arming, /facto
 
 test('RunParentAnchor & resolveWorkspaceCwd prevent null parent crashes under strict DSH agents.get(parent.id) === parent check', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-parent-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const explicitDir = join(dir, 'explicit');
   const headerDir = join(dir, 'header');
@@ -452,7 +452,7 @@ test('RunParentAnchor & resolveWorkspaceCwd prevent null parent crashes under st
 
 test('Async non-blocking planning streams plan:progress, decouples from HTTP abort, supports stop during planning, and records fallback metadata', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-async-plan-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const ctx = createMockHostContext();
 
   let quotaRefreshCalls = 0;
@@ -773,20 +773,13 @@ test('Restart run (retry_failed & from_scratch), kill_respawn on blocked runs, l
 test('P0/P1/P2 regressions: DomainFactoryRepository partial saveSettings, early approval race, swapNodeRoute effort & transport, updateLimits validation, planner cost + retry telemetry, routeOverride, state fallback', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-p012-'));
   const ctx = createMockHostContext();
-  // Configure loader so `codex` is discovered as external-cli while `zai-54` is native-spawn!
-  ctx.loader = {
-    entries: () => [
-      {
-        options: {
-          name: '@local/dsh-agent-hub',
-          config: {
-            providers: [
-              { id: 'codex', displayName: 'OpenAI Codex', driver: 'codex', enabled: true },
-            ],
-          },
-        },
-      },
+  // Configure localAgentHub so `codex` is discovered as external-cli while `zai-54` is native-spawn!
+  ctx.localAgentHub = {
+    listProviders: () => [
+      { id: 'codex', displayName: 'OpenAI Codex', kind: 'codex', enabled: true, ready: true, modelCount: 1, supportsSubagent: false },
     ],
+    getCatalog: () => ({ updatedAt: Date.now(), providers: { codex: { models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }] } } }),
+    onChange: () => () => {},
   };
 
   let runtime = null;
@@ -984,7 +977,7 @@ test('P0/P1/P2 regressions: DomainFactoryRepository partial saveSettings, early 
 
 test('V3 IntakeEngine HTTP flow (start -> reply -> finalize), environment probe, ambitionMode, and /factory ambition', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-intake-v3-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const ctx = createMockHostContext();
   ctx.tools.getAll = () => ['telegram_get_messages', 'web_smart', 'bash', 'read_file', 'write_file'].map(name => ({ name }));
 
@@ -1099,7 +1092,7 @@ test('V3 IntakeEngine HTTP flow (start -> reply -> finalize), environment probe,
 
 test('V3 Artifacts HTTP endpoints (/artifacts & /artifact-content), traversal rejection, enriched recentRuns, NarratorService direct LLM + MEMORY.md + UTF-8 rename, and Planner native retry', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-v3-narrator-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const ctx = createMockHostContext();
 
   // Wire DSH-exact direct LLM prepareCall -> stream + live sessionTitle & cold sessionController rename!
@@ -1127,27 +1120,22 @@ test('V3 Artifacts HTTP endpoints (/artifacts & /artifact-content), traversal re
   };
 
   // Multi-provider catalog including native flagship qwen4-max + qwen3.8-flash narrator + external-cli codex
-  ctx.loader = {
-    entries: () => [{
-      options: {
-        name: '@local/dsh-agent-hub',
-        config: {
-          providers: [
-            { id: 'codex', displayName: 'Codex CLI', driver: 'codex', enabled: true },
-          ],
-        },
-      },
-    }],
+  ctx.localAgentHub = {
+    listProviders: () => [
+      { id: 'codex', displayName: 'Codex CLI', kind: 'codex', enabled: true, ready: true, modelCount: 1, supportsSubagent: false },
+    ],
+    getCatalog: () => ({ updatedAt: Date.now(), providers: { codex: { models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }] } } }),
+    onChange: () => () => {},
   };
   ctx.llm = {
     listProviders: () => [
       { id: 'codex', name: 'OpenAI Codex' },
-      { id: 'qwen-token-plan-individual', name: 'Qwen Token Plan' },
+      { id: 'qwen-token-plan', name: 'Qwen Token Plan' },
       { id: 'deepseek-official', name: 'DeepSeek' },
     ],
     listModels: async (id) => {
       if (id === 'codex') return [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }];
-      if (id === 'qwen-token-plan-individual') {
+      if (id === 'qwen-token-plan') {
         return [
           { id: 'qwen4-max', name: 'Qwen 4 Max' },
           { id: 'qwen3.8-flash', name: 'Qwen 3.8 Flash' },
@@ -1254,10 +1242,10 @@ test('V3 Artifacts HTTP endpoints (/artifacts & /artifact-content), traversal re
   });
   t.after(() => runtime.dispose());
 
-  // Check narrator route auto-selection prefers qwen-token-plan-individual/qwen3.8-flash!
+  // Check narrator route auto-selection prefers qwen-token-plan/qwen3.8-flash!
   const catalog = await runtime.catalogService.listCatalog();
   const narratorRoute = runtime.narratorService.resolveNarratorRoute(catalog, {});
-  assert.deepEqual(narratorRoute, { provider: 'qwen-token-plan-individual', model: 'qwen3.8-flash' });
+  assert.deepEqual(narratorRoute, { provider: 'qwen-token-plan', model: 'qwen3.8-flash' });
 
   // Also test cold-session fallback when session is not live in ctx.sessions
   const coldRename = await runtime.narratorService.renameSessionForRun({
@@ -1344,7 +1332,7 @@ test('V3 Artifacts HTTP endpoints (/artifacts & /artifact-content), traversal re
 
 test('V5.0 Adaptive Pre-Flight (full prompt, mcp__* probe, ready fast-track), Narrator artifact truth, and refresh_quotas HTTP endpoint', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'af-v5-http-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const ctx = createMockHostContext();
 
   // Register double-underscore DSH MCP tools + shell + read/write
@@ -1466,4 +1454,134 @@ test('Factory event transport detaches JSON fields and invalidates malformed fra
   bus.publish('run:updated', { run });
   assert.ok(frames[2].payload.run.graph, 'the next update must include the complete graph');
   off();
+});
+
+test('activeControllers is retired synchronously on terminal transition before background drain finishes, and kill_respawn_node waits cleanly on draining run', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-term-race-'));
+  const ctx = createMockHostContext();
+  ctx.agents = { get: id => (id === 'sess-term-race' ? { id } : undefined) };
+  const activeJobs = new Set();
+  ctx.jobs = {
+    start(spec) {
+      const id = `job-${spec.owner}-${activeJobs.size}`;
+      const handle = spec.run({});
+      activeJobs.add(id);
+      void Promise.resolve(handle.done).finally(() => activeJobs.delete(id));
+      return id;
+    },
+    async wait() {},
+  };
+
+  let runtime = null;
+  t.after(async () => {
+    await runtime?.dispose?.();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  let shouldBlockWorker = true;
+  let workerAttempts = 0;
+  const customInvoke = async ({ role, label, cwd, prompt }) => {
+    const digest = /Snapshot digest to echo EXACTLY in your verdict: ([a-f0-9]{64})/.exec(prompt)?.[1] ?? 'none';
+    if (role === 'orchestrator' && label.includes('Intervene')) {
+      return {
+        ok: true,
+        structured: { action: 'graceful_stop', rationale: 'Blocked', lesson: 'Fix', targetNodeIds: ['worker'] },
+      };
+    }
+    if (role === 'orchestrator') {
+      return {
+        ok: true,
+        structured: {
+          title: 'Terminal Race Factory',
+          summary: 'Scout -> Worker',
+          workspaceKind: 'artifact',
+          rationale: 'Verify terminal activeControllers retirement',
+          nodes: [
+            { id: 'orchestrator', title: 'Orchestrator', role: 'orchestrator', objective: 'Plan', acceptanceCriteria: [], dependsOn: [], isolation: 'none', ralphEnabled: false },
+            { id: 'scout', title: 'Scout', role: 'scout', objective: 'Scout', acceptanceCriteria: ['ok'], dependsOn: ['orchestrator'], isolation: 'none', ralphEnabled: false },
+            { id: 'worker', title: 'Worker', role: 'synthesizer', objective: 'Produce artifact', acceptanceCriteria: ['ok'], dependsOn: ['scout'], isolation: 'artifact-subdir', ralphEnabled: true, ralphMaxRounds: 2 },
+          ],
+        },
+      };
+    }
+    if (role === 'scout') {
+      return { ok: true, structured: { status: 'complete', summary: 'Scout ok', deliverable: 'ok', artifacts: [], blockerReason: '' } };
+    }
+    if (role === 'synthesizer') {
+      workerAttempts++;
+      if (shouldBlockWorker) {
+        return { ok: true, structured: { status: 'blocked', summary: 'Needs fix', keyOutputs: [], blockerReason: 'Blocked once' } };
+      }
+      await writeFile(join(cwd, 'out.md'), `ok-${workerAttempts}\n`);
+      return { ok: true, structured: { status: 'complete', summary: 'Done', keyOutputs: ['out.md'], blockerReason: '' } };
+    }
+    if (role === 'critic') {
+      return { ok: true, structured: { digest, verdict: 'pass', summary: 'Pass', findings: [] } };
+    }
+    throw new Error(`Unexpected role ${role}`);
+  };
+
+  runtime = await createAgentFactoryRuntime(ctx, {}, { customInvoke });
+  const narrationStarted = Promise.withResolvers();
+  const releaseNarration = Promise.withResolvers();
+  let heldFirst = false;
+  const origSummarize = runtime.narratorService.summarizeNode.bind(runtime.narratorService);
+  runtime.narratorService.summarizeNode = async (...args) => {
+    if (!heldFirst) {
+      heldFirst = true;
+      narrationStarted.resolve();
+      await releaseNarration.promise;
+    }
+    return await origSummarize(...args);
+  };
+
+  const created = await reqJson(ctx.routes.get(API_ROUTES.RUNS), 'POST', API_ROUTES.RUNS, {
+    action: 'create',
+    sessionId: 'sess-term-race',
+    cwd: dir,
+    objective: 'Verify activeControllers cleanup during drain',
+    approvalMode: 'auto',
+  });
+  const runId = created.data.run.id;
+  await narrationStarted.promise;
+
+  // Wait until getRun(runId) first reports 'blocked' while background narration is still held open.
+  let blockedSnapshot = null;
+  for (let i = 0; i < 80; i++) {
+    const cur = runtime.service.getRun(runId);
+    if (cur?.status === 'blocked') {
+      blockedSnapshot = cur;
+      break;
+    }
+    await new Promise(r => setTimeout(r, 15));
+  }
+  assert.ok(blockedSnapshot, 'Run should reach blocked status while background drain is still pending');
+  assert.equal(runtime.service.activeControllers.has(runId), false, 'activeControllers must already be cleared the instant blocked is observed');
+  assert.equal(runtime.service.activePromises.has(runId), true, 'activePromises must remain tracked while background tasks drain');
+
+  // Calling kill_respawn_node while the terminal controller is still draining must wait cleanly and recover.
+  shouldBlockWorker = false;
+  const respawnReq = reqJson(ctx.routes.get(API_ROUTES.RUNS), 'POST', API_ROUTES.RUNS, {
+    action: 'kill_respawn_node',
+    runId,
+    nodeId: 'worker',
+    hint: 'Fixed now',
+  });
+  await new Promise(r => setTimeout(r, 30));
+  releaseNarration.resolve();
+
+  const krRes = await respawnReq;
+  assert.equal(krRes.status, 200, `kill_respawn_node should succeed cleanly while draining: ${JSON.stringify(krRes.data)}`);
+
+  let completedSnapshot = null;
+  for (let i = 0; i < 80; i++) {
+    const cur = runtime.service.getRun(runId);
+    if (cur?.status === 'completed') {
+      completedSnapshot = cur;
+      break;
+    }
+    await new Promise(r => setTimeout(r, 20));
+  }
+  assert.ok(completedSnapshot, 'Run should complete after kill_respawn_node recovery');
+  assert.equal(workerAttempts, 2);
 });

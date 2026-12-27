@@ -85,6 +85,140 @@ function nonNegative(value, max, label) {
   return value;
 }
 
+function scanSvgTokens(source) {
+  const tokens = []
+  let i = 0
+  while (i < source.length) {
+    const lt = source.indexOf('<', i)
+    if (lt < 0) break
+    check(!/^(?:<!|<\?)/.test(source.slice(lt, lt + 2)), 'В SVG нельзя использовать DOCTYPE, сущности и инструкции.')
+    let pos = lt + 1
+    let closing = false
+    if (source[pos] === '/') {
+      closing = true
+      pos++
+    }
+    while (pos < source.length && /\s/.test(source[pos])) pos++
+    const tagMatch = /^[A-Za-z][A-Za-z0-9:-]*/.exec(source.slice(pos))
+    check(Boolean(tagMatch), 'В SVG обнаружен некорректный тег.')
+    const tag = tagMatch[0]
+    pos += tag.length
+    const attrs = []
+    let selfClosing = false
+    let quote = null
+    while (pos < source.length) {
+      while (!quote && pos < source.length && /\s/.test(source[pos])) pos++
+      check(pos < source.length, 'В SVG обнаружен незакрытый тег.')
+      const ch = source[pos]
+      if (!quote && ch === '>') {
+        pos++
+        break
+      }
+      if (!quote && ch === '/' && source[pos + 1] === '>') {
+        selfClosing = true
+        pos += 2
+        break
+      }
+      if (!quote && ch === '<') {
+        check(false, 'В SVG обнаружен некорректный символ < внутри тега.')
+      }
+      check(!closing, 'В закрывающем теге SVG не должно быть атрибутов.')
+      const nameMatch = /^[A-Za-z_:][A-Za-z0-9_:.-]*/.exec(source.slice(pos))
+      check(Boolean(nameMatch), 'В SVG обнаружен недопустимый атрибут.')
+      const attrName = nameMatch[0]
+      pos += attrName.length
+      while (pos < source.length && /\s/.test(source[pos])) pos++
+      check(source[pos] === '=', 'Заключайте значения атрибутов SVG в кавычки.')
+      pos++
+      while (pos < source.length && /\s/.test(source[pos])) pos++
+      const q = source[pos]
+      check(q === '"' || q === "'", 'Заключайте значения атрибутов SVG в кавычки.')
+      quote = q
+      pos++
+      const valStart = pos
+      while (pos < source.length && source[pos] !== quote) pos++
+      check(pos < source.length, 'В SVG обнаружено незакрытое значение атрибута.')
+      const attrVal = source.slice(valStart, pos)
+      pos++
+      quote = null
+      attrs.push({ name: attrName, value: attrVal, quote: q })
+    }
+    tokens.push({ tag, closing, selfClosing, attrs, start: lt, end: pos })
+    i = pos
+  }
+  return tokens
+}
+
+function validateSvgAttr(name, value, isRoot) {
+  check(!/^on[a-z]+$/i.test(name), 'В SVG нельзя использовать обработчики событий.')
+  check(SVG_ATTRS.has(name), `Атрибут SVG ${name} недоступен.`)
+  check(value.length <= 600 && !UNSAFE.test(value), `Недопустимое значение SVG ${name}.`)
+  if (name === 'xmlns') {
+    check(value === SVG_NS, 'У SVG должен быть стандартный xmlns.')
+  } else {
+    check(!/[\\]/.test(value) && !value.includes('//'), `CSS-экранирование и протокол-относительные ссылки в SVG ${name} недоступны.`)
+    check(!/(?:javascript|vbscript|file|data|https?):/i.test(value), `Внешние ссылки в SVG ${name} недоступны.`)
+    for (const url of value.matchAll(/url\(([^)]*)\)/gi)) {
+      check(/^\s*['"]?#[A-Za-z_][\w-]*['"]?\s*$/.test(url[1]), 'В SVG допустимы только внутренние ссылки url(#id).')
+    }
+  }
+  if (isRoot && name === 'viewBox') {
+    const box = value.trim().split(/[,\s]+/).map(Number)
+    check(box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0
+      && box[2] <= 4000 && box[3] <= 4000, 'SVG: нужен viewBox с положительной шириной и высотой до 4000.')
+  }
+  if (isRoot && (name === 'width' || name === 'height')) {
+    const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim())
+    const number = match ? Number(match[1]) : NaN
+    check(Number.isFinite(number) && number > 0 && number <= 4000, `SVG: недопустимый ${name}.`)
+  }
+}
+
+export function sanitizeSvgAttributes(input) {
+  if (typeof input !== 'string') return null
+  const source = input.trim()
+  if (source.length < 20 || source.length > MAX_SVG_CHARS) return null
+  let tokens
+  try {
+    tokens = scanSvgTokens(source)
+  } catch {
+    return null
+  }
+  let out = ''
+  let last = 0
+  let changed = false
+  let openingIndex = 0
+  for (const token of tokens) {
+    out += source.slice(last, token.start)
+    if (!SVG_TAGS.has(token.tag)) return null
+    if (token.closing) {
+      out += `</${token.tag}>`
+    } else {
+      openingIndex++
+      const isRoot = openingIndex === 1 && token.tag === 'svg'
+      const kept = []
+      for (const attr of token.attrs) {
+        try {
+          validateSvgAttr(attr.name, attr.value, isRoot)
+          kept.push(`${attr.name}=${attr.quote}${attr.value}${attr.quote}`)
+        } catch {
+          changed = true
+        }
+      }
+      const attrStr = kept.length ? ` ${kept.join(' ')}` : ''
+      out += `<${token.tag}${attrStr}${token.selfClosing ? '/>' : '>'}`
+    }
+    last = token.end
+  }
+  out += source.slice(last)
+  try {
+    validateSvgSource(out)
+    return { svg: out, changed }
+  } catch {
+    return null
+  }
+}
+
 function validateSvgSource(input) {
   check(typeof input === 'string', 'SVG должен быть строкой.');
   const source = input.trim();
@@ -92,53 +226,25 @@ function validateSvgSource(input) {
     `SVG должен быть короче ${MAX_SVG_CHARS} знаков.`);
   check(/^<svg(?:\s|>)/i.test(source), 'SVG должен начинаться с тега <svg>.');
   check(!/<!|<\?/i.test(source), 'В SVG нельзя использовать DOCTYPE, сущности и инструкции.');
-  const tags = [...source.matchAll(/<\/?\s*([A-Za-z][A-Za-z0-9:-]*)([^<>]*)>/g)];
-  const opening = tags.filter(match => !match[0].startsWith('</'));
+  const tokens = scanSvgTokens(source);
+  const opening = tokens.filter(token => !token.closing);
   check(opening.length >= 2 && opening.length <= 320, 'SVG: не более 320 элементов.');
   let root = false;
   let seesViewBox = false;
   let width = false;
   let height = false;
   let openingIndex = 0;
-  for (const token of tags) {
-    const tag = token[1];
-    const closing = token[0].startsWith('</');
-    check(SVG_TAGS.has(tag), `Элемент SVG <${tag}> недоступен.`);
-    if (closing) continue;
+  for (const token of tokens) {
+    check(SVG_TAGS.has(token.tag), `Элемент SVG <${token.tag}> недоступен.`);
+    if (token.closing) continue;
     openingIndex++;
-    const isRoot = openingIndex === 1 && tag === 'svg';
-    const body = token[2] ?? '';
-    const bare = body.replace(/"(?:[^"]*)"|'[^']*'/g, '""');
-    check(!/\son[a-z]+\s*=/i.test(bare), 'В SVG нельзя использовать обработчики событий.');
-    check(!/=\s*(?!["'])[^\s>]/i.test(bare), 'Заключайте значения атрибутов SVG в кавычки.');
+    const isRoot = openingIndex === 1 && token.tag === 'svg';
     if (isRoot) root = true;
-    for (const attr of body.matchAll(/([A-Za-z_:][A-Za-z0-9_:.-]*)\s*=\s*("([^"]*)"|'([^']*)')/g)) {
-      const name = attr[1];
-      const value = attr[3] ?? attr[4] ?? '';
-      check(SVG_ATTRS.has(name), `Атрибут SVG ${name} недоступен.`);
-      check(value.length <= 600 && !UNSAFE.test(value), `Недопустимое значение SVG ${name}.`);
-      if (name === 'xmlns') {
-        check(value === SVG_NS, 'У SVG должен быть стандартный xmlns.');
-      } else {
-        check(!/[\\]/.test(value) && !value.includes('//'), `CSS-экранирование и протокол-относительные ссылки в SVG ${name} недоступны.`);
-        check(!/(?:javascript|vbscript|file|data|https?):/i.test(value), `Внешние ссылки в SVG ${name} недоступны.`);
-        for (const url of value.matchAll(/url\(([^)]*)\)/gi)) {
-          check(/^\s*['"]?#[A-Za-z_][\w-]*['"]?\s*$/.test(url[1]), 'В SVG допустимы только внутренние ссылки url(#id).');
-        }
-      }
-      if (isRoot && name === 'viewBox') {
-        seesViewBox = true;
-        const box = value.trim().split(/[,\s]+/).map(Number);
-        check(box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0
-          && box[2] <= 4000 && box[3] <= 4000, 'SVG: нужен viewBox с положительной шириной и высотой до 4000.');
-      }
-      if (isRoot && (name === 'width' || name === 'height')) {
-        const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim());
-        const number = match ? Number(match[1]) : NaN;
-        check(Number.isFinite(number) && number > 0 && number <= 4000, `SVG: недопустимый ${name}.`);
-        if (name === 'width') width = true;
-        else height = true;
-      }
+    for (const { name, value } of token.attrs) {
+      validateSvgAttr(name, value, isRoot);
+      if (isRoot && name === 'viewBox') seesViewBox = true;
+      if (isRoot && name === 'width') width = true;
+      if (isRoot && name === 'height') height = true;
     }
   }
   check(root, 'В SVG нужен корневой тег <svg>.');
@@ -152,7 +258,7 @@ function validateBlocks(value, depth, budget, min = 0, max = 64) {
   return value;
 }
 
-function validateBlock(block, depth, budget) {
+export function validateBlock(block, depth = 0, budget = { count: 0 }) {
   check(record(block) && typeof block.type === 'string', 'Блок визуализации должен содержать type.');
   check(depth <= MAX_DEPTH, 'Слишком глубокая вложенность блоков.');
   check(++budget.count <= MAX_BLOCKS, 'Слишком много блоков визуализации.');
@@ -281,10 +387,10 @@ function validateBlock(block, depth, budget) {
       optionalText(block.title, 200, 'Заголовок чек-листа');
       list(block.items, 1, 16, 'Пункты чек-листа');
       for (const item of block.items) {
-        if (typeof item === 'string') text(item, 240, 'Пункт чек-листа');
+        if (typeof item === 'string') text(item, 600, 'Пункт чек-листа');
         else {
           check(record(item), 'Пункт чек-листа должен быть строкой или объектом.');
-          text(item.text, 240, 'Пункт чек-листа');
+          text(item.text, 600, 'Пункт чек-листа');
           if (item.done !== undefined) check(typeof item.done === 'boolean', 'done должен быть true или false.');
         }
       }
@@ -457,8 +563,9 @@ const STYLES = `
 .vg-quote-by { display: block; margin-top: 6px; color: var(--vg-muted); font-size: 12px; }
 .vg-checklist { display: flex; flex-direction: column; gap: 9px; }
 .vg-checklist-title, .vg-vote-title { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 650; }
-.vg-check { display: flex; align-items: flex-start; gap: 9px; line-height: 1.45; cursor: pointer; }
+.vg-check { display: flex; align-items: flex-start; gap: 9px; line-height: 1.45; cursor: pointer; min-width: 0; }
 .vg-check input { width: 16px; height: 16px; margin: 2px 0 0; flex: 0 0 auto; accent-color: var(--tone-fill); }
+.vg-check span { min-width: 0; overflow-wrap: anywhere; }
 .vg-check input:checked + span { color: var(--vg-muted); text-decoration: line-through; text-decoration-thickness: 1px; }
 .vg-vote { display: flex; flex-direction: column; gap: 13px; }
 .vg-vote-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
@@ -1024,7 +1131,7 @@ function scalarValue(value) {
 }
 
 export function mountVisual(root, value, ctx = {}) {
-  validateVisual(value);
+  if (!ctx.prevalidated) validateVisual(value);
   const doc = root.ownerDocument;
   const view = doc.defaultView;
   const urls = [];

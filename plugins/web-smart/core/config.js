@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -386,9 +387,182 @@ function stripUndefinedDeep(value) {
  * Produce a clean, undefined-free plain object suitable for `ctx.configEditor.edit`
  * YAML round-trips and `runtime-config.json` persistence.
  *
+ * When `omitMachineDefaults` is enabled (for `cordis.patch.yml` persistence),
+ * machine-specific defaults like `cache.persistDir` and `fetch.userAgent` are
+ * omitted unless explicitly overridden (`keepPersistDir` / `keepUserAgent`).
+ *
  * @param {Record<string, unknown>} config
+ * @param {{ omitMachineDefaults?: boolean, keepPersistDir?: boolean, keepUserAgent?: boolean }} [options={}]
  */
-export function serializeConfigForPatch(config) {
+export function serializeConfigForPatch(
+  config,
+  { omitMachineDefaults = false, keepPersistDir = false, keepUserAgent = false } = {},
+) {
   const normalized = normalizeConfig(config);
-  return stripUndefinedDeep(normalized);
+  const out = stripUndefinedDeep(normalized);
+  if (omitMachineDefaults) {
+    if (!keepPersistDir && out.cache && typeof out.cache === 'object') {
+      delete out.cache.persistDir;
+    }
+    if (!keepUserAgent && out.fetch && typeof out.fetch === 'object') {
+      delete out.fetch.userAgent;
+    }
+  }
+  return out;
+}
+
+const DEFAULT_RELOAD_THROTTLE_MS = 500;
+
+export function readRuntimeConfigMirror(persistDir, { strict = false } = {}) {
+  if (!persistDir) return strict ? { ok: true, data: {} } : {};
+  try {
+    const raw = fs.readFileSync(path.join(persistDir, 'runtime-config.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return strict ? { ok: true, data: parsed } : parsed;
+    }
+    return strict ? { ok: false, data: null } : {};
+  } catch (err) {
+    if (strict) {
+      if (err && err.code === 'ENOENT') return { ok: true, data: {} };
+      return { ok: false, data: null };
+    }
+    return {};
+  }
+}
+
+export function buildConfigWithMirrored(env = process.env, mirrored = {}) {
+  const persistDir = env.DSH_WEB_SMART_CACHE_DIR || path.join(os.homedir(), '.dsh', 'cache', 'web-smart');
+  const safeMirrored =
+    mirrored && typeof mirrored === 'object' && !Array.isArray(mirrored)
+      ? sanitizeConfigObject(mirrored)
+      : {};
+  const raw = {
+    ...safeMirrored,
+    cache: {
+      ...(safeMirrored.cache ?? {}),
+      persistDir,
+    },
+  };
+  if (env.DSH_WEB_SMART_SEARCH_POLICY) {
+    raw.search = {
+      ...(raw.search ?? {}),
+      policy: env.DSH_WEB_SMART_SEARCH_POLICY,
+    };
+  }
+  if (env.DSH_WEB_SMART_GEMINI_MODEL) {
+    raw.search = {
+      ...(raw.search ?? {}),
+      googleGrounding: {
+        ...(raw.search && typeof raw.search === 'object' ? (raw.search.googleGrounding ?? {}) : {}),
+        model: env.DSH_WEB_SMART_GEMINI_MODEL,
+      },
+    };
+  }
+  return normalizeConfig(raw);
+}
+
+export function buildConfigFromEnv(env = process.env) {
+  const persistDir = env.DSH_WEB_SMART_CACHE_DIR || path.join(os.homedir(), '.dsh', 'cache', 'web-smart');
+  const mirrored = readRuntimeConfigMirror(persistDir);
+  return buildConfigWithMirrored(env, mirrored);
+}
+
+/**
+ * Lightweight, stat-throttled live config reloader for standalone MCP processes.
+ * Watches `<persistDir>/runtime-config.json` by `${ino}:${mtimeMs}:${size}` (and
+ * handles `ENOENT` removal back to env defaults), coalescing concurrent reload checks.
+ */
+export class RuntimeConfigReloader {
+  /**
+   * @param {{
+   *   env?: Record<string, string | undefined>,
+   *   initialConfig?: object,
+   *   minCheckIntervalMs?: number,
+   *   onUpdate?: (nextConfig: object) => void,
+   * }} [options={}]
+   */
+  constructor({ env = process.env, initialConfig, minCheckIntervalMs = DEFAULT_RELOAD_THROTTLE_MS, onUpdate } = {}) {
+    this._env = env;
+    this._config = initialConfig ? normalizeConfig(initialConfig) : buildConfigFromEnv(env);
+    this._minCheckIntervalMs = Math.max(0, Math.trunc(minCheckIntervalMs));
+    this._onUpdate = typeof onUpdate === 'function' ? onUpdate : null;
+    this._mirrorPath = this._config.cache.persistDir
+      ? path.join(this._config.cache.persistDir, 'runtime-config.json')
+      : null;
+    this._lastStatKey = this._readStatKeySync();
+    this._lastCheckedAt = Date.now();
+    this._inflightCheck = null;
+  }
+
+  _readStatKeySync() {
+    if (!this._mirrorPath) return null;
+    try {
+      const st = fs.statSync(this._mirrorPath);
+      return `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return 'ENOENT';
+    }
+  }
+
+  getConfig() {
+    return this._config;
+  }
+
+  /**
+   * Check whether `runtime-config.json` changed and reload cleanly if so.
+   *
+   * @param {{ force?: boolean }} [options={}]
+   * @returns {Promise<boolean>} true if configuration was reloaded
+   */
+  async checkAndReload({ force = false } = {}) {
+    if (!this._mirrorPath) return false;
+    const now = Date.now();
+    if (!force && this._minCheckIntervalMs > 0 && now - this._lastCheckedAt < this._minCheckIntervalMs) {
+      return false;
+    }
+    if (this._inflightCheck) {
+      return await this._inflightCheck;
+    }
+
+    this._inflightCheck = (async () => {
+      this._lastCheckedAt = Date.now();
+      let nextKey = 'ENOENT';
+      try {
+        const st = await fs.promises.stat(this._mirrorPath);
+        nextKey = `${st.ino}:${st.mtimeMs}:${st.size}`;
+      } catch {
+        nextKey = 'ENOENT';
+      }
+
+      if (nextKey === this._lastStatKey) {
+        return false;
+      }
+
+      if (nextKey === 'ENOENT') {
+        this._lastStatKey = 'ENOENT';
+        const nextCfg = buildConfigWithMirrored(this._env, {});
+        this._config = nextCfg;
+        this._onUpdate?.(nextCfg);
+        return true;
+      }
+
+      // Guard against transient/partial writes: if JSON fails to parse while the file exists,
+      // preserve the last-known-good config and keep `_lastStatKey` so the next check retries.
+      const strictRead = readRuntimeConfigMirror(this._config.cache.persistDir, { strict: true });
+      if (!strictRead.ok) {
+        return false;
+      }
+
+      this._lastStatKey = nextKey;
+      const nextCfg = buildConfigWithMirrored(this._env, strictRead.data);
+      this._config = nextCfg;
+      this._onUpdate?.(nextCfg);
+      return true;
+    })().finally(() => {
+      this._inflightCheck = null;
+    });
+
+    return await this._inflightCheck;
+  }
 }

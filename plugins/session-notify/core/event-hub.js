@@ -1,4 +1,4 @@
-/** In-memory completion feed + its authenticated Server-Sent Events route. */
+/** In-memory completion feed for the authenticated DSH Gateway Remote stream. */
 import { randomUUID } from 'node:crypto';
 
 export class NotificationHub {
@@ -82,81 +82,4 @@ export class NotificationHub {
     }
     this.#events = [];
   }
-}
-
-const SSE_HEADERS = Object.freeze({
-  'content-type': 'text/event-stream; charset=utf-8',
-  'cache-control': 'no-cache, no-transform',
-  'x-accel-buffering': 'no',
-});
-
-function sseFrame(event) {
-  return `id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`;
-}
-
-/**
- * Build the streaming Fetch response for GET /api/session-notify/events.
- * `after` absent means live-only; a numeric cursor replays missed buffered events.
- */
-export function handleEventsRequest(hub, request, keepAliveMs = 15000) {
-  let after = null;
-  let epoch = null;
-  try {
-    const url = new URL(request.url, 'http://127.0.0.1');
-    const raw = url.searchParams.get('after');
-    if (raw !== null && raw !== '') {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 0) after = parsed;
-    }
-    epoch = url.searchParams.get('epoch');
-  } catch {
-    after = null;
-  }
-
-  const encoder = new TextEncoder();
-  let closeStream = () => {};
-  const stream = new ReadableStream({
-    start(controller) {
-      let closed = false;
-      let unsubscribe = () => {};
-      let keepAlive = null;
-      let signal = null;
-      const onAbort = () => { close(); };
-      const send = (event) => {
-        if (closed) return;
-        try { controller.enqueue(encoder.encode(sseFrame(event))); } catch { close(); }
-      };
-      const close = () => {
-        if (closed) return;
-        closed = true;
-        if (keepAlive !== null) clearInterval(keepAlive);
-        unsubscribe();
-        signal?.removeEventListener?.('abort', onAbort);
-        try { controller.close(); } catch { /* already closed */ }
-      };
-      closeStream = close;
-
-      const replay = hub.replay(after, epoch);
-      if (replay.reset) {
-        send({ type: 'reset', seq: replay.cursor, epoch: replay.epoch });
-      } else {
-        for (const event of replay.events) send(event);
-        send({ type: 'cursor', seq: replay.cursor, epoch: replay.epoch });
-      }
-
-      unsubscribe = hub.subscribe({ push: send, close });
-      keepAlive = setInterval(() => {
-        if (closed) return;
-        try { controller.enqueue(encoder.encode(': keepalive\n\n')); } catch { close(); }
-      }, keepAliveMs);
-      keepAlive.unref?.();
-      signal = request.signal ?? null;
-      signal?.addEventListener?.('abort', onAbort, { once: true });
-      if (signal?.aborted === true) close();
-    },
-    cancel() {
-      closeStream();
-    },
-  });
-  return new Response(stream, { headers: SSE_HEADERS });
 }

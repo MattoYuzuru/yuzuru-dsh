@@ -126,7 +126,7 @@ try {
     config: {
       cliPath: '/opt/homebrew/bin/whisper-cli',
       serverPath: '/opt/homebrew/bin/whisper-server',
-      modelPath: join(homedir(), 'Library/Application Support/superwhisper/ggml-large-v3-turbo.bin'),
+      modelPath: join(homedir(), '.dsh/speech-to-text/models/ggml-large-v3-turbo.bin'),
       timeoutMs: 120000,
       maxAudioSeconds: 120
     },

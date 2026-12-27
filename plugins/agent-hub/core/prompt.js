@@ -99,25 +99,28 @@ export function systemSection(messages, name) {
   }
 }
 
-export function intelligentUiGuidance(messages) {
-  const section = systemSection(messages, 'intelligent-ui:format')
-  const match = /^\[Intelligent UI · DSH\]\r?\n([\s\S]{1,12000}?)\r?\n\[\/Intelligent UI · DSH\]$/u.exec(section ?? '')
-  return match?.[1]
+export function intelligentUiGuidance(ctx) {
+  const chatUi = getService(ctx, 'chatUi')
+  if (!chatUi || typeof chatUi.getGuidance !== 'function') return undefined
+  const raw = chatUi.getGuidance({ surface: 'external' })
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed !== '' ? trimmed : undefined
 }
 
 /**
  * Intelligent UI guidance is on by default for every external route, including routes
  * added later; `intelligentUi: false` opts a single route out. It is only forwarded while
- * the Intelligent UI plugin publishes its active system section, so disabling the plugin
- * stops it everywhere. openai-compat routes already receive the DSH system prompt natively.
+ * the optional `ctx.chatUi` service is mounted, so disabling `chat-ui` stops it everywhere.
+ * `openai-compat` routes already receive the DSH system prompt natively.
  */
 export function intelligentUiEnabled(config) {
   return Boolean(config) && config.driver !== 'openai-compat' && config.intelligentUi !== false
 }
 
-/** Current guidance text for a route, or undefined when disabled/unavailable. */
-export function routeUiGuidance(config, messages) {
-  return intelligentUiEnabled(config) ? intelligentUiGuidance(messages) : undefined
+/** Current guidance text for a route from optional `ctx.chatUi`, or undefined when disabled/unavailable. */
+export function routeUiGuidance(config, ctx) {
+  return intelligentUiEnabled(config) ? intelligentUiGuidance(ctx) : undefined
 }
 
 /** Extract the latest working directory from DSH's session system-reminder messages if `ctx.workingDirectory` isn't available. */

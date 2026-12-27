@@ -64,6 +64,11 @@ function mountHost(config = {}) {
       async readRecord() { return undefined },
     },
     connection: { fetch: { register(e) { route = e; return () => {} } } },
+    localAgentHub: {
+      listProviders: () => [{ id: 'antigravity', kind: 'acp', displayName: 'Google Antigravity', command: '/fake/agy', enabled: true, ready: true, modelCount: 1, supportsSubagent: true }],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
+    },
     loader: {
       entries: () => [{
         options: {
@@ -75,12 +80,6 @@ function mountHost(config = {}) {
               'qwen-token-plan-individual': { baseURL: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', apiKeyEnv: 'QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY' },
             },
           },
-        },
-      }, {
-        options: {
-          id: 'agent-hub',
-          name: '@local/dsh-agent-hub',
-          config: { providers: [{ id: 'antigravity', presetId: 'antigravity', driver: 'acp', command: '/fake/agy', enabled: true }] },
         },
       }],
     },

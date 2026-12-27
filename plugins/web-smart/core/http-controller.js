@@ -8,8 +8,9 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { sanitizeConfigObject } from './config.js'
+import { DEFAULT_CONFIG, sanitizeConfigObject } from './config.js'
 import { SmartWebError, getOptionalService } from './errors.js'
+import { mergeTelemetrySnapshots } from './telemetry.js'
 
 export const API_ROUTES = Object.freeze({
   STATUS: '/api/web-smart',
@@ -237,10 +238,51 @@ export class WebSmartHttpController {
 
   _readMcpTelemetryBestEffort(persistDir) {
     if (typeof persistDir !== 'string' || !persistDir.trim()) return null
-    const filePath = path.join(persistDir, 'mcp-telemetry.json')
     try {
+      const entries = fs.readdirSync(persistDir)
+      const shardNames = entries
+        .filter((name) => /^mcp-telemetry\.([^.]+)\.json$/.test(name))
+        .sort()
+
+      if (shardNames.length > 0) {
+        const keyParts = []
+        const statsAndNames = []
+        for (const name of shardNames) {
+          const fullPath = path.join(persistDir, name)
+          try {
+            const st = fs.statSync(fullPath)
+            keyParts.push(`${name}:${st.ino}:${st.mtimeMs}:${st.size}`)
+            statsAndNames.push(fullPath)
+          } catch {
+            // Shard vanished mid-scan.
+          }
+        }
+        const key = keyParts.join('|')
+        if (key && key === this._mcpTelStatKey) {
+          return this._mcpTelCache
+        }
+        const shards = []
+        for (const fullPath of statsAndNames) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'))
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              shards.push(parsed)
+            }
+          } catch {
+            // Ignore partially written or vanished shard.
+          }
+        }
+        const merged = mergeTelemetrySnapshots(shards)
+        if (merged) {
+          this._mcpTelStatKey = key
+          this._mcpTelCache = merged
+          return merged
+        }
+      }
+
+      const filePath = path.join(persistDir, 'mcp-telemetry.json')
       const st = fs.statSync(filePath)
-      const key = `${st.ino}:${st.mtimeMs}:${st.size}`
+      const key = `single:${st.ino}:${st.mtimeMs}:${st.size}`
       if (key === this._mcpTelStatKey) {
         return this._mcpTelCache
       }
@@ -382,6 +424,10 @@ export class WebSmartHttpController {
           allowProxyDnsDefer: _ignoredAllowProxyDnsDefer,
           ...safeFetch
         } = patch.fetch
+        const currentUserAgent = this.getConfig()?.fetch?.userAgent ?? DEFAULT_CONFIG.fetch.userAgent
+        if (safeFetch.userAgent === currentUserAgent || safeFetch.userAgent === DEFAULT_CONFIG.fetch.userAgent) {
+          delete safeFetch.userAgent
+        }
         patch.fetch = safeFetch
       }
       await this.onConfigUpdate(patch)

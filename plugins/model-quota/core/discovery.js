@@ -6,7 +6,8 @@
  *     + live registered adapters (`ctx.get('llm').listProviders()`), resolving each
  *     active provider's profile generically via `settingsNs` + `settingsPath` from `loader`
  *     and inheriting `defaultBaseURL` / `nativeAuth`.
- *  2. Structured Loader readers (`@local/dsh-agent-hub`, `@deepseek-ai/dsh-llm-pi-ai`,
+ *  2. Read-only `ctx.get('localAgentHub').listProviders()` (from `agent-hub`) and
+ *     DSH core LLM loader entries (`@deepseek-ai/dsh-llm-pi-ai`,
  *     `@deepseek-ai/dsh-llm-pi-ai/provider` rows, `@deepseek-ai/dsh-llm-deepseek-api-key`).
  *  3. Credential topology (`ctx.get('credentials').listRecords()`) — non-secret `<scope>/<id>`
  *     enumeration detecting EVERY stored OAuth grant and API-key record dynamically!
@@ -190,7 +191,28 @@ export function discoverProviders(ctx, pluginConfig = {}, {
     }
   }
 
-  // 1. Inspect active Cordis loader entries (`agent-hub`, `llm-pi-ai`, `llm-pi-ai/provider`, `llm-deepseek`, and generic settingsNs index).
+  // 1. Read-only `ctx.localAgentHub` providers + DSH core LLM loader entries (`llm-pi-ai`, `llm-pi-ai/provider`, `llm-deepseek`, and generic settingsNs index).
+  const agentHub = getService(ctx, 'localAgentHub')
+  if (agentHub && typeof agentHub.listProviders === 'function') {
+    try {
+      for (const p of agentHub.listProviders() ?? []) {
+        if (!p || typeof p !== 'object' || !p.id) continue
+        upsert(p.id, {
+          providerName: p.displayName || p.id,
+          driver: p.driver ?? p.kind,
+          enabled: p.enabled !== false,
+          ...(p.presetId ? { presetId: p.presetId } : {}),
+          ...(p.command ? { command: p.command } : {}),
+          ...(p.baseURL ? { baseURL: p.baseURL } : {}),
+          ...(p.apiKeyEnv ? { apiKeyEnv: p.apiKeyEnv } : {}),
+          source: 'agent-hub',
+        })
+      }
+    } catch {
+      // Isolate broken localAgentHub provider list
+    }
+  }
+
   const loader = getService(ctx, 'loader')
   const loaderConfigById = new Map()
   const loaderEntries = collectLoaderEntries(loader)
@@ -204,24 +226,6 @@ export function discoverProviders(ctx, pluginConfig = {}, {
       loaderConfigById.set(entryId, cfg)
     }
     if (!cfg || typeof cfg !== 'object') continue
-
-    // `@local/dsh-agent-hub`
-    if (pkgName === '@local/dsh-agent-hub' || entryId === 'agent-hub') {
-      const list = Array.isArray(cfg.providers) ? cfg.providers : []
-      for (const p of list) {
-        if (!p || typeof p !== 'object' || !p.id) continue
-        upsert(p.id, {
-          providerName: p.displayName || p.id,
-          presetId: p.presetId,
-          driver: p.driver,
-          command: p.command,
-          baseURL: p.baseURL,
-          apiKeyEnv: p.apiKeyEnv,
-          enabled: p.enabled !== false,
-          source: 'agent-hub',
-        })
-      }
-    }
 
     // `@deepseek-ai/dsh-llm-pi-ai` dict
     if (pkgName === '@deepseek-ai/dsh-llm-pi-ai' || entryId === 'llm-pi-ai') {
@@ -360,7 +364,7 @@ export function discoverProviders(ctx, pluginConfig = {}, {
     ...(explicit.baseURL ? { baseURL: explicit.baseURL } : {}),
   }
   const hasExplicitLegacy = Object.keys(legacyZaiPatch).length > 0
-  const hasDiscoverySources = Boolean(loader || llm || discoverySources.length > 0)
+  const hasDiscoverySources = Boolean(loader || llm || agentHub || discoverySources.length > 0)
 
   if (hasExplicitLegacy || (byRoute.size === 0 && !hasDiscoverySources)) {
     let touchedZai = false

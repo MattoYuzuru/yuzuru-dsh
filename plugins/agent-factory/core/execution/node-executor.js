@@ -1,10 +1,11 @@
 import { matchSupportedEffort, resolveDynamicMaxTokens } from '../catalog/model-catalog.js';
 import { normalizeMcpServerList } from '../domain/schemas.js';
 import { redactSecrets } from '../domain/redaction.js';
+import { getOptionalService } from '../shared/cordis-utils.js';
 import { extractParentModelSelection } from '../service/parent-resolver.js';
 import { snapshotArtifactWorkspace, snapshotGitWorkspace } from '../workspace/snapshot.js';
 import { readChildSessionMetrics } from './cost-tracker.js';
-import { withActivationToolPolicy } from './tool-scope.js';
+import { toLocalMcpScopePolicy, withActivationToolPolicy } from './tool-scope.js';
 
 export function presetForToolProfile(toolProfile) {
   switch (toolProfile) {
@@ -584,9 +585,13 @@ export class NodeExecutor {
       const configuredServers = basePolicy.servers instanceof Set
         ? [...basePolicy.servers]
         : (Array.isArray(basePolicy.servers) ? basePolicy.servers : mcpServers);
+      const isReadOnlyProfile = toolProfile === 'read-only';
       const activationPolicy = {
         ...basePolicy,
-        servers: normalizeMcpServerList(configuredServers),
+        ...(toolProfile ? { toolProfile } : {}),
+        ...(isReadOnlyProfile
+          ? { mode: 'read-only', blockMcp: true, servers: [] }
+          : { servers: normalizeMcpServerList(configuredServers) }),
       };
       const externalBlocked = activationPolicy.blockExternal === true;
       const blockedExternalResult = () => ({
@@ -608,29 +613,62 @@ export class NodeExecutor {
         return blockedExternalResult();
       }
 
+      const localMcpScope = getOptionalService(this.ctx, 'localMcpScope');
+      const mcpPolicy = toLocalMcpScopePolicy(activationPolicy, { toolProfile });
+      const runWithMcpScope = async (activateFn, settleOpts) => {
+        const boundPolicyKeys = [];
+        const bindAgentKey = (key) => {
+          if (!key || !localMcpScope || typeof localMcpScope.setAgentPolicy !== 'function') return;
+          const strKey = String(key);
+          if (boundPolicyKeys.includes(strKey)) return;
+          try {
+            localMcpScope.setAgentPolicy(strKey, mcpPolicy);
+            boundPolicyKeys.push(strKey);
+          } catch {}
+        };
+        try {
+          const invokeActivation = () => withActivationToolPolicy(activationPolicy, activateFn);
+          const activation = localMcpScope && typeof localMcpScope.runWithPolicy === 'function'
+            ? await localMcpScope.runWithPolicy(mcpPolicy, invokeActivation)
+            : await invokeActivation();
+          activeChildId = activation?.childId ?? null;
+          bindAgentKey(activation?.childId);
+          bindAgentKey(activation?.sessionId);
+          bindAgentKey(activation?.agent?.id);
+          notifyChildStarted(activeChildId);
+          return await this.settleActivation(activation, settleOpts);
+        } finally {
+          if (localMcpScope && typeof localMcpScope.clearAgentPolicy === 'function') {
+            for (const key of boundPolicyKeys) {
+              try { localMcpScope.clearAgentPolicy(key); } catch {}
+            }
+          }
+        }
+      };
+
       // Path C: Agent Hub subagent-only provider (no ctx.llm adapter)
       if (transport === 'external-subagent') {
         const extPrompt = appendExternalJsonContract(prompt, outputSchema);
-        const activation = await withActivationToolPolicy(activationPolicy, () => subagents.startActivation({
-          provider: route.provider,
-          label,
-          parent: liveParent,
-          cwd,
-          signal: combinedSignal,
-          prompt: [{ type: 'text', text: extPrompt }],
-          delivery: 'caller',
-        }));
-        activeChildId = activation?.childId ?? null;
-        notifyChildStarted(activeChildId);
-        return await this.settleActivation(activation, {
-          expectStructuredTool: false,
-          outputSchema,
-          startedAt,
-          route,
-          combinedSignal,
-          parentSignal: signal,
-          localAbort,
-        });
+        return await runWithMcpScope(
+          () => subagents.startActivation({
+            provider: route.provider,
+            label,
+            parent: liveParent,
+            cwd,
+            signal: combinedSignal,
+            prompt: [{ type: 'text', text: extPrompt }],
+            delivery: 'caller',
+          }),
+          {
+            expectStructuredTool: false,
+            outputSchema,
+            startedAt,
+            route,
+            combinedSignal,
+            parentSignal: signal,
+            localAbort,
+          },
+        );
       }
 
       const spawnProvider = subagents.getProvider('spawn');
@@ -659,11 +697,7 @@ export class NodeExecutor {
       // MCP grants come ONLY from the explicit user-configured allowlist (plus per-run
       // intake guards). Prompt text, upstream handoffs, and workspace content are untrusted
       // data and must never widen tool permissions by mentioning a connector or server name.
-      const activation = await withActivationToolPolicy(activationPolicy, activate);
-      activeChildId = activation?.childId ?? null;
-      notifyChildStarted(activeChildId);
-
-      return await this.settleActivation(activation, {
+      return await runWithMcpScope(activate, {
         expectStructuredTool: !isExternalCli && Boolean(outputSchema),
         outputSchema,
         startedAt,
@@ -681,7 +715,7 @@ export class NodeExecutor {
         : (errBanner.matched ? errBanner.kind : classifyStopFailure('error', errMsg));
       // Preserve actual spent tokens/cost from an already-spawned child session on timeout/error
       const recoveredMetrics = activeChildId
-        ? await readChildSessionMetrics(this.ctx, activeChildId, AbortSignal.timeout(2000)).catch(() => ({
+        ? await readChildSessionMetrics(this.ctx, activeChildId, AbortSignal.timeout(2000), route).catch(() => ({
             usage: null, costUsd: null, costComplete: false,
           }))
         : { usage: null, costUsd: null, costComplete: false };
@@ -712,7 +746,7 @@ export class NodeExecutor {
       if (combinedSignal.aborted) onAbort();
       const result = await activation.result;
       const childId = activation.childId ?? null;
-      const metrics = await readChildSessionMetrics(this.ctx, childId, parentSignal).catch(() => ({
+      const metrics = await readChildSessionMetrics(this.ctx, childId, parentSignal, route).catch(() => ({
         usage: null, costUsd: null, costComplete: false,
       }));
 

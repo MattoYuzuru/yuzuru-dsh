@@ -18,6 +18,64 @@ const MAX_INLINE_RETRY_WAIT_MS = 4 * 1000;
 const DEFAULT_RPM_RETRY_DELAY_MS = 1000;
 const DEFAULT_RPM_MAX_RETRIES = 1;
 const LOCK_STALE_MS = 3000;
+
+/** @type {Map<string, Set<WeakRef<GeminiWebClient>>>} */
+const QUOTA_CLIENT_REGISTRY = new Map();
+
+function normalizeQuotaKey(quotaPath) {
+  return typeof quotaPath === 'string' && quotaPath.trim() ? path.resolve(quotaPath) : null;
+}
+
+function registerQuotaClient(quotaPath, client) {
+  const key = normalizeQuotaKey(quotaPath);
+  if (!key) return;
+  let set = QUOTA_CLIENT_REGISTRY.get(key);
+  if (!set) {
+    set = new Set();
+    QUOTA_CLIENT_REGISTRY.set(key, set);
+  }
+  for (const ref of set) {
+    const inst = ref.deref();
+    if (!inst || inst === client) {
+      set.delete(ref);
+    }
+  }
+  set.add(new WeakRef(client));
+}
+
+function unregisterQuotaClient(quotaPath, client) {
+  const key = normalizeQuotaKey(quotaPath);
+  if (!key) return;
+  const set = QUOTA_CLIENT_REGISTRY.get(key);
+  if (!set) return;
+  for (const ref of set) {
+    const inst = ref.deref();
+    if (!inst || inst === client) {
+      set.delete(ref);
+    }
+  }
+  if (set.size === 0) QUOTA_CLIENT_REGISTRY.delete(key);
+}
+
+function broadcastQuotaState(quotaPath, sourceClient, diskLikeState, statKey = null) {
+  const key = normalizeQuotaKey(quotaPath);
+  if (!key) return;
+  const set = QUOTA_CLIENT_REGISTRY.get(key);
+  if (!set) return;
+  for (const ref of set) {
+    const peer = ref.deref();
+    if (!peer) {
+      set.delete(ref);
+      continue;
+    }
+    if (peer === sourceClient) continue;
+    const today = pacificDateKey(peer._now());
+    peer._rolloverLocalIfNeeded(today);
+    peer._mergeDiskStateIntoLocal(diskLikeState, today);
+    if (statKey) peer._lastQuotaStatKey = statKey;
+  }
+  if (set.size === 0) QUOTA_CLIENT_REGISTRY.delete(key);
+}
 const LOCK_MAX_ATTEMPTS = 5;
 const REDIRECT_TIMEOUT_MS = 2500;
 const REDIRECT_CONCURRENCY = 4;
@@ -616,9 +674,11 @@ export class GeminiWebClient {
     this._redirectCache = new Map();
 
     this._lastQuotaStatKey = null;
+    this._quotaLoadInFlight = null;
     this._quotaWriteChain = Promise.resolve();
     this._quotaState = createEmptyQuotaState(pacificDateKey(this._now()));
-    this._loadQuotaStateBestEffort(true);
+    registerQuotaClient(this.quotaStatePath, this);
+    this._loadQuotaStateInitSync();
   }
 
   async _getFetchImpl() {
@@ -644,9 +704,12 @@ export class GeminiWebClient {
         ? path.join(this.config.cache.persistDir, 'gemini-quota.json')
         : null;
       if (nextQuotaPath !== this.quotaStatePath) {
+        unregisterQuotaClient(this.quotaStatePath, this);
         this.quotaStatePath = nextQuotaPath;
         this._lastQuotaStatKey = null;
-        this._loadQuotaStateBestEffort(true);
+        this._quotaLoadInFlight = null;
+        registerQuotaClient(this.quotaStatePath, this);
+        this._loadQuotaStateInitSync();
       }
     }
   }
@@ -879,6 +942,7 @@ export class GeminiWebClient {
       throw new SmartWebError('Gemini API key is not configured', 'WEB_PROVIDER_UNAVAILABLE');
     }
 
+    await this._syncQuotaDayAsync(true);
     this._checkQuotaOrThrow();
 
     const gCfg = this.config.search.googleGrounding;
@@ -1049,6 +1113,7 @@ export class GeminiWebClient {
       throw new SmartWebError('Gemini API key is not configured', 'WEB_PROVIDER_UNAVAILABLE');
     }
 
+    await this._syncQuotaDayAsync(true);
     this._checkCooldownOrThrow('extract');
 
     const model = this.config.search.googleGrounding.model;
@@ -1299,7 +1364,13 @@ export class GeminiWebClient {
   _syncQuotaDay() {
     const today = pacificDateKey(this._now());
     this._rolloverLocalIfNeeded(today);
-    this._loadQuotaStateBestEffort(false);
+    void this._loadQuotaStateAsync(false);
+  }
+
+  async _syncQuotaDayAsync(force = false) {
+    const today = pacificDateKey(this._now());
+    this._rolloverLocalIfNeeded(today);
+    await this._loadQuotaStateAsync(force);
   }
 
   async _recordUsageAsync(capability = 'search') {
@@ -1330,23 +1401,52 @@ export class GeminiWebClient {
     this._quotaState.cooldownUntil = this._quotaState.search.cooldownUntil;
   }
 
-  _loadQuotaStateBestEffort(force = false) {
+  _loadQuotaStateInitSync() {
     if (!this.quotaStatePath) return;
     try {
-      const st = fs.statSync(this.quotaStatePath);
-      const statKey = `${st.ino}:${st.mtimeMs}:${st.size}`;
-      if (!force && statKey === this._lastQuotaStatKey) {
-        return;
-      }
       const raw = fs.readFileSync(this.quotaStatePath, 'utf8');
       const parsed = JSON.parse(raw);
       const today = pacificDateKey(this._now());
       this._rolloverLocalIfNeeded(today);
       this._mergeDiskStateIntoLocal(parsed, today);
-      this._lastQuotaStatKey = statKey;
     } catch {
       // Missing or inaccessible quota state file is non-fatal.
     }
+  }
+
+  async _loadQuotaStateAsync(force = false) {
+    if (!this.quotaStatePath) return;
+    if (this._quotaLoadInFlight) {
+      if (!force) {
+        return await this._quotaLoadInFlight;
+      }
+      await this._quotaLoadInFlight.catch(() => {});
+    }
+    const targetPath = this.quotaStatePath;
+    const task = (async () => {
+      try {
+        const st = await fs.promises.stat(targetPath);
+        const statKey = `${st.ino}:${st.mtimeMs}:${st.size}`;
+        if (statKey === this._lastQuotaStatKey) {
+          return;
+        }
+        const raw = await fs.promises.readFile(targetPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (this.quotaStatePath !== targetPath) return;
+        const today = pacificDateKey(this._now());
+        this._rolloverLocalIfNeeded(today);
+        this._mergeDiskStateIntoLocal(parsed, today);
+        this._lastQuotaStatKey = statKey;
+      } catch {
+        // Missing or inaccessible quota state file is non-fatal.
+      }
+    })().finally(() => {
+      if (this._quotaLoadInFlight === task) {
+        this._quotaLoadInFlight = null;
+      }
+    });
+    this._quotaLoadInFlight = task;
+    return await task;
   }
 
   async _acquireQuotaLock(lockPath) {
@@ -1419,22 +1519,26 @@ export class GeminiWebClient {
           baseState.cooldownUntil = baseState.search.cooldownUntil;
 
           const tmpPath = path.join(dir, `.tmp-quota-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+          let newStatKey = null;
           try {
             await fs.promises.writeFile(tmpPath, JSON.stringify(baseState), { encoding: 'utf8', mode: 0o600 });
             await fs.promises.rename(tmpPath, this.quotaStatePath);
             const st = await fs.promises.stat(this.quotaStatePath).catch(() => null);
             if (st) {
-              this._lastQuotaStatKey = `${st.ino}:${st.mtimeMs}:${st.size}`;
+              newStatKey = `${st.ino}:${st.mtimeMs}:${st.size}`;
+              this._lastQuotaStatKey = newStatKey;
             }
           } catch {
             await fs.promises.unlink(tmpPath).catch(() => {});
           }
+          broadcastQuotaState(this.quotaStatePath, this, baseState, newStatKey);
         } catch {
           // Unwritable filesystem: still apply mutation cleanly in memory.
           this._rolloverLocalIfNeeded(today);
           mutator(this._quotaState, now);
           this._quotaState.count = this._quotaState.search.count;
           this._quotaState.cooldownUntil = this._quotaState.search.cooldownUntil;
+          broadcastQuotaState(this.quotaStatePath, this, this._quotaState, null);
         } finally {
           if (lockHeld) {
             await fs.promises.unlink(lockPath).catch(() => {});

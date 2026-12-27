@@ -260,3 +260,153 @@ export class TelemetryStore {
     };
   }
 }
+
+function addCounts(target, source) {
+  if (!source || typeof source !== 'object') return;
+  for (const [key, val] of Object.entries(source)) {
+    const n = typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
+    if (n > 0) target[key] = (target[key] ?? 0) + n;
+  }
+}
+
+/**
+ * Merge multiple telemetry snapshots (e.g. per-PID MCP telemetry shards) into a
+ * single aggregated snapshot without losing counts or recent events.
+ *
+ * @param {Array<Record<string, any>>} snapshots
+ * @param {{ maxEvents?: number }} [options={}]
+ */
+export function mergeTelemetrySnapshots(snapshots, { maxEvents = 100 } = {}) {
+  const valid = (Array.isArray(snapshots) ? snapshots : []).filter(
+    (s) => s && typeof s === 'object' && !Array.isArray(s),
+  );
+  if (valid.length === 0) return null;
+  if (valid.length === 1) {
+    const single = valid[0];
+    return {
+      ...single,
+      totals: { ...(single.totals ?? {}) },
+      search: single.search ? { ...single.search, byProvider: { ...(single.search.byProvider ?? {}) } } : undefined,
+      fetch: single.fetch ? { ...single.fetch, byProvider: { ...(single.fetch.byProvider ?? {}) } } : undefined,
+      extract: single.extract ? { ...single.extract, byMode: { ...(single.extract.byMode ?? {}) } } : undefined,
+      savings: single.savings ? { ...single.savings } : undefined,
+      recentEvents: Array.isArray(single.recentEvents) ? single.recentEvents.map((ev) => ({ ...ev })) : [],
+    };
+  }
+
+  const totals = {
+    searches: 0,
+    fetches: 0,
+    extracts: 0,
+    cacheHits: 0,
+    coalescedHits: 0,
+    errors: 0,
+  };
+  const searchByProvider = Object.create(null);
+  const fetchByProvider = Object.create(null);
+  const extractByMode = Object.create(null);
+  let searchLatencyWeighted = 0;
+  let searchFreeWeighted = 0;
+  let fetchLatencyWeighted = 0;
+  let fetchErrorWeighted = 0;
+  let extractLatencyWeighted = 0;
+  let rawChars = 0;
+  let cleanedChars = 0;
+  let charsSaved = 0;
+  let startedAt = null;
+  let updatedAt = null;
+  let version = null;
+  let latestPid = null;
+  const pids = new Set();
+  const events = [];
+
+  for (const snap of valid) {
+    const t = snap.totals ?? {};
+    const sCount = nonNegativeNumber(t.searches);
+    const fCount = nonNegativeNumber(t.fetches);
+    const eCount = nonNegativeNumber(t.extracts);
+
+    totals.searches += sCount;
+    totals.fetches += fCount;
+    totals.extracts += eCount;
+    totals.cacheHits += nonNegativeNumber(t.cacheHits);
+    totals.coalescedHits += nonNegativeNumber(t.coalescedHits);
+    totals.errors += nonNegativeNumber(t.errors);
+
+    addCounts(searchByProvider, snap.search?.byProvider);
+    addCounts(fetchByProvider, snap.fetch?.byProvider);
+    addCounts(extractByMode, snap.extract?.byMode);
+
+    searchLatencyWeighted += nonNegativeNumber(snap.search?.avgLatencyMs) * sCount;
+    searchFreeWeighted += nonNegativeNumber(snap.search?.freeRatio) * sCount;
+    fetchLatencyWeighted += nonNegativeNumber(snap.fetch?.avgLatencyMs) * fCount;
+    fetchErrorWeighted += nonNegativeNumber(snap.fetch?.errorRate) * fCount;
+    extractLatencyWeighted += nonNegativeNumber(snap.extract?.avgLatencyMs) * eCount;
+
+    rawChars += nonNegativeNumber(snap.savings?.rawChars);
+    cleanedChars += nonNegativeNumber(snap.savings?.cleanedChars);
+    charsSaved += nonNegativeNumber(snap.savings?.charsSaved);
+
+    if (typeof snap.pid === 'number' && Number.isFinite(snap.pid)) {
+      pids.add(snap.pid);
+    }
+    if (typeof snap.startedAt === 'string' && (!startedAt || snap.startedAt < startedAt)) {
+      startedAt = snap.startedAt;
+    }
+    if (typeof snap.updatedAt === 'string' && (!updatedAt || snap.updatedAt >= updatedAt)) {
+      updatedAt = snap.updatedAt;
+      if (typeof snap.pid === 'number') latestPid = snap.pid;
+      if (typeof snap.version === 'string') version = snap.version;
+    } else if (!version && typeof snap.version === 'string') {
+      version = snap.version;
+    }
+
+    if (Array.isArray(snap.recentEvents)) {
+      for (const ev of snap.recentEvents) {
+        if (ev && typeof ev === 'object') events.push({ ...ev });
+      }
+    }
+  }
+
+  events.sort((a, b) => {
+    const ta = typeof a.timestamp === 'string' ? a.timestamp : '';
+    const tb = typeof b.timestamp === 'string' ? b.timestamp : '';
+    return ta < tb ? -1 : ta > tb ? 1 : 0;
+  });
+  const limit = typeof maxEvents === 'number' && maxEvents >= 0 ? Math.trunc(maxEvents) : 100;
+  const recentEvents = limit === 0 ? [] : (events.length > limit ? events.slice(events.length - limit) : events);
+
+  const totalOps = totals.searches + totals.fetches + totals.extracts;
+  const totalLatency = searchLatencyWeighted + fetchLatencyWeighted + extractLatencyWeighted;
+
+  return {
+    ...(latestPid !== null ? { pid: latestPid } : {}),
+    ...(pids.size > 0 ? { pids: [...pids] } : {}),
+    ...(version ? { version } : {}),
+    ...(startedAt ? { startedAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    totals,
+    weightedAvgLatencyMs: totalOps > 0 ? round2(totalLatency / totalOps) : 0,
+    search: {
+      byProvider: { ...searchByProvider },
+      avgLatencyMs: totals.searches > 0 ? round2(searchLatencyWeighted / totals.searches) : 0,
+      freeRatio: totals.searches > 0 ? round2(searchFreeWeighted / totals.searches) : 0,
+    },
+    fetch: {
+      byProvider: { ...fetchByProvider },
+      avgLatencyMs: totals.fetches > 0 ? round2(fetchLatencyWeighted / totals.fetches) : 0,
+      errorRate: totals.fetches > 0 ? round2(fetchErrorWeighted / totals.fetches) : 0,
+    },
+    extract: {
+      byMode: { ...extractByMode },
+      avgLatencyMs: totals.extracts > 0 ? round2(extractLatencyWeighted / totals.extracts) : 0,
+    },
+    savings: {
+      rawChars,
+      cleanedChars,
+      charsSaved,
+      estimatedTokensSaved: Math.round(charsSaved / 4),
+    },
+    recentEvents,
+  };
+}

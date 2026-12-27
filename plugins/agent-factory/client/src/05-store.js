@@ -35,6 +35,7 @@
           recentRuns: [],
           activeRunId: null,
           blueprints: [],
+          configuredMcpServers: [],
           artifactsByRunId: {},
           artifactContentCache: {},
           events: [],
@@ -145,6 +146,7 @@
               activeRunId: before.activeRunId === prev.activeRunId && this.activeSessionId === sessionId
                 ? id ?? prev.activeRunId : prev.activeRunId,
               blueprints: before.blueprints === prev.blueprints ? data.blueprints ?? prev.blueprints : prev.blueprints,
+              configuredMcpServers: Array.isArray(data.configuredMcpServers) ? data.configuredMcpServers : prev.configuredMcpServers,
             };
           });
           return data;

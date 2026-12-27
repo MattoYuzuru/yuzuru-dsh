@@ -19,7 +19,9 @@
 
 import http from 'node:http'
 import https from 'node:https'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
+import tls from 'node:tls'
+import zlib from 'node:zlib'
 import { checkDnsSafety, classifyHostname, isBlockedHostname } from './adapters.js'
 import {
   defaultDnsLookup,
@@ -225,11 +227,182 @@ function normalizeRequestHeaders(headers) {
   return out
 }
 
+function wrapDecompressedStream(res, responseHeaders, maxDecompressedBytes) {
+  const rawEncoding = responseHeaders.get('content-encoding')
+  if (!rawEncoding) return res
+  const encodings = rawEncoding
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s && s !== 'identity')
+  if (encodings.length === 0) return res
+
+  const stages = []
+  for (let i = encodings.length - 1; i >= 0; i -= 1) {
+    const enc = encodings[i]
+    if (enc === 'gzip' || enc === 'x-gzip') {
+      stages.push(zlib.createGunzip())
+    } else if (enc === 'deflate') {
+      stages.push(zlib.createInflate())
+    } else if (enc === 'br') {
+      stages.push(zlib.createBrotliDecompress())
+    } else {
+      // Unknown encoding: return raw stream untouched
+      for (const s of stages) s.destroy()
+      return res
+    }
+  }
+
+  responseHeaders.delete('content-encoding')
+  responseHeaders.delete('content-length')
+
+  const out = new PassThrough()
+  const all = [res, ...stages, out]
+  let totalBytes = 0
+
+  const abortAll = (err) => {
+    for (const stream of all) {
+      if (stream !== out) {
+        try { stream.destroy() } catch {}
+      }
+    }
+    if (!out.destroyed) out.destroy(err)
+  }
+
+  for (let i = 0; i < all.length - 1; i += 1) {
+    const src = all[i]
+    const dst = all[i + 1]
+    src.on('error', abortAll)
+    if (dst === out && Number.isFinite(maxDecompressedBytes) && maxDecompressedBytes > 0) {
+      src.on('data', (chunk) => {
+        totalBytes += chunk.length
+        if (totalBytes > maxDecompressedBytes) {
+          abortAll(blockedError(`Response exceeds maximum decompressed size of ${maxDecompressedBytes} bytes`, 'WEB_FETCH_TOO_LARGE'))
+        }
+      })
+    }
+    src.pipe(dst)
+  }
+
+  const origDestroy = out.destroy.bind(out)
+  out.destroy = (err) => {
+    for (const stream of all) {
+      if (stream !== out) {
+        try { stream.destroy() } catch {}
+      }
+    }
+    return origDestroy(err)
+  }
+  return out
+}
+
+function buildProxyAuthHeader(proxyUrlObj) {
+  if (!proxyUrlObj.username && !proxyUrlObj.password) return null
+  const user = decodeURIComponent(proxyUrlObj.username || '')
+  const pass = decodeURIComponent(proxyUrlObj.password || '')
+  return `Basic ${Buffer.from(`${user}:${pass}`, 'utf8').toString('base64')}`
+}
+
+function issueProxiedRequest(parsed, proxyUrl, { method, headers, body, signal }, onResponse, onError) {
+  const proxyParsed = new URL(proxyUrl)
+  const proxyTransport = proxyParsed.protocol === 'https:' ? https : http
+  const proxyPort = Number(proxyParsed.port) || (proxyParsed.protocol === 'https:' ? 443 : 80)
+  const proxyAuth = buildProxyAuthHeader(proxyParsed)
+
+  if (parsed.protocol === 'http:') {
+    const reqHeaders = { ...headers, host: parsed.host }
+    if (proxyAuth) reqHeaders['proxy-authorization'] = proxyAuth
+    const req = proxyTransport.request(
+      {
+        hostname: proxyParsed.hostname,
+        port: proxyPort,
+        method,
+        path: parsed.toString(),
+        headers: reqHeaders,
+        agent: false,
+        ...(signal ? { signal } : {}),
+      },
+      onResponse
+    )
+    req.on('error', onError)
+    if (body !== undefined && body !== null) req.write(body)
+    req.end()
+    return
+  }
+
+  // HTTPS target over HTTP(S) proxy via CONNECT tunnel
+  const targetPort = parsed.port || '443'
+  const authority = `${parsed.hostname}:${targetPort}`
+  const connectHeaders = { host: authority }
+  if (proxyAuth) connectHeaders['proxy-authorization'] = proxyAuth
+
+  const connectReq = proxyTransport.request({
+    hostname: proxyParsed.hostname,
+    port: proxyPort,
+    method: 'CONNECT',
+    path: authority,
+    headers: connectHeaders,
+    agent: false,
+    ...(signal ? { signal } : {}),
+  })
+
+  let settled = false
+  const failConnect = (err) => {
+    if (settled) return
+    settled = true
+    onError(err)
+  }
+  connectReq.on('error', failConnect)
+  connectReq.on('connect', (connectRes, socket, head) => {
+    if (settled) {
+      socket.destroy()
+      return
+    }
+    if (connectRes.statusCode !== 200) {
+      socket.destroy()
+      failConnect(new Error(`Proxy CONNECT failed with HTTP ${connectRes.statusCode}`))
+      return
+    }
+    settled = true
+    if (head && head.length > 0) socket.unshift(head)
+    let tlsSocket
+    try {
+      tlsSocket = tls.connect({
+        socket,
+        servername: stripBrackets(parsed.hostname),
+      })
+    } catch (err) {
+      socket.destroy()
+      onError(err)
+      return
+    }
+    const req = https.request(
+      parsed,
+      {
+        method,
+        headers,
+        createConnection: () => tlsSocket,
+        agent: false,
+        ...(signal ? { signal } : {}),
+      },
+      onResponse
+    )
+    req.on('error', onError)
+    if (body !== undefined && body !== null) req.write(body)
+    req.end()
+  })
+  connectReq.end()
+}
+
 /**
  * Minimal fetch-compatible GET/HEAD/POST over `node:http`/`node:https` with a
- * pinned validating lookup. Redirects are intentionally not followed.
+ * pinned validating lookup, zlib decompression, and proxy support. Redirects
+ * are intentionally not followed.
  */
-function nodePinnedFetch(urlInput, init = {}, { lookup, allowLocalhost = false } = {}) {
+function nodePinnedFetch(
+  urlInput,
+  init = {},
+  { lookup, allowLocalhost = false, env = process.env, dshProxyModule = null, httpAgent = false, httpsAgent = false } = {}
+) {
   return new Promise((resolve, reject) => {
     let parsed
     try {
@@ -253,10 +426,58 @@ function nodePinnedFetch(urlInput, init = {}, { lookup, allowLocalhost = false }
       reject(err)
       return
     }
+    if (init?.body !== undefined && init?.body !== null) {
+      if (typeof init.body !== 'string' && !(init.body instanceof Uint8Array)) {
+        reject(new TypeError('Unsupported request body type'))
+        return
+      }
+    }
 
     const method = String(init?.method || 'GET').toUpperCase()
     const headers = normalizeRequestHeaders(init?.headers)
+    const proxyUrl = resolveHostProxyUrl(parsed, env, dshProxyModule)
+
+    const onResponse = (res) => {
+      const status = typeof res.statusCode === 'number' && res.statusCode >= 200 && res.statusCode <= 599
+        ? res.statusCode
+        : 502
+      if (init?.redirect === 'error' && status >= 300 && status < 400) {
+        res.destroy()
+        reject(new Error(`Unexpected redirect (HTTP ${status})`))
+        return
+      }
+      const responseHeaders = new Headers()
+      for (const [key, value] of Object.entries(res.headers)) {
+        if (value === undefined) continue
+        if (Array.isArray(value)) {
+          for (const item of value) responseHeaders.append(key, String(item))
+        } else {
+          responseHeaders.append(key, String(value))
+        }
+      }
+      const nullBody = method === 'HEAD' || status === 204 || status === 205 || status === 304
+      if (nullBody) res.resume()
+      try {
+        const bodyStream = nullBody ? null : wrapDecompressedStream(res, responseHeaders, init?.maxResponseBytes)
+        const body = bodyStream ? Readable.toWeb(bodyStream) : null
+        resolve(new Response(body, { status, headers: responseHeaders }))
+      } catch (err) {
+        res.destroy()
+        reject(err)
+      }
+    }
+
+    if (proxyUrl) {
+      try {
+        issueProxiedRequest(parsed, proxyUrl, { method, headers, body: init?.body, signal }, onResponse, reject)
+      } catch (err) {
+        reject(err)
+      }
+      return
+    }
+
     const transport = parsed.protocol === 'https:' ? https : http
+    const agent = parsed.protocol === 'https:' ? httpsAgent : httpAgent
     let request
     try {
       request = transport.request(
@@ -265,32 +486,10 @@ function nodePinnedFetch(urlInput, init = {}, { lookup, allowLocalhost = false }
           method,
           headers,
           lookup,
-          agent: false,
+          agent,
           ...(signal ? { signal } : {}),
         },
-        (res) => {
-          const status = typeof res.statusCode === 'number' && res.statusCode >= 200 && res.statusCode <= 599
-            ? res.statusCode
-            : 502
-          const responseHeaders = new Headers()
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (value === undefined) continue
-            if (Array.isArray(value)) {
-              for (const item of value) responseHeaders.append(key, String(item))
-            } else {
-              responseHeaders.append(key, String(value))
-            }
-          }
-          const nullBody = method === 'HEAD' || status === 204 || status === 205 || status === 304
-          if (nullBody) res.resume()
-          try {
-            const body = nullBody ? null : Readable.toWeb(res)
-            resolve(new Response(body, { status, headers: responseHeaders }))
-          } catch (err) {
-            res.destroy()
-            reject(err)
-          }
-        }
+        onResponse
       )
     } catch (err) {
       reject(err)
@@ -298,14 +497,7 @@ function nodePinnedFetch(urlInput, init = {}, { lookup, allowLocalhost = false }
     }
     request.on('error', (err) => reject(err))
     if (init?.body !== undefined && init?.body !== null) {
-      const body = init.body
-      if (typeof body === 'string' || body instanceof Uint8Array) {
-        request.write(body)
-      } else {
-        request.destroy()
-        reject(new TypeError('Unsupported request body type'))
-        return
-      }
+      request.write(init.body)
     }
     request.end()
   })
@@ -326,10 +518,36 @@ export async function createSafeFetchSession({
   dnsLookup = defaultDnsLookup,
   allowLocalhost = false,
   env = process.env,
+  forceNodePinned = false,
 } = {}) {
   const lookup = createSafeLookup({ dnsLookup, allowLocalhost })
-  const mod = await loadUndiciModule()
+  const mod = forceNodePinned ? null : await loadUndiciModule()
   const dshProxyModule = await loadDshProxyModule()
+
+  const usesProxyFor = (urlOrHostname) => {
+    if (urlOrHostname instanceof URL) return Boolean(resolveHostProxyUrl(urlOrHostname, env, dshProxyModule))
+    if (typeof urlOrHostname === 'string') {
+      if (/^https?:\/\//i.test(urlOrHostname)) {
+        try {
+          return Boolean(resolveHostProxyUrl(new URL(urlOrHostname), env, dshProxyModule))
+        } catch {
+          return false
+        }
+      }
+      const hostClass = classifyHostname(urlOrHostname)
+      if (hostClass !== 'public') return false
+      if (isBypassedByNoProxy(urlOrHostname, env)) return false
+      try {
+        return Boolean(
+          resolveHostProxyUrl(new URL(`http://${urlOrHostname}/`), env, dshProxyModule) ||
+          resolveHostProxyUrl(new URL(`https://${urlOrHostname}/`), env, dshProxyModule)
+        )
+      } catch {
+        return false
+      }
+    }
+    return false
+  }
 
   if (mod && typeof mod.fetch === 'function' && typeof mod.Agent === 'function') {
     let agent = null
@@ -370,30 +588,6 @@ export async function createSafeFetchSession({
         const parsed = urlInput instanceof URL ? urlInput : new URL(String(urlInput))
         return resolveHostProxyUrl(parsed, env, dshProxyModule)
       }
-      const usesProxyFor = (urlOrHostname) => {
-        if (urlOrHostname instanceof URL) return Boolean(resolveHostProxyUrl(urlOrHostname, env, dshProxyModule))
-        if (typeof urlOrHostname === 'string') {
-          if (/^https?:\/\//i.test(urlOrHostname)) {
-            try {
-              return Boolean(resolveHostProxyUrl(new URL(urlOrHostname), env, dshProxyModule))
-            } catch {
-              return false
-            }
-          }
-          const hostClass = classifyHostname(urlOrHostname)
-          if (hostClass !== 'public') return false
-          if (isBypassedByNoProxy(urlOrHostname, env)) return false
-          try {
-            return Boolean(
-              resolveHostProxyUrl(new URL(`http://${urlOrHostname}/`), env, dshProxyModule) ||
-              resolveHostProxyUrl(new URL(`https://${urlOrHostname}/`), env, dshProxyModule)
-            )
-          } catch {
-            return false
-          }
-        }
-        return false
-      }
       const fetchImpl = async (urlInput, init = {}) => {
         const parsed = urlInput instanceof URL ? urlInput : new URL(String(urlInput))
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -433,10 +627,177 @@ export async function createSafeFetchSession({
     }
   }
 
+  let closed = false
+  const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 })
+  const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 })
   return {
     mode: 'node-pinned',
-    fetch: async (urlInput, init = {}) => await nodePinnedFetch(urlInput, init, { lookup, allowLocalhost }),
-    willUseProxy: async () => false,
-    close: async () => {},
+    fetch: async (urlInput, init = {}) =>
+      await nodePinnedFetch(urlInput, init, { lookup, allowLocalhost, env, dshProxyModule, httpAgent, httpsAgent }),
+    willUseProxy: async (urlOrHostname) => usesProxyFor(urlOrHostname),
+    close: async () => {
+      if (closed) return
+      closed = true
+      try { httpAgent.destroy() } catch {}
+      try { httpsAgent.destroy() } catch {}
+    },
+  }
+}
+
+function proxyEnvKey(env) {
+  if (!env || typeof env !== 'object') return ''
+  return [
+    env.HTTP_PROXY ?? '',
+    env.http_proxy ?? '',
+    env.HTTPS_PROXY ?? '',
+    env.https_proxy ?? '',
+    env.ALL_PROXY ?? '',
+    env.all_proxy ?? '',
+    env.NO_PROXY ?? '',
+    env.no_proxy ?? '',
+  ].join('|')
+}
+
+/**
+ * Keep-alive pool for `SafeFetchSession` with idle timeout eviction and
+ * deterministic `dispose()` cleanup. Automatically rotates when `allowLocalhost`
+ * or proxy environment variables change.
+ */
+export class SafeFetchSessionPool {
+  constructor({
+    dnsLookup = defaultDnsLookup,
+    allowLocalhost = false,
+    env = process.env,
+    idleTimeoutMs = 60_000,
+    forceNodePinned = false,
+  } = {}) {
+    this.dnsLookup = dnsLookup
+    this.allowLocalhost = Boolean(allowLocalhost)
+    this.env = env
+    this.idleTimeoutMs = Math.max(0, Math.trunc(idleTimeoutMs))
+    this.forceNodePinned = Boolean(forceNodePinned)
+
+    this._entry = null
+    this._idleTimer = null
+    this._disposed = false
+    this._creating = null
+  }
+
+  _clearIdle() {
+    if (this._idleTimer !== null) {
+      clearTimeout(this._idleTimer)
+      this._idleTimer = null
+    }
+  }
+
+  _scheduleIdle(entry) {
+    this._clearIdle()
+    if (this._disposed || this.idleTimeoutMs <= 0 || !entry || entry.leases > 0) return
+    this._idleTimer = setTimeout(() => {
+      this._idleTimer = null
+      if (this._entry === entry && entry.leases === 0) {
+        this._entry = null
+        void entry.session.close().catch(() => {})
+      }
+    }, this.idleTimeoutMs)
+    this._idleTimer.unref?.()
+  }
+
+  updateOptions({ allowLocalhost } = {}) {
+    if (typeof allowLocalhost === 'boolean' && allowLocalhost !== this.allowLocalhost) {
+      this.allowLocalhost = allowLocalhost
+      this._retireCurrent()
+    }
+  }
+
+  _retireCurrent() {
+    this._clearIdle()
+    const current = this._entry
+    if (!current) return
+    this._entry = null
+    current.retired = true
+    if (current.leases === 0) {
+      void current.session.close().catch(() => {})
+    }
+  }
+
+  async acquire() {
+    if (this._disposed) {
+      throw blockedError('SafeFetchSessionPool is disposed', 'WEB_ABORTED')
+    }
+    this._clearIdle()
+    const desiredKey = `${this.allowLocalhost ? '1' : '0'}:${proxyEnvKey(this.env)}`
+    if (this._entry && this._entry.key !== desiredKey) {
+      this._retireCurrent()
+    }
+
+    if (!this._entry) {
+      if (!this._creating || this._creating.key !== desiredKey) {
+        const creatingPromise = createSafeFetchSession({
+          dnsLookup: this.dnsLookup,
+          allowLocalhost: this.allowLocalhost,
+          env: this.env,
+          forceNodePinned: this.forceNodePinned,
+        })
+        this._creating = { key: desiredKey, promise: creatingPromise }
+      }
+      const pending = this._creating
+      let session
+      try {
+        session = await pending.promise
+      } finally {
+        if (this._creating === pending) this._creating = null
+      }
+      if (this._disposed) {
+        await session.close().catch(() => {})
+        throw blockedError('SafeFetchSessionPool is disposed', 'WEB_ABORTED')
+      }
+      if (!this._entry) {
+        this._entry = { key: desiredKey, session, leases: 0, retired: false }
+      } else if (this._entry.key !== desiredKey) {
+        await session.close().catch(() => {})
+        return this.acquire()
+      }
+    }
+
+    const activeEntry = this._entry
+    activeEntry.leases += 1
+    let released = false
+    return {
+      mode: activeEntry.session.mode,
+      fetch: activeEntry.session.fetch,
+      willUseProxy: activeEntry.session.willUseProxy,
+      close: async () => {
+        if (released) return
+        released = true
+        activeEntry.leases = Math.max(0, activeEntry.leases - 1)
+        if (activeEntry.leases === 0) {
+          if (activeEntry.retired || this._disposed || this._entry !== activeEntry) {
+            await activeEntry.session.close().catch(() => {})
+          } else {
+            this._scheduleIdle(activeEntry)
+          }
+        }
+      },
+    }
+  }
+
+  async dispose() {
+    this._disposed = true
+    this._clearIdle()
+    const current = this._entry
+    this._entry = null
+    if (current) {
+      current.retired = true
+      await current.session.close().catch(() => {})
+    }
+    const creating = this._creating
+    this._creating = null
+    if (creating) {
+      try {
+        const session = await creating.promise
+        await session.close().catch(() => {})
+      } catch {}
+    }
   }
 }

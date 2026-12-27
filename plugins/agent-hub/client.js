@@ -16,14 +16,14 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { Fragment, useCallback, useEffect, useState } = React
+    const { Fragment, useCallback, useEffect, useRef, useState } = React
 
     const PKG_NAME = '@local/dsh-agent-hub'
     const NS = 'agent-hub'
     const API = '/api/agent-hub'
 
     const en = {
-      nativeTitle:'API catalogs · DeepSeek Harness', syncOn:'Sync automatically', syncOff:'Pause sync', syncError:'Update failed', automatic:'Automatic CLI', manual:'Manual path', search:'Search providers', extra:'Additional models', pinned:'Keep in picker', connectApi:'Connect', keyHint:'API key (optional if saved)', installed:'Installed catalog', checked:'Last sync',
+      automatic:'Automatic CLI', manual:'Manual path', search:'Search providers',
       modelsSectionTitle: 'Models & subscriptions',
       modelsSectionSub: 'Choose any subscription (Antigravity, Anthropic Claude Code, OpenAI Codex, Gemini CLI, OpenCode) or API gateway to use in chat and as subagents.',
       footerTitle: 'Subscriptions & CLI agents (Agent Hub)',
@@ -128,7 +128,7 @@ window.__ModuleLoader__.load({
     }
 
     const ru = {
-      nativeTitle:'Каталоги API · DeepSeek Harness', syncOn:'Включить синхронизацию', syncOff:'Приостановить', syncError:'Ошибка обновления', automatic:'Автовыбор CLI', manual:'Путь вручную', search:'Найти провайдера', extra:'Другие модели', pinned:'Закрепить в списке', connectApi:'Подключить', keyHint:'API-ключ (если ещё не сохранён)', installed:'Встроенный каталог', checked:'Обновлено',
+      automatic:'Автовыбор CLI', manual:'Путь вручную', search:'Найти провайдера',
       modelsSectionTitle: 'Модели и подписки',
       modelsSectionSub: 'Выберите любую подписку (Antigravity, Anthropic Claude Code, OpenAI Codex, Gemini CLI, OpenCode) или API-провайдера для работы в чате и как сабагента.',
       footerTitle: 'Подписки и CLI-агенты (Agent Hub)',
@@ -342,7 +342,7 @@ window.__ModuleLoader__.load({
 
     /** Shared client store keeping Plugins → Agent Hub and Settings → Models in sync. */
     function hasPendingWork(data) {
-      return Boolean(data?.nativeCatalogs?.some(c => c.pending) || data?.providers?.some(p =>
+      return Boolean(data?.providers?.some(p =>
         p.login?.status === 'running'
         || p.login?.status === 'verifying'
         || (p.enabled && p.live?.catalogRefreshing === true),
@@ -685,42 +685,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function NativeRow({item:c, store, busy, t}) {
-      const [key,setKey] = useState('')
-      const send = (args) => void store.act({action:'native-catalog',id:c.id,...args})
-        .then(() => setKey('')).catch(() => {})
-      const btn = (label, onClick) => h('button',{type:'button',className:'ah-btn',disabled:busy || c.pending,onClick},label)
-      const other = [...new Set([...(c.pins || []), ...(c.available || []).filter(m => !c.models.includes(m))])]
-      return h('div',{className:'ah-item'},
-        h('div',{className:'ah-item-row'},
-          h('div',{className:'ah-item-info'},
-            h('div',{className:'ah-item-title'}, c.title,
-              h('span',{className:'ah-chip'},c.models.length ? t('modelsCount',{n:String(c.models.length)}) : t('installed'))),
-            h('div',{className:'ah-item-meta'},c.pending ? t('probing') :
-              c.updatedAt ? t('checked')+' '+new Date(c.updatedAt).toLocaleString()+' · /models' : c.id),
-            c.error && h('div',{className:'ah-banner ah-banner-err'},t('syncError')+' · '+c.error)),
-          h('div',{className:'ah-actions'},
-            !c.connected && h('input',{type:'password',className:'ah-input',autoComplete:'off',value:key,placeholder:t('keyHint'),onChange:e=>setKey(e.target.value)}),
-            c.managed && c.connected && btn(t('refreshModels'),()=>void store.act({action:'refresh-models',id:c.id}).catch(()=>{})),
-            btn(!c.connected ? t('connectApi') : c.managed ? t('syncOff') : t('syncOn'),()=>send({enabled:!c.connected || !c.managed,key})))),
-        c.models.length > 0 && h('div',{style:{display:'flex',gap:5,flexWrap:'wrap',padding:'0 12px 10px'}},
-          c.models.map(m => h('span',{className:'ah-chip',key:m},m))),
-        c.managed && c.id === 'openai' && other.length > 0 && h('details',{style:{padding:'0 12px 12px'}},
-          h('summary',{style:{cursor:'pointer'}},t('extra')+' · '+t('pinned')),
-          h('div',{style:{display:'flex',gap:10,flexWrap:'wrap',marginTop:8}},
-            other.map(m => h('label',{key:m},h('input',{type:'checkbox',disabled:busy,checked:c.pins.includes(m),
-              onChange:e=>send({pins:e.target.checked ? [...c.pins,m] : c.pins.filter(x=>x!==m)})}),m)))))
-    }
-
-    function NativeSection({state,store,busy,t}) {
-      const entries = state?.nativeCatalogs?.filter(c => c.connected || c.managed)
-      if (!entries?.length) return null
-      return h('div',{className:'ah-card'},h('h4',{className:'ah-sec-title',style:{padding:'12px'}},t('nativeTitle')),
-        entries.map(item => h(NativeRow,{key:item.id,item,store,busy,t})))
-    }
-
     /** Preset picker card used in both Plugins → Agent Hub and Settings → Models footer. */
-    function AddProviderPicker({ presets, nativeCatalogs, store, busy, t, onSelect, onCancel }) {
+    function AddProviderPicker({ presets, busy, t, onSelect, onCancel }) {
       const [query,setQuery] = useState('')
       const matches = text => text.toLowerCase().includes(query.trim().toLowerCase())
       const [tab, setTab] = useState('all')
@@ -744,8 +710,6 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'ah-btn ah-btn-ghost', onClick: onCancel }, t('cancelAdd')),
         ),
         h('input',{className:'ah-input',value:query,placeholder:t('search'),onChange:e=>setQuery(e.target.value)}),
-        (tab !== 'subs' || query.trim()) && nativeCatalogs?.filter(c => !c.connected && matches(c.title+' '+c.id))
-          .map(item => h(NativeRow,{key:item.id,item,store,busy,t})),
         h('div', { className: 'ah-preset-grid' },
           filtered.map((preset) =>
             h('button', {
@@ -1303,14 +1267,13 @@ window.__ModuleLoader__.load({
         state && !state.writable && h('div', { className: 'ah-banner' }, t('readOnlyNotice')),
 
         pickerOpen && state && h(AddProviderPicker, {
-          presets: state.presets, nativeCatalogs:state.nativeCatalogs, store,
+          presets: state.presets,
           busy: globalBusy,
           t,
           onSelect: addPreset,
           onCancel: () => setPickerOpen(false),
         }),
 
-        state && h(NativeSection,{state,store,busy:globalBusy || Object.keys(busyIds || {}).length > 0,t}),
         state && h(ProviderList, {
           store,
           state,
@@ -1439,14 +1402,13 @@ window.__ModuleLoader__.load({
         error && h('div', { className: 'ah-banner ah-banner-err' }, error),
 
         pickerOpen && state && h(AddProviderPicker, {
-          presets: state.presets, nativeCatalogs:state.nativeCatalogs, store,
+          presets: state.presets,
           busy: globalBusy,
           t,
           onSelect: addPreset,
           onCancel: () => setPickerOpen(false),
         }),
 
-        state && h(NativeSection,{state,store,busy:globalBusy || Object.keys(busyIds || {}).length > 0,t}),
         state && h(ProviderList, {
           store,
           state,
@@ -1462,9 +1424,43 @@ window.__ModuleLoader__.load({
 
     /** First-enable guidance dialog shown via `plugins.bundle.activation`. */
     function ActivationPrompt({ onDismiss, onOpenDetails, t }) {
-      useEffect(() => { ensureStyles() }, [])
+      const dialogRef = useRef(null)
+      useEffect(() => {
+        ensureStyles()
+        const prevFocused = typeof document !== 'undefined' ? document.activeElement : null
+        dialogRef.current?.focus?.()
+        const handleKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          event.stopPropagation?.()
+          onDismiss?.()
+        }
+        if (typeof document !== 'undefined') {
+          document.addEventListener('keydown', handleKeyDown, true)
+        }
+        return () => {
+          if (typeof document !== 'undefined') {
+            document.removeEventListener('keydown', handleKeyDown, true)
+          }
+          if (prevFocused && typeof prevFocused.focus === 'function' && (prevFocused.isConnected !== false)) {
+            prevFocused.focus()
+          }
+        }
+      }, [onDismiss])
       return h('div', { className: 'ah-modal-mask', onClick: onDismiss },
-        h('div', { className: 'ah-modal', role: 'dialog', 'aria-modal': 'true', onClick: e => e.stopPropagation() },
+        h('div', {
+          ref: dialogRef,
+          tabIndex: -1,
+          className: 'ah-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          onClick: e => e.stopPropagation(),
+          onKeyDown: (e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              onDismiss?.()
+            }
+          },
+        },
           h('h3', { className: 'ah-modal-title' }, t('activationTitle')),
           h('p', { className: 'ah-modal-body' }, t('activationBody')),
           h('div', { className: 'ah-modal-foot' },
@@ -1484,10 +1480,6 @@ window.__ModuleLoader__.load({
         ctx.effect(() => () => store.stopPolling(), 'agent-hub: polling cleanup')
 
         const openPluginConfig = () => {
-          // Close the Settings modal if currently open, then navigate straight to Plugins → Agent Hub.
-          if (typeof document !== 'undefined') {
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-          }
           ctx.get('pluginNavigation')?.openBundle(PKG_NAME)
         }
 

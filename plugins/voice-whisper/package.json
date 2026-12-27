@@ -13,7 +13,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "core", "runtime", "sidecars", "tools", "docs", "cordis.patch.yml", "locale", "icon.svg", "README.md", "README.ru.md", "ADAPTER_GUIDE.md"],
+  "files": ["index.js", "client.js", "core", "runtime", "sidecars", "docs", "cordis.patch.yml", "locale", "icon.svg", "README.md", "README.ru.md", "ADAPTER_GUIDE.md"],
   "scripts": {
     "build": "node dev/build.mjs",
     "test": "node --test tests/*.test.js",

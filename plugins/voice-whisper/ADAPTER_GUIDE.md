@@ -81,7 +81,7 @@
 ### Шаг 4. Проверьте контракты и опубликуйте
 
 ```bash
-cd /path/to/yuzuru-dsh/plugins/voice-whisper
+cd /path/to/plugins/voice-whisper
 node dev/build.mjs
 node --check index.js && node --check client.js
 node --test tests/*.test.js

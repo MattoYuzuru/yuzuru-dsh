@@ -146,7 +146,7 @@ export const BUILTIN_ADAPTERS = [
         || id === 'zai'
         || id.startsWith('zai-')
         || id.includes('zai-glm')
-        || id.includes('glm')
+        || /^glm(?:[-_/\d]|$)|^zhipu|^bigmodel/i.test(id)
         || apiKeyEnv === 'ZAI_API_KEY'
         || apiKeyEnv === 'ZAI_CODING_CN_API_KEY'
       ) {
@@ -166,7 +166,7 @@ export const BUILTIN_ADAPTERS = [
     label: 'Qwen Token Plan',
     shortLabel: 'Qwen',
     priority: 5,
-    transport: 'http',
+    transport: 'native-helper',
     supportsBudget: false,
     match(descriptor) {
       const { id, preset, baseURL, apiKeyEnv } = descriptorFields(descriptor)

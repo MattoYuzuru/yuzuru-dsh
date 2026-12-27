@@ -19,6 +19,7 @@ const TRACKING_PARAMS = new Set([
 
 const DEFAULT_PRUNE_INTERVAL_MS = 30_000;
 const DEFAULT_STARTUP_SWEEP_DELAY_MS = 1500;
+const DEFAULT_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const STALE_TMP_AGE_MS = 5 * 60 * 1000;
 const JSON_NAMESPACES = new Set(['search', 'fetch', 'extract']);
 const CACHE_SUBDIRS = new Set([...JSON_NAMESPACES, 'snapshots']);
@@ -73,6 +74,10 @@ export class SmartWebCache {
       typeof options.maxDiskEntries === 'number' && options.maxDiskEntries >= 0
         ? Math.trunc(options.maxDiskEntries)
         : DEFAULT_CONFIG.cache.maxDiskEntries;
+    this.snapshotTtlMs =
+      typeof options.snapshotTtlMs === 'number' && Number.isFinite(options.snapshotTtlMs) && options.snapshotTtlMs >= 0
+        ? Math.trunc(options.snapshotTtlMs)
+        : DEFAULT_SNAPSHOT_TTL_MS;
     this._now = typeof options.now === 'function' ? options.now : () => Date.now();
     this._pruneIntervalMs =
       typeof options.pruneIntervalMs === 'number' && options.pruneIntervalMs >= 0
@@ -932,6 +937,13 @@ export class SmartWebCache {
               totals.sweptCorrupt += 1;
               continue;
             }
+          } else if (ext === '.md' && this.snapshotTtlMs > 0) {
+            const effectiveNow = Math.max(realNow, cacheNow);
+            if (effectiveNow - st.mtimeMs >= this.snapshotTtlMs) {
+              await fs.promises.unlink(fullPath).catch(() => {});
+              totals.sweptExpired += 1;
+              continue;
+            }
           }
 
           validFiles.push({ fullPath, sortKey, mtimeMs: st.mtimeMs });
@@ -1125,11 +1137,15 @@ export class SmartWebCache {
     if (this.maxDiskEntries <= 0 || this._closed) return;
     const writes = (this._writesSincePrune.get(ns) ?? 0) + 1;
     const threshold = Math.min(16, Math.max(1, Math.floor(this.maxDiskEntries / 2)));
-    const elapsed = Date.now() - (this._lastPruneAt.get(ns) ?? 0);
+    const now = Date.now();
+    if (!this._lastPruneAt.has(ns)) {
+      this._lastPruneAt.set(ns, now);
+    }
+    const elapsed = now - (this._lastPruneAt.get(ns) ?? now);
 
     if (writes >= threshold || elapsed >= this._pruneIntervalMs) {
       this._writesSincePrune.set(ns, 0);
-      this._lastPruneAt.set(ns, Date.now());
+      this._lastPruneAt.set(ns, now);
       void this.pruneDisk(ns, extension);
     } else {
       this._writesSincePrune.set(ns, writes);

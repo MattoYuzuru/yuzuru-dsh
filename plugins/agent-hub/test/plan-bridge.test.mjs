@@ -34,6 +34,7 @@ function createHarness(initial = {}) {
         return { values: { plan: { active: state.mode.active, pending: state.mode.pending !== undefined } } }
       } }
       if (service === 'userQuestions') return { ask() {} }
+      if (service === 'chatUi' && state.chatUi !== undefined) return state.chatUi
       if (service === 'ptcRuntime') return state.ptc?.runtime
       if (service === 'tools' && state.ptc) return { get: (name, scope) => name === 'run_code' && scope === agent ? state.ptc.tool : undefined }
       if (service === 'goals' && state.goal) return {
@@ -100,7 +101,7 @@ function createHarness(initial = {}) {
   }
   const driver = new CodexDriver(ctx, normalizeProvider({ id: 'codex-fixture', driver: 'codex', command: '/fixture', permissions: 'allow' }))
   const input = {
-    sessionId: 'session', model: 'gpt-6.3-astra', tools: [exitTool],
+    sessionId: 'session', model: 'gpt-6.2-sol', tools: [exitTool],
     messages: [system('unrelated', 'SECRET_NOT_FOR_CODEX'), system('plan:policy', 'Review the complete plan.'), user('human', 'Спланируй работу.')],
   }
   return { ctx, driver, input, state }
@@ -214,11 +215,14 @@ test('gates PTC, old app-server, invalid output, and abort without forwarding st
   }
 })
 
-test('restores a compacted request and forwards only the current Intelligent UI section (on by default)', async t => {
-  const { driver, input, state } = createHarness({ mode: { active: false } })
+test('restores a compacted request and forwards only the current Intelligent UI guidance (on by default)', async t => {
+  const stateUi = { guidance: '[Intelligent UI · DSH]\nUse an inline chart.\n[/Intelligent UI · DSH]' }
+  const { driver, input, state } = createHarness({
+    mode: { active: false },
+    chatUi: { version: '0.3.3', getGuidance: () => stateUi.guidance },
+  })
   t.after(() => driver.dispose())
   const messages = [
-    system('intelligent-ui:format', '[Intelligent UI · DSH]\nUse an inline chart.\n[/Intelligent UI · DSH]'),
     system('secret', 'PRIVATE_HOST_CONFIG'),
     user('compact', 'The user cares about error paths.', { kind: 'compact-checkpoint' }),
     user('latest', 'Покажи график.'),
@@ -228,8 +232,8 @@ test('restores a compacted request and forwards only the current Intelligent UI 
   assert.match(sent, /The user cares about error paths/)
   assert.match(sent, /Use an inline chart/)
   assert.doesNotMatch(sent, /PRIVATE_HOST_CONFIG/)
-  const retired = { role: 'system', content: [], source: { kind: 'system-prompt', sections: [{ name: 'intelligent-ui:format', state: 'retired' }] } }
-  await collect(driver.stream({ ...input, messages: [...messages, retired, user('next', 'Следующий запрос')] }))
+  stateUi.guidance = undefined
+  await collect(driver.stream({ ...input, messages: [...messages, user('next', 'Следующий запрос')] }))
   assert.doesNotMatch(state.turnStarts[1].input[0].text, /Use an inline chart/)
   assert.equal(state.threadStarts.length, 2)
 })

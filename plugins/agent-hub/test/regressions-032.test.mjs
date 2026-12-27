@@ -969,7 +969,7 @@ test('H-09: HubLlmAdapter.providerRetryPolicy returns frozen policy with non-emp
   assert.deepEqual(oaiPolicy.retryableCodes, ['RATE_LIMIT', 'SERVER', 'TRANSPORT'])
 })
 
-test('H-03: delete-provider preserves config.catalogs without wiping native catalog pins', async () => {
+test('H-03: delete-provider strips legacy catalogs cleanly without wiping other providers or delegation', async () => {
   const fetchRoutes = new Map()
   let savedConfig
   const services = {
@@ -1002,8 +1002,6 @@ test('H-03: delete-provider preserves config.catalogs without wiping native cata
   const hub = apply(ctx, {
     catalogs: {
       openai: ['gpt-5.4', 'o3'],
-      'qwen-token-plan-individual': ['qwen3-coder-plus'],
-      'kimi-coding': ['kimi-k2.5'],
     },
     providers: [
       {
@@ -1037,11 +1035,7 @@ test('H-03: delete-provider preserves config.catalogs without wiping native cata
     assert.equal(resp.status, 200)
     assert.deepEqual(savedConfig.providers.map(p => p.id), ['keep-me'])
     assert.deepEqual(savedConfig.delegation.additionalAgents, ['subagent_keep_me'])
-    assert.deepEqual(savedConfig.catalogs, {
-      openai: ['gpt-5.4', 'o3'],
-      'qwen-token-plan-individual': ['qwen3-coder-plus'],
-      'kimi-coding': ['kimi-k2.5'],
-    }, 'delete-provider must NEVER wipe config.catalogs')
+    assert.equal(savedConfig.catalogs, undefined, 'legacy catalogs must not be re-emitted on save')
   } finally {
     await hub.dispose()
   }

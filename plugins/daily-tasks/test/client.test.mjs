@@ -693,7 +693,9 @@ test('plugin locale metadata conforms to DeepSeek Harness meta.title / meta.desc
   const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'))
   assert.equal(pkg.version, '0.3.0')
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-gateway'))
-  assert.ok(pkg.files.includes('docs'))
+  assert.equal(pkg.files.includes('docs'), false, 'package.json:files must omit docs')
+  assert.ok(pkg.scripts.check.includes('core/transport/follow.js'))
+  assert.ok(pkg.scripts.check.includes('core/transport/typert.js'))
 
   for (const lang of ['en', 'ru']) {
     const raw = JSON.parse(await readFile(join(ROOT, 'locale', `${lang}.json`), 'utf8'))
@@ -832,4 +834,148 @@ test('Remote baseline, pending edits, stale generations, month coalescing and te
   change(102)
   baseline()
   assert.equal(pending.length, 0)
+})
+
+test('rollover.move and rollover.copy i18n keys match semantics in EN/RU and UI buttons', async () => {
+  const source = await readFile(join(ROOT, 'client.js'), 'utf8')
+  const { plugin } = loadClientModule(source)
+  const locales = new Map()
+  const registeredSlots = []
+  const effects = []
+  const ctx = {
+    effect(fn) { const c = fn(); if (typeof c === 'function') effects.push(c); return c },
+    locale: {
+      register(ns, d) { locales.set(ns, d); return () => {} },
+      bind(ns) { return k => locales.get(ns)?.en?.[k] ?? k },
+    },
+    slots: { inject: (_n, f) => f(), register(meta, component) { registeredSlots.push({ meta, component }); return () => {} } },
+    get: () => undefined,
+  }
+  plugin.apply(ctx)
+  const { en, ru } = locales.get('dailyTasks')
+  assert.equal(en['rollover.move'], 'Carry over to today')
+  assert.equal(en['rollover.copy'], 'Keep copy')
+  assert.equal(ru['rollover.move'], 'Перенести на сегодня')
+  assert.equal(ru['rollover.copy'], 'Оставить копии')
+
+  const mainSlot = registeredSlots.find(s => s.meta.name === 'main')
+  const injected = mainSlot.meta.inject()
+  const rolloverModes = []
+  injected.store.rollover = async (_from, _to, mode) => { rolloverModes.push(mode); return null }
+  injected.store.setState(prev => ({
+    ...prev,
+    today: '2026-12-06',
+    selectedDate: '2026-12-06',
+    dayByDate: {
+      '2026-12-06': {
+        dateKey: '2026-12-06', today: '2026-12-06', revision: 1,
+        counts: { total: 0, open: 0, done: 0 }, items: [],
+        rolloverCandidate: { fromDate: '2026-12-05', fromDates: ['2026-12-05'], count: 1, titles: ['Carry'] },
+      },
+    },
+  }))
+  const tree = renderDeep(mainSlot.component({ ...injected, t: ctx.locale.bind('dailyTasks') }))
+  const banner = findAll(tree, n => n.props?.className === 'dt-rollover')[0]
+  const buttons = findAll(banner, n => n.type === 'button')
+  assert.equal(buttons[0].children.includes('Carry over to today'), true)
+  assert.equal(buttons[1].children.includes('Keep copy'), true)
+  buttons[0].props.onClick()
+  buttons[1].props.onClick()
+  assert.deepEqual(rolloverModes, ['move', 'copy'])
+  for (const dispose of effects) dispose()
+})
+
+test('remote Web prefers navigator.clipboard before Host Mac JXA fallback and cleans up deduplicated style tag on dispose', async () => {
+  const source = await readFile(join(ROOT, 'client.js'), 'utf8')
+  const stylesById = new Map()
+  const appendedStyles = []
+  const exportPayloads = []
+  let browserWrites = 0
+  let browserShouldFail = false
+
+  const doc = {
+    getElementById: id => stylesById.get(id) ?? null,
+    createElement: (tag) => {
+      const attrs = new Map()
+      return {
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        textContent: '',
+        setAttribute(k, v) { attrs.set(k, v) },
+        getAttribute(k) { return attrs.get(k) ?? null },
+        remove() { if (stylesById.get(this.id) === this) stylesById.delete(this.id) },
+      }
+    },
+    head: { appendChild(el) { stylesById.set(el.id, el); appendedStyles.push(el) } },
+  }
+
+  const { plugin } = loadClientModule(source, {
+    document: doc,
+    location: { protocol: 'https:', hostname: 'remote.example' },
+    navigator: {
+      clipboard: {
+        writeText: async () => {
+          if (browserShouldFail) throw new Error('denied')
+          browserWrites += 1
+        },
+      },
+    },
+    fetch: async (url, init) => {
+      if (String(url).includes('/api/daily-tasks/export')) {
+        const body = JSON.parse(init.body)
+        exportPayloads.push(body)
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            export: {
+              itemCount: 1,
+              format: 'bullets',
+              strikeStyle: 'unicode',
+              plain: '- Task 1',
+              html: null,
+              clipboard: body.copyToClipboard ? { copied: true, backend: 'macos-pbcopy' } : null,
+            },
+          }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          day: { dateKey: '2026-12-06', today: '2026-12-06', revision: 0, counts: { total: 0, open: 0, done: 0 }, items: [] },
+          settings: {},
+        }),
+      }
+    },
+  })
+
+  const registeredSlots = []
+  const effects = []
+  const ctx = {
+    effect(fn) { const c = fn(); if (typeof c === 'function') effects.push(c); return c },
+    locale: { register: () => () => {}, bind: () => k => k },
+    slots: { inject: (_n, f) => f(), register(meta, component) { registeredSlots.push({ meta, component }); return () => {} } },
+    get: () => undefined,
+  }
+  plugin.apply(ctx)
+  assert.equal(appendedStyles.length, 1)
+  assert.equal(appendedStyles[0].id, 'dsh-daily-tasks-styles')
+
+  const { store } = registeredSlots.find(s => s.meta.name === 'main').meta.inject()
+  await store.copyListToClipboard({ date: '2026-12-06', format: 'bullets', strikeStyle: 'unicode' })
+  assert.equal(browserWrites, 1, 'remote Web must write via navigator.clipboard first')
+  assert.equal(exportPayloads.length, 1)
+  assert.equal(exportPayloads[0].copyToClipboard, false, 'remote Web must not invoke Host JXA when browser clipboard succeeds')
+
+  browserShouldFail = true
+  await store.copyListToClipboard({ date: '2026-12-06', format: 'bullets', strikeStyle: 'unicode' })
+  assert.equal(exportPayloads.length, 3)
+  assert.equal(exportPayloads[1].copyToClipboard, false)
+  assert.equal(exportPayloads[2].copyToClipboard, true, 'must fall back to Host clipboard only when browser clipboard fails')
+
+  for (const dispose of [...effects].reverse()) await dispose?.()
+  assert.equal(stylesById.has('dsh-daily-tasks-styles'), false, 'dispose must remove <style id="dsh-daily-tasks-styles">')
 })

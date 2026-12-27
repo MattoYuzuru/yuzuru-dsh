@@ -1,17 +1,78 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { runGit } from './snapshot.js';
 import { ensureSafeDirectoryChain, ensureSafeFactoryPath } from './safe-paths.js';
 
 const MAX_CONFLICT_EXCERPT_BYTES = 12_000;
 const MAX_CONFLICT_FILES = 40;
 const MAX_CONFLICT_BUNDLE_BYTES = 128 * 1024;
+const MAX_BASELINE_UNTRACKED_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_BASELINE_UNTRACKED_TOTAL_BYTES = 64 * 1024 * 1024;
+const MAX_BASELINE_UNTRACKED_COUNT = 2000;
 
 function isContainedPath(root, target) {
   const rel = relative(root, target);
   return rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
+}
+
+function isSafeRelativeRepoPath(relPath) {
+  const raw = String(relPath ?? '');
+  if (!raw || raw.includes('\0') || isAbsolute(raw)) return false;
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts.includes('..') || parts.includes('.')) return false;
+  if (parts[0] === '.git' || parts[0] === '.dsh-factory') return false;
+  return true;
+}
+
+async function readSafeRegularUntrackedFile(realRepoRoot, relPath, maxBytes) {
+  if (!isSafeRelativeRepoPath(relPath) || maxBytes <= 0) return null;
+  const candidate = resolve(realRepoRoot, relPath);
+  if (!isContainedPath(realRepoRoot, candidate)) return null;
+  let info;
+  try {
+    info = await lstat(candidate);
+  } catch {
+    return null;
+  }
+  if (info.isSymbolicLink() || !info.isFile()) return null;
+  let realTarget;
+  try {
+    realTarget = await realpath(candidate);
+  } catch {
+    return null;
+  }
+  if (!isContainedPath(realRepoRoot, realTarget)) return null;
+  const limit = Math.min(MAX_BASELINE_UNTRACKED_FILE_BYTES, maxBytes);
+  if (info.size > limit) return null;
+  let handle;
+  try {
+    handle = await open(realTarget, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
+  } catch {
+    return null;
+  }
+  try {
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile() || fdStat.size > limit) return null;
+    const toRead = Math.min(fdStat.size + 1, limit + 1);
+    const buf = Buffer.allocUnsafe(toRead);
+    let offset = 0;
+    while (offset < toRead) {
+      const { bytesRead } = await handle.read(buf, offset, toRead - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    if (offset > limit) return null;
+    return {
+      relPath,
+      mode: (fdStat.mode & 0o777) || 0o644,
+      data: buf.subarray(0, offset),
+    };
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 /**
@@ -91,18 +152,60 @@ export class WorktreeManager {
     this.baselineBranch = null;
     this.baselinePatch = null;
     this.baselineUntracked = [];
+    this.baselineUntrackedFiles = [];
     this.branches = new Map(); // nodeId -> { nodeId, branchName, dir, committedSha }
     this.integration = null; // { branchName, dir, mergedBranches, remainingBranches, conflicts, effectiveBaseHead }
     this._initPromise = null;
   }
 
-  /** Capture base HEAD and any pre-existing uncommitted user patch into ONE shared ancestor commit so WIP trees work safely without double-apply conflicts. */
+  async _collectSafeBaselineUntracked(signal) {
+    const safeFiles = [];
+    let realRepoRoot;
+    try {
+      realRepoRoot = await realpath(this.repoRoot);
+    } catch {
+      return safeFiles;
+    }
+    let remainingBudget = MAX_BASELINE_UNTRACKED_TOTAL_BYTES;
+    for (const relPath of this.baselineUntracked.slice(0, MAX_BASELINE_UNTRACKED_COUNT)) {
+      signal?.throwIfAborted?.();
+      const file = await readSafeRegularUntrackedFile(realRepoRoot, relPath, remainingBudget);
+      if (!file) continue;
+      remainingBudget -= file.data.length;
+      safeFiles.push(file);
+    }
+    return safeFiles;
+  }
+
+  async _materializeBaselineUntracked(targetDir, signal) {
+    for (const file of this.baselineUntrackedFiles) {
+      signal?.throwIfAborted?.();
+      const parts = file.relPath.split(/[\\/]+/).filter(Boolean);
+      const fileName = parts.pop();
+      if (!fileName) continue;
+      const parentChain = parts.length > 0
+        ? await ensureSafeDirectoryChain(targetDir, parts, { create: true }).catch(() => null)
+        : { path: targetDir };
+      if (!parentChain?.path) continue;
+      const dest = join(parentChain.path, fileName);
+      try {
+        const existing = await lstat(dest);
+        if (existing.isSymbolicLink() || existing.isDirectory()) continue;
+      } catch (err) {
+        if (err?.code !== 'ENOENT') continue;
+      }
+      await writeFile(dest, file.data, { mode: file.mode });
+    }
+  }
+
+  /** Capture base HEAD and any pre-existing uncommitted user patch/untracked WIP into ONE shared ancestor commit so WIP trees work safely without double-apply conflicts. */
   async initialize(signal) {
     if (this.effectiveBaseHead) {
       return {
         baseHead: this.baseHead,
         effectiveBaseHead: this.effectiveBaseHead,
         hasBaselinePatch: Boolean(this.baselinePatch),
+        hasBaselineUntracked: this.baselineUntrackedFiles.length > 0,
         untrackedCount: this.baselineUntracked.length,
       };
     }
@@ -118,22 +221,34 @@ export class WorktreeManager {
         .filter(Boolean)
         .filter(p => !p.startsWith('.dsh-factory/') && p !== '.dsh-factory');
       this.baselineUntracked = untracked;
+      this.baselineUntrackedFiles = untracked.length > 0
+        ? await this._collectSafeBaselineUntracked(signal)
+        : [];
       await ensureSafeDirectoryChain(this.repoRoot, ['.dsh-factory', 'worktrees', this.runId], { create: true });
 
-      // Materialize ONE shared baseline commit when dirty edits exist so every parallel builder
-      // shares the exact same merge-base SHA and `deliverIntegration()` never double-applies the baseline!
+      // Materialize ONE shared baseline commit when dirty edits or safe untracked WIP files exist
+      // so every parallel builder sees the same merge-base SHA and `deliverIntegration()` excludes unmodified baseline copies!
       this.effectiveBaseHead = this.baseHead;
-      if (this.baselinePatch) {
+      if (this.baselinePatch || this.baselineUntrackedFiles.length > 0) {
         const baselineDir = join(this.baseDir, '_baseline');
         const baselineBranch = `dsh-factory/${this.runId}/baseline`;
         await rm(baselineDir, { recursive: true, force: true }).catch(() => {});
         await runGit(this.repoRoot, ['worktree', 'prune'], { signal }).catch(() => {});
         await runGit(this.repoRoot, ['branch', '-D', baselineBranch], { signal }).catch(() => {});
         await runGit(this.repoRoot, ['worktree', 'add', '-b', baselineBranch, baselineDir, this.baseHead], { signal });
-        const patchFile = join(this.baseDir, `.baseline-shared.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.patch`);
-        await writeFile(patchFile, this.baselinePatch, { flag: 'wx', mode: 0o600 });
+        const patchFile = this.baselinePatch
+          ? join(this.baseDir, `.baseline-shared.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.patch`)
+          : null;
+        if (patchFile) {
+          await writeFile(patchFile, this.baselinePatch, { flag: 'wx', mode: 0o600 });
+        }
         try {
-          await runGit(baselineDir, ['apply', '--allow-empty', '--', patchFile], { signal });
+          if (patchFile) {
+            await runGit(baselineDir, ['apply', '--allow-empty', '--', patchFile], { signal });
+          }
+          if (this.baselineUntrackedFiles.length > 0) {
+            await this._materializeBaselineUntracked(baselineDir, signal);
+          }
           await runGit(baselineDir, ['add', '-A', '--', '.', ':!.dsh-factory'], { signal }).catch(async () => {
             await runGit(baselineDir, ['add', '-A'], { signal });
           });
@@ -141,7 +256,7 @@ export class WorktreeManager {
           this.effectiveBaseHead = (await runGit(baselineDir, ['rev-parse', '--verify', 'HEAD'], { signal })).toString('utf8').trim() || this.baseHead;
           this.baselineBranch = baselineBranch;
         } finally {
-          await rm(patchFile, { force: true }).catch(() => {});
+          if (patchFile) await rm(patchFile, { force: true }).catch(() => {});
           await runGit(this.repoRoot, ['worktree', 'remove', '--force', baselineDir], { signal }).catch(() => {});
           await rm(baselineDir, { recursive: true, force: true }).catch(() => {});
         }
@@ -151,6 +266,7 @@ export class WorktreeManager {
         baseHead: this.baseHead,
         effectiveBaseHead: this.effectiveBaseHead,
         hasBaselinePatch: Boolean(this.baselinePatch),
+        hasBaselineUntracked: this.baselineUntrackedFiles.length > 0,
         untrackedCount: untracked.length,
       };
     })();

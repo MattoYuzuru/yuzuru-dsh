@@ -459,16 +459,41 @@ export class IntakeEngine {
     const uniqueTools = [...new Set(toolNames)].sort();
     const hasMatch = re => uniqueTools.some(n => re.test(n));
 
-    const mcpServers = [...new Set(
-      uniqueTools
-        .map((n) => {
-          const m = /^mcp__([a-z0-9][a-z0-9._-]*?)__/i.exec(n)
-            ?? /^mcp_([^_]+)_/i.exec(n)
-            ?? /^(telegram|github|gitlab|jira|figma|docker|kubernetes|chrome-devtools|playwright|gmail|gcalendar|gdocs|gdrive|gsheets|gslides|context7)[_.:-]/i.exec(n);
-          return m ? m[1].toLowerCase() : null;
-        })
-        .filter(Boolean),
-    )];
+    const toolMcpServers = uniqueTools
+      .map((n) => {
+        const m = /^mcp__([a-z0-9][a-z0-9._-]*?)__/i.exec(n)
+          ?? /^mcp_([^_]+)_/i.exec(n)
+          ?? /^(telegram|github|gitlab|jira|figma|docker|kubernetes|chrome-devtools|playwright|gmail|gcalendar|gdocs|gdrive|gsheets|gslides|context7)[_.:-]/i.exec(n);
+        return m ? m[1].toLowerCase() : null;
+      })
+      .filter(Boolean);
+
+    const localMcpScope = getSvc(this.ctx, 'localMcpScope');
+    let configuredMcpServers = [];
+    if (localMcpScope && typeof localMcpScope.listConfiguredServers === 'function') {
+      try {
+        const raw = localMcpScope.listConfiguredServers();
+        if (Array.isArray(raw)) {
+          configuredMcpServers = raw
+            .filter(s => s && typeof s === 'object' && s.id)
+            .map(s => ({
+              id: String(s.id).trim().toLowerCase(),
+              ...(typeof s.name === 'string' && s.name.trim() ? { name: s.name.trim() } : {}),
+              ...(typeof s.description === 'string' && s.description.trim() ? { description: s.description.trim() } : {}),
+              tags: Array.isArray(s.tags) ? s.tags.map(String).filter(Boolean) : [],
+              ...(typeof s.readOnlyHint === 'boolean' ? { readOnlyHint: s.readOnlyHint } : {}),
+              enabled: s.enabled !== false,
+            }));
+        }
+      } catch {
+        configuredMcpServers = [];
+      }
+    }
+
+    const mcpServers = [...new Set([
+      ...toolMcpServers,
+      ...configuredMcpServers.filter(s => s.enabled !== false).map(s => s.id),
+    ])];
 
     const providers = Array.isArray(catalog?.providers)
       ? catalog.providers.map(p => ({
@@ -495,6 +520,7 @@ export class IntakeEngine {
         ? workspaceContext.detectedChecks.map(c => c.name).filter(Boolean)
         : [],
       mcpServers,
+      configuredMcpServers,
       toolCount: uniqueTools.length,
       availableProviders: providers,
       availableModelsCount: Array.isArray(catalog?.models) ? catalog.models.length : 0,
@@ -607,7 +633,7 @@ export class IntakeEngine {
     // 4. External MCP connectors referenced by objective. This is an advisory hint only:
     // research workers receive MCP tools only when the server is both connected and listed
     // in the explicit `researchMcpServers` allowlist.
-    const wantedServers = inferRelevantMcpServers(objective, null);
+    const wantedServers = inferRelevantMcpServers(objective, null, caps.configuredMcpServers ?? null);
     if (wantedServers.length > 0) {
       const connected = new Set((caps.mcpServers ?? []).map(s => s.toLowerCase()));
       const allowed = new Set((Array.isArray(settings?.researchMcpServers) ? settings.researchMcpServers : []).map(s => String(s).toLowerCase()));

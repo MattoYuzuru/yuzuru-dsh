@@ -1,14 +1,52 @@
-import { init, use } from 'echarts/core';
-import { BarChart, HeatmapChart, LineChart, PieChart, ScatterChart } from 'echarts/charts';
-import {
-  DataZoomSliderComponent, GridComponent, LegendScrollComponent, TooltipComponent, VisualMapComponent,
-} from 'echarts/components';
-import { CanvasRenderer } from 'echarts/renderers';
-
-use([
-  BarChart, HeatmapChart, LineChart, PieChart, ScatterChart, GridComponent,
-  DataZoomSliderComponent, LegendScrollComponent, TooltipComponent, VisualMapComponent, CanvasRenderer,
-]);
+let echartsLoadPromise = null
+function getLoadedEcharts() {
+  return globalThis.__DshChatUiEcharts && typeof globalThis.__DshChatUiEcharts.init === 'function'
+    ? globalThis.__DshChatUiEcharts
+    : null
+}
+function loadEcharts(document, signal) {
+  const ready = getLoadedEcharts()
+  if (ready) return Promise.resolve(ready)
+  if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  if (!echartsLoadPromise) {
+    echartsLoadPromise = new Promise((resolve, reject) => {
+      if (!document?.createElement) {
+        reject(new Error('График недоступен без DOM.'))
+        return
+      }
+      const parent = document.head || document.body || document.documentElement
+      if (!parent?.append) {
+        reject(new Error('График недоступен.'))
+        return
+      }
+      const script = document.createElement('script')
+      script.src = '/api/chat-ui/vendor/echarts.js'
+      script.async = true
+      script.onload = () => {
+        const mod = getLoadedEcharts()
+        if (mod) resolve(mod)
+        else {
+          echartsLoadPromise = null
+          reject(new Error('Модуль графиков не инициализировался.'))
+        }
+      }
+      script.onerror = () => {
+        echartsLoadPromise = null
+        reject(new Error('Не удалось загрузить библиотеку графиков.'))
+      }
+      parent.append(script)
+    })
+  }
+  if (!signal) return echartsLoadPromise
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    echartsLoadPromise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v) },
+      e => { signal.removeEventListener('abort', onAbort); reject(e) },
+    )
+  })
+}
 
 const TYPES = new Map([
   ['line', 'Линейный график'],
@@ -21,17 +59,6 @@ const TYPES = new Map([
 
 const CHART_KEYS = new Set(['type', 'title', 'labels', 'series', 'unit', 'source', 'stacked', 'horizontal', 'smooth']);
 const SERIES_KEYS = new Set(['name', 'data']);
-const DATASET_KEYS = new Set(['dataset']);
-const DATASETS = new Map([
-  ['demo-monthly', {
-    type: 'bar',
-    title: 'Обращения за месяц',
-    labels: ['Январь', 'Февраль', 'Март', 'Апрель'],
-    series: [{ name: 'Обращения', data: [14, 21, 17, 26] }],
-    unit: 'шт.',
-    source: 'Демонстрационные данные',
-  }],
-]);
 const MAX_LABELS = 240;
 const MAX_SERIES = 12;
 const MAX_CELLS = 2400;
@@ -51,11 +78,6 @@ function isText(value, length) {
 }
 
 export function validateChart(value) {
-  if (isRecord(value, DATASET_KEYS) && Object.hasOwn(value, 'dataset')) {
-    const dataset = DATASETS.get(value.dataset);
-    if (!dataset) throw new Error('Набор данных не зарегистрирован.');
-    value = structuredClone(dataset);
-  }
   if (!isRecord(value, CHART_KEYS) || !TYPES.has(value.type) || !isText(value.title, 180)) {
     throw new Error('Укажите поддерживаемый тип графика и заголовок длиной до 180 символов.');
   }
@@ -523,7 +545,7 @@ export function chartPng(document, chart, value, { dark = false, pieSeries = 0 }
 }
 
 export function mountChart(root, value, ctx = {}) {
-  value = validateChart(value);
+  if (!ctx.prevalidated) value = validateChart(value);
   const document = root.ownerDocument;
   const window = document.defaultView;
   const palette = ctx.dark ? PALETTES.dark : PALETTES.light;
@@ -645,11 +667,38 @@ export function mountChart(root, value, ctx = {}) {
     chart.setOption(chartOption(value, { dark: ctx.dark, pieSeries, reduceMotion, zoom }), { notMerge: true });
   }
 
+  let loading = false
+  let disposed = false
+
   function resize() {
-    if (failed || view !== 'chart' || !plot.clientWidth || !plot.clientHeight) return;
+    if (disposed || failed || view !== 'chart' || !plot.clientWidth || !plot.clientHeight) return;
+    const echarts = getLoadedEcharts()
+    if (!echarts) {
+      if (!loading) {
+        loading = true
+        plot.setAttribute('aria-busy', 'true')
+        status.textContent = 'Загружаем график…'
+        void loadEcharts(document, ctx.signal).then(() => {
+          loading = false
+          plot.removeAttribute('aria-busy')
+          if (disposed || ctx.signal?.aborted) return
+          status.textContent = ''
+          resize()
+        }, () => {
+          loading = false
+          plot.removeAttribute('aria-busy')
+          if (disposed || ctx.signal?.aborted) return
+          failed = true
+          graphButton.disabled = true
+          setView('table')
+          status.textContent = 'График не загрузился. Данные доступны в таблице.'
+        })
+      }
+      return
+    }
     try {
       if (!chart) {
-        chart = init(plot, undefined, { renderer: 'canvas', devicePixelRatio: Math.min(window?.devicePixelRatio || 1, 2) });
+        chart = echarts.init(plot, undefined, { renderer: 'canvas', devicePixelRatio: Math.min(window?.devicePixelRatio || 1, 2) });
         chart.on('finished', () => { download.disabled = false; });
         if (zoom) {
           chart.on('datazoom', ({ start, end }) => {
@@ -725,6 +774,7 @@ export function mountChart(root, value, ctx = {}) {
   if (!observer && !ctx.tableOnly) window?.addEventListener('resize', resize);
   setView(view);
   return () => {
+    disposed = true;
     observer?.disconnect();
     if (!observer && !ctx.tableOnly) window?.removeEventListener('resize', resize);
     chart?.dispose();

@@ -14,6 +14,7 @@ import http from 'node:http'
 import path from 'node:path'
 import readline from 'node:readline'
 import { SchemaCache } from './schema-cache.js'
+import { evaluateCall, isServerAllowedByPolicy, normalizePolicy } from './scope-policy.js'
 import { ToolSearchIndex } from './search-index.js'
 import { UpstreamPool } from './upstream-pool.js'
 import { formatValidationErrorResult, validateArguments } from './validator.js'
@@ -187,8 +188,14 @@ function normalizeUpstreamCallResult(raw) {
 /**
  * Create the core MCP router engine (cache + search index + upstream pool + JSON-RPC handler).
  */
-export function createRouterEngine(config, options = {}) {
+export function createRouterEngine(initialConfig, options = {}) {
+  let config = initialConfig
+  let scopePolicy = options.scopePolicy ? normalizePolicy(options.scopePolicy) : null
   const logger = options.logger ?? ((msg) => process.stderr.write(msg))
+  const searchWarmTimeoutMs =
+    Number.isFinite(options.searchWarmTimeoutMs) && options.searchWarmTimeoutMs > 0
+      ? Math.trunc(options.searchWarmTimeoutMs)
+      : 4000
   const cache = options.cache ?? new SchemaCache({ cachePath: config.cachePath })
   if (!options.skipCacheLoad) {
     cache.loadSync()
@@ -206,8 +213,8 @@ export function createRouterEngine(config, options = {}) {
   const rebuildIndex = () => index.rebuild(config.servers, cache.servers)
   rebuildIndex()
 
-  // Snapshot instructions once at boot so initialize returns a static directory.
-  const staticInstructions = buildStaticDirectoryInstructions(config, cache)
+  // Snapshot instructions once at boot (or on live reload) so initialize returns a static directory.
+  let staticInstructions = buildStaticDirectoryInstructions(config, cache)
 
   const ensureServerCached = async (serverName, { forceRefresh = false, signal } = {}) => {
     const cfg = pool.getServerConfig(serverName)
@@ -224,6 +231,48 @@ export function createRouterEngine(config, options = {}) {
     return cache.getServer(serverName)
   }
 
+  const warmServersOnDemand = async (serverNames, signal) => {
+    const targets = [...new Set(serverNames)].filter((name) => {
+      const cfg = pool.getServerConfig(name)
+      return Boolean(cfg && !cfg.disabled && !cache.hasServer(name))
+    })
+    if (targets.length === 0) return
+    const queue = [...targets]
+    const concurrency = Math.min(4, queue.length)
+    let updated = false
+
+    const worker = async () => {
+      while (queue.length > 0) {
+        if (signal?.aborted) break
+        const name = queue.shift()
+        if (!name) break
+        const cfg = pool.getServerConfig(name)
+        const timeoutMs = Math.min(cfg?.connectTimeoutMs ?? 15_000, searchWarmTimeoutMs)
+        const timeoutAc = new AbortController()
+        const timer = setTimeout(() => timeoutAc.abort(new Error('search warm timeout')), timeoutMs)
+        timer.unref?.()
+        const combinedSignal = signal ? AbortSignal.any([signal, timeoutAc.signal]) : timeoutAc.signal
+        try {
+          const snapshot = await pool.inspectServer(name, { signal: combinedSignal })
+          cache.setServer(name, snapshot)
+          updated = true
+        } catch (err) {
+          logger(`[mcp-router] lazy inspect during search failed for ${name}: ${err?.message ?? err}\n`)
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, worker))
+    if (updated) {
+      rebuildIndex()
+      void cache.save().catch((err) => {
+        logger(`[mcp-router] cache save error: ${err?.message ?? err}\n`)
+      })
+    }
+  }
+
   const findServerNameExact = (rawName) => {
     const target = String(rawName ?? '').trim()
     if (!target) return null
@@ -235,7 +284,8 @@ export function createRouterEngine(config, options = {}) {
     return null
   }
 
-  async function executeTool(toolName, args, signal) {
+  async function executeTool(toolName, args, signal, execOptions = {}) {
+    const activePolicy = execOptions?.policy ? normalizePolicy(execOptions.policy) : scopePolicy
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       return {
         isError: true,
@@ -259,6 +309,21 @@ export function createRouterEngine(config, options = {}) {
       const refresh = args.refresh === true
       let refreshReport = null
 
+      if (requestedServer) {
+        const resolved = findServerNameExact(requestedServer)
+        if (activePolicy && !isServerAllowedByPolicy(resolved ?? requestedServer, activePolicy)) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `MCP server "${resolved ?? requestedServer}" is not permitted by this agent's scope policy.`,
+              },
+            ],
+          }
+        }
+      }
+
       if (refresh) {
         const resolved = requestedServer ? findServerNameExact(requestedServer) : null
         if (requestedServer && !resolved) {
@@ -267,10 +332,15 @@ export function createRouterEngine(config, options = {}) {
             content: [{ type: 'text', text: `Unknown MCP server "${requestedServer}".` }],
           }
         }
-        refreshReport = await cache.refreshFromPool(pool, {
-          servers: resolved ? [resolved] : undefined,
-          signal,
-        })
+        const targetServers = resolved
+          ? [resolved]
+          : pool
+              .listEnabledServerNames()
+              .filter((srv) => !activePolicy || isServerAllowedByPolicy(srv, activePolicy))
+        refreshReport =
+          targetServers.length > 0
+            ? await cache.refreshFromPool(pool, { servers: targetServers, signal })
+            : {}
         rebuildIndex()
       } else if (requestedServer) {
         const resolved = findServerNameExact(requestedServer)
@@ -292,13 +362,43 @@ export function createRouterEngine(config, options = {}) {
       }
 
       const states = pool.getServerStates(new Set(cache.servers.keys()))
-      const catalog = index.buildCatalog(
+      let catalog = index.buildCatalog(
         {
           ...(requestedServer ? { server: findServerNameExact(requestedServer) ?? requestedServer } : {}),
           ...(category ? { category } : {}),
         },
         states,
       )
+      if (activePolicy) {
+        if (Array.isArray(catalog.servers)) {
+          const allowedServers = catalog.servers.filter((s) => isServerAllowedByPolicy(s?.server, activePolicy))
+          catalog = {
+            ...catalog,
+            serverCount: allowedServers.length,
+            totalCachedTools: allowedServers.reduce((acc, s) => acc + (Number(s?.toolCount) || 0), 0),
+            servers: allowedServers,
+          }
+        } else if (catalog.found === true && catalog.groups) {
+          const filteredGroups = {}
+          let count = 0
+          for (const [verb, items] of Object.entries(catalog.groups)) {
+            if (!Array.isArray(items)) continue
+            const kept = items.filter(
+              (item) =>
+                evaluateCall(
+                  { server: catalog.server, tool: item?.tool, description: item?.summary, args: {} },
+                  activePolicy,
+                  { discovery: true },
+                ).decision !== 'deny',
+            )
+            if (kept.length > 0) {
+              filteredGroups[verb] = kept
+              count += kept.length
+            }
+          }
+          catalog = { ...catalog, toolCount: count, groups: filteredGroups }
+        }
+      }
       if (refreshReport) {
         catalog.refresh = refreshReport
       }
@@ -317,20 +417,55 @@ export function createRouterEngine(config, options = {}) {
       }
       const requestedServer = typeof args.server === 'string' && args.server.trim() ? args.server.trim() : null
       const resolvedServer = requestedServer ? findServerNameExact(requestedServer) : null
-      if (resolvedServer && !cache.hasServer(resolvedServer)) {
-        try {
-          await ensureServerCached(resolvedServer, { signal })
-        } catch (err) {
-          logger(`[mcp-router] lazy inspect during search failed for ${resolvedServer}: ${err?.message ?? err}\n`)
+      if (requestedServer && activePolicy && !isServerAllowedByPolicy(resolvedServer ?? requestedServer, activePolicy)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `MCP server "${resolvedServer ?? requestedServer}" is not permitted by this agent's scope policy.`,
+            },
+          ],
         }
       }
 
-      const result = index.search({
+      const serversToWarm = resolvedServer
+        ? [resolvedServer]
+        : pool
+            .listEnabledServerNames()
+            .filter((srv) => !activePolicy || isServerAllowedByPolicy(srv, activePolicy))
+      await warmServersOnDemand(serversToWarm, signal)
+
+      let result = index.search({
         query,
         server: resolvedServer ?? requestedServer ?? undefined,
         limit: args.limit,
         schema_detail: args.schema_detail === 'full' ? 'full' : 'compact',
+        ...(activePolicy ? { allowServers: activePolicy.allowServers, denyServers: activePolicy.denyServers } : {}),
       })
+      if (activePolicy && Array.isArray(result.results)) {
+        const filtered = result.results.filter(
+          (entry) =>
+            evaluateCall(
+              {
+                server: entry.server,
+                tool: entry.tool,
+                description: entry.description,
+                inputSchema: entry.inputSchema,
+                args: {},
+              },
+              activePolicy,
+              { discovery: true },
+            ).decision !== 'deny',
+        )
+        if (filtered.length !== result.results.length) {
+          result = {
+            ...result,
+            returned: filtered.length,
+            results: filtered,
+          }
+        }
+      }
       return {
         content: [{ type: 'text', text: JSON.stringify(result) }],
       }
@@ -374,6 +509,16 @@ export function createRouterEngine(config, options = {}) {
         }
       }
 
+      if (activePolicy) {
+        const verdict = evaluateCall({ server: serverName, tool: rawTool, args: callArgs }, activePolicy)
+        if (verdict.decision === 'deny') {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: verdict.reason || `MCP call ${serverName}:${rawTool} denied by scope policy.` }],
+          }
+        }
+      }
+
       const serverCfg = pool.getServerConfig(serverName)
       if (serverCfg?.disabled) {
         return {
@@ -382,13 +527,27 @@ export function createRouterEngine(config, options = {}) {
         }
       }
 
-      // Ensure cached tool schema for local validation
+      // Ensure cached tool schema for local validation (single inspectServer per call)
       let cachedTool = cache.getTool(serverName, rawTool)
+      let inspectedJustNow = false
       if (!cachedTool && !cache.hasServer(serverName)) {
-        await ensureServerCached(serverName, { signal })
-        cachedTool = cache.getTool(serverName, rawTool)
+        try {
+          await ensureServerCached(serverName, { signal })
+          cachedTool = cache.getTool(serverName, rawTool)
+          inspectedJustNow = true
+        } catch (err) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Error connecting to MCP server "${serverName}": ${err instanceof Error ? err.message : String(err)}`,
+              },
+            ],
+          }
+        }
       }
-      if (!cachedTool) {
+      if (!cachedTool && !inspectedJustNow) {
         // Refresh once in case upstream added new tools since last cache snapshot
         try {
           await ensureServerCached(serverName, { forceRefresh: true, signal })
@@ -561,13 +720,33 @@ export function createRouterEngine(config, options = {}) {
     return isNotification ? null : rpcError(id, -32601, `Method not found: ${method}`)
   }
 
+  async function reloadConfig(nextConfig) {
+    config = nextConfig
+    await pool.updateConfig(nextConfig)
+    rebuildIndex()
+    staticInstructions = buildStaticDirectoryInstructions(config, cache)
+    return config
+  }
+
   return {
-    config,
+    get config() {
+      return config
+    },
+    get staticInstructions() {
+      return staticInstructions
+    },
     cache,
     pool,
     index,
     rebuildIndex,
-    staticInstructions,
+    reloadConfig,
+    setScopePolicy(nextPolicy) {
+      scopePolicy = nextPolicy ? normalizePolicy(nextPolicy) : null
+      return scopePolicy
+    },
+    getScopePolicy() {
+      return scopePolicy
+    },
     handleMessage,
     executeTool,
     async dispose() {
@@ -619,23 +798,27 @@ export async function startControlServer(engine, options = {}) {
       let tooLarge = false
 
       req.on('data', (chunk) => {
+        if (tooLarge) return
         totalBytes += chunk.length
         if (totalBytes > MAX_BODY) {
           tooLarge = true
-          req.destroy()
+          chunks.length = 0
+          if (!res.writableEnded) {
+            res.writeHead(413, {
+              'content-type': 'application/json',
+              'cache-control': 'no-store',
+              connection: 'close',
+            })
+            res.end(JSON.stringify({ ok: false, error: 'Payload too large' }))
+          }
+          req.pause()
           return
         }
         chunks.push(chunk)
       })
 
       req.on('end', () => {
-        if (tooLarge) {
-          if (!res.writableEnded) {
-            res.writeHead(413, { 'content-type': 'application/json' })
-            res.end(JSON.stringify({ ok: false, error: 'Payload too large' }))
-          }
-          return
-        }
+        if (tooLarge) return
         let body
         try {
           body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
@@ -644,6 +827,7 @@ export async function startControlServer(engine, options = {}) {
           res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }))
           return
         }
+        const activePolicy = engine.getScopePolicy?.() ?? null
         const requested = Array.isArray(body?.servers)
           ? body.servers.map((s) => String(s ?? '').trim()).filter(Boolean)
           : []
@@ -651,7 +835,8 @@ export async function startControlServer(engine, options = {}) {
         const ignored = []
         for (const name of [...new Set(requested)]) {
           const cfg = engine.pool.getServerConfig(name)
-          if (cfg && !cfg.disabled) queued.push(name)
+          const allowed = !activePolicy || isServerAllowedByPolicy(name, activePolicy)
+          if (cfg && !cfg.disabled && allowed) queued.push(name)
           else ignored.push(name)
         }
         if (queued.length > 0) {

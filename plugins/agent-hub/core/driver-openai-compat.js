@@ -108,7 +108,7 @@ export class OpenAiCompatDriver {
         ...(key ? { 'x-goog-api-key': key } : {}),
         ...this.config.headers,
       }
-      const res = await fetch(url, { headers, signal })
+      const res = await fetch(url, { redirect: 'error', headers, signal })
       if (!res.ok) return { ok: false, status: res.status, models }
       const json = await res.json().catch(() => ({}))
       if (Array.isArray(json?.models)) models.push(...json.models)
@@ -375,6 +375,7 @@ export class OpenAiCompatDriver {
     try {
       response = await fetch(`${this.config.baseURL}/chat/completions`, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: JSON.stringify(buildBody(sendStreamOptions)),
         signal,
@@ -398,6 +399,7 @@ export class OpenAiCompatDriver {
         try {
           response = await fetch(`${this.config.baseURL}/chat/completions`, {
             method: 'POST',
+            redirect: 'error',
             headers,
             body: JSON.stringify(buildBody(false)),
             signal,
@@ -474,6 +476,7 @@ export class OpenAiCompatDriver {
       const aborted = options.signal?.aborted === true
       writer.closeAll()
       while (emitted.length > 0) yield emitted.shift()
+      if (usage) yield { type: 'usage', usage }
       yield {
         type: 'finish',
         reason: aborted
@@ -551,6 +554,7 @@ export class OpenAiCompatDriver {
     try {
       response = await fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: JSON.stringify(body),
         signal,
@@ -624,6 +628,7 @@ export class OpenAiCompatDriver {
       const aborted = options.signal?.aborted === true
       writer.closeAll()
       while (emitted.length > 0) yield emitted.shift()
+      if (usage) yield { type: 'usage', usage }
       yield {
         type: 'finish',
         reason: aborted

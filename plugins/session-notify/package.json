@@ -23,9 +23,7 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "README.ru.md",
-    "docs/*.md",
-    "scripts/*.py"
+    "README.ru.md"
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
@@ -42,6 +40,12 @@
     "zod": "^4.6.6"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
     "@deepseek-ai/dsh-typert-protocol": {
       "optional": true
     },

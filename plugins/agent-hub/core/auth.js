@@ -192,8 +192,9 @@ export class AuthManager {
     }
 
     state.handle = handle
-    const dec = new TextDecoder()
-    const append = (chunk) => {
+    const stdoutDec = new TextDecoder()
+    const stderrDec = new TextDecoder()
+    const appendWith = (dec) => (chunk) => {
       const text = typeof chunk === 'string' ? chunk : dec.decode(chunk, { stream: true })
       state.output = `${state.output}${text}`.slice(-STDERR_TAIL_BYTES)
       const url = extractAuthUrl(state.output)
@@ -202,8 +203,8 @@ export class AuthManager {
       if (code) state.code = code
     }
 
-    handle.stdout?.on('data', append)
-    handle.stderr?.on('data', append)
+    handle.stdout?.on('data', appendWith(stdoutDec))
+    handle.stderr?.on('data', appendWith(stderrDec))
 
     const finishLogin = async (outcome) => {
       if (state.status !== 'running') return

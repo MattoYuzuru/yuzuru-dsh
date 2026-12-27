@@ -25,7 +25,10 @@ function validateAdapter(adapter) {
     ? adapter.shortLabel.trim()
     : (label.length > 14 ? `${label.slice(0, 13)}…` : label)
   const priority = typeof adapter.priority === 'number' && Number.isFinite(adapter.priority) ? adapter.priority : 50
-  const transport = adapter.transport === 'cli' || adapter.transport === 'hybrid' || adapter.transport === 'passive'
+  const transport = adapter.transport === 'cli'
+    || adapter.transport === 'hybrid'
+    || adapter.transport === 'passive'
+    || adapter.transport === 'native-helper'
     ? adapter.transport
     : 'http'
   const match = typeof adapter.match === 'function' ? adapter.match : () => 0
@@ -156,7 +159,7 @@ export class QuotaRegistry {
 
   isHeavyTransport(adapterId) {
     const adapter = this.adapters.get(adapterId)
-    return adapter ? (adapter.transport === 'cli' || adapter.transport === 'hybrid') : false
+    return adapter ? (adapter.transport === 'cli' || adapter.transport === 'hybrid' || adapter.transport === 'native-helper') : false
   }
 
   serializeProjection(adapterId, rawProjection) {

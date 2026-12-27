@@ -212,7 +212,7 @@
               h('input', {
                 type: 'text',
                 className: 'af-input',
-                placeholder: 'telegram-mcp, github',
+                placeholder: 'github, context7',
                 value: mcpServersText,
                 onChange: e => {
                   const raw = String(e.target.value ?? '');
@@ -221,6 +221,30 @@
                   setDraft(d => ({ ...d, researchMcpServers: list }));
                 },
               }),
+              Array.isArray(snap.configuredMcpServers) && snap.configuredMcpServers.some(s => s?.enabled !== false)
+                ? h('div', { className: 'af-cap-strip', style: { marginTop: 4 } },
+                    ...snap.configuredMcpServers
+                      .filter(s => s && s.id && s.enabled !== false)
+                      .map((srv) => {
+                        const cur = Array.isArray(draft.researchMcpServers) ? draft.researchMcpServers : [];
+                        const active = cur.some(x => String(x).toLowerCase() === srv.id.toLowerCase());
+                        return h('button', {
+                          key: srv.id,
+                          type: 'button',
+                          className: 'af-a2ui-chip',
+                          'data-selected': active ? 'true' : 'false',
+                          'aria-pressed': active,
+                          title: srv.description || srv.name || srv.id,
+                          onClick: () => {
+                            const nextList = active
+                              ? cur.filter(x => String(x).toLowerCase() !== srv.id.toLowerCase())
+                              : [...cur, srv.id];
+                            setDraft(d => ({ ...d, researchMcpServers: nextList }));
+                            setMcpServersText(nextList.join(', '));
+                          },
+                        }, `${active ? '✓ ' : '+ '}${srv.id}`);
+                      }))
+                : null,
               h('span', { className: 'af-field-hint' }, t('settings.researchMcpServersHint'))),
 
             h('div', { className: 'af-divider' }),
@@ -727,7 +751,7 @@
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'agent-factory-popover',
-          order: 52,
+          order: 54,
           locale: NS,
           inject: () => ({ store, openInRightbar, openFullPage }),
         }, ComposerFactoryPopover));

@@ -392,20 +392,17 @@ test('detectModelFamily & getModelBenchmarkProfile resolve canonical vendor line
 
 test('Quality-first scoring ensures flagship at 55% beats fast at 100%, enforces true cross-family critic, and handles quota windows & balance depletion', async () => {
   const mockCtx = {
-    loader: {
-      entries: () => [
-        {
-          options: {
-            id: 'agent-hub',
-            name: '@local/dsh-agent-hub',
-            config: {
-              providers: [
-                { id: 'hidden-cli', displayName: 'Hidden CLI', driver: 'cli-exec', enabled: true, roles: { orchestrator: false, subagent: true }, defaultModel: 'custom-agent' },
-              ],
-            },
-          },
-        },
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'hidden-cli', displayName: 'Hidden CLI', kind: 'cli', enabled: true, ready: true, modelCount: 1, supportsSubagent: true },
       ],
+      getCatalog: () => ({
+        updatedAt: Date.now(),
+        providers: {
+          'hidden-cli': { models: [{ id: 'custom-agent', name: 'Custom Agent' }] },
+        },
+      }),
+      onChange: () => () => {},
     },
     subagents: {
       getProvider: name => (name === 'agent-hub:hidden-cli' ? { name } : null),

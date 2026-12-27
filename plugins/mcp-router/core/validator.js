@@ -65,6 +65,30 @@ function matchesSingleType(value, expected) {
   }
 }
 
+function isMultipleOf(value, divisor) {
+  if (!Number.isFinite(value) || !Number.isFinite(divisor) || divisor <= 0) return true
+  if (Number.isInteger(value) && Number.isInteger(divisor)) {
+    return value % divisor === 0
+  }
+  const ratio = value / divisor
+  if (!Number.isFinite(ratio)) return false
+  const nearest = Math.round(ratio)
+  return Math.abs(ratio - nearest) <= 1e-9 * Math.max(1, Math.abs(ratio))
+}
+
+// Rejects catastrophically nested quantifiers (basic ReDoS guard) and oversized patterns.
+const UNSAFE_NESTED_QUANTIFIER_RE = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]/
+
+function compileSafeRegex(pattern) {
+  if (typeof pattern !== 'string' || pattern.length > 512) return null
+  if (UNSAFE_NESTED_QUANTIFIER_RE.test(pattern)) return null
+  try {
+    return new RegExp(pattern)
+  } catch {
+    return null
+  }
+}
+
 function resolveRef(ref, rootSchema) {
   if (typeof ref !== 'string' || !ref.startsWith('#/')) return null
   const parts = ref
@@ -78,10 +102,18 @@ function resolveRef(ref, rootSchema) {
     }
     cursor = cursor[part]
   }
-  return isPlainObject(cursor) ? cursor : null
+  return typeof cursor === 'boolean' || isPlainObject(cursor) ? cursor : null
 }
 
 function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
+  if (schema === true) return
+  if (schema === false) {
+    errors.push({
+      path: pathStr,
+      message: 'value is disallowed by schema (false)',
+    })
+    return
+  }
   if (!isPlainObject(schema)) return
 
   // `nullable: true` permits `null` cleanly (checked BEFORE `$ref` so `{ $ref, nullable: true }` accepts null)
@@ -89,11 +121,11 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
     return
   }
 
-  // Resolve `$ref` with cycle guard
+  // Resolve `$ref` with cycle guard (supports both object and boolean target schemas)
   if (typeof schema.$ref === 'string') {
     if (!refStack.has(schema.$ref)) {
       const target = resolveRef(schema.$ref, rootSchema)
-      if (target) {
+      if (target !== null) {
         const nextStack = new Set(refStack)
         nextStack.add(schema.$ref)
         validateNode(value, target, rootSchema, pathStr, errors, nextStack)
@@ -216,16 +248,12 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
       })
     }
     if (typeof schema.pattern === 'string') {
-      try {
-        const re = new RegExp(schema.pattern)
-        if (!re.test(value)) {
-          errors.push({
-            path: pathStr,
-            message: `must match pattern /${schema.pattern}/`,
-          })
-        }
-      } catch {
-        // Ignore invalid upstream regex patterns.
+      const re = compileSafeRegex(schema.pattern)
+      if (re && !re.test(value)) {
+        errors.push({
+          path: pathStr,
+          message: `must match pattern /${schema.pattern}/`,
+        })
       }
     }
   }
@@ -244,6 +272,9 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
     if (typeof schema.exclusiveMaximum === 'number' && value >= schema.exclusiveMaximum) {
       errors.push({ path: pathStr, message: `must be < ${schema.exclusiveMaximum} (got ${value})` })
     }
+    if (typeof schema.multipleOf === 'number' && schema.multipleOf > 0 && !isMultipleOf(value, schema.multipleOf)) {
+      errors.push({ path: pathStr, message: `must be a multiple of ${schema.multipleOf} (got ${value})` })
+    }
   }
 
   // Array constraints
@@ -254,12 +285,33 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
     if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
       errors.push({ path: pathStr, message: `array must have at most ${schema.maxItems} item(s)` })
     }
+    if (schema.uniqueItems === true) {
+      const seenPrimitives = new Set()
+      const seenComposites = []
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i]
+        if (item === null || typeof item !== 'object') {
+          const key = typeof item === 'number' && item === 0 ? 'number:0' : `${typeof item}:${String(item)}`
+          if (seenPrimitives.has(key)) {
+            errors.push({ path: pathStr, message: `array items must be unique (duplicate at index ${i})` })
+            break
+          }
+          seenPrimitives.add(key)
+        } else {
+          if (seenComposites.some((prev) => deepEqual(prev, item))) {
+            errors.push({ path: pathStr, message: `array items must be unique (duplicate at index ${i})` })
+            break
+          }
+          seenComposites.push(item)
+        }
+      }
+    }
     if (Array.isArray(schema.prefixItems)) {
       for (let i = 0; i < Math.min(value.length, schema.prefixItems.length); i++) {
         validateNode(value[i], schema.prefixItems[i], rootSchema, `${pathStr}[${i}]`, errors, refStack)
       }
     }
-    if (isPlainObject(schema.items)) {
+    if (typeof schema.items === 'boolean' || isPlainObject(schema.items)) {
       const startIdx = Array.isArray(schema.prefixItems) ? schema.prefixItems.length : 0
       for (let i = startIdx; i < value.length; i++) {
         validateNode(value[i], schema.items, rootSchema, `${pathStr}[${i}]`, errors, refStack)
@@ -274,6 +326,22 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
   // Object constraints
   if (isPlainObject(value)) {
     const props = isPlainObject(schema.properties) ? schema.properties : {}
+    const patternEntries = []
+    if (isPlainObject(schema.patternProperties)) {
+      for (const [pat, subschema] of Object.entries(schema.patternProperties)) {
+        const re = compileSafeRegex(pat)
+        if (re) patternEntries.push([re, subschema])
+      }
+    }
+
+    const propCount = Object.keys(value).length
+    if (typeof schema.minProperties === 'number' && propCount < schema.minProperties) {
+      errors.push({ path: pathStr, message: `object must have at least ${schema.minProperties} property(ies)` })
+    }
+    if (typeof schema.maxProperties === 'number' && propCount > schema.maxProperties) {
+      errors.push({ path: pathStr, message: `object must have at most ${schema.maxProperties} property(ies)` })
+    }
+
     if (Array.isArray(schema.required)) {
       for (const reqKey of schema.required) {
         if (!Object.hasOwn(value, reqKey) || value[reqKey] === undefined) {
@@ -288,15 +356,26 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
 
     for (const [key, propVal] of Object.entries(value)) {
       const childPath = pathStr === '$' ? `$.${key}` : `${pathStr}.${key}`
-      if (Object.hasOwn(props, key)) {
+      const hasExplicitProp = Object.hasOwn(props, key)
+      if (hasExplicitProp) {
         validateNode(propVal, props[key], rootSchema, childPath, errors, refStack)
-      } else if (schema.additionalProperties === false) {
-        errors.push({
-          path: childPath,
-          message: `unknown property "${key}" is not allowed`,
-        })
-      } else if (isPlainObject(schema.additionalProperties)) {
-        validateNode(propVal, schema.additionalProperties, rootSchema, childPath, errors, refStack)
+      }
+      let matchedPattern = false
+      for (const [re, subschema] of patternEntries) {
+        if (re.test(key)) {
+          matchedPattern = true
+          validateNode(propVal, subschema, rootSchema, childPath, errors, refStack)
+        }
+      }
+      if (!hasExplicitProp && !matchedPattern) {
+        if (schema.additionalProperties === false) {
+          errors.push({
+            path: childPath,
+            message: `unknown property "${key}" is not allowed`,
+          })
+        } else if (typeof schema.additionalProperties === 'boolean' || isPlainObject(schema.additionalProperties)) {
+          validateNode(propVal, schema.additionalProperties, rootSchema, childPath, errors, refStack)
+        }
       }
     }
   }
@@ -306,10 +385,16 @@ function validateNode(value, schema, rootSchema, pathStr, errors, refStack) {
  * Validate `args` against a JSON Schema.
  *
  * @param {unknown} args
- * @param {object} schema
+ * @param {object | boolean} schema
  * @returns {{ valid: boolean, errors: Array<{ path: string, message: string, expected?: string, actual?: string }> }}
  */
 export function validateArguments(args, schema) {
+  if (schema === false) {
+    return {
+      valid: false,
+      errors: [{ path: '$', message: 'value is disallowed by schema (false)' }],
+    }
+  }
   if (!isPlainObject(schema)) {
     return { valid: true, errors: [] }
   }

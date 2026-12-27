@@ -13,6 +13,15 @@ import { randomUUID } from 'node:crypto'
 import { buildStaticCatalog, toModelInfo, toResolvedModelInfo } from './catalog.js'
 import { StreamBlockWriter } from './stream-blocks.js'
 import {
+  EXIT_DRAIN_MS,
+  MAX_STDOUT_BYTES,
+  closeSubprocessHandle,
+  collectBoundedStream,
+  pumpBoundedStdio,
+  readCollectedStderr,
+  writeStdinAndEnd,
+} from './stdio-transport.js'
+import {
   bindAbortListener,
   combineSignals,
   extractDisposedSessionId,
@@ -149,7 +158,7 @@ export class CliExecDriver {
         try { handle?.terminate?.() } catch {}
       })
       const [out, outcome] = await Promise.all([
-        collectStream(handle.stdout),
+        collectBoundedStream(handle.stdout, { handle }),
         handle.done,
       ])
       if (reqSignal?.aborted) {
@@ -239,7 +248,7 @@ export class CliExecDriver {
           }
           if (delegationPreamble) parts.push(delegationPreamble)
           // Stateless CLI process per turn: forward Intelligent UI guidance every turn.
-          const uiGuidance = routeUiGuidance(this.config, options.messages)
+          const uiGuidance = routeUiGuidance(this.config, this.ctx)
           if (uiGuidance) parts.push(uiGuidance)
           parts.push(plainText(latest.content))
           promptText = parts.filter(Boolean).join('\n\n')
@@ -285,11 +294,8 @@ export class CliExecDriver {
         try { handle.terminate?.() } catch {}
       })
 
-      if (this.config.promptMode === 'stdin' && handle.stdin) {
-        try {
-          handle.stdin.write(promptText)
-          handle.stdin.end()
-        } catch {}
+      if (this.config.promptMode === 'stdin') {
+        writeStdinAndEnd(handle, promptText)
       }
 
       const queue = []
@@ -304,34 +310,17 @@ export class CliExecDriver {
         if (parsed.text) writer.delta('text', parsed.text)
       }
 
-      const decoder = new TextDecoder()
-      let lineBuf = ''
-      handle.stdout.on('data', (chunk) => {
-        const str = decoder.decode(chunk, { stream: true })
-        if (this.config.outputMode === 'jsonl') {
-          lineBuf += str
-          let idx
-          while ((idx = lineBuf.indexOf('\n')) >= 0) {
-            const line = lineBuf.slice(0, idx).trim()
-            lineBuf = lineBuf.slice(idx + 1)
-            if (line) emitLine(line)
-          }
-        } else {
-          writer.delta('text', str)
-        }
+      let overflowError
+      const pump = pumpBoundedStdio(handle, {
+        maxBytes: MAX_STDOUT_BYTES,
+        drainMs: EXIT_DRAIN_MS,
+        mode: this.config.outputMode === 'jsonl' ? 'lines' : 'text',
+        trimLines: true,
+        onLine: emitLine,
+        onText: str => writer.delta('text', str),
+        onOverflow: (err) => { overflowError = err },
+        onExit: () => push({ type: 'eof' }),
       })
-      handle.stdout.on('end', () => {
-        const flushed = decoder.decode()
-        if (this.config.outputMode === 'jsonl') {
-          const tail = `${lineBuf}${flushed}`.trim()
-          lineBuf = ''
-          if (tail) emitLine(tail)
-        } else if (flushed) {
-          writer.delta('text', flushed)
-        }
-        push({ type: 'eof' })
-      })
-      handle.stdout.on('error', () => push({ type: 'eof' }))
 
       while (true) {
         const item = await next()
@@ -339,12 +328,22 @@ export class CliExecDriver {
         yield item.chunk
       }
 
-      const outcome = await handle.done
+      const res = await pump.done
+      pump.stop()
+      const outcome = res.outcome
       handleDone = true
       writer.closeAll()
       while (queue.length > 0) {
         const item = queue.shift()
         if (item.type === 'chunk') yield item.chunk
+      }
+
+      if (overflowError || res.overflowError) {
+        yield {
+          type: 'finish',
+          reason: { kind: 'error', failure: { code: 'TRANSPORT', message: `${this.config.id}: ${(overflowError || res.overflowError).message}` } },
+        }
+        return
       }
 
       const nonZeroExit = (outcome?.exitCode !== 0 && outcome?.exitCode !== null && outcome?.exitCode !== undefined) || Boolean(outcome?.signal)
@@ -458,14 +457,11 @@ export class CliExecDriver {
           return { output: [], stopReason: 'aborted' }
         }
 
-        if (this.config.promptMode === 'stdin' && handle.stdin) {
-          try {
-            handle.stdin.write(promptText)
-            handle.stdin.end()
-          } catch {}
+        if (this.config.promptMode === 'stdin') {
+          writeStdinAndEnd(handle, promptText)
         }
 
-        const rawOut = await collectStream(handle.stdout)
+        const rawOut = await collectBoundedStream(handle.stdout, { handle })
         const outcome = await handle.done
         let finalText
         if (this.config.outputMode === 'jsonl') {
@@ -558,26 +554,12 @@ export class CliExecDriver {
     if (!this.disposeAbort.signal.aborted) this.disposeAbort.abort(new Error(reason))
     const handles = [...this.activeHandles]
     this.activeHandles.clear()
-    for (const h of handles) {
-      try { h.terminate?.() } catch {}
-    }
     const subs = [...this.activeSubagents]
     this.activeSubagents.clear()
-    await Promise.allSettled(subs.map(s => s.dispose()))
+    await Promise.allSettled([
+      ...handles.map(h => closeSubprocessHandle(h, 5_000)),
+      ...subs.map(s => s.dispose()),
+    ])
     this.sessionTurns.clear()
   }
-}
-
-function readCollectedStderr(handle, outcome) {
-  return handle?.collected?.stderr?.readFrom?.(0)?.text || outcome?.stderr || ''
-}
-
-function collectStream(stream) {
-  return new Promise((resolve) => {
-    let out = ''
-    const dec = new TextDecoder()
-    stream.on('data', c => { out += dec.decode(c, { stream: true }) })
-    stream.on('end', () => { out += dec.decode(); resolve(out) })
-    stream.on('error', () => resolve(out))
-  })
 }

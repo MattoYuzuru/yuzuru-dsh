@@ -1,114 +1,46 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { FactoryUnavailableError, NotFoundError, ValidationError } from '../domain/errors.js';
 import { extractBlueprintFromRun } from '../domain/blueprints.js';
-import { validateAndNormalizeGraph } from '../domain/graph-validator.js';
 import {
   AUTO_FAILOVER_POLICIES,
   LIMIT_MODES,
-  normalizeModelRoute,
-  normalizeProviderQuotaLimits,
   normalizeSessionMode,
   sanitizeId,
 } from '../domain/schemas.js';
 import { estimateRunProgressAndEta, RunCostTracker } from '../execution/cost-tracker.js';
 import { FailoverManager } from '../execution/failover-manager.js';
-import { detectGitRoot, detectRepoChecks, hasGitCommits, runGit } from '../workspace/snapshot.js';
-import {
-  ensureSafeRunSubdir,
-  listRunArtifacts as browseRunArtifacts,
-  readRunArtifact as readRunArtifactFile,
-  resolveRunRootDir,
-} from '../workspace/artifact-browser.js';
-import { WorktreeManager } from '../workspace/worktree-manager.js';
-import { canMutateNodeRoute, GraphRunController, normalizeOrphanedRunningState } from '../execution/graph-runtime.js';
+import { GraphRunController, normalizeOrphanedRunningState } from '../execution/graph-runtime.js';
+import { appendLearning, normalizeQuotaLimitsSafe } from '../execution/runtime-helpers.js';
 import { NarratorService } from '../execution/narrator-service.js';
 import { IntakeEngine } from '../execution/intake-engine.js';
 import { FlowObserver } from '../execution/flow-observer.js';
+import { getOptionalService } from '../shared/cordis-utils.js';
+import { listRunArtifacts as browseRunArtifacts, readRunArtifact as readRunArtifactFile } from '../workspace/artifact-browser.js';
 import { FactoryJobs } from './jobs.js';
 import { FactoryEventBus } from './event-bus.js';
 import { RunParentAnchor, resolveWorkspaceCwd } from './parent-resolver.js';
+import {
+  applyNormalizedGraphEdit,
+  ensureGitInitialized,
+  inspectWorkspaceContext as inspectWorkspace,
+  markPlanningStopped,
+  pickExplicit,
+  summarizeRunForList,
+} from './run-helpers.js';
+import {
+  batchSwapPersistedRoutes,
+  replanPersistedRun,
+  restartPersistedRun,
+  swapPersistedNodeRoute,
+  updatePersistedRunLimits,
+} from './run-mutations.js';
 
 const VALID_AMBITION_MODES = new Set(['auto', 'standard', 'masterpiece']);
-const REUSABLE_ASSET_EXT_RE = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|sh|go|rs|json|yaml|yml|toml)$/i;
-
 const DEFAULT_SESSION_KEY = '__default__';
 const TERMINAL_RUN_STATUSES = new Set(['completed', 'blocked', 'failed', 'partial', 'stopped', 'cancelled']);
-const TERMINAL_WORKTREE_STATUSES = new Set(['completed', 'stopped', 'cancelled']);
-
-function pickExplicit(...values) {
-  for (const v of values) {
-    if (v !== null && v !== undefined && v !== '') return v;
-  }
-  return null;
-}
-
-function normalizeQuotaLimitsSafe(raw) {
-  return typeof normalizeProviderQuotaLimits === 'function'
-    ? normalizeProviderQuotaLimits(raw)
-    : (raw && typeof raw === 'object' && !Array.isArray(raw) ? structuredClone(raw) : {});
-}
-
-function markPlanningStopped(run, reason) {
-  const now = Date.now();
-  run.stopReason = reason;
-  run.status = 'stopped';
-  run.endedAt = run.updatedAt = now;
-  run.planProgress = { ...run.planProgress, stage: 'stopped', message: reason, updatedAt: now };
-  run.progress = estimateRunProgressAndEta?.(run, now) ?? run.progress;
-}
-
-function appendLearning(node, rawText) {
-  const text = String(rawText ?? '').trim().slice(0, 1200);
-  if (!text) return;
-  if (!Array.isArray(node.learnings)) node.learnings = [];
-  const baseOf = s => s.replace(/\s+\(×\d+\)$/, '');
-  const idx = node.learnings.findIndex(existing => baseOf(existing) === text);
-  if (idx >= 0) {
-    const match = /\(×(\d+)\)$/.exec(node.learnings[idx]);
-    const nextCount = match ? Number(match[1]) + 1 : 2;
-    node.learnings[idx] = `${text} (×${nextCount})`;
-  } else {
-    node.learnings.push(text);
-  }
-  while (node.learnings.length > 12) node.learnings.shift();
-  let total = node.learnings.reduce((sum, item) => sum + String(item).length, 0);
-  while (total > 8000 && node.learnings.length > 1) {
-    total -= String(node.learnings.shift()).length;
-  }
-}
-
-function applyNormalizedGraphEdit(run, nextRawGraph, settings) {
-  const normalized = validateAndNormalizeGraph(
-    { ...nextRawGraph, version: (run.graph?.version ?? 1) + 1 },
-    {
-      workspaceKind: nextRawGraph.workspaceKind ?? run.graph?.workspaceKind ?? 'git',
-      isGitRepo: Boolean(run.workspaceContext?.isGitRepo),
-      useWorktrees: run.useWorktrees,
-      defaultMaxRounds: settings.defaultMaxRounds,
-      defaultNodeTimeoutMs: settings.defaultNodeTimeoutMs,
-      autoWireIntegrator: true,
-      rebuildEdgesFromDependsOn: true,
-    },
-  );
-  const prevById = new Map((run.graph?.nodes ?? []).map(n => [n.id, n]));
-  for (const node of normalized.nodes) {
-    const prev = prevById.get(node.id);
-    if (prev && prev.status !== 'pending') {
-      node.status = prev.status;
-      node.attempts = prev.attempts;
-      node.learnings = prev.learnings;
-      node.worktreeBranch = prev.worktreeBranch;
-      node.worktreePath = prev.worktreePath;
-      node.outputSummary = prev.outputSummary;
-      node.outputData = prev.outputData;
-    }
-  }
-  run.graph = normalized;
-  run.updatedAt = Date.now();
-  return normalized;
-}
+const MAX_SESSION_MODES = 200;
+const MAX_ACTIVE_RUN_BY_SESSION = 200;
+const MAX_RUN_EPOCHS = 500;
 
 export class FactoryService {
   constructor({
@@ -140,14 +72,14 @@ export class FactoryService {
     this.sessionModes = new Map(); // sessionId -> SessionModeConfig (bounded LRU <= 200)
     this.planningControllers = new Map(); // runId -> { abortController, promise, anchor, run, epoch }
     this.activeControllers = new Map(); // runId -> GraphRunController
+    this.drainingControllers = new Map(); // runId -> GraphRunController (terminal, draining background tasks/learnings)
     this.activeAnchors = new Map(); // runId -> RunParentAnchor
     this.activePromises = new Map(); // runId -> Promise
-    this.runEpochs = new Map(); // runId -> monotonic generation counter
+    this.runEpochs = new Map(); // runId -> monotonic generation counter (bounded LRU <= 500)
     this.activeRunBySession = new Map(); // sessionId -> runId (bounded LRU <= 200)
-    this._replanningRuns = new Set(); // per-run replan lock
+    this._replanningRuns = new Set();
     this.prunedRoots = new Set();
 
-    // Non-blocking startup reconciliation of orphaned 'running'/'planning' runs left after a Host crash/restart
     this._reconcileOrphanedRuns();
   }
 
@@ -173,18 +105,34 @@ export class FactoryService {
     }
   }
 
-  _rememberBoundedMap(map, key, value, max = 200) {
+  _rememberBoundedMap(map, key, value, max = 200, isPinned = null) {
     if (map.has(key)) map.delete(key);
     map.set(key, value);
-    while (map.size > max) {
-      const oldest = map.keys().next().value;
-      map.delete(oldest);
+    if (map.size <= max) return;
+    for (const candidate of [...map.keys()]) {
+      if (map.size <= max) break;
+      if (candidate === key || isPinned?.(candidate, map.get(candidate))) continue;
+      map.delete(candidate);
+    }
+  }
+
+  _pruneCompletedSessionMapping(runId) {
+    for (const [sid, mappedId] of this.activeRunBySession.entries()) {
+      if (mappedId === runId && this.activeRunBySession.size > MAX_ACTIVE_RUN_BY_SESSION) {
+        this.activeRunBySession.delete(sid);
+      }
     }
   }
 
   _nextRunEpoch(runId) {
     const next = (this.runEpochs.get(runId) ?? 0) + 1;
-    this.runEpochs.set(runId, next);
+    this._rememberBoundedMap(
+      this.runEpochs,
+      runId,
+      next,
+      MAX_RUN_EPOCHS,
+      id => this.activeControllers.has(id) || this.planningControllers.has(id) || this.activePromises.has(id),
+    );
     return next;
   }
 
@@ -223,24 +171,47 @@ export class FactoryService {
       roleOverrides: patch.roleOverrides !== undefined ? patch.roleOverrides : prev.roleOverrides,
       providerQuotaLimits: patch.providerQuotaLimits !== undefined ? patch.providerQuotaLimits : prev.providerQuotaLimits,
     }, settings);
-    this._rememberBoundedMap(this.sessionModes, key, merged, 200);
-    // Also mirror default preferences if toggling from draft/hero before sessionId exists
-    if (!sessionId) this._rememberBoundedMap(this.sessionModes, DEFAULT_SESSION_KEY, merged, 200);
+    this._rememberBoundedMap(this.sessionModes, key, merged, MAX_SESSION_MODES);
+    if (!sessionId) this._rememberBoundedMap(this.sessionModes, DEFAULT_SESSION_KEY, merged, MAX_SESSION_MODES);
     this.eventBus.publish('session-mode:updated', { sessionId: key, mode: merged });
     return merged;
   }
 
+  _getLiveActiveController(runId) {
+    const ctrl = this.activeControllers.get(runId);
+    if (!ctrl) return null;
+    if (TERMINAL_RUN_STATUSES.has(ctrl.run?.status)) {
+      this.activeControllers.delete(runId);
+      this.drainingControllers.set(runId, ctrl);
+      this._pruneCompletedSessionMapping(runId);
+      return null;
+    }
+    return ctrl;
+  }
+
+  async _waitForDrainingRun(runId) {
+    if (this.planningControllers.has(runId) || this._getLiveActiveController(runId)) return;
+    const drainingPromise = this.activePromises.get(runId);
+    if (drainingPromise) {
+      await drainingPromise.catch(() => {});
+    }
+    await this.jobs.drain(runId);
+  }
+
   listRuns(filter = {}) {
     const stored = this.repository.listRuns(filter);
-    // Overlay live in-memory planning / controller state so UI always sees real-time progress
     return stored.map((r) => {
-      const live = this.activeControllers.get(r.id)?.run ?? this.planningControllers.get(r.id)?.run;
+      const live = this.activeControllers.get(r.id)?.run
+        ?? this.planningControllers.get(r.id)?.run
+        ?? this.drainingControllers.get(r.id)?.run;
       return live ? structuredClone(live) : r;
     });
   }
 
   getRun(runId) {
-    const live = this.activeControllers.get(runId)?.run ?? this.planningControllers.get(runId)?.run;
+    const live = this.activeControllers.get(runId)?.run
+      ?? this.planningControllers.get(runId)?.run
+      ?? this.drainingControllers.get(runId)?.run;
     if (live) return structuredClone(live);
     return this.repository.getRun(runId);
   }
@@ -255,7 +226,6 @@ export class FactoryService {
       const sessionRuns = this.listRuns({ sessionId, limit: 1 });
       return sessionRuns[0] ?? null;
     }
-    // Fallback to most recent active, planning, or historical run
     const active = [...this.activeControllers.values()].at(-1)?.run;
     if (active) return structuredClone(active);
     const planning = [...this.planningControllers.values()].at(-1)?.run;
@@ -316,67 +286,11 @@ export class FactoryService {
   }
 
   async inspectWorkspaceContext(cwd, signal) {
-    if (!cwd) {
-      return { cwd: null, isGitRepo: false, hasCommits: false, gitRoot: null, topLevelEntries: [], detectedChecks: [] };
-    }
-    const gitRoot = await detectGitRoot(cwd, signal);
-    const hasCommits = gitRoot ? await hasGitCommits(gitRoot, signal).catch(() => false) : false;
-    const root = gitRoot ?? cwd;
-    if (gitRoot && !this.prunedRoots.has(gitRoot)) {
-      this.prunedRoots.add(gitRoot);
-      const activeIds = new Set(this.activeControllers.keys());
-      // Preserve worktrees/branches belonging to persisted non-terminal runs
-      // (blocked/failed/partial/paused/etc.) so retry can rehydrate them after reload.
-      try {
-        for (const persisted of this.repository.listRuns({ limit: 200 }) ?? []) {
-          if (persisted?.id && !TERMINAL_WORKTREE_STATUSES.has(persisted.status)) {
-            activeIds.add(persisted.id);
-          }
-        }
-      } catch {
-        // Non-fatal: active in-memory runs remain protected.
-      }
-      void WorktreeManager.pruneOrphans(gitRoot, activeIds, signal).catch(() => {});
-    }
-    let topLevelEntries = [];
-    try {
-      const entries = await readdir(root, { withFileTypes: true });
-      topLevelEntries = entries
-        .filter(e => !e.name.startsWith('.dsh-factory') && e.name !== '.git' && e.name !== 'node_modules')
-        .slice(0, 50)
-        .map(e => (e.isDirectory() ? `${e.name}/` : e.name));
-    } catch {
-      // ignore
-    }
-    const detectedChecks = await detectRepoChecks(root).catch(() => []);
-    return {
-      cwd,
-      isGitRepo: Boolean(gitRoot && hasCommits),
-      hasGitDir: Boolean(gitRoot),
-      hasCommits,
-      gitRoot,
-      topLevelEntries,
-      detectedChecks,
-    };
+    return await inspectWorkspace(this, cwd, signal);
   }
 
   async _ensureGitInitialized(targetDir, signal) {
-    if (!targetDir) return false;
-    try {
-      await mkdir(targetDir, { recursive: true });
-      const existingRoot = await detectGitRoot(targetDir, signal);
-      if (!existingRoot) {
-        await runGit(targetDir, ['init', '-q'], { signal });
-      }
-      const commitsExist = await hasGitCommits(targetDir, signal);
-      if (!commitsExist) {
-        await runGit(targetDir, ['add', '-A'], { signal }).catch(() => {});
-        await runGit(targetDir, ['-c', 'user.name=Agent Factory', '-c', 'user.email=factory@local.dsh', 'commit', '--allow-empty', '--no-verify', '-qm', 'chore: initialize target workspace for Agent Factory'], { signal });
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    return await ensureGitInitialized(targetDir, signal);
   }
 
   async startIntake({
@@ -430,80 +344,6 @@ export class FactoryService {
     return this.intakeEngine.getIntake(intakeId);
   }
 
-  async _ensureInlineDeliverablesMaterialized(run) {
-    if (!run?.graph?.nodes?.length) return false;
-    let rootDir;
-    try {
-      rootDir = resolveRunRootDir(run);
-    } catch {
-      return false;
-    }
-    try {
-      const st = await stat(rootDir);
-      if (!st.isDirectory()) return false;
-    } catch {
-      return false;
-    }
-    let materializedAny = false;
-    for (const node of run.graph.nodes) {
-      if (!node || node.status !== 'completed' || node.role === 'orchestrator') continue;
-      const deliverable = typeof node.outputData?.deliverable === 'string' ? node.outputData.deliverable.trim() : '';
-      if (!deliverable) continue;
-      const safeId = sanitizeId(node.id, 'node');
-      let ensured;
-      try {
-        ensured = await ensureSafeRunSubdir(run, ['artifacts', safeId]);
-      } catch {
-        continue;
-      }
-      const subDir = ensured.path;
-      let entries = [];
-      try {
-        entries = await readdir(subDir);
-      } catch {
-        entries = [];
-      }
-      const visible = entries.filter(name => name && name !== '.DS_Store');
-      if (visible.length === 0) {
-        try {
-          const heading = `# ${node.title || node.id}\n\n`;
-          const body = deliverable.startsWith('#') ? deliverable : `${heading}${deliverable}`;
-          const targetPath = join(subDir, 'deliverable.md');
-          const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-          await writeFile(tmpPath, `${body}\n`, 'utf8');
-          await rename(tmpPath, targetPath);
-          const rel = `artifacts/${safeId}/deliverable.md`;
-          if (!node.outputData || typeof node.outputData !== 'object') node.outputData = {};
-          if (!Array.isArray(node.outputData.actualArtifacts) || !node.outputData.actualArtifacts.includes(rel)) {
-            node.outputData.actualArtifacts = [rel];
-          }
-          materializedAny = true;
-        } catch {
-          // Best-effort materialization
-        }
-      }
-    }
-    return materializedAny;
-  }
-
-  async _hasExistingNodeArtifactFiles(run, nodeId) {
-    if (!run || !nodeId) return false;
-    let rootDir;
-    try {
-      rootDir = resolveRunRootDir(run);
-    } catch {
-      return false;
-    }
-    const safeId = sanitizeId(nodeId, 'node');
-    try {
-      const ensured = await ensureSafeRunSubdir(run, ['artifacts', safeId]);
-      const entries = await readdir(ensured.path);
-      return entries.some(name => name && name !== '.DS_Store');
-    } catch {
-      return false;
-    }
-  }
-
   async listRunArtifacts(runId, opts = {}) {
     const run = this.getRun(runId);
     if (!run) throw new NotFoundError(`Factory run "${runId}" not found`);
@@ -516,13 +356,6 @@ export class FactoryService {
     return await readRunArtifactFile(run, relPath, opts);
   }
 
-  /**
-   * Plan and execute a full Agent Factory run (used by `factory_orchestrate` tool and Studio Launch).
-   * - When `awaitCompletion === false` (HTTP Studio launch): returns immediately with `status: 'planning'`
-   *   and streams live `plan:progress` SSE updates while planning runs in the background (decoupled from
-   *   HTTP request abort signal and cancellable via `stopRun`).
-   * - When `awaitCompletion === true` (root tool / unit tests): awaits the full lifecycle to completion.
-   */
   async startOrchestratedRun({
     sessionId = null,
     parent = null,
@@ -583,7 +416,6 @@ export class FactoryService {
       ? blueprintId
       : (resolvedIntakeContract?.blueprintId ?? sessionMode.blueprintId);
 
-    // Explicit `0` must override global defaults (distinguished cleanly from `null`/`undefined`)
     const requestedLimitMode = pickExplicit(limitMode, sessionMode.limitMode, settings.defaultLimitMode);
     const resolvedLimitMode = LIMIT_MODES.includes(requestedLimitMode) ? requestedLimitMode : 'none';
     const rawBudgetUsd = pickExplicit(budgetUsd, sessionMode.budgetUsd, settings.defaultBudgetUsd);
@@ -680,8 +512,6 @@ export class FactoryService {
     run.progress = estimateRunProgressAndEta?.(run, now) ?? null;
 
     const start = async ({ parent: owner = parent, signal: jobSignal } = {}) => {
-      // Until the controller takes over, the initial commit and any shutdown
-      // checkpoint form one storage-only operation. Never wait on a planner here.
       this.shutdown.signal.throwIfAborted();
       const committed = Promise.withResolvers();
       this.initialWrites.add(committed.promise);
@@ -697,8 +527,8 @@ export class FactoryService {
         this.initialWrites.delete(committed.promise);
         committed.resolve();
       }
-      if (sessionId) this._rememberBoundedMap(this.activeRunBySession, sessionId, runId, 200);
-      this.eventBus.publish('run:created', { run: structuredClone(run), autoOpenRightbar: settings.autoOpenRightbar });
+      if (sessionId) this._rememberBoundedMap(this.activeRunBySession, sessionId, runId, MAX_ACTIVE_RUN_BY_SESSION);
+      this.eventBus.publish('run:created', { run, autoOpenRightbar: settings.autoOpenRightbar });
       return this._startPlanAndExecute(run, {
         explicitCwd: initialCwd,
         parent: owner,
@@ -716,7 +546,6 @@ export class FactoryService {
     const sessionId = run.sessionId;
     const epoch = this._nextRunEpoch(runId);
     const runAbort = new AbortController();
-    // Detached launches observe plugin shutdown, never the HTTP request signal.
     const planSignal = AbortSignal.any([this.shutdown.signal, runAbort.signal, ...(callerSignal ? [callerSignal] : [])]);
 
     const anchor = new RunParentAnchor({
@@ -797,6 +626,7 @@ export class FactoryService {
           providerQuotaLimits: run.providerQuotaLimits,
           initialQuotaOverview,
           initialTelemetry: run.telemetry ?? null,
+          ctx: this.ctx,
         });
 
         const detectedCapabilities = run.intakeContract?.detectedCapabilities
@@ -890,9 +720,18 @@ export class FactoryService {
           initialQuotaOverview: latestQuotaOverview,
           initialCostTracker: planCostTracker,
           settings,
+          onTerminal: (r) => {
+            if (TERMINAL_RUN_STATUSES.has(r?.status) && controller && this.activeControllers.get(runId) === controller) {
+              this.activeControllers.delete(runId);
+              this.drainingControllers.set(runId, controller);
+              this._pruneCompletedSessionMapping(runId);
+            }
+          },
           onPersist: async r => {
             if (TERMINAL_RUN_STATUSES.has(r?.status) && controller && this.activeControllers.get(runId) === controller) {
               this.activeControllers.delete(runId);
+              this.drainingControllers.set(runId, controller);
+              this._pruneCompletedSessionMapping(runId);
             }
             await safePersist(r);
           },
@@ -909,9 +748,8 @@ export class FactoryService {
           this.planningControllers.delete(runId);
         }
         await safePersist(run);
-        safePublish('run:planned', { run: structuredClone(run), autoOpenRightbar: settings.autoOpenRightbar });
+        safePublish('run:planned', { run, autoOpenRightbar: settings.autoOpenRightbar });
 
-        // Best-effort auto-rename of the DSH sidebar session title & crisp run.shortTitle
         if (this.narratorService && settings?.enableAutoSessionRename !== false) {
           const renameSignal = AbortSignal.any([planSignal, controller.narrationAbortController.signal]);
           const renameTask = this.narratorService.renameSessionForRun({
@@ -927,7 +765,7 @@ export class FactoryService {
             if (!title || renameSignal.aborted || !this._isCurrentEpoch(runId, epoch)) return;
             run.shortTitle = title;
             await safePersist(run).catch(() => {});
-            safePublish('run:updated', { run: structuredClone(run) });
+            safePublish('run:updated', { run });
           }).catch(() => {});
           controller.backgroundTasks.add(renameTask);
           renameTask.finally(() => controller.backgroundTasks.delete(renameTask));
@@ -958,7 +796,7 @@ export class FactoryService {
             run.updatedAt = nowTs;
             run.progress = estimateRunProgressAndEta?.(run, nowTs) ?? run.progress;
             await safePersist(run).catch(() => {});
-            safePublish('run:updated', { run: structuredClone(run) });
+            safePublish('run:updated', { run });
           }
           if (awaitCompletion) throw error;
           return run;
@@ -971,13 +809,17 @@ export class FactoryService {
         if (controller && this.activeControllers.get(runId) === controller) {
           this.activeControllers.delete(runId);
         }
+        if (controller && this.drainingControllers.get(runId) === controller) {
+          this.drainingControllers.delete(runId);
+        }
         if (this.activeAnchors.get(runId) === anchor) {
           this.activeAnchors.delete(runId);
         }
+        this._pruneCompletedSessionMapping(runId);
+        await anchor.dispose().catch(() => {});
         if (this.activePromises.get(runId) === pipelinePromise) {
           this.activePromises.delete(runId);
         }
-        await anchor.dispose().catch(() => {});
       }
     };
 
@@ -994,11 +836,7 @@ export class FactoryService {
     return structuredClone(finished);
   }
 
-  /**
-   * Hydrate and launch a `GraphRunController` for an already-planned/persisted run
-   * (used by `restartRun`, persisted `approveRun`, and persisted `killRespawnNode`).
-   */
-  async _launchControllerForRun(run, { initialHints = null, parent = null, signal } = {}) {
+  async _launchControllerForRun(run, { initialHints = null, resumeCriticOnlyNodes = null, parent = null, signal } = {}) {
     const runId = run.id;
     const epoch = this._nextRunEpoch(runId);
     const settings = this.getSettings();
@@ -1058,9 +896,18 @@ export class FactoryService {
       initialQuotaOverview,
       initialTelemetry: run.telemetry ?? null,
       settings,
+      onTerminal: (r) => {
+        if (TERMINAL_RUN_STATUSES.has(r?.status) && this.activeControllers.get(runId) === controller) {
+          this.activeControllers.delete(runId);
+          this.drainingControllers.set(runId, controller);
+          this._pruneCompletedSessionMapping(runId);
+        }
+      },
       onPersist: async r => {
         if (TERMINAL_RUN_STATUSES.has(r?.status) && this.activeControllers.get(runId) === controller) {
           this.activeControllers.delete(runId);
+          this.drainingControllers.set(runId, controller);
+          this._pruneCompletedSessionMapping(runId);
         }
         await safePersist(r);
       },
@@ -1074,15 +921,20 @@ export class FactoryService {
         }
       }
     }
+    if (Array.isArray(resumeCriticOnlyNodes)) {
+      for (const nid of resumeCriticOnlyNodes) {
+        if (nid) controller.nodeResumeCriticOnly.add(nid);
+      }
+    }
 
     this.activeControllers.set(runId, controller);
     this.activeAnchors.set(runId, anchor);
-    if (run.sessionId) this.activeRunBySession.set(run.sessionId, runId);
+    if (run.sessionId) this._rememberBoundedMap(this.activeRunBySession, run.sessionId, runId, MAX_ACTIVE_RUN_BY_SESSION);
 
     run.updatedAt = Date.now();
     const launch = async () => {
       await safePersist(run);
-      safePublish('run:updated', { run: structuredClone(run) });
+      safePublish('run:updated', { run });
       return { snapshot: structuredClone(run), finished: controller.execute(signal) };
     };
     const started = launch();
@@ -1090,13 +942,17 @@ export class FactoryService {
       if (this.activeControllers.get(runId) === controller) {
         this.activeControllers.delete(runId);
       }
+      if (this.drainingControllers.get(runId) === controller) {
+        this.drainingControllers.delete(runId);
+      }
       if (this.activeAnchors.get(runId) === anchor) {
         this.activeAnchors.delete(runId);
       }
+      this._pruneCompletedSessionMapping(runId);
+      await anchor.dispose().catch(() => {});
       if (this.activePromises.get(runId) === execPromise) {
         this.activePromises.delete(runId);
       }
-      await anchor.dispose().catch(() => {});
     });
     this.activePromises.set(runId, execPromise);
     execPromise.catch(() => {});
@@ -1105,20 +961,15 @@ export class FactoryService {
   }
 
   requireActiveController(runId) {
-    const controller = this.activeControllers.get(runId);
+    const controller = this._getLiveActiveController(runId);
     if (!controller) {
-      const existing = this.repository.getRun(runId);
+      const existing = this.getRun(runId);
       if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
       throw new ValidationError(`Factory run "${runId}" is not active (status: ${existing.status})`);
     }
     return controller;
   }
 
-  /**
-   * Restart or resume ANY persisted or active run:
-   *  - `mode: 'from_scratch'`: resets all non-orchestrator nodes, strips dynamic edges, clears incidents/timeline, and re-runs.
-   *  - `mode: 'retry_failed'` (default): resets blocked/failed/skipped/cancelled nodes (or specified `nodeIds` + downstream dependents) to `pending` and resumes execution.
-   */
   async restartRun(runId, { mode = 'retry_failed', nodeIds = null, hint = '', approvalMode = null, routeOverride = null, toolCall } = {}) {
     if (!['retry_failed', 'from_scratch'].includes(mode)) {
       throw new ValidationError(`Unsupported restart mode "${mode}"`);
@@ -1127,206 +978,25 @@ export class FactoryService {
     const exists = this.getRun(runId);
     if (!exists) throw new NotFoundError(`Factory run "${runId}" not found`);
 
-    // If currently planning or running, stop it cleanly first and wait for full settlement so epochs never overlap
-    if (this.planningControllers.has(runId) || this.activeControllers.has(runId)) {
+    if (this.planningControllers.has(runId) || this._getLiveActiveController(runId)) {
       const prevPromise = this.activePromises.get(runId);
       await this.stopRun(runId, 'Restarting run');
       if (prevPromise) {
         await prevPromise.catch(() => {});
       }
       await this.jobs.drain(runId);
+    } else {
+      await this._waitForDrainingRun(runId);
     }
     const run = this.repository.getRun(runId);
     if (!run) throw new NotFoundError(`Factory run "${runId}" not found`);
 
     return this.jobs.launch(run, ({ parent, signal }) =>
-      this._restart(run, { mode, nodeIds, hint, approvalMode, routeOverride, parent, signal }), toolCall);
-  }
-
-  async _restart(run, { mode, nodeIds, hint, approvalMode, routeOverride, parent, signal }) {
-    const runId = run.id;
-    const settings = this.getSettings();
-    if (!['review', 'auto'].includes(run.approvalMode)) run.approvalMode = 'review';
-
-    // If the run stopped/failed during planning before a graph existed, re-run planning cleanly
-    if (!run.graph?.nodes?.length) {
-      const now = Date.now();
-      run.status = 'planning';
-      run.stopReason = null;
-      run.endedAt = null;
-      run.updatedAt = now;
-      if (approvalMode === 'review' || approvalMode === 'auto') {
-        run.approvalMode = approvalMode;
-        run.approvedAt = approvalMode === 'auto' ? (run.approvedAt || Date.now()) : null;
-      }
-      run.planProgress = {
-        stage: 'inspecting_workspace',
-        percent: 10,
-        message: 'Restarting plan synthesis…',
-        startedAt: now,
-        updatedAt: now,
-        plannerRoute: null,
-        taskDomain: null,
-      };
-      const blueprint = run.blueprintId ? this.getBlueprint(run.blueprintId) : null;
-      await this.repository.saveRun(run);
-      this.eventBus.publish('run:updated', { run: structuredClone(run) });
-      return await this._startPlanAndExecute(run, {
-        explicitCwd: run.workspaceRoot,
-        parent,
-        callerSignal: signal,
-        blueprint,
-        settings,
-        awaitCompletion: false,
-      });
-    }
-
-    const initialHints = {};
-    const trimmedHint = String(hint ?? '').trim().slice(0, 2000);
-
-    if (mode === 'from_scratch') {
-      try {
-        const canonicalRoot = resolveRunRootDir(run);
-        await rm(join(canonicalRoot, 'artifacts'), { recursive: true, force: true }).catch(() => {});
-      } catch {
-        // Never delete when the persisted artifact root cannot be validated.
-      }
-      for (const node of run.graph.nodes) {
-        if (node.role === 'orchestrator') {
-          node.status = 'pending';
-          node.currentPhase = null;
-          continue;
-        }
-        node.status = 'pending';
-        node.attempts = [];
-        node.learnings = [];
-        node.outputSummary = null;
-        node.outputData = null;
-        node.humanSummary = null;
-        node.currentPhase = null;
-        node.worktreeBranch = null;
-        node.worktreePath = null;
-        if (routeOverride?.[node.id]) {
-          node.route = normalizeModelRoute(routeOverride[node.id], node.route);
-        }
-        if (trimmedHint && (!nodeIds?.length || nodeIds.includes(node.id))) {
-          appendLearning(node, `User restart hint: ${trimmedHint}`);
-          initialHints[node.id] = [trimmedHint];
-        }
-      }
-      run.graph.edges = (run.graph.edges ?? [])
-        .filter(e => e.kind !== 'blocker' && e.kind !== 'intervention')
-        .map(e => ({ ...e, active: false, transferCount: 0, lastPayload: null }));
-      run.incidents = [];
-      run.interventions = [];
-      run.timeline = [];
-      run.pendingQuestions = [];
-      run.digest = null;
-      run.memory = null;
-      run.observerCheckpoints = [];
-      run.telemetry = null;
-      run.scorecard = null;
-      run.progress = null;
-      run.stopReason = null;
-      run.startedAt = null;
-      run.endedAt = null;
-      const priorMode = run.approvalMode === 'auto' ? 'auto' : 'review';
-      const effectiveApprovalMode = approvalMode === 'review' || approvalMode === 'auto' ? approvalMode : priorMode;
-      run.approvalMode = effectiveApprovalMode;
-      if (effectiveApprovalMode === 'review') {
-        if (approvalMode === 'review') run.approvedAt = null;
-        else if (run.status === 'awaiting-approval' || !run.approvedAt) run.approvedAt = null;
-        run.status = run.approvedAt ? 'running' : 'awaiting-approval';
-      } else {
-        run.approvedAt = run.approvedAt || Date.now();
-        run.status = 'running';
-      }
-    } else {
-      // mode === 'retry_failed'
-      const nodes = run.graph.nodes;
-      const nodeMap = new Map(nodes.map(n => [n.id, n]));
-      let seedIds;
-      if (Array.isArray(nodeIds) && nodeIds.length > 0) {
-        for (const nid of nodeIds) {
-          if (!nodeMap.has(nid)) throw new ValidationError(`Unknown node "${nid}" in run "${runId}"`);
-        }
-        seedIds = new Set(nodeIds);
-      } else {
-        seedIds = new Set(
-          nodes
-            .filter(n => n.role !== 'orchestrator' && ['pending', 'blocked', 'failed', 'skipped', 'cancelled', 'waiting-user', 'running'].includes(n.status))
-            .map(n => n.id),
-        );
-        if (seedIds.size === 0 && run.status !== 'awaiting-approval') {
-          for (const n of nodes) {
-            if (n.role !== 'orchestrator') seedIds.add(n.id);
-          }
-        }
-      }
-
-      // Include transitive downstream dependents of every reset seed node
-      const resetIds = new Set(seedIds);
-      const queue = [...seedIds];
-      while (queue.length > 0) {
-        const curr = queue.shift();
-        for (const n of nodes) {
-          if (resetIds.has(n.id)) continue;
-          if (Array.isArray(n.dependsOn) && n.dependsOn.includes(curr)) {
-            resetIds.add(n.id);
-            queue.push(n.id);
-          }
-        }
-      }
-
-      // Close any orphaned running attempts/spans left from a previous crash/abort before retrying
-      normalizeOrphanedRunningState(run, 'cancelled');
-      await this._ensureInlineDeliverablesMaterialized(run).catch(() => {});
-
-      for (const nid of resetIds) {
-        const node = nodeMap.get(nid);
-        if (!node || node.role === 'orchestrator') continue;
-        node.status = 'pending';
-        node.currentPhase = null;
-        node.outputSummary = null;
-        node.outputData = null;
-        node.attemptedDigests = [];
-        const hasExistingFiles = await this._hasExistingNodeArtifactFiles(run, nid);
-        if (hasExistingFiles) {
-          node._resumedFromCheckpoint = true;
-        }
-        if (routeOverride?.[nid]) {
-          node.route = normalizeModelRoute(routeOverride[nid], node.route);
-        }
-        if (trimmedHint && seedIds.has(nid)) {
-          appendLearning(node, `User retry hint: ${trimmedHint}`);
-          initialHints[nid] = [trimmedHint];
-        }
-      }
-
-      for (const edge of run.graph.edges ?? []) {
-        edge.active = false;
-      }
-      run.pendingQuestions = [];
-      run.stopReason = null;
-      run.endedAt = null;
-      const priorMode = run.approvalMode === 'auto' ? 'auto' : 'review';
-      const effectiveApprovalMode = approvalMode === 'review' || approvalMode === 'auto' ? approvalMode : priorMode;
-      run.approvalMode = effectiveApprovalMode;
-      if (effectiveApprovalMode === 'review') {
-        if (approvalMode === 'review') run.approvedAt = null;
-        else if (run.status === 'awaiting-approval' || !run.approvedAt) run.approvedAt = null;
-        run.status = run.approvedAt ? 'running' : 'awaiting-approval';
-      } else {
-        run.approvedAt = run.approvedAt || Date.now();
-        run.status = 'running';
-      }
-    }
-
-    return await this._launchControllerForRun(run, { initialHints, parent, signal });
+      restartPersistedRun(this, run, { mode, nodeIds, hint, approvalMode, routeOverride, parent, signal }), toolCall);
   }
 
   async approveRun(runId, editedGraph = null, toolCall) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       const approved = await ctrl.approve(editedGraph);
       if (!approved) {
@@ -1334,6 +1004,7 @@ export class FactoryService {
       }
       return structuredClone(ctrl.run);
     }
+    await this._waitForDrainingRun(runId);
     const existing = this.repository.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     if (existing.status !== 'awaiting-approval') {
@@ -1349,11 +1020,12 @@ export class FactoryService {
   }
 
   async editRunPlan(runId, nextGraph) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       await ctrl.editPlan(nextGraph);
       return structuredClone(ctrl.run);
     }
+    await this._waitForDrainingRun(runId);
     const existing = this.repository.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     if (!['awaiting-approval', 'paused', 'blocked', 'failed', 'partial', 'stopped', 'cancelled'].includes(existing.status)) {
@@ -1363,7 +1035,7 @@ export class FactoryService {
     applyNormalizedGraphEdit(existing, nextGraph, settings);
     await this.repository.saveRun(existing);
     this.eventBus.publish('graph:mutated', { runId, sessionId: existing.sessionId, graph: existing.graph, reason: 'user-edit' });
-    this.eventBus.publish('run:updated', { run: structuredClone(existing) });
+    this.eventBus.publish('run:updated', { run: existing });
     return structuredClone(existing);
   }
 
@@ -1374,110 +1046,13 @@ export class FactoryService {
     }
     this._replanningRuns.add(runId);
     try {
-      const ctrl = this.activeControllers.get(runId);
+      const ctrl = this._getLiveActiveController(runId);
       if (ctrl) {
         await ctrl.replanWithHint(hint, signal);
         return structuredClone(ctrl.run);
       }
-      const existing = this.repository.getRun(runId);
-      if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
-      if (!['awaiting-approval', 'paused', 'blocked', 'failed', 'partial', 'stopped', 'cancelled'].includes(existing.status)) {
-        throw new ValidationError(`Re-planning is not supported while run status is "${existing.status}"`);
-      }
-      const settings = this.getSettings();
-      const prevStatus = existing.status;
-      const prevDetectedCaps = existing.planMeta?.detectedCapabilities ?? existing.intakeContract?.detectedCapabilities ?? null;
-      const cwd = await resolveWorkspaceCwd(this.ctx, {
-        explicitCwd: existing.targetWorkspaceRoot ?? existing.workspaceRoot,
-        sessionId: existing.sessionId,
-        signal,
-      });
-      const workspaceContext = existing.workspaceContext ?? await this.inspectWorkspaceContext(cwd, signal);
-      const anchor = new RunParentAnchor({
-        ctx: this.ctx,
-        runId,
-        sessionId: existing.sessionId,
-        initialParent: null,
-        cwd: workspaceContext.gitRoot ?? cwd,
-        defaultSelection: this.catalogService?.currentDefaultSelection?.() ?? null,
-      });
-
-      existing.status = 'planning';
-      existing.planProgress = {
-        stage: 'loading_catalog',
-        percent: 20,
-        message: 'Re-planning factory graph with your instructions…',
-        startedAt: Date.now(),
-        updatedAt: Date.now(),
-        plannerRoute: null,
-        taskDomain: existing.planMeta?.taskDomain ?? null,
-      };
-      this.eventBus.publish('plan:progress', { runId, sessionId: existing.sessionId, ...existing.planProgress });
-      this.eventBus.publish('run:updated', { run: structuredClone(existing) });
-
-      try {
-        const {
-          graph,
-          rationale,
-          usedFallback = false,
-          plannerError = null,
-          plannerRoute = null,
-          taskDomain = null,
-        } = await this.orchestrator.synthesizePlan({
-          objective: existing.objective,
-          criteria: existing.criteria,
-          workspaceContext,
-          qualityPreset: existing.qualityPreset,
-          ambitionMode: existing.ambitionMode ?? 'auto',
-          intakeContract: existing.intakeContract ?? null,
-          detectedCapabilities: prevDetectedCaps,
-          sessionOverrides: existing.sessionOverrides,
-          providerQuotaLimits: existing.providerQuotaLimits,
-          settings,
-          parent: null,
-          resolveParent: () => anchor.resolveParent(),
-          cwd: workspaceContext.gitRoot ?? cwd,
-          onEvent: (type, payload) => {
-            if (type === 'plan:progress') {
-              existing.planProgress = { ...(existing.planProgress ?? {}), ...payload, updatedAt: Date.now() };
-            }
-            this.eventBus.publish(type, { runId, sessionId: existing.sessionId, ...payload });
-          },
-          onChildStarted: (childId, label) => {
-            this.narratorService?.renameChildSession?.(childId, label, settings);
-          },
-          signal,
-          userHint: hint,
-          previousGraph: existing.graph,
-          useWorktrees: existing.useWorktrees,
-        });
-
-        graph.version = (existing.graph?.version ?? 1) + 1;
-        existing.graph = graph;
-        existing.planRationale = rationale;
-        existing.planMeta = {
-          usedFallback: Boolean(usedFallback),
-          plannerError,
-          plannerRoute,
-          taskDomain,
-          detectedCapabilities: prevDetectedCaps,
-          synthesizedAt: Date.now(),
-        };
-        existing.status = prevStatus;
-        existing.updatedAt = Date.now();
-        await this.repository.saveRun(existing);
-        this.eventBus.publish('graph:mutated', { runId, sessionId: existing.sessionId, graph: existing.graph, reason: 'orchestrator-replan', hint });
-        this.eventBus.publish('run:updated', { run: structuredClone(existing) });
-        return structuredClone(existing);
-      } catch (error) {
-        existing.status = prevStatus;
-        existing.updatedAt = Date.now();
-        await this.repository.saveRun(existing).catch(() => {});
-        this.eventBus.publish('run:updated', { run: structuredClone(existing) });
-        throw error;
-      } finally {
-        await anchor.dispose().catch(() => {});
-      }
+      await this._waitForDrainingRun(runId);
+      return await replanPersistedRun(this, runId, hint, signal);
     } finally {
       this._replanningRuns.delete(runId);
     }
@@ -1490,12 +1065,12 @@ export class FactoryService {
   }
 
   async resumeRun(runId, toolCall) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       ctrl.resume();
       return structuredClone(ctrl.run);
     }
-    // Support resuming a persisted 'paused' run cleanly after Host restart!
+    await this._waitForDrainingRun(runId);
     const existing = this.repository.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     if (existing.status === 'paused') {
@@ -1510,17 +1085,17 @@ export class FactoryService {
       markPlanningStopped(planning.run, reason);
       planning.abortController.abort(new Error(reason));
       await this.repository.saveRun(planning.run);
-      this.eventBus.publish('run:updated', { run: structuredClone(planning.run) });
+      this.eventBus.publish('run:updated', { run: planning.run });
       return structuredClone(planning.run);
     }
 
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       ctrl.stop(reason);
       return structuredClone(ctrl.run);
     }
 
-    const existing = this.repository.getRun(runId);
+    const existing = this.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     if (['planning', 'awaiting-approval', 'running', 'paused'].includes(existing.status)) {
       const nowTs = Date.now();
@@ -1531,18 +1106,19 @@ export class FactoryService {
       existing.progress = estimateRunProgressAndEta?.(existing, nowTs) ?? existing.progress;
       normalizeOrphanedRunningState(existing, 'cancelled', nowTs);
       await this.repository.saveRun(existing);
-      this.eventBus.publish('run:updated', { run: structuredClone(existing) });
+      this.eventBus.publish('run:updated', { run: existing });
       return structuredClone(existing);
     }
     throw new ValidationError(`Factory run "${runId}" is not active (status: ${existing.status})`);
   }
 
   async killRespawnNode(runId, nodeId, options = {}) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       ctrl.killRespawnNode(nodeId, options);
       return structuredClone(ctrl.run);
     }
+    await this._waitForDrainingRun(runId);
     const existing = this.repository.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     if (['blocked', 'failed', 'stopped', 'cancelled', 'completed', 'partial'].includes(existing.status)) {
@@ -1558,121 +1134,32 @@ export class FactoryService {
   }
 
   async swapNodeRoute(runId, nodeId, route, options = {}) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
-      // Pass raw partial patch so ctrl.swapNodeRoute preserves existing provider/model/effort and re-resolves transport!
       ctrl.swapNodeRoute(nodeId, route, options);
       return structuredClone(ctrl.run);
     }
-    const existing = this.repository.getRun(runId);
-    if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
-    const node = existing.graph?.nodes?.find(n => n.id === nodeId);
-    if (!node) throw new ValidationError(`Unknown node "${nodeId}"`);
-    const safeTarget = options.target === 'critic' ? 'critic' : 'worker';
-    const check = canMutateNodeRoute(node, safeTarget, options.applyMode ?? 'in-place', { runStatus: existing.status });
-    if (!check.allowed) {
-      throw new ValidationError(check.reason, { code: check.code, nodeId, target: safeTarget });
-    }
-
-    const src = route && typeof route === 'object' ? route : {};
-    const prev = safeTarget === 'critic' && node.ralph ? (node.ralph.criticRoute ?? node.route) : node.route;
-    const providerChanged = Boolean(src.provider && src.provider !== prev?.provider);
-    const modelChanged = Boolean(src.model && src.model !== prev?.model);
-    const merged = normalizeModelRoute(src, prev);
-    const explicitTransport = src.transport && src.transport !== 'auto';
-    if (!explicitTransport && (providerChanged || modelChanged || merged.transport === 'auto')) {
-      const settings = this.getSettings();
-      const catalog = await this.catalogService.listCatalog({ benchmarkOverrides: settings.benchmarkOverrides })
-        .catch(() => ({ models: [] }));
-      const entry = this.catalogService?.findModel?.(catalog, merged.provider, merged.model);
-      if (entry) {
-        merged.provider = entry.provider;
-        merged.model = entry.id;
-        merged.transport = entry.transportKind || 'native-spawn';
-      } else if (providerChanged || modelChanged) {
-        merged.transport = 'native-spawn';
-      }
-    }
-
-    if (safeTarget === 'critic' && node.ralph) {
-      node.ralph.criticRoute = merged;
-    } else {
-      node.route = merged;
-    }
-    existing.updatedAt = Date.now();
-    await this.repository.saveRun(existing);
-    this.eventBus.publish('graph:mutated', { runId, sessionId: existing.sessionId, graph: existing.graph, reason: `route-swap-${safeTarget}`, nodeId, target: safeTarget });
-    this.eventBus.publish('run:updated', { run: structuredClone(existing) });
-    return structuredClone(existing);
+    await this._waitForDrainingRun(runId);
+    return await swapPersistedNodeRoute(this, runId, nodeId, route, options);
   }
 
   async batchSwapRoutes(runId, updates = []) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       const result = ctrl.batchSwapRoutes(updates);
       return { run: structuredClone(ctrl.run), ...result };
     }
-    const existing = this.repository.getRun(runId);
-    if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
-    const settings = this.getSettings();
-    const catalog = await this.catalogService.listCatalog({ benchmarkOverrides: settings.benchmarkOverrides })
-      .catch(() => ({ models: [] }));
-    const list = Array.isArray(updates) ? updates : (updates && typeof updates === 'object' ? [updates] : []);
-    const updatedNodeIds = [];
-    const skipped = [];
-
-    const expanded = [];
-    for (const item of list) {
-      if (!item || typeof item !== 'object' || !item.route) continue;
-      if (item.nodeId) {
-        expanded.push({ nodeId: item.nodeId, target: item.target ?? 'worker', applyMode: item.applyMode ?? 'in-place', route: item.route });
-      } else if (item.role || item.allUpcoming) {
-        const target = item.target ?? (item.role === 'critic' ? 'critic' : 'worker');
-        const onlyNotStarted = item.onlyNotStarted !== false;
-        for (const n of existing.graph?.nodes ?? []) {
-          if (n.role === 'orchestrator') continue;
-          if (item.role && item.role !== 'critic' && item.role !== 'all' && n.role !== item.role) continue;
-          if (target === 'critic' && !n.ralph?.enabled) continue;
-          if (onlyNotStarted && n.status !== 'pending' && n.status !== 'awaiting-approval') continue;
-          expanded.push({ nodeId: n.id, target, applyMode: item.applyMode ?? 'in-place', route: item.route });
-        }
-      }
-    }
-
-    for (const u of expanded) {
-      const node = existing.graph?.nodes?.find(n => n.id === u.nodeId);
-      if (!node) { skipped.push({ nodeId: u.nodeId, reason: 'Unknown node' }); continue; }
-      const safeTarget = u.target === 'critic' ? 'critic' : 'worker';
-      const check = canMutateNodeRoute(node, safeTarget, u.applyMode);
-      if (!check.allowed) { skipped.push({ nodeId: u.nodeId, target: safeTarget, reason: check.reason }); continue; }
-      const prev = safeTarget === 'critic' && node.ralph ? (node.ralph.criticRoute ?? node.route) : node.route;
-      const merged = normalizeModelRoute(u.route, prev);
-      const entry = this.catalogService?.findModel?.(catalog, merged.provider, merged.model);
-      if (entry) {
-        merged.provider = entry.provider;
-        merged.model = entry.id;
-        if (!u.route.transport || u.route.transport === 'auto') merged.transport = entry.transportKind || 'native-spawn';
-      }
-      if (safeTarget === 'critic' && node.ralph) node.ralph.criticRoute = merged;
-      else node.route = merged;
-      updatedNodeIds.push(`${u.nodeId}:${safeTarget}`);
-    }
-
-    if (updatedNodeIds.length > 0) {
-      existing.updatedAt = Date.now();
-      await this.repository.saveRun(existing);
-      this.eventBus.publish('graph:mutated', { runId, sessionId: existing.sessionId, graph: existing.graph, reason: 'batch-route-swap', updatedNodeIds });
-      this.eventBus.publish('run:updated', { run: structuredClone(existing) });
-    }
-    return { run: structuredClone(existing), updatedNodeIds, skipped };
+    await this._waitForDrainingRun(runId);
+    return await batchSwapPersistedRoutes(this, runId, updates);
   }
 
   async retryCriticOnly(runId, nodeId, { criticRoute = null, hint = '', toolCall } = {}) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       ctrl.retryCriticOnly(nodeId, { criticRoute, hint });
       return structuredClone(ctrl.run);
     }
+    await this._waitForDrainingRun(runId);
     const existing = this.repository.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     const node = existing.graph?.nodes?.find(n => n.id === nodeId);
@@ -1688,24 +1175,28 @@ export class FactoryService {
     if (targetNode) {
       targetNode.status = 'pending';
       targetNode.currentPhase = null;
+      targetNode._resumeCriticOnly = true;
       if (hint?.trim()) appendLearning(targetNode, `Critic retry hint: ${hint.trim()}`);
     }
     updated.status = 'running';
     updated.endedAt = null;
     updated.stopReason = null;
     return this.jobs.launch(updated, async (opts) => {
-      const launched = await this._launchControllerForRun(updated, opts);
-      this.activeControllers.get(runId)?.nodeResumeCriticOnly.add(nodeId);
-      return launched;
+      await this.repository.saveRun(updated);
+      return await this._launchControllerForRun(updated, {
+        ...opts,
+        resumeCriticOnlyNodes: [nodeId],
+      });
     }, toolCall);
   }
 
   async sendNodeHint(runId, nodeId, hint) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       ctrl.sendNodeHint(nodeId, hint);
       return structuredClone(ctrl.run);
     }
+    await this._waitForDrainingRun(runId);
     const existing = this.repository.getRun(runId);
     if (!existing) throw new NotFoundError(`Factory run "${runId}" not found`);
     const node = existing.graph?.nodes?.find(n => n.id === nodeId);
@@ -1714,85 +1205,19 @@ export class FactoryService {
       appendLearning(node, `User guidance: ${hint.trim()}`);
       existing.updatedAt = Date.now();
       await this.repository.saveRun(existing);
-      this.eventBus.publish('run:updated', { run: structuredClone(existing) });
+      this.eventBus.publish('run:updated', { run: existing });
     }
     return structuredClone(existing);
   }
 
   async updateRunLimits(runId, limits = {}) {
-    const ctrl = this.activeControllers.get(runId);
+    const ctrl = this._getLiveActiveController(runId);
     if (ctrl) {
       await ctrl.updateLimits(limits);
       return structuredClone(ctrl.run);
     }
-    const planning = this.planningControllers.get(runId);
-    const target = planning?.run ?? this.repository.getRun(runId);
-    if (!target) throw new NotFoundError(`Factory run "${runId}" not found`);
-
-    if (limits.limitMode !== undefined && limits.limitMode !== null) {
-      if (!LIMIT_MODES.includes(limits.limitMode)) {
-        throw new ValidationError(`Unsupported limitMode "${limits.limitMode}" (expected one of: ${LIMIT_MODES.join(', ')})`);
-      }
-      target.limitMode = limits.limitMode;
-    }
-    if (limits.budgetUsd !== undefined) {
-      if (limits.budgetUsd === null || limits.budgetUsd === '') {
-        target.budgetUsd = null;
-      } else {
-        const parsed = Number(limits.budgetUsd);
-        if (!Number.isFinite(parsed) || parsed < 0) {
-          throw new ValidationError('budgetUsd must be a non-negative finite number or null');
-        }
-        target.budgetUsd = parsed;
-      }
-    }
-    if (limits.maxTokens !== undefined) {
-      if (limits.maxTokens === null || limits.maxTokens === '') {
-        target.maxTokens = null;
-      } else {
-        const parsed = Number(limits.maxTokens);
-        if (!Number.isSafeInteger(parsed) || parsed < 0) {
-          throw new ValidationError('maxTokens must be a non-negative safe integer or null');
-        }
-        target.maxTokens = parsed;
-      }
-    }
-    if (limits.providerQuotaLimits !== undefined && limits.providerQuotaLimits !== null) {
-      target.providerQuotaLimits = normalizeQuotaLimitsSafe(limits.providerQuotaLimits);
-    }
-
-    // Keep persisted telemetry limit fields in sync when telemetry snapshot already exists
-    if (target.telemetry && typeof target.telemetry === 'object') {
-      const quotaOverview = this.catalogService?.getQuotaService?.()?.getOverview?.() ?? null;
-      const syncTracker = new RunCostTracker({
-        limitMode: target.limitMode,
-        budgetUsd: target.budgetUsd,
-        maxTokens: target.maxTokens,
-        providerQuotaLimits: target.providerQuotaLimits,
-        initialQuotaOverview: quotaOverview,
-        initialTelemetry: target.telemetry,
-      });
-      if (syncTracker.totalUsd === 0 && Number.isFinite(target.telemetry.totalUsd)) {
-        syncTracker.totalUsd = target.telemetry.totalUsd;
-      }
-      if ((syncTracker.buckets?.totalTokens ?? 0) === 0 && target.telemetry.buckets) {
-        syncTracker.buckets = { ...target.telemetry.buckets };
-      }
-      const nextSnap = syncTracker.snapshot();
-      target.telemetry = {
-        ...target.telemetry,
-        limitMode: nextSnap.limitMode,
-        budgetUsd: nextSnap.budgetUsd,
-        maxTokens: nextSnap.maxTokens,
-        providerQuotaLimits: nextSnap.providerQuotaLimits,
-        budgetStatus: nextSnap.budgetStatus,
-      };
-    }
-
-    target.updatedAt = Date.now();
-    await this.repository.saveRun(target);
-    this.eventBus.publish('run:updated', { run: structuredClone(target) });
-    return structuredClone(target);
+    await this._waitForDrainingRun(runId);
+    return await updatePersistedRunLimits(this, runId, limits);
   }
 
   answerHitl(runId, nodeId, answer) {
@@ -1837,6 +1262,7 @@ export class FactoryService {
               providerQuotaLimits: stored.providerQuotaLimits,
               initialQuotaOverview: overview,
               initialTelemetry: stored.telemetry,
+              ctx: this.ctx,
             });
             const nextSnap = tracker.snapshot();
             stored.telemetry = {
@@ -1851,6 +1277,27 @@ export class FactoryService {
       }
     }
     return { catalog, quotaProviders: catalog.quotaProviders ?? [], run };
+  }
+
+  _listConfiguredMcpServers() {
+    const localMcpScope = getOptionalService(this.ctx, 'localMcpScope');
+    if (!localMcpScope || typeof localMcpScope.listConfiguredServers !== 'function') return [];
+    try {
+      const raw = localMcpScope.listConfiguredServers();
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter(s => s && typeof s === 'object' && s.id)
+        .map(s => ({
+          id: String(s.id).trim().toLowerCase(),
+          ...(typeof s.name === 'string' && s.name.trim() ? { name: s.name.trim() } : {}),
+          ...(typeof s.description === 'string' && s.description.trim() ? { description: s.description.trim() } : {}),
+          tags: Array.isArray(s.tags) ? s.tags.map(String).filter(Boolean) : [],
+          ...(typeof s.readOnlyHint === 'boolean' ? { readOnlyHint: s.readOnlyHint } : {}),
+          enabled: s.enabled !== false,
+        }));
+    } catch {
+      return [];
+    }
   }
 
   async getStateSnapshot(sessionId = null, { refreshQuotas = false } = {}) {
@@ -1875,14 +1322,13 @@ export class FactoryService {
       settings,
       sessionMode: this.getSessionMode(sessionId),
       catalog,
+      configuredMcpServers: this._listConfiguredMcpServers(),
       activeRun: this.getActiveRunForSession(sessionId),
       recentRuns: this.listRuns({ limit: 30 }).map(summarizeRunForList),
       blueprints: this.listBlueprints(),
     };
   }
 
-  // Removing a Host registration does not revoke a previously captured callback
-  // or wait for an invocation suspended between two repository operations.
   async handleRequest(invoke) {
     this.shutdown.signal.throwIfAborted();
     const done = Promise.withResolvers();
@@ -1934,79 +1380,14 @@ export class FactoryService {
       try { await anchor.dispose(); } catch {}
     }
     this.activeAnchors.clear();
+    this.drainingControllers.clear();
     this.activePromises.clear();
     this.requests.clear();
     this.sessionModes.clear();
+    this.activeRunBySession.clear();
+    this.runEpochs.clear();
     this.eventBus.clear();
-    // Domain.close drains queued writes but prevents the next put immediately.
-    // Wait only for admitted initial commits and their cancellation records.
     await Promise.all(this.initialWrites);
     await this.repository.close?.();
   }
-}
-
-function summarizeRunForList(run) {
-  const nodes = run.graph?.nodes ?? [];
-  const completedNodes = nodes.filter(n => n.status === 'completed' && n.role !== 'orchestrator');
-  const allArtifacts = [...new Set([
-    ...(Array.isArray(run.digest?.primaryDeliverables) ? run.digest.primaryDeliverables : []),
-    ...(Array.isArray(run.memory?.producedArtifacts) ? run.memory.producedArtifacts : []),
-    ...completedNodes.flatMap(n => [
-      ...(Array.isArray(n.outputData?.actualArtifacts) ? n.outputData.actualArtifacts : []),
-      ...(Array.isArray(n.outputData?.artifacts) ? n.outputData.artifacts : []),
-    ]),
-  ].map(a => String(a ?? '').trim()).filter(Boolean))];
-
-  const reusableAssetCount = allArtifacts.filter(p =>
-    REUSABLE_ASSET_EXT_RE.test(p) || /skill\.md$/i.test(p),
-  ).length;
-
-  const modelsSet = new Set();
-  for (const rt of Object.values(run.telemetry?.byRoute ?? {})) {
-    if (rt?.provider && rt?.model) modelsSet.add(`${rt.provider}/${rt.model}`);
-  }
-  if (modelsSet.size === 0) {
-    for (const n of nodes) {
-      if (n.route?.provider && n.route?.model) modelsSet.add(`${n.route.provider}/${n.route.model}`);
-    }
-  }
-
-  const endRef = run.endedAt ?? run.updatedAt ?? Date.now();
-  const durationMs = run.startedAt ? Math.max(0, endRef - run.startedAt) : 0;
-
-  return {
-    id: run.id,
-    sessionId: run.sessionId,
-    shortTitle: run.shortTitle || run.graph?.title || run.objective.slice(0, 80),
-    title: run.graph?.title || run.objective.slice(0, 80),
-    objective: run.objective,
-    status: run.status,
-    qualityPreset: run.qualityPreset,
-    ambitionMode: run.ambitionMode ?? 'auto',
-    approvalMode: run.approvalMode,
-    blueprintId: run.blueprintId ?? null,
-    blueprintName: run.blueprintName ?? null,
-    limitMode: run.limitMode ?? 'none',
-    workspaceKind: run.graph?.workspaceKind ?? 'git',
-    nodeCount: nodes.length,
-    completedNodes: nodes.filter(n => n.status === 'completed').length,
-    totalUsd: run.telemetry?.totalUsd ?? 0,
-    totalTokens: run.telemetry?.buckets?.totalTokens ?? 0,
-    cacheHitRatio: run.telemetry?.cacheHitRatio ?? 0,
-    durationMs,
-    modelsUsed: [...modelsSet],
-    defectsCaught: run.scorecard?.defectsCaughtByCritic ?? 0,
-    respawns: run.scorecard?.totalRespawns ?? 0,
-    digestHeadline: run.digest?.headline ?? null,
-    primaryArtifactPath: allArtifacts[0] ?? null,
-    artifactCount: allArtifacts.length,
-    reusableAssetCount,
-    artifactsDir: run.artifactsDir ?? null,
-    progress: run.progress ?? null,
-    planProgress: run.planProgress ?? null,
-    planMeta: run.planMeta ?? null,
-    createdAt: run.createdAt,
-    updatedAt: run.updatedAt,
-    endedAt: run.endedAt,
-  };
 }

@@ -282,7 +282,7 @@ export class HttpSidecarAdapter {
     checkAbort(signal);
     const inferStarted = performance.now();
     const payload = {
-      audioBase64: job.bytes.toString('base64'),
+      audioBase64: job.audioBase64 ?? job.bytes.toString('base64'),
       audioSeconds: job.audioSeconds,
       language: job.language,
       hints: job.hints ?? [],

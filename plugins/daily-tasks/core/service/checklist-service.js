@@ -707,6 +707,7 @@ export class ChecklistService {
       // 1. Persist destination FIRST (crash-safe: tasks are never lost if dst write fails).
       dstDay.appendItems(transferred, nowIso)
       const savedDst = await this.repository.saveDay(dstDay)
+      this.#emitDayUpdated(dstKey, savedDst, false, copyOnly ? 'copy-in' : 'move-in')
 
       // 2. THEN remove from source day (or delete source file if now empty).
       if (!copyOnly && !sameDayCopy) {
@@ -714,8 +715,6 @@ export class ChecklistService {
         const { saved: savedSrc, deleted: srcDeleted } = await this.#persistOrDeleteDay(srcDay)
         this.#emitDayUpdated(srcKey, savedSrc, srcDeleted, 'move-out')
       }
-
-      this.#emitDayUpdated(dstKey, savedDst, false, copyOnly ? 'copy-in' : 'move-in')
 
       return {
         fromDate: srcKey,

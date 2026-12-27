@@ -2143,7 +2143,7 @@ test('Blind Review Regressions (P0 #1, P0 #2, P1 #3, P1 #4, P1 #5, P1 #7, P2 #8-
       listProviders: () => [
         { id: 'antigravity', name: 'Antigravity' },
         { id: 'zai-54', name: 'Z.AI GLM' },
-        { id: 'qwen-token-plan-individual', name: 'Qwen Token Plan' },
+        { id: 'qwen-token-plan', name: 'Qwen Token Plan' },
       ],
       listModels: async id => {
         if (id === 'antigravity') {

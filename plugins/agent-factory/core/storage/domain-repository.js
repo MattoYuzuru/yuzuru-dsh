@@ -203,7 +203,7 @@ export class DomainFactoryRepository extends FactoryRepository {
   async saveRun(run) {
     const copy = structuredClone(run);
     await this.runsTable.put(toSafeStorageKey(copy.id), { schemaVersion: 1, payload: copy });
-    return structuredClone(copy);
+    return copy;
   }
 
   async deleteRun(runId) {

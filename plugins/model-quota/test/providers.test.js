@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { extractJsonObject, normalizeAntigravity, parseAgyOutput, selectAntigravityGroup } from '../core/providers/antigravity.js'
+import { ADAPTER_ID as AGY_ID, MAX_STDOUT_BYTES, extractJsonObject, normalizeAntigravity, parseAgyOutput, runAgyUsage, selectAntigravityGroup } from '../core/providers/antigravity.js'
 import { jwtExpiryMs, normalizeCodexHttp, normalizeCodexRpc, pickTokenCandidates } from '../core/providers/codex.js'
 import { normalizeClaudeUsage } from '../core/providers/claude-code.js'
 import { normalizeZaiQuota } from '../core/providers/zai.js'
@@ -18,7 +18,9 @@ import {
   toRatio,
   validateQwenRegion,
 } from '../core/providers/qwencloud.js'
-import { cacheKeyForTarget, resolveAdapterId } from '../core/providers/registry.js'
+import { fetchOpenAiQuota, resolveOpenAiModelsUrl } from '../core/providers/openai.js'
+import { probeGatewayBilling, safeHttpsOrigin } from '../core/providers/metered-shared.js'
+import { ADAPTERS, cacheKeyForTarget, resolveAdapterId } from '../core/providers/registry.js'
 import { discoverProviders, resolveTargetForRequest } from '../core/discovery.js'
 import { isTimeoutError, parseRetryAfterMs } from '../core/http.js'
 
@@ -429,23 +431,19 @@ test('registry and discovery classify providers cleanly, avoid Anthropic API-key
   const k2 = cacheKeyForTarget({ providerId: 'zai-54', adapter: 'zai', baseURL: 'https://api.z.ai/api/coding/paas/v4', apiKeyEnv: 'ZAI_API_KEY' })
   assert.equal(k1, k2)
 
-  // Discovery across loader entries + llm.listProviders() without phantom Z.AI injection or CN clobbering
+  // Discovery across localAgentHub + llm-pi-ai + llm.listProviders() without phantom Z.AI injection or CN clobbering
   const mockCtx = {
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'antigravity', kind: 'acp', displayName: 'Google Antigravity', enabled: true, ready: true, modelCount: 2, supportsSubagent: true },
+        { id: 'claude-code', kind: 'claude-code', displayName: 'Claude Code', enabled: false, ready: false, modelCount: 0, supportsSubagent: true },
+      ],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
+    },
     loader: {
       entries() {
         return [
-          {
-            options: {
-              id: 'agent-hub',
-              name: '@local/dsh-agent-hub',
-              config: {
-                providers: [
-                  { id: 'antigravity', presetId: 'antigravity', displayName: 'Google Antigravity', driver: 'acp', enabled: true },
-                  { id: 'claude-code', presetId: 'claude-code', displayName: 'Claude Code', driver: 'claude-code', enabled: false },
-                ],
-              },
-            },
-          },
           {
             options: {
               id: 'llm-pi-ai',
@@ -514,4 +512,122 @@ test('HTTP helpers parse Retry-After seconds/dates and detect AbortSignal.timeou
   assert.equal(isTimeoutError(timeoutErr), true)
   assert.equal(isTimeoutError(new Error('agy usage timed out')), true)
   assert.equal(isTimeoutError(new Error('ordinary error')), false)
+})
+
+test('OpenAI SSRF guard rejects unsafe baseURLs and builds models URL from validated origin + normalized path', async (t) => {
+  assert.equal(resolveOpenAiModelsUrl(undefined), 'https://api.openai.com/v1/models')
+  assert.equal(resolveOpenAiModelsUrl('https://api.openai.com/v1/'), 'https://api.openai.com/v1/models')
+  assert.equal(resolveOpenAiModelsUrl('https://proxy.example.com/openai/v1/?foo=bar#frag'), 'https://proxy.example.com/openai/v1/models')
+  assert.equal(resolveOpenAiModelsUrl('https://proxy.example.com/custom'), 'https://proxy.example.com/custom/v1/models')
+
+  for (const bad of [
+    'http://127.0.0.1:8080/v1',
+    'http://localhost:8080/v1',
+    'https://user:pass@api.openai.com/v1',
+    'https://169.254.169.254/v1',
+    'https://[::1]/v1',
+    'https://10.0.0.1/v1',
+  ]) {
+    assert.throws(() => resolveOpenAiModelsUrl(bad), /public HTTPS URL/)
+  }
+
+  const seenFetches = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    seenFetches.push({ url: String(url), redirect: init?.redirect })
+    return Response.json({ data: [] })
+  })
+
+  await assert.rejects(
+    () => fetchOpenAiQuota(
+      { providerId: 'openai', baseURL: 'http://127.0.0.1:9999/v1', apiKeyEnv: 'OPENAI_API_KEY' },
+      { credentials: { resolve: async (ref) => (ref === 'OPENAI_API_KEY' ? { value: 'sk-secret' } : undefined) }, timeoutMs: 1000 },
+    ),
+    /public HTTPS URL/,
+  )
+  assert.equal(seenFetches.length, 0, 'Must NEVER send API key to unvalidated baseURL')
+
+  await fetchOpenAiQuota(
+    { providerId: 'openai', baseURL: 'https://proxy.example.com/openai/v1/?leak=1', apiKeyEnv: 'OPENAI_API_KEY', probeBilling: false },
+    { credentials: { resolve: async (ref) => (ref === 'OPENAI_API_KEY' ? { value: 'sk-secret' } : undefined) }, timeoutMs: 1000 },
+  )
+  assert.deepEqual(seenFetches, [{ url: 'https://proxy.example.com/openai/v1/models', redirect: 'error' }])
+})
+
+test('safeHttpsOrigin blocks IPv4-mapped IPv6, 127.0.0.0/8, unspecified ::, NAT64, ULA/link-local, CGNAT, and 0.0.0.0/8 while allowing public HTTPS origins', () => {
+  for (const blocked of [
+    // Exact 5 empirical SSRF bypass vectors
+    'https://[::ffff:127.0.0.1]/v1',
+    'https://[::ffff:169.254.169.254]/v1',
+    'https://[::ffff:10.0.0.1]/v1',
+    'https://127.0.0.2/v1',
+    'https://[::]/v1',
+    // Additional IPv6 / IPv4-mapped / NAT64 / private / reserved bypass vectors
+    'https://[0:0:0:0:0:0:0:0]/v1',
+    'https://[::1]/v1',
+    'https://[::ffff:7f00:1]/v1',
+    'https://[::ffff:172.16.0.1]/v1',
+    'https://[::ffff:192.168.1.1]/v1',
+    'https://[::ffff:100.64.0.1]/v1',
+    'https://[::ffff:0.0.0.1]/v1',
+    'https://[::ffff:0:127.0.0.1]/v1',
+    'https://[64:ff9b::169.254.169.254]/v1',
+    'https://[64:ff9b::10.0.0.1]/v1',
+    'https://[fc00::1]/v1',
+    'https://[fd12:3456:789a::1]/v1',
+    'https://[fe80::1]/v1',
+    'https://0.0.0.1/v1',
+    'https://100.64.0.1/v1',
+    'https://172.16.0.1/v1',
+    'https://192.168.1.1/v1',
+    'https://localhost./v1',
+    'https://sub.localhost/v1',
+  ]) {
+    assert.equal(safeHttpsOrigin(blocked), null, `Must reject ${blocked}`)
+  }
+
+  assert.equal(safeHttpsOrigin('https://api.openai.com/v1'), 'https://api.openai.com')
+  assert.equal(safeHttpsOrigin('https://gateway.example.com:8443/v1?foo=bar'), 'https://gateway.example.com:8443')
+  assert.equal(safeHttpsOrigin('https://1.1.1.1/v1'), 'https://1.1.1.1')
+  assert.equal(safeHttpsOrigin('https://[2606:4700:4700::1111]/v1'), 'https://[2606:4700:4700::1111]')
+  assert.equal(safeHttpsOrigin('https://[::ffff:8.8.8.8]/v1'), 'https://[::ffff:808:808]')
+})
+
+test('anchored GLM matcher, qwencloud native-helper transport, Venice NON_BILLING_HOSTS, and Antigravity 2MB stdout cap', async (t) => {
+  assert.equal(resolveAdapterId({ providerId: 'unglmed-proxy' }), null)
+  assert.equal(resolveAdapterId({ providerId: 'singlm-api' }), null)
+  assert.equal(resolveAdapterId({ providerId: 'glm-5' }), 'zai')
+  assert.equal(resolveAdapterId({ providerId: 'zhipu-ai' }), 'zai')
+  assert.equal(resolveAdapterId({ providerId: 'bigmodel' }), 'zai')
+  assert.equal(ADAPTERS.qwencloud.transport, 'native-helper')
+
+  let veniceProbed = false
+  t.mock.method(globalThis, 'fetch', async () => {
+    veniceProbed = true
+    return Response.json({})
+  })
+  const gb = await probeGatewayBilling('https://api.venice.ai', 'venice-secret', { providerState: new Map() })
+  assert.equal(gb, null)
+  assert.equal(veniceProbed, false, 'api.venice.ai must be skipped by probeGatewayBilling')
+
+  let killed = false
+  const hugeChunk = 'x'.repeat(512 * 1024)
+  await assert.rejects(
+    () => runAgyUsage({
+      subprocess: {
+        async spawn() {
+          return {
+            stdout: (async function* () {
+              for (let i = 0; i < 6; i++) yield hugeChunk
+            })(),
+            done: Promise.resolve({ exitCode: 0, stderr: '' }),
+            kill() { killed = true },
+          }
+        },
+      },
+      timeoutMs: 5000,
+    }),
+    /exceeded 2 MB limit/,
+  )
+  assert.equal(killed, true)
+  assert.equal(MAX_STDOUT_BYTES, 2 * 1024 * 1024)
 })

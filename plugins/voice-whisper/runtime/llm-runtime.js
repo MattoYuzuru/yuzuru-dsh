@@ -3,6 +3,7 @@ import * as nodeFs from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { CoreError, checkAbort, fail } from '../core/errors.js';
+import { killProcessGroup, registerChildGuard } from '../core/process-guard.js';
 import { allocateLoopbackPort } from '../core/adapters/whisper-server-adapter.js';
 import { buildPostProcessMessages, validatePolishedOutput, splitIntoChunks, POST_PROCESS_LIMITS } from '../core/post-processor.js';
 
@@ -34,7 +35,10 @@ export class LocalLlmRuntime {
     timeoutMs = 30000,
     startupTimeoutMs = 30000,
     killGraceMs = 1500,
-    idleUnloadMs = 5 * 60 * 1000
+    idleUnloadMs = 5 * 60 * 1000,
+    spawnWatchdog = null,
+    dshLlmPolish = null,
+    hasDshLlm = null
   } = {}) {
     this.ollamaUrl = ollamaUrl.replace(/\/+$/, '');
     this.llamaServerPath = llamaServerPath;
@@ -45,12 +49,17 @@ export class LocalLlmRuntime {
     this.startupTimeoutMs = startupTimeoutMs;
     this.killGraceMs = killGraceMs;
     this.idleUnloadMs = idleUnloadMs;
+    this.spawnWatchdog = spawnWatchdog;
+    this.dshLlmPolish = typeof dshLlmPolish === 'function' ? dshLlmPolish : null;
+    this.hasDshLlm = typeof hasDshLlm === 'function' ? hasDshLlm : () => Boolean(this.dshLlmPolish);
 
     this.llamaProc = null;
     this.llamaPort = null;
     this.llamaModelPath = null;
     this.llamaState = 'cold';
     this.llamaIdleTimer = null;
+    this.llamaGen = 0;
+    this._llamaCleanup = null;
     this.lastError = null;
     this.disposed = false;
   }
@@ -62,7 +71,8 @@ export class LocalLlmRuntime {
   _scheduleLlamaIdle(ms = this.idleUnloadMs) {
     this._clearLlamaIdle();
     if (this.disposed || !ms || !this.llamaProc) return;
-    this.llamaIdleTimer = setTimeout(() => { void this.unloadLlama(); }, ms);
+    const gen = this.llamaGen;
+    this.llamaIdleTimer = setTimeout(() => { void this.unloadLlama(gen); }, ms);
     this.llamaIdleTimer.unref?.();
   }
 
@@ -105,11 +115,12 @@ export class LocalLlmRuntime {
 
   async status(signal) {
     const [ollama, llamaServer] = await Promise.all([this.inspectOllama(signal), this.inspectLlamaServer()]);
-    return { ollama, llamaServer, lastError: this.lastError };
+    return { ollama, llamaServer, dshLlm: { available: Boolean(this.hasDshLlm()) }, lastError: this.lastError };
   }
 
   async _ensureLlamaServer(ggufPath, signal) {
     checkAbort(signal);
+    if (this.disposed) fail('DISPOSED', 'Local LLM runtime is disposed');
     const trimmed = typeof ggufPath === 'string' ? ggufPath.trim() : '';
     if (!trimmed || !isAbsolute(trimmed) || trimmed.includes('\0') || !trimmed.toLowerCase().endsWith('.gguf')) {
       fail('INVALID_CONFIG', 'A valid absolute .gguf model path is required for llama-server');
@@ -121,14 +132,26 @@ export class LocalLlmRuntime {
       if (error instanceof CoreError) throw error;
       fail('MODEL_MISSING', 'GGUF model file is missing or unreadable');
     }
-    if (this.llamaProc && this.llamaState === 'warm' && this.llamaModelPath === trimmed) return;
+    if (this.llamaProc && this.llamaState === 'warm' && this.llamaModelPath === trimmed) {
+      this._clearLlamaIdle();
+      return;
+    }
     await this.unloadLlama();
+    checkAbort(signal);
+    if (this.disposed) fail('DISPOSED', 'Local LLM runtime is disposed');
+    const gen = ++this.llamaGen;
     this.llamaState = 'starting';
     const port = await allocateLoopbackPort();
+    if (gen !== this.llamaGen || this.disposed) fail('ABORTED', 'llama-server startup superseded');
     const argv = ['-m', trimmed, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '4096', '--reasoning-budget', '0', '-ngl', '99'];
     let child;
     try {
-      child = this.spawn(this.llamaServerPath, argv, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = this.spawn(this.llamaServerPath, argv, {
+        shell: false,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
     } catch {
       this.llamaState = 'error';
       fail('SPAWN_FAILED', 'Could not start llama-server');
@@ -136,12 +159,18 @@ export class LocalLlmRuntime {
     this.llamaProc = child;
     this.llamaPort = port;
     this.llamaModelPath = trimmed;
+    this._llamaCleanup = registerChildGuard(child, {
+      isRealProcess: this.spawn === nodeSpawn,
+      spawnWatchdog: this.spawnWatchdog
+    });
     let exited = false;
     child.stdout?.resume();
     child.stderr?.resume();
     child.once('close', () => {
       exited = true;
       if (this.llamaProc === child) {
+        this._llamaCleanup?.();
+        this._llamaCleanup = null;
         this.llamaProc = null;
         this.llamaPort = null;
         this.llamaState = 'cold';
@@ -150,18 +179,25 @@ export class LocalLlmRuntime {
 
     const deadline = performance.now() + this.startupTimeoutMs;
     while (performance.now() < deadline) {
-      if (signal?.aborted) { await this.unloadLlama(); throw new CoreError('ABORTED', 'llama-server startup cancelled'); }
+      if (signal?.aborted || gen !== this.llamaGen || this.disposed) {
+        await this.unloadLlama(gen);
+        throw new CoreError('ABORTED', 'llama-server startup cancelled');
+      }
       if (exited) { this.llamaState = 'error'; fail('MODEL_FAILED', 'llama-server exited before becoming ready'); }
       try {
         const res = await this.fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) });
         if (res.ok) {
+          if (gen !== this.llamaGen || this.disposed) {
+            await this.unloadLlama(gen);
+            throw new CoreError('ABORTED', 'llama-server startup superseded');
+          }
           this.llamaState = 'warm';
           return;
         }
       } catch { /* retry */ }
       await waitMs(120, signal);
     }
-    await this.unloadLlama();
+    await this.unloadLlama(gen);
     fail('TIMEOUT', 'llama-server startup timed out');
   }
 
@@ -220,6 +256,7 @@ export class LocalLlmRuntime {
       }
     } else if (backend === 'llama-server') {
       await this._ensureLlamaServer(ggufPath, signal);
+      const activeGen = this.llamaGen;
       const reqSignal = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(effectiveTimeout)])
         : AbortSignal.timeout(effectiveTimeout);
@@ -241,8 +278,15 @@ export class LocalLlmRuntime {
         tokensPerSec = Math.round(data.timings.predicted_per_second * 10) / 10;
       }
       if (Number.isFinite(data?.usage?.completion_tokens)) evalTokens = data.usage.completion_tokens;
-      if (keepAlive === '0') await this.unloadLlama();
-      else this._scheduleLlamaIdle(parseKeepAliveMs(keepAlive, this.idleUnloadMs));
+      if (keepAlive === '0') await this.unloadLlama(activeGen);
+      else if (this.llamaGen === activeGen) this._scheduleLlamaIdle(parseKeepAliveMs(keepAlive, this.idleUnloadMs));
+    } else if (backend === 'dsh-llm') {
+      if (!this.dshLlmPolish || !this.hasDshLlm()) {
+        return { text: input, applied: false, changed: false, succeeded: false, fallbackReason: 'dsh-llm-unavailable', tokensPerSec: null, evalTokens: null };
+      }
+      const res = await this.dshLlmPolish({ messages, model, maxTokens: numPredict, timeoutMs: effectiveTimeout }, signal);
+      candidate = res?.text ?? '';
+      evalTokens = Number.isFinite(res?.evalTokens) ? res.evalTokens : null;
     } else {
       fail('INVALID_CONFIG', `Unknown post-process backend: ${backend}`);
     }
@@ -361,21 +405,35 @@ export class LocalLlmRuntime {
     } catch { /* best effort */ }
   }
 
-  async unloadLlama() {
+  async unloadLlama(expectedGen = null) {
+    if (expectedGen !== null && expectedGen !== this.llamaGen) return;
+    this.llamaGen++;
     this._clearLlamaIdle();
     const child = this.llamaProc;
+    const llamaCleanup = this._llamaCleanup;
+    this._llamaCleanup = null;
     this.llamaProc = null;
     this.llamaPort = null;
     this.llamaModelPath = null;
     this.llamaState = 'cold';
-    if (!child) return;
+    if (!child) {
+      llamaCleanup?.();
+      return;
+    }
     await new Promise(resolve => {
       let done = false;
-      const finish = () => { if (!done) { done = true; clearTimeout(timer); resolve(); } };
+      const finish = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          llamaCleanup?.();
+          resolve();
+        }
+      };
       child.once('close', finish);
       child.once('exit', finish);
-      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish(); }, this.killGraceMs);
-      try { child.kill('SIGTERM'); } catch { finish(); }
+      const timer = setTimeout(() => { killProcessGroup(child, 'SIGKILL'); finish(); }, this.killGraceMs);
+      if (!killProcessGroup(child, 'SIGTERM')) finish();
     });
   }
 

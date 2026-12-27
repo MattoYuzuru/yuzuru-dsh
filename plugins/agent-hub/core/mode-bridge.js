@@ -21,11 +21,18 @@ export const PLAN_OUTPUT_SCHEMA = {
   additionalProperties: false,
 }
 
-// The installed stable 0.177.4 schema declares outputSchema. A different protocol
-// series must be verified before sending structured requests to it.
+// Verified for Codex app-server >= 0.177.4 (including 0.178+ and 1.x+).
 export function codexStructuredOutput(userAgent) {
-  const match = typeof userAgent === 'string' && /^[^\s/]+\/0\.177\.(\d+)(?:\s|$)/.exec(userAgent)
-  return Boolean(match && Number(match[1]) >= 4)
+  if (typeof userAgent !== 'string') return false
+  const match = /\/(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\s|$)/.exec(userAgent)
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  if (major > 0) return true
+  if (minor > 177) return true
+  if (minor === 177) return patch >= 4
+  return false
 }
 
 export function routeCapabilities(driver, structuredFinal = false) {

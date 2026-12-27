@@ -1,7 +1,7 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, existsSync, readFileSync, statSync } from 'node:fs';
-import { access, lstat, open, readdir, readFile, readlink, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, lstat, open, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { ensureSafeDirectoryChain } from './safe-paths.js';
@@ -55,15 +55,17 @@ function isIgnoredArtifactPath(relPath) {
   return false;
 }
 
-function hasGitMetadata(cwd) {
+async function hasGitMetadata(cwd) {
   const dotGit = join(cwd, '.git');
-  if (!existsSync(dotGit)) return false;
   try {
-    const st = statSync(dotGit);
+    const st = await stat(dotGit);
     if (st.isDirectory()) return true;
     if (st.isFile()) {
-      const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8').slice(0, 4096));
-      return Boolean(match && existsSync(resolve(cwd, match[1].trim())));
+      const content = (await readFile(dotGit, 'utf8')).slice(0, 4096);
+      const match = /^gitdir:\s*(.+)$/m.exec(content);
+      if (!match) return false;
+      await access(resolve(cwd, match[1].trim()));
+      return true;
     }
   } catch {
     return false;
@@ -77,8 +79,8 @@ function hasGitMetadata(cwd) {
  * and extensions.worktreeConfig/config.worktree). Global/system config is disabled in env,
  * `git config` only reads files and never executes hooks/drivers; malformed config fails closed.
  */
-function listLocalConfigKeys(cwd) {
-  if (!hasGitMetadata(cwd)) return [];
+async function listLocalConfigKeys(cwd, signal) {
+  if (!(await hasGitMetadata(cwd))) return [];
   const env = {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     GIT_CONFIG_GLOBAL: DEV_NULL,
@@ -88,17 +90,18 @@ function listLocalConfigKeys(cwd) {
     GIT_OPTIONAL_LOCKS: '0',
   };
   try {
-    const raw = execFileSync('git', ['config', '--list', '--name-only', '--null', '--includes'], {
+    const { stdout } = await execute('git', ['config', '--list', '--name-only', '--null', '--includes'], {
       cwd,
       env,
+      signal,
       encoding: 'utf8',
       timeout: 4000,
-      stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 2 * 1024 * 1024,
     });
-    return raw.split('\0').filter(Boolean);
+    return stdout.split('\0').filter(Boolean);
   } catch (error) {
-    if (error?.status === 1) return [];
+    if (signal?.aborted) throw error;
+    if (error?.code === 1 || error?.status === 1) return [];
     const detail = String(error?.stderr ?? error?.message ?? error).trim().slice(0, 200);
     throw new Error(`Refusing Git operation: unable to inspect local Git config (${detail})`);
   }
@@ -116,7 +119,7 @@ function parseDriverKey(name, section, allowedKeys) {
   return { subsection, key };
 }
 
-function gitSafetyConfig(cwd) {
+async function gitSafetyConfig(cwd, signal) {
   const configs = [
     ['core.hooksPath', DEV_NULL],
     ['core.bare', 'false'],
@@ -137,7 +140,7 @@ function gitSafetyConfig(cwd) {
     ['protocol.file.allow', 'never'],
     ['core.attributesFile', DEV_NULL],
   ];
-  const effectiveKeys = listLocalConfigKeys(cwd);
+  const effectiveKeys = await listLocalConfigKeys(cwd, signal);
   if (effectiveKeys.some(keyName => keyName.toLowerCase() === 'core.worktree')) {
     throw new Error('Refusing Git operation: repository or worktree config sets core.worktree (worktree redirection is not allowed)');
   }
@@ -182,7 +185,8 @@ function gitSafetyConfig(cwd) {
 }
 
 export async function runGit(cwd, args, { signal, maxBuffer = SNAPSHOT_DEFAULTS.gitMaxBuffer, timeout = 30_000 } = {}) {
-  const { stdout } = await execute('git', [...gitSafetyConfig(cwd), ...args], {
+  const safetyArgs = await gitSafetyConfig(cwd, signal);
+  const { stdout } = await execute('git', [...safetyArgs, ...args], {
     cwd,
     signal,
     encoding: 'buffer',

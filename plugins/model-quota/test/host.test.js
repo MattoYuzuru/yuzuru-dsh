@@ -35,6 +35,7 @@ function createHostHarness(t, opts = {}) {
     loader: {
       entries: () => opts.loaderEntries ?? [],
     },
+    ...(opts.localAgentHub ? { localAgentHub: opts.localAgentHub } : {}),
     llm: {
       listProviders: () => opts.llmProviders ?? [],
     },
@@ -240,17 +241,13 @@ test('Host projects Antigravity quota groups per model from a single `agy usage 
   })
 
   const fixture = createHostHarness(t, {
-    loaderEntries: [
-      {
-        options: {
-          id: 'agent-hub',
-          name: '@local/dsh-agent-hub',
-          config: {
-            providers: [{ id: 'antigravity', presetId: 'antigravity', displayName: 'Google Antigravity', driver: 'acp', command: '/fake/agy', enabled: true }],
-          },
-        },
-      },
-    ],
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'antigravity', kind: 'acp', displayName: 'Google Antigravity', command: '/fake/agy', enabled: true, ready: true, modelCount: 2, supportsSubagent: true },
+      ],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
+    },
     subprocess: {
       async spawn() {
         spawnCount++
@@ -442,16 +439,14 @@ test('localModelQuota exposes worst-group bottleneck for Antigravity, per-model 
 
   const fixture = createHostHarness(t, {
     refs: { ZAI_API_KEY: fakeZaiKey, DEEPSEEK_API_KEY: fakeDsKey },
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'antigravity', kind: 'acp', displayName: 'Google Antigravity', command: '/fake/agy', enabled: true, ready: true, modelCount: 2, supportsSubagent: true },
+      ],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
+    },
     loaderEntries: [
-      {
-        options: {
-          id: 'agent-hub',
-          name: '@local/dsh-agent-hub',
-          config: {
-            providers: [{ id: 'antigravity', presetId: 'antigravity', displayName: 'Google Antigravity', driver: 'acp', command: '/fake/agy', enabled: true }],
-          },
-        },
-      },
       {
         options: {
           id: 'llm-pi-ai',

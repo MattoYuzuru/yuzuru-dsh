@@ -545,6 +545,39 @@ window.__ModuleLoader__.load({
         || Math.abs((a.right ?? 0) - (b.right ?? 0)) >= 1
     }
 
+    function computePopoverPosition(rect, vw, vh, cardWidth = CARD_WIDTH) {
+      const safeVw = Number.isFinite(vw) && vw > 0 ? vw : 1024
+      const safeVh = Number.isFinite(vh) && vh > 0 ? vh : 768
+      const effectiveWidth = Math.max(0, Math.min(cardWidth, safeVw - 24))
+      const leftFallback = Number.isFinite(rect?.left) ? rect.left : 12
+      const rightEdge = Number.isFinite(rect?.right) ? rect.right : (leftFallback + 64)
+      const rightAlignedLeft = rightEdge - effectiveWidth
+      const maxLeft = Math.max(12, safeVw - effectiveWidth - 12)
+      const left = Math.max(12, Math.min(rightAlignedLeft, maxLeft))
+      const top = Number.isFinite(rect?.top) ? rect.top : safeVh - 40
+      const bottomEdge = Number.isFinite(rect?.bottom) ? rect.bottom : (top + 28)
+      const spaceAbove = Math.max(0, top - 20)
+      const spaceBelow = Math.max(0, safeVh - bottomEdge - 20)
+      const preferAbove = top > 220 || spaceAbove >= spaceBelow
+      const maxHeight = Math.max(0, Math.min(560, Math.floor(preferAbove ? spaceAbove : spaceBelow)))
+      if (preferAbove) {
+        return {
+          left,
+          bottom: Math.max(12, Math.floor(safeVh - top + 8)),
+          width: effectiveWidth,
+          maxHeight,
+          placement: 'above',
+        }
+      }
+      return {
+        left,
+        top: Math.max(12, Math.floor(bottomEdge + 8)),
+        width: effectiveWidth,
+        maxHeight,
+        placement: 'below',
+      }
+    }
+
     // ---------- micro visual primitives ----------
     function ProgressRing({ percent, tone, loading, muted }) {
       const r = 5.5
@@ -665,7 +698,7 @@ window.__ModuleLoader__.load({
 @keyframes mq-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.05)}}
 @keyframes mq-popIn{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 .mq-backdrop{position:fixed;inset:0;z-index:1190}
-.mq-card{position:fixed;z-index:1200;box-sizing:border-box;max-height:min(76vh,560px);overflow-y:auto;overscroll-behavior:contain;padding:14px 15px 12px;border-radius:var(--dsw-radius-lg,14px);border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,#fff));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(16px));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(16px));box-shadow:var(--dsw-elevation-prominent,0 12px 32px rgba(0,0,0,.16));color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12.5px;line-height:18px;outline:none;animation:mq-popIn 140ms cubic-bezier(.22,1,.36,1)}
+.mq-card{position:fixed;z-index:1200;box-sizing:border-box;max-height:min(76vh,560px);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:14px 15px 12px;border-radius:var(--dsw-radius-lg,14px);border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,#fff));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(16px));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(16px));box-shadow:var(--dsw-elevation-prominent,0 12px 32px rgba(0,0,0,.16));color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12.5px;line-height:18px;outline:none;animation:mq-popIn 140ms cubic-bezier(.22,1,.36,1)}
 .mq-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:10px}
 .mq-headTitles{min-width:0;flex:1}
 .mq-title{font-size:13.5px;font-weight:600;line-height:19px;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -707,7 +740,7 @@ window.__ModuleLoader__.load({
 .mq-extraRowWrap{display:flex;flex-direction:column;gap:2px}
 .mq-extraVal{color:var(--dsw-alias-label-secondary);text-align:right;white-space:nowrap}
 .mq-extraValWrap{color:var(--dsw-alias-label-secondary);line-height:15.5px;white-space:normal}
-.mq-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1)}
+.mq-tabs{display:flex;flex-wrap:wrap;gap:4px;max-height:112px;overflow-y:auto;margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1)}
 .mq-tab{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color 120ms ease,color 120ms ease,border-color 120ms ease}
 @media (hover:hover){.mq-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .mq-tabActive{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);font-weight:500}
@@ -911,7 +944,10 @@ window.__ModuleLoader__.load({
         }
 
         // One shared coordinated 60s poll timer + one visibilitychange listener across all mounted triggers.
+        // Suppressed automatically while Gateway Remote Stream (`localModelQuotaStream/follow`) is healthy.
         const activeRoutes = new Map()
+        let remoteStreamHealthy = false
+
         function trackRoute(providerId, modelId) {
           const key = routeKey(providerId, modelId)
           const existing = activeRoutes.get(key)
@@ -928,8 +964,9 @@ window.__ModuleLoader__.load({
           }
         }
 
-        function pollTrackedRoutes() {
+        function pollTrackedRoutes(fromStreamSuppressed = false) {
           if (lifetime.signal.aborted) return
+          if (fromStreamSuppressed && remoteStreamHealthy) return
           if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
           for (const route of activeRoutes.values()) {
             void load(route.provider, route.model, 'get')
@@ -937,10 +974,10 @@ window.__ModuleLoader__.load({
         }
 
         ctx.effect(() => {
-          const timer = setInterval(pollTrackedRoutes, POLL_MS)
+          const timer = setInterval(() => { pollTrackedRoutes(true) }, POLL_MS)
           const onVisible = () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-              pollTrackedRoutes()
+              pollTrackedRoutes(true)
             }
           }
           if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -956,14 +993,18 @@ window.__ModuleLoader__.load({
 
         // Real-time Host -> Browser Gateway Remote Stream push (`localModelQuotaStream/follow`),
         // multiplexed over DSH's WebSocket so Desktop update admission locking never blocks on `/api/*`.
-        // Falls back cleanly to the 60s poll when `remote` is absent (e.g. isolated unit tests).
+        // Falls back cleanly to the 60s poll when `remote` is absent or fails.
         ctx.effect(() => {
           const remote = getService(ctx, 'remote')
-          if (!remote) return () => {}
+          if (!remote) {
+            remoteStreamHealthy = false
+            return () => {}
+          }
           let closed = false
 
           const handleMessage = (msg, isUpdate) => {
             if (closed || lifetime.signal.aborted || !msg || typeof msg !== 'object') return
+            remoteStreamHealthy = true
             dataStore.set((prev) => ({
               ...prev,
               defaultSelection: msg.defaultSelection ?? prev.defaultSelection,
@@ -1000,11 +1041,12 @@ window.__ModuleLoader__.load({
           const stop = followEvents(ctx, {
             baseline: (frame) => handleMessage(frame?.payload, false),
             update: (frame) => handleMessage(frame?.payload, true),
-            failed: () => {},
+            failed: () => { remoteStreamHealthy = false },
           })
 
           return () => {
             closed = true
+            remoteStreamHealthy = false
             try { void stop?.() } catch {}
           }
         }, 'model-quota: live-events')
@@ -1297,19 +1339,14 @@ window.__ModuleLoader__.load({
           const extras = snap?.extras ?? []
           const tabs = data.availableProviders ?? []
 
-          // Align popover cleanly above or below the composer trigger with viewport-bounded maxHeight.
+          // Align popover cleanly above or below the composer trigger with viewport-bounded width & maxHeight.
           const rect = pop.rect
           const vw = (typeof window !== 'undefined' && window.innerWidth) || 1024
           const vh = (typeof window !== 'undefined' && window.innerHeight) || 768
-          const rightAlignedLeft = (rect.right ?? (rect.left + 64)) - CARD_WIDTH
-          const left = Math.max(12, Math.min(rightAlignedLeft, vw - CARD_WIDTH - 12))
-          const spaceAbove = Math.max(0, rect.top - 20)
-          const spaceBelow = Math.max(0, vh - (rect.bottom ?? rect.top + 28) - 20)
-          const preferAbove = rect.top > 220 || spaceAbove >= spaceBelow
-          const maxHeight = Math.max(180, Math.min(560, Math.floor(preferAbove ? spaceAbove : spaceBelow)))
-          const posStyle = preferAbove
-            ? { left: `${left}px`, bottom: `${Math.max(12, vh - rect.top + 8)}px`, width: `${CARD_WIDTH}px`, maxHeight: `${maxHeight}px` }
-            : { left: `${left}px`, top: `${Math.max(12, (rect.bottom ?? rect.top + 28) + 8)}px`, width: `${CARD_WIDTH}px`, maxHeight: `${maxHeight}px` }
+          const pos = computePopoverPosition(rect, vw, vh, CARD_WIDTH)
+          const posStyle = pos.placement === 'above'
+            ? { left: `${pos.left}px`, bottom: `${pos.bottom}px`, width: `${pos.width}px`, maxHeight: `${pos.maxHeight}px` }
+            : { left: `${pos.left}px`, top: `${pos.top}px`, width: `${pos.width}px`, maxHeight: `${pos.maxHeight}px` }
 
           const isClientError = q.error?.code === 'model-quota/client'
           const noKey = q.status === 'error' && (q.error?.code === 'quota/no-key' || q.error?.code === 'model-quota/no-key')

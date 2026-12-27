@@ -1,347 +1,38 @@
-import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { ValidationError } from '../domain/errors.js';
 import { redactSecrets, redactSecretsDeep } from '../domain/redaction.js';
 import { ensureSafeRunSubdir } from '../workspace/artifact-browser.js';
 import { ensureSafeFactoryPath } from '../workspace/safe-paths.js';
-import { findReadyNodes, isGraphTerminal, validateAndNormalizeGraph } from '../domain/graph-validator.js';
-import { LIMIT_MODES, normalizeModelRoute, normalizeProviderQuotaLimits, sanitizeId } from '../domain/schemas.js';
+import { findReadyNodes, validateAndNormalizeGraph } from '../domain/graph-validator.js';
+import { LIMIT_MODES, normalizeModelRoute, sanitizeId } from '../domain/schemas.js';
 import { runGit } from '../workspace/snapshot.js';
 import { safeSlug, WorktreeManager } from '../workspace/worktree-manager.js';
 import { estimateRunProgressAndEta, readChildSessionMetrics, RunCostTracker } from './cost-tracker.js';
+import { FailoverManager } from './failover-manager.js';
+import { applyInterventionDecision, maybeRunFlowObserverCheckpoint, spliceObserverStage } from './intervention-applier.js';
+import { runSingleNode as executeSingleNode } from './node-runner.js';
 import {
-  FailoverManager,
-  isFailoverEligibleFailure,
-  MAX_HOT_FAILOVERS_PER_NODE,
-  routeKeyOf,
-} from './failover-manager.js';
-import { capturePartialOutput } from './node-executor.js';
-import { executeNodeWithRalph } from './ralph-controller.js';
-import { executeIntegratorNode } from './integrator-protocol.js';
+  appendLearning,
+  canMutateNodeRoute,
+  createDeferred,
+  hydrateTrackerFallback,
+  isRouteQuotaExceeded,
+  listArtifactRelPathsSafe,
+  normalizeOrphanedRunningState,
+  normalizeQuotaLimitsSafe,
+  PausableExecutionTimer,
+  pushNodeHint,
+  writeFileAtomic,
+} from './runtime-helpers.js';
 
-const MAX_INTERVENTIONS_PER_NODE = 5;
+export { canMutateNodeRoute, normalizeOrphanedRunningState };
+
 const QUOTA_REFRESH_THROTTLE_MS = 15_000;
 const QUOTA_REFRESH_TIMEOUT_MS = 2_000;
 const LIVE_HEARTBEAT_INTERVAL_MS = 10_000;
 const DEBOUNCED_PERSIST_MS = 1_500;
-const MAX_SAFE_TIMER_MS = 2_147_483_000;
-
-async function writeFileAtomic(targetPath, text) {
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  try {
-    await writeFile(tmpPath, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    await rename(tmpPath, targetPath);
-  } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
-function formatPermissionsSummary(intakeContract) {
-  const perms = intakeContract?.permissions;
-  if (!perms || typeof perms !== 'object') return '';
-  const granted = [];
-  const denied = [];
-  for (const [k, v] of Object.entries(perms)) {
-    if (v === true) granted.push(k);
-    else if (v === false) denied.push(k);
-  }
-  const parts = [];
-  if (granted.length > 0) parts.push(`Allowed: ${granted.join(', ')}`);
-  if (denied.length > 0) parts.push(`Forbidden: ${denied.join(', ')}`);
-  return parts.join(' | ');
-}
-
-/**
- * Phase-safety validation matrix for live & paused route editing on Worker and Critic/Reviewer slots.
- * Allows editing `criticRoute` live while a node is running whenever review (`phase === 'critic'`)
- * has not started yet, and allows editing any not-yet-started (`pending`) node freely.
- */
-export function canMutateNodeRoute(node, target = 'worker', applyMode = 'in-place', { runStatus = null } = {}) {
-  if (!node || typeof node !== 'object') {
-    return { allowed: false, code: 'UNKNOWN_NODE', reason: 'Node not found' };
-  }
-  const safeTarget = target === 'critic' ? 'critic' : 'worker';
-  const safeMode = ['in-place', 'next-round', 'respawn', 'retry-critic'].includes(applyMode) ? applyMode : 'in-place';
-
-  const isRunActive = !runStatus || ['planning', 'awaiting-approval', 'running', 'paused'].includes(runStatus);
-  if (node.status === 'completed' && isRunActive) {
-    return {
-      allowed: false,
-      code: 'NODE_COMPLETED',
-      reason: `Stage "${node.title || node.id}" is already completed; use rerun/restart to run with a different model`,
-    };
-  }
-  if (safeTarget === 'critic' && !node.ralph?.enabled) {
-    return {
-      allowed: false,
-      code: 'NO_CRITIC_STAGE',
-      reason: `Stage "${node.title || node.id}" does not have an enabled blind critic review stage`,
-    };
-  }
-
-  // Pending, awaiting-approval, paused, blocked, failed, partial, cancelled, skipped -> always editable in-place
-  if (node.status !== 'running' && node.status !== 'waiting-user') {
-    return { allowed: true, effect: 'immediate' };
-  }
-
-  const phase = node.currentPhase?.phase ?? 'worker';
-  if (safeTarget === 'critic') {
-    // Critic has NOT started yet (`phase === 'worker' | 'checks'` or idle) -> live in-place swap with zero disruption!
-    if (phase !== 'critic') {
-      return { allowed: true, effect: 'in-place-before-critic' };
-    }
-    if (safeMode === 'retry-critic') {
-      return { allowed: true, effect: 'retry-critic' };
-    }
-    if (safeMode === 'next-round') {
-      return { allowed: true, effect: 'next-round' };
-    }
-    return {
-      allowed: false,
-      code: 'CRITIC_ACTIVE',
-      reason: `Critic review is currently running on "${node.title || node.id}" — choose applyMode="retry-critic" (cancels only critic, preserves worker work) or applyMode="next-round"`,
-    };
-  }
-
-  // target === 'worker' on an actively running / waiting-user node
-  if (safeMode === 'respawn') {
-    return { allowed: true, effect: 'respawn' };
-  }
-  if (safeMode === 'next-round') {
-    return { allowed: true, effect: 'next-round' };
-  }
-  return {
-    allowed: false,
-    code: 'WORKER_ACTIVE',
-    reason: `Worker is currently running on "${node.title || node.id}" — choose applyMode="next-round" or applyMode="respawn" (or pause/swap critic instead)`,
-  };
-}
-
-/**
- * Close any orphaned `'running'` nodes, attempts, or timeline spans on a run
- * when execution aborts, stops, times out, or restarts.
- */
-export function normalizeOrphanedRunningState(run, fallbackStatus = 'cancelled', now = Date.now()) {
-  if (!run || typeof run !== 'object') return;
-  for (const node of run.graph?.nodes ?? []) {
-    if (node.status === 'running' || node.status === 'waiting-user') {
-      node.status = fallbackStatus;
-    }
-    node.currentPhase = null;
-    for (const att of node.attempts ?? []) {
-      if (att && att.status === 'running') {
-        att.status = fallbackStatus;
-        att.endedAt = att.endedAt ?? now;
-      }
-    }
-  }
-  for (const span of run.timeline ?? []) {
-    if (span && (span.status === 'running' || span.status === 'waiting-user' || span.endedAt === null || span.endedAt === undefined)) {
-      span.status = (span.status === 'running' || span.status === 'waiting-user') ? fallbackStatus : (span.status || fallbackStatus);
-      span.endedAt = span.endedAt ?? now;
-    }
-  }
-  for (const edge of run.graph?.edges ?? []) {
-    if (edge) edge.active = false;
-  }
-}
-
-/**
- * Pausable active-execution wall-time timer.
- * Starts ONLY after human plan approval, pauses automatically during manual `pause()`
- * and HITL `ask_user` waits, and treats `limitMs <= 0` as unlimited.
- */
-class PausableExecutionTimer {
-  constructor(limitMs) {
-    this.limitMs = Number.isFinite(Number(limitMs)) && Number(limitMs) > 0 ? Number(limitMs) : 0;
-    this.controller = new AbortController();
-    this.activeElapsedMs = 0;
-    this.runningSince = null;
-    this.pauseDepth = 0;
-    this.started = false;
-    this.disposed = false;
-    this._timer = null;
-  }
-
-  get signal() {
-    return this.controller.signal;
-  }
-
-  get aborted() {
-    return this.controller.signal.aborted;
-  }
-
-  start() {
-    if (this.disposed || this.started) return;
-    this.started = true;
-    if (this.pauseDepth === 0) {
-      this._arm();
-    }
-  }
-
-  pause() {
-    if (this.disposed) return;
-    this.pauseDepth++;
-    if (this.pauseDepth === 1 && this.runningSince !== null) {
-      this.activeElapsedMs += Math.max(0, Date.now() - this.runningSince);
-      this.runningSince = null;
-      this._clearTimer();
-    }
-  }
-
-  resume() {
-    if (this.disposed || this.pauseDepth === 0) return;
-    this.pauseDepth--;
-    if (this.pauseDepth === 0 && this.started && !this.aborted) {
-      this._arm();
-    }
-  }
-
-  _clearTimer() {
-    if (this._timer) {
-      clearTimeout(this._timer);
-      this._timer = null;
-    }
-  }
-
-  _arm() {
-    this._clearTimer();
-    if (this.limitMs <= 0 || this.disposed || this.aborted) return;
-    const remaining = this.limitMs - this.activeElapsedMs;
-    if (remaining <= 0) {
-      this.controller.abort(new Error(`Run active execution deadline exceeded (${this.limitMs}ms)`));
-      return;
-    }
-    this.runningSince = Date.now();
-    const delay = Math.min(remaining, MAX_SAFE_TIMER_MS);
-    this._timer = setTimeout(() => {
-      this._timer = null;
-      if (this.disposed || this.pauseDepth > 0 || this.aborted) return;
-      if (this.runningSince !== null) {
-        this.activeElapsedMs += Math.max(0, Date.now() - this.runningSince);
-        this.runningSince = null;
-      }
-      if (this.activeElapsedMs >= this.limitMs) {
-        this.controller.abort(new Error(`Run active execution deadline exceeded (${this.limitMs}ms)`));
-      } else {
-        this._arm();
-      }
-    }, delay);
-    this._timer.unref?.();
-  }
-
-  dispose() {
-    this.disposed = true;
-    this._clearTimer();
-    this.runningSince = null;
-  }
-}
-
-async function listArtifactRelPathsSafe(baseDir, maxFiles = 80) {
-  if (!baseDir) return [];
-  const out = [];
-  async function walk(dir) {
-    if (out.length >= maxFiles) return;
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (out.length >= maxFiles) break;
-      if (ent.name === '.git' || ent.name === 'node_modules') continue;
-      const full = join(dir, ent.name);
-      if (ent.isDirectory()) {
-        await walk(full);
-      } else if (ent.isFile()) {
-        out.push(relative(baseDir, full));
-      }
-    }
-  }
-  await walk(baseDir);
-  return out;
-}
-
-function hydrateTrackerFallback(tracker, initialTelemetry) {
-  if (!tracker || !initialTelemetry || typeof initialTelemetry !== 'object') return;
-  if (tracker.totalUsd > 0 || (tracker.buckets?.totalTokens ?? 0) > 0) return;
-  if (Number.isFinite(initialTelemetry.totalUsd) && initialTelemetry.totalUsd > 0) {
-    tracker.totalUsd = initialTelemetry.totalUsd;
-  }
-  if (initialTelemetry.costIncomplete) {
-    tracker.costIncomplete = true;
-  }
-  if (initialTelemetry.buckets && typeof initialTelemetry.buckets === 'object' && tracker.buckets) {
-    for (const key of ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens']) {
-      const val = Number(initialTelemetry.buckets[key] ?? 0);
-      if (Number.isSafeInteger(val) && val > 0) tracker.buckets[key] = val;
-    }
-  }
-  if (initialTelemetry.byRole && typeof initialTelemetry.byRole === 'object') {
-    tracker.byRole = structuredClone(initialTelemetry.byRole);
-  }
-  if (initialTelemetry.byRoute && typeof initialTelemetry.byRoute === 'object') {
-    tracker.byRoute = structuredClone(initialTelemetry.byRoute);
-  }
-  if (initialTelemetry.byNode && typeof initialTelemetry.byNode === 'object') {
-    tracker.byNode = structuredClone(initialTelemetry.byNode);
-  }
-}
-
-function createDeferred() {
-  let resolve, reject;
-  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
-
-function appendLearning(node, rawText) {
-  const text = String(rawText ?? '').trim().slice(0, 1200);
-  if (!text) return;
-  if (!Array.isArray(node.learnings)) node.learnings = [];
-  const baseOf = s => s.replace(/\s+\(×\d+\)$/, '');
-  const idx = node.learnings.findIndex(existing => baseOf(existing) === text);
-  if (idx >= 0) {
-    const match = /\(×(\d+)\)$/.exec(node.learnings[idx]);
-    const nextCount = match ? Number(match[1]) + 1 : 2;
-    node.learnings[idx] = `${text} (×${nextCount})`;
-  } else {
-    node.learnings.push(text);
-  }
-  while (node.learnings.length > 12) node.learnings.shift();
-  let total = node.learnings.reduce((sum, item) => sum + String(item).length, 0);
-  while (total > 8000 && node.learnings.length > 1) {
-    total -= String(node.learnings.shift()).length;
-  }
-}
-
-function pushNodeHint(map, nodeId, rawHint) {
-  const text = String(rawHint ?? '').trim().slice(0, 2000);
-  if (!text) return '';
-  const list = map.get(nodeId) ?? [];
-  list.push(text);
-  while (list.length > 12) list.shift();
-  map.set(nodeId, list);
-  return text;
-}
-
-function normalizeQuotaLimitsSafe(raw) {
-  return typeof normalizeProviderQuotaLimits === 'function'
-    ? normalizeProviderQuotaLimits(raw)
-    : (raw && typeof raw === 'object' && !Array.isArray(raw) ? structuredClone(raw) : {});
-}
-
-function isRouteQuotaExceeded(costTracker, route, budgetStatus) {
-  if (!route?.provider) return false;
-  if (typeof costTracker?.getQuotaForRoute === 'function') {
-    const rq = costTracker.getQuotaForRoute(route.provider, route.model ?? null);
-    if (rq) return rq.status === 'exceeded';
-  }
-  const exceeded = Array.isArray(budgetStatus?.exceededProviders) ? budgetStatus.exceededProviders : [];
-  return exceeded.includes(route.provider);
-}
 
 /**
  * Deterministic Macro-DAG + Micro-Ralph Factory Execution Controller.
@@ -374,6 +65,7 @@ export class GraphRunController {
     initialTelemetry = null,
     settings,
     onPersist,
+    onTerminal = null,
     onEvent,
     allowUnsandboxedShell = false,
   }) {
@@ -395,10 +87,13 @@ export class GraphRunController {
     this.settings = settings;
     this.allowUnsandboxedShell = allowUnsandboxedShell === true;
     this.onPersist = onPersist;
+    this.onTerminal = typeof onTerminal === 'function' ? onTerminal : null;
     this.onEvent = onEvent;
+    this._terminalNotified = false;
 
     this.activeChildSessions = new Map(); // childId -> { nodeId, role, route, startedAt }
     this._heartbeatTimer = null;
+    this._heartbeatInFlight = false;
     this._persistTimer = null;
     this._persistChain = Promise.resolve();
     this._learningsChain = Promise.resolve();
@@ -445,13 +140,17 @@ export class GraphRunController {
     this.coupledKillQueue = new Set(); // nodeIds aborted by orchestrator coupled kill
     this.edgeTimers = new Set();
 
-    // Hydrate persisted per-node interventionsUsed & attemptedDigests on resume/retry
+    // Hydrate persisted per-node interventionsUsed, attemptedDigests, and critic-only resume flags
     for (const n of run?.graph?.nodes ?? []) {
       if (Number.isSafeInteger(n.interventionsUsed) && n.interventionsUsed > 0) {
         this.nodeInterventionsCount.set(n.id, n.interventionsUsed);
       }
       if (Array.isArray(n.attemptedDigests) && n.attemptedDigests.length > 0) {
         this.nodeAttemptedDigests.set(n.id, new Set(n.attemptedDigests));
+      }
+      if (n._resumeCriticOnly) {
+        this.nodeResumeCriticOnly.add(n.id);
+        delete n._resumeCriticOnly;
       }
     }
     this.observedLayers = new Set();
@@ -511,6 +210,7 @@ export class GraphRunController {
         providerQuotaLimits: resolvedQuotaLimits,
         initialQuotaOverview: quotaOverview,
         initialTelemetry: seedTelemetry,
+        ctx: this.ctx,
       });
       hydrateTrackerFallback(this.costTracker, seedTelemetry);
     }
@@ -597,52 +297,57 @@ export class GraphRunController {
     return overview;
   }
 
-  _startLiveTelemetryHeartbeat(signal) {
+  _startLiveTelemetryHeartbeat(signal, intervalMs = LIVE_HEARTBEAT_INTERVAL_MS) {
     this._stopLiveTelemetryHeartbeat();
     const tick = async () => {
-      if (signal?.aborted || this.run.status !== 'running') return;
-      let dirty = false;
+      if (this._heartbeatInFlight || signal?.aborted || this.run.status !== 'running') return;
+      this._heartbeatInFlight = true;
+      try {
+        let dirty = false;
 
-      // 1. Poll live token/USD projections of actively running child sessions
-      const entries = [...this.activeChildSessions.entries()];
-      if (entries.length > 0 && this.ctx) {
-        await Promise.allSettled(entries.map(async ([childId, meta]) => {
-          if (signal?.aborted) return;
-          const m = await readChildSessionMetrics(this.ctx, childId, signal).catch(() => null);
-          if (!m || (!m.usage && m.costUsd === null)) return;
-          const changed = this.costTracker.setInFlightOverlay?.(childId, {
-            nodeId: meta.nodeId,
-            role: meta.role,
-            route: meta.route,
-            usage: m.usage,
-            costUsd: m.costUsd,
-            costComplete: m.costComplete,
-            durationMs: Math.max(0, Date.now() - (meta.startedAt || Date.now())),
-          });
-          if (changed) dirty = true;
-        }));
-      }
+        // 1. Poll live token/USD projections of actively running child sessions
+        const entries = [...this.activeChildSessions.entries()];
+        if (entries.length > 0 && this.ctx) {
+          await Promise.allSettled(entries.map(async ([childId, meta]) => {
+            if (signal?.aborted) return;
+            const m = await readChildSessionMetrics(this.ctx, childId, signal, meta.route).catch(() => null);
+            if (!m || (!m.usage && m.costUsd === null)) return;
+            const changed = this.costTracker.setInFlightOverlay?.(childId, {
+              nodeId: meta.nodeId,
+              role: meta.role,
+              route: meta.route,
+              usage: m.usage,
+              costUsd: m.costUsd,
+              costComplete: m.costComplete,
+              durationMs: Math.max(0, Date.now() - (meta.startedAt || Date.now())),
+            });
+            if (changed) dirty = true;
+          }));
+        }
 
-      // 2. Refresh live provider quotas in ALL limit modes (none, api-usd, quota)
-      await this.syncQuotaSnapshot({ allowRefresh: true }).catch(() => {});
+        // 2. Refresh live provider quotas in ALL limit modes (none, api-usd, quota)
+        await this.syncQuotaSnapshot({ allowRefresh: true }).catch(() => {});
 
-      const snap = this.costTracker.snapshot();
-      this.run.telemetry = snap;
-      this.run.scorecard = this.computeScorecard();
-      const quotaSig = Object.entries(snap.quotaUsage ?? {})
-        .map(([k, q]) => `${k}:${q.currentPercent ?? ''}:${q.deltaPercent ?? ''}`)
-        .join('|');
-      const sig = `${snap.buckets?.totalTokens ?? 0}:${snap.totalUsd ?? 0}:${quotaSig}`;
-      if (dirty || sig !== this._lastTelemetrySig) {
-        this._lastTelemetrySig = sig;
-        this.emit('cost:tick', snap);
-        this._schedulePersist(false);
+        const snap = this.costTracker.snapshot();
+        this.run.telemetry = snap;
+        this.run.scorecard = this.computeScorecard();
+        const quotaSig = Object.entries(snap.quotaUsage ?? {})
+          .map(([k, q]) => `${k}:${q.currentPercent ?? ''}:${q.deltaPercent ?? ''}`)
+          .join('|');
+        const sig = `${snap.buckets?.totalTokens ?? 0}:${snap.totalUsd ?? 0}:${quotaSig}`;
+        if (dirty || sig !== this._lastTelemetrySig) {
+          this._lastTelemetrySig = sig;
+          this.emit('cost:tick', snap);
+          this._schedulePersist(false);
+        }
+      } finally {
+        this._heartbeatInFlight = false;
       }
     };
 
     const timer = setInterval(() => {
       void tick().catch(() => {});
-    }, LIVE_HEARTBEAT_INTERVAL_MS);
+    }, Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : LIVE_HEARTBEAT_INTERVAL_MS);
     timer.unref?.();
     this._heartbeatTimer = timer;
   }
@@ -652,6 +357,7 @@ export class GraphRunController {
       clearInterval(this._heartbeatTimer);
       this._heartbeatTimer = null;
     }
+    this._heartbeatInFlight = false;
   }
 
   _schedulePersist(immediate = false) {
@@ -676,6 +382,21 @@ export class GraphRunController {
       const gate = this.schedulerWake;
       this.schedulerWake = null;
       gate.resolve(true);
+    }
+  }
+
+  _notifyTerminal() {
+    if (this._terminalNotified) return;
+    this._terminalNotified = true;
+    const now = Date.now();
+    this.run.telemetry = this.costTracker.snapshot();
+    this.run.scorecard = this.computeScorecard();
+    this.updateProgressSnapshot(now);
+    this.run.updatedAt = now;
+    try {
+      this.onTerminal?.(this.run);
+    } catch {
+      // Non-fatal callback boundary
     }
   }
 
@@ -1384,6 +1105,7 @@ export class GraphRunController {
 
     // Hoisted so catch/finally ALWAYS drain every in-flight task before worktree cleanup or anchor disposal
     const inFlight = new Map(); // nodeId -> Promise
+    let limitExceededStopReason = null;
 
     try {
       signal.throwIfAborted();
@@ -1458,8 +1180,7 @@ export class GraphRunController {
               kind: budget.mode === 'quota' && !tokenCapHit ? 'quota-limit-exceeded' : 'budget-exceeded',
               message: `Hard limit reached (${budget.reason})`,
             });
-            this.run.status = 'partial';
-            this.run.stopReason = `Hard limit reached (${budget.reason})`;
+            limitExceededStopReason = `Hard limit reached (${budget.reason})`;
             break;
           }
         }
@@ -1675,7 +1396,10 @@ export class GraphRunController {
       }
 
       // Compute final run status
-      if (this.run.status !== 'partial') {
+      if (limitExceededStopReason) {
+        this.run.status = 'partial';
+        this.run.stopReason = limitExceededStopReason;
+      } else if (this.run.status !== 'partial') {
         const nodes = this.run.graph.nodes;
         const allOk = nodes.every(n =>
           n.status === 'completed'
@@ -1688,6 +1412,9 @@ export class GraphRunController {
       normalizeOrphanedRunningState(this.run, 'cancelled');
       this.clearAllActiveStates();
       this.run.endedAt = Date.now();
+      this._notifyTerminal();
+      await this.persist();
+      this.emit('run:updated', { run: this.run });
       await this._drainBackgroundTasks(3000);
       await this.writeLearningsFile();
       await this.persist();
@@ -1722,6 +1449,9 @@ export class GraphRunController {
       this.costTracker.finalizeInFlight?.();
       this.clearAllActiveStates();
       this.run.endedAt = Date.now();
+      this._notifyTerminal();
+      await this.persist();
+      this.emit('run:updated', { run: this.run });
       await this._drainBackgroundTasks(1500);
       await this.writeLearningsFile();
       await this.persist();
@@ -1937,1201 +1667,19 @@ export class GraphRunController {
   }
 
   async _maybeRunFlowObserverCheckpoint(settledNode, runSignal) {
-    if (!this.flowObserver || this.settings?.enableFlowObserver === false || runSignal?.aborted) return;
-    const layers = Array.isArray(this.run.graph?.layers) ? this.run.graph.layers : [];
-    const layerIndex = layers.findIndex(layer => Array.isArray(layer) && layer.includes(settledNode.id));
-    const nodeMap = new Map((this.run.graph?.nodes ?? []).map(n => [n.id, n]));
-    const isTerminalStatus = s => ['completed', 'skipped', 'blocked', 'failed', 'cancelled'].includes(s);
-
-    let trigger = null;
-    const layerKey = `${this.run.graph?.version ?? 1}:${layerIndex}`;
-    if (layerIndex >= 0 && !this.observedLayers.has(layerKey)) {
-      const allLayerDone = layers[layerIndex].every(id => isTerminalStatus(nodeMap.get(id)?.status));
-      if (allLayerDone) {
-        this.observedLayers.add(layerKey);
-        trigger = 'layer-completed';
-      }
-    }
-    if (!trigger && settledNode.status === 'blocked') {
-      trigger = 'node-blocked';
-    }
-    if (!trigger) return;
-
-    const artifactList = await listArtifactRelPathsSafe(this.artifactsDir);
-    const checkpoint = await this.flowObserver.inspectCheckpoint({
-      run: this.run,
-      trigger,
-      completedNode: settledNode,
-      layerIndex: layerIndex >= 0 ? layerIndex : 0,
-      artifactList,
-      catalog: this.catalog,
-      settings: this.settings,
-      signal: runSignal,
-    });
-
-    if (!Array.isArray(this.run.observerCheckpoints)) this.run.observerCheckpoints = [];
-    this.run.observerCheckpoints.push(checkpoint);
-    if (this.run.observerCheckpoints.length > 50) this.run.observerCheckpoints.shift();
-    this.emit('observer:checkpoint', { checkpoint });
-
-    if (checkpoint.constraintNote) {
-      if (!this.run.memory || typeof this.run.memory !== 'object') {
-        this.run.memory = { verifiedFacts: [], decisions: [], constraintsAndAccess: [], producedArtifacts: [], openRisks: [], updatedAt: Date.now() };
-      }
-      if (!Array.isArray(this.run.memory.constraintsAndAccess)) this.run.memory.constraintsAndAccess = [];
-      if (!this.run.memory.constraintsAndAccess.includes(checkpoint.constraintNote)) {
-        this.run.memory.constraintsAndAccess.push(checkpoint.constraintNote);
-        this.run.memory.updatedAt = Date.now();
-      }
-    }
-
-    if (checkpoint.action === 'inject_guidance' && checkpoint.guidanceByNode && typeof checkpoint.guidanceByNode === 'object') {
-      for (const [targetId, msg] of Object.entries(checkpoint.guidanceByNode)) {
-        const targetNode = this.run.graph.nodes.find(n => n.id === targetId && n.status === 'pending');
-        if (targetNode && typeof msg === 'string' && msg.trim()) {
-          const cleanGuidance = pushNodeHint(this.nodeHints, targetId, msg);
-          if (cleanGuidance) appendLearning(targetNode, `[FlowObserver]: ${cleanGuidance}`);
-        }
-      }
-      await this.persist().catch(() => {});
-      this.emit('run:updated', { run: this.run });
-    } else if (checkpoint.action === 'insert_stage' && checkpoint.newStageSpec) {
-      try {
-        await this._spliceObserverStage(checkpoint.newStageSpec, checkpoint.summary);
-      } catch (err) {
-        this.addIncident({
-          kind: 'observer-warning',
-          nodeId: settledNode.id,
-          message: `Flow Observer skipped stage splice (${err?.message ?? String(err)})`,
-          details: { checkpointId: checkpoint.id, layerIndex },
-        });
-      }
-    } else if (checkpoint.action === 'flag_warning' && checkpoint.warning) {
-      this.addIncident({
-        kind: 'observer-warning',
-        nodeId: settledNode.id,
-        message: checkpoint.warning,
-        details: { checkpointId: checkpoint.id, layerIndex },
-      });
-    }
+    return await maybeRunFlowObserverCheckpoint(this, settledNode, runSignal);
   }
 
   async _spliceObserverStage(stageSpec, reasonSummary = '') {
-    const existingIds = new Set((this.run.graph?.nodes ?? []).map(n => n.id));
-    const newId = sanitizeId(stageSpec.id, `obs-stage-${this.run.graph.nodes.length + 1}`);
-    if (existingIds.has(newId)) return false;
-
-    const resolveRole = (role, excludeRoute = null) => this.catalogService?.resolveRouteForRole
-      ? this.catalogService.resolveRouteForRole({
-          role,
-          catalog: this.catalog,
-          sessionOverrides: this.run.sessionOverrides,
-          settingsRoleRoutes: this.settings?.roleRoutes,
-          qualityPreset: this.run.qualityPreset,
-          excludeRoute,
-          taskDomain: this.run.planMeta?.taskDomain,
-          objective: this.run.objective,
-          workspaceContext: this.run.workspaceContext,
-          providerQuotaLimits: this.run.providerQuotaLimits,
-          benchmarkOverrides: this.settings?.benchmarkOverrides,
-          quotaAware: this.settings?.quotaAwareAutoRouting !== false,
-          quotaGuardPercent: this.settings?.quotaGuardPercent ?? 15,
-        })
-      : { provider: '', model: '', reasoningEffort: 'auto', maxTokens: 'auto', transport: 'native-spawn' };
-
-    const stageRole = stageSpec.role || 'builder';
-    const stageRoute = resolveRole(stageRole, null);
-    const ralphCfg = stageSpec.ralph?.enabled
-      ? {
-          ...stageSpec.ralph,
-          criticRoute: stageSpec.ralph.criticRoute ?? resolveRole('critic', stageRoute),
-        }
-      : { enabled: false, maxRounds: 1, checks: [] };
-
-    const beforeSet = new Set(
-      (Array.isArray(stageSpec.insertBeforeNodeIds) ? stageSpec.insertBeforeNodeIds : [])
-        .filter(id => existingIds.has(id)),
-    );
-
-    // Compute forbidden dependency set = beforeSet + every transitive descendant of beforeSet (guarantees cycle-free splice!)
-    const forbiddenDeps = new Set(beforeSet);
-    const descQueue = [...beforeSet];
-    while (descQueue.length > 0) {
-      const curr = descQueue.shift();
-      for (const candidate of this.run.graph.nodes) {
-        if (forbiddenDeps.has(candidate.id)) continue;
-        if (Array.isArray(candidate.dependsOn) && candidate.dependsOn.includes(curr)) {
-          forbiddenDeps.add(candidate.id);
-          descQueue.push(candidate.id);
-        }
-      }
-    }
-
-    const validDeps = [...new Set(
-      (stageSpec.dependsOn ?? []).filter(d => existingIds.has(d) && !forbiddenDeps.has(d)),
-    )];
-    const newNode = {
-      id: newId,
-      title: stageSpec.title || 'Observer Verification Stage',
-      ...(stageSpec.shortTitle ? { shortTitle: stageSpec.shortTitle } : {}),
-      role: stageRole,
-      ...(stageSpec.tier ? { tier: stageSpec.tier } : {}),
-      ...(stageSpec.group ? { group: stageSpec.group } : {}),
-      objective: stageSpec.objective || reasonSummary,
-      acceptanceCriteria: Array.isArray(stageSpec.acceptanceCriteria) ? stageSpec.acceptanceCriteria : [],
-      route: stageRoute,
-      toolProfile: stageSpec.toolProfile || 'artifact-write',
-      isolation: stageSpec.isolation || 'artifact-subdir',
-      dependsOn: validDeps,
-      handoffArtifacts: [],
-      ralph: ralphCfg,
-      status: 'pending',
-      attempts: [],
-      learnings: [],
-    };
-
-    const nextNodes = this.run.graph.nodes.map(n => ({ ...n, dependsOn: [...(n.dependsOn ?? [])] }));
-    nextNodes.push(newNode);
-
-    for (const target of nextNodes) {
-      if (target.id === newId || !beforeSet.has(target.id)) continue;
-      if (!target.dependsOn.includes(newId)) {
-        target.dependsOn.push(newId);
-      }
-    }
-
-    const validated = validateAndNormalizeGraph(
-      { ...this.run.graph, version: (this.run.graph.version ?? 1) + 1, nodes: nextNodes },
-      {
-        workspaceKind: this.run.graph.workspaceKind,
-        isGitRepo: this.isGitRepo,
-        useWorktrees: this.run.useWorktrees,
-        defaultMaxRounds: this.settings?.defaultMaxRounds,
-        defaultNodeTimeoutMs: this.settings?.defaultNodeTimeoutMs,
-        autoWireIntegrator: false,
-        rebuildEdgesFromDependsOn: true,
-      },
-    );
-
-    const addedNode = validated.nodes.find(n => n.id === newId);
-    if (addedNode) {
-      if (stageSpec.shortTitle && !addedNode.shortTitle) addedNode.shortTitle = stageSpec.shortTitle;
-      if (stageSpec.tier && !addedNode.tier) addedNode.tier = stageSpec.tier;
-      if (stageSpec.group && !addedNode.group) addedNode.group = stageSpec.group;
-      if (stageRole && addedNode.role === 'custom') addedNode.role = stageRole;
-    }
-
-    this._applyNormalizedGraphPreservingIdentity(validated, { preserveAllExistingFields: true });
-    this.addIncident({
-      kind: 'observer-insert-stage',
-      nodeId: newId,
-      message: reasonSummary || `Flow Observer dynamically inserted stage "${newNode.title}"`,
-      details: { insertedNodeId: newId, insertBeforeNodeIds: [...beforeSet] },
-    });
-    await this.persist().catch(() => {});
-    this.emit('graph:mutated', { graph: this.run.graph, reason: 'observer-insert-stage', nodeId: newId });
-    this.emit('run:updated', { run: this.run });
-    this.wakeScheduler();
-    return true;
+    return await spliceObserverStage(this, stageSpec, reasonSummary);
   }
 
-  /** Execute one node with full support for worktrees, Integrator, zero-loss hot failover, manual Kill/Respawn, and Orchestrator interventions. */
   async runSingleNode(node, runSignal) {
-    const span = this.addTimelineSpan({
-      id: `span-${node.id}-${Date.now().toString(36)}`,
-      nodeId: node.id,
-      role: node.role,
-      label: node.title,
-      startedAt: Date.now(),
-      endedAt: null,
-      status: 'running',
-    });
-
-    const attemptedDigests = this.nodeAttemptedDigests.get(node.id) ?? new Set();
-    this.nodeAttemptedDigests.set(node.id, attemptedDigests);
-    const attemptedRoutes = this.nodeAttemptedRoutes.get(node.id) ?? new Set();
-    this.nodeAttemptedRoutes.set(node.id, attemptedRoutes);
-    let priorFeedback = null;
-    const reviewRigor = this.run.intakeContract?.reviewRigor || (this.run.ambitionMode === 'masterpiece' ? 'adversarial' : 'strict');
-    const permissionsSummary = formatPermissionsSummary(this.run.intakeContract);
-    const intakePermissions = this.run.intakeContract?.permissions && typeof this.run.intakeContract.permissions === 'object' && !Array.isArray(this.run.intakeContract.permissions)
-      ? this.run.intakeContract.permissions
-      : null;
-    const autoFailoverPolicy = this.run.autoFailoverPolicy ?? this.settings?.autoFailoverPolicy ?? 'equivalent-only';
-
-    const registerCriticAbort = (nid, ac) => {
-      this.activeCriticAborts.set(nid, ac);
-      return () => {
-        if (this.activeCriticAborts.get(nid) === ac) this.activeCriticAborts.delete(nid);
-      };
-    };
-
-    const handleInLoopCriticFailover = async ({
-      failedRoute,
-      failureKind,
-      reason,
-      resetIn,
-      currentSnap,
-      attemptNumber,
-      attemptedCriticRoutes,
-    }) => {
-      if (this.settings?.enableHotFailover === false || autoFailoverPolicy === 'off' || !this.failoverManager) {
-        return { replacement: null };
-      }
-      if (!isFailoverEligibleFailure(failureKind) && failureKind !== 'invalid-critic-verdict') {
-        return { replacement: null };
-      }
-      if (isFailoverEligibleFailure(failureKind)) {
-        this.failoverManager.markFailure(failedRoute, this.catalog, { failureKind, reason, resetIn });
-      }
-      const evaluated = this.failoverManager.evaluatePeerReplacement({
-        failedRoute,
-        role: 'critic',
-        taskDomain: this.run.planMeta?.taskDomain,
-        catalog: this.catalog,
-        qualityPreset: this.run.qualityPreset,
-        costTracker: this.costTracker,
-        providerQuotaLimits: this.run.providerQuotaLimits,
-        benchmarkOverrides: this.settings?.benchmarkOverrides,
-        excludeRoute: node.route,
-        quotaGuardPercent: this.settings?.quotaGuardPercent ?? 15,
-        failureKind,
-        attemptedRoutes: attemptedCriticRoutes,
-        autoFailoverPolicy,
-        ambitionMode: this.run.ambitionMode ?? 'auto',
-      });
-      const cp = await this.failoverManager.writeContinuationCheckpoint(this.runDir, {
-        runId: this.run.id,
-        nodeId: node.id,
-        attempt: attemptNumber,
-        role: 'critic',
-        target: 'critic',
-        failureKind,
-        reason,
-        failedRoute,
-        replacementRoute: evaluated.replacement,
-        qualityGap: evaluated.qualityGap,
-        effortCompensation: evaluated.effortCompensation,
-        snapshotDigest: currentSnap?.digest ?? null,
-        writtenFiles: (currentSnap?.fileManifest ?? []).map(f => f.path).filter(Boolean),
-        attemptedRoutes: [...(attemptedCriticRoutes ?? [])],
-      }).catch(() => null);
-      if (cp?.path) node.lastCheckpointPath = cp.path;
-
-      if (evaluated.replacement) {
-        const rep = evaluated.replacement;
-        const fromLabel = `${failedRoute?.provider || 'unknown'}/${failedRoute?.model || 'unknown'}`;
-        const toLabel = `${rep.provider}/${rep.model}`;
-        if (!Array.isArray(node.failoverHistory)) node.failoverHistory = [];
-        node.failoverHistory.push({
-          at: Date.now(),
-          target: 'critic',
-          kind: failureKind,
-          from: failedRoute,
-          to: rep,
-          qualityGap: evaluated.qualityGap,
-          effortCompensation: evaluated.effortCompensation,
-          checkpointPath: cp?.path ?? null,
-        });
-        this.addIncident({
-          kind: 'route-failover',
-          nodeId: node.id,
-          message: `Auto-continued critic (${failureKind}): swapped ${fromLabel} -> ${toLabel} over frozen snapshot${evaluated.effortCompensation?.steps > 0 ? ` (effort ${evaluated.effortCompensation.from}→${evaluated.effortCompensation.to})` : ''}`,
-          details: {
-            kind: failureKind,
-            target: 'critic',
-            from: failedRoute,
-            to: rep,
-            qualityGap: evaluated.qualityGap,
-            effortCompensation: evaluated.effortCompensation,
-            checkpointPath: cp?.path ?? null,
-            preservedFilesCount: currentSnap?.fileManifest?.length ?? 0,
-          },
-        });
-        this.emit('route:failover', {
-          nodeId: node.id,
-          kind: failureKind,
-          target: 'critic',
-          from: failedRoute,
-          to: rep,
-          qualityGap: evaluated.qualityGap,
-          effortCompensation: evaluated.effortCompensation,
-          checkpointPath: cp?.path ?? null,
-          reason,
-          resetIn,
-        });
-        this.emit('graph:mutated', { graph: this.run.graph, reason: 'route-failover', nodeId: node.id });
-        await this.persist().catch(() => {});
-        return { replacement: rep, checkpointPath: cp?.path ?? null };
-      }
-
-      if (evaluated.reason === 'no-equivalent-peer') {
-        return {
-          replacement: null,
-          pauseForUser: true,
-          bestDowngradeCandidate: evaluated.bestDowngradeCandidate,
-          checkpointPath: cp?.path ?? null,
-        };
-      }
-      return { replacement: null, checkpointPath: cp?.path ?? null };
-    };
-
-    try {
-      while (true) {
-        runSignal.throwIfAborted();
-        await this.waitIfPaused(runSignal);
-
-        const nodeAc = new AbortController();
-        this.nodeAbortControllers.set(node.id, nodeAc);
-        const nodeSignal = AbortSignal.any([runSignal, nodeAc.signal]);
-
-        try {
-          if (node.route?.provider && node.route?.model) {
-            attemptedRoutes.add(routeKeyOf(node.route));
-          }
-          // Resolve isolated CWD for this node
-          let nodeCwd = this.workspaceRoot ?? this.artifactsDir;
-          let nodeWorkspaceKind = this.run.graph.workspaceKind === 'artifact' ? 'artifact' : (this.isGitRepo ? 'git' : 'artifact');
-
-          if (node.isolation === 'git-worktree' && this.worktreeManager) {
-            const wt = this.worktreeManager.branches.get(node.id) ?? await this.worktreeManager.createBranchWorktree(node.id, nodeSignal);
-            nodeCwd = wt.dir;
-            node.worktreeBranch = wt.branchName;
-            node.worktreePath = wt.dir;
-            nodeWorkspaceKind = 'git';
-          } else if (node.isolation === 'artifact-subdir' || nodeWorkspaceKind === 'artifact') {
-            const safeNodeDir = await ensureSafeRunSubdir(this.run, ['artifacts', sanitizeId(node.id, 'node')]);
-            nodeCwd = safeNodeDir.path;
-            nodeWorkspaceKind = 'artifact';
-          }
-
-          const workspacePaths = {
-            runDir: this.runDir,
-            artifactsDir: this.artifactsDir,
-            targetWorkspaceRoot: this.run.targetWorkspaceRoot || this.workspaceRoot || null,
-          };
-
-          const upstreamHandoffs = node.dependsOn.map((depId) => {
-            const dep = this.run.graph.nodes.find(n => n.id === depId);
-            return dep ? {
-              nodeId: dep.id,
-              role: dep.role,
-              summary: dep.outputSummary,
-              deliverable: dep.outputData?.deliverable,
-              artifacts: dep.outputData?.actualArtifacts?.length
-                ? dep.outputData.actualArtifacts
-                : (dep.outputData?.artifacts ?? dep.handoffArtifacts),
-            } : null;
-          }).filter(Boolean);
-
-          const userHints = this.nodeHints.get(node.id) ?? [];
-          const memoryBrief = this.narratorService?.formatMemoryForPrompt?.(this.run.memory) ?? '';
-          const failoverBrief = this.nodeFailoverBriefs.get(node.id) ?? '';
-          const isFailoverContinuation = this.nodeFailoverContinuations.delete(node.id);
-          if (failoverBrief) this.nodeFailoverBriefs.delete(node.id);
-
-          const resumeCriticOnly = this.nodeResumeCriticOnly.delete(node.id);
-          const preservedSnapshot = resumeCriticOnly ? (this.nodePreservedSnapshots.get(node.id) ?? null) : null;
-
-          const existingWorkspaceFiles = nodeWorkspaceKind === 'artifact' && nodeCwd
-            ? await listArtifactRelPathsSafe(nodeCwd, 60)
-            : [];
-          const isCheckpointResume = Boolean(node._resumedFromCheckpoint);
-          if (isCheckpointResume) delete node._resumedFromCheckpoint;
-          const allowBaselineOnPass = Boolean(
-            isFailoverContinuation || (isCheckpointResume && existingWorkspaceFiles.length > 0),
-          );
-
-          let res;
-
-          if (node.role === 'integrator' && (this.worktreeManager || nodeWorkspaceKind === 'artifact')) {
-            const upstreamWorktreeNodes = node.dependsOn
-              .map(id => this.run.graph.nodes.find(n => n.id === id))
-              .filter(n => n && n.isolation === 'git-worktree' && n.status === 'completed');
-            const liveParent = this.resolveParent ? await this.resolveParent().catch(() => this.parent) : this.parent;
-            res = await executeIntegratorNode({
-              node,
-              worktreeManager: this.worktreeManager,
-              upstreamBranchNodes: upstreamWorktreeNodes,
-              upstreamHandoffs,
-              parent: liveParent,
-              resolveParent: this.resolveParent,
-              refreshQuotaSnapshot: () => this.syncQuotaSnapshot({ allowRefresh: true }),
-              executor: this.boundExecutor,
-              costTracker: this.costTracker,
-              ctx: this.ctx,
-              settings: this.settings,
-              userHints,
-              memoryBrief,
-              failoverBrief,
-              preserveExistingIntegration: isFailoverContinuation,
-              allowBaselineMatch: allowBaselineOnPass,
-              reviewRigor,
-              permissionsSummary,
-              workspacePaths,
-              resumeCriticOnly,
-              preservedSnapshot,
-              onCriticFailover: handleInLoopCriticFailover,
-              registerCriticAbort,
-              allowUnsandboxedShell: this.allowUnsandboxedShell,
-              intakePermissions,
-              artifactFallbackCwd: nodeCwd,
-              onEvent: (t, p) => this.handleNodeEvent(t, p),
-              onChildStarted: this._onChildStarted,
-              checkPausedOrCancelled: () => this.waitIfPaused(nodeSignal),
-              signal: nodeSignal,
-              attemptedDigests,
-              priorFeedback,
-            });
-          } else {
-            res = await executeNodeWithRalph({
-              node,
-              workspaceKind: nodeWorkspaceKind,
-              cwd: nodeCwd,
-              sourceRoot: this.workspaceRoot,
-              parent: this.parent,
-              resolveParent: this.resolveParent,
-              refreshQuotaSnapshot: () => this.syncQuotaSnapshot({ allowRefresh: true }),
-              upstreamHandoffs,
-              userHints,
-              memoryBrief,
-              failoverBrief,
-              executor: this.executor,
-              costTracker: this.costTracker,
-              ctx: this.ctx,
-              settings: this.settings,
-              onEvent: (t, p) => this.handleNodeEvent(t, p),
-              onChildStarted: this._onChildStarted,
-              checkPausedOrCancelled: () => this.waitIfPaused(nodeSignal),
-              signal: nodeSignal,
-              attemptedDigests,
-              priorFeedback,
-              allowBaselineMatch: allowBaselineOnPass,
-              existingWorkspaceFiles: (isCheckpointResume || isFailoverContinuation) ? existingWorkspaceFiles : [],
-              reviewRigor,
-              permissionsSummary,
-              workspacePaths,
-              resumeCriticOnly,
-              preservedSnapshot,
-              onCriticFailover: handleInLoopCriticFailover,
-              registerCriticAbort,
-              allowUnsandboxedShell: this.allowUnsandboxedShell,
-              intakePermissions,
-            });
-          }
-
-          node.attemptedDigests = [...attemptedDigests].slice(-12);
-
-          // Did user request manual Kill & Respawn while the node was running?
-          if (this.manualRespawnQueue.delete(node.id)) {
-            const last = node.attempts.at(-1);
-            if (last && (last.status === 'running' || last.status === 'cancelled') && !last.killedBy) {
-              last.status = 'killed';
-              last.killedBy = 'user';
-              last.killReason = 'Killed & respawned by user';
-              last.endedAt = last.endedAt ?? Date.now();
-            }
-            this.deactivateNodeDynamicEdges(node.id);
-            continue;
-          }
-
-          if (res.outcome === 'completed') {
-            this.nodePreservedSnapshots.delete(node.id);
-            node.attemptedDigests = [];
-            this.nodeAttemptedDigests.delete(node.id);
-            if (node.isolation === 'git-worktree' && this.worktreeManager) {
-              await this.worktreeManager.commitBranchWorktree(node.id, `dsh-factory(${node.id}): ${res.summary?.slice(0, 72) || 'verified'}`, runSignal);
-            }
-            const actualArtifacts = await this._materializeAndScanNodeArtifacts(node, res);
-            this.observerCheckpointsInFlight.add(node.id);
-            try {
-              node.status = 'completed';
-              node.currentPhase = null;
-              node.outputSummary = res.summary;
-              node.outputData = {
-                deliverable: res.deliverable,
-                artifacts: actualArtifacts.length > 0 ? actualArtifacts : (res.artifacts ?? []),
-                actualArtifacts,
-                delivery: res.delivery,
-              };
-              this.deactivateNodeDynamicEdges(node.id);
-              span.endedAt = Date.now();
-              span.status = 'completed';
-              await this.writeLearningsFile();
-              await this.persist().catch(() => {});
-              await this._maybeRunFlowObserverCheckpoint(node, runSignal);
-            } finally {
-              this.observerCheckpointsInFlight.delete(node.id);
-            }
-            this.emit('run:updated', { run: this.run });
-            this._scheduleNodeNarration(node);
-            this.wakeScheduler();
-            return;
-          }
-
-          // --- Blocker Escalation -> Smart Autonomous Continuity Failover FIRST, then Orchestrator Arbitration! ---
-          const escalation = res.escalation ?? { kind: 'error', reason: 'Node failed to converge' };
-          if (escalation.preservedSnapshot) {
-            this.nodePreservedSnapshots.set(node.id, escalation.preservedSnapshot);
-          }
-          priorFeedback = escalation.feedback ?? priorFeedback;
-          const orchNodeId = this.run.graph.nodes.find(n => n.role === 'orchestrator')?.id ?? 'orchestrator';
-
-          // Zero-Loss Autonomous Continuity & Adaptive-Effort Equivalent-Peer Failover
-          if (
-            isFailoverEligibleFailure(escalation.kind)
-            && this.settings?.enableHotFailover !== false
-            && autoFailoverPolicy !== 'off'
-            && this.failoverManager
-          ) {
-            const isCritic = escalation.target === 'critic' && Boolean(node.ralph?.enabled);
-            const failedRoute = escalation.failedRoute ?? (isCritic ? (node.ralph?.criticRoute ?? node.route) : node.route);
-            this.failoverManager.markFailure(failedRoute, this.catalog, {
-              failureKind: escalation.kind,
-              reason: escalation.reason,
-              resetIn: escalation.resetIn ?? null,
-            });
-
-            const usedFailovers = this.nodeFailoverCount.get(node.id) ?? 0;
-            const evaluated = usedFailovers < MAX_HOT_FAILOVERS_PER_NODE
-              ? this.failoverManager.evaluatePeerReplacement({
-                  failedRoute,
-                  role: isCritic ? 'critic' : node.role,
-                  taskDomain: this.run.planMeta?.taskDomain,
-                  catalog: this.catalog,
-                  qualityPreset: this.run.qualityPreset,
-                  costTracker: this.costTracker,
-                  providerQuotaLimits: this.run.providerQuotaLimits,
-                  benchmarkOverrides: this.settings?.benchmarkOverrides,
-                  excludeRoute: isCritic ? node.route : (node.ralph?.criticRoute ?? null),
-                  quotaGuardPercent: this.settings?.quotaGuardPercent ?? 15,
-                  failureKind: escalation.kind,
-                  attemptedRoutes: isCritic ? null : attemptedRoutes,
-                  autoFailoverPolicy,
-                  ambitionMode: this.run.ambitionMode ?? 'auto',
-                })
-              : { replacement: null, reason: 'failover-limit-reached', bestDowngradeCandidate: null };
-
-            let partialOutput = null;
-            if (!isCritic) {
-              partialOutput = await capturePartialOutput(this.ctx, {
-                childId: escalation.childId ?? null,
-                cwd: escalation.cwd ?? nodeCwd,
-                workspaceKind: escalation.workspaceKind ?? nodeWorkspaceKind,
-                rawText: escalation.rawText ?? '',
-                signal: nodeSignal,
-              });
-            }
-
-            // Persist atomic ContinuationCheckpoint JSON on disk BEFORE switching or pausing!
-            const checkpoint = await this.failoverManager.writeContinuationCheckpoint(this.runDir, {
-              runId: this.run.id,
-              nodeId: node.id,
-              attempt: escalation.attemptNumber ?? node.attempts.length,
-              role: isCritic ? 'critic' : node.role,
-              target: isCritic ? 'critic' : 'worker',
-              failureKind: escalation.kind,
-              reason: escalation.reason,
-              failedRoute,
-              replacementRoute: evaluated.replacement,
-              qualityGap: evaluated.qualityGap,
-              effortCompensation: evaluated.effortCompensation,
-              workspaceKind: escalation.workspaceKind ?? nodeWorkspaceKind,
-              cwd: escalation.cwd ?? nodeCwd,
-              targetWorkspaceRoot: workspacePaths.targetWorkspaceRoot,
-              snapshotDigest: escalation.preservedSnapshot?.digest ?? null,
-              writtenFiles: partialOutput?.writtenFiles ?? (escalation.preservedSnapshot?.fileManifest ?? []).map(f => f.path),
-              partialText: partialOutput?.partialText ?? '',
-              snapshotExcerpt: partialOutput?.snapshotExcerpt ?? '',
-              priorFeedback,
-              attemptedRoutes: [...attemptedRoutes],
-            }).catch(() => null);
-            if (checkpoint?.path) {
-              node.lastCheckpointPath = checkpoint.path;
-            }
-
-            if (evaluated.replacement) {
-              const replacement = evaluated.replacement;
-              this.nodeFailoverCount.set(node.id, usedFailovers + 1);
-              if (!isCritic) {
-                attemptedRoutes.add(routeKeyOf(replacement));
-                const handoffBrief = this.failoverManager.buildSeamlessContinuationBrief({
-                  failedRoute,
-                  replacementRoute: replacement,
-                  failureKind: escalation.kind,
-                  reason: escalation.reason,
-                  partialOutput,
-                  memory: this.run.memory,
-                  priorFeedback: priorFeedback ? JSON.stringify(priorFeedback, null, 2) : '',
-                  checkpointPath: checkpoint?.path ?? null,
-                });
-                this.nodeFailoverBriefs.set(node.id, handoffBrief);
-                this.nodeFailoverContinuations.add(node.id);
-                node.route = replacement;
-              } else {
-                node.ralph.criticRoute = replacement;
-                if (escalation.preservedSnapshot) {
-                  this.nodeResumeCriticOnly.add(node.id);
-                } else {
-                  this.nodeFailoverContinuations.add(node.id);
-                }
-              }
-
-              if (!Array.isArray(node.failoverHistory)) node.failoverHistory = [];
-              node.failoverHistory.push({
-                at: Date.now(),
-                target: isCritic ? 'critic' : 'worker',
-                kind: escalation.kind,
-                from: failedRoute,
-                to: replacement,
-                matchType: replacement.matchType ?? 'equivalent-peer',
-                qualityGap: evaluated.qualityGap,
-                effortCompensation: evaluated.effortCompensation,
-                preservedFilesCount: partialOutput?.writtenFiles?.length ?? escalation.preservedSnapshot?.fileManifest?.length ?? 0,
-                checkpointPath: checkpoint?.path ?? null,
-              });
-
-              const fromLabel = `${failedRoute?.provider || 'unknown'}/${failedRoute?.model || 'unknown'}`;
-              const toLabel = `${replacement.provider}/${replacement.model}`;
-              const effBadge = evaluated.effortCompensation?.steps > 0
-                ? ` · ↑ effort ${evaluated.effortCompensation.from}→${evaluated.effortCompensation.to}`
-                : '';
-              this.addIncident({
-                kind: 'route-failover',
-                nodeId: node.id,
-                message: `Auto-continued (${escalation.kind}, ${isCritic ? 'critic' : 'worker'}): ${fromLabel} -> ${toLabel}${effBadge}${escalation.resetIn ? ` (resets in ${escalation.resetIn})` : ''}`,
-                details: {
-                  kind: escalation.kind,
-                  target: isCritic ? 'critic' : 'worker',
-                  from: failedRoute,
-                  to: replacement,
-                  matchType: replacement.matchType,
-                  qualityGap: evaluated.qualityGap,
-                  effortCompensation: evaluated.effortCompensation,
-                  resetIn: escalation.resetIn ?? null,
-                  writtenFiles: partialOutput?.writtenFiles ?? [],
-                  preservedFilesCount: partialOutput?.writtenFiles?.length ?? escalation.preservedSnapshot?.fileManifest?.length ?? 0,
-                  checkpointPath: checkpoint?.path ?? null,
-                },
-              });
-              this.emit('route:failover', {
-                nodeId: node.id,
-                kind: escalation.kind,
-                target: isCritic ? 'critic' : 'worker',
-                from: failedRoute,
-                to: replacement,
-                matchType: replacement.matchType,
-                qualityGap: evaluated.qualityGap,
-                effortCompensation: evaluated.effortCompensation,
-                checkpointPath: checkpoint?.path ?? null,
-                reason: escalation.reason,
-                resetIn: escalation.resetIn ?? null,
-                writtenFiles: partialOutput?.writtenFiles ?? [],
-              });
-              this.emit('graph:mutated', { graph: this.run.graph, reason: 'route-failover', nodeId: node.id });
-              await this.persist().catch(() => {});
-              this.emit('run:updated', { run: this.run });
-              this.deactivateNodeDynamicEdges(node.id);
-              continue;
-            }
-
-            // No equivalent peer under `equivalent-only`: pause node cleanly with saved checkpoint + HITL options!
-            if (evaluated.reason === 'no-equivalent-peer' || escalation.pauseForUser) {
-              const bestDown = evaluated.bestDowngradeCandidate ?? escalation.bestDowngradeCandidate;
-              const downLabel = bestDown ? `${bestDown.provider}/${bestDown.model} (${bestDown.reasoningEffort})` : 'custom route';
-              const qText = [
-                `No equivalent-tier replacement model is currently healthy after ${failedRoute?.provider}/${failedRoute?.model} failed (${escalation.kind}: ${escalation.reason}).`,
-                checkpoint?.path ? `All workspace artifacts & progress were checkpointed to ${checkpoint.path}.` : 'All workspace artifacts were preserved on disk.',
-                bestDown
-                  ? `Reply "approve_downgrade" to continue with ${downLabel} (quality gap ${bestDown.qualityGap}), swap the stage route in the inspector and reply "retry", or pause until quota resets.`
-                  : 'Swap the stage route in the inspector and reply "retry" to continue without losing work.',
-              ].join(' ');
-              const shouldContinueAfterHitl = await this.applyIntervention(node, {
-                action: 'ask_user',
-                rationale: `Paused awaiting user decision after ${escalation.kind} (no equivalent peer)`,
-                questionForUser: qText,
-                bestDowngradeCandidate: bestDown ?? null,
-                failoverTarget: isCritic ? 'critic' : 'worker',
-                checkpointPath: checkpoint?.path ?? null,
-              }, nodeSignal);
-              if (shouldContinueAfterHitl) {
-                if (isCritic && escalation.preservedSnapshot) {
-                  this.nodeResumeCriticOnly.add(node.id);
-                } else {
-                  this.nodeFailoverContinuations.add(node.id);
-                }
-                continue;
-              }
-            }
-          }
-
-          // Quota-limit auto-reroute (both worker and critic targets, supporting multi-pool providers) before falling back to blocked escalation
-          if (escalation.kind === 'quota-limit-exceeded') {
-            const currentBudget = this.costTracker.budgetStatus();
-            if (escalation.target === 'critic' && node.ralph?.enabled) {
-              const prevCritic = node.ralph.criticRoute ?? node.route;
-              const altCritic = this.findQuotaAlternativeRoute(
-                { ...node, role: 'critic', route: prevCritic },
-                escalation.exceededProviders ?? [prevCritic?.provider],
-                node.route,
-                currentBudget,
-              );
-              if (altCritic) {
-                const prevStr = `${prevCritic?.provider}/${prevCritic?.model}`;
-                node.ralph.criticRoute = altCritic;
-                this.nodeFailoverContinuations.add(node.id);
-                this.addIncident({
-                  kind: 'quota-reroute',
-                  nodeId: node.id,
-                  message: `Critic quota limit hit on ${prevStr}; auto-rerouted critic for "${node.title}" to ${altCritic.provider}/${altCritic.model}`,
-                });
-                this.emit('graph:mutated', { graph: this.run.graph, reason: 'quota-reroute-critic', nodeId: node.id });
-                this.deactivateNodeDynamicEdges(node.id);
-                continue;
-              }
-            } else {
-              const altRoute = this.findQuotaAlternativeRoute(
-                node,
-                escalation.exceededProviders ?? [node.route?.provider],
-                null,
-                currentBudget,
-              );
-              if (altRoute) {
-                const prevRouteStr = `${node.route?.provider}/${node.route?.model}`;
-                node.route = altRoute;
-                this.addIncident({
-                  kind: 'quota-reroute',
-                  nodeId: node.id,
-                  message: `Quota limit hit on ${prevRouteStr}; auto-rerouted "${node.title}" to ${altRoute.provider}/${altRoute.model}`,
-                });
-                this.emit('graph:mutated', { graph: this.run.graph, reason: 'quota-reroute', nodeId: node.id });
-                this.deactivateNodeDynamicEdges(node.id);
-                continue;
-              }
-            }
-            node.status = 'blocked';
-            node.currentPhase = null;
-            node.outputSummary = `Escalated (quota-limit-exceeded): ${escalation.reason}`;
-            this.addIncident({
-              kind: 'quota-limit-exceeded',
-              nodeId: node.id,
-              message: `${node.title}: ${escalation.reason}`,
-              details: escalation,
-            });
-            this.deactivateNodeDynamicEdges(node.id);
-            span.endedAt = Date.now();
-            span.status = 'blocked';
-            this.emit('run:updated', { run: this.run });
-            this._scheduleNodeNarration(node);
-            return;
-          }
-
-          // Synthesize / pulse live Blocker Edge back to Orchestrator on the visual graph!
-          this.upsertDynamicEdge({
-            id: `blocker:${node.id}->${orchNodeId}`,
-            from: node.id,
-            to: orchNodeId,
-            kind: 'blocker',
-            label: `! ${escalation.kind}`,
-            active: true,
-            lastPayload: escalation,
-          });
-          this.addIncident({
-            kind: escalation.kind || 'blocker',
-            nodeId: node.id,
-            message: `${node.title}: ${escalation.reason}`,
-            details: escalation,
-          });
-          this.emit('blocker:escalated', { nodeId: node.id, to: orchNodeId, escalation });
-
-          const interventionsUsed = this.nodeInterventionsCount.get(node.id) ?? 0;
-          if (interventionsUsed >= MAX_INTERVENTIONS_PER_NODE || escalation.kind === 'budget-exceeded') {
-            node.status = 'blocked';
-            node.currentPhase = null;
-            node.outputSummary = `Escalated (${escalation.kind}): ${escalation.reason}`;
-            span.endedAt = Date.now();
-            span.status = 'blocked';
-            this.deactivateNodeDynamicEdges(node.id);
-            this.emit('run:updated', { run: this.run });
-            this._scheduleNodeNarration(node);
-            await this._maybeRunFlowObserverCheckpoint(node, runSignal);
-            return;
-          }
-
-          this.nodeInterventionsCount.set(node.id, interventionsUsed + 1);
-          node.interventionsUsed = interventionsUsed + 1;
-          const decision = await this.orchestrator.decideIntervention({
-            run: this.run,
-            blockedNode: node,
-            escalation,
-            catalog: this.catalog,
-            failoverManager: this.failoverManager,
-            parent: this.parent,
-            resolveParent: this.resolveParent,
-            cwd: this.workspaceRoot ?? this.artifactsDir,
-            settings: this.settings,
-            costTracker: this.costTracker,
-            onEvent: (t, p) => this.handleNodeEvent(t, p),
-            onChildStarted: this._onChildStarted,
-            signal: nodeSignal,
-          });
-
-          this.deactivateEdge(`blocker:${node.id}->${orchNodeId}`);
-
-          const interventionRec = {
-            id: `int-${Date.now().toString(36)}`,
-            at: Date.now(),
-            nodeId: node.id,
-            escalationKind: escalation.kind,
-            ...decision,
-          };
-          this.run.interventions.push(interventionRec);
-          this.upsertDynamicEdge({
-            id: `intervention:${orchNodeId}->${node.id}`,
-            from: orchNodeId,
-            to: node.id,
-            kind: 'intervention',
-            label: decision.action.replace(/_/g, ' '),
-            active: true,
-            lastPayload: interventionRec,
-          });
-          this.emit('intervention', interventionRec);
-
-          if (decision.lesson) {
-            appendLearning(node, `[Orchestrator ${decision.action}]: ${decision.lesson}`);
-          }
-          await this.writeLearningsFile();
-
-          const shouldContinue = await this.applyIntervention(node, decision, nodeSignal);
-          this.deactivateEdge(`intervention:${orchNodeId}->${node.id}`);
-          this.deactivateEdge(`ralph-loop:${node.id}->${node.id}`);
-
-          if (!shouldContinue) {
-            node.currentPhase = null;
-            this.deactivateNodeDynamicEdges(node.id);
-            span.endedAt = Date.now();
-            span.status = node.status;
-            this.emit('run:updated', { run: this.run });
-            if (node.status === 'blocked' || node.status === 'failed') {
-              this._scheduleNodeNarration(node);
-              await this._maybeRunFlowObserverCheckpoint(node, runSignal);
-            }
-            return;
-          }
-        } catch (error) {
-          if (this.coupledKillQueue.delete(node.id) && !runSignal.aborted) {
-            node.status = 'pending';
-            node.currentPhase = null;
-            this.deactivateNodeDynamicEdges(node.id);
-            this.wakeScheduler();
-            return;
-          }
-          if (this.manualRespawnQueue.delete(node.id) && !runSignal.aborted) {
-            this.hitlGates.delete(node.id);
-            this.run.pendingQuestions = this.run.pendingQuestions.filter(q => q.nodeId !== node.id);
-            const last = node.attempts.at(-1);
-            if (last && (last.status === 'running' || last.status === 'cancelled') && !last.killedBy) {
-              last.status = 'killed';
-              last.killedBy = 'user';
-              last.killReason = 'Killed & respawned by user';
-              last.endedAt = last.endedAt ?? Date.now();
-            }
-            node.status = 'running';
-            this.deactivateNodeDynamicEdges(node.id);
-            this.emit('run:updated', { run: this.run });
-            continue;
-          }
-          throw error;
-        } finally {
-          this.nodeAbortControllers.delete(node.id);
-          this.activeCriticAborts.delete(node.id);
-          this.deactivateNodeDynamicEdges(node.id);
-        }
-      }
-    } finally {
-      const now = Date.now();
-      for (const att of node.attempts ?? []) {
-        if (att && att.status === 'running') {
-          att.status = runSignal.aborted ? 'cancelled' : 'failed';
-          att.endedAt = att.endedAt ?? now;
-        }
-      }
-      if (span.endedAt === null || span.endedAt === undefined) {
-        span.endedAt = now;
-        span.status = (node.status === 'running' || node.status === 'waiting-user')
-          ? (runSignal.aborted ? 'cancelled' : 'failed')
-          : node.status;
-      }
-    }
+    return await executeSingleNode(this, node, runSignal);
   }
 
-  /** Apply an Orchestrator intervention to the live graph & node state. Returns `true` to loop & re-run this node immediately. */
   async applyIntervention(node, decision, signal) {
-    switch (decision.action) {
-      case 'kill_and_respawn': {
-        const targets = decision.targetNodeIds?.length ? decision.targetNodeIds : [node.id];
-        for (const tid of targets) {
-          const targetNode = this.run.graph.nodes.find(n => n.id === tid);
-          if (!targetNode) continue;
-          const lastAttempt = targetNode.attempts.at(-1);
-          if (lastAttempt && !lastAttempt.killedBy) {
-            lastAttempt.status = 'killed';
-            lastAttempt.killedBy = 'orchestrator';
-            lastAttempt.killReason = decision.rationale || 'Orchestrator Kill & Respawn Fresh';
-            lastAttempt.endedAt = lastAttempt.endedAt ?? Date.now();
-          }
-          this.costTracker.recordRespawn?.(tid, targetNode.role);
-          // Reset isolated worktree cleanly if killing a stuck branch so fresh attempt starts clean
-          if (targetNode.isolation === 'git-worktree' && this.worktreeManager && tid === node.id) {
-            await this.worktreeManager.createBranchWorktree(tid, signal).catch(() => {});
-          }
-          if (tid !== node.id) {
-            // Coupled sibling reset: abort cleanly via coupledKillQueue so sibling returns to pending without unhandled rejection!
-            if (this.nodeAbortControllers.has(tid)) {
-              this.coupledKillQueue.add(tid);
-              this.nodeAbortControllers.get(tid)?.abort(new Error('orchestrator-coupled-kill'));
-            }
-            targetNode.status = 'pending';
-          }
-        }
-        if (decision.newProvider || decision.newModel || decision.newEffort || decision.newMaxTokens) {
-          if (decision.target === 'critic' && node.ralph?.enabled) {
-            node.ralph.criticRoute = this._mergeRouteWithCatalog({
-              provider: decision.newProvider,
-              model: decision.newModel,
-              reasoningEffort: decision.newEffort,
-              maxTokens: decision.newMaxTokens,
-            }, node.ralph.criticRoute ?? node.route);
-          } else {
-            node.route = this._mergeRouteWithCatalog({
-              provider: decision.newProvider,
-              model: decision.newModel,
-              reasoningEffort: decision.newEffort,
-              maxTokens: decision.newMaxTokens,
-            }, node.route);
-          }
-        }
-        this.addIncident({
-          kind: 'kill-respawn',
-          nodeId: node.id,
-          message: `Orchestrator killed & respawned ${targets.join(', ')} with fresh context: ${decision.rationale}`,
-        });
-        await this.persist().catch(() => {});
-        this.emit('run:updated', { run: this.run });
-        return true;
-      }
-
-      case 'retry_critic_only': {
-        if (node.ralph?.enabled) {
-          if (decision.newProvider || decision.newModel || decision.newEffort || decision.newMaxTokens) {
-            node.ralph.criticRoute = this._mergeRouteWithCatalog({
-              provider: decision.newProvider,
-              model: decision.newModel,
-              reasoningEffort: decision.newEffort,
-              maxTokens: decision.newMaxTokens,
-            }, node.ralph.criticRoute ?? node.route);
-          }
-          this.nodeResumeCriticOnly.add(node.id);
-          this.addIncident({
-            kind: 'critic-retry',
-            nodeId: node.id,
-            message: `Orchestrator retrying critic only on "${node.title}" (worker snapshot preserved): ${decision.rationale}`,
-          });
-          await this.persist().catch(() => {});
-          this.emit('graph:mutated', { graph: this.run.graph, reason: 'retry-critic-only', nodeId: node.id });
-          this.emit('run:updated', { run: this.run });
-          return true;
-        }
-        return this.applyIntervention(node, { ...decision, action: 'kill_and_respawn' }, signal);
-      }
-
-      case 'reassign_route': {
-        const isCriticTarget = decision.target === 'critic' && Boolean(node.ralph?.enabled);
-        if (decision.newProvider || decision.newModel || decision.newEffort || decision.newMaxTokens) {
-          const patch = {
-            provider: decision.newProvider,
-            model: decision.newModel,
-            reasoningEffort: decision.newEffort,
-            maxTokens: decision.newMaxTokens,
-          };
-          if (isCriticTarget) {
-            node.ralph.criticRoute = this._mergeRouteWithCatalog(patch, node.ralph.criticRoute ?? node.route);
-          } else {
-            node.route = this._mergeRouteWithCatalog(patch, node.route);
-          }
-        }
-        if (isCriticTarget && this.nodePreservedSnapshots.has(node.id)) {
-          this.nodeResumeCriticOnly.add(node.id);
-        } else {
-          this.nodeFailoverContinuations.add(node.id);
-        }
-        await this.persist().catch(() => {});
-        this.emit('graph:mutated', { graph: this.run.graph, reason: 'reassign-route', nodeId: node.id });
-        this.emit('run:updated', { run: this.run });
-        return true;
-      }
-
-      case 'split_node': {
-        const subSpecs = Array.isArray(decision.splitSubnodes) && decision.splitSubnodes.length >= 2
-          ? decision.splitSubnodes.slice(0, 3)
-          : null;
-        if (!subSpecs) {
-          // Fallback to kill_and_respawn if no valid subnodes provided
-          return this.applyIntervention(node, { ...decision, action: 'kill_and_respawn' }, signal);
-        }
-        node.status = 'skipped';
-        node.outputSummary = `Split by Orchestrator into ${subSpecs.map(s => s.id).join(', ')}`;
-        const newIds = [];
-        const addedNodes = [];
-        for (let i = 0; i < subSpecs.length; i++) {
-          const s = subSpecs[i];
-          const newId = sanitizeId(`${node.id}-${s.id || i + 1}`, `${node.id}-p${i + 1}`);
-          newIds.push(newId);
-          addedNodes.push({
-            ...structuredClone(node),
-            id: newId,
-            title: s.title || `${node.title} (Part ${i + 1})`,
-            objective: s.objective,
-            acceptanceCriteria: s.acceptanceCriteria?.length ? s.acceptanceCriteria : node.acceptanceCriteria,
-            status: 'pending',
-            attempts: [],
-            worktreeBranch: null,
-            worktreePath: null,
-            outputSummary: null,
-            outputData: null,
-          });
-        }
-        node.splitInto = newIds;
-        // Re-wire downstream dependents of `node` to depend on all newly split subnodes
-        const nextNodes = this.run.graph.nodes.map((other) => {
-          const deps = Array.isArray(other.dependsOn) ? [...other.dependsOn] : [];
-          if (deps.includes(node.id)) {
-            return { ...other, dependsOn: [...new Set([...deps.filter(d => d !== node.id), ...newIds])] };
-          }
-          return { ...other, dependsOn: deps };
-        });
-        nextNodes.push(...addedNodes);
-        const validatedSplit = validateAndNormalizeGraph(
-          { ...this.run.graph, version: this.run.graph.version + 1, nodes: nextNodes },
-          {
-            workspaceKind: this.run.graph.workspaceKind,
-            isGitRepo: this.isGitRepo,
-            useWorktrees: this.run.useWorktrees,
-            autoWireIntegrator: false,
-            rebuildEdgesFromDependsOn: true,
-          },
-        );
-        this._applyNormalizedGraphPreservingIdentity(validatedSplit, { preserveAllExistingFields: true });
-        await this.persist();
-        this.emit('graph:mutated', { graph: this.run.graph, reason: 'split-node', nodeId: node.id, newIds });
-        return false;
-      }
-
-      case 'insert_scout': {
-        const scoutId = sanitizeId(`scout-for-${node.id}-${this.run.graph.nodes.length + 1}`, `scout-${Date.now().toString(36)}`);
-        const scoutRoute = this.catalogService.resolveRouteForRole({
-          role: 'scout',
-          catalog: this.catalog,
-          sessionOverrides: this.run.sessionOverrides,
-          settingsRoleRoutes: this.settings.roleRoutes,
-          qualityPreset: this.run.qualityPreset,
-          taskDomain: this.run.planMeta?.taskDomain,
-          objective: this.run.objective,
-          workspaceContext: this.run.workspaceContext,
-          providerQuotaLimits: this.run.providerQuotaLimits,
-          benchmarkOverrides: this.settings?.benchmarkOverrides,
-          quotaAware: this.settings?.quotaAwareAutoRouting !== false,
-          quotaGuardPercent: this.settings?.quotaGuardPercent ?? 15,
-        });
-        const scoutNode = {
-          id: scoutId,
-          title: `Targeted Scout (${node.title})`,
-          role: 'scout',
-          objective: decision.scoutObjective || `Investigate missing context blocking "${node.title}": ${decision.rationale}`,
-          acceptanceCriteria: ['Concrete evidence and file references handed off'],
-          route: scoutRoute,
-          toolProfile: 'read-only',
-          isolation: 'none',
-          dependsOn: [...node.dependsOn],
-          ralph: { enabled: false, maxRounds: 1, checks: [] },
-          status: 'pending',
-          attempts: [],
-          learnings: [],
-        };
-        const nextNodes = this.run.graph.nodes.map((other) => {
-          const deps = Array.isArray(other.dependsOn) ? [...other.dependsOn] : [];
-          if (other.id === node.id) {
-            return { ...other, dependsOn: [...new Set([...deps, scoutId])] };
-          }
-          return { ...other, dependsOn: deps };
-        });
-        nextNodes.push(scoutNode);
-        node.status = 'pending'; // Return to pending so scheduler runs the inserted scout first!
-        const validatedScout = validateAndNormalizeGraph(
-          { ...this.run.graph, version: this.run.graph.version + 1, nodes: nextNodes },
-          { workspaceKind: this.run.graph.workspaceKind, useWorktrees: this.run.useWorktrees, autoWireIntegrator: false },
-        );
-        this._applyNormalizedGraphPreservingIdentity(validatedScout, { preserveAllExistingFields: true });
-        await this.persist();
-        this.emit('graph:mutated', { graph: this.run.graph, reason: 'insert-scout', nodeId: node.id, scoutId });
-        return false;
-      }
-
-      case 'ask_user': {
-        const question = decision.questionForUser || decision.rationale || `Clarification needed to unblock "${node.title}"`;
-        const deferred = createDeferred();
-        deferred.promise.catch(() => {});
-        this.hitlGates.set(node.id, { deferred, question, bestDowngradeCandidate: decision.bestDowngradeCandidate ?? null, failoverTarget: decision.failoverTarget ?? 'worker' });
-        this.run.pendingQuestions.push({
-          id: `q-${Date.now().toString(36)}`,
-          nodeId: node.id,
-          nodeTitle: node.title,
-          question,
-          ...(decision.bestDowngradeCandidate ? { bestDowngradeCandidate: decision.bestDowngradeCandidate } : {}),
-          ...(decision.checkpointPath ? { checkpointPath: decision.checkpointPath } : {}),
-          at: Date.now(),
-        });
-        node.status = 'waiting-user';
-        await this.persist();
-        this.emit('hitl:question', { nodeId: node.id, nodeTitle: node.title, question, bestDowngradeCandidate: decision.bestDowngradeCandidate ?? null });
-        this.emit('run:updated', { run: this.run });
-
-        const onAbort = () => deferred.reject(signal.reason ?? new Error('Aborted while awaiting user input'));
-        if (signal.aborted) {
-          onAbort();
-        } else {
-          signal.addEventListener('abort', onAbort, { once: true });
-        }
-        this._executionTimer?.pause();
-        let userAnswer = '';
-        try {
-          userAnswer = await deferred.promise;
-        } finally {
-          this._executionTimer?.resume();
-          signal.removeEventListener('abort', onAbort);
-          this.hitlGates.delete(node.id);
-          this.run.pendingQuestions = this.run.pendingQuestions.filter(q => q.nodeId !== node.id);
-        }
-        if (decision.bestDowngradeCandidate && /\b(?:approve_downgrade|downgrade|continue)\b/i.test(String(userAnswer))) {
-          if (decision.failoverTarget === 'critic' && node.ralph?.enabled) {
-            node.ralph.criticRoute = decision.bestDowngradeCandidate;
-          } else {
-            node.route = decision.bestDowngradeCandidate;
-          }
-          this.emit('graph:mutated', { graph: this.run.graph, reason: 'hitl-approved-downgrade', nodeId: node.id });
-        }
-        node.status = 'running';
-        this.emit('run:updated', { run: this.run });
-        return true;
-      }
-
-      case 'graceful_stop':
-      default: {
-        node.status = 'blocked';
-        node.outputSummary = decision.rationale || 'Stopped gracefully by Orchestrator';
-        return false;
-      }
-    }
+    return await applyInterventionDecision(this, node, decision, signal);
   }
 
   async _materializeAndScanNodeArtifacts(node, res) {

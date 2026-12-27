@@ -109,12 +109,11 @@ test('client.js registers native Plugins and Models slots without polluting Sett
   assert.equal(modelsFooter.opts.id, 'agent-hub')
   assert.equal(modelsFooter.opts.locale, 'agent-hub')
 
-  // Clicking "Open in Plugins" closes Settings (Escape) and navigates directly to the bundle
+  // Clicking "Open in Plugins" navigates directly without synthetic Escape key dispatch
   const footerInjected = modelsFooter.opts.inject()
   assert.equal(footerInjected.hasPluginNavigation(), true)
   footerInjected.openPluginConfig()
-  assert.equal(sandbox.document.dispatched.length, 1)
-  assert.equal(sandbox.document.dispatched[0].key, 'Escape')
+  assert.equal(sandbox.document.dispatched.length, 0)
   assert.deepEqual(openedBundles, ['@local/dsh-agent-hub'])
 })
 

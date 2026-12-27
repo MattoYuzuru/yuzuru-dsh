@@ -2,7 +2,7 @@
 // Only projections are read. The topology comes from parent-owned catalogs,
 // which exclude children copied into a fork's historical prefix.
 function collectSessionCost(key, rootId, rootView, rootCatalog, snapshot, exhaustedSet = null) {
-  const BUCKETS = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
+  const BUCKETS = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'];
   const ISSUE_KEYS = [
     'retriedErrorAttempts',
     'erroredAttemptsWithoutUsage',
@@ -106,7 +106,7 @@ function collectSessionCost(key, rootId, rootView, rootCatalog, snapshot, exhaus
 
     for (const route of priced.perRoute ?? []) {
       const routeTokens = (route.uncachedInputTokens ?? 0) + (route.outputTokens ?? 0)
-        + (route.cacheReadTokens ?? 0) + (route.cacheWriteTokens ?? 0);
+        + (route.cacheReadTokens ?? 0) + (route.cacheWriteTokens ?? 0) + (route.reasoningTokens ?? 0);
       const routeInput = (route.uncachedInputTokens ?? 0) + (route.cacheReadTokens ?? 0) + (route.cacheWriteTokens ?? 0);
       if (Number.isSafeInteger(acc.tokens + routeTokens)) acc.tokens += routeTokens;
       if (Number.isSafeInteger(acc.inputTokens + routeInput)) acc.inputTokens += routeInput;
@@ -132,14 +132,16 @@ function collectSessionCost(key, rootId, rootView, rootCatalog, snapshot, exhaus
       const bands = new Map(existing.bands.map(band => [band.threshold, { ...band }]));
       let overflow = false;
       for (const bucket of BUCKETS) {
-        if (Number.isSafeInteger(existing[bucket] + route[bucket])) existing[bucket] += route[bucket];
+        const val = route[bucket] ?? 0;
+        if (Number.isSafeInteger((existing[bucket] ?? 0) + val)) existing[bucket] = (existing[bucket] ?? 0) + val;
         else overflow = true;
       }
       for (const band of route.bands ?? []) {
         const previous = bands.get(band.threshold);
         if (!previous) bands.set(band.threshold, { ...band });
         else for (const bucket of BUCKETS) {
-          if (Number.isSafeInteger(previous[bucket] + band[bucket])) previous[bucket] += band[bucket];
+          const val = band[bucket] ?? 0;
+          if (Number.isSafeInteger((previous[bucket] ?? 0) + val)) previous[bucket] = (previous[bucket] ?? 0) + val;
           else overflow = true;
         }
       }
@@ -399,7 +401,7 @@ window.__ModuleLoader__.load({
     const dictionaries = {
       en: {
         title: 'Session cost', estimate: 'Estimated cost', unavailable: 'Cost —', known: 'Known estimate', close: 'Close',
-        tokens: 'tokens', input: 'Input', output: 'Output', cacheRead: 'Cache read', cacheWrite: 'Cache write',
+        tokens: 'tokens', input: 'Input', output: 'Output', reasoning: 'Reasoning', cacheRead: 'Cache read', cacheWrite: 'Cache write',
         model: 'Model', cost: 'Estimate, USD', unknownModel: 'Unknown model', unknownProvider: 'Unknown provider', noTariff: 'Tariff unavailable',
         thisSession: 'This session', localSubagents: 'Local subagents',
         externalInfo: 'external subagent(s) (usage reported separately)',
@@ -424,7 +426,7 @@ window.__ModuleLoader__.load({
       },
       ru: {
         title: 'Стоимость сессии', estimate: 'Оценка стоимости', unavailable: 'Стоимость —', known: 'Известная часть', close: 'Закрыть',
-        tokens: 'токенов', input: 'Вход', output: 'Выход', cacheRead: 'Чтение кэша', cacheWrite: 'Запись кэша',
+        tokens: 'токенов', input: 'Вход', output: 'Выход', reasoning: 'Рассуждения', cacheRead: 'Чтение кэша', cacheWrite: 'Запись кэша',
         model: 'Модель', cost: 'Оценка, USD', unknownModel: 'Неизвестная модель', unknownProvider: 'Неизвестный провайдер', noTariff: 'Нет тарифа',
         thisSession: 'Эта сессия', localSubagents: 'Локальные подагенты',
         externalInfo: 'внешн. подагент(ов) (расход учитывается отдельно)',
@@ -449,7 +451,7 @@ window.__ModuleLoader__.load({
       },
       zh: {
         title: '会话费用', estimate: '估算费用', unavailable: '费用 —', known: '已知估算', close: '关闭',
-        tokens: 'tokens', input: '输入', output: '输出', cacheRead: '缓存读取', cacheWrite: '缓存写入',
+        tokens: 'tokens', input: '输入', output: '输出', reasoning: '推理', cacheRead: '缓存读取', cacheWrite: '缓存写入',
         model: '模型', cost: '估算，USD', unknownModel: '未知模型', unknownProvider: '未知提供商', noTariff: '无可用价格',
         thisSession: '当前会话', localSubagents: '本地子代理',
         externalInfo: '个外部子代理（用量单独统计）',
@@ -531,10 +533,90 @@ window.__ModuleLoader__.load({
         || Math.abs((a.bottom ?? 0) - (b.bottom ?? 0)) > 0.5;
     }
 
+    const USD_FORMATTER = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 });
+    const NUMBER_FORMATTERS = new Map();
+    const EMPTY_LIST_SLICE = Object.freeze({ byId: Object.freeze({}), projectionsBySession: Object.freeze({}) });
+
+    function formatNumber(value, locale) {
+      const loc = locale || 'en-US';
+      let fmt = NUMBER_FORMATTERS.get(loc);
+      if (!fmt) {
+        try {
+          fmt = new Intl.NumberFormat(loc);
+        } catch {
+          fmt = new Intl.NumberFormat('en-US');
+        }
+        NUMBER_FORMATTERS.set(loc, fmt);
+      }
+      return fmt.format(value);
+    }
+
+    function selectSessionCostSlice(key, rootId, rootCatalog, rawSnapshot, cacheState) {
+      if (!Array.isArray(rootCatalog) || rootCatalog.length === 0) {
+        cacheState.tuples = null;
+        cacheState.slice = EMPTY_LIST_SLICE;
+        return EMPTY_LIST_SLICE;
+      }
+      const projectionsBySession = rawSnapshot?.projectionsBySession ?? {};
+      const byId = rawSnapshot?.byId ?? {};
+      const seen = new Set([rootId]);
+      const stack = [...rootCatalog];
+      const tuples = [];
+      const sliceProj = {};
+      const sliceById = {};
+      let hasLocal = false;
+
+      while (stack.length > 0) {
+        const child = stack.pop();
+        if (!child || !child.id || seen.has(child.id)) continue;
+        seen.add(child.id);
+        if (child.mode === 'external') continue;
+        hasLocal = true;
+        const loaded = projectionsBySession[child.id];
+        const summary = byId[child.id];
+        const loadedState = loaded?.state;
+        const loadedCost = loaded?.values?.[key];
+        const loadedCatalog = loaded?.values?.subagentCatalog;
+        const sumRunning = summary?.running;
+        const sumFormat = summary?.formatStatus;
+        const sumCost = summary?.projectionValues?.[key];
+        const sumCatalog = summary?.projectionValues?.subagentCatalog;
+
+        const childCatalog = loadedCatalog ?? sumCatalog;
+        if (Array.isArray(childCatalog)) {
+          for (const descendant of childCatalog) stack.push(descendant);
+        }
+
+        tuples.push(child.id, loadedState, loadedCost, loadedCatalog, sumRunning, sumFormat, sumCost, sumCatalog);
+        if (loaded) sliceProj[child.id] = loaded;
+        if (summary) sliceById[child.id] = summary;
+      }
+
+      if (!hasLocal) {
+        cacheState.tuples = null;
+        cacheState.slice = EMPTY_LIST_SLICE;
+        return EMPTY_LIST_SLICE;
+      }
+
+      const prev = cacheState.tuples;
+      if (prev && prev.length === tuples.length) {
+        let same = true;
+        for (let i = 0; i < tuples.length; i++) {
+          if (!Object.is(prev[i], tuples[i])) { same = false; break; }
+        }
+        if (same) return cacheState.slice;
+      }
+
+      const nextSlice = { byId: sliceById, projectionsBySession: sliceProj };
+      cacheState.tuples = tuples;
+      cacheState.slice = nextSlice;
+      return nextSlice;
+    }
+
     function money(value) {
       if (value === null || value === undefined || !Number.isFinite(value)) return '—';
       if (value > 0 && value < 0.0001) return '<$0.0001';
-      return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value);
+      return USD_FORMATTER.format(value);
     }
 
     function formatPercent(ratio) {
@@ -614,9 +696,20 @@ window.__ModuleLoader__.load({
         function CostPill({ useProjection, sessionId, t, sessions }) {
           const view = useProjection(KEY);
           const catalog = useProjection('subagentCatalog');
+          const catalogRef = React.useRef(catalog);
+          catalogRef.current = catalog;
+          const sliceCacheRef = React.useRef({ tuples: null, slice: EMPTY_LIST_SLICE });
+          const getSlice = React.useCallback(
+            () => selectSessionCostSlice(KEY, sessionId, catalogRef.current, sessions.list.getSnapshot(), sliceCacheRef.current),
+            [sessions, sessionId],
+          );
           const snapshot = React.useSyncExternalStore(
-            React.useCallback(listener => sessions.list.subscribe(listener), [sessions]),
-            React.useCallback(() => sessions.list.getSnapshot(), [sessions]),
+            React.useCallback(listener => sessions.list.subscribe(() => {
+              const prev = sliceCacheRef.current.slice;
+              const next = getSlice();
+              if (next !== prev) listener();
+            }), [sessions, getSlice]),
+            getSlice,
           );
           const [loadVersion, bumpLoad] = React.useReducer(version => version + 1, 0);
           const button = React.useRef(null);
@@ -683,8 +776,8 @@ window.__ModuleLoader__.load({
 
           const routes = totals.perRoute;
           const label = formatEstimate(totals.knownUsd, totals.totalUsd, t);
-          const number = (value) => new Intl.NumberFormat(t('numberLocale')).format(value);
-          const tokens = routes.reduce((sum, route) => sum + route.uncachedInputTokens + route.outputTokens + route.cacheReadTokens + route.cacheWriteTokens, 0);
+          const number = (value) => formatNumber(value, t('numberLocale'));
+          const tokens = routes.reduce((sum, route) => sum + route.uncachedInputTokens + route.outputTokens + route.cacheReadTokens + route.cacheWriteTokens + (route.reasoningTokens ?? 0), 0);
           const hitText = formatPercent(totals.cacheHitRatio);
           const tooltipParts = [`${t('estimate')} · ${number(tokens)} ${t('tokens')}`];
           if (hitText && totals.cacheSavingsUsd > 0) {
@@ -799,8 +892,8 @@ window.__ModuleLoader__.load({
           const { totals, view, rect } = pop;
           const routes = totals.perRoute;
           const label = formatEstimate(totals.knownUsd, totals.totalUsd, t);
-          const number = (value) => new Intl.NumberFormat(t('numberLocale')).format(value);
-          const tokens = routes.reduce((sum, route) => sum + route.uncachedInputTokens + route.outputTokens + route.cacheReadTokens + route.cacheWriteTokens, 0);
+          const number = (value) => formatNumber(value, t('numberLocale'));
+          const tokens = routes.reduce((sum, route) => sum + route.uncachedInputTokens + route.outputTokens + route.cacheReadTokens + route.cacheWriteTokens + (route.reasoningTokens ?? 0), 0);
           const totalCacheRead = routes.reduce((sum, route) => sum + route.cacheReadTokens, 0);
           const hitPct = formatPercent(totals.cacheHitRatio);
 
@@ -855,7 +948,11 @@ window.__ModuleLoader__.load({
                 ratePairs.flatMap(([labelKey, field]) => [
                   h('dt', { key: `${field}-l` }, t(labelKey)),
                   h('dd', { key: `${field}-v` }, number(route[field])),
-                ])),
+                ]),
+                (route.reasoningTokens ?? 0) > 0 && [
+                  h('dt', { key: 'reasoningTokens-l' }, t('reasoning')),
+                  h('dd', { key: 'reasoningTokens-v' }, number(route.reasoningTokens)),
+                ]),
               routeHit && h('p', { className: 'yz-sc-note yz-sc-muted' },
                 route.cacheSavingsUsd > 0
                   ? `${t('cacheHit')} ${routeHit} · ${t('cacheSaved')} ≈ ${money(route.cacheSavingsUsd)}`

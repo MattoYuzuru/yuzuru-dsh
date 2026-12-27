@@ -160,8 +160,11 @@ async function activityFixture(inserted = true) {
   }
   const listener = { addEventListener() {}, removeEventListener() {} };
   const context = vm.createContext({ document: listener, window: listener, AbortController, setTimeout, clearTimeout, crypto: { randomUUID: () => 'fixture-id' } });
-  const source = (await readFile(new URL('../ui/module.js', import.meta.url), 'utf8')).replace(/^export /gm, '');
-  vm.runInContext(`${source}\nglobalThis.make = createClientPlugin;`, context, { timeout: 1000 });
+  const sources = [];
+  for (const rel of ['../ui/composer.js', '../ui/settings.js', '../ui/module.js']) {
+    sources.push((await readFile(new URL(rel, import.meta.url), 'utf8')).replace(/^export /gm, ''));
+  }
+  vm.runInContext(`${sources.join('\n')}\nglobalThis.make = createClientPlugin;`, context, { timeout: 1000 });
   const plugin = context.make(() => React, { en: {} }, { VoiceCapture: Capture, toBase64: () => 'synthetic-bytes' });
   const status = { currentProject: { id: 'project-a' }, settings: { providerId: 'whisper-local', language: 'ru' }, engine: { ready: true }, audio: { maxSeconds: 120 } };
   const ctx = { effect(fn) { effects.push(fn()); }, locale: { register: () => () => {} }, pluginNavigation: { openBundle() {} },
@@ -193,7 +196,7 @@ test('activity inserts at fresh cursor when draft changes mid-dictation and neve
 
 test('generated Client contains current authored browser and UI sources', async () => {
   const generated = await readFile(new URL('../client.js', import.meta.url), 'utf8');
-  for (const source of ['runtime/browser.js', 'ui/module.js']) {
+  for (const source of ['runtime/browser.js', 'ui/composer.js', 'ui/settings.js', 'ui/module.js']) {
     const authored = (await readFile(new URL(`../${source}`, import.meta.url), 'utf8')).replace(/^export /gm, '');
     assert.ok(generated.includes(authored), `Stale generated client.js: rebuild after changing ${source}`);
   }

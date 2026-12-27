@@ -5,6 +5,18 @@ import { normalizeWithEntries } from './normalization.js';
 
 const ACTIONS = ['stage', 'review', 'promote', 'undo', 'apply', 'move', 'update', 'remove'];
 
+function deepFreeze(value) {
+  if (!value || typeof value !== 'object') return value;
+  if (Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) deepFreeze(value[i]);
+  } else {
+    for (const key of Object.keys(value)) deepFreeze(value[key]);
+  }
+  return value;
+}
+
 function validateId(id) {
   if (typeof id !== 'string' || !/^[\w:-]{1,128}$/u.test(id)) fail('INVALID_ID', 'Invalid identifier');
   return id;
@@ -140,6 +152,7 @@ export class VocabularyStore {
       this.limits[key] = value;
     }
     this.state = null;
+    this._cachedSnapshot = null;
     this.loading = null;
     this.tail = Promise.resolve();
   }
@@ -148,6 +161,7 @@ export class VocabularyStore {
     if (this.state) return;
     if (!this.loading) this.loading = Promise.resolve().then(() => this.load()).then(value => {
       this.state = value == null ? initialVocabularyState() : validateState(value, this.limits);
+      this._cachedSnapshot = null;
     }).catch(error => { this.loading = null; throw error; });
     await this.loading;
   }
@@ -155,7 +169,10 @@ export class VocabularyStore {
   async snapshot() {
     await this.ready();
     await this.tail;
-    return clone(this.state);
+    if (!this._cachedSnapshot || this._cachedSnapshot.revision !== this.state.revision) {
+      this._cachedSnapshot = deepFreeze(clone(this.state));
+    }
+    return this._cachedSnapshot;
   }
 
   mutate(action, options, apply) {
@@ -201,6 +218,7 @@ export class VocabularyStore {
       // Never expose a partially committed mutation, and never hand an adapter our live state.
       await this.save(clone(next));
       this.state = next;
+      this._cachedSnapshot = null;
       return { state: clone(next), journalId, replayed: false, ...(summary ? { summary } : {}) };
     };
     const result = this.tail.then(operation);
@@ -369,6 +387,7 @@ export class VocabularyStore {
       if (afterBytes < beforeBytes) {
         await this.save(clone(next));
         this.state = next;
+        this._cachedSnapshot = null;
       }
       return { beforeBytes, afterBytes, savedBytes: Math.max(0, beforeBytes - afterBytes), revision: this.state.revision };
     };

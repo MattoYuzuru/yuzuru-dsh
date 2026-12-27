@@ -600,3 +600,59 @@ test('cache hit ratio and per-band cacheSavingsUsd compute accurately with safe 
   assert.equal(noInputRate.cacheSavingsUsd, 0);
   assert.deepEqual(noInputRate.perRoute[0].missingRates, []);
 });
+
+test('bills separate Gemini & Antigravity ACP reasoningTokens without double-counting OpenAI/Codex/DeepSeek outputTokens', () => {
+  // Gemini API: outputTokens (candidates) excludes reasoningTokens (thoughts); totalTokens = input + cacheRead + output + reasoning
+  const gemState = fold([
+    header('google', 'gemini-4-neon'),
+    message({ inputTokens: 700_000, outputTokens: 200_000, cacheReadTokens: 300_000, reasoningTokens: 100_000, totalTokens: 1_300_000 }),
+  ], () => ({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 }));
+  assert.equal(row(gemState, 'google', 'gemini-4-neon').reasoningTokens, 100_000);
+  near(priceUsage(viewUsage(gemState), () => ({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 })).totalUsd, 4.43);
+
+  // Antigravity ACP Gemini without totalTokens: bills thoughtTokens separately
+  const agyGem = fold([
+    header('antigravity', 'gemini-4-neon'),
+    message({ inputTokens: 1_000_000, outputTokens: 100_000, reasoningTokens: 50_000 }),
+  ]);
+  assert.equal(row(agyGem, 'antigravity', 'gemini-4-neon').reasoningTokens, 50_000);
+  near(priceUsage(viewUsage(agyGem), () => ({ input: 2, output: 10, reasoning: 12 })).totalUsd, 2 + 1 + 0.6);
+
+  // Codex / OpenAI: reasoningTokens is already inside outputTokens (totalTokens === input + cacheRead + output) -> NOT double-counted!
+  const codexState = fold([
+    header('codex', 'gpt-6.2-sol'),
+    message({ inputTokens: 600_000, outputTokens: 300_000, cacheReadTokens: 400_000, reasoningTokens: 100_000, totalTokens: 1_300_000 }),
+  ]);
+  assert.equal(row(codexState, 'codex', 'gpt-6.2-sol').reasoningTokens, 0);
+  near(priceUsage(viewUsage(codexState), () => ({ input: 2, output: 10, cacheRead: 0.1 })).totalUsd, 1.2 + 3.0 + 0.04);
+
+  // Antigravity Claude without totalTokens: reasoning already folded in outputTokens -> NOT double-counted
+  const agyClaude = fold([
+    header('antigravity', 'claude-opus-5-5'),
+    message({ inputTokens: 100_000, outputTokens: 50_000, reasoningTokens: 20_000 }),
+  ]);
+  assert.equal(row(agyClaude, 'antigravity', 'claude-opus-5-5').reasoningTokens, 0);
+
+  // Invalid reasoningTokens is quarantined cleanly
+  const badReas = fold([header('google', 'gemini-4-neon'), message({ inputTokens: 10, outputTokens: 5, reasoningTokens: -1 })]);
+  assert.equal(viewUsage(badReas).incomplete, true);
+  assert.equal(viewUsage(badReas).issues.invalidUsageEvents, 1);
+});
+
+test('classifyStream rejects non-string deltas/names and malformed blocks without throwing', () => {
+  const malformedStreams = [
+    [chunk({ type: 'text-delta', text: 123 })],
+    [chunk({ type: 'reasoning-delta', text: { bad: true } })],
+    [chunk({ type: 'tool-call-delta', name: 42 })],
+    [chunk({ type: 'tool-call-delta', argumentsDelta: ['x'] })],
+    [{ type: 'tool-call-chunks', name: { bad: 1 }, args: ['{}'] }],
+    [chunk({ type: 'block-end', block: 'not-an-object' })],
+    [chunk({ type: 'block-end', block: { type: 'text', text: 999 } })],
+  ];
+  for (const stream of malformedStreams) {
+    let state;
+    assert.doesNotThrow(() => { state = fold([header(), attempt(undefined, 1, 1, stream)]); });
+    assert.equal(viewUsage(state).incomplete, true);
+    assert.equal(viewUsage(state).issues.invalidUsageEvents, 1);
+  }
+});

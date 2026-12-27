@@ -18,7 +18,7 @@ Chat keeps its existing microphone. The plugin retries status up to five times w
 
 ## Speech Engines (One Warm Runtime at a Time)
 
-| Model | Speed (M5 Pro) | RAM | Mode |
+| Model | Speed (Apple Silicon) | RAM | Mode |
 |---|---:|---:|---|
 | **Whisper large-v3-turbo** | 36.6× | 2018 MB | carry on |
 | **Whisper large-v3-turbo q5_0** | 41.7× | 956 MB | carry on |
@@ -29,7 +29,7 @@ Chat keeps its existing microphone. The plugin retries status up to five times w
 | **GigaAM Multilingual v2** | 36.3× | 1592 MB | auto |
 | **GigaAM v4** | 98.6× | 1497 MB | MPS |
 
-Source — local report `benchmarks/voice-stt-benchmark.json`. The benchmark covered 17 configurations and 19 recordings totalling 107.8 minutes on Apple M5 Pro. Speed is audio duration divided by inference time, excluding model loading and Super-Edit. No reference transcript was available to measure accuracy.
+Source — local benchmark across 17 configurations and 19 recordings totalling 107.8 minutes on Apple Silicon. Speed is audio duration divided by inference time, excluding model loading and Super-Edit. No reference transcript was available to measure accuracy.
 
 Switching models automatically unloads the previous process before starting the next one. Idle runtimes auto-unload to keep RAM clean.
 

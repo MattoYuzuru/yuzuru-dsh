@@ -491,20 +491,15 @@ if (mode === 'sigterm-stubborn') {
   const missingAuthFile = join(dir, 'nonexistent-codex-auth.json')
   const ctx = createStrictProxyCtx({
     credentials: { async resolve() { return undefined }, async readRecord() { return undefined } },
-    loader: {
-      entries: () => [{
-        options: {
-          id: 'agent-hub',
-          name: '@local/dsh-agent-hub',
-          config: {
-            providers: [
-              { id: 'antigravity', presetId: 'antigravity', driver: 'acp', command: agyScript, enabled: true },
-              { id: 'codex', presetId: 'codex', driver: 'codex', command: codexScript, enabled: true },
-            ],
-          },
-        },
-      }],
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'antigravity', kind: 'acp', presetId: 'antigravity', displayName: 'Google Antigravity', command: agyScript, enabled: true, ready: true, modelCount: 2, supportsSubagent: true },
+        { id: 'codex', kind: 'codex', presetId: 'codex', displayName: 'OpenAI Codex', command: codexScript, enabled: true, ready: true, modelCount: 2, supportsSubagent: true },
+      ],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
     },
+    loader: { entries: () => [] },
     llm: { listProviders: () => [] },
   }, {
     listeners,
@@ -623,11 +618,15 @@ test('E2E #3: Real SWR disk cache persists sanitized non-secret snapshots (0o600
         async resolve(ref) { return refs.has(ref) ? { value: refs.get(ref) } : undefined },
         async readRecord() { return undefined },
       },
+      localAgentHub: {
+        listProviders: () => [{ id: 'antigravity', kind: 'acp', displayName: 'Google Antigravity', command: '/fake/agy', enabled: true, ready: true, modelCount: 2, supportsSubagent: true }],
+        getCatalog: () => ({ updatedAt: 0, providers: {} }),
+        onChange: () => () => {},
+      },
       loader: {
         entries: () => [
           { options: { id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { zai: { apiKeyEnv: 'ZAI_API_KEY' } } } } },
           { options: { id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key', config: { apiKeyEnv: 'DEEPSEEK_API_KEY' } } },
-          { options: { id: 'agent-hub', name: '@local/dsh-agent-hub', config: { providers: [{ id: 'antigravity', presetId: 'antigravity', driver: 'acp', command: '/fake/agy', enabled: true }] } } },
         ],
       },
       llm: { listProviders: () => [] },
@@ -766,9 +765,13 @@ test('E2E #4: Real `@local/dsh-agent-factory` contract integration (ModelCatalog
       async resolve(ref) { return ref === 'OPENROUTER_API_KEY' ? { value: 'or-e2e-key' } : undefined },
       async readRecord() { return undefined },
     },
+    localAgentHub: {
+      listProviders: () => [{ id: 'antigravity', kind: 'acp', displayName: 'Google Antigravity', command: '/fake/agy', enabled: true, ready: true, modelCount: 2, supportsSubagent: true }],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
+    },
     loader: {
       entries: () => [
-        { options: { id: 'agent-hub', name: '@local/dsh-agent-hub', config: { providers: [{ id: 'antigravity', presetId: 'antigravity', driver: 'acp', command: '/fake/agy', enabled: true }] } } },
         { options: { id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { openrouter: { baseURL: 'https://openrouter.ai/api/v1', apiKeyEnv: 'OPENROUTER_API_KEY' } } } } },
       ],
     },
@@ -1005,15 +1008,14 @@ test('E2E #6: Real Schemastery Config schema & DSH subprocess.spawn timeout clas
   let cleanup
   const ctx = createStrictProxyCtx({
     credentials: { async resolve() { return undefined }, async readRecord() { return undefined } },
-    loader: {
-      entries: () => [{
-        options: {
-          id: 'agent-hub',
-          name: '@local/dsh-agent-hub',
-          config: { providers: [{ id: 'antigravity', presetId: 'antigravity', driver: 'acp', command: '/fake/agy', enabled: true }] },
-        },
-      }],
+    localAgentHub: {
+      listProviders: () => [
+        { id: 'antigravity', kind: 'acp', presetId: 'antigravity', displayName: 'Google Antigravity', command: '/fake/agy', enabled: true, ready: true, modelCount: 1, supportsSubagent: true },
+      ],
+      getCatalog: () => ({ updatedAt: 0, providers: {} }),
+      onChange: () => () => {},
     },
+    loader: { entries: () => [] },
     llm: { listProviders: () => [] },
     subprocess: {
       async spawn() {

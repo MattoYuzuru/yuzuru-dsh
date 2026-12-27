@@ -50,8 +50,6 @@ const sailboat = `<svg viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg">
 </svg>`;
 
 export const examples = [
-  widget('cinema','Два билета в «Орбиту»','Тестовый кинотеатр',
-    'Выбери сеанс и два места. Проверь цену и пройди тестовую бронь. Реальных списаний нет.', {template:'cinema'}),
   surface('dashboard','Продажи и таблица','Собственный каталог',
     'Покажи график и точные значения в одной карточке A2UI.', {
       version:'1.0',createSurface:{surfaceId:'dashboard',catalogId:'local.dsh:chat-ui/v1',components:[
@@ -61,7 +59,6 @@ export const examples = [
         }}))
       ]}
     }),
-  json('dataset','Месяцы из набора данных','Локальный набор','Покажи месяцы по идентификатору, без передачи строк модели.','dsh-chart',{dataset:'demo-monthly'}),
   diagram('request-path', 'Маршрут запроса в Harness', 'Блок-схема',
     'Покажи, как запрос проходит от чата до модели и где проверяются разрешения.',
     `flowchart LR

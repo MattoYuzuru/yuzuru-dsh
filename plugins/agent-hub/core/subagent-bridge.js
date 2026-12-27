@@ -11,7 +11,6 @@
  *     dynamic `agent-hub:delegation` system prompt section on `ctx.systemPrompt`.
  */
 
-import { createHash } from 'node:crypto'
 import { getService, normalizeAbortError } from './policy.js'
 
 const NO_START_CAPABILITIES = Object.freeze({
@@ -93,7 +92,15 @@ export class SubagentBridge {
     const disposeSection = systemPrompt.section({
       name: 'agent-hub:delegation',
       order,
-      text: () => buildDelegationPromptText(this.registered, delegation),
+      text: (assemblyCtx) => {
+        const declared = extractDeclaredToolNames(assemblyCtx, this.ctx)
+        if (declared !== null) {
+          const active = this.registered.filter(item => declared.has(item.toolName))
+          if (active.length === 0) return ''
+          return buildDelegationPromptText(active, delegation)
+        }
+        return buildDelegationPromptText(this.registered, delegation)
+      },
     })
     if (typeof disposeSection === 'function') this.promptDisposers.push(disposeSection)
   }
@@ -103,12 +110,12 @@ export class SubagentBridge {
    * Intentionally avoids advertising uncallable DSH `subagent_*` tool names as direct tools,
    * while preserving the user's explicit `delegation.instructions`.
    */
-  externalOrchestratorPreamble(currentProviderId, delegation, hasUi = false) {
+  externalOrchestratorPreamble(currentProviderId, delegation) {
     if (!delegation?.enabled || !delegation.shareWithExternalOrchestrators) return ''
     const others = this.registered.filter(item => item.id !== currentProviderId)
     const preferred = new Set(delegation.additionalAgents ?? [])
     const selected = others.filter(item => preferred.has(item.toolName) || preferred.has(item.id) || item.config.advertiseToOrchestrator)
-    const customInstructions = hasUi ? nativeInstructions(delegation.instructions) : typeof delegation.instructions === 'string' ? delegation.instructions.trim() : ''
+    const customInstructions = typeof delegation.instructions === 'string' ? delegation.instructions.trim() : ''
     if (selected.length === 0 && !customInstructions) return ''
 
     const lines = ['[DeepSeek Harness Agent Hub — workspace context]']
@@ -147,19 +154,33 @@ export class SubagentBridge {
   }
 }
 
-// Intelligent UI already owns its native Host section. Strip only the exact
-// opt-in external suffix from this second, native copy. Never edit stored policy.
-function nativeInstructions(instructions) {
-  if (typeof instructions !== 'string') return ''
-  const text = instructions.trim()
-  const at = text.lastIndexOf('[Intelligent UI · DSH]')
-  if (at < 0 || (at && !text.slice(0, at).endsWith('\n\n'))) return text
-  const hash = createHash('sha256').update(text.slice(at)).digest('hex')
-  return ['a1d8738a65d8ae46d23597da95c1f07484d5d8216f73e0404bcd90d23d1a326f',
-    'd3b6d82faea104d1913e048f394c9bdb98503cddcc9a4241bd233bb35c531843',
-    '3f156d821bbef7313a7d56a883cd1c766e8a05ead40360806857cbb09f511e38',
-    '0428d0915c6dd1eef924b953aace0c79f0605f1a15b373784dfea0b7bd26181b'].includes(hash)
-    ? text.slice(0, at).trim() : text
+function extractDeclaredToolNames(assemblyCtx, ctx) {
+  const declarations = assemblyCtx?.toolStep?.declarations
+  if (declarations !== undefined && declarations !== null) {
+    const names = new Set()
+    const list = Array.isArray(declarations)
+      ? declarations
+      : (typeof declarations[Symbol.iterator] === 'function' ? [...declarations] : [])
+    for (const entry of list) {
+      if (typeof entry === 'string' && entry.trim()) names.add(entry.trim())
+      else if (entry && typeof entry.name === 'string' && entry.name.trim()) names.add(entry.name.trim())
+    }
+    return names
+  }
+  const tools = getService(ctx, 'tools')
+  const agent = assemblyCtx?.agent ?? assemblyCtx?.scope
+  if (agent && typeof tools?.getAll === 'function') {
+    const list = tools.getAll(agent)
+    if (Array.isArray(list) || (list && typeof list[Symbol.iterator] === 'function')) {
+      const names = new Set()
+      for (const entry of list) {
+        if (typeof entry === 'string' && entry.trim()) names.add(entry.trim())
+        else if (entry && typeof entry.name === 'string' && entry.name.trim()) names.add(entry.name.trim())
+      }
+      return names
+    }
+  }
+  return null
 }
 
 export function buildDelegationPromptText(registered, delegation) {
@@ -170,7 +191,7 @@ export function buildDelegationPromptText(registered, delegation) {
     || preferred.has(item.id)
     || item.config.advertiseToOrchestrator,
   )
-  const customInstructions = nativeInstructions(delegation.instructions)
+  const customInstructions = typeof delegation.instructions === 'string' ? delegation.instructions.trim() : ''
   if (advertised.length === 0 && !customInstructions) return ''
 
   const lines = [

@@ -3,6 +3,7 @@ import * as nodeFs from 'node:fs/promises';
 import net from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { CoreError, checkAbort, fail } from '../errors.js';
+import { killProcessGroup, registerChildGuard } from '../process-guard.js';
 import { WhisperEngine, parseWhisperVerboseOutput } from '../whisper-engine.js';
 
 export function allocateLoopbackPort() {
@@ -45,12 +46,14 @@ export class WhisperServerAdapter {
     suppressNst = true,
     noSpeechThold = 0.6,
     entropyThold = 2.4,
-    logprobThold = -1.0
+    logprobThold = -1.0,
+    spawnWatchdog = null
   } = {}) {
     this.id = 'whisper-server';
     this.displayName = 'whisper.cpp Server';
     this.capabilities = Object.freeze({ prompt: true, boost: false, warmServer: true, cleanMode: false, punctuation: true });
     this.spawn = spawn;
+    this.spawnWatchdog = spawnWatchdog;
     this.fs = fs;
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
@@ -73,6 +76,7 @@ export class WhisperServerAdapter {
     this.startedAt = 0;
     this.preparing = null;
     this.fallbackCli = null;
+    this._childCleanup = null;
   }
 
   status() {
@@ -145,7 +149,12 @@ export class WhisperServerAdapter {
 
       let child;
       try {
-        child = this.spawn(serverPath, argv, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        child = this.spawn(serverPath, argv, {
+          shell: false,
+          detached: process.platform !== 'win32',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
       } catch {
         this.state = 'error';
         this.lastError = 'Could not start whisper-server';
@@ -155,6 +164,10 @@ export class WhisperServerAdapter {
       this.port = port;
       this.loadedModelId = model.id;
       this.loadedModelPath = modelPath;
+      this._childCleanup = registerChildGuard(child, {
+        isRealProcess: this.spawn === nodeSpawn,
+        spawnWatchdog: this.spawnWatchdog
+      });
 
       let exited = false;
       let exitCode = null;
@@ -304,6 +317,8 @@ export class WhisperServerAdapter {
 
   async unload() {
     const child = this.proc;
+    const childCleanup = this._childCleanup;
+    this._childCleanup = null;
     this.proc = null;
     this.port = null;
     this.loadedModelId = null;
@@ -311,14 +326,24 @@ export class WhisperServerAdapter {
     this.startedAt = 0;
     this.state = 'cold';
     if (this.fallbackCli) await this.fallbackCli.dispose().catch(() => {});
-    if (!child) return;
+    if (!child) {
+      childCleanup?.();
+      return;
+    }
     await new Promise(resolve => {
       let done = false;
-      const finish = () => { if (!done) { done = true; clearTimeout(killTimer); resolve(); } };
+      const finish = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(killTimer);
+          childCleanup?.();
+          resolve();
+        }
+      };
       child.once('close', finish);
       child.once('exit', finish);
-      const killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish(); }, this.killGraceMs);
-      try { child.kill('SIGTERM'); } catch { finish(); }
+      const killTimer = setTimeout(() => { killProcessGroup(child, 'SIGKILL'); finish(); }, this.killGraceMs);
+      if (!killProcessGroup(child, 'SIGTERM')) finish();
     });
   }
 }

@@ -2,7 +2,7 @@
  * Browser half of `@local/dsh-session-notify`.
  *
  * Responsibilities are deliberately separate:
- *  - subscribe to the Host completion feed (SSE from durable turn/end events);
+ *  - subscribe to the Host completion feed (DSH Gateway Remote stream from durable turn/end events);
  *  - show/retain browser notifications, sounds, and attention prompts;
  *  - register user-facing rows in Settings -> General -> Notifications;
  *  - register advanced controls in the bundle's own Plugins page;
@@ -233,6 +233,7 @@ window.__ModuleLoader__.load({
     const PKG_NAME = '@local/dsh-session-notify';
     const ENTRY_ID = 'session-notify';
     const NS = 'session-notify';
+    const STYLE_ID = 'dsh-session-notify-styles';
     const ROUTES = Object.freeze({
       sounds: '/api/session-notify/sounds',
       play: '/api/session-notify/play',
@@ -245,6 +246,35 @@ window.__ModuleLoader__.load({
     const MAX_ACTIVE_NOTIFICATIONS = 50;
     const SOUND_COOLDOWN_MS = 800;
     const SOUND_TIMEOUT_MS = 2500;
+    const MAX_CATALOG_RETRIES = 5;
+    const CATALOG_RETRY_BASE_MS = 2000;
+    const CATALOG_RETRY_MAX_MS = 60000;
+
+    const FALLBACK_CATALOG = Object.freeze({
+      defaultSound: 'builtin:neon-bell',
+      defaults: Object.freeze({
+        notify: true,
+        sound: 'builtin:neon-bell',
+        attentionSound: 'inherit',
+        errorSound: 'inherit',
+        volume: 0.5,
+        attention: true,
+        onlyWhenAway: true,
+        showWorkspace: true,
+        showPreview: true,
+        showDuration: true,
+      }),
+      sounds: Object.freeze([
+        { id: 'builtin:neon-bell', label: 'Neon Bell', labelRu: 'Неоновый колокол', url: '/api/session-notify/sounds/neon-bell.mp3' },
+        { id: 'builtin:cracked-bell', label: 'Cracked Bell', labelRu: 'Надтреснутый колокол', url: '/api/session-notify/sounds/cracked-bell.mp3' },
+        { id: 'builtin:pocket-bell', label: 'Pocket Bell', labelRu: 'Карманный колокол', url: '/api/session-notify/sounds/pocket-bell.mp3' },
+        { id: 'builtin:dusty-bell-drop', label: 'Dusty Bell Drop', labelRu: 'Пыльный звон', url: '/api/session-notify/sounds/dusty-bell-drop.mp3' },
+        { id: 'builtin:velvet-cowbell', label: 'Velvet Cowbell', labelRu: 'Бархатный ковбелл', url: '/api/session-notify/sounds/velvet-cowbell.mp3' },
+        { id: 'builtin:purple-stroll', label: 'Purple Stroll', labelRu: 'Фиолетовая прогулка', url: '/api/session-notify/sounds/purple-stroll.mp3' },
+        { id: 'builtin:dusty-tag', label: 'Dusty Tag', labelRu: 'Пыльный тег', url: '/api/session-notify/sounds/dusty-tag.mp3' },
+        { id: 'builtin:cloud-cowbell', label: 'Cloud Cowbell', labelRu: 'Облачный ковбелл', url: '/api/session-notify/sounds/cloud-cowbell.mp3' },
+      ]),
+    });
 
     const en = {
       'notify.doneShort': 'Done',
@@ -588,16 +618,6 @@ window.__ModuleLoader__.load({
       } catch { /* already disposed */ }
     }
 
-    function parseSseBlock(block) {
-      const lines = String(block ?? '').split('\n');
-      const data = [];
-      for (const line of lines) {
-        if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-      }
-      if (data.length === 0) return null;
-      try { return JSON.parse(data.join('\n')); } catch { return null; }
-    }
-
     return {
       inject: ['locale', 'sessions', 'configForms', 'remote'],
       internals: {
@@ -612,8 +632,8 @@ window.__ModuleLoader__.load({
         isWatching,
         extractAttentionDetail,
         pendingInteractionKey,
-        parseSseBlock,
         EVENT_PRIORITY,
+        MAX_CATALOG_RETRIES,
         dictionaries: { en, ru },
       },
       apply(ctx) {
@@ -642,6 +662,11 @@ window.__ModuleLoader__.load({
         let stopRemoteStream = null;
         let lastSoundAt = 0;
         let lastSoundPriority = 0;
+        let catalogRetries = 0;
+        let catalogRetryTimer = null;
+        let activeAudio = null;
+        let activeAudioCleanup = null;
+        let styleRefCount = 0;
 
         const listeners = new Set();
         const timers = new Set();
@@ -712,6 +737,37 @@ window.__ModuleLoader__.load({
           return loc === undefined;
         }
 
+        function removeStyleElement() {
+          styleRefCount = 0;
+          const current = doc?.getElementById?.(STYLE_ID);
+          if (current && current.getAttribute?.('data-plugin') === PKG_NAME) {
+            current.remove?.();
+          }
+        }
+
+        function acquireStyles() {
+          if (!doc?.getElementById || !doc?.createElement || !doc?.head) return () => {};
+          let el = doc.getElementById(STYLE_ID);
+          if (!el) {
+            el = doc.createElement('style');
+            el.id = STYLE_ID;
+            el.setAttribute?.('data-plugin', PKG_NAME);
+            el.textContent = CSS;
+            doc.head.appendChild(el);
+          } else if (el.textContent !== CSS) {
+            el.textContent = CSS;
+          }
+          styleRefCount += 1;
+          let released = false;
+          return () => {
+            if (released) return;
+            released = true;
+            styleRefCount = Math.max(0, styleRefCount - 1);
+            if (styleRefCount === 0) removeStyleElement();
+          };
+        }
+
+        ctx.effect(() => acquireStyles(), 'session-notify: styles');
         ctx.effect(() => ctx.locale.register(NS, { en, ru }), 'session-notify: locale');
         if (typeof ctx.locale?.subscribe === 'function') {
           offs.push(ctx.locale.subscribe(() => { if (!disposed) bump(); }));
@@ -720,7 +776,7 @@ window.__ModuleLoader__.load({
         // ---------- form + catalog (single source of defaults and sounds) ----------
         function syncConfig() {
           currentFormSnapshot = form?.getSnapshot?.() ?? currentFormSnapshot;
-          config = rawConfig !== null && catalog !== null ? normalizeConfig(rawConfig, catalog) : null;
+          config = rawConfig !== null ? normalizeConfig(rawConfig, catalog ?? FALLBACK_CATALOG) : null;
           bump();
         }
 
@@ -746,6 +802,9 @@ window.__ModuleLoader__.load({
         }
 
         async function loadCatalog() {
+          if (disposed) return;
+          cancelTimer(catalogRetryTimer);
+          catalogRetryTimer = null;
           try {
             if (typeof env.fetch !== 'function') throw new Error('fetch unavailable');
             const res = await env.fetch(ROUTES.sounds, { cache: 'no-store', credentials: 'same-origin' });
@@ -755,13 +814,22 @@ window.__ModuleLoader__.load({
             if (!data || !Array.isArray(data.sounds)) throw new Error('invalid catalog');
             catalog = data;
             catalogError = false;
+            catalogRetries = 0;
             syncConfig();
             maybeStartEventStream();
           } catch {
             if (disposed) return;
             catalogError = true;
-            bump();
-            later(() => { void loadCatalog(); }, 5000);
+            syncConfig();
+            maybeStartEventStream();
+            if (catalogRetries < MAX_CATALOG_RETRIES) {
+              catalogRetries += 1;
+              const delayMs = Math.min(CATALOG_RETRY_MAX_MS, CATALOG_RETRY_BASE_MS * (2 ** (catalogRetries - 1)));
+              catalogRetryTimer = later(() => {
+                catalogRetryTimer = null;
+                void loadCatalog();
+              }, delayMs);
+            }
           }
         }
 
@@ -879,26 +947,130 @@ window.__ModuleLoader__.load({
           return true;
         }
 
+        function stopActiveAudio() {
+          const prevCleanup = activeAudioCleanup;
+          activeAudioCleanup = null;
+          const prevAudio = activeAudio;
+          activeAudio = null;
+          if (prevCleanup) {
+            try { prevCleanup(); } catch { /* ignore */ }
+          }
+          if (prevAudio) {
+            try { prevAudio.pause?.(); } catch { /* ignore */ }
+            try { prevAudio.currentTime = 0; } catch { /* ignore */ }
+            try { prevAudio.src = ''; } catch { /* ignore */ }
+          }
+        }
+
+        function soundUrlForId(soundId) {
+          const activeCatalog = catalog ?? FALLBACK_CATALOG;
+          const entry = activeCatalog?.sounds?.find((s) => s.id === soundId);
+          if (typeof entry?.url === 'string' && entry.url) return entry.url;
+          if (typeof soundId === 'string' && soundId.startsWith('builtin:')) {
+            return `${ROUTES.sounds}/${soundId.slice('builtin:'.length)}.mp3`;
+          }
+          return null;
+        }
+
+        async function playWebAudio(soundId, volume, { waitForExit = false } = {}) {
+          if (disposed) return { played: false, reason: 'disposed' };
+          const AudioCtor = env.Audio;
+          if (typeof AudioCtor !== 'function') return { played: false, reason: 'audio-unavailable' };
+          const url = soundUrlForId(soundId);
+          if (!url) return { played: false, reason: 'not-found' };
+          const vol = clampVolume(volume, 0.5);
+          if (vol <= 0) return { played: false, reason: 'muted' };
+
+          stopActiveAudio();
+          let audio;
+          try {
+            audio = new AudioCtor(url);
+            audio.volume = vol;
+          } catch {
+            return { played: false, reason: 'audio-failed' };
+          }
+          activeAudio = audio;
+
+          return new Promise((resolvePlay) => {
+            let settled = false;
+            let timer = null;
+            const cleanup = () => {
+              cancelTimer(timer);
+              timer = null;
+              try { audio.removeEventListener?.('ended', onEnded); } catch { /* ignore */ }
+              try { audio.removeEventListener?.('error', onError); } catch { /* ignore */ }
+              try { audio.onended = null; } catch { /* ignore */ }
+              try { audio.onerror = null; } catch { /* ignore */ }
+              if (activeAudio === audio) activeAudio = null;
+              if (activeAudioCleanup === cleanup) activeAudioCleanup = null;
+            };
+            const resolveOnly = (outcome) => {
+              if (settled) return;
+              settled = true;
+              resolvePlay(outcome);
+            };
+            const finish = (outcome) => {
+              cleanup();
+              resolveOnly(outcome);
+            };
+            const onEnded = () => finish({ played: true, soundId, transport: 'web-audio' });
+            const onError = () => finish({ played: false, soundId, reason: 'playback-failed' });
+            activeAudioCleanup = () => finish({ played: false, soundId, reason: 'preempted' });
+            try { audio.addEventListener?.('ended', onEnded, { once: true }); } catch { /* ignore */ }
+            try { audio.addEventListener?.('error', onError, { once: true }); } catch { /* ignore */ }
+            try { audio.onended = onEnded; } catch { /* ignore */ }
+            try { audio.onerror = onError; } catch { /* ignore */ }
+
+            if (waitForExit) {
+              timer = later(() => finish({ played: false, soundId, reason: 'timeout' }), 15000);
+            }
+
+            try {
+              const p = audio.play?.();
+              if (p && typeof p.then === 'function') {
+                p.then(() => {
+                  if (!waitForExit) resolveOnly({ played: true, soundId, transport: 'web-audio' });
+                }).catch(() => finish({ played: false, soundId, reason: 'playback-failed' }));
+              } else if (!waitForExit) {
+                resolveOnly({ played: true, soundId, transport: 'web-audio' });
+              }
+            } catch {
+              finish({ played: false, soundId, reason: 'playback-failed' });
+            }
+          });
+        }
+
         async function playBuiltinSound(soundId, volume, kind, { waitForExit = false } = {}) {
           if (!shouldPlaySound(kind)) return { played: false, reason: 'cooldown' };
+          const vol = clampVolume(volume, 0.5);
+          if (vol <= 0) return { played: false, reason: 'muted' };
+          if (!isDesktopApp()) {
+            return playWebAudio(soundId, vol, { waitForExit });
+          }
           const controller = typeof env.AbortController === 'function' ? new env.AbortController() : null;
           const timeoutMs = waitForExit ? 15000 : SOUND_TIMEOUT_MS;
           const timer = controller ? later(() => controller.abort(), timeoutMs) : null;
+          let hostResult = null;
           try {
             const res = await env.fetch(ROUTES.play, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               credentials: 'same-origin',
-              body: JSON.stringify(waitForExit ? { soundId, volume, waitForExit: true } : { soundId, volume }),
+              body: JSON.stringify(waitForExit ? { soundId, volume: vol, waitForExit: true } : { soundId, volume: vol }),
               signal: controller?.signal,
             });
-            if (!res.ok) return { played: false, reason: `HTTP ${res.status}` };
-            return await res.json();
+            hostResult = res.ok ? await res.json() : { played: false, reason: `HTTP ${res.status}` };
           } catch {
-            return { played: false, reason: 'request-failed' };
+            hostResult = { played: false, reason: 'request-failed' };
           } finally {
             cancelTimer(timer);
           }
+          if (hostResult?.played === true) return hostResult;
+          if (['unsupported-platform', 'spawn-failed', 'request-failed'].includes(hostResult?.reason)
+              && typeof env.Audio === 'function') {
+            return playWebAudio(soundId, vol, { waitForExit });
+          }
+          return hostResult ?? { played: false, reason: 'playback-failed' };
         }
 
         async function fire(kind, sessionId, extras = {}) {
@@ -1132,7 +1304,7 @@ window.__ModuleLoader__.load({
             if (allowInherit) out.push({ id: 'inherit', label: soundLabel('inherit', isRuLocale()) });
             if (allowSystem) out.push({ id: 'system', label: soundLabel('system', isRuLocale()) });
             out.push({ id: 'off', label: soundLabel('off', isRuLocale()) });
-            for (const sound of catalog?.sounds ?? []) {
+            for (const sound of (catalog ?? FALLBACK_CATALOG).sounds ?? []) {
               out.push({ id: sound.id, label: isRuLocale() && sound.labelRu ? sound.labelRu : sound.label });
             }
             return out;
@@ -1191,10 +1363,11 @@ window.__ModuleLoader__.load({
 
           function GeneralSettings() {
             useLive();
+            useEffect(() => acquireStyles(), []);
             const [testStatus, setTestStatus] = useState('');
             const [writeError, setWriteError] = useState('');
             const cfg = config;
-            const ready = cfg !== null && catalog !== null;
+            const ready = cfg !== null;
 
             const save = useCallback(async (field, value) => {
               setWriteError('');
@@ -1204,9 +1377,8 @@ window.__ModuleLoader__.load({
 
             if (!ready) {
               const unavailable = currentFormSnapshot?.status === 'unavailable';
-              const message = catalogError ? t('ui.loadFailed') : unavailable ? t('ui.unavailable') : t('ui.loading');
+              const message = unavailable ? t('ui.unavailable') : t('ui.loading');
               return h('div', { className: 'sn-settings' },
-                h('style', null, CSS),
                 h('div', { className: 'sn-row', role: 'status' },
                   h('div', { className: 'sn-row-text' },
                     h('div', { className: 'sn-row-title' }, message),
@@ -1239,7 +1411,7 @@ window.__ModuleLoader__.load({
             };
 
             return h('div', { className: 'sn-settings' },
-              h('style', null, CSS),
+              catalogError ? h('div', { className: 'sn-row-error', role: 'alert' }, t('ui.loadFailed')) : null,
               writeError ? h('div', { className: 'sn-row-error', role: 'alert' }, writeError) : null,
               h(Row, {
                 title: t('ui.notify'),
@@ -1312,34 +1484,33 @@ window.__ModuleLoader__.load({
 
           function AdvancedSettingsPage() {
             useLive();
+            useEffect(() => acquireStyles(), []);
             const [writeError, setWriteError] = useState('');
             const activeSnapshot = currentFormSnapshot;
-            const [volumeDraft, setVolumeDraft] = useState(() => normalizeConfig(activeSnapshot?.value ?? {}, catalog).volume);
+            const activeCatalog = catalog ?? FALLBACK_CATALOG;
+            const [volumeDraft, setVolumeDraft] = useState(() => normalizeConfig(activeSnapshot?.value ?? {}, activeCatalog).volume);
             const volumeDraftRef = useRef(volumeDraft);
             const volumeDirtyRef = useRef(false);
             const volumeEditRef = useRef(0);
             const syncedVolume = activeSnapshot?.value?.volume;
             useEffect(() => {
-              if (!volumeDirtyRef.current && catalog && activeSnapshot?.status === 'ready') {
-                const next = normalizeConfig(activeSnapshot.value, catalog).volume;
+              if (!volumeDirtyRef.current && activeSnapshot?.status === 'ready') {
+                const next = normalizeConfig(activeSnapshot.value, activeCatalog).volume;
                 volumeDraftRef.current = next;
                 setVolumeDraft(next);
               }
             }, [syncedVolume, catalog]);
 
-            if (!activeSnapshot || activeSnapshot.status !== 'ready' || catalog === null) {
-              const message = catalogError
-                ? t('ui.loadFailed')
-                : activeSnapshot?.status === 'unavailable' ? t('ui.unavailable') : t('ui.loading');
+            if (!activeSnapshot || activeSnapshot.status !== 'ready') {
+              const message = activeSnapshot?.status === 'unavailable' ? t('ui.unavailable') : t('ui.loading');
               return h('div', { className: 'sn-advanced' },
-                h('style', null, CSS),
                 h('div', { className: 'sn-advanced-head' },
                   h('div', { className: 'sn-advanced-title' }, message),
                 ),
               );
             }
 
-            const cfg = normalizeConfig(activeSnapshot.value, catalog);
+            const cfg = normalizeConfig(activeSnapshot.value, activeCatalog);
             const writable = activeSnapshot.writable === true;
             const mutate = async (field, value) => {
               setWriteError('');
@@ -1382,10 +1553,10 @@ window.__ModuleLoader__.load({
             const roleOptions = soundOptions({ allowSystem: true, allowInherit: true });
 
             return h('div', { className: 'sn-advanced' },
-              h('style', null, CSS),
               h('div', { className: 'sn-advanced-head' },
                 h('div', { className: 'sn-advanced-title' }, t('ui.advancedSounds')),
                 h('div', { className: 'sn-advanced-intro' }, t('ui.advancedIntro')),
+                catalogError ? h('div', { className: 'sn-row-error', role: 'alert' }, t('ui.loadFailed')) : null,
                 writeError ? h('div', { className: 'sn-row-error', role: 'alert' }, writeError) : null,
               ),
               h(Row, {
@@ -1536,9 +1707,7 @@ window.__ModuleLoader__.load({
             navigateToSession(sessionId, uiWorkspace);
           }
           return () => {
-            // Keep the service reference for click handlers of already-visible
-            // banners during HMR; the workspace service itself outlives us.
-            if (!disposed && activeUiWorkspace === uiWorkspace) activeUiWorkspace = null;
+            if (activeUiWorkspace === uiWorkspace) activeUiWorkspace = null;
           };
         });
 
@@ -1553,14 +1722,19 @@ window.__ModuleLoader__.load({
           offs.length = 0;
           for (const timer of timers) clearTimeout(timer);
           timers.clear();
+          catalogRetryTimer = null;
           if (stopRemoteStream !== null) {
             const stop = stopRemoteStream;
             stopRemoteStream = null;
             invokeDisposer(stop);
           }
-          // Keep visible Notification handlers alive across plugin HMR so a
-          // banner shown just before reload can still navigate when clicked.
+          stopActiveAudio();
+          removeStyleElement();
+          for (const note of [...activeNotes]) {
+            try { note?.close?.(); } catch { /* already closed */ }
+          }
           activeNotes.clear();
+          activeUiWorkspace = null;
           listeners.clear();
           pendingNavigationId = null;
           pendingSeen = new Map();

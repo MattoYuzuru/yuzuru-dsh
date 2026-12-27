@@ -100,18 +100,83 @@ function normalizeActivationPolicy(input) {
       blockShell: false,
       blockExternal: false,
       denyLocalInstall: false,
+      toolProfile: null,
+      mode: null,
     };
   }
   const p = input && typeof input === 'object' ? input : {};
   const rawServers = Array.isArray(p.servers) || p.servers instanceof Set
     ? (p.servers instanceof Set ? [...p.servers] : p.servers)
     : [];
+  const toolProfile = typeof p.toolProfile === 'string' && p.toolProfile.trim() ? p.toolProfile.trim() : null;
+  const mode = p.mode === 'read-only' || p.mode === 'read-write'
+    ? p.mode
+    : (toolProfile === 'read-only' ? 'read-only' : null);
   return {
     servers: new Set(rawServers.map(s => String(s ?? '').toLowerCase()).filter(Boolean)),
     blockMcp: p.blockMcp === true,
     blockShell: p.blockShell === true,
     blockExternal: p.blockExternal === true,
     denyLocalInstall: p.denyLocalInstall === true,
+    toolProfile,
+    mode,
+  };
+}
+
+const DEFAULT_ROUTER_NAMES = new Set([
+  'mcp',
+  'mcp-router',
+  'mcp_router',
+  'dsh-mcp-router',
+  'local-mcp-router',
+  'local_mcp_router',
+]);
+const ROUTER_META_TOOLS = new Set(['catalog', 'search_tools', 'call', 'call_tool']);
+
+export function isMcpRouterMetaTool(toolName, routerServerName = null) {
+  const name = String(toolName ?? '').trim().toLowerCase();
+  if (!name) return false;
+  if (ROUTER_META_TOOLS.has(name)) return true;
+  const targetRouter = typeof routerServerName === 'string' && routerServerName.trim()
+    ? routerServerName.trim().toLowerCase()
+    : null;
+  const dbl = /^mcp__([a-z0-9][a-z0-9._-]*?)__(.+)$/i.exec(name);
+  if (dbl) {
+    const srv = dbl[1];
+    const tool = dbl[2];
+    if (targetRouter) return srv === targetRouter;
+    return DEFAULT_ROUTER_NAMES.has(srv) && ROUTER_META_TOOLS.has(tool);
+  }
+  const single = /^mcp_([^_]+)_(.+)$/i.exec(name);
+  if (single) {
+    const srv = single[1];
+    const tool = single[2];
+    if (targetRouter) return srv === targetRouter;
+    return DEFAULT_ROUTER_NAMES.has(srv) && ROUTER_META_TOOLS.has(tool);
+  }
+  return false;
+}
+
+export function toLocalMcpScopePolicy(activationPolicy = null, { toolProfile = null, mode = null } = {}) {
+  const norm = activationPolicy ? normalizeActivationPolicy(activationPolicy) : null;
+  const effectiveToolProfile = toolProfile ?? norm?.toolProfile ?? null;
+  const effectiveMode = norm?.mode ?? mode ?? null;
+  if (effectiveToolProfile === 'read-only' || norm?.mode === 'read-only') {
+    return { allowServers: [], denyServers: [], mode: 'read-only' };
+  }
+  if (!norm) {
+    if (effectiveMode === 'scoped-research' || effectiveMode === 'allow') {
+      return { allowServers: [], denyServers: [], mode: 'read-only' };
+    }
+    return { allowServers: [], denyServers: [], mode: 'read-only' };
+  }
+  if (norm.blockMcp) {
+    return { allowServers: [], denyServers: [], mode: 'read-only' };
+  }
+  return {
+    allowServers: [...norm.servers],
+    denyServers: [],
+    mode: 'read-write',
   };
 }
 
@@ -154,7 +219,7 @@ export function deriveActivationPolicy({ mcpServers = [], permissions = null } =
  * can warn when a mentioned connector is not active. Never pass its return value to
  * `withResearchToolScope` — tool grants must be an explicit user-approved allowlist.
  */
-export function inferRelevantMcpServers(text = '', knownToolNames = null) {
+export function inferRelevantMcpServers(text = '', knownToolNames = null, configuredServers = null) {
   const raw = String(text ?? '');
   if (!raw.trim()) return [];
   const matched = new Set();
@@ -180,6 +245,27 @@ export function inferRelevantMcpServers(text = '', knownToolNames = null) {
     }
   }
 
+  // Dynamically match configured mcp-router servers (from `localMcpScope.listConfiguredServers()`)
+  if (Array.isArray(configuredServers)) {
+    for (const srv of configuredServers) {
+      if (!srv || srv.enabled === false) continue;
+      const id = String(srv.id ?? '').trim().toLowerCase();
+      if (id && id.length >= 3 && hasWordMatch(raw, id)) {
+        matched.add(id);
+        continue;
+      }
+      if (Array.isArray(srv.tags)) {
+        for (const tag of srv.tags) {
+          const cleanTag = String(tag ?? '').trim().toLowerCase();
+          if (cleanTag.length >= 3 && hasWordMatch(raw, cleanTag) && id) {
+            matched.add(id);
+            break;
+          }
+        }
+      }
+    }
+  }
+
   return [...matched];
 }
 
@@ -187,12 +273,22 @@ export function inferRelevantMcpServers(text = '', knownToolNames = null) {
  * Resolve the scoped tool allowlist for `mode: 'scoped-research'` from the explicit
  * per-activation policy (MCP grants + shell/drafts guards).
  */
-export function buildScopedResearchAllowList({ knownNames, baseAllow = [], deny = [] } = {}) {
+export function buildScopedResearchAllowList({
+  knownNames,
+  baseAllow = [],
+  deny = [],
+  localMcpScope = null,
+  policy: explicitPolicy = null,
+} = {}) {
   const known = knownNames instanceof Set ? [...knownNames] : (Array.isArray(knownNames) ? knownNames : []);
   const denySet = new Set(['run_code', ...(Array.isArray(deny) ? deny : [])]);
   const baseSet = new Set(Array.isArray(baseAllow) ? baseAllow : []);
-  const policy = activationPolicies.getStore();
+  const policy = explicitPolicy ? normalizeActivationPolicy(explicitPolicy) : activationPolicies.getStore();
   const allowedServers = policy?.servers ?? new Set();
+  const routerServerName = typeof localMcpScope?.routerServerName === 'string' && localMcpScope.routerServerName.trim()
+    ? localMcpScope.routerServerName.trim().toLowerCase()
+    : null;
+  const admitRouterMetaTools = Boolean(localMcpScope && !policy?.blockMcp && allowedServers.size > 0);
 
   const out = [];
   for (const rawName of known) {
@@ -205,6 +301,10 @@ export function buildScopedResearchAllowList({ knownNames, baseAllow = [], deny 
       continue;
     }
     if (policy?.blockMcp) continue;
+    if (admitRouterMetaTools && isMcpRouterMetaTool(toolName, routerServerName)) {
+      out.push(toolName);
+      continue;
+    }
     const serverNames = extractMcpServerNames(toolName);
     if (serverNames.some(s => allowedServers.has(s))) {
       out.push(toolName);

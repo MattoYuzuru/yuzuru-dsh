@@ -18,6 +18,15 @@ import { join } from 'node:path'
 import { buildClaudeCodeCatalog, buildStaticCatalog, catalogSignature, toModelInfo, toResolvedModelInfo } from './catalog.js'
 import { StreamBlockWriter } from './stream-blocks.js'
 import {
+  EXIT_DRAIN_MS,
+  MAX_STDOUT_BYTES,
+  closeSubprocessHandle,
+  collectBoundedStream,
+  pumpBoundedStdio,
+  readCollectedStderr,
+  writeStdinAndEnd,
+} from './stdio-transport.js'
+import {
   bindAbortListener,
   combineSignals,
   extractDisposedSessionId,
@@ -25,6 +34,7 @@ import {
   limitSubagentDiagnostic,
   resolveSessionCwd,
   resolveSessionPolicy,
+  waitWithSignal,
 } from './policy.js'
 import {
   continuationContext,
@@ -134,6 +144,8 @@ export class ClaudeCodeDriver {
     this.remoteSessions = new Map()
     /** Bounded LRU map: Harness sessionId -> last committed input ID and UI guidance. */
     this.sessionTurns = new Map()
+    /** Per-session turn serialization queues (`sessionId -> Promise`). */
+    this.sessionTurnQueues = new Map()
     this.activeHandles = new Set()
     this.activeStreams = new Set()
     this.activeSubagents = new Set()
@@ -177,6 +189,41 @@ export class ClaudeCodeDriver {
 
   hasActiveWork() {
     return this.activeStreams.size > 0 || this.activeSubagents.size > 0
+  }
+
+  /** Serialize concurrent turns on the same `sessionId`. */
+  async acquireTurn(sessionId, signal) {
+    if (!sessionId) return () => {}
+    while (this.sessionTurnQueues.has(sessionId)) {
+      if (this.disposed) {
+        throw Object.assign(new Error(`${this.config.id}: driver disposed`), { code: 'TRANSPORT' })
+      }
+      if (signal?.aborted) {
+        const err = new Error(`${this.config.id}: request aborted while waiting for prior turn`)
+        err.name = 'AbortError'
+        throw err
+      }
+      await waitWithSignal(
+        this.sessionTurnQueues.get(sessionId),
+        signal,
+        `${this.config.id}: request aborted while waiting for prior turn`,
+      )
+    }
+    if (this.disposed) {
+      throw Object.assign(new Error(`${this.config.id}: driver disposed`), { code: 'TRANSPORT' })
+    }
+    let releaseResolve
+    const current = new Promise((resolve) => { releaseResolve = resolve })
+    this.sessionTurnQueues.set(sessionId, current)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      if (this.sessionTurnQueues.get(sessionId) === current) {
+        this.sessionTurnQueues.delete(sessionId)
+      }
+      releaseResolve?.()
+    }
   }
 
   hasLiveSessions() {
@@ -285,12 +332,12 @@ export class ClaudeCodeDriver {
 
         const rawModels = await new Promise((resolve) => {
           let settled = false
-          let buffer = ''
-          const decoder = new TextDecoder()
+          let pump
           const finish = (models) => {
             if (settled) return
             settled = true
             clearTimeout(timer)
+            pump?.stop()
             resolve(models)
           }
 
@@ -310,21 +357,17 @@ export class ClaudeCodeDriver {
             return false
           }
 
-          handle.stdout.on('data', (chunk) => {
-            if (settled) return
-            buffer += decoder.decode(chunk, { stream: true })
-            let idx
-            while ((idx = buffer.indexOf('\n')) >= 0) {
-              const line = buffer.slice(0, idx).trim()
-              buffer = buffer.slice(idx + 1)
-              if (processLine(line)) return
-            }
+          pump = pumpBoundedStdio(handle, {
+            maxBytes: MAX_STDOUT_BYTES,
+            drainMs: EXIT_DRAIN_MS,
+            mode: 'lines',
+            trimLines: true,
+            onLine: (line) => {
+              if (!settled) processLine(line)
+            },
+            onOverflow: () => finish(null),
+            onExit: () => finish(null),
           })
-          handle.stdout.on('end', () => {
-            if (!settled && buffer.trim()) processLine(buffer.trim())
-            finish(null)
-          })
-          handle.stdout.on('error', () => finish(null))
 
           try {
             handle.stdin?.write?.(`${JSON.stringify({
@@ -354,9 +397,7 @@ export class ClaudeCodeDriver {
         detach()
         if (handle) {
           this.activeHandles.delete(handle)
-          try { handle.stdin?.end?.() } catch {}
-          try { handle.terminate?.() } catch {}
-          await handle.waitForExit?.(AbortSignal.timeout(1_500)).catch(() => false)
+          await closeSubprocessHandle(handle, 1_500)
         }
       }
     })().finally(() => {
@@ -394,7 +435,7 @@ export class ClaudeCodeDriver {
         try { handle?.terminate?.() } catch {}
       })
       const [stdout, outcome] = await Promise.all([
-        collectStream(handle.stdout),
+        collectBoundedStream(handle.stdout, { handle }),
         handle.done,
       ])
       if (reqSignal?.aborted) {
@@ -549,17 +590,11 @@ export class ClaudeCodeDriver {
       })
 
       // Write prompt over stdin (never argv -> eliminates ps aux leak, E2BIG, and flag injection).
-      if (handle.stdin) {
-        try {
-          handle.stdin.write(stdinInput.payload)
-          handle.stdin.end()
-        } catch {}
-      }
+      writeStdinAndEnd(handle, stdinInput.payload)
 
-      let buffer = ''
-      const decoder = new TextDecoder()
       let finalResult
       let usage
+      let overflowError
       const parserState = createClaudeStreamState()
 
       const handleLine = (line) => {
@@ -582,28 +617,22 @@ export class ClaudeCodeDriver {
         if (ev.result) finalResult = ev.result
       }
 
+      const pump = pumpBoundedStdio(handle, {
+        maxBytes: MAX_STDOUT_BYTES,
+        drainMs: EXIT_DRAIN_MS,
+        mode: 'lines',
+        trimLines: true,
+        onLine: handleLine,
+        onOverflow: (err) => { overflowError = err },
+      })
+
       try {
-        await new Promise((resolve) => {
-          handle.stdout.on('data', (chunk) => {
-            buffer += decoder.decode(chunk, { stream: true })
-            let idx
-            while ((idx = buffer.indexOf('\n')) >= 0) {
-              const line = buffer.slice(0, idx).trim()
-              buffer = buffer.slice(idx + 1)
-              handleLine(line)
-            }
-          })
-          handle.stdout.on('end', () => {
-            const tail = `${buffer}${decoder.decode()}`.trim()
-            buffer = ''
-            if (tail) handleLine(tail)
-            resolve()
-          })
-          handle.stdout.on('error', resolve)
-        })
-        const outcome = await handle.done
-        return { handle, outcome, finalResult, usage }
+        const res = await pump.done
+        if (overflowError || res.overflowError) throw (overflowError || res.overflowError)
+        if (res.causeError) throw res.causeError
+        return { handle, outcome: res.outcome, finalResult, usage }
       } finally {
+        pump.stop()
         detachAbort()
         this.activeHandles.delete(handle)
       }
@@ -611,6 +640,7 @@ export class ClaudeCodeDriver {
 
     const runPromise = (async () => {
       let mcpTemp = null
+      let releaseTurn
       try {
         if (turnSignal?.aborted) {
           push({ type: 'end', outcome: { reason: { kind: 'aborted', failure: { code: 'ABORTED', message: `${this.config.id}: cancelled` } } } })
@@ -618,6 +648,9 @@ export class ClaudeCodeDriver {
         }
 
         const isOneShot = options.purpose !== undefined
+        if (!isOneShot && options.sessionId) {
+          releaseTurn = await this.acquireTurn(options.sessionId, turnSignal)
+        }
         const policy = isOneShot ? { isSubagent: false } : resolveSessionPolicy(this.ctx, options.sessionId)
         const isEphemeral = isOneShot || Boolean(policy.isSubagent)
         const cwd = isOneShot
@@ -654,7 +687,7 @@ export class ClaudeCodeDriver {
 
           resumeId = !isEphemeral && options.sessionId ? this.getRemoteSession(options.sessionId) : undefined
           // Intelligent UI guidance: once per fresh Claude session, or again when it changed.
-          uiGuidance = routeUiGuidance(this.config, options.messages)
+          uiGuidance = routeUiGuidance(this.config, this.ctx)
 
           if (isSameMessageReentry) {
             stdinInput = resumeId
@@ -754,6 +787,7 @@ export class ClaudeCodeDriver {
           },
         })
       } finally {
+        releaseTurn?.()
         mcpTemp?.cleanup()
       }
     })()
@@ -879,15 +913,9 @@ export class ClaudeCodeDriver {
           return { output: [], stopReason: 'aborted' }
         }
 
-        if (handle.stdin) {
-          try {
-            handle.stdin.write(promptText)
-            handle.stdin.end()
-          } catch {}
-        }
+        writeStdinAndEnd(handle, promptText)
 
-        let buffer = ''
-        const decoder = new TextDecoder()
+        let overflowError
         const parserState = createClaudeStreamState()
         const handleLine = (line) => {
           if (!line) return
@@ -898,26 +926,20 @@ export class ClaudeCodeDriver {
           if (ev.result) finalResult = ev.result
         }
 
-        await new Promise((resolve) => {
-          handle.stdout.on('data', (chunk) => {
-            buffer += decoder.decode(chunk, { stream: true })
-            let idx
-            while ((idx = buffer.indexOf('\n')) >= 0) {
-              const line = buffer.slice(0, idx).trim()
-              buffer = buffer.slice(idx + 1)
-              handleLine(line)
-            }
-          })
-          handle.stdout.on('end', () => {
-            const tail = `${buffer}${decoder.decode()}`.trim()
-            buffer = ''
-            if (tail) handleLine(tail)
-            resolve()
-          })
-          handle.stdout.on('error', resolve)
+        const pump = pumpBoundedStdio(handle, {
+          maxBytes: MAX_STDOUT_BYTES,
+          drainMs: EXIT_DRAIN_MS,
+          mode: 'lines',
+          trimLines: true,
+          onLine: handleLine,
+          onOverflow: (err) => { overflowError = err },
         })
 
-        const outcome = await handle.done
+        const res = await pump.done
+        pump.stop()
+        if (overflowError || res.overflowError) throw (overflowError || res.overflowError)
+        if (res.causeError) throw res.causeError
+        const outcome = res.outcome
         const combinedText = (textParts.join('') || finalResult?.result || '').trim()
         const output = combinedText ? [{ type: 'text', text: combinedText }] : []
         if (cancelled || request.signal?.aborted || runAc.signal.aborted) {
@@ -1004,7 +1026,7 @@ export class ClaudeCodeDriver {
         this.config.permissionMode === 'bypassPermissions',
       )
     }
-    return sanitizeHeadlessPermissionMode(this.config.permissionMode, 'dontAsk', false)
+    return this.config.permissionMode === 'plan' ? 'plan' : 'dontAsk'
   }
 
   async drainAndDispose({ reason = 'reload', drainTimeoutMs = 30_000 } = {}) {
@@ -1041,12 +1063,12 @@ export class ClaudeCodeDriver {
     if (!this.disposeAbort.signal.aborted) this.disposeAbort.abort(new Error(reason))
     const handles = [...this.activeHandles]
     this.activeHandles.clear()
-    for (const h of handles) {
-      try { h.terminate?.() } catch {}
-    }
     const subs = [...this.activeSubagents]
     this.activeSubagents.clear()
-    await Promise.allSettled(subs.map(s => s.dispose()))
+    await Promise.allSettled([
+      ...handles.map(h => closeSubprocessHandle(h, 5_000)),
+      ...subs.map(s => s.dispose()),
+    ])
     this.remoteSessions.clear()
     this.sessionTurns.clear()
   }
@@ -1208,18 +1230,4 @@ function classifyClaudeError(providerId, message, code) {
   if (/rate|limit|429/.test(lower)) return { code: 'RATE_LIMIT', message: `${providerId}: ${message}` }
   if (/quota|credit|billing/.test(lower)) return { code: 'QUOTA', message: `${providerId}: ${message}` }
   return { code: 'TRANSPORT', message: `${providerId}: ${message}` }
-}
-
-function readCollectedStderr(handle, outcome) {
-  return handle?.collected?.stderr?.readFrom?.(0)?.text || outcome?.stderr || ''
-}
-
-function collectStream(stream) {
-  return new Promise((resolve) => {
-    let out = ''
-    const dec = new TextDecoder()
-    stream.on('data', c => { out += dec.decode(c, { stream: true }) })
-    stream.on('end', () => { out += dec.decode(); resolve(out) })
-    stream.on('error', () => resolve(out))
-  })
 }

@@ -16,7 +16,7 @@ try {
 }
 
 export const PROMPT_SECTION_NAME = 'local-web-smart:guidance'
-export const PROMPT_SECTION_ORDER = 2560
+export const PROMPT_SECTION_ORDER = 2565
 
 export const PROMPT_SECTION_TEXT = [
   '## Smart Web Research (`web_search`, `web_fetch`, `web_extract`)',

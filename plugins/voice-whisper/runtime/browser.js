@@ -23,8 +23,18 @@ export function resampleMono(channels, sourceRate, targetRate = 16000) {
   return output;
 }
 export function toBase64(bytes, env = globalThis) {
+  if (env === globalThis && typeof bytes?.toBase64 === 'function') return bytes.toBase64();
+  if (typeof env?.Buffer === 'function') return env.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   let binary = ''; for (let offset = 0; offset < bytes.length; offset += 16384) binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
   return env.btoa(binary);
+}
+export function classifyCaptureError(error) {
+  const name = String(error?.name ?? '');
+  const message = String(error?.message ?? error ?? '');
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /permission denied|not allowed|denied permission/i.test(message)) {
+    return 'micPermissionDenied';
+  }
+  return null;
 }
 // Maps a microphone RMS to 0..1 on a perceptual dB scale: room noise stays a dot, normal speech fills most of the height.
 export function levelFromRms(rms) {

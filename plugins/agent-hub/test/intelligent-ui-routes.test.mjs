@@ -1,6 +1,6 @@
-// 0.3.4: Intelligent UI guidance is forwarded to every external route by default
+// 0.3.4+: Intelligent UI guidance is forwarded to external routes via optional `ctx.chatUi`
 // (ACP / Claude Code / CLI / Codex), including routes added later. A route can opt out
-// with `intelligentUi: false`; nothing is forwarded while the plugin section is absent.
+// with `intelligentUi: false`; nothing is forwarded while `ctx.chatUi` is absent/inactive.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -16,10 +16,6 @@ import { normalizeConfig, normalizeProvider } from '../core/schema.js'
 const fixture = name => join(dirname(fileURLToPath(import.meta.url)), 'fixtures', name)
 const UI = '[Intelligent UI · DSH]\nUSE_INLINE_CHART_MARKER\n[/Intelligent UI · DSH]'
 const UI2 = '[Intelligent UI · DSH]\nUSE_INLINE_CHART_V2\n[/Intelligent UI · DSH]'
-const sys = (text = UI, state = 'active') => ({
-  role: 'system', content: [{ type: 'text', text }],
-  source: { kind: 'system-prompt', sections: [{ name: 'intelligent-ui:format', state, contentIndex: 0 }] },
-})
 const user = (id, text) => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
 const count = (text, re) => (text.match(new RegExp(re, 'g')) ?? []).length
 
@@ -44,10 +40,26 @@ function seam() {
   }
 }
 
-function ctx() {
+function ctx(initialGuidance = UI) {
+  let guidance = initialGuidance
   const subprocess = seam()
-  const services = { subprocess, agents: { get: id => ({ id, session: { id } }) }, workingDirectory: { get: () => process.cwd() } }
-  return { subprocess, logger: { warn() {}, info() {} }, emit() {}, get: k => services[k] }
+  const chatUi = {
+    version: '0.3.3',
+    getGuidance: ({ surface } = {}) => (surface === 'external' || !surface ? guidance : undefined),
+  }
+  const services = {
+    subprocess,
+    agents: { get: id => ({ id, session: { id } }) },
+    workingDirectory: { get: () => process.cwd() },
+    chatUi,
+  }
+  return {
+    subprocess,
+    logger: { warn() {}, info() {} },
+    emit() {},
+    get: k => (k === 'chatUi' ? (guidance === undefined ? undefined : chatUi) : services[k]),
+    setGuidance(next) { guidance = next },
+  }
 }
 
 async function text(iterable) {
@@ -74,19 +86,22 @@ test('schema: guidance defaults on for every external driver, persists only the 
   const compat = normalizeProvider({ id: 'compat', driver: 'openai-compat', baseURL: 'http://127.0.0.1:1/v1', intelligentUi: false })
   assert.equal('intelligentUi' in compat, false)
   assert.equal(intelligentUiEnabled(compat), false, 'openai-compat already receives the DSH system prompt')
-  // Default config (fresh install) and the user's current shape: every external route opted in.
   for (const p of normalizeConfig({}).providers.filter(p => p.driver !== 'openai-compat')) assert.equal(intelligentUiEnabled(p), true, p.id)
-  assert.equal(routeUiGuidance({ driver: 'acp' }, [sys()]), 'USE_INLINE_CHART_MARKER')
-  assert.equal(routeUiGuidance({ driver: 'acp' }, [sys(UI, 'retired')]), undefined)
-  assert.equal(routeUiGuidance({ driver: 'acp' }, [user('u', 'hi')]), undefined)
-  assert.equal(routeUiGuidance({ driver: 'acp', intelligentUi: false }, [sys()]), undefined)
+
+  const activeCtx = ctx(UI)
+  assert.equal(routeUiGuidance({ driver: 'acp' }, activeCtx), UI)
+  activeCtx.setGuidance(undefined)
+  assert.equal(routeUiGuidance({ driver: 'acp' }, activeCtx), undefined)
+  assert.equal(routeUiGuidance({ driver: 'acp' }, ctx(null)), undefined)
+  assert.equal(routeUiGuidance({ driver: 'acp', intelligentUi: false }, ctx(UI)), undefined)
 })
 
-test('adapter strips a previously added shared instruction for any route that receives native guidance', async () => {
+test('adapter passes optional chatUi flag when determining native UI guidance', async () => {
   const calls = []
-  const driver = { async *stream() { yield { type: 'finish', reason: { kind: 'stop' } } } }
+  const c = ctx(UI)
+  const driver = { ctx: c, async *stream() { yield { type: 'finish', reason: { kind: 'stop' } } } }
   const preamble = (id, hasUi) => { calls.push([id, hasUi]); return '' }
-  const input = { messages: [sys(), user('u1', 'hi')] }
+  const input = { messages: [user('u1', 'hi')] }
   for (const [cfg, expected] of [
     [{ id: 'a', driver: 'acp' }, true],
     [{ id: 'c', driver: 'claude-code' }, true],
@@ -100,37 +115,42 @@ test('adapter strips a previously added shared instruction for any route that re
 })
 
 test('ACP sends guidance once per session, again when it changes, never on re-entry or opt-out', async () => {
-  const make = extra => new AcpDriver(ctx(), normalizeProvider({
+  const c = ctx(UI)
+  const make = extra => new AcpDriver(c, normalizeProvider({
     id: 'acp-ui', driver: 'acp', command: process.execPath, args: [fixture('fake-acp.mjs')], subagentMcpServers: false, ...extra,
   }))
   const acp = make({})
   try {
     const base = { provider: 'acp-ui', model: 'gemini-4-neon', sessionId: 'sess-ui' }
-    const t1 = await text(acp.stream({ ...base, messages: [sys(), user('u1', 'FIRST_PROMPT')] }, 'PREAMBLE_X'))
+    const t1 = await text(acp.stream({ ...base, messages: [user('u1', 'FIRST_PROMPT')] }, 'PREAMBLE_X'))
     assert.equal(t1.finish, 'stop')
     assert.match(t1.out, /USE_INLINE_CHART_MARKER/)
     assert.ok(t1.out.indexOf('PREAMBLE_X') < t1.out.indexOf('USE_INLINE_CHART_MARKER'))
     assert.ok(t1.out.indexOf('USE_INLINE_CHART_MARKER') < t1.out.indexOf('FIRST_PROMPT'))
 
-    const reentry = await text(acp.stream({ ...base, messages: [sys(), user('u1', 'FIRST_PROMPT'), { id: 't', role: 'tool', content: [{ type: 'text', text: 'TOOL_DATA' }] }] }))
+    const reentry = await text(acp.stream({ ...base, messages: [user('u1', 'FIRST_PROMPT'), { id: 't', role: 'tool', content: [{ type: 'text', text: 'TOOL_DATA' }] }] }))
     assert.doesNotMatch(reentry.out, /USE_INLINE_CHART/)
 
-    const t2 = await text(acp.stream({ ...base, messages: [sys(), user('u1', 'FIRST_PROMPT'), user('u2', 'SECOND_PROMPT')] }))
+    const t2 = await text(acp.stream({ ...base, messages: [user('u1', 'FIRST_PROMPT'), user('u2', 'SECOND_PROMPT')] }))
     assert.match(t2.out, /SECOND_PROMPT/)
     assert.doesNotMatch(t2.out, /USE_INLINE_CHART/, 'same session already has the guidance')
 
-    const t3 = await text(acp.stream({ ...base, messages: [sys(), user('u1', 'FIRST_PROMPT'), user('u2', 'SECOND_PROMPT'), sys(UI2), user('u3', 'THIRD_PROMPT')] }))
+    c.setGuidance(UI2)
+    const t3 = await text(acp.stream({ ...base, messages: [user('u1', 'FIRST_PROMPT'), user('u2', 'SECOND_PROMPT'), user('u3', 'THIRD_PROMPT')] }))
     assert.match(t3.out, /USE_INLINE_CHART_V2/, 'updated guidance is re-sent')
     assert.equal(count(t3.out, 'USE_INLINE_CHART'), 1)
 
+    c.setGuidance(undefined)
     const t4 = await text(acp.stream({ ...base, sessionId: 'sess-ui-2', messages: [user('v1', 'NO_PLUGIN')] }))
-    assert.doesNotMatch(t4.out, /USE_INLINE_CHART/, 'no plugin section → nothing forwarded')
+    assert.doesNotMatch(t4.out, /USE_INLINE_CHART/, 'absent chatUi service -> nothing forwarded')
   } finally {
     await acp.dispose()
   }
-  const off = make({ intelligentUi: false })
+  const off = new AcpDriver(ctx(UI), normalizeProvider({
+    id: 'acp-ui', driver: 'acp', command: process.execPath, args: [fixture('fake-acp.mjs')], subagentMcpServers: false, intelligentUi: false,
+  }))
   try {
-    const r = await text(off.stream({ provider: 'acp-ui', model: 'gemini-4-neon', sessionId: 'sess-off', messages: [sys(), user('u1', 'OPTED_OUT')] }))
+    const r = await text(off.stream({ provider: 'acp-ui', model: 'gemini-4-neon', sessionId: 'sess-off', messages: [user('u1', 'OPTED_OUT')] }))
     assert.match(r.out, /OPTED_OUT/)
     assert.doesNotMatch(r.out, /USE_INLINE_CHART/)
   } finally {
@@ -139,27 +159,30 @@ test('ACP sends guidance once per session, again when it changes, never on re-en
 })
 
 test('Claude Code sends guidance on a fresh session, skips it on resume, honours opt-out', async () => {
-  const make = extra => new ClaudeCodeDriver(ctx(), normalizeProvider({
-    id: 'claude-ui', presetId: 'claude-code', command: process.execPath, args: [fixture('fake-claude.mjs')], ...extra,
+  const c = ctx(UI)
+  const cc = new ClaudeCodeDriver(c, normalizeProvider({
+    id: 'claude-ui', presetId: 'claude-code', command: process.execPath, args: [fixture('fake-claude.mjs')],
   }))
-  const cc = make({})
   try {
-    const t1 = await text(cc.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-ui', messages: [sys(), user('u1', 'first')] }))
+    const t1 = await text(cc.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-ui', messages: [user('u1', 'first')] }))
     assert.equal(t1.finish, 'stop')
     assert.match(t1.out, /CLAUDE\[opus\|new\]/)
     assert.match(t1.out, /USE_INLINE_CHART_MARKER/)
-    const t2 = await text(cc.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-ui', messages: [sys(), user('u1', 'first'), user('u2', 'second')] }))
+    const t2 = await text(cc.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-ui', messages: [user('u1', 'first'), user('u2', 'second')] }))
     assert.match(t2.out, /CLAUDE\[opus\|resumed\]: second/)
     assert.doesNotMatch(t2.out, /USE_INLINE_CHART/)
-    const t3 = await text(cc.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-ui', messages: [sys(UI2), user('u1', 'first'), user('u2', 'second'), user('u3', 'third')] }))
+    c.setGuidance(UI2)
+    const t3 = await text(cc.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-ui', messages: [user('u1', 'first'), user('u2', 'second'), user('u3', 'third')] }))
     assert.match(t3.out, /resumed/)
     assert.match(t3.out, /USE_INLINE_CHART_V2/, 'changed guidance reaches a resumed session')
   } finally {
     await cc.dispose()
   }
-  const off = make({ intelligentUi: false })
+  const off = new ClaudeCodeDriver(ctx(UI), normalizeProvider({
+    id: 'claude-ui', presetId: 'claude-code', command: process.execPath, args: [fixture('fake-claude.mjs')], intelligentUi: false,
+  }))
   try {
-    const r = await text(off.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-off', messages: [sys(), user('u1', 'first')] }))
+    const r = await text(off.stream({ provider: 'claude-ui', model: 'opus', sessionId: 'c-off', messages: [user('u1', 'first')] }))
     assert.doesNotMatch(r.out, /USE_INLINE_CHART/)
   } finally {
     await off.dispose()
@@ -167,23 +190,24 @@ test('Claude Code sends guidance on a fresh session, skips it on resume, honours
 })
 
 test('generic CLI routes (Gemini CLI, OpenCode, custom) get guidance on every stateless turn', async () => {
-  const make = extra => new CliExecDriver(ctx(), normalizeProvider({
-    id: 'cli-ui', driver: 'cli-exec', command: process.execPath, args: [fixture('fake-cli.mjs')], promptMode: 'stdin', outputMode: 'text', ...extra,
+  const cli = new CliExecDriver(ctx(UI), normalizeProvider({
+    id: 'cli-ui', driver: 'cli-exec', command: process.execPath, args: [fixture('fake-cli.mjs')], promptMode: 'stdin', outputMode: 'text',
   }))
-  const cli = make({})
   try {
-    const t1 = await text(cli.stream({ provider: 'cli-ui', model: 'default', sessionId: 'x', messages: [sys(), user('u1', 'ping')] }))
+    const t1 = await text(cli.stream({ provider: 'cli-ui', model: 'default', sessionId: 'x', messages: [user('u1', 'ping')] }))
     assert.match(t1.out, /USE_INLINE_CHART_MARKER[\s\S]*ping/)
-    const t2 = await text(cli.stream({ provider: 'cli-ui', model: 'default', sessionId: 'x', messages: [sys(), user('u1', 'ping'), user('u2', 'pong')] }))
+    const t2 = await text(cli.stream({ provider: 'cli-ui', model: 'default', sessionId: 'x', messages: [user('u1', 'ping'), user('u2', 'pong')] }))
     assert.equal(count(t2.out, 'USE_INLINE_CHART_MARKER'), 1)
     const oneShot = await text(cli.stream({ provider: 'cli-ui', model: 'default', purpose: 'title', messages: [user('u1', 'title me')] }))
     assert.doesNotMatch(oneShot.out, /USE_INLINE_CHART/)
   } finally {
     await cli.dispose()
   }
-  const off = make({ intelligentUi: false })
+  const off = new CliExecDriver(ctx(UI), normalizeProvider({
+    id: 'cli-ui', driver: 'cli-exec', command: process.execPath, args: [fixture('fake-cli.mjs')], promptMode: 'stdin', outputMode: 'text', intelligentUi: false,
+  }))
   try {
-    const r = await text(off.stream({ provider: 'cli-ui', model: 'default', messages: [sys(), user('u1', 'ping')] }))
+    const r = await text(off.stream({ provider: 'cli-ui', model: 'default', messages: [user('u1', 'ping')] }))
     assert.equal(r.out.trim(), 'CLI_OUT: ping')
   } finally {
     await off.dispose()

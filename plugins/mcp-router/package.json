@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./router": "./bin/mcp-router.js",
     "./package.json": "./package.json",
     "./config": "./core/config.js",
@@ -16,6 +17,7 @@
   },
   "files": [
     "index.js",
+    "client.js",
     "bin",
     "core",
     "scripts",
@@ -25,7 +27,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check bin/mcp-router.js && node --check scripts/migrate-from-cordis.mjs && node --check core/config.js && node --check core/schema-compactor.js && node --check core/schema-cache.js && node --check core/search-index.js && node --check core/validator.js && node --check core/upstream-pool.js && node --check core/router-server.js && node --check core/scope-policy.js"
+    "check": "node --check index.js && node --check client.js && node --check bin/mcp-router.js && node --check scripts/migrate-from-cordis.mjs && node --check core/config.js && node --check core/schema-compactor.js && node --check core/schema-cache.js && node --check core/search-index.js && node --check core/validator.js && node --check core/upstream-pool.js && node --check core/router-server.js && node --check core/scope-policy.js"
   },
   "engines": {
     "node": ">=24",
@@ -47,6 +49,15 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-connection"
+      ]
     }
   }
 }

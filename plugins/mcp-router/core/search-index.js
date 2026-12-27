@@ -12,38 +12,35 @@ const BM25_B = 0.75
 
 /**
  * Bilingual RU/EN domain & verb synonym rules.
- * Each rule maps stem/exact prefixes -> target expansion terms (server names,
- * canonical EN tool terms, and domain vocabulary).
+ * Each rule maps stem/exact prefixes -> generic domain expansion terms.
+ * User-specific server bindings are supplied via `servers.<id>.tags` and `servers.<id>.searchAliases`.
  */
 export const BILINGUAL_SYNONYMS = Object.freeze([
-  // Telegram
-  { prefixes: ['телеграм', 'телега', 'телеге', 'телегу', 'тг', 'tg', 'telethon'], expand: ['telegram', 'chat', 'message', 'channel'] },
-  { prefixes: ['сообщен', 'переписк', 'чаты', 'чат', 'каналы', 'канал', 'папк'], expand: ['telegram', 'message', 'messages', 'chat', 'channel', 'history', 'folder'] },
-  // T-Invest / Tinkoff
-  { prefixes: ['тинькофф', 'тиньк', 'тинвест', 'tinkoff', 't-invest', 'tinvest'], expand: ['tinvest', 'tinvest-prod', 'tinvest-sandbox', 'invest', 'portfolio', 'broker'] },
-  { prefixes: ['портфел', 'портфол', 'брокер', 'счет', 'счёт', 'позиц'], expand: ['tinvest', 'portfolio', 'positions', 'account', 'broker', 'invest'] },
-  { prefixes: ['акци', 'бумаг', 'тикер', 'котировк', 'бирж'], expand: ['tinvest', 'share', 'shares', 'stock', 'instrument', 'invest', 'orderbook'] },
-  { prefixes: ['облигац', 'купон', 'бонд'], expand: ['tinvest', 'bond', 'bonds', 'accrued', 'invest'] },
-  { prefixes: ['дивиденд', 'свеч', 'ордер', 'заявк', 'стоплосс', 'фьючерс', 'опцион', 'etf'], expand: ['tinvest', 'dividend', 'candles', 'order', 'stoporder', 'future', 'option', 'etf', 'invest'] },
-  // Figma
+  // Messaging
+  { prefixes: ['телеграм', 'телега', 'телеге', 'телегу', 'тг', 'tg', 'messaging'], expand: ['chat', 'message', 'channel'] },
+  { prefixes: ['сообщен', 'переписк', 'чаты', 'чат', 'каналы', 'канал', 'папк'], expand: ['message', 'messages', 'chat', 'channel', 'history', 'folder'] },
+  // Finance / brokerage
+  { prefixes: ['брокер', 'портфел', 'портфол', 'счет', 'счёт', 'позиц', 'broker'], expand: ['finance', 'portfolio', 'positions', 'account', 'broker', 'invest'] },
+  { prefixes: ['акци', 'бумаг', 'тикер', 'котировк', 'бирж'], expand: ['finance', 'share', 'shares', 'stock', 'instrument', 'invest', 'orderbook'] },
+  { prefixes: ['облигац', 'купон', 'бонд'], expand: ['finance', 'bond', 'bonds', 'accrued', 'invest'] },
+  { prefixes: ['дивиденд', 'свеч', 'ордер', 'заявк', 'стоплосс', 'фьючерс', 'опцион', 'etf'], expand: ['finance', 'dividend', 'candles', 'order', 'stoporder', 'future', 'option', 'etf', 'invest'] },
+  // Design
   { prefixes: ['фигм', 'макет', 'дизайн', 'фрейм', 'компонент', 'шейдер', 'figjam', 'figma'], expand: ['figma', 'design', 'context', 'screenshot', 'component', 'variable', 'shader'] },
-  // Unidraw
-  { prefixes: ['юнидро', 'унидро', 'unidraw', 'вайтборд', 'whiteboard'], expand: ['unidraw', 'board', 'diagram', 'bpmn', 'elements'] },
-  { prefixes: ['диаграмм', 'блок-схем', 'блокcхем', 'схем', 'доск', 'bpmn', 'flowchart'], expand: ['unidraw', 'diagram', 'board', 'bpmn', 'elements', 'flowchart'] },
-  // KTalk
-  { prefixes: ['толк', 'контур', 'ktalk'], expand: ['ktalk', 'meeting', 'recording', 'transcript', 'room', 'calendar'] },
-  { prefixes: ['созвон', 'встреч', 'запис', 'митинг', 'звонк', 'звонок', 'переговор'], expand: ['ktalk', 'meeting', 'recording', 'transcript', 'calendar', 'participants'] },
-  // SiYuan
-  { prefixes: ['сиюан', 'siyuan', 'заметк', 'блокнот', 'знаний', 'база', 'базе', 'базу', 'документ'], expand: ['siyuan', 'note', 'notebook', 'document', 'block', 'sql', 'search', 'database'] },
+  // Diagrams / Whiteboards
+  { prefixes: ['вайтборд', 'whiteboard', 'диаграмм', 'блок-схем', 'блокcхем', 'схем', 'доск', 'bpmn', 'flowchart'], expand: ['diagram', 'board', 'bpmn', 'elements', 'flowchart', 'whiteboard'] },
+  // Meetings
+  { prefixes: ['созвон', 'встреч', 'запис', 'митинг', 'звонк', 'звонок', 'переговор'], expand: ['meeting', 'recording', 'transcript', 'calendar', 'participants', 'room'] },
+  // Knowledge base / Notes
+  { prefixes: ['заметк', 'блокнот', 'знаний', 'база', 'базе', 'базу', 'документ'], expand: ['note', 'notebook', 'document', 'block', 'sql', 'search', 'database', 'knowledge'] },
   // GitHub
   { prefixes: ['гитхаб', 'гит', 'github'], expand: ['github', 'repository', 'pull', 'request', 'issue', 'commit', 'branch'] },
   { prefixes: ['репо', 'репозитор', 'пулреквест', 'пулл', 'коммит', 'ветк', 'релиз', 'ишью', 'пр', 'pr'], expand: ['github', 'repository', 'pull', 'request', 'issue', 'commit', 'branch', 'release'] },
   // Browser (Chrome DevTools & Playwright)
   { prefixes: ['браузер', 'хром', 'хромиум', 'browser', 'chrome', 'cdp', 'devtools', 'playwright'], expand: ['chrome-devtools', 'playwright', 'browser', 'page', 'tab', 'navigate', 'screenshot', 'snapshot'] },
   { prefixes: ['страниц', 'вкладк', 'скрин', 'скриншот', 'клик', 'навигац', 'консол', 'сеть', 'сайт'], expand: ['chrome-devtools', 'playwright', 'page', 'tab', 'screenshot', 'snapshot', 'click', 'navigate', 'console', 'network'] },
-  // Video Evidence / YouTube
-  { prefixes: ['ютуб', 'youtube', 'видео', 'ролик', 'кадр', 'субтитр', 'таймлайн'], expand: ['video-evidence', 'video', 'youtube', 'transcript', 'frame', 'timeline', 'overview'] },
-  { prefixes: ['транскрип', 'расшифровк', 'стенограмм'], expand: ['video-evidence', 'ktalk', 'transcript', 'summary'] },
+  // Media / Video
+  { prefixes: ['ютуб', 'youtube', 'видео', 'ролик', 'кадр', 'субтитр', 'таймлайн'], expand: ['video', 'youtube', 'transcript', 'frame', 'timeline', 'overview'] },
+  { prefixes: ['транскрип', 'расшифровк', 'стенограмм'], expand: ['transcript', 'summary', 'meeting', 'video'] },
   // Kubernetes
   { prefixes: ['кубер', 'k8s', 'kubectl', 'kubernetes', 'хелм', 'helm'], expand: ['kubernetes', 'kubectl', 'pod', 'cluster', 'helm', 'rollout', 'logs'] },
   { prefixes: ['под', 'поды', 'подов', 'кластер', 'деплой', 'нод'], expand: ['kubernetes', 'kubectl', 'pod', 'cluster', 'rollout', 'node', 'logs'] },
@@ -215,12 +212,13 @@ export class ToolSearchIndex {
     let totalWeightedLen = 0
 
     for (const serverName of [...allServerNames].sort()) {
-      const cfg = serverConfigs?.[serverName] ?? { name: serverName, description: '', tags: [], category: 'general', disabled: false }
+      const cfg = serverConfigs?.[serverName] ?? { name: serverName, description: '', tags: [], searchAliases: [], category: 'general', disabled: false }
       const snap = cacheMap.get(serverName) ?? null
       this.serverMeta.set(serverName, {
         name: serverName,
         description: cfg.description || '',
         tags: Array.isArray(cfg.tags) ? cfg.tags : [],
+        searchAliases: Array.isArray(cfg.searchAliases) ? cfg.searchAliases : [],
         category: cfg.category || 'general',
         disabled: Boolean(cfg.disabled),
         transport: cfg.transport || 'stdio',
@@ -235,6 +233,7 @@ export class ToolSearchIndex {
         ...tokenize(serverName),
         ...tokenize(cfg.category || ''),
         ...(Array.isArray(cfg.tags) ? cfg.tags.flatMap((t) => tokenize(t)) : []),
+        ...(Array.isArray(cfg.searchAliases) ? cfg.searchAliases.flatMap((a) => tokenize(a)) : []),
         ...tokenize(cfg.description || ''),
       ]
 

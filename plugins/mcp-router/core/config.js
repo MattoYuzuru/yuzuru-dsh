@@ -6,10 +6,13 @@
  * Zero external runtime dependencies (Node 24+ built-ins only).
  */
 
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export const DEFAULT_CONFIG_JSON_PATH = path.join(homedir(), '.dsh', 'mcp-router.json')
 export const DEFAULT_CONFIG_YML_PATH = path.join(homedir(), '.dsh', 'mcp-router.yml')
@@ -34,7 +37,6 @@ const EXPLICIT_SCRUBBED_ENV = new Set([
   'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
-  'QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY',
   'OPENROUTER_API_KEY',
   'MOONSHOT_API_KEY',
   'AWS_SECRET_ACCESS_KEY',
@@ -73,14 +75,14 @@ export function buildChildEnv(extraEnv = {}, parentEnv = process.env) {
 }
 
 /**
- * Resolve dynamic HTTP headers safely via `execFileSync` with an explicit argv array.
+ * Resolve dynamic HTTP headers safely via async `execFile` with an explicit argv array.
  * NEVER uses a shell (`shell: false`).
  *
  * @param {string | string[]} headersCommand
- * @param {{ timeoutMs?: number, cwd?: string, env?: Record<string, string> }} [options]
- * @returns {Record<string, string>}
+ * @param {{ timeoutMs?: number, cwd?: string, env?: Record<string, string>, signal?: AbortSignal }} [options]
+ * @returns {Promise<Record<string, string>>}
  */
-export function resolveHeadersCommand(headersCommand, options = {}) {
+export async function resolveHeadersCommand(headersCommand, options = {}) {
   let command
   let args = []
 
@@ -107,14 +109,14 @@ export function resolveHeadersCommand(headersCommand, options = {}) {
       ? Math.trunc(options.timeoutMs)
       : DEFAULT_HEADERS_CMD_TIMEOUT_MS
 
-  const stdout = execFileSync(command, args, {
+  const { stdout } = await execFileAsync(command, args, {
     encoding: 'utf8',
     timeout,
     maxBuffer: 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
     shell: false,
     ...(options.cwd ? { cwd: expandHome(options.cwd) } : {}),
     ...(options.env ? { env: options.env } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   })
 
   let parsed
@@ -609,6 +611,13 @@ function normalizeServerEntry(name, raw, defaults) {
   const tags = Array.isArray(raw.tags)
     ? [...new Set(raw.tags.map((t) => String(t ?? '').trim().toLowerCase()).filter(Boolean))]
     : []
+  const rawAliases = Array.isArray(raw.searchAliases)
+    ? raw.searchAliases
+    : Array.isArray(raw.aliases)
+      ? raw.aliases
+      : []
+  const searchAliases = [...new Set(rawAliases.map((a) => String(a ?? '').trim().toLowerCase()).filter(Boolean))]
+  const readOnlyHint = typeof raw.readOnlyHint === 'boolean' ? raw.readOnlyHint : undefined
 
   const base = {
     name: serverName,
@@ -616,6 +625,8 @@ function normalizeServerEntry(name, raw, defaults) {
     description,
     category,
     tags,
+    searchAliases,
+    ...(readOnlyHint !== undefined ? { readOnlyHint } : {}),
     idleTtlMs: normalizePositiveInt(raw.idleTtlMs, defaults.idleTtlMs),
     connectTimeoutMs: normalizePositiveInt(raw.connectTimeoutMs, defaults.connectTimeoutMs),
     callTimeoutMs: normalizePositiveInt(raw.callTimeoutMs, defaults.callTimeoutMs),
@@ -760,5 +771,117 @@ export async function loadRouterConfig(options = {}) {
     configPath,
     exists: true,
     config: normalizeRouterConfig(parsed, options),
+  }
+}
+
+/**
+ * Watch a `mcp-router.json`/`.yml` file (or its parent directory for atomic renames)
+ * and invoke `onReload({ configPath, exists, config })` whenever contents change.
+ * Timers and watchers are `.unref()`'d so they never block process exit.
+ */
+export function watchRouterConfig(configPath, onReload, options = {}) {
+  const targetPath = resolveConfigPath(configPath ?? null, options.env ?? process.env)
+  const dirPath = path.dirname(targetPath)
+  const baseName = path.basename(targetPath)
+  const debounceMs = Number.isFinite(options.debounceMs) && options.debounceMs >= 20 ? options.debounceMs : 120
+  const pollIntervalMs = Number.isFinite(options.pollIntervalMs) && options.pollIntervalMs >= 100 ? options.pollIntervalMs : 1500
+
+  let closed = false
+  let debounceTimer = null
+  let pollTimer = null
+  let dirWatcher = null
+  let inFlight = false
+  let rerunQueued = false
+  let lastSnapshotKey = ''
+
+  const computeKey = async () => {
+    try {
+      const st = await fs.promises.stat(targetPath)
+      return `1:${st.ino}:${st.size}:${st.mtimeMs}`
+    } catch {
+      return '0'
+    }
+  }
+
+  const runCheck = async () => {
+    if (closed) return
+    if (inFlight) {
+      rerunQueued = true
+      return
+    }
+    inFlight = true
+    try {
+      const key = await computeKey()
+      if (key !== lastSnapshotKey) {
+        lastSnapshotKey = key
+        const loaded = await loadRouterConfig({ ...options, configPath: targetPath })
+        if (!closed) {
+          await onReload?.(loaded)
+        }
+      }
+    } catch (err) {
+      options.onError?.(err)
+    } finally {
+      inFlight = false
+      if (rerunQueued && !closed) {
+        rerunQueued = false
+        scheduleCheck()
+      }
+    }
+  }
+
+  const scheduleCheck = () => {
+    if (closed) return
+    if (debounceTimer !== null) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null
+      void runCheck()
+    }, debounceMs)
+    debounceTimer.unref?.()
+  }
+
+  void computeKey().then((k) => {
+    if (!closed && !lastSnapshotKey) lastSnapshotKey = k
+  })
+
+  try {
+    if (fs.existsSync(dirPath)) {
+      dirWatcher = fs.watch(dirPath, { persistent: false }, (_eventType, filename) => {
+        if (!filename || filename === baseName) {
+          scheduleCheck()
+        }
+      })
+      dirWatcher.unref?.()
+    }
+  } catch {
+    // Directory watch optional; fallback polling handles environments without fs.watch.
+  }
+
+  if (pollIntervalMs > 0) {
+    pollTimer = setInterval(() => {
+      if (!closed) void runCheck()
+    }, pollIntervalMs)
+    pollTimer.unref?.()
+  }
+
+  return {
+    configPath: targetPath,
+    triggerCheck: () => runCheck(),
+    close() {
+      if (closed) return
+      closed = true
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer)
+        debounceTimer = null
+      }
+      if (pollTimer !== null) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      try {
+        dirWatcher?.close?.()
+      } catch {}
+      dirWatcher = null
+    },
   }
 }

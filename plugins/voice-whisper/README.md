@@ -23,7 +23,7 @@ Plain single-line text fields and multi-line notes inside Harness are supported.
 
 Chat keeps its familiar microphone. At startup, the plugin retries the status request up to five times while Harness connects the session. On a persistent error, manual refresh remains available.
 
-[Details and M5 Pro benchmarks](docs/DETAIL.md)
+[Details and Apple Silicon benchmarks](docs/DETAIL.md)
 
 ## Dictating in chat
 

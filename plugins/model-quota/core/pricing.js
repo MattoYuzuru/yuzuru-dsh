@@ -116,21 +116,89 @@ export function resolveTariff(modelId, customRates = null) {
 
 /**
  * Price one `TokenUsage` measurement in USD.
+ * Queries `ctx.modelPricing` first when available, falling back cleanly to the
+ * bundled zero-dependency reference tariffs for standalone runs.
  * Follows DSH's disjoint token accounting (`inputTokens` is uncached input;
  * `cacheReadTokens` and `cacheWriteTokens` are reported separately).
  */
-export function priceTokenUsage(modelId, usage, customRates = null) {
+export function priceTokenUsage(modelId, usage, customRates = null, options = null) {
   const input = finiteNonNeg(usage?.inputTokens) ?? 0
   const output = finiteNonNeg(usage?.outputTokens) ?? 0
-  const cacheRead = finiteNonNeg(usage?.cacheReadTokens) ?? 0
+  const cacheRead = finiteNonNeg(usage?.cacheReadTokens ?? usage?.cachedInputTokens) ?? 0
   const cacheWrite = finiteNonNeg(usage?.cacheWriteTokens) ?? 0
-  const totalTokens = finiteNonNeg(usage?.totalTokens) ?? (input + output + cacheRead + cacheWrite)
+  const reasoning = finiteNonNeg(usage?.reasoningTokens) ?? 0
+  const totalTokens = finiteNonNeg(usage?.totalTokens) ?? (input + output + cacheRead + cacheWrite + reasoning)
 
-  const base = resolveTariff(modelId, customRates)
+  const cleanModel = typeof modelId === 'string' ? modelId.trim() : ''
+  const modelPricing = options?.modelPricing ?? (typeof options?.priceUsage === 'function' || typeof options?.resolve === 'function' ? options : null)
+  const providerId = typeof options?.providerId === 'string' && options.providerId.trim() !== '' ? options.providerId.trim() : undefined
+
+  // Explicit per-route overrides in `model-quota` config take precedence over global catalog pricing.
+  if (customRates && typeof customRates === 'object') {
+    const customTariff = resolveTariff(cleanModel, customRates)
+    if (customTariff) {
+      return priceWithTariff(customTariff, input, output, cacheRead, cacheWrite, totalTokens)
+    }
+  }
+
+  // Prefer shared Cordis `ctx.modelPricing` service from `session-cost` when available.
+  if (modelPricing && cleanModel !== '') {
+    try {
+      if (typeof modelPricing.priceUsage === 'function') {
+        const usageArg = {
+          model: cleanModel,
+          inputTokens: input,
+          outputTokens: output,
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: cacheWrite,
+          ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
+          ...(finiteNonNeg(usage?.totalTokens) !== null ? { totalTokens: usage.totalTokens } : {}),
+        }
+        let priced = providerId ? modelPricing.priceUsage({ ...usageArg, provider: providerId }) : null
+        if (!priced) priced = modelPricing.priceUsage(usageArg)
+        if (priced && priced.matched === true && typeof priced.totalUsd === 'number' && Number.isFinite(priced.totalUsd) && priced.totalUsd >= 0) {
+          return {
+            priced: true,
+            usd: Math.round(priced.totalUsd * 1_000_000) / 1_000_000,
+            tokens: totalTokens,
+          }
+        }
+      } else if (typeof modelPricing.resolve === 'function') {
+        const resolved = (providerId ? modelPricing.resolve(cleanModel, providerId) : null) ?? modelPricing.resolve(cleanModel)
+        if (resolved && resolved.matched !== false && typeof resolved.inputPerM === 'number' && typeof resolved.outputPerM === 'number') {
+          const adapted = {
+            input: resolved.inputPerM,
+            output: resolved.outputPerM,
+            cacheRead: resolved.cachedInputPerM ?? resolved.inputPerM,
+            cacheWrite: resolved.cacheWritePerM ?? resolved.inputPerM,
+            ...(Array.isArray(resolved.tiers) && resolved.tiers.length > 0
+              ? {
+                  tiers: resolved.tiers.map(t => ({
+                    inputTokensAbove: t.inputTokensAbove,
+                    input: t.inputPerM ?? resolved.inputPerM,
+                    output: t.outputPerM ?? resolved.outputPerM,
+                    cacheRead: t.cachedInputPerM ?? resolved.cachedInputPerM ?? resolved.inputPerM,
+                    cacheWrite: t.cacheWritePerM ?? resolved.cacheWritePerM ?? resolved.inputPerM,
+                  })),
+                }
+              : {}),
+          }
+          return priceWithTariff(adapted, input, output, cacheRead, cacheWrite, totalTokens)
+        }
+      }
+    } catch {
+      // Fall back to local reference tariffs cleanly if service call fails
+    }
+  }
+
+  const base = resolveTariff(cleanModel, null)
   if (!base) {
     return { priced: false, usd: null, tokens: totalTokens }
   }
+  return priceWithTariff(base, input, output, cacheRead, cacheWrite, totalTokens)
+}
 
+function priceWithTariff(base, input, output, cacheRead, cacheWrite, totalTokens) {
   const promptTokens = input + cacheRead + cacheWrite
   let effective = base
   if (Array.isArray(base.tiers)) {

@@ -65,10 +65,8 @@ export const GEMINI_CLI_FALLBACK_LISTING = [
 
 /** Fallback Codex models used only before live `model/list` completes. */
 export const CODEX_FALLBACK_MODELS = [
-  { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', contextWindow: 500_000, maxTokens: 65_536, inputModalities: ['text', 'image'], reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
-  { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', contextWindow: 272_000, maxTokens: 65_536, inputModalities: ['text', 'image'], reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
-  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', contextWindow: 500_000, maxTokens: 65_536, inputModalities: ['text', 'image'], reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
-  { id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', contextWindow: 500_000, maxTokens: 65_536, inputModalities: ['text', 'image'], reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+  { id: 'gpt-5.4', name: 'GPT-5.4', contextWindow: 400_000, maxTokens: 65_536, inputModalities: ['text', 'image'], reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+  { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', contextWindow: 400_000, maxTokens: 65_536, inputModalities: ['text', 'image'], reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
 ]
 
 /** Fallback Claude Code aliases used only before live `initialize` completes. */

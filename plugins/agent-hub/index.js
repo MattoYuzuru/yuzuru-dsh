@@ -26,16 +26,25 @@ import { HubLlmAdapter } from './core/adapter.js'
 import { SubagentBridge } from './core/subagent-bridge.js'
 import { AuthManager } from './core/auth.js'
 import { DiskCatalogCache, resolveCacheDir } from './core/catalog-cache.js'
-import { getService } from './core/policy.js'
-import { NativeCatalogs, sources } from './core/native-catalog.js'
+import { bindOptionalService, getService } from './core/policy.js'
 import { routeCapabilities } from './core/mode-bridge.js'
 import { mountGoalAlias } from './core/goal-alias.js'
 import { detectBinaryVersion, findPreset, listPresets, normalizeConfig } from './core/schema.js'
 
+let CordisService = null
+try {
+  const mod = await import('@deepseek-ai/cordis')
+  if (typeof mod?.Service === 'function') CordisService = mod.Service
+} catch {
+  // Standalone/test runtime without @deepseek-ai/cordis installed.
+}
+
 export const name = 'agent-hub'
 export const inject = ['llm', 'subprocess']
+export const provide = ['localAgentHub']
 
 const API_ROUTE = '/api/agent-hub'
+const API_REFRESH_ROUTE = '/api/agent-hub/refresh'
 const CATALOG_REFRESH_MS = 10 * 60_000
 const DEFAULT_RELOAD_GRACE_MS = 1_500
 const DEFAULT_DEFERRED_REFRESH_DELAY_MS = 3_000
@@ -61,6 +70,7 @@ function getSharedState(ctx, options = {}) {
       catalogCacheLoaded: false,
       diskCache: new DiskCatalogCache(cacheDir),
       parkedDrivers: new Map(),
+      changeListeners: new Set(),
       reloading: false,
       rootDisposeHooked: false,
       rootDisposed: false,
@@ -78,6 +88,7 @@ function getSharedState(ctx, options = {}) {
       catalogCacheLoaded: false,
       diskCache: new DiskCatalogCache(cacheDir),
       parkedDrivers: new Map(),
+      changeListeners: new Set(),
       reloading: false,
       rootDisposeHooked: false,
       rootDisposed: false,
@@ -94,6 +105,7 @@ function getSharedState(ctx, options = {}) {
     const onRootDispose = () => {
       state.rootDisposed = true
       sharedStateByRoot.delete(root)
+      state.changeListeners.clear()
       if (state.authUnloadTimer !== null) {
         clearTimeout(state.authUnloadTimer)
         state.authUnloadTimer = null
@@ -172,6 +184,7 @@ export function driverSessionSignature(p) {
     p.timeoutMs ?? 180_000,
     p.graceMs ?? 5_000,
     p.idleTimeoutMs ?? 1_800_000,
+    p.ephemeralRollout === true,
   ])
 }
 
@@ -198,7 +211,6 @@ export class AgentHubRuntime {
     this.options = options
     this.shared = getSharedState(ctx, options)
     this.config = normalizeConfig(rawConfig)
-    this.native = new NativeCatalogs(this)
     this.drivers = new Map()
     this.driverSignatures = new Map()
     this.adapterDisposers = new Map()
@@ -301,6 +313,7 @@ export class AgentHubRuntime {
           updatedAt: Date.now(),
         })
         this.shared.diskCache?.scheduleSave(this.shared.catalogs)
+        this.notifyLocalAgentHubChange()
       }
 
       let driver
@@ -332,7 +345,7 @@ export class AgentHubRuntime {
         const adapter = new HubLlmAdapter(
           providerConfig,
           driver,
-          (id, hasUi) => this.subagentBridge.externalOrchestratorPreamble(id, this.config.delegation, hasUi),
+          id => this.subagentBridge.externalOrchestratorPreamble(id, this.config.delegation),
         )
         try {
           const dispose = this.ctx.llm.registerAdapter([providerConfig.id], adapter)
@@ -364,6 +377,106 @@ export class AgentHubRuntime {
 
     this.auth.syncAuthorizationFlows(this.config.providers)
     this.scheduleDeferredRefresh()
+    this.notifyLocalAgentHubChange()
+  }
+
+  /** Build defensive read-only provider metadata for `ctx.localAgentHub.listProviders()`. */
+  listPublicProviders() {
+    return this.config.providers.map((p) => {
+      const driver = this.drivers.get(p.id)
+      const models = Array.isArray(driver?.catalog?.models) ? driver.catalog.models : []
+      const cachedProbe = this.probes.get(p.id)
+      const probe = cachedProbe && cachedProbe.signature === probeSignature(p) ? cachedProbe.entry : null
+      const ready = Boolean(
+        p.enabled
+        && driver
+        && !driver.disposed
+        && models.length > 0
+        && (!probe || probe.ok),
+      )
+      return Object.freeze({
+        id: p.id,
+        kind: p.driver === 'cli-exec' ? 'cli' : p.driver,
+        displayName: p.displayName,
+        enabled: Boolean(p.enabled),
+        ready,
+        modelCount: models.length,
+        supportsSubagent: Boolean(p.enabled && p.roles?.subagent),
+      })
+    })
+  }
+
+  /** Build defensive read-only catalog snapshot for `ctx.localAgentHub.getCatalog()`. */
+  getPublicCatalog() {
+    let maxUpdatedAt = 0
+    const providers = {}
+    for (const p of this.config.providers) {
+      const driver = this.drivers.get(p.id)
+      const diskEntry = this.shared.catalogs.get(p.id)
+      const fetchedAt = Number.isFinite(diskEntry?.updatedAt) && diskEntry.updatedAt > 0
+        ? diskEntry.updatedAt
+        : (Number.isFinite(driver?.lastRefresh) && driver.lastRefresh > 0 ? driver.lastRefresh : undefined)
+      if (fetchedAt && fetchedAt > maxUpdatedAt) maxUpdatedAt = fetchedAt
+      const rawModels = Array.isArray(driver?.catalog?.models)
+        ? driver.catalog.models
+        : (Array.isArray(diskEntry?.catalog?.models) ? diskEntry.catalog.models : [])
+      const models = rawModels.map((m) => {
+        const efforts = Array.isArray(m.reasoning?.efforts)
+          ? m.reasoning.efforts.map(e => (typeof e === 'string' ? e : e?.id)).filter(Boolean)
+          : undefined
+        const defaultEffort = typeof m.reasoning?.defaultEffort === 'string' ? m.reasoning.defaultEffort : undefined
+        const out = {
+          id: m.id,
+          name: m.name ?? m.id,
+        }
+        if (Number.isFinite(m.contextWindow)) out.contextWindow = m.contextWindow
+        if (Number.isFinite(m.maxTokens)) out.maxTokens = m.maxTokens
+        if (efforts && efforts.length > 0) out.reasoningEfforts = Object.freeze(efforts)
+        if (defaultEffort) out.defaultEffort = defaultEffort
+        if (Array.isArray(m.inputModalities)) out.inputModalities = Object.freeze([...m.inputModalities])
+        return Object.freeze(out)
+      })
+      providers[p.id] = Object.freeze({
+        models: Object.freeze(models),
+        ...(fetchedAt !== undefined ? { fetchedAt } : {}),
+      })
+    }
+    return Object.freeze({
+      updatedAt: maxUpdatedAt,
+      providers: Object.freeze(providers),
+    })
+  }
+
+  notifyLocalAgentHubChange() {
+    if (!this.shared?.changeListeners?.size) return
+    const snapshot = Object.freeze({
+      providers: Object.freeze(this.listPublicProviders()),
+      catalog: this.getPublicCatalog(),
+    })
+    for (const listener of [...this.shared.changeListeners]) {
+      try {
+        listener(snapshot)
+      } catch {}
+    }
+  }
+
+  createLocalAgentHubApi() {
+    const shared = this.shared
+    const current = () => (shared.activeRuntime && !shared.activeRuntime.disposed ? shared.activeRuntime : this)
+    return Object.freeze({
+      listProviders: () => current().listPublicProviders(),
+      getCatalog: () => current().getPublicCatalog(),
+      onChange: (listener) => {
+        if (typeof listener !== 'function') return () => {}
+        shared.changeListeners.add(listener)
+        let active = true
+        return () => {
+          if (!active) return
+          active = false
+          shared.changeListeners.delete(listener)
+        }
+      },
+    })
   }
 
   /** Mount `ctx.subagents` providers & `ctx.tools` delegation tools for currently mounted drivers. */
@@ -651,7 +764,9 @@ export class AgentHubRuntime {
   async snapshot() {
     const providers = await Promise.all(this.config.providers.map(async (p) => {
       const driver = this.drivers.get(p.id)
-      const models = driver ? await driver.listModels().catch(() => []) : []
+      // Read cached catalog synchronously without calling `driver.listModels()`
+      // so `GET /api/agent-hub` never triggers background CLI/HTTP probes.
+      const models = Array.isArray(driver?.catalog?.models) ? driver.catalog.models : []
       const credential = await this.auth.describeCredential(p)
       const cachedProbe = this.probes.get(p.id)
       const probe = cachedProbe && cachedProbe.signature === probeSignature(p)
@@ -683,8 +798,7 @@ export class AgentHubRuntime {
       providers,
       goalAlias: this.config.goalAlias === true,
       delegation: this.config.delegation,
-      nativeCatalogs: this.native.list(),
-      presets: listPresets().filter(p => !this.native.entry() || p.presetId !== 'openai-api'),
+      presets: listPresets(),
       activeRoutes: [...this.adapterDisposers.keys()],
       activeTools: this.subagentBridge.registered.map(r => ({
         id: r.id,
@@ -704,11 +818,29 @@ export class AgentHubRuntime {
       return active.handleApiRequest(request)
     }
 
+    const url = new URL(request.url, 'http://localhost')
     if (request.method === 'GET') {
       return Response.json(await this.liveSnapshot(), { headers: { 'cache-control': 'no-store' } })
     }
     if (request.method !== 'POST') {
       return Response.json({ error: 'Method not allowed' }, { status: 405 })
+    }
+
+    if (url.pathname === API_REFRESH_ROUTE || url.pathname.endsWith('/refresh')) {
+      let body = {}
+      try {
+        const text = await request.text()
+        if (text.trim()) body = JSON.parse(text)
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 })
+      }
+      try {
+        const id = body?.id ? String(body.id).trim() : undefined
+        await this.refreshModels(id, request.signal)
+        return Response.json(await this.liveSnapshot(), { headers: { 'cache-control': 'no-store' } })
+      } catch (error) {
+        return Response.json({ error: error?.message ?? String(error) }, { status: 400 })
+      }
     }
 
     let body
@@ -721,20 +853,6 @@ export class AgentHubRuntime {
     try {
       const action = body?.action
       switch (action) {
-        case 'native-catalog': {
-          const id = body.id
-          if (!Object.hasOwn(sources,id)) throw Error('Unsupported provider')
-          const catalogs = {...this.config.catalogs}
-          if (body.enabled === false) delete catalogs[id]
-          else {
-            if (!this.native.profiles()[id] || body.key) await this.native.connect(id, body.key)
-            catalogs[id] = Array.isArray(body.pins) ? body.pins : catalogs[id] || []
-          }
-          await this.saveConfig({...this.config,catalogs})
-          const active = this.shared.activeRuntime || this
-          if (body.enabled !== false) await active.native.refresh(id)
-          return Response.json(await this.liveSnapshot(), {headers:{'cache-control':'no-store'}})
-        }
         case 'upsert-provider': {
           const incoming = body.provider
           if (!incoming || typeof incoming !== 'object') throw new Error('provider payload is required')
@@ -760,6 +878,7 @@ export class AgentHubRuntime {
           this.auth.cancelCliLogin(id)
           this.shared.catalogs.delete(id)
           await this.shared.diskCache?.flush(this.shared.catalogs)
+          this.notifyLocalAgentHubChange()
           return Response.json(await this.liveSnapshot(), { headers: { 'cache-control': 'no-store' } })
         }
 
@@ -780,9 +899,6 @@ export class AgentHubRuntime {
         case 'add-preset': {
           const preset = findPreset(String(body.presetId ?? ''))
           if (!preset) throw new Error(`Unknown preset "${body.presetId}"`)
-          if (preset.baseURL && Object.values(this.native.profiles()).some(p => p.baseURL === preset.baseURL)) {
-            throw Error('Already connected in Settings → Models')
-          }
           const usedIds = new Set(this.config.providers.map(p => p.id))
           let id = preset.id
           let suffix = 2
@@ -882,11 +998,7 @@ export class AgentHubRuntime {
 
         case 'refresh-models': {
           const id = body.id ? String(body.id).trim() : undefined
-          if (id && Object.hasOwn(sources,id) && !this.drivers.has(id)) await this.native.refresh(id)
-          else {
-            await this.refreshModels(id, request.signal)
-            if (!id) await this.native.refreshAll()
-          }
+          await this.refreshModels(id, request.signal)
           return Response.json(await this.liveSnapshot(), { headers: { 'cache-control': 'no-store' } })
         }
 
@@ -950,7 +1062,6 @@ export function stripUndefinedDeep(value) {
 export function serializeConfigForPatch(config) {
   return stripUndefinedDeep({
     goalAlias: config.goalAlias,
-    catalogs: config.catalogs,
     providers: config.providers.map(p => {
       if (p.commandMode === 'auto') return {...p, command:''}
       if (p.commandMode === 'manual' && p.driver !== 'codex') {
@@ -963,18 +1074,55 @@ export function serializeConfigForPatch(config) {
   })
 }
 
+function registerLocalAgentHubService(ctx, serviceApi) {
+  if (CordisService && typeof ctx?.provide === 'function') {
+    class LocalAgentHub extends CordisService {
+      constructor(targetCtx) {
+        super(targetCtx, 'localAgentHub', true)
+      }
+      listProviders() { return serviceApi.listProviders() }
+      getCatalog() { return serviceApi.getCatalog() }
+      onChange(listener) { return serviceApi.onChange(listener) }
+    }
+    new LocalAgentHub(ctx)
+  } else if (ctx && typeof ctx === 'object') {
+    if (typeof ctx.provide === 'function') {
+      try { ctx.provide('localAgentHub', serviceApi) } catch {}
+    }
+    if (typeof ctx.set === 'function') {
+      try { ctx.set('localAgentHub', serviceApi) } catch {}
+    }
+    if (ctx.fiber === undefined) {
+      ctx.localAgentHub = serviceApi
+    }
+  }
+}
+
 export function apply(ctx, config = {}, options = {}) {
   const hub = new AgentHubRuntime(ctx, config, options)
+  const localAgentHub = hub.createLocalAgentHubApi()
+  hub.localAgentHub = localAgentHub
+  registerLocalAgentHubService(ctx, localAgentHub)
   const hasInject = typeof ctx.inject === 'function'
   hub.mountAll({ deferInjectedBridges: hasInject })
 
-  // Register authenticated HTTP API route whenever `connection` is mounted.
+  // Optional `ctx.chatUi` lifecycle tracking (no direct cross-plugin coupling).
+  const optionalDisposers = []
+  bindOptionalService(ctx, 'chatUi', optionalDisposers, () => () => {})
+
+  // Register authenticated HTTP API routes whenever `connection` is mounted.
   const registerConnectionRoute = (targetCtx) => {
     const conn = getService(targetCtx, 'connection')
     if (!conn?.fetch?.register) return
     conn.fetch.register({
       path: API_ROUTE,
       methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: req => hub.handleApiRequest(req),
+    })
+    conn.fetch.register({
+      path: API_REFRESH_ROUTE,
+      methods: ['POST'],
       requestBody: 'buffered',
       fetch: req => hub.handleApiRequest(req),
     })
@@ -1013,6 +1161,7 @@ export function apply(ctx, config = {}, options = {}) {
           hub.probes.clear()
           hub.shared.catalogs.clear()
           hub.shared.diskCache?.scheduleSave(hub.shared.catalogs)
+          hub.notifyLocalAgentHubChange()
         }
       })
       if (typeof off === 'function') c.effect?.(() => off, 'agent-hub: cred invalidation')
@@ -1023,11 +1172,8 @@ export function apply(ctx, config = {}, options = {}) {
   }
 
   ctx.effect(() => {
-    const first = setTimeout(() => { void hub.native.refreshAll().catch(() => {}) }, 4500)
-    first.unref?.()
     const timer = setInterval(async () => {
       if (hub.disposed) return
-      await hub.native.refreshAll().catch(() => {})
       for (const p of hub.config.providers) {
         if (hub.disposed) return
         if (!p.enabled) continue
@@ -1036,9 +1182,10 @@ export function apply(ctx, config = {}, options = {}) {
     }, CATALOG_REFRESH_MS)
     timer.unref?.()
     return () => {
-      clearTimeout(first)
       clearInterval(timer)
-      hub.native.stop.abort()
+      for (const d of optionalDisposers.splice(0)) {
+        try { d() } catch {}
+      }
       return hub.detachOnFiberDispose()
     }
   }, 'agent-hub: lifecycle')

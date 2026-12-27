@@ -14,11 +14,16 @@ import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { normalizeConfig, sanitizeConfigObject } from '../core/config.js'
+import {
+  RuntimeConfigReloader,
+  buildConfigFromEnv,
+  normalizeConfig,
+  sanitizeConfigObject,
+} from '../core/config.js'
 import { SmartWebCache } from '../core/cache.js'
 import { SmartWebError } from '../core/errors.js'
 import { resolveDefaultFetch } from '../core/http-transport.js'
-import { TelemetryStore } from '../core/telemetry.js'
+import { TelemetryStore, mergeTelemetrySnapshots } from '../core/telemetry.js'
 import { GeminiWebClient } from '../core/gemini-client.js'
 import { SmartSearchProvider } from '../core/search-provider.js'
 import { SmartFetchProvider } from '../core/fetch-provider.js'
@@ -72,165 +77,78 @@ async function readResponseJsonCapped(response, maxBytes = MAX_FALLBACK_RESPONSE
   }
 }
 
-function readRuntimeConfigMirror(persistDir, { strict = false } = {}) {
-  if (!persistDir) return strict ? { ok: true, data: {} } : {}
+export { RuntimeConfigReloader, buildConfigFromEnv }
+
+const TELEMETRY_SHARD_RE = /^mcp-telemetry\.([^.]+)\.json$/
+const DEFAULT_SHARD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+let nextTelemetryExporterSeq = 0
+
+async function atomicWriteJsonFile(dir, targetPath, payload) {
+  const tmpPath = join(dir, `.tmp-mcp-tel-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
   try {
-    const raw = fs.readFileSync(join(persistDir, 'runtime-config.json'), 'utf8')
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return strict ? { ok: true, data: parsed } : parsed
-    }
-    return strict ? { ok: false, data: null } : {}
+    await fs.promises.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
+    await fs.promises.rename(tmpPath, targetPath)
   } catch (err) {
-    if (strict) {
-      if (err && err.code === 'ENOENT') return { ok: true, data: {} }
-      return { ok: false, data: null }
-    }
-    return {}
+    await fs.promises.unlink(tmpPath).catch(() => {})
+    throw err
   }
 }
 
-function buildConfigWithMirrored(env, mirrored) {
-  const persistDir = env.DSH_WEB_SMART_CACHE_DIR || join(homedir(), '.dsh', 'cache', 'web-smart')
-  const safeMirrored =
-    mirrored && typeof mirrored === 'object' && !Array.isArray(mirrored)
-      ? sanitizeConfigObject(mirrored)
-      : {}
-  const raw = {
-    ...safeMirrored,
-    cache: {
-      ...(safeMirrored.cache ?? {}),
-      persistDir,
-    },
-  }
-  if (env.DSH_WEB_SMART_SEARCH_POLICY) {
-    raw.search = {
-      ...(raw.search ?? {}),
-      policy: env.DSH_WEB_SMART_SEARCH_POLICY,
-    }
-  }
-  if (env.DSH_WEB_SMART_GEMINI_MODEL) {
-    raw.search = {
-      ...(raw.search ?? {}),
-      googleGrounding: {
-        ...(raw.search && typeof raw.search === 'object' ? (raw.search.googleGrounding ?? {}) : {}),
-        model: env.DSH_WEB_SMART_GEMINI_MODEL,
-      },
-    }
-  }
-  return normalizeConfig(raw)
-}
+async function withTelemetryLock(persistDir, fn, { timeoutMs = 1500, staleLockMs = 5000 } = {}) {
+  const lockPath = join(persistDir, '.mcp-telemetry.json.lock')
+  const deadline = Date.now() + timeoutMs
+  let handle = null
 
-export function buildConfigFromEnv(env = process.env) {
-  const persistDir = env.DSH_WEB_SMART_CACHE_DIR || join(homedir(), '.dsh', 'cache', 'web-smart')
-  const mirrored = readRuntimeConfigMirror(persistDir)
-  return buildConfigWithMirrored(env, mirrored)
-}
-
-/**
- * Lightweight, stat-throttled live config reloader for standalone MCP processes.
- * Watches `<persistDir>/runtime-config.json` by `${ino}:${mtimeMs}:${size}` (and
- * handles `ENOENT` removal back to env defaults), coalescing concurrent reload checks.
- */
-export class RuntimeConfigReloader {
-  /**
-   * @param {{
-   *   env?: Record<string, string | undefined>,
-   *   initialConfig?: object,
-   *   minCheckIntervalMs?: number,
-   *   onUpdate?: (nextConfig: object) => void,
-   * }} [options={}]
-   */
-  constructor({ env = process.env, initialConfig, minCheckIntervalMs = DEFAULT_RELOAD_THROTTLE_MS, onUpdate } = {}) {
-    this._env = env
-    this._config = initialConfig ? normalizeConfig(initialConfig) : buildConfigFromEnv(env)
-    this._minCheckIntervalMs = Math.max(0, Math.trunc(minCheckIntervalMs))
-    this._onUpdate = typeof onUpdate === 'function' ? onUpdate : null
-    this._mirrorPath = this._config.cache.persistDir
-      ? join(this._config.cache.persistDir, 'runtime-config.json')
-      : null
-    this._lastStatKey = this._readStatKeySync()
-    this._lastCheckedAt = Date.now()
-    this._inflightCheck = null
-  }
-
-  _readStatKeySync() {
-    if (!this._mirrorPath) return null
+  while (!handle) {
     try {
-      const st = fs.statSync(this._mirrorPath)
-      return `${st.ino}:${st.mtimeMs}:${st.size}`
-    } catch {
-      return 'ENOENT'
-    }
-  }
-
-  getConfig() {
-    return this._config
-  }
-
-  /**
-   * Check whether `runtime-config.json` changed and reload cleanly if so.
-   *
-   * @param {{ force?: boolean }} [options={}]
-   * @returns {Promise<boolean>} true if configuration was reloaded
-   */
-  async checkAndReload({ force = false } = {}) {
-    if (!this._mirrorPath) return false
-    const now = Date.now()
-    if (!force && this._minCheckIntervalMs > 0 && now - this._lastCheckedAt < this._minCheckIntervalMs) {
-      return false
-    }
-    if (this._inflightCheck) {
-      return await this._inflightCheck
-    }
-
-    this._inflightCheck = (async () => {
-      this._lastCheckedAt = Date.now()
-      let nextKey = 'ENOENT'
+      handle = await fs.promises.open(
+        lockPath,
+        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+        0o600,
+      )
+      await handle.writeFile(`${process.pid}\n`, 'utf8').catch(() => {})
+      break
+    } catch (err) {
+      if (err?.code !== 'EEXIST') {
+        throw err
+      }
       try {
-        const st = await fs.promises.stat(this._mirrorPath)
-        nextKey = `${st.ino}:${st.mtimeMs}:${st.size}`
+        const st = await fs.promises.stat(lockPath)
+        if (Date.now() - st.mtimeMs > staleLockMs) {
+          await fs.promises.unlink(lockPath).catch(() => {})
+          continue
+        }
       } catch {
-        nextKey = 'ENOENT'
+        continue
       }
-
-      if (nextKey === this._lastStatKey) {
-        return false
+      if (Date.now() >= deadline) {
+        // Proceed without lock on contention timeout rather than hanging MCP shutdown.
+        break
       }
+      await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 15)))
+    }
+  }
 
-      if (nextKey === 'ENOENT') {
-        this._lastStatKey = 'ENOENT'
-        const nextCfg = buildConfigWithMirrored(this._env, {})
-        this._config = nextCfg
-        this._onUpdate?.(nextCfg)
-        return true
-      }
-
-      // Guard against transient/partial writes: if JSON fails to parse while the file exists,
-      // preserve the last-known-good config and keep `_lastStatKey` so the next check retries.
-      const strictRead = readRuntimeConfigMirror(this._config.cache.persistDir, { strict: true })
-      if (!strictRead.ok) {
-        return false
-      }
-
-      this._lastStatKey = nextKey
-      const nextCfg = buildConfigWithMirrored(this._env, strictRead.data)
-      this._config = nextCfg
-      this._onUpdate?.(nextCfg)
-      return true
-    })().finally(() => {
-      this._inflightCheck = null
-    })
-
-    return await this._inflightCheck
+  try {
+    return await fn()
+  } finally {
+    if (handle) {
+      await handle.close().catch(() => {})
+      await fs.promises.unlink(lockPath).catch(() => {})
+    }
   }
 }
 
 /**
  * Create a debounced non-blocking async exporter writing standalone MCP telemetry
- * to `<persistDir>/mcp-telemetry.json` with `0o600` permissions.
+ * shards (`<persistDir>/mcp-telemetry.<shard>.json`) and merging active shards into
+ * `<persistDir>/mcp-telemetry.json` under an advisory file lock with `0o600` permissions.
  */
-export function createMcpTelemetryExporter(persistDir, telemetry, { debounceMs = 1500 } = {}) {
+export function createMcpTelemetryExporter(
+  persistDir,
+  telemetry,
+  { debounceMs = 1500, shardId = null, maxShardAgeMs = DEFAULT_SHARD_MAX_AGE_MS } = {},
+) {
   if (!persistDir || !telemetry || typeof telemetry.snapshot !== 'function') {
     return {
       schedule() {},
@@ -238,6 +156,11 @@ export function createMcpTelemetryExporter(persistDir, telemetry, { debounceMs =
     }
   }
 
+  const rawShardId = shardId != null && String(shardId).trim()
+    ? String(shardId).trim()
+    : `${process.pid}-${++nextTelemetryExporterSeq}`
+  const safeShardId = rawShardId.replace(/[^A-Za-z0-9_-]/g, '_')
+  const shardPath = join(persistDir, `mcp-telemetry.${safeShardId}.json`)
   const targetPath = join(persistDir, 'mcp-telemetry.json')
   let timer = null
   let writeChain = Promise.resolve()
@@ -245,22 +168,49 @@ export function createMcpTelemetryExporter(persistDir, telemetry, { debounceMs =
 
   const writeSnapshotNow = () => {
     dirty = false
-    const payload = JSON.stringify({
+    const ownSnapshot = {
       pid: process.pid,
+      shardId: safeShardId,
       version: MCP_SERVER_INFO.version,
       updatedAt: new Date().toISOString(),
       ...telemetry.snapshot(),
-    })
-    const tmpPath = join(persistDir, `.tmp-mcp-tel-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
+    }
+    const shardPayload = JSON.stringify(ownSnapshot)
+
     writeChain = writeChain
       .catch(() => {})
       .then(async () => {
         try {
           await fs.promises.mkdir(persistDir, { recursive: true, mode: 0o700 })
-          await fs.promises.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
-          await fs.promises.rename(tmpPath, targetPath)
+          await atomicWriteJsonFile(persistDir, shardPath, shardPayload)
+          await withTelemetryLock(persistDir, async () => {
+            const now = Date.now()
+            const entries = await fs.promises.readdir(persistDir).catch(() => [])
+            const shards = []
+            for (const name of entries) {
+              if (!TELEMETRY_SHARD_RE.test(name)) continue
+              const fullPath = join(persistDir, name)
+              try {
+                const st = await fs.promises.stat(fullPath)
+                if (name !== `mcp-telemetry.${safeShardId}.json` && now - st.mtimeMs > maxShardAgeMs) {
+                  await fs.promises.unlink(fullPath).catch(() => {})
+                  continue
+                }
+                const parsed = JSON.parse(await fs.promises.readFile(fullPath, 'utf8'))
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  shards.push(parsed)
+                }
+              } catch {
+                // Skip unreadable or concurrently deleted shard.
+              }
+            }
+            const merged = mergeTelemetrySnapshots(shards.length > 0 ? shards : [ownSnapshot])
+            if (merged) {
+              await atomicWriteJsonFile(persistDir, targetPath, JSON.stringify(merged))
+            }
+          })
         } catch {
-          await fs.promises.unlink(tmpPath).catch(() => {})
+          // Best-effort telemetry export must never crash MCP server.
         }
       })
     return writeChain
@@ -455,6 +405,7 @@ async function main() {
 
   const cleanup = async () => {
     await telemetryExporter.flushAndClose().catch(() => {})
+    await fetchProvider.dispose?.().catch(() => {})
     await cache.close?.()
   }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  Config, DEFAULTS, ROUTES, apply, handleFocusRequest, handlePlayRequest, handleSoundsRequest,
+  Config, DEFAULTS, ROUTES, SOUND_ASSET_ROUTES, apply, handleFocusRequest, handlePlayRequest, handleSoundAssetRequest, handleSoundsRequest,
 } from '../index.js';
 import { readConfig } from '../core/config.js';
 import { NotificationHub } from '../core/event-hub.js';
@@ -65,7 +65,24 @@ test('sound catalog is served from the single Host source', async () => {
   assert.equal(body.defaultSound, 'builtin:neon-bell');
   assert.deepEqual(body.defaults, { ...DEFAULTS });
   assert.equal(body.sounds.length, 8);
-  assert.ok(body.sounds.some((s) => s.id === 'builtin:neon-bell' && s.labelRu === 'Неоновый колокол'));
+  assert.ok(body.sounds.some((s) => s.id === 'builtin:neon-bell' && s.labelRu === 'Неоновый колокол' && s.url === '/api/session-notify/sounds/neon-bell.mp3'));
+});
+
+test('sound asset handler serves built-in MP3 bytes and rejects invalid/traversal IDs', async () => {
+  const byFile = await handleSoundAssetRequest(new Request('http://x/api/session-notify/sounds/neon-bell.mp3'));
+  assert.equal(byFile.status, 200);
+  assert.equal(byFile.headers.get('content-type'), 'audio/mpeg');
+  const buf = Buffer.from(await byFile.arrayBuffer());
+  assert.ok(buf.byteLength > 100);
+
+  const bySlug = await handleSoundAssetRequest(new Request('http://x/api/session-notify/sounds/neon-bell'));
+  assert.equal(bySlug.status, 200);
+  assert.equal(bySlug.headers.get('content-type'), 'audio/mpeg');
+
+  const invalid = await handleSoundAssetRequest(new Request('http://x/api/session-notify/sounds/..%2Fsecret.mp3'));
+  assert.equal(invalid.status, 404);
+  const missing = await handleSoundAssetRequest(new Request('http://x/api/session-notify/sounds/nonexistent'));
+  assert.equal(missing.status, 404);
 });
 
 test('play handler validates the id and forwards a built-in asset path and volume', async () => {
@@ -128,19 +145,29 @@ test('apply publishes only durable completed/error turns and strips previews liv
   assert.equal(host.handlers.size, 0);
 });
 
-test('apply registers only short-lived JSON routes and supports synchronous hot reload', () => {
+test('apply registers short-lived JSON + sound asset routes and supports synchronous hot reload', async () => {
   const runtimeOptions = {
     hub: new NotificationHub(),
     player: { playFile() {}, dispose() {} },
     focuser: { focusWindow() {}, dispose() {} },
   };
   const host = mountHost({ runtimeOptions });
-  assert.deepEqual([...host.routes.keys()].sort(), Object.values(ROUTES).sort());
+  const expectedRoutes = [
+    ...Object.values(ROUTES),
+    ...SOUND_ASSET_ROUTES.map((r) => r.path),
+  ].sort();
+  assert.deepEqual([...host.routes.keys()].sort(), expectedRoutes);
   assert.equal(host.routes.has('/api/session-notify/events'), false, 'must never register long-lived /api SSE route');
+  const assetRoute = host.routes.get('/api/session-notify/sounds/neon-bell.mp3');
+  assert.ok(assetRoute);
+  assert.deepEqual(assetRoute.methods, ['GET']);
+  const assetRes = await assetRoute.fetch(new Request('http://x/api/session-notify/sounds/neon-bell.mp3'));
+  assert.equal(assetRes.status, 200);
+  assert.equal(assetRes.headers.get('content-type'), 'audio/mpeg');
   host.dispose();
   assert.equal(host.routes.size, 0);
   const again = mountHost({ runtimeOptions });
-  assert.equal(again.routes.size, 3);
+  assert.equal(again.routes.size, expectedRoutes.length);
   again.dispose();
 });
 

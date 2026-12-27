@@ -18,12 +18,56 @@ import { buildChildEnv, DEFAULT_CALL_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS, DEF
 const CLIENT_INFO = Object.freeze({ name: 'dsh-mcp-router', version: '0.1.0' })
 const SUPPORTED_PROTOCOL_VERSION = '2025-06-18'
 const STDERR_RING_LIMIT = 4096
+const MAX_STDOUT_BYTES = 16 * 1024 * 1024
 const SESSION_EXPIRED_RE = /(?:session\s+(?:not\s+found|expired|invalid|terminated|closed)|invalid\s+session|unknown\s+session|missing\s+mcp-session-id)/i
 
 function makeAbortError(message = 'Operation aborted') {
   const err = new Error(message)
   err.name = 'AbortError'
   return err
+}
+
+function killChildProcessGroup(child, sig) {
+  if (!child) return
+  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      process.kill(-child.pid, sig)
+      return
+    } catch {
+      // Fallback to direct child signal if process group already exited or differs.
+    }
+  }
+  try {
+    child.kill(sig)
+  } catch {}
+}
+
+function awaitWithCallerSignal(entry, callerSignal) {
+  if (callerSignal?.aborted) {
+    return Promise.reject(callerSignal.reason ?? makeAbortError())
+  }
+  entry.waiters++
+  return new Promise((resolve, reject) => {
+    let done = false
+    const finish = (fn, val) => {
+      if (done) return
+      done = true
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort)
+      entry.waiters = Math.max(0, entry.waiters - 1)
+      if (entry.waiters === 0 && !entry.settled) {
+        entry.ac.abort(makeAbortError('All callers cancelled'))
+      }
+      fn(val)
+    }
+    const onCallerAbort = () => {
+      finish(reject, callerSignal.reason ?? makeAbortError())
+    }
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+    entry.promise.then(
+      (val) => finish(resolve, val),
+      (err) => finish(reject, err),
+    )
+  })
 }
 
 function combineSignals(timeoutMs, callerSignal) {
@@ -211,6 +255,7 @@ class StdioMcpConnection {
       env: buildChildEnv(this.config.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      detached: process.platform !== 'win32',
     })
     this.child = child
 
@@ -267,6 +312,15 @@ class StdioMcpConnection {
   }
 
   _onStdoutChunk(chunk) {
+    if (this.closed) return
+    const nextBytes = Buffer.byteLength(this.stdoutBuf, 'utf8') + Buffer.byteLength(chunk, 'utf8')
+    if (nextBytes > MAX_STDOUT_BYTES) {
+      this.stdoutBuf = ''
+      const err = new Error(`Stdio MCP "${this.config.name}" stdout frame exceeded ${MAX_STDOUT_BYTES} bytes`)
+      this.logger?.(`[mcp-router:${this.config.name}] ${err.message}; terminating child\n`)
+      void this.close(200, err).catch(() => {})
+      return
+    }
     this.stdoutBuf += chunk
     let nlIdx
     while ((nlIdx = this.stdoutBuf.indexOf('\n')) !== -1) {
@@ -375,10 +429,10 @@ class StdioMcpConnection {
     })
   }
 
-  async close(graceMs = 350) {
+  async close(graceMs = 350, disconnectError = null) {
     if (this.closed && !this.child) return
     const child = this.child
-    this._handleDisconnect(new Error(`Stdio MCP "${this.config.name}" closed`))
+    this._handleDisconnect(disconnectError ?? new Error(`Stdio MCP "${this.config.name}" closed`))
     if (!child) return
 
     try {
@@ -401,18 +455,11 @@ class StdioMcpConnection {
       child.once('exit', done)
       child.once('close', done)
 
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        done()
-        return
-      }
+      killChildProcessGroup(child, 'SIGTERM')
 
       const killTimer = setTimeout(() => {
         if (!settled && child.exitCode === null && child.signalCode === null) {
-          try {
-            child.kill('SIGKILL')
-          } catch {}
+          killChildProcessGroup(child, 'SIGKILL')
         }
       }, graceMs)
       killTimer.unref?.()
@@ -443,10 +490,10 @@ class StreamableHttpMcpConnection {
     this.inFlight = 0
     this.lastUsedAt = Date.now()
     this.closed = false
-    this._reinitPromise = null
+    this._reinitEntry = null
   }
 
-  _buildHeaders({ forceRefreshHeaders = false, includeProtocol = true } = {}) {
+  async _buildHeaders({ forceRefreshHeaders = false, includeProtocol = true, signal } = {}) {
     const merged = {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
@@ -458,8 +505,9 @@ class StreamableHttpMcpConnection {
     }
     if (this.config.headersCommand) {
       if (forceRefreshHeaders || this.dynamicHeaders === null) {
-        this.dynamicHeaders = resolveHeadersCommand(this.config.headersCommand, {
+        this.dynamicHeaders = await resolveHeadersCommand(this.config.headersCommand, {
           timeoutMs: this.config.headersCommandTimeoutMs,
+          signal,
         })
       }
       for (const [k, v] of Object.entries(this.dynamicHeaders)) {
@@ -478,7 +526,7 @@ class StreamableHttpMcpConnection {
   async _sendRpc(payload, { timeoutMs, signal, forceRefreshHeaders = false, includeProtocol = true } = {}) {
     const { signal: combinedSignal, cleanup } = combineSignals(timeoutMs, signal)
     try {
-      const headers = this._buildHeaders({ forceRefreshHeaders, includeProtocol })
+      const headers = await this._buildHeaders({ forceRefreshHeaders, includeProtocol, signal: combinedSignal })
       const res = await this.fetchImpl(this.config.url, {
         method: 'POST',
         headers,
@@ -587,12 +635,34 @@ class StreamableHttpMcpConnection {
   }
 
   async _reinitializeSingleFlight(signal, forceRefreshHeaders = false) {
-    if (!this._reinitPromise) {
-      this._reinitPromise = this.connect(signal, { forceRefreshHeaders }).finally(() => {
-        this._reinitPromise = null
-      })
+    if (signal?.aborted) throw signal.reason ?? makeAbortError()
+
+    while (this._reinitEntry) {
+      const existing = this._reinitEntry
+      if (forceRefreshHeaders && !existing.forceRefreshHeaders) {
+        await awaitWithCallerSignal(existing, signal).catch(() => {})
+        continue
+      }
+      return await awaitWithCallerSignal(existing, signal)
     }
-    return this._reinitPromise
+
+    const ac = new AbortController()
+    const entry = {
+      ac,
+      waiters: 0,
+      settled: false,
+      forceRefreshHeaders,
+      promise: null,
+    }
+    entry.promise = this.connect(ac.signal, { forceRefreshHeaders }).finally(() => {
+      entry.settled = true
+      if (this._reinitEntry === entry) {
+        this._reinitEntry = null
+      }
+    })
+    entry.promise.catch(() => {})
+    this._reinitEntry = entry
+    return await awaitWithCallerSignal(entry, signal)
   }
 
   _shouldRetrySession(err) {
@@ -647,12 +717,16 @@ class StreamableHttpMcpConnection {
   async close() {
     if (this.closed) return
     this.closed = true
+    if (this._reinitEntry && !this._reinitEntry.settled) {
+      this._reinitEntry.ac.abort(makeAbortError('Connection closed'))
+    }
     if (this.sessionId && typeof this.fetchImpl === 'function') {
       const { signal, cleanup } = combineSignals(500)
       try {
+        const headers = await this._buildHeaders({ includeProtocol: true, signal })
         await this.fetchImpl(this.config.url, {
           method: 'DELETE',
-          headers: this._buildHeaders({ includeProtocol: true }),
+          headers,
           signal,
         })
       } catch {
@@ -746,10 +820,11 @@ export class UpstreamPool {
   }
 
   /**
-   * Single-flight connect to an upstream MCP server.
+   * Single-flight connect to an upstream MCP server with ref-counted caller abort isolation.
    */
   async connect(serverName, { signal } = {}) {
     if (this.disposed) throw new Error('UpstreamPool has been disposed')
+    if (signal?.aborted) throw signal.reason ?? makeAbortError()
     const cfg = this.getServerConfig(serverName)
     if (!cfg) {
       throw new Error(`Unknown MCP server "${serverName}"`)
@@ -764,8 +839,9 @@ export class UpstreamPool {
       return existing
     }
 
-    let inFlightConnect = this.connecting.get(serverName)
-    if (!inFlightConnect) {
+    let entry = this.connecting.get(serverName)
+    if (!entry) {
+      const ac = new AbortController()
       const conn =
         cfg.transport === 'streamable-http'
           ? new StreamableHttpMcpConnection(cfg, {
@@ -781,8 +857,15 @@ export class UpstreamPool {
               },
             })
 
-      inFlightConnect = conn
-        .connect(signal)
+      entry = {
+        ac,
+        conn,
+        waiters: 0,
+        settled: false,
+        promise: null,
+      }
+      entry.promise = conn
+        .connect(ac.signal)
         .then((readyConn) => {
           if (this.disposed) {
             void readyConn.close().catch(() => {})
@@ -798,15 +881,16 @@ export class UpstreamPool {
           throw err
         })
         .finally(() => {
-          if (this.connecting.get(serverName) === inFlightConnect) {
+          entry.settled = true
+          if (this.connecting.get(serverName) === entry) {
             this.connecting.delete(serverName)
           }
         })
-
-      this.connecting.set(serverName, inFlightConnect)
+      entry.promise.catch(() => {})
+      this.connecting.set(serverName, entry)
     }
 
-    return await inFlightConnect
+    return await awaitWithCallerSignal(entry, signal)
   }
 
   /**
@@ -971,6 +1055,59 @@ export class UpstreamPool {
   }
 
   /**
+   * Apply a live configuration reload, closing connections that were removed,
+   * disabled, or changed in transport/endpoint/command settings.
+   */
+  async updateConfig(nextConfig) {
+    const prevServers = this.config?.servers ?? {}
+    const nextServers = nextConfig?.servers ?? {}
+    this.config = nextConfig
+
+    const toClose = []
+    for (const [name, conn] of [...this.connections.entries()]) {
+      const prev = prevServers[name]
+      const next = nextServers[name]
+      const changed =
+        !next ||
+        next.disabled ||
+        JSON.stringify({
+          transport: prev?.transport,
+          command: prev?.command,
+          args: prev?.args,
+          cwd: prev?.cwd,
+          env: prev?.env,
+          url: prev?.url,
+          headers: prev?.headers,
+          headersCommand: prev?.headersCommand,
+        }) !==
+          JSON.stringify({
+            transport: next.transport,
+            command: next.command,
+            args: next.args,
+            cwd: next.cwd,
+            env: next.env,
+            url: next.url,
+            headers: next.headers,
+            headersCommand: next.headersCommand,
+          })
+      if (changed) {
+        this.connections.delete(name)
+        toClose.push(conn.close(300).catch(() => {}))
+      }
+    }
+
+    for (const name of [...this.lastErrors.keys()]) {
+      if (!nextServers[name] || nextServers[name].disabled) {
+        this.lastErrors.delete(name)
+      }
+    }
+
+    if (toClose.length > 0) {
+      await Promise.allSettled(toClose)
+    }
+  }
+
+  /**
    * Deterministically close all connections and terminate stdio children in <1s.
    */
   async dispose() {
@@ -981,6 +1118,14 @@ export class UpstreamPool {
       this._reaperTimer = null
     }
     const conns = [...this.connections.values()]
+    for (const entry of this.connecting.values()) {
+      try {
+        entry.ac.abort(new Error('UpstreamPool disposed'))
+      } catch {}
+      if (entry.conn && !conns.includes(entry.conn)) {
+        conns.push(entry.conn)
+      }
+    }
     this.connections.clear()
     this.connecting.clear()
     await Promise.allSettled(conns.map((c) => c.close(300)))

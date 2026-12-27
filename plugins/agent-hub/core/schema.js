@@ -9,8 +9,6 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 
-import { normalizeCatalogs } from './native-catalog.js'
-
 export const DRIVERS = ['acp', 'claude-code', 'codex', 'openai-compat', 'cli-exec']
 export const PERMISSIONS = ['auto', 'ask', 'allow', 'reject']
 export const SUBAGENT_PERMISSIONS = ['allow', 'reject']
@@ -598,10 +596,10 @@ export function normalizeConfig(raw) {
     shareWithExternalOrchestrators: rawDelegation.shareWithExternalOrchestrators !== false,
   }
 
+  // Legacy `catalogs` key from pre-0.3.8 configs is ignored harmlessly on load and never re-emitted.
   return {
     providers,
     delegation,
-    catalogs: normalizeCatalogs(source.catalogs),
     ...(source.goalAlias === true ? { goalAlias: true } : {}),
   }
 }
@@ -761,6 +759,7 @@ export function normalizeProvider(raw, index = 0, seenIds = new Set(), seenTools
   if (typeof merged.defaultModel === 'string' && merged.defaultModel.trim() !== '') out.defaultModel = merged.defaultModel.trim()
   // Intelligent UI guidance defaults on for every external route; persist only the opt-out.
   if (driver !== 'openai-compat' && merged.intelligentUi === false) out.intelligentUi = false
+  if (driver === 'codex' && typeof merged.ephemeralRollout === 'boolean') out.ephemeralRollout = merged.ephemeralRollout
   if (typeof merged.promptFlag === 'string' && merged.promptFlag !== '') out.promptFlag = merged.promptFlag
   if (Array.isArray(merged.mcpServers)) out.mcpServers = normalizeMcpServers(merged.mcpServers)
   if (typeof merged.subagentMcpServers === 'boolean') out.subagentMcpServers = merged.subagentMcpServers
