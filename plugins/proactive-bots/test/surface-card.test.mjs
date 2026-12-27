@@ -87,7 +87,12 @@ test('choices and mixed-price seats have an editable localized preview, one guar
   render().seat('Row C · Seat 1').onClick();
   assert.equal(render().seat('Row A · Seat 1')['aria-disabled'], true);
   render().seat('Row A · Seat 1').onClick();
+  render().get('input').onChange({ target: { value: '  ' } });
+  assert.equal(render().get('input')['aria-invalid'], true);
+  assert.match(render().text, /Enter a reply/);
+  assert.match(render().text, /Completed 2\/3/);
   render().get('input').onChange({ target: { value: '  Aisle please ' } });
+  assert.equal(render().get('input')['aria-invalid'], false);
   assert.equal(render().get('review').disabled, false);
   render().get('review').onClick();
   props.t = 'ru';
@@ -239,12 +244,14 @@ test('linked dates preserve an out-of-range answer after edits and enforce updat
   fill(render, 'Leave', '2028-03-04');
   assert.equal(inputFor(render(), 'Return').disabled, true);
   assert.match(render().text, /range is empty/);
+  assert.match(render().text, /Completed 1\/2 · Check “Leave”/);
   assert.equal(render().get('review').disabled, true);
   fill(render, 'Leave', '2028-03-01');
   assert.equal(inputFor(render(), 'Return').value, '2028-02-29');
   assert.equal(inputFor(render(), 'Return')['aria-invalid'], true);
   props.t = 'ru';
   assert.match(render().text, /Измените выбор/);
+  assert.match(render().text, /Заполнено 1\/2 · Проверьте «Return»/);
   assert.equal(render().get('review').disabled, true);
   fill(render, 'Return', '2028-03-03');
   render().get('review').onClick();

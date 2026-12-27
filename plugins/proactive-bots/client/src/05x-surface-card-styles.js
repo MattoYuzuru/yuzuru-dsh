@@ -49,7 +49,7 @@
   white-space: nowrap; font-variant-numeric: tabular-nums; max-width: 100%; color-scheme: inherit;
 }
 .dots-surface-date input:disabled { opacity: .65; }
-.dots-surface-date input[aria-invalid=true] { border-color: var(--dsw-alias-state-error-primary); }
+.dots-surface-input[aria-invalid=true] { border-color: var(--dsw-alias-state-error-primary); }
 .dots-surface-field [role=alert] { color: var(--dsw-alias-state-error-primary); }
 .dots-surface-quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .dots-surface-quick .dots-btn {
@@ -160,6 +160,7 @@
 .dots-surface-foot { border-top: 1px solid var(--pick-line); padding: 12px 16px; }
 .dots-surface-foot [role=alert] { color: var(--dsw-alias-state-error-primary); }
 .dots-surface-actions { justify-content: flex-end; }
+.dots-surface-progress { flex: 1 1 12em; }
 .dots-surface-actions .dots-btn { min-height: 34px; height: auto; white-space: normal; padding-block: 6px; max-width: 100%; }
 @container dots-pick (max-width: 380px) {
   .dots-surface-actions .dots-btn { flex: 1 1 100%; }

@@ -43,6 +43,8 @@ export async function exerciseForms({ stats, mount, until, countProviderCalls, r
     };
     const calendar = await command('/даты', '.dots-surface-date');
     const [start, end, clock] = calendar.querySelectorAll('.dots-surface-date input');
+    const progress = calendar.querySelector('.dots-surface-progress');
+    assert.ok(progress.textContent.includes(start.getAttribute('aria-label')));
     assert.equal(end.disabled, true);
     enter(page, start, '2028-02-28');
     await until(() => !end.disabled && end.min === start.value, 'linked start');
@@ -50,15 +52,17 @@ export async function exerciseForms({ stats, mount, until, countProviderCalls, r
     enter(page, clock, '16:15');
     const review = calendar.querySelector('.dots-surface-review');
     await until(() => !review.disabled, 'valid time window');
+    assert.equal(progress.textContent, 'Заполнено 3/3');
     enter(page, start, '2028-03-01');
     await until(() => review.disabled && end.getAttribute('aria-invalid') === 'true'
       && calendar.querySelector('[role=alert]'), 'rechecked end date');
+    assert.ok(progress.textContent.includes(end.getAttribute('aria-label')));
     calendar.querySelectorAll('.dots-surface-date')[1].querySelector('.dots-surface-quick button').click();
     await until(() => !review.disabled && end.value === start.value, 'corrected day');
     const window = await reply(calendar);
     assert.equal(window.match(/2028-03-01/g)?.length, 2);
     assert.match(window, /16:15/);
-    stats.calendar = { linked: true, edited: true, localTime: true };
+    stats.calendar = { linked: true, edited: true, localTime: true, feedback: true };
 
     const offers = await command('/сравнить', '.dots-surface-offers',
       '/сравнить Тарифы\nСтарт | 300 RUB | 5 ГБ\nПлюс | 500,50 RUB | 20 ГБ | https://example.com/plus');

@@ -407,6 +407,7 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       const isChoice = block.kind === 'choice';
       const isQuestion = block.kind === 'question';
+      const invalid = isQuestion && answer.length > 0 && !dotsSurfaceAnswerValid(block, answer);
       const max = isQuestion ? 280 : isChoice ? (block.multiple ? Math.min(block.options.length, 8) : 1) : block.max;
       const hint = isQuestion ? tr('Your answer', 'Ваш ответ') : max === 1 ? tr('Pick one', 'Один вариант')
         : tr('Up to ', 'До ') + max;
@@ -418,12 +419,14 @@
             !isQuestion && !answer.length ? hint : answer.length + ' / ' + max)),
         isQuestion ? h(block.multiline ? 'textarea' : 'input', {
           className: 'dots-surface-input', 'aria-label': block.label, value: answer, placeholder: hint,
+          required: true, 'aria-invalid': invalid,
           rows: block.multiline ? 3 : undefined, autoComplete: 'off', spellCheck: false, maxLength: max,
           onChange: event => change(event.target.value.slice(0, max)),
         }) : isChoice ? h(DotsSurfaceOptions, { block, answer, change, max, t })
           : h(DotsSurfaceSeats, { block, answer, change, t }),
-        isQuestion && answer.trim() && !dotsSurfaceAnswerValid(block, answer)
-          ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
+        invalid ? h('small', { role: 'alert' }, answer.trim()
+          ? tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')
+          : tr('Enter a reply.', 'Введите ответ.')) : null);
     }
 
     function DotsSurfaceForm({ surface, store, t, botId, messageId, shape }) {
@@ -444,7 +447,13 @@
       const failed = phase === 'failed' && !sent;
       const hasSeats = fields.some(block => block.kind === 'seats');
       const answers = surface.submitted ?? draft;
-      const ready = fields.every(block => dotsSurfaceAnswerValid(block, answers[block.id], false, answers));
+      const incomplete = fields.filter(block => !dotsSurfaceAnswerValid(block, answers[block.id], false, answers));
+      const ready = !incomplete.length;
+      const next = incomplete[0];
+      // When a linked date has no valid values its control is disabled.
+      // Direct the owner to the earlier field that can reopen the range.
+      const check = next?.kind === 'datetime' && dotsSurfaceRange(next, answers).conflict
+        ? fields.find(block => block.id === (next.minFrom || next.maxFrom)) : next;
       const transition = next => {
         focusAfterTransition.current = true;
         setPhase(next);
@@ -535,6 +544,9 @@
                 : tr('Could not confirm delivery. Check the chat before retrying.',
                   'Не удалось подтвердить отправку. Перед повтором проверьте чат.')) : null,
           h('div', { className: 'dots-surface-actions' },
+            editing && fields.length > 1 ? h('small', { className: 'dots-surface-progress', role: 'status' },
+              tr('Completed ', 'Заполнено ') + (fields.length - incomplete.length) + '/' + fields.length +
+                (check ? tr(' · Check “', ' · Проверьте «') + check.label + tr('”', '»') : '')) : null,
             editing ? h('button', {
               type: 'button', className: 'dots-btn dots-btn-primary dots-surface-review', disabled: !ready,
               onClick: () => { if (ready) { touched.current = true; transition('review'); } },
