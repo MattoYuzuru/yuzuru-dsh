@@ -14857,6 +14857,9 @@ function DotsPerformanceSettings({ store, t }) {
         [tr('Generated card', 'Карточка от модели'), data?.timings?.form],
         [tr('First model text', 'Первый текст от модели'), data?.timings?.firstText],
         [tr('Longest quiet interval', 'Пауза между обновлениями'), data?.timings?.silence],
+        [tr('Calculation', 'Расчёт'), data?.timings?.calculation],
+        [tr('Answer from history', 'Ответ по переписке'), data?.timings?.historyAnswer],
+        [tr('Reply to a selection', 'Ответ на выбор'), data?.timings?.cardReply],
       ];
       const parallel = [
         [tr('Planner to launch', 'План и запуск'), data?.timings?.handoff],

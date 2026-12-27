@@ -10,6 +10,7 @@ import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
 import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
 import { hasToolFrame } from './tool-frame.js';
+import { reflexDeadline } from './reflex-deadline.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
 import { canReuseChatMessage, chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import { assembleContext, contextLimit, contextOverflow, estimatedText, interactiveRequest, responseLimit } from './context-budget.js';
@@ -945,10 +946,13 @@ export class BotRunner {
   }
 
   async _streamDirectLlm(options) {
-    const clock = this.servicesRef?.features?.performance?.begin?.(options.purpose);
+    const clock = this.servicesRef?.features?.performance?.begin?.(options.purpose, { stream: true });
     const usage = {};
     let ok = false;
+    const finish = () => clock?.end({ ok, usage, effort: options.route?.reasoningEffort, clipped: options.clipped });
+    options.signal?.addEventListener('abort', finish, { once: true });
     try {
+      options.signal?.throwIfAborted();
       const result = await this._collectDirect({ ...options, clock, usage });
       if (hasToolFrame(result?.text, { allowJson: options.allowJson })) {
         return new RejectedToolFrame(options.route, result.text,
@@ -957,12 +961,13 @@ export class BotRunner {
       ok = Boolean(result?.text);
       return result;
     } finally {
-      clock?.end({ ok, usage, effort: options.route?.reasoningEffort, clipped: options.clipped });
+      options.signal?.removeEventListener('abort', finish);
+      finish();
     }
   }
 
   async _collectDirect({ route, purpose, noTools = false, allowJson, system, userText, maxTokens = 1024, extraContentBlocks = [],
-    signal, clock, usage, beforeStream, onDispatch }) {
+    signal, clock, usage, beforeStream, onDispatch, onPartial }) {
     maxTokens = responseLimit(this.modelRouter?.findModel?.(route.provider, route.model), maxTokens);
     // Both the host's initial controls and its returned configuration may
     // contain tools or private workspace defaults. Scope each boundary.
@@ -1037,6 +1042,7 @@ export class BotRunner {
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
         if (chunk.text.trim()) clock?.delta();
         text += chunk.text;
+        if (onPartial && chunk.text.trim()) onPartial(text);
       } else if (chunk?.type === 'usage' && chunk.usage) {
         const u = readUsage(chunk.usage);
         tokensIn += u.input;
@@ -1108,6 +1114,7 @@ export class BotRunner {
     historyTainted = false,
     selfAwareness = '',
     replyProfile = '',
+    onPartial,
     attachments = [],
     settings = null,
     signal,
@@ -1221,7 +1228,8 @@ export class BotRunner {
     try {
       const invocation = typeof this.fastChatInvoker === 'function'
         ? this.fastChatInvoker({ bot, route: fastRoute, system, prompt: userMessage, forceDeep: mustEscalate, attachments, signal })
-        : this._streamDirectLlm({ route: fastRoute, purpose: 'reflex', clipped, system, userText: userMessage, maxTokens, signal });
+        : this._streamDirectLlm({ route: fastRoute, purpose: 'reflex', clipped, system, userText: userMessage,
+          maxTokens, signal, onPartial: mustEscalate ? undefined : onPartial });
       const res = await awaitWithSignal(invocation, signal);
       signal?.throwIfAborted();
       if (res instanceof RejectedToolFrame) {
@@ -1982,6 +1990,7 @@ export class BotRunner {
     now = this.clock(),
   }) {
     const startMs = Date.now();
+    const startedProgress = this.clock().getTime();
     const startEpoch = this.servicesRef?.resetEpoch ?? 0;
     if (promptOverride && this.redactor?.scrubString) {
       const cleaned = this.redactor.scrubString(promptOverride);
@@ -2063,6 +2072,7 @@ export class BotRunner {
     };
     const progress = isDirectUser && !remoteChannel && promptOverride ? new ChatProgress(this, {
       botId: bot.id, runId, prompt: screenShare ? 'DeepDive' : promptOverride, dryRun: effectiveDryRun,
+      started: startedProgress,
       live: () => !runController.signal.aborted && this._isRunLive(bot.id, startEpoch)
         && this.chatProgress.get(runId) === progress,
     }) : null;
@@ -2073,10 +2083,14 @@ export class BotRunner {
     let reflexTimedOut = false;
     const telemetry = this.servicesRef?.features?.performance;
     let uiTurn = null;
+    let shortRequest = null;
     const measure = kind => {
       if (progress && !effectiveDryRun) {
         const elapsed = Date.now() - startMs;
-        this.responsiveness.record(kind, elapsed, progress.firstFeedbackMs, reflexTimedOut);
+        // A slow calculation must not pass on the general worker's 45s target.
+        const track = kind === 'worker' ? shortRequest ?? (uiTurn ? 'form' : kind) : kind;
+        this.responsiveness.record(track, elapsed, progress.firstFeedbackMs, reflexTimedOut);
+        if (shortRequest) telemetry?.elapsed(shortRequest, elapsed, kind !== 'failed');
         telemetry?.elapsed('silence', progress.longestPause(elapsed));
         if (uiTurn) telemetry?.elapsed('form', elapsed, kind !== 'failed' && uiTurn.rendered === true);
       }
@@ -2384,6 +2398,7 @@ export class BotRunner {
       const numeric = Boolean(ownerText && !replyTo
         && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function' && quantityQuestion(promptOverride));
       if (numeric || historyRead) noTools = true;
+      shortRequest = historyRead ? 'historyAnswer' : numeric ? 'calculation' : origin === 'surface' ? 'cardReply' : null;
       const twoBeatEnabled = Boolean(
         isDirectUser
         && promptOverride
@@ -2433,14 +2448,36 @@ export class BotRunner {
         );
         const recentForFast = recentForFastMessages.map(m => historyLine(m, bot.name));
         // A cold voice-engine inventory or an unresponsive reflex provider must not block chat.
-        const deadline = AbortSignal.timeout(this.fastBeatTimeoutMs);
-        const fastSignal = AbortSignal.any([runController.signal, deadline]);
-        beat1 = ownerPlan ?? await awaitWithSignal(this.runChatFastBeat({
-          bot, runId, prompt, replyTo, replyProfile, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
-          selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
-          attachments: trustedAttachments, settings: effectiveSettings, signal: fastSignal,
-        }), fastSignal).catch(() => null);
-        reflexTimedOut = deadline.aborted;
+        if (ownerPlan) beat1 = ownerPlan;
+        else {
+          const deadline = reflexDeadline(runController.signal, this.fastBeatTimeoutMs);
+          // Never send a draft or an unverified status from the model to the UI.
+          // Only new typed owner requests can use this extra time. Forced handoffs
+          // and fast invokers with no text stream cannot extend the deadline.
+          let writing = false;
+          const onPartial = ownerText && !canPlan ? text => {
+            if (hasToolFrame(text)) return;
+            if (!writing) {
+              const { control, rest } = extractLeadingJsonControl(text.slice(0, 512));
+              if (control?.mode !== 'direct' || Object.keys(control).length !== 1 ||
+                  /^[{<]/u.test(rest) || !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(rest)) return;
+            }
+            if (deadline.progress() && !writing) {
+              writing = true;
+              progress?.writing();
+            }
+          } : undefined;
+          try {
+            beat1 = await awaitWithSignal(this.runChatFastBeat({
+              bot, runId, prompt, replyTo, replyProfile, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
+              selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
+              attachments: trustedAttachments, settings: effectiveSettings, signal: deadline.signal, onPartial,
+            }), deadline.signal).catch(() => null);
+            reflexTimedOut = deadline.timedOut;
+          } finally {
+            deadline.close();
+          }
+        }
         runController.signal.throwIfAborted();
         if (beat1 instanceof RejectedToolFrame) failToolFrame(beat1);
 

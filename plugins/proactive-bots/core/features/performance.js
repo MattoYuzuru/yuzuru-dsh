@@ -38,7 +38,7 @@ export function createFeature(services) {
     if (rows.length > WINDOW) rows.shift();
   };
   // Capture the reset generation, never a request object or message.
-  const begin = role => {
+  const begin = (role, { stream = false } = {}) => {
     const started = performance.now(), epoch = generation;
     let first = null, closed = false;
     return {
@@ -47,7 +47,9 @@ export function createFeature(services) {
         if (closed || epoch !== generation) return;
         closed = true;
         const u = readUsage(usage);
-        if (first != null) elapsed('firstText', first);
+        // Only a completed stream has a usable first chunk. A rejected
+        // tool frame or an empty timeout still counts against delivery.
+        if (stream || first != null) elapsed('firstText', first ?? performance.now() - started, ok === true && first != null);
         calls.push({ kind: ROLES.has(role) ? role : 'worker', ok: ok === true,
           measured: isCount(usage?.inputTokens ?? usage?.input), clipped: clipped === true,
           effort: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra'].includes(effort) ? effort : 'other',

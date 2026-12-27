@@ -21,6 +21,7 @@ export function isTaskStatus(text) {
 const STAGES = {
   preparing: ['Готовлю запуск', 'Preparing the task'],
   reply: ['Жду ответ модели', 'Waiting for the model'],
+  writing: ['Пишу ответ…', 'Writing a reply…'],
   browser: ['Запрошено открытие страницы', 'Page requested'],
   working: ['Задача выполняется', 'Task in progress'],
   search: ['Запрошен поиск', 'Search requested'],
@@ -65,7 +66,7 @@ function toolStage(name) {
 }
 
 export class ChatProgress {
-  constructor(owner, { botId, runId, prompt, live, group = null, dryRun = false }) {
+  constructor(owner, { botId, runId, prompt, live, group = null, dryRun = false, started }) {
     this.owner = owner;
     this.botId = botId;
     this.runId = runId;
@@ -73,7 +74,7 @@ export class ChatProgress {
     this.live = live;
     this.group = group;
     this.dryRun = dryRun;
-    this.started = owner.clock().getTime();
+    this.started = started ?? owner.clock().getTime();
     this.stage = 'preparing';
     this.lastPost = -Infinity;
     this.posts = 0;
@@ -87,11 +88,14 @@ export class ChatProgress {
     if (this.timer || this.dryRun) return;
     const pulse = () => {
       if (!this.live() || this.dryRun) return;
-      this.publish(this.describe(this.ru));
+      if (this.firstFeedbackMs == null) this.publish(this.label(this.ru));
+      else if (this.owner.clock().getTime() - this.started - this.lastFeedbackMs >= 1000) {
+        this.publish(this.describe(this.ru));
+      }
       this.timer = setTimeout(pulse, 12000);
       this.timer.unref?.();
     };
-    this.timer = setTimeout(pulse, 1200);
+    this.timer = setTimeout(pulse, 300);
     this.timer.unref?.();
   }
 
@@ -131,6 +135,14 @@ export class ChatProgress {
     const elapsed = seconds < 60 ? seconds + (ru ? ' с' : 's') : Math.floor(seconds / 60) + (ru ? ' мин' : ' min');
     return [this.label(ru), this.tools && ((ru ? 'запросов к инструментам ' : 'tool requests ') + this.tools), elapsed]
       .filter(Boolean).join(' · ');
+  }
+
+  writing() {
+    // A sub-300ms reply needs no typing flash. The first pulse can pick up
+    // this stage if the provider is still generating at that point.
+    if (!this.live() || this.dryRun) return;
+    this.stage = 'writing';
+    if (this.firstFeedbackMs != null) this.publish(this.label(this.ru));
   }
 
   requested(name) {
