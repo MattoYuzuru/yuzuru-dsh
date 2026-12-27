@@ -6,8 +6,41 @@ import { ValidationError } from '../core/shared/errors.js';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const clientDocument = runInNewContext(readFileSync(new URL('../client/src/05x-presets.js', import.meta.url), 'utf8') +
-  '\ndotsPresetDocument');
+const { dotsPresetDocument: clientDocument, dotsPresetMatches, DotsPresetStarter } =
+  runInNewContext(readFileSync(new URL('../client/src/05x-presets.js', import.meta.url), 'utf8') +
+    '\n({ dotsPresetDocument, dotsPresetMatches, DotsPresetStarter })', {
+    h: (type, props, ...children) => ({ type, props, children }),
+    dotsText: (lang, en, ru) => lang === 'ru' ? ru : en,
+  });
+
+test('everyday searches identify a role ahead of incidental mentions in examples', () => {
+  const templates = listBotTemplates();
+  for (const [query, id] of Object.entries({
+    'Разобрать почту': 'inbox-radar', 'спланировать день': 'morning-chief', 'сравнить тарифы': 'choice-guide',
+    'цена товара': 'market-monitor', 'итоги созвона': 'meeting-notes', 'написать письмо': 'writing-editor',
+    'разобраться в теме': 'learning-guide', 'проверить факты': 'research-scout', 'итоги недели': 'habit-coach',
+    'plan my day': 'morning-chief', 'choose a plan': 'choice-guide', 'edit my text': 'writing-editor',
+    'check my inbox!': 'inbox-radar', email: 'inbox-radar', 'check facts': 'research-scout', 'бассейн': 'choice-guide',
+  })) assert.deepEqual(dotsPresetMatches(templates, query).map(item => item.id), [id], query);
+  assert.deepEqual(dotsPresetMatches(templates, ''), templates);
+  assert.deepEqual(dotsPresetMatches(templates, 'no_such_task_999'), []);
+});
+
+test('starter drafts require a matching role and a deliberate click, including after reload and rename', () => {
+  const templates = listBotTemplates();
+  for (const item of templates) {
+    const suggested = [];
+    const bot = instantiateTemplate(item.id, { name: 'Renamed', language: 'en', slug: item.id + '-2' });
+    const props = { ...bot, templates, t: 'ru', onDraft: draft => suggested.push(draft) };
+    const starter = DotsPresetStarter(props);
+    assert.deepEqual(suggested, []);
+    starter.children[1].props.onClick();
+    assert.deepEqual(suggested, [item.exampleRu]);
+    assert.equal(DotsPresetStarter({ ...props, soul: null }), null);
+    assert.equal(DotsPresetStarter({ ...props, soul: { rawMarkdown: 'A new task.' } }), null);
+    assert.equal(DotsPresetStarter({ ...props, manifest: { ...bot.manifest, slug: 'unrelated' } }), null);
+  }
+});
 
 test('every preset explains input and output in both languages and keeps examples separate', () => {
   const list = listBotTemplates();

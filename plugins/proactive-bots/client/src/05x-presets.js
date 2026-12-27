@@ -19,19 +19,49 @@
 
     // Search by the owner's task as well as by the name of the helper.
     const DOTS_PRESET_SEARCH = {
-      'morning-chief': 'утро задачи дела планирование календарь расписание встречи день agenda calendar schedule meetings time blocking',
-      'inbox-radar': 'почта сообщения письма электронная переписка ответы разобрать письма email mail messages reply inbox',
-      'research-scout': 'источники ссылки проверить факты исследование статьи сравнить отчёты verify sources citations research fact check',
-      'market-monitor': 'цены скидки покупки товар следить за ценой подешевело sale discount prices shopping track changes',
+      'morning-chief': 'утро задачи дела планирование спланировать распланировать календарь расписание встречи день agenda calendar schedule meetings time blocking',
+      'inbox-radar': 'почта почту сообщения письма электронная переписка ответы разобрать письма email mail messages reply inbox check',
+      'research-scout': 'источники ссылки проверить факты исследование статьи сравнить отчёты verify sources citations research facts check',
+      'market-monitor': 'цена цены скидки покупки товара следить за ценой подешевело sale discount prices shopping track changes',
       'habit-coach': 'неделя прогресс привычки цели результаты рефлексия привычка habit goals progress reflection weekly',
       'devops-guardian': 'тесты сборка ошибки код падения журнал логи ci cd build failed tests errors logs regression',
-      'learning-guide': 'учиться учёба обучение объяснить урок экзамен подготовка разобраться learn teach explain study exam tutor',
-      'choice-guide': 'выбрать сравнить варианты тарифы решение что лучше таблица choose comparison alternatives decide plans',
-      'writing-editor': 'текст сократить редактура правка переписать статья письмо стиль draft revise rewrite shorten style',
-      'meeting-notes': 'встреча совещание созвон протокол конспект расшифровка итоги звонка transcript minutes recap call summary',
+      'learning-guide': 'учиться учёба обучение объяснить урок экзамен подготовка разобраться в теме learn teach explain study exam tutor',
+      'choice-guide': 'выбрать сравнить варианты тарифы абонементы решение что лучше таблица choose comparison alternatives decide plans',
+      'writing-editor': 'текст сократить редактура правка переписать статья написать письмо стиль draft revise rewrite shorten style write letter',
+      'meeting-notes': 'встреча совещание созвона протокол конспект расшифровка итоги звонка transcript minutes recap call summary',
     };
 
-    function DotsPresetPicker({ store, snap, t, busy, onCreate }) {
+    function dotsPresetMatches(templates, query) {
+      const normalize = s => s.toLowerCase().replaceAll('ё', 'е');
+      const words = (normalize(query).match(/[\p{L}\p{N}]+/gu) || [])
+        .filter(word => !/^(?:в|на|для|по|с|и|как|мне|мой|моя|мои|the|an?|for|to|my|of|how|i)$/.test(word));
+      const matches = (item, examples = false) => {
+        const terms = [item.name, item.nameRu, item.outcome, item.outcomeRu, item.description, item.descriptionRu,
+          item.setup, item.setupRu, DOTS_PRESET_SEARCH[item.id]];
+        if (examples) terms.push(item.example, item.exampleRu, item.suggestion, item.suggestionRu);
+        const content = normalize(terms.join(' '));
+        return words.every(word => content.includes(word));
+      };
+      // Mentions in sample data (e.g. email in a task list) are a fallback.
+      const primary = templates.filter(item => matches(item));
+      return primary.length ? primary : templates.filter(item => matches(item, true));
+    }
+
+    function DotsPresetStarter({ manifest, soul, templates, t, onDraft }) {
+      // A rewritten role should not get the stock suggestion, even if its slug survived.
+      const item = templates?.find(template =>
+        (manifest.slug === template.slug || manifest.slug?.startsWith(template.slug + '-')) &&
+        (manifest.description === template.description || manifest.description === template.descriptionRu));
+      if (!item || !soul?.rawMarkdown?.includes(manifest.description)) return null;
+      const example = dotsText(t, item.example, item.exampleRu);
+      if (!example) return null;
+      return h('div', { className: 'dots-preset-first' },
+        h('div', { className: 'dots-hint' }, dotsText(t, item.setup, item.setupRu)),
+        h('button', { type: 'button', className: 'dots-suggestion-chip', title: example, onClick: () => onDraft(example) },
+          dotsText(t, 'Insert an example', 'Вставить пример')));
+    }
+
+    function DotsPresetPicker({ store, snap, t, busy, onCreate, active = true }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [selected, setSelected] = useState(null);
       const [brief, setBrief] = useState('');
@@ -51,13 +81,19 @@
       const localized = (item, key) => tr(item[key] || '', item[key + 'Ru'] || item[key] || '');
       const zone = snap.settings?.defaultTimezone || 'UTC';
       useEffect(() => {
+        if (!active) return;
         if (selected) title.current?.focus?.();
         else filter.current?.focus?.();
-      }, [selected]);
+      }, [selected, active]);
+      if (!active) return null;
       const open = item => {
         const draft = drafts.current.get(item.id);
+        const names = new Set(snap.bots.filter(b => b.status !== 'archived').map(b => b.name));
+        const base = localized(item, 'name');
+        let nextName = base;
+        for (let i = 2; names.has(nextName); i++) nextName = base + ' ' + i;
         setSelected(item.id);
-        setName(draft?.name ?? localized(item, 'name'));
+        setName(draft?.name ?? nextName);
         setBrief(draft?.brief ?? '');
         setSchedule(draft?.schedule ?? 'manual');
         setFormat(draft?.format ?? item.format ?? 'concise');
@@ -67,13 +103,7 @@
         setPreview(false);
       };
       if (!template) {
-        const words = query.toLowerCase().replaceAll('ё', 'е').trim().split(/\s+/);
-        const matching = snap.templates.filter(item => {
-          const content = [item.name, item.nameRu, item.outcome, item.outcomeRu, item.description, item.descriptionRu,
-            item.setup, item.setupRu, item.example, item.exampleRu, item.suggestion, item.suggestionRu, DOTS_PRESET_SEARCH[item.id]]
-            .join(' ').toLowerCase().replaceAll('ё', 'е');
-          return words.every(word => content.includes(word));
-        });
+        const matching = dotsPresetMatches(snap.templates, query);
         return h('div', { className: 'dots-presets' },
           h('input', { type: 'search', ref: filter, className: 'dots-input', value: query,
             placeholder: tr('Find a bot by task', 'Найти бота по задаче'), 'aria-label': tr('Search presets', 'Поиск по шаблонам'),
@@ -126,7 +156,7 @@
           h('div', null, h('strong', null, localized(template, 'name')),
             h('div', null, localized(template, 'description')),
             setup && h('div', { className: 'dots-hint' }, setup),
-            example && h('div', { className: 'dots-preset-starter' }, tr('First message · “', 'Первое сообщение · «'), example, tr('”', '»')))),
+            example && h('div', { className: 'dots-preset-starter' }, tr('Example · “', 'Пример · «'), example, tr('”', '»')))),
         field(tr('Bot name', 'Имя бота'), h('input', { type: 'text', className: 'dots-input', maxLength: 80, value: name,
           onChange: e => setName(e.target.value), disabled: busy })),
         !manual && field(tr('What should it always keep in mind?', 'Что учитывать в каждом ответе?'), h('textarea', {
@@ -156,7 +186,7 @@
             type: 'time', className: 'dots-input', value: localTime, disabled: busy, onChange: e => setTime(e.target.value),
           }))),
         generated && !manual && h('details', { className: 'dots-preset-document' },
-          h('summary', { ref: documentToggle }, tr('Full instructions · Markdown', 'Вся инструкция · Markdown')),
+          h('summary', { ref: documentToggle }, tr('View and edit instructions', 'Посмотреть и изменить инструкцию')),
           h('div', { className: 'dots-preset-tools' },
             h('span', { className: 'dots-hint' }, tr('Includes your preferences. Edit here or later in Profile → Memory.',
               'Уже с вашими настройками. Текст можно изменить здесь или позже в профиле на вкладке «Память».')),
@@ -233,6 +263,8 @@
 .dots-preset-hero strong { font-size: 16px; }
 .dots-preset-hero > div { min-width: 0; display: grid; gap: 4px; }
 .dots-preset-starter { font-size: 12.5px; line-height: 1.4; }
+.dots-preset-first { display: grid; gap: 10px; justify-items: center; max-width: min(405px, 100%); text-align: center; }
+.dots-preset-first .dots-hint { line-height: 1.45; overflow-wrap: anywhere; }
 .dots-preset-document { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .dots-preset-document summary { cursor: pointer; color: var(--dots-accent-text); padding-block: 4px; font-weight: 550; }
 .dots-preset-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 8px; }

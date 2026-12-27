@@ -9,6 +9,8 @@
  * integrated checkout. Add --commands to exercise the local command route.
  * Run --empty [--english] separately for the onboarding-to-guide route.
  * Run --presets separately to exercise the bilingual editor without a model.
+ * Run --empty --preset-journey=choice-guide for a complete fresh profile.
+ * Append --expect-direct to require the saved instructions in the simulated provider's system prompt.
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -289,7 +291,11 @@ async function exerciseSettings(lang) {
 }
 
 try {
-  if (process.argv.includes('--presets')) {
+  const journey = process.argv.find(arg => arg.startsWith('--preset-journey='));
+  if (journey) {
+    const { exercisePresetJourney } = await import('../../test/preset-journey.mjs');
+    await exercisePresetJourney({ stats, mount, until, countProviderCalls, requests, runtime }, journey.split('=')[1]);
+  } else if (process.argv.includes('--presets')) {
     const { exercisePresetEditing } = await import('./interactive.mjs');
     await exercisePresetEditing({ stats, mount, until, countProviderCalls, requests, runtime });
   } else if (process.argv.includes('--empty')) {

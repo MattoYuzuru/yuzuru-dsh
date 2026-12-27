@@ -1,15 +1,22 @@
-    function DotsDreams({ store, snap, t }) {
+    function DotsDreams({ store, snap, t, profileBotId = null }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const bots = (snap?.bots || []).filter(b => b.status !== 'archived');
       const [selected, setSelected] = useState('');
-      const botId = bots.find(b => b.id === selected)?.id || bots.find(b => b.role === 'chief_meta')?.id || bots[0]?.id;
+      const [expanded, setExpanded] = useState(false);
+      const inProfile = profileBotId !== null;
+      const botId = inProfile ? bots.find(b => b.id === profileBotId)?.id
+        : bots.find(b => b.id === selected)?.id || bots.find(b => b.role === 'chief_meta')?.id || bots[0]?.id;
       if (!botId) return null;
-      return h('section', { className: 'dots-card dots-dreams' },
+      const panel = h(DotsDreamPanel, { key: botId, botId, store, t });
+      return h('section', { className: (inProfile ? 'dots-profile-block' : 'dots-card') + ' dots-dreams' },
         h('style', null, `
+          .dots-dreams > details > summary { cursor:pointer; }
+          .dots-dreams > details[open] > summary { margin-bottom:10px; }
+          .dots-dreams .dream-line button { height:auto; white-space:normal; overflow-wrap:anywhere; }
           .dots-dreams .dream-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
           .dots-dreams .dream-line > :is(select,input,button) { width:auto; max-width:100%; }
           .dots-dreams .dream-line > strong { flex:1 1 11rem; }
-          .dots-dreams .dream-line label { display:flex; align-items:center; gap:6px; }
+          .dots-dreams .dream-line label { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
           .dots-dreams .dream-line input[type=time] { width:8em; }
           .dots-dreams .dream-log { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
           .dots-dreams .dream-log > details { border-top:1px solid var(--dsw-alias-border-l1); padding-top:10px; }
@@ -17,12 +24,15 @@
           .dots-dreams .dream-log details[open] > * + * { margin-top:6px; }
           .dots-dreams .dream-state { color:var(--dots-accent-text); font-weight:550; }
         `),
-        h('div', { className: 'dream-line' },
+        inProfile ? h('details', { onToggle: e => setExpanded(e.currentTarget.open) },
+          h('summary', { className: 'dots-label' }, tr('Dreams · learning for this bot', 'Сны · обучение этого бота')),
+          expanded && panel)
+        : h('div', { className: 'dream-line' },
           h('strong', { className: 'dots-card-title' }, tr('Dreams · learning from requests', 'Сны · обучение на запросах')),
           h('select', { className: 'dots-select', value: botId, 'aria-label': tr('Dot for learning', 'Бот для обучения'),
             onChange: e => setSelected(e.target.value) },
           ...bots.map(bot => h('option', { key: bot.id, value: bot.id }, bot.name)))),
-        h(DotsDreamPanel, { key: botId, botId, store, t }));
+        !inProfile && panel);
     }
 
     function DotsDreamPanel({ botId, store, t }) {

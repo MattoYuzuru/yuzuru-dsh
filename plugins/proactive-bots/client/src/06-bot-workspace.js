@@ -1542,7 +1542,15 @@
                             className: 'dots-suggestion-chip',
                             onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); inputRef.current?.focus?.(); },
                           }, sug)))
-                    : null)
+                    : !promptText && !stagedAttachments.length && !replyTarget && !isRunning && !isPaused &&
+                        !assignments && guideAvailable && snap.settings?.dotsEnabled !== false &&
+                        h(DotsPresetStarter, { manifest, soul: detail?.soul, templates: snap.templates, t, onDraft: example => {
+                          const live = dotsTryChat(store.state);
+                          if (live.bot?.id !== bot.id || live.blocked || activeBotIdRef.current !== bot.id ||
+                              promptTextRef.current || inputRef.current?.value) return;
+                          setPromptText(example);
+                          inputRef.current?.focus();
+                        } }))
               : renderedHistory)),
 
         selectionReply
@@ -1904,7 +1912,7 @@
               onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
     }
 
-    function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t }) {
+    function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t, active = true }) {
       const [layer, setLayer] = useState('working_core');
       const savedText = detail?.soul?.rawMarkdown || detail?.soul?.identity || '';
       const [draft, setDraft] = useState(null);
@@ -1920,12 +1928,14 @@
       const [clearArmed, setClearArmed] = useState(false);
 
       useEffect(() => {
+        if (!active) { setClearArmed(false); return; }
         void store.queryMemory({ scope: 'bot_memory', botId: bot.id }).catch(() => {});
         void store.loadVaultSites().catch(() => {});
-      }, [bot.id]);
+      }, [bot.id, active]);
 
-      const records = snap.memory.botRecordsByBotId[bot.id] ?? [];
+      const records = snap.memory?.botRecordsByBotId?.[bot.id] ?? [];
       const filtered = useMemo(() => records.filter(r => r.layer === layer), [records, layer]);
+      if (!active) return null;
 
       const saveSoul = async () => {
         if (savingSoul || conflict || !dirty || !soulText.trim()) return;
@@ -1991,6 +2001,7 @@
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-primary',
               disabled: savingSoul || !dirty || Boolean(conflict) || !soulText.trim(), onClick: saveSoul }, t('actions.save')))),
 
+        snap.activeView !== 'settings' && typeof DotsDreams === 'function' && h(DotsDreams, { store, snap, t, profileBotId: bot.id }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('tabs.memory')),
@@ -2479,7 +2490,7 @@
         h('div', { className: 'dots-rpanel-scroll' },
           snap.profileTab === 'activity' && typeof DotsAssignments === 'function' ? h(DotsAssignments, { store, snap, t, botId: bot.id }) : null,
           snap.profileTab === 'activity' ? h(RightProfileActivityTab, { bot, detail, store, snap, t }) : null,
-          snap.profileTab === 'memory' ? h(RightProfileMemoryTab, { key: bot.id, bot, detail, manifest, store, snap, t }) : null,
+          h(RightProfileMemoryTab, { key: bot.id, active: snap.profileTab === 'memory', bot, detail, manifest, store, snap, t }),
           snap.profileTab === 'customize' ? h(RightProfileCustomizeTab, { bot, detail, manifest, store, snap, t }) : null),
       );
     }
@@ -2624,9 +2635,8 @@
             h('button', { type: 'button', disabled: busy, className: 'dots-bare-icon', onClick: () => store.setNewBotModalOpen(false), 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 15 }))),
 
           h('div', { className: 'dots-modal-body' },
-            tab === 'templates'
-              ? h(DotsPresetPicker, { store, snap, t, busy, onCreate: launchTemplate })
-              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+            h(DotsPresetPicker, { store, snap, t, active: tab === 'templates', busy, onCreate: launchTemplate }),
+            tab === 'custom' && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
                     h(BotMascotAvatar, { seed: avatarSeed, style: avatarStyle, palette: accentColor, size: 58 }),
                     h('input', {
