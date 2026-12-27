@@ -266,3 +266,45 @@ test('an interrupted observation correction rolls back both the new value and th
   assert.match((await f.ask(question)).markdown, /серебряный/);
   assert.ok(f.send(edit).changed);
 });
+
+for (const scope of ['global', 'bot', 'preserveTurns']) {
+  test('a ' + scope + ' snapshot cannot undo correction, withdrawal or hard forget of a plain observation', async t => {
+    const f = setup(t);
+    const first = await tell(f, 'Мой абонемент Лира — серебряный.', 'original');
+    const opts = scope === 'global' ? {} : { botId: f.bot.id, preserveTurns: scope === 'preserveTurns' };
+    const snapshot = f.store.createSnapshot('before correction', opts);
+    const history = () => f.ask('Поищи в нашей переписке про абонемент Лира.');
+    assert.ok(f.send(edit).changed);
+    const edge = f.store.listEdgesRaw()[0];
+    const foreign = { ...f.bot, id: 'foreign' };
+    await tell(f, 'Мой абонемент Лира — чёрный.', 'other', { bot: foreign });
+    await tell(f, 'Мой цвет — лазурный.', 'unrelated');
+    f.reopen();
+    if (scope !== 'global') assert.throws(() => f.store.restoreSnapshot(snapshot.snapshotId, { botId: foreign.id }));
+    f.store.restoreSnapshot(snapshot.snapshotId);
+    const after = await f.ask(question);
+    assert.match(after.markdown, /золотой/);
+    assert.doesNotMatch(after.markdown, /серебряный|чёрный/);
+    assert.match((await history()).markdown, /серебряный/);
+    assert.equal(f.store.getEdgeRaw(edge.id).status, 'confirmed');
+    if (scope !== 'global') assert.match((await f.ask(question, foreign)).markdown, /чёрный/);
+    if (scope !== 'preserveTurns') assert.equal(f.store.findTurn(f.bot.id, 'unrelated'), null);
+    assert.ok(f.send(cancel).changed);
+    f.reopen();
+    f.store.restoreSnapshot(snapshot.snapshotId);
+    const withdrawn = await f.ask(question);
+    assert.match(withdrawn.markdown, /больше не действует/);
+    assert.doesNotMatch(withdrawn.markdown, /серебряный|золотой/);
+    assert.match((await history()).markdown, /серебряный/);
+    f.memory.dendrem.hardForget(first.episodicId, { botId: f.bot.id });
+    f.memory.dendrem.hardForget(edge.id, { botId: f.bot.id });
+    f.store.restoreSnapshot(snapshot.snapshotId);
+    assert.doesNotMatch((await history()).markdown, /серебряный|золотой/);
+    assert.equal(f.store.getEdgeRaw(edge.id), null);
+    assert.equal(f.store.getBotMemoryRaw(first.episodicId), null);
+    f.advance(3);
+    f.store.restoreSnapshot(snapshot.snapshotId);
+    assert.equal((await f.ask(question)).markdown, '');
+    assert.equal((await history()).markdown, '');
+  });
+}

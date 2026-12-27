@@ -147,9 +147,13 @@ export function savedStatementCommand(prompt) {
       && !memory.isHistorySuppressed(bot.id, runId));
     if (fact) {
       const current = verifiedFact(memory, requester, local, runId, episode.id, fact);
+      if (action === 'edit') addTag(store, episode, 'verified_correction');
       if (earlier) {
         addTag(store, earlier, 'superseded_observation');
-        addTag(store, episode, 'verified_correction');
+        // This revision has no predecessor edge. Keep its origin across
+        // snapshot rollback even after the underlying chat turn expires.
+        store.upsertEdge({ ...current, revision: current.revision + 1,
+          provenance: { ...current.provenance, supersedesEpisodeId: earlier.id } });
         retireMemory(store, { memories: [earlier], past: [{
           bot_id: bot.id, episode_id: earlier.id, run_id: earlier.sourceRunId,
         }] });
@@ -169,6 +173,7 @@ export function savedStatementCommand(prompt) {
     }
     const prior = store.getEdgeRaw(previous.edge.id);
     verify(prior?.status === 'retracted' && prior.validTo === at);
+    addTag(store, episode, 'verified_withdrawal');
     return { changed: true, text: ru ? 'Отметил запись как недействующую.' : 'Marked the saved entry as inactive.' };
   };
 }

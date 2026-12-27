@@ -1537,11 +1537,28 @@ export class SqliteDendremStore {
           .all().map(r => r.target_id),
       );
 
+      // The snapshot may predate an owner correction. Keep only the live
+      // correction turns and their historical sources, with their original
+      // scope and expiry. In particular, do not overwrite a history-only
+      // marker with the earlier, still-current copy of the same episode.
+      const restored = new Map((snap.state.botMemories ?? [])
+        .filter(m => m?.id && (!scopedBotId || m.botId === scopedBotId)).map(m => [m.id, m]));
+      if (!scopedBotId || !snap.state.preserveTurns) {
+        const past = new Set(this.db.prepare("SELECT target_id FROM memory_suppressions WHERE kind='past_run'")
+          .all().map(r => r.target_id));
+        for (const turn of this.listBotMemoriesRaw(scopedBotId, { layer: 'episodic_run' })) {
+          if (!turn.sourceRunId || turn.tainted || turn.trustTier !== 'T1_VERIFIED_LOCAL'
+              || !turn.tags.includes('user_chat') || !turn.tags.includes('conversation_turn')) continue;
+          if (turn.tags.includes('verified_correction') || turn.tags.includes('verified_withdrawal')
+              || past.has(sha256Hex([turn.botId, turn.sourceRunId]))) restored.set(turn.id, turn);
+        }
+      }
+
       if (scopedBotId) {
         // H12: Bot-scoped rollback touches ONLY this bot's memories — never wipes global/other-bot Life Graph!
         const guard = snap.state.preserveTurns ? ` AND instr(tags_json,'"conversation_turn"')=0` : '';
         this.db.prepare('DELETE FROM bot_memory_records WHERE bot_id = ?' + guard).run(scopedBotId);
-        for (const mem of snap.state.botMemories ?? []) {
+        for (const mem of restored.values()) {
           if (!mem?.id || tombstones.has(mem.id)
           || this.isTombstoned(null, sha256Hex(`${mem.botId}|${mem.title}|${mem.content}`))) continue;
           if (mem.botId !== scopedBotId) continue;
@@ -1556,8 +1573,17 @@ export class SqliteDendremStore {
 
       // A rollback may revert derived state. It cannot undo later user corrections.
       const superseded = new Set(this.db.prepare("SELECT target_id FROM memory_suppressions WHERE kind='edge'").all().map(row => row.target_id));
-      const afterCorrections = this.listEdgesRaw({ includeRevoked: true }).filter(edge =>
-        superseded.has(edge.id) || superseded.has(edge.supersedesId));
+      const afterCorrections = this.listEdgesRaw({ includeRevoked: true }).filter(edge => {
+        if (superseded.has(edge.id) || superseded.has(edge.supersedesId)) return true;
+        const source = edge.provenance;
+        if (edge.fromEntityId !== 'ent_user_self' || edge.relation !== 'stated_fact'
+            || edge.trustTier !== 'T0_USER_EXPLICIT' || edge.tainted || source?.sourceKind !== 'user_chat') return false;
+        // Before supersedesEpisodeId was recorded, the verified turn
+        // itself identified a replacement for a plain statement.
+        const turn = restored.get(source.episodicId);
+        return source.supersedesEpisodeId || (turn?.tags?.includes('verified_correction')
+          && turn.botId === source.botId && turn.sourceRunId === source.runId);
+      });
       const afterEntities = new Map(afterCorrections.flatMap(e => [e.fromEntityId, e.toEntityId])
         .map(id => [id, this.getEntityRaw(id)]).filter(([, value]) => value));
       const afterEdges = new Map(afterCorrections.map(edge => [edge.id, edge]));
@@ -1590,7 +1616,7 @@ export class SqliteDendremStore {
           });
         }
       }
-      for (const mem of snap.state.botMemories ?? []) {
+      for (const mem of restored.values()) {
         if (!mem?.id || tombstones.has(mem.id)
           || this.isTombstoned(null, sha256Hex(`${mem.botId}|${mem.title}|${mem.content}`))) continue;
         this.upsertBotMemory(mem);
