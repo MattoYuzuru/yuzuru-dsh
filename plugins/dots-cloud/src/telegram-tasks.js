@@ -11,11 +11,13 @@ import { createProjects } from './telegram-projects.js'
 
 const hour = 3600_000
 const day = 24 * hour
+const scheduled = task => task.deferred?.at ?? task.due
 const labels = {
   pending: 'Ждёт срока', checking: 'Проверяю страницу', baseline: 'Есть образец', stable: 'Без изменений',
   sent: 'Доставлено', changed: 'Страница изменилась', cancelled: 'Отменено', missed: 'Срок прошёл',
   uncertain: 'Доставка не подтверждена', interrupted: 'Проверка прервана', failed: 'Проверка не удалась',
   limited: 'Достигнут лимит', halted: 'Остановлено после ошибок', expired: 'Срок наблюдения истёк',
+  deferred: 'Доставка отложена Telegram', rejected: 'Telegram отклонил отправку',
 }
 const draftMs = 3 * 60_000
 const denied = 'Не сохраняю ключи, пароли и сообщения с просьбой ничего не запоминать.'
@@ -112,7 +114,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     if (note) lines.unshift(html(note), '')
     if (fault) lines.push('', html(fault))
     else {
-      const active = state.items.filter(t => t.due).sort((a, b) => a.due - b.due)
+      const active = state.items.filter(t => t.due).sort((a, b) => scheduled(a) - scheduled(b))
       lines.push(html(zone) + '  ·  ' + active.length + ' из 8')
       if (projects) {
         lines.push('', '<b>Проект</b>  ·  ' + html(projects.summary()))
@@ -121,7 +123,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       if (!active.length) lines.push('', projects ? 'Напоминаний и наблюдений нет.' : 'Активных задач нет.')
       for (const task of active) {
         const status = !allowed(task) ? 'На паузе' : labels[task.status]
-        const when = wallLabel(task.zone, task.due) + (task.zone === zone ? '' : ' ' + task.zone)
+        const when = wallLabel(task.zone, scheduled(task)) + (task.zone === zone ? '' : ' ' + task.zone)
         const extras = task.kind === 'watch' ? ' · проверок ' + task.count : ''
         lines.push('', '<b>№' + task.id + '</b>  ' + html(summary(task)), html(status + extras + ' · ' + when))
         rows.push([button('Отменить №' + task.id, { action: 'task_cancel', id: task.id }, 'danger')])
@@ -150,8 +152,8 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     if (action === 'task_cancel' || cancel) {
       const id = cancel ? Number(cancel[1]) : cmd.id
       const task = state.items.find(t => t.id === id)
-      if (!task || !task.due) return list(button, 'Задача уже завершена или удалена.')
-      const sending = job?.task === task && job.sending
+      const sending = job?.sending && job.task === task
+      if (!task || (!task.due && !sending)) return list(button, 'Задача уже завершена или удалена.')
       if (job?.task === task) job.controller.abort()
       finish(task, 'cancelled')
       const note = sending ? 'Дальнейшие запуски отменены. Отправленное сообщение уже могло дойти.' : 'Задача №' + id + ' отменена.'
@@ -245,12 +247,14 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     const due = task.due
     state.sends = state.sends.filter(time => time > now - day)
     state.checks = state.checks.filter(time => time > now - day)
-    if (task.kind === 'watch' && (task.until <= now || task.count >= 120)) {
+    const watch = task.kind === 'watch'
+    if (watch && (task.until <= now || (task.count >= 120 && !task.deferred))) {
       finish(task, 'expired')
       persist()
       return
     }
-    if (task.kind !== 'watch' && now - due > (task.kind === 'daily' ? 15 * 60_000 : hour)) {
+    if (!watch && now - due > (task.kind === 'daily' ? 15 * 60_000 : hour)) {
+      delete task.deferred
       advance(task, now)
       task.status = 'missed'
       if (!task.due) finish(task, 'missed')
@@ -262,7 +266,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     await probe(signal)
     authorize()
     let content
-    if (task.kind === 'watch') {
+    if (watch && !task.deferred) {
       if (state.checks.length >= 8) {
         task.status = 'limited'
         task.due = state.checks[0] + day
@@ -290,10 +294,6 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
           persist()
           return
         }
-        const target = sourceLink(task.url)
-        if (!target) throw new Error('web')
-        content = '<b>На странице есть изменения</b>\n\n<a href="' + html(target.href) + '">' + html(target.hostname)
-          + '</a>\nИзменился открытый текст страницы. Проверьте первоисточник.'
       } catch (error) {
         if (closed || task.status === 'cancelled') return
         if (signal.aborted || !online() || !allowed(task)) task.status = 'interrupted'
@@ -303,14 +303,23 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
         persist()
         return
       }
+    }
+    if (watch) {
+      // Reconstruct a rejected notification from the existing watch. Its
+      // digest, paid check count and next scheduled read must not change.
+      const target = sourceLink(task.url)
+      if (!target) { finish(task, 'halted'); persist(); return }
+      content = '<b>На странице есть изменения</b>\n\n<a href="' + html(target.href) + '">' + html(target.hostname)
+        + '</a>\nИзменился открытый текст страницы. Проверьте первоисточник.'
     } else {
       content = '<b>Напоминание</b>\n\n' + html(task.text) + '\n\n<i>' + wallLabel(task.zone, due) + ' · ' + html(task.zone) + '</i>'
     }
     // Telegram has no idempotency key on sendMessage. Commit the occurrence
     // first. Never retry a delivery that may already have reached the owner.
     authorize()
-    if (task.kind !== 'watch') advance(task, now)
-    const watch = task.kind === 'watch'
+    const retries = task.deferred?.retries || 0
+    delete task.deferred
+    if (!watch) advance(task, now)
     task.status = 'uncertain'
     state.sends.push(nowFn())
     state.cooldown = nowFn() + 10_000
@@ -324,7 +333,16 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       task.status = watch ? 'changed' : 'sent'
     } catch (error) {
       if (closed || task.status === 'cancelled') return
-      if (error?.code === 'rate') state.cooldown = nowFn() + Math.max(10, error.retrySeconds || 0) * 1000
+      if (error?.code === 'rate' && error.retrySeconds > 0) {
+        state.cooldown = nowFn() + Math.max(10, error.retrySeconds) * 1000
+        state.sends.pop()
+        task.status = 'rejected'
+        if (retries < 2) {
+          if (!watch) task.due = due
+          task.status = 'deferred'
+          task.deferred = { at: state.cooldown, retries: retries + 1 }
+        }
+      }
     }
     if (!task.due) finish(task, task.status)
     persist()
@@ -334,7 +352,8 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     for (const [id, draft] of drafts) if (draft.expires <= nowFn()) drafts.delete(id)
     if (closed || fault || job || !online() || runner.atc.isStopped()) return
     const now = nowFn()
-    const task = state.items.filter(t => t.due && t.due <= now && allowed(t)).sort((a, b) => a.due - b.due)[0]
+    const task = state.items.filter(t => t.due && scheduled(t) <= now && allowed(t))
+      .sort((a, b) => scheduled(a) - scheduled(b))[0]
     if (!task) return
     job = { task, controller: new AbortController(), sending: false }
     try { await run(job) }

@@ -441,3 +441,92 @@ test('Watches stop after three failures, respect the rolling rate across replace
   assert.equal(f.lookups.length, 3 + 8)
   assert.equal(f.sent.length, 0)
 })
+
+for (const kind of ['1м', 'ежедневно 15:01']) test('An explicit Telegram rate rejection defers ' + kind + ' across a cold start', async t => {
+  const f = fixture(t)
+  f.create('remind', kind + ' Встреча')
+  f.stub.now += 60_000
+  f.stub.send = () => { throw Object.assign(new Error('rate'), { code: 'rate', retrySeconds: 75 }) }
+  await f.tick()
+  f.reopen()
+  f.stub.now += 74_999
+  f.stub.send = null
+  await f.tick()
+  assert.equal(f.sent.length, 1)
+  f.stub.now++
+  await Promise.all([f.tick(), f.tick()])
+  f.reopen()
+  f.stub.now += 16_000
+  await f.tick()
+  assert.equal(f.sent.length, 2)
+  assert.equal(f.sent[0], f.sent[1])
+  assert.match(f.act('tasks').text, /Доставлено/)
+})
+
+test('Rate-limited change notice survives restart without another page read. Cancellation still wins', async t => {
+  const f = fixture(t)
+  f.create('watch', url)
+  f.stub.now += 5000
+  await f.tick()
+  f.stub.page = 'Changed article.'
+  f.stub.now += 6 * hour
+  f.stub.send = () => { throw Object.assign(new Error('rate'), { code: 'rate', retrySeconds: 76 }) }
+  await f.tick()
+  f.reopen()
+  f.stub.now += 76_000
+  f.stub.send = null
+  await f.tick()
+  assert.equal(f.lookups.length, 2)
+  assert.equal(f.sent.length, 2)
+  assert.equal(f.sent[0], f.sent[1])
+  assert.match(f.act('tasks').text, /Страница изменилась/)
+  f.stub.page = 'Another change.'
+  f.stub.now += 6 * hour - 76_000
+  f.stub.send = () => { throw Object.assign(new Error('rate'), { code: 'rate', retrySeconds: 76 }) }
+  await f.tick()
+  assert.equal(f.lookups.length, 3)
+  assert.equal(f.sent.length, 3)
+  f.act('tasks', 'отменить 1')
+  f.reopen()
+  f.stub.now += 76_000
+  await f.tick()
+  assert.equal(f.sent.length, 3)
+  assert.equal(f.lookups.length, 3)
+})
+
+test('Explicit rejections stay bounded. Late reminders and uncertain retries cannot replay', async t => {
+  const f = fixture(t)
+  const limited = () => { throw Object.assign(new Error('rate'), { code: 'rate', retrySeconds: 30 }) }
+  f.create('remind', '1м Событие')
+  f.stub.send = limited
+  f.stub.now += 60_000
+  await f.tick()
+  assert.match(f.act('tasks').text, /Доставка отложена/)
+  for (let i = 0; i < 4; i++) {
+    f.reopen()
+    f.stub.now += 30_000
+    await f.tick()
+  }
+  assert.equal(f.sent.length, 3)
+  assert.match(f.act('tasks').text, /Telegram отклонил/)
+  f.create('remind', '1м Опоздание')
+  f.stub.now += 60_000
+  await f.tick()
+  f.reopen()
+  f.stub.now += hour + 1
+  await f.tick()
+  assert.equal(f.sent.length, 4)
+  assert.match(f.act('tasks').text, /Срок прошёл/)
+  f.create('remind', '1м Сбой')
+  f.stub.now += 60_000
+  await f.tick()
+  f.stub.send = () => { throw new Error('dropped receipt') }
+  f.stub.now += 30_000
+  await f.tick()
+  f.reopen()
+  f.stub.now += 30_000
+  await f.tick()
+  assert.equal(f.sent.length, 6)
+  assert.match(f.act('tasks').text, /Доставка не подтверждена/)
+  assert.match(f.act('tasks', 'отменить 987').text, /уже завершена/)
+})

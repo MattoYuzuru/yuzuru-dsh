@@ -153,10 +153,13 @@ export class TelegramRemote {
           AbortSignal.any([signal, this.#life.signal]), undefined, true),
         // A scheduled notification always goes directly to this verified owner.
         // No retry on an ambiguous send, including after process restart.
-        send: (text, signal) => this.#call('sendMessage', {
-          chat_id: this.ownerId, text: this.scrub(text), parse_mode: 'HTML',
-          link_preview_options: { is_disabled: true }, protect_content: true,
-        }, AbortSignal.any([signal, this.#life.signal])),
+        send: (text, signal) => {
+          const guard = AbortSignal.any([signal, this.#life.signal]);
+          return this.#delivery.send(() => this.#call('sendMessage', {
+            chat_id: this.ownerId, text: this.scrub(text), parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true }, protect_content: true,
+          }, guard), { signal: guard, mode: 'strict' });
+        },
       });
       for (const [key, value] of Object.entries(this.#record.stops || {}).slice(-64)) {
         const restored = savedStop(this.tasks, key, value, this.now());
