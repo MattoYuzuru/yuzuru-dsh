@@ -101,7 +101,7 @@
                 'При изменении поручения бот сам подготовит план и список для проверки на этом устройстве. Ничего не отправит и не перенесёт.'))
               : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
                 ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
-                : tr('Also flags a tight schedule and coinciding deadlines.', 'Также показывает малый запас времени и совпадающие сроки.')) : null,
+                : tr('Also flags a tight schedule, coinciding deadlines and competing starts.', 'Также показывает малый запас времени, совпадающие сроки и близкие запуски.')) : null,
             p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
               type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
               onClick: () => void save(p, { action: 'restore' }) },
@@ -122,11 +122,17 @@
           return tr(
             `With ${card.remaining} steps left and ${card.cadenceMinutes} min between steps, the last can start no earlier than ${last}. `,
             `Осталось шагов — ${card.remaining}. При интервале ${card.cadenceMinutes} мин последний начнётся не раньше ${last}. `)
+            + (card.nextCheckAt && card.startBeforeAt && card.remaining > 1
+              ? tr(`The next step must start before ${when(card.startBeforeAt)}. `,
+                `При таком интервале ближайший шаг нужно начать до ${when(card.startBeforeAt)}. `) : '')
             + (card.reason === 'cadence'
               ? tr('Check the schedule or start earlier.', 'Проверьте расписание или начните раньше.')
               : tr('There is less than one interval to spare.', 'В запасе меньше одного интервала.'));
         }
-        case 'overlap': return tr(`${card.concurrent} assignments share this deadline. Decide which goes first.`,
+        case 'overlap': return card.startConflict ? tr(
+          'Another assignment may start in the same 30-second check. This Dot can start only one at a time. Check the order.',
+          'Ближайшие запуски двух поручений могут совпасть. Раз в 30 секунд бот запускает не больше одного шага. Проверьте порядок.')
+          : tr(`${card.concurrent} assignments share this deadline. Decide which goes first.`,
           `Срок совпадает у ${card.concurrent} поручений. Решите, какое выполнить первым.`);
         default: return tr(`Check the next step before the deadline. ${card.remaining} remaining.`,
           `Проверьте следующий шаг до срока. Осталось шагов — ${card.remaining}.`);

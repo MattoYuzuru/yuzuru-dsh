@@ -9,6 +9,8 @@ export const LOOKAHEAD_HOURS = Object.freeze({ off: 0, reserved: 24, balanced: 7
 const OPEN = new Set(['active', 'waiting_external', 'waiting_approval', 'waiting_local_bridge', 'stalled']);
 const PRIORITY = ['cadence', 'approval', 'bridge', 'blocked', 'review', 'tight', 'overlap', 'deadline', 'plan'];
 const HOUR = 3_600_000;
+// The assignment dispatcher admits at most one start per Dot per sweep.
+export const ASSIGNMENT_POLL_MS = 30_000;
 
 function instant(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
@@ -85,6 +87,7 @@ function assess(mission, style, nowMs) {
     ...(reason === 'cadence' || reason === 'tight' ? {
       cadenceMinutes: cadence,
       earliestLastStepAt: new Date(earliest).toISOString(),
+      startBeforeAt: new Date(deadline - (remaining - 1) * cadence * 60_000).toISOString(),
       nextCheckAt: inFlight ? null : new Date(next).toISOString(),
     } : {}),
   };
@@ -94,16 +97,38 @@ export function assignmentLookahead(missions, { botId, style, now = new Date() }
   if (!botId || !Object.hasOwn(LOOKAHEAD_HOURS, style) || !LOOKAHEAD_HOURS[style] || !Number.isFinite(now.getTime())) return [];
   const cards = [];
   const groups = new Map();
+  const starts = [];
+  const anticipate = style === 'assertive' || style === 'prepare';
   for (const mission of missions) {
     if (mission?.botId !== botId) continue;
     const card = assess(mission, style, now.getTime());
+    // Include a competing start even if its own deadline is far away or
+    // absent. Only an otherwise eligible card can be surfaced.
+    if (anticipate && mission.id && mission.status === 'active' && !mission.assignment?.inFlight
+        && (card || (validAssignment(mission) && instant(mission.assignment.activatedAt) <= +now
+          && (mission.deadlineAt == null || instant(mission.deadlineAt) > +now)
+          && mission.steps.some(step => step.status !== 'done')))) {
+      const next = instant(mission.nextCheckAt);
+      if (Number.isFinite(next)) starts.push({ at: Math.max(next, +now), card });
+    }
     if (!card) continue;
-    if ((style === 'assertive' || style === 'prepare') && card.deadlineAt && card.remaining) {
-      // Only group exact coincidences. This reports scheduling pressure,
-      // not an assumption that overlapping work is impossible.
+    if (anticipate && card.deadlineAt && card.remaining) {
       groups.set(card.deadlineAt, (groups.get(card.deadlineAt) ?? 0) + 1);
     }
     cards.push(card);
+  }
+  // Two starts less than one sweep apart can compete. Count only direct
+  // neighbours, never collapse a chain of staggered starts into one group.
+  starts.sort((a, b) => a.at - b.at);
+  let left = 0, right = 0;
+  for (const { at, card } of starts) {
+    while (at - starts[left].at >= ASSIGNMENT_POLL_MS) left++;
+    while (right < starts.length && starts[right].at - at < ASSIGNMENT_POLL_MS) right++;
+    if (right - left > 1 && card?.reason === 'deadline' && groups.get(card.deadlineAt) === 1) {
+      card.reason = 'overlap';
+      card.concurrent = right - left;
+      card.startConflict = true;
+    }
   }
   for (const card of cards) {
     if (card.reason === 'deadline' && groups.get(card.deadlineAt) > 1) {
@@ -113,7 +138,7 @@ export function assignmentLookahead(missions, { botId, style, now = new Date() }
     // A routine refresh or revised note must not resurrect a dismissed hint.
     // A new risk, deadline, step count or cadence can merit a new decision.
     card.key = computeStateHash([botId, card.missionId, card.reason, card.deadlineAt,
-      card.remaining, card.cadenceMinutes, card.concurrent]);
+      card.remaining, card.cadenceMinutes, card.concurrent, ...(card.startConflict ? ['start'] : [])]);
   }
   return cards.sort(compareSuggestions);
 }

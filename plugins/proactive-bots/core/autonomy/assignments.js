@@ -1,4 +1,5 @@
 import { computeStateHash } from '../shared/hash.js';
+import { ASSIGNMENT_POLL_MS as POLL_MS } from '../governor/assignment-lookahead.js';
 import { createMissionId, createRunId } from '../shared/ids.js';
 import { ConflictError, DisposedError, NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { assignmentRequestBytes } from '../execution/assignment-context.js';
@@ -11,7 +12,6 @@ import {
 const terminal = m => ['cancelled', 'completed'].includes(m.status);
 const expired = (m, now) => m.deadlineAt && +now >= Date.parse(m.deadlineAt);
 const ready = m => m.steps.length > 0 && m.steps.every(s => s.status === 'done' && s.checkpointNote);
-const POLL_MS = 30_000;
 const resetStall = () => ({ recentProgressHashes: [], recentToolFingerprints: [], stallReason: null });
 const later = (now, start) => new Date(Math.max(+now, Date.parse(start))).toISOString();
 const stepsFor = criteria => criteria.map(title => ({ title, locality: 'LocalBound' }));
