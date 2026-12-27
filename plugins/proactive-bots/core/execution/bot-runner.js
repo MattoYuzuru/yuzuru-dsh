@@ -856,12 +856,12 @@ export class BotRunner {
     return true;
   }
 
-  async _resolvePreparedAgentOptions(route, signal) {
+  async _resolvePreparedAgentOptions(route, signal, maxTokens) {
     signal?.throwIfAborted();
     const llm = getOptionalService(this.ctx, 'llm');
     const provider = route?.provider;
     const model = route?.model;
-    const base = { provider, model };
+    const base = { provider, model, ...(maxTokens && { maxTokens }) };
     if (!llm || typeof llm.prepareCall !== 'function' || !provider || !model) {
       return route?.reasoningEffort && route.reasoningEffort !== 'auto'
         ? { ...base, reasoningEffort: route.reasoningEffort }
@@ -869,10 +869,10 @@ export class BotRunner {
     }
     try {
       const prepared = await llm.prepareCall(
-        { provider, model, ...(route.reasoningEffort && route.reasoningEffort !== 'auto' ? { reasoningEffort: route.reasoningEffort } : {}) },
+        { ...base, ...(route.reasoningEffort && route.reasoningEffort !== 'auto' ? { reasoningEffort: route.reasoningEffort } : {}) },
         signal,
         (controls, modelInfo) => {
-          const next = { ...controls };
+          const next = { ...controls, ...(maxTokens && { maxTokens: responseLimit(controls, maxTokens) }) };
           const efforts = modelInfo?.reasoning?.efforts ?? [];
           if (efforts.length === 0) {
             delete next.reasoningEffort;
@@ -885,6 +885,7 @@ export class BotRunner {
       return {
         provider: prepared?.config?.provider ?? provider,
         model: prepared?.config?.model ?? model,
+        ...(maxTokens && { maxTokens: responseLimit(prepared?.config, maxTokens) }),
         ...(prepared?.config?.reasoningEffort ? { reasoningEffort: prepared.config.reasoningEffort } : {}),
       };
     } catch {
@@ -1512,7 +1513,7 @@ export class BotRunner {
         throw new PolicyDeniedError('mcp_policy_enforcement_unavailable', { botId: bot.id, runId });
       }
 
-      const agentOptions = await awaitWithSignal(this._resolvePreparedAgentOptions(route, signal), signal);
+      const agentOptions = await awaitWithSignal(this._resolvePreparedAgentOptions(route, signal, replyTokens), signal);
       if (agentOptions.provider !== route.provider || agentOptions.model !== route.model) {
         throw new PolicyDeniedError('prepared_worker_route_changed');
       }

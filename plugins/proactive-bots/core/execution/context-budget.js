@@ -112,17 +112,44 @@ export function assembleContext({
     reminders: saved.reminders };
 }
 
-// Always preserve the original mission, budget space equally for the
-// independent results, keep source URLs even if a long quote is cut.
+// Constrain the actual JSON payload, including escaping, titles, references
+// and separators. Finish small lanes first and share their unused capacity.
+const jsonBytes = value => bytes(JSON.stringify(value));
+function compactFinding(row, room) {
+  const links = /https?:\/\/[^\s<>")\]]+/giu;
+  const text = row.findings.replace(links, '').trim();
+  const part = { index: row.index, title: contextExcerpt(row.title, Math.floor(room / 4)),
+    findings: '', truncated: true, sourceReferences: [] };
+  for (const link of new Set(row.findings.match(links) ?? [])) {
+    if (link.length > 280 || jsonBytes(part) + jsonBytes(link) + 1 > room * .7) continue;
+    part.sourceReferences.push(link);
+    if (part.sourceReferences.length === 3) break;
+  }
+  let low = 0, high = room - jsonBytes(part);
+  // Escapes for quotes, control characters and backslashes have variable cost.
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const excerpt = contextExcerpt(text, mid);
+    if (jsonBytes({ ...part, findings: excerpt }) > room) high = mid - 1;
+    else low = mid;
+  }
+  part.findings = contextExcerpt(text, low);
+  if (!part.findings && !part.sourceReferences.length) throw new PolicyDeniedError('Insufficient space for all research findings.');
+  return part;
+}
+
 export function boundedFindings(rows, maxBytes = 24000) {
-  const per = Math.max(256, Math.floor(maxBytes / Math.max(1, rows.length)));
-  return rows.map(({ index, title, bodyMarkdown }) => {
-    const text = compactSurfaceText(String(bodyMarkdown || ''));
-    if (Buffer.byteLength(text) <= per) return { index, title, findings: text };
-    const links = [...new Set(text.match(/https?:\/\/[^\s<>")\]]+/giu) ?? [])].filter(v => v.length <= 280).slice(0, 3);
-    const excerpt = Buffer.from(text).subarray(0, per).toString().replace(/\ufffd$/u, '').trimEnd();
-    return { index, title, findings: excerpt, truncated: true, sourceReferences: links.filter(link => !excerpt.includes(link)) };
-  });
+  const result = rows.map(({ index, title, bodyMarkdown }) => ({
+    index, title: String(title ?? ''), findings: compactSurfaceText(String(bodyMarkdown || '')),
+  }));
+  const sizes = result.map((row, i) => ({ i, cost: jsonBytes(row) })).sort((a, b) => a.cost - b.cost);
+  let remaining = maxBytes - 2 - Math.max(0, rows.length - 1);
+  for (const [pos, { i, cost }] of sizes.entries()) {
+    const room = Math.floor(remaining / (rows.length - pos));
+    if (cost > room) result[i] = compactFinding(result[i], room);
+    remaining -= jsonBytes(result[i]);
+  }
+  return result;
 }
 
 // A form is an explicit request for a UI, never an implicit booking,
