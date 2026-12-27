@@ -11,7 +11,7 @@ import { DendremService } from '../core/memory/dendrem-service.js';
 const dir = process.argv[2];
 if (!dir) throw new Error('See docs/memory-speakers.ru.md for the pinned ConvoMem sample');
 const sampleId = process.argv[3] ?? 'v1';
-if (!['v1', 'v2', 'v3', 'changes', 'chronology'].includes(sampleId)) throw new Error('Unknown ConvoMem sample');
+if (!['v1', 'v2', 'v3', 'changes', 'chronology', 'holdout'].includes(sampleId)) throw new Error('Unknown ConvoMem sample');
 const manifest = JSON.parse(readFileSync(new URL('./convomem-' + sampleId + '.json', import.meta.url)));
 const budget = 1400;
 const bot = { id: 'dot', memoryScope: {
