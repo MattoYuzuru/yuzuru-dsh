@@ -54,7 +54,7 @@ export async function analyze(services, bot, session, selected, confirmation, si
   if (!reserve.allowed) throw new PolicyDeniedError('dive_budget');
   let usd = reserve.reservedUsd || 0;
   try {
-    const response = await services.botRunner._streamDirectLlm({ route, system, userText, maxTokens, extraContentBlocks: pictures, signal });
+    const response = await services.botRunner._streamDirectLlm({ route, system, userText, maxTokens, extraContentBlocks: pictures, signal, purpose: 'visual' });
     signal.throwIfAborted();
     if (!response?.text || response.text.length > 16000) throw new Error();
     usd = estimateStepUsd(route, response.tokensIn || inputTokens, response.tokensOut || maxTokens);
