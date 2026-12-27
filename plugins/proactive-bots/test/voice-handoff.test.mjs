@@ -194,3 +194,23 @@ test('switch before prewarm completes leaves the resumed controller alone', { ti
   await second.result;
   assert.deepEqual(f.frames('call.tts.chunk').map(row => row.turnId), ['second']);
 });
+
+test('a system voice receipt locks this call without replacing inherited settings', async t => {
+  const f = await fixture(t);
+  const before = await f.repository.getBot(botId);
+  await f.post('first', 'Привет');
+  const [chunk] = f.frames('call.tts.chunk');
+  assert.equal(chunk.voice, 'system-default');
+  assert.equal((await f.control('browser_voice_result', {
+    turnId:'first', voiceEpoch:chunk.voiceEpoch, voice:'Milena', ok:true,
+  })).ok, true);
+  assert.equal(f.session.ttsConfig.activeVoice, 'Milena');
+  assert.deepEqual((await f.repository.getBot(botId)).voiceConfig, before.voiceConfig);
+  await f.control('chat_handoff');
+  await f.repository.saveSettings({ defaultTtsEngineId:'browser-webspeech', defaultTtsVoice:'Yuri' });
+  await f.control('resume_voice');
+  assert.equal(f.session.ttsConfig.activeVoice, 'Milena');
+  await f.control('hangup');
+  const next = await f.manager.startCall({ botId, language:'ru' });
+  assert.equal(next.tts.voice,'Yuri');
+});

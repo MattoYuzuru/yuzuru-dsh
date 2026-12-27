@@ -811,6 +811,9 @@ export class CallSessionManager {
   async _rememberFallback(session, engineId, voice, epoch) {
     if (!this.repository?.patchBot || !voice || !this._isCallActive(session) || session.voiceEpoch !== epoch) return;
     const expected = session.bot?.voiceConfig;
+    // An inherited speaker (including a resolved system-default) belongs to
+    // this call. A playback receipt is not a request to stop inheriting.
+    if (!expected?.ttsEngineId && !expected?.voice && !expected?.style) return;
     if (expected?.ttsEngineId === engineId && expected?.voice === voice) return;
     const saved = await this.repository.patchBot(session.botId, draft => {
       if (!this._isCallActive(session) || session.voiceEpoch !== epoch ||
