@@ -16,3 +16,20 @@ test('calendar, code and mixed script text reach the model in Cyrillic', () => {
   assert.equal(speech('GPT-4.1 и DeepSeek Harness.'), 'джи пи ти четыре точка один и дипсик харнесс.');
   assert.equal(speech('Код XH-0098.'), 'Код икс эйч ноль ноль девять восемь.');
 });
+
+test('step counters use a genitive denominator including compound numbers', () => {
+  const genitives = [
+    'одного', 'двух', 'трёх', 'четырёх', 'пяти', 'шести', 'семи', 'восьми', 'девяти', 'десяти',
+    'одиннадцати', 'двенадцати', 'тринадцати', 'четырнадцати', 'пятнадцати', 'шестнадцати',
+    'семнадцати', 'восемнадцати', 'девятнадцати', 'двадцати', 'двадцати одного', 'двадцати двух',
+    'двадцати трёх', 'двадцати четырёх',
+  ];
+  for (const [i, expected] of genitives.entries()) {
+    assert.equal(speech('Шаг 1 из ' + (i + 1) + '.'), 'Шаг один из ' + expected + '.');
+  }
+  assert.equal(speech('Шаг 4 из 6.'), 'Шаг четыре из шести.');
+  assert.equal(speech('Шаг 24 из 24.'), 'Шаг двадцать четыре из двадцати четырёх.');
+  assert.equal(speech('от 2 000 до 5 321 ₽'), 'от двух тысяч до пяти тысяч трёхсот двадцати одного рубля');
+  assert.equal(speech('через 1 мин и 2 с'), 'через одну минуту и две секунды');
+  assert.equal(speech('около 1,5 км'), 'около одной целой пяти десятых километра');
+});

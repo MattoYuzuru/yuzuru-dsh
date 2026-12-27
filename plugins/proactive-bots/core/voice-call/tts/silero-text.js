@@ -3,14 +3,21 @@
 const SMALL = 'ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать'.split(' ');
 const TENS = '  двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто'.split(' ');
 const HUNDREDS = ' сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот'.split(' ');
+const SMALL_GEN = 'нуля одного двух трёх четырёх пяти шести семи восьми девяти десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати'.split(' ');
+const TENS_GEN = '  двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста'.split(' ');
+const HUNDREDS_GEN = ' ста двухсот трёхсот четырёхсот пятисот шестисот семисот восьмисот девятисот'.split(' ');
 const SCALES = [
   '', 'тысяча тысячи тысяч', 'миллион миллиона миллионов', 'миллиард миллиарда миллиардов',
   'триллион триллиона триллионов', 'квадриллион квадриллиона квадриллионов',
 ];
 
-function form(n, forms) {
+function form(n, forms, mode = 'nom', gender = 'm') {
   const pair = Number(String(n).slice(-2)), last = pair % 10;
-  return forms.split(' ')[pair >= 11 && pair <= 14 ? 2 : last === 1 ? 0 : last >= 2 && last <= 4 ? 1 : 2];
+  const [one, few, many] = forms.split(' ');
+  if (pair >= 11 && pair <= 14) return many;
+  if (mode === 'gen') return last === 1 ? few : many;
+  if (last !== 1) return last >= 2 && last <= 4 ? few : many;
+  return mode === 'acc' && gender === 'f' ? one.replace(/а$/, 'у') : one;
 }
 
 function spellDigits(s) {
@@ -18,9 +25,11 @@ function spellDigits(s) {
 }
 
 // Work with groups of three, never round-trip an ID or a price through a float.
-function integer(s, gender = 'm') {
+function integer(s, gender = 'm', mode = 'nom') {
   if (s.length > SCALES.length * 3 || /^0\d/.test(s)) return spellDigits(s);
-  if (s === '0') return SMALL[0];
+  const gen = mode === 'gen';
+  const small = gen ? SMALL_GEN : SMALL;
+  if (s === '0') return small[0];
   const parts = [];
   for (let scale = Math.floor((s.length - 1) / 3); scale >= 0; scale--) {
     const end = s.length - 3 * scale;
@@ -28,11 +37,13 @@ function integer(s, gender = 'm') {
     if (!n) continue;
     const tail = n % 100, last = tail < 20 ? tail : tail % 10;
     const g = scale === 1 ? 'f' : scale ? 'm' : gender;
-    if (n >= 100) parts.push(HUNDREDS[Math.floor(n / 100)]);
-    if (tail >= 20) parts.push(TENS[Math.floor(tail / 10)]);
-    if (last) parts.push(last === 1 && g === 'n' ? 'одно' :
-      g === 'f' && last < 3 ? (last === 1 ? 'одна' : 'две') : SMALL[last]);
-    if (scale) parts.push(form(n, SCALES[scale]));
+    if (n >= 100) parts.push((gen ? HUNDREDS_GEN : HUNDREDS)[Math.floor(n / 100)]);
+    if (tail >= 20) parts.push((gen ? TENS_GEN : TENS)[Math.floor(tail / 10)]);
+    if (last === 1 && g === 'f') parts.push(gen ? 'одной' : mode === 'acc' ? 'одну' : 'одна');
+    else if (last === 1 && g === 'n' && !gen) parts.push('одно');
+    else if (last === 2 && g === 'f' && !gen) parts.push('две');
+    else if (last) parts.push(small[last]);
+    if (scale) parts.push(form(n, SCALES[scale], mode, g));
   }
   return parts.join(' ');
 }
@@ -79,28 +90,30 @@ const CURRENCY = new Map(Object.entries({
   '₽': '₽', '$': '$', '€': '€', '£': '£',
 }));
 
-function counted(n, forms, gender) {
-  return integer(n, gender) + ' ' + form(n, forms);
+function counted(n, forms, gender, mode) {
+  return integer(n, gender, mode) + ' ' + form(n, forms, mode, gender);
 }
 
 const PLACES = ['', 'десят', 'сот', 'тысячн', 'десятитысячн', 'стотысячн', 'миллионн'];
-function quantity(raw, measure, money, gender) {
+function quantity(raw, measure, money, gender, mode) {
   const [whole, fraction] = raw.replaceAll(' ', '').split(/[.,]/);
   if (money && (!fraction || fraction.length <= 2)) {
     const [main, minor, g] = MONEY[money];
     const cents = fraction ? String(Number(fraction.padEnd(2, '0'))) : '0';
     const parts = [];
-    if (whole !== '0' || cents === '0') parts.push(counted(whole, main));
-    if (cents !== '0') parts.push(counted(cents, minor, g));
+    if (whole !== '0' || cents === '0') parts.push(counted(whole, main, 'm', mode));
+    if (cents !== '0') parts.push(counted(cents, minor, g, mode));
     return parts.join(' ');
   }
-  if (!fraction) return measure ? counted(whole, measure.forms, measure.gender) : integer(whole, gender);
+  if (!fraction) return measure ? counted(whole, measure.forms, measure.gender, mode) : integer(whole, gender, mode);
   const suffix = measure?.forms ?? MONEY[money]?.[0];
   let spoken;
   if (fraction.length < PLACES.length) {
     const n = String(Number(fraction));
-    spoken = counted(whole, 'целая целых целых', 'f') + ' ' + integer(n, 'f') + ' '
-      + PLACES[fraction.length] + form(n, 'ая ых ых');
+    const endings = mode === 'gen' ? 'ой ых ых' : mode === 'acc' ? 'ую ых ых' : 'ая ых ых';
+    const adjective = k => form(k, endings);
+    spoken = integer(whole, 'f', mode) + ' цел' + adjective(whole) + ' ' + integer(n, 'f', mode) + ' '
+      + PLACES[fraction.length] + adjective(n);
   } else {
     spoken = integer(whole) + ' запятая ' + spellDigits(fraction);
   }
@@ -138,11 +151,16 @@ function dateWords(raw, before) {
   return ordinal(day, genitive ? 'ого' : 'ое') + ' ' + MONTHS[month] + ' ' + yearWords(year) + ' года';
 }
 
-function clockWords(raw) {
+function clockWords(raw, mode) {
   const [h, min, sec] = raw.split(':');
   if (+h > 23 || +min > 59 || +sec > 59) return raw.split(':').map(n => integer(n)).join(' двоеточие ');
-  if (sec) return [counted(String(+h), 'час часа часов'), counted(String(+min), 'минута минуты минут', 'f'),
-    counted(String(+sec), 'секунда секунды секунд', 'f')].join(' ');
+  if (sec) return [counted(String(+h), 'час часа часов', 'm', mode), counted(String(+min), 'минута минуты минут', 'f', mode),
+    counted(String(+sec), 'секунда секунды секунд', 'f', mode)].join(' ');
+  if (mode === 'gen') {
+    const hour = +h === 1 ? 'часа' : integer(String(+h), 'm', mode);
+    return hour + (min === '00' ? '' : ' ' + integer(min, 'm', mode));
+  }
+  if (h === '00' && min === '00') return 'полночь';
   return (+h === 1 ? 'час' : integer(String(+h))) + ' ' + (min === '00' ? 'ровно' : integer(min));
 }
 
@@ -196,9 +214,16 @@ function prepare(text) {
     .replace(/(^| )т\. *п\./giu, '$1тому подобное');
 }
 function numberGender(after) {
-  if (/^(?:задач[аиу]|минут[аыу]|секунд[аыу]|недел[яию]|встреч[аиу]|книг[аиу]|ошибк[аиу]|штук[аиу]|попытк[аиу]|копейк[аиу]|часовая|тысяч[аиу])$/.test(after)) return 'f';
+  if (/^(?:(?:задач|встреч|книг|ошибк|штук|попытк|копейк|тысяч|точк|страниц|строк|ссылк|карточк|папк|проверк)[аиу]|(?:минут|секунд|команд|недостач|групп|машин)[аыу]|недел[яию])$/.test(after)) return 'f';
   if (/^(?:окно|письмо|сообщение|задание|слово|место|приложение|дело)$/.test(after)) return 'n';
   return 'm';
+}
+
+function numberCase(before, after, next) {
+  if (/^(из|до|от|около|более|менее|больше|меньше|свыше|после|без|вместо|для|порядка|кроме|среди|√)$/.test(before)) return 'gen';
+  if (before === 'с' && (after === 'до' || after === 'по' || next === 'до')) return 'gen';
+  if (/^(за|на|через|в|спустя)$/.test(before) || /[ую]$/.test(after)) return 'acc';
+  return 'nom';
 }
 
 export function sileroSpeechText(text) {
@@ -209,28 +234,32 @@ export function sileroSpeechText(text) {
     const raw = tokens[i], key = raw.toLowerCase();
     const before = tokens[i - 1]?.toLowerCase() ?? '', after = tokens[i + 1]?.toLowerCase() ?? '';
     const next = tokens[i + 2]?.toLowerCase() ?? '';
-    if (CURRENCY.has(key) && /^\d/.test(after)) {
-      out.push(quantity(after, null, CURRENCY.get(key)));
+    if (CURRENCY.has(key) && /^[\d ]+(?:[.,]\d+)?$/.test(after)) {
+      out.push(quantity(after, null, CURRENCY.get(key), 'm', numberCase(before, '', '')));
       i++;
     } else if (/^\d/.test(key)) {
-      if (key.includes(':')) out.push(clockWords(key));
+      const mode = numberCase(before, after, next);
+      if (key.includes(':')) out.push(clockWords(key, mode));
       else if (/^\d{4}-|^\d{1,2}\.\d{1,2}\.\d{4}$/.test(key)) out.push(dateWords(key, before));
       else if (/^\d+\.\d+\./.test(key) || (/^(v|версия|версии|gpt|chatgpt|deepseek|claude|qwen|gemini)$/.test(before) && key.includes('.'))) {
         out.push(key.split('.').map(n => integer(n)).join(' точка '));
-      } else if (after === '/' && key === '1' && next === '2') {
-        out.push(/^(за|на|через|в)$/.test(before) ? 'половину' : 'половина');
+      } else if (after === '/' && key === '24' && next === '7') {
+        out.push('двадцать четыре на семь');
         i += 2;
-      } else if (after === '/' && /^\d+$/.test(key) && /^\d+$/.test(next) && FRACTIONS[next]) {
+      } else if (after === '/' && key === '1' && next === '2' && tokens[i + 3] !== '=') {
+        out.push(mode === 'gen' ? 'половины' : mode === 'acc' ? 'половину' : 'половина');
+        i += 2;
+      } else if (after === '/' && /^\d$/.test(key) && +key < +next && FRACTIONS[next] && tokens[i + 3] !== '=') {
         out.push(counted(key, FRACTIONS[next], 'f'));
         i += 2;
-      } else if (MONTHS.includes(after) && after && +key >= 1 && +key <= 31) {
+      } else if (MONTHS.includes(after) && after && /^\d{1,2}$/.test(key) && +key >= 1 && +key <= 31) {
         out.push(ordinal(+key, /^(с|до|после|от)$/.test(before) ? 'ого' : 'ое'));
       } else if (/^[12]\d{3}$/.test(key) && (after === 'года' || after === 'г' || MONTHS.includes(before) && before)) {
         out.push(yearWords(key), 'года');
         if (after === 'года' || after === 'г') i++;
       } else {
         const money = CURRENCY.get(after), measure = UNITS.get(after);
-        out.push(quantity(key, measure, money, numberGender(after)));
+        out.push(quantity(key, measure, money, numberGender(after), mode));
         if (money || measure) i++;
         if (after === '°' && ['c', 'с', 'f'].includes(next)) {
           out.push(next === 'f' ? 'по Фаренгейту' : 'по Цельсию');
