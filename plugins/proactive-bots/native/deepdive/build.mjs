@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
-const sources = ['Island.swift', 'Capture.swift', 'Recognition.swift', 'VoiceWindow.swift', 'Exercise.swift', 'main.swift'];
+const sources = ['Island.swift', 'Overlay.swift', 'Capture.swift', 'Recognition.swift', 'VoiceWindow.swift', 'Exercise.swift', 'main.swift'];
 const avatar = join(here, '../../client/src/02b-mascots.js');
 const inputs = [...sources.map(s => join(here, s)), avatar, join(here, 'Info.plist'), fileURLToPath(import.meta.url)];
 export const executable = 'Contents/MacOS/DeepDive';

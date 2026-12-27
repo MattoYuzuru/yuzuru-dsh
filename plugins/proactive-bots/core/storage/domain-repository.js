@@ -171,17 +171,6 @@ function readAllTableEntries(table) {
   return entries;
 }
 
-async function pruneDomainTable(table, maxSize, sortKeyFn) {
-  if (typeof table.delete !== 'function') return;
-  const entries = readAllTableEntries(table);
-  if (entries.length <= maxSize) return;
-  entries.sort((a, b) => sortKeyFn(a[1], b[1]));
-  const removeCount = entries.length - maxSize;
-  for (let i = 0; i < removeCount; i++) {
-    await table.delete(entries[i][0]);
-  }
-}
-
 function applyTriggerRuntimePatch(existingTrigger, patch) {
   if (!patch || typeof patch !== 'object') return existingTrigger;
   const src = patch.runtimeState && typeof patch.runtimeState === 'object' ? patch.runtimeState : patch;
@@ -227,6 +216,102 @@ export class DomainProactiveRepository extends ProactiveRepository {
     this.grantsTable = (graphDomain ?? botsDomain).table(graphDomain ? 'grants' : 'graph_grants');
     this.chatMessagesTable = botsDomain.table('chat_messages');
     this.callRecordsTable = botsDomain.table('call_records');
+
+    // OPT-5: lightweight in-memory indices for slug lookup & table pruning
+    this._slugIndex = null; // Map<slug, Set<botId>>
+    this._botSlugMap = null; // Map<botId, slug>
+    this._pruneIndices = new Map(); // table -> Array<{ key, sortVal }>
+  }
+
+  _ensureSlugIndex() {
+    if (this._slugIndex) return;
+    this._slugIndex = new Map();
+    this._botSlugMap = new Map();
+    for (const bot of readAllTableValues(this.botsTable)) {
+      if (!bot?.id || !bot?.slug) continue;
+      this._botSlugMap.set(bot.id, bot.slug);
+      let set = this._slugIndex.get(bot.slug);
+      if (!set) {
+        set = new Set();
+        this._slugIndex.set(bot.slug, set);
+      }
+      set.add(bot.id);
+    }
+  }
+
+  _updateSlugIndex(bot) {
+    if (!this._slugIndex || !bot?.id) return;
+    const prevSlug = this._botSlugMap.get(bot.id);
+    if (prevSlug && prevSlug !== bot.slug) {
+      const prevSet = this._slugIndex.get(prevSlug);
+      if (prevSet) {
+        prevSet.delete(bot.id);
+        if (prevSet.size === 0) this._slugIndex.delete(prevSlug);
+      }
+    }
+    this._botSlugMap.set(bot.id, bot.slug);
+    let set = this._slugIndex.get(bot.slug);
+    if (!set) {
+      set = new Set();
+      this._slugIndex.set(bot.slug, set);
+    }
+    set.add(bot.id);
+  }
+
+  _removeSlugIndex(botId) {
+    if (!this._slugIndex || !botId) return;
+    const prevSlug = this._botSlugMap.get(botId);
+    if (prevSlug) {
+      const set = this._slugIndex.get(prevSlug);
+      if (set) {
+        set.delete(botId);
+        if (set.size === 0) this._slugIndex.delete(prevSlug);
+      }
+      this._botSlugMap.delete(botId);
+    }
+  }
+
+  async _pruneWithIndex(table, maxSize, key, sortVal, filterFn = null, onBeforeDelete = null) {
+    if (typeof table.delete !== 'function') return;
+    let index = this._pruneIndices.get(table);
+    if (!index) {
+      index = [];
+      for (const [k, val] of readAllTableEntries(table)) {
+        if (filterFn && !filterFn(val)) continue;
+        index.push({ key: k, sortVal: sortVal(val), val });
+      }
+      index.sort((a, b) => (a.sortVal < b.sortVal ? -1 : (a.sortVal > b.sortVal ? 1 : 0)));
+      this._pruneIndices.set(table, index);
+    } else {
+      const existingIdx = index.findIndex(item => item.key === key);
+      const currentVal = table.get(key);
+      if (existingIdx >= 0) index.splice(existingIdx, 1);
+      if (!filterFn || filterFn(currentVal)) {
+        const entry = { key, sortVal: sortVal(currentVal), val: currentVal };
+        if (index.length === 0 || entry.sortVal >= index[index.length - 1].sortVal) {
+          index.push(entry);
+        } else {
+          let lo = 0;
+          let hi = index.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (index[mid].sortVal <= entry.sortVal) lo = mid + 1;
+            else hi = mid;
+          }
+          index.splice(lo, 0, entry);
+        }
+      }
+    }
+    while (index.length > maxSize) {
+      const victim = index[0];
+      try {
+        await table.delete(victim.key);
+        index.shift();
+        if (onBeforeDelete) await onBeforeDelete(victim.val);
+      } catch {
+        break;
+      }
+    }
   }
 
   static async open(storageDomain, options = {}) {
@@ -262,6 +347,14 @@ export class DomainProactiveRepository extends ProactiveRepository {
   }
 
   async getBotBySlug(slug) {
+    this._ensureSlugIndex();
+    const ids = this._slugIndex.get(slug);
+    if (ids) {
+      for (const id of ids) {
+        const bot = this.botsTable.get(toSafeStorageKey(id));
+        if (bot && bot.slug === slug) return structuredClone(bot);
+      }
+    }
     for (const bot of readAllTableValues(this.botsTable)) {
       if (bot.slug === slug) return structuredClone(bot);
     }
@@ -315,9 +408,15 @@ export class DomainProactiveRepository extends ProactiveRepository {
             });
           }
         }
-        for (const other of readAllTableValues(this.botsTable)) {
-          if (other.id !== manifest.id && other.slug === manifest.slug && other.status !== 'archived') {
-            throw new ConflictError(`Bot slug already in use: ${manifest.slug}`, { slug: manifest.slug });
+        this._ensureSlugIndex();
+        const slugConflicts = this._slugIndex.get(manifest.slug);
+        if (slugConflicts) {
+          for (const otherId of slugConflicts) {
+            if (otherId === manifest.id) continue;
+            const other = this.botsTable.get(toSafeStorageKey(otherId));
+            if (other && other.slug === manifest.slug && other.status !== 'archived') {
+              throw new ConflictError(`Bot slug already in use: ${manifest.slug}`, { slug: manifest.slug });
+            }
           }
         }
         const validated = validateBotManifest({
@@ -329,6 +428,7 @@ export class DomainProactiveRepository extends ProactiveRepository {
           updatedAt: this.clock().toISOString(),
         }, { now: this.clock() });
         await this.botsTable.put(toSafeStorageKey(validated.id), validated);
+        this._updateSlugIndex(validated);
         return structuredClone(validated);
       }),
     );
@@ -345,9 +445,15 @@ export class DomainProactiveRepository extends ProactiveRepository {
         const draft = await mutatorFn(structuredClone(existing));
         if (!draft) return structuredClone(existing);
         const candidateSlug = draft.slug ?? existing.slug;
-        for (const other of readAllTableValues(this.botsTable)) {
-          if (other.id !== botId && other.slug === candidateSlug && other.status !== 'archived' && draft.status !== 'archived') {
-            throw new ConflictError(`Bot slug already in use: ${candidateSlug}`, { slug: candidateSlug });
+        this._ensureSlugIndex();
+        const slugConflicts = this._slugIndex.get(candidateSlug);
+        if (slugConflicts && draft.status !== 'archived') {
+          for (const otherId of slugConflicts) {
+            if (otherId === botId) continue;
+            const other = this.botsTable.get(toSafeStorageKey(otherId));
+            if (other && other.slug === candidateSlug && other.status !== 'archived') {
+              throw new ConflictError(`Bot slug already in use: ${candidateSlug}`, { slug: candidateSlug });
+            }
           }
         }
         const validated = validateBotManifest({
@@ -359,6 +465,7 @@ export class DomainProactiveRepository extends ProactiveRepository {
           updatedAt: this.clock().toISOString(),
         }, { now: this.clock() });
         await this.botsTable.put(safeKey, validated);
+        this._updateSlugIndex(validated);
         return structuredClone(validated);
       }),
     );
@@ -387,6 +494,8 @@ export class DomainProactiveRepository extends ProactiveRepository {
         await cleanByBot(this.deliveriesTable);
         await cleanByBot(this.approvalsTable);
         await cleanByBot(this.missionsTable);
+        this._removeSlugIndex(botId);
+        this._pruneIndices.clear();
         return Boolean(removed);
       }),
     );
@@ -418,6 +527,9 @@ export class DomainProactiveRepository extends ProactiveRepository {
         }
       }
       await this.settingsTable.delete?.('meta_audit_checkpoint');
+      this._slugIndex = null;
+      this._botSlugMap = null;
+      this._pruneIndices.clear();
       return true;
     });
   }
@@ -556,10 +668,9 @@ export class DomainProactiveRepository extends ProactiveRepository {
   async saveRun(run) {
     return this.queue.enqueue(`run/${run.id ?? 'new'}`, async () => {
       const validated = validateRunRecord(run, { now: this.clock() });
-      await this.runsTable.put(toSafeStorageKey(validated.id), validated);
-      await pruneDomainTable(this.runsTable, MAX_RUNS, (a, b) =>
-        String(a?.startedAt ?? '').localeCompare(String(b?.startedAt ?? '')),
-      );
+      const key = toSafeStorageKey(validated.id);
+      await this.runsTable.put(key, validated);
+      await this._pruneWithIndex(this.runsTable, MAX_RUNS, key, r => String(r?.startedAt ?? ''));
       return structuredClone(validated);
     });
   }
@@ -579,20 +690,15 @@ export class DomainProactiveRepository extends ProactiveRepository {
   async saveApproval(approval) {
     return this.queue.enqueue(`approval/${approval.id ?? 'new'}`, async () => {
       const validated = validateApprovalRequestRecord(approval, { now: this.clock() });
-      await this.approvalsTable.put(toSafeStorageKey(validated.id), validated);
-      if (typeof this.approvalsTable.delete === 'function') {
-        const resolved = readAllTableEntries(this.approvalsTable)
-          .filter(([, a]) => a?.status !== 'pending' && a?.status !== 'paused_by_kill_switch');
-        if (resolved.length > MAX_RESOLVED_APPROVALS) {
-          resolved.sort((a, b) =>
-            String(a[1]?.decidedAt ?? a[1]?.createdAt ?? '').localeCompare(String(b[1]?.decidedAt ?? b[1]?.createdAt ?? '')),
-          );
-          const removeCount = resolved.length - MAX_RESOLVED_APPROVALS;
-          for (let i = 0; i < removeCount; i++) {
-            await this.approvalsTable.delete(resolved[i][0]);
-          }
-        }
-      }
+      const key = toSafeStorageKey(validated.id);
+      await this.approvalsTable.put(key, validated);
+      await this._pruneWithIndex(
+        this.approvalsTable,
+        MAX_RESOLVED_APPROVALS,
+        key,
+        a => String(a?.decidedAt ?? a?.createdAt ?? ''),
+        a => a?.status !== 'pending' && a?.status !== 'paused_by_kill_switch',
+      );
       return structuredClone(validated);
     });
   }
@@ -613,10 +719,9 @@ export class DomainProactiveRepository extends ProactiveRepository {
   async saveDelivery(envelope) {
     return this.queue.enqueue(`delivery/${envelope.id ?? 'new'}`, async () => {
       const validated = validateDeliveryEnvelope(envelope, { now: this.clock() });
-      await this.deliveriesTable.put(toSafeStorageKey(validated.id), validated);
-      await pruneDomainTable(this.deliveriesTable, MAX_DELIVERIES, (a, b) =>
-        String(a?.createdAt ?? '').localeCompare(String(b?.createdAt ?? '')),
-      );
+      const key = toSafeStorageKey(validated.id);
+      await this.deliveriesTable.put(key, validated);
+      await this._pruneWithIndex(this.deliveriesTable, MAX_DELIVERIES, key, d => String(d?.createdAt ?? ''));
       return structuredClone(validated);
     });
   }
@@ -626,30 +731,21 @@ export class DomainProactiveRepository extends ProactiveRepository {
       const validated = validateAuditEvent(event, { now: this.clock() });
       const key = toSafeStorageKey(`${validated.dayKey}_${String(validated.seq).padStart(12, '0')}`);
       await this.auditTable.put(key, validated);
-      if (typeof this.auditTable.delete === 'function') {
-        const entries = readAllTableEntries(this.auditTable);
-        if (entries.length > MAX_AUDIT_EVENTS) {
-          entries.sort((a, b) => (a[1]?.seq ?? 0) - (b[1]?.seq ?? 0));
-          const removeCount = entries.length - MAX_AUDIT_EVENTS;
-          let lastDeleted = null;
-          for (let i = 0; i < removeCount; i++) {
-            const [entryKey, entryVal] = entries[i];
-            try {
-              await this.auditTable.delete(entryKey);
-              lastDeleted = entryVal;
-            } catch {
-              // Crash-safe: stop advancing checkpoint before any undeleted record!
-              break;
-            }
-          }
-          if (lastDeleted) {
-            await this.settingsTable.put('meta_audit_checkpoint', {
-              seq: lastDeleted.seq,
-              lastPrunedSeq: lastDeleted.seq,
-              hash: lastDeleted.hash,
-            });
-          }
-        }
+      let lastDeleted = null;
+      await this._pruneWithIndex(
+        this.auditTable,
+        MAX_AUDIT_EVENTS,
+        key,
+        e => Number(e?.seq ?? 0),
+        null,
+        (deletedVal) => { lastDeleted = deletedVal; },
+      );
+      if (lastDeleted) {
+        await this.settingsTable.put('meta_audit_checkpoint', {
+          seq: lastDeleted.seq,
+          lastPrunedSeq: lastDeleted.seq,
+          hash: lastDeleted.hash,
+        });
       }
       return structuredClone(validated);
     });
@@ -679,6 +775,11 @@ export class DomainProactiveRepository extends ProactiveRepository {
   }
 
   async getLastAuditEvent() {
+    const idx = this._pruneIndices.get(this.auditTable);
+    if (idx && idx.length > 0) {
+      const last = this.auditTable.get(idx[idx.length - 1].key);
+      if (last) return structuredClone(last);
+    }
     const all = readAllTableValues(this.auditTable).sort((a, b) => a.seq - b.seq);
     return all.length > 0 ? structuredClone(all[all.length - 1]) : null;
   }
@@ -768,9 +869,38 @@ export class DomainProactiveRepository extends ProactiveRepository {
       const bucket = this.chatMessagesTable.get(key);
       const list = Array.isArray(bucket?.items) ? [...bucket.items] : [];
       const existingIdx = list.findIndex(m => m.id === record.id);
-      if (existingIdx >= 0) list[existingIdx] = record;
-      else list.push(record);
-      list.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+      if (existingIdx >= 0) {
+        const prevCreatedAt = String(list[existingIdx].createdAt ?? '');
+        list[existingIdx] = record;
+        if (prevCreatedAt !== record.createdAt) {
+          list.splice(existingIdx, 1);
+          const recTs = record.createdAt;
+          if (list.length === 0 || recTs >= String(list[list.length - 1].createdAt ?? '')) {
+            list.push(record);
+          } else {
+            let lo = 0;
+            let hi = list.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >> 1;
+              if (String(list[mid].createdAt ?? '') <= recTs) lo = mid + 1;
+              else hi = mid;
+            }
+            list.splice(lo, 0, record);
+          }
+        }
+      } else if (list.length === 0 || record.createdAt >= String(list[list.length - 1].createdAt ?? '')) {
+        list.push(record);
+      } else {
+        let lo = 0;
+        let hi = list.length;
+        const recTs = record.createdAt;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (String(list[mid].createdAt ?? '') <= recTs) lo = mid + 1;
+          else hi = mid;
+        }
+        list.splice(lo, 0, record);
+      }
       if (list.length > 400) list.splice(0, list.length - 400);
       await this.chatMessagesTable.put(key, { botId, items: list });
       return structuredClone(record);
@@ -800,9 +930,7 @@ export class DomainProactiveRepository extends ProactiveRepository {
         updatedAt: nowIso,
       };
       await this.callRecordsTable.put(key, saved);
-      await pruneDomainTable(this.callRecordsTable, MAX_CALL_RECORDS, (a, b) =>
-        String(a?.startedAt ?? '').localeCompare(String(b?.startedAt ?? '')),
-      );
+      await this._pruneWithIndex(this.callRecordsTable, MAX_CALL_RECORDS, key, c => String(c?.startedAt ?? ''));
       return structuredClone(saved);
     });
   }

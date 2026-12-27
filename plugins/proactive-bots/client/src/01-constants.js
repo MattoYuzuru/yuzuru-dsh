@@ -44,6 +44,7 @@
       VAULT: '/api/proactive-bots/vault',
       ATTACHMENTS: '/api/proactive-bots/attachments',
       LANES: '/api/proactive-bots/lanes',
+      DIVE: '/api/proactive-bots/dive',
     });
 
     const HORIZON_LIST = Object.freeze(['H0_reactive', 'H1_watcher', 'H2_daily', 'H3_mission', 'H4_evergreen']);

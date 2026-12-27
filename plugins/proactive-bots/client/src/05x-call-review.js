@@ -5,7 +5,7 @@
       const [view, setView] = useState(null);
       const [writing, setWriting] = useState(false);
       const [notice, setNotice] = useState('');
-      const current = useRef({ active:false, seq:0, saving:false });
+      const current = useRef({ active:false, seq:0, saving:false, pendingRefresh:false });
       const latest = call.transcript.findLast(row => !row.isPartial)?.id;
       const owns = () => {
         const live = store.state.call;
@@ -30,23 +30,42 @@
           current.current.saving = false;
           if (current.current.active) setWriting(false);
         }
-        if (!owns() || seq !== current.current.seq) return;
+        if (!owns() || seq !== current.current.seq) {
+          if (turnId && current.current.pendingRefresh) {
+            current.current.pendingRefresh = false;
+            void request();
+          }
+          return;
+        }
         if (!result?.ok || result.botId !== botId || result.callId !== callId || !Array.isArray(result.rows)) {
           setNotice(dotsText(t, 'Could not verify the selection. Refresh and try again.', 'Не удалось проверить отметку. Обновите список и попробуйте ещё раз.'));
           return;
         }
         setView(result);
-        if (turnId) setNotice(result.reason === 'full'
-          ? dotsText(t, 'Remove one item first.', 'Сначала снимите одну отметку.')
-          : !result.enabled ? '' : mark
-            ? dotsText(t, 'Marked for the summary.', 'Отмечено для итогов.')
-            : dotsText(t, 'Mark removed.', 'Отметка снята.'));
+        if (turnId) {
+          setNotice(result.reason === 'full'
+            ? dotsText(t, 'Remove one item first.', 'Сначала снимите одну отметку.')
+            : !result.enabled ? '' : mark
+              ? dotsText(t, 'Marked for the summary.', 'Отмечено для итогов.')
+              : dotsText(t, 'Mark removed.', 'Отметка снята.'));
+          if (current.current.pendingRefresh) {
+            current.current.pendingRefresh = false;
+            void request();
+          }
+        }
       };
       useEffect(() => {
         current.current.active = true;
         return () => { current.current.active = false; current.current.seq++; };
       }, [callId, botId]);
-      useEffect(() => { if (!writing) void request(); }, [callId, botId, latest, writing]);
+      useEffect(() => {
+        if (current.current.saving) {
+          current.current.pendingRefresh = true;
+          return;
+        }
+        current.current.pendingRefresh = false;
+        void request();
+      }, [callId, botId, latest]);
       const count = view?.rows.filter(row => row.mark).length ?? 0;
       const option = (value, en, ru) => h('option', { value }, dotsText(t, en, ru));
       return h('section', { style:{ padding:'0 12px 8px', overflowY:'auto', maxHeight:'42%', flexShrink:0 },

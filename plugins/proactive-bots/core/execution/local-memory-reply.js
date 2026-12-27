@@ -42,7 +42,19 @@ export async function answerLocalMemory(runner, {
       && permitted(bot, memory, reading) && permitted(current, memory, reading) && !memory.isHistorySuppressed(botId, runId);
   };
   const execute = current => {
-    const result = command({ memory, bot: current, runId, userText: prompt, now: memory.clock() });
+    const resolvedRoute = current?.modelRouting?.pinnedRoute
+      ?? runner.modelRouter?.resolveRoute?.({ policy: current?.modelRouting, tier: 'T0_REFLEX', userPinned: false })?.selected
+      ?? current?.modelRouting?.primary
+      ?? null;
+    const result = command({
+      memory,
+      bot: current,
+      runId,
+      userText: prompt,
+      now: memory.clock(),
+      route: resolvedRoute,
+      modelRouter: runner.modelRouter ?? null,
+    });
     if (!result?.text?.trim() || result.text !== memory._scrub(result.text)
       || (reading && shouldSkipMemory(result.text)) || !live()) {
       throw new Error('Memory confirmation unavailable');

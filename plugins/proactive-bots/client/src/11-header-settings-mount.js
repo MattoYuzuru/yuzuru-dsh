@@ -577,7 +577,7 @@
         inject: () => ({ store }),
       }, DotsStudioPage));
 
-      // 3. Persistent Live Voice Call Overlay & Toast (`shell.overlay`)
+      // 3. Persistent Live Voice Call Overlay, DeepDive Overlay & Toast (`shell.overlay`)
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
         id: 'proactive-bots-call-overlay',
@@ -585,6 +585,16 @@
         locale: NS,
         inject: () => ({ store }),
       }, VoiceCallOverlay));
+
+      if (typeof DotsDiveOverlay === 'function') {
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'proactive-bots-dive-overlay',
+          order: 62,
+          locale: NS,
+          inject: () => ({ store }),
+        }, DotsDiveOverlay));
+      }
 
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
@@ -721,6 +731,10 @@
       ApprovalsView,
       InboxFeedView,
       VoiceCallOverlay,
+      DotsDiveOverlay: typeof DotsDiveOverlay === 'function' ? DotsDiveOverlay : undefined,
+      DotsDiveSettings: typeof DotsDiveSettings === 'function' ? DotsDiveSettings : undefined,
+      DotsDiveShare: typeof DotsDiveShare === 'function' ? DotsDiveShare : undefined,
+      DotsDiveEntry: typeof DotsDiveEntry === 'function' ? DotsDiveEntry : undefined,
       DotsSettingsPage,
       LOCALES: { en, ru },
       API,

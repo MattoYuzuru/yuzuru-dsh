@@ -43,7 +43,8 @@ export function retractEdges(store, edges, at, replacement = null, past = []) {
       ...edge, revokedBy, validTo: at, expiredAt: at, status: 'retracted',
       revision: edge.revision + 1, updatedAt: at,
     });
-    store.db.prepare('DELETE FROM warm_vectors WHERE record_id = ?').run(edge.id);
+    if (typeof store.deleteWarmVector === 'function') store.deleteWarmVector(edge.id);
+    else store.db.prepare('DELETE FROM warm_vectors WHERE record_id = ?').run(edge.id);
   }
   retireMemory(store, { edges, past });
   for (const old of edges) {

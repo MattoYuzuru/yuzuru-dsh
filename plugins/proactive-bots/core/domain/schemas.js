@@ -1223,6 +1223,8 @@ export function validateBotMemoryRecord(raw, { now = new Date() } = {}) {
     );
   }
 
+  const metadata = isPlainObject(raw.metadata) ? structuredClone(raw.metadata) : undefined;
+
   return {
     id: String(raw.id ?? '').trim() || createMemoryId(),
     botId,
@@ -1243,6 +1245,7 @@ export function validateBotMemoryRecord(raw, { now = new Date() } = {}) {
     lineageEventIds: uniqueStrings(raw.lineageEventIds, 128),
     lastAccessedAt: assertIsoOrNow(raw.lastAccessedAt, nowIso),
     expiresAt: raw.expiresAt ? assertIsoOrNow(raw.expiresAt, nowIso) : null,
+    ...(metadata !== undefined ? { metadata } : {}),
     revision: clampInt(raw.revision, 0, 1_000_000, 1),
     createdAt: assertIsoOrNow(raw.createdAt, nowIso),
     updatedAt: assertIsoOrNow(raw.updatedAt, nowIso),

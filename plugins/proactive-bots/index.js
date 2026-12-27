@@ -27,6 +27,7 @@ import { DomainProactiveRepository } from './core/storage/domain-repository.js';
 import { SqliteDendremStore } from './core/storage/sqlite-dendrem-store.js';
 import { DendremService } from './core/memory/dendrem-service.js';
 import { BotMemoryService } from './core/memory/bot-memory-service.js';
+import { HotBeliefState } from './core/memory/hot-belief-state.js';
 import { createEvidenceReviewer } from './core/execution/review-worker.js';
 import { featureRegistry } from './core/features/index.js';
 import { NightlyDreamer } from './core/memory/dreamer.js';
@@ -55,7 +56,7 @@ import { LmsConnector } from './core/execution/lms-connector.js';
 import { createPrimeToolHandlers, registerPrimeTools } from './core/prime/prime-tools.js';
 import { registerPrimePromptSection } from './core/prime/prompt-section.js';
 import { registerDotsSlashCommands } from './core/prime/slash-commands.js';
-import { ProactiveBotsHttpController, resolveTrustedAttachments as resolveTrustedAttachmentsFn } from './core/transport/http-controller.js';
+import { ProactiveBotsHttpController, resolveTrustedAttachments as resolveTrustedAttachmentsFn, resolveTrustedAttachmentsAsync as resolveTrustedAttachmentsAsyncFn } from './core/transport/http-controller.js';
 import { createVoiceCallSubsystem } from './core/voice-call/index.js';
 import { bindOptionalService, createDisposalFence, getOptionalService } from './core/shared/cordis-utils.js';
 
@@ -153,10 +154,11 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     auditLedger,
   });
 
-  const dendrem = overrides.dendrem ?? new DendremService(sqliteStore, { clock, auditLedger });
+  const dendrem = overrides.dendrem ?? new DendremService(sqliteStore, { clock, auditLedger, repository });
   const botMemory = overrides.botMemory ?? new BotMemoryService(sqliteStore, { clock });
   const dreamer = overrides.dreamer ?? new NightlyDreamer(sqliteStore, botMemory, { clock });
-  const crossBotMemory = overrides.crossBotMemory ?? new CrossBotMemoryProtocol(sqliteStore, { auditLedger, clock });
+  const crossBotMemory = overrides.crossBotMemory ?? new CrossBotMemoryProtocol(sqliteStore, { auditLedger, repository, clock });
+  const hotBeliefState = overrides.hotBeliefState ?? new HotBeliefState({ clock: () => clock().getTime() });
   const sealedVault = overrides.sealedVault ?? new SealedSiteVault({
     dataDir: storageDomain ? dataDir : ':memory:',
     redactor,
@@ -257,6 +259,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     jobsAnchor,
     actuationGateway,
     eventBus,
+    hotBeliefState,
     triageInvoker: overrides.triageInvoker ?? null,
     fastChatInvoker: overrides.fastChatInvoker ?? null,
     workerInvoker: overrides.workerInvoker ?? null,
@@ -315,6 +318,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     jobsAnchor,
     killSwitch,
     cashGuard,
+    hotBeliefState,
     clock,
   });
 
@@ -350,6 +354,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     botMemory,
     dreamer,
     crossBotMemory,
+    hotBeliefState,
     sealedVault,
     browserAuth,
     lmsConnector,
@@ -360,6 +365,12 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     resetEpoch: 0,
     allowMockAttachments: Boolean(overrides.allowMockAttachments),
     resolveTrustedAttachments: (raw, opts = {}) => resolveTrustedAttachmentsFn(raw, {
+      attachmentsDir: path.join(dataDir, 'attachments'),
+      botId: opts?.botId ?? null,
+      allowMockAttachments: Boolean(overrides.allowMockAttachments),
+      strictOwnership: Boolean(opts?.strictOwnership),
+    }),
+    resolveTrustedAttachmentsAsync: (raw, opts = {}) => resolveTrustedAttachmentsAsyncFn(raw, {
       attachmentsDir: path.join(dataDir, 'attachments'),
       botId: opts?.botId ?? null,
       allowMockAttachments: Boolean(overrides.allowMockAttachments),
@@ -486,17 +497,37 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     }
     return next;
   };
+  if (memoryIngestor && !memoryIngestor.services) {
+    memoryIngestor.services = services;
+  }
   botRunner.servicesRef = services;
+  botRunner.hotBeliefState = hotBeliefState;
   if (laneManager) {
     laneManager.servicesRef = services;
+    laneManager.hotBeliefState = hotBeliefState;
   }
   if (voiceCall?.callManager) {
     voiceCall.callManager.servicesRef = services;
     voiceCall.callManager.botRunner = botRunner;
+    voiceCall.callManager.hotBeliefState = hotBeliefState;
+    if (voiceCall.callManager.prewarmer && !voiceCall.callManager.prewarmer.hotBeliefState) {
+      voiceCall.callManager.prewarmer.hotBeliefState = hotBeliefState;
+    }
   }
   if (voiceCall?.callManager?.orchestrator) {
     voiceCall.callManager.orchestrator.servicesRef = services;
     voiceCall.callManager.orchestrator.botRunner = botRunner;
+    voiceCall.callManager.orchestrator.hotBeliefState = hotBeliefState;
+  }
+
+  // MEM-6: Register DendrEM access profiles on startup for all existing bots
+  if (typeof dendrem?.registerBotAccessProfile === 'function') {
+    const startupBots = await repository.listBots({ includeArchived: true }).catch(() => []);
+    for (const bot of startupBots) {
+      if (bot?.id && bot.memoryScope) {
+        dendrem.registerBotAccessProfile(bot.id, bot.memoryScope);
+      }
+    }
   }
   services.primeHandlers = createPrimeToolHandlers(services);
   const http = new ProactiveBotsHttpController(services);
@@ -509,7 +540,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   const disposers = [];
   let disposed = false;
   let schedulerTimer = null;
-  let schedulerWrite = null;
+  const pendingSchedulerWrites = new Set();
+  const inFlightTriggers = new Set();
+  const dispatchQueue = [];
 
   const dispose = async () => {
     if (disposed) return;
@@ -521,6 +554,8 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
       clearInterval(schedulerTimer);
       schedulerTimer = null;
     }
+    dispatchQueue.length = 0;
+    inFlightTriggers.clear();
 
     const errors = [];
     const pending = [];
@@ -542,9 +577,11 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     await jobsAnchor.dispose().catch(e => errors.push(e));
     await actuationGateway.dispose().catch(e => errors.push(e));
     await botRunner.drain?.().catch(e => errors.push(e));
-    // The timer is stopped. Finish any already submitted trigger update
+    // The timer is stopped. Finish any already submitted trigger updates
     // before closing storage, without waiting on a stalled worker.
-    if (schedulerWrite) await schedulerWrite;
+    if (pendingSchedulerWrites.size > 0) {
+      await Promise.allSettled([...pendingSchedulerWrites]);
+    }
     try { sqliteStore.close(); } catch (e) { errors.push(e); }
     await repository.close().catch(e => errors.push(e));
     eventBus.clear();
@@ -562,6 +599,23 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     if (eventBus.subscribeTopic && killSwitch.isGlobalPaused) {
       disposers.push(eventBus.subscribeTopic('kill_switch/global', syncPause));
       disposers.push(eventBus.subscribeTopic('kill_switch/resumed', syncPause));
+    }
+    // MEM-6: Keep DendrEM access profiles & HotBeliefState synced across bot lifecycle events
+    if (eventBus.subscribeTopic) {
+      const syncBotProfile = (ev) => {
+        const bot = ev?.bot ?? ev;
+        if (bot?.id && bot.memoryScope && typeof dendrem?.registerBotAccessProfile === 'function') {
+          dendrem.registerBotAccessProfile(bot.id, bot.memoryScope);
+        }
+      };
+      disposers.push(eventBus.subscribeTopic('bot/created', syncBotProfile));
+      disposers.push(eventBus.subscribeTopic('bot/updated', syncBotProfile));
+      disposers.push(eventBus.subscribeTopic('bot/archived', (ev) => {
+        if (ev?.deleted && ev?.botId) {
+          hotBeliefState?.clear?.(ev.botId);
+          dendrem?._botPolicies?.delete?.(ev.botId);
+        }
+      }));
     }
     disposers.push(http.register(ctx));
     disposers.push(voiceCall.register(ctx));
@@ -587,7 +641,10 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
         modelRouter.quotaService = lmq;
         governor.quotaService = lmq;
       }
-      return () => {};
+      return () => {
+        if (lmq && modelRouter.quotaService === lmq) modelRouter.quotaService = null;
+        if (lmq && governor.quotaService === lmq) governor.quotaService = null;
+      };
     });
 
     await features.start();
@@ -595,8 +652,12 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     // Live AdaptiveScheduler tick loop in real DSH Host runtime (30s cadence, unref'd, safe under kill switch & dotsEnabled)
     if (storageDomain || rawConfig.enableSchedulerLoop === true) {
       const tickMs = Number(rawConfig.schedulerPollMs) || 30_000;
-      let ticking = false;
+      const fleetConcurrency = Math.max(1, Math.min(16, Number(rawConfig.schedulerConcurrency) || 4));
+      const pruneIntervalMs = Math.max(50, Number(rawConfig.memoryPruneIntervalMs) || 900_000);
+      let sweeping = false;
+      let activeWorkers = 0;
       let lastTickAt = clock();
+      let lastPruneAtMs = 0;
       let lastDreamDay = null;
       let nextDreamAtMs = (() => {
         try {
@@ -607,11 +668,105 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           return 0;
         }
       })();
+
+      const drainDispatchQueue = () => {
+        while (dispatchQueue.length > 0) {
+          const rem = dispatchQueue.shift();
+          if (rem) inFlightTriggers.delete(`${rem.bot.id}:${rem.trig.id}`);
+        }
+      };
+
+      const trackWrite = (promise) => {
+        const tracked = Promise.resolve(promise).catch(() => {});
+        pendingSchedulerWrites.add(tracked);
+        tracked.finally(() => pendingSchedulerWrites.delete(tracked));
+        return tracked;
+      };
+
+      const saveTriggerPatch = async (botId, prevTrig, updated, epoch) => {
+        if (disposed || services.resetEpoch !== epoch) return;
+        const patch = {
+          ...updated.runtimeState,
+          ...(updated.enabled !== prevTrig.enabled ? { enabled: updated.enabled } : {}),
+        };
+        const writePromise = typeof repository.updateTriggerRuntimeStates === 'function'
+          ? repository.updateTriggerRuntimeStates(botId, { [updated.id]: patch })
+          : repository.getTriggers(botId).then((cur) => {
+              if (disposed || services.resetEpoch !== epoch) return;
+              const next = cur.map(t => (t.id === updated.id ? updated : t));
+              return repository.saveTriggers(botId, next);
+            });
+        await trackWrite(writePromise);
+      };
+
+      const runDispatchItem = async ({ bot, trig, fireCount, epoch }) => {
+        const key = `${bot.id}:${trig.id}`;
+        const live = () => !disposed && services.resetEpoch === epoch && !fence.disposed;
+        try {
+          let updatedTrig = trig;
+          for (let f = 0; f < Math.min(3, fireCount); f += 1) {
+            if (!live() || killSwitch.isGlobalPaused() || killSwitch.isBotPaused(bot.id)) break;
+            let outcome = 'no_action';
+            try {
+              // If the run survived but the schedule write did not,
+              // BotRunner can recover the same occurrence on restart.
+              const runId = 'run_tick_' + computeStateHash([bot.id, trig.id, updatedTrig.runtimeState.nextFireAt, f]).slice(0, 32);
+              const res = await botRunner.executeTick({ bot, trigger: updatedTrig, runId, now: clock() });
+              if (res?.envelope) outcome = 'delivered';
+              else if (res?.run?.status === 'completed') outcome = 'acted';
+              else if (res?.run?.status === 'failed' || res?.run?.status === 'error') outcome = 'error';
+            } catch {
+              outcome = 'error';
+            }
+            if (!live()) return;
+            const prevTrig = updatedTrig;
+            try {
+              updatedTrig = scheduler.recordTickOutcome(updatedTrig, { outcome, now: clock() });
+            } catch (schedErr) {
+              // H11: Quarantine trigger on backoff calculation failure so it never loops hot!
+              updatedTrig = {
+                ...updatedTrig,
+                runtimeState: {
+                  ...(updatedTrig.runtimeState ?? {}),
+                  backoffUntil: new Date(clock().getTime() + 300_000).toISOString(),
+                  lastError: String(schedErr?.message ?? schedErr).slice(0, 240),
+                },
+              };
+            }
+            // Commit this occurrence before another worker can block.
+            await saveTriggerPatch(bot.id, prevTrig, updatedTrig, epoch);
+          }
+        } catch (trigErr) {
+          if (!live()) return;
+          let backedOff;
+          try {
+            backedOff = scheduler.recordTickOutcome(trig, { outcome: 'error', now: clock() });
+          } catch (schedErr) {
+            backedOff = {
+              ...trig,
+              runtimeState: {
+                ...(trig.runtimeState ?? {}),
+                backoffUntil: new Date(clock().getTime() + 300_000).toISOString(),
+                lastError: String(schedErr?.message ?? trigErr?.message ?? schedErr ?? trigErr).slice(0, 240),
+              },
+            };
+          }
+          await saveTriggerPatch(bot.id, trig, backedOff, epoch);
+        } finally {
+          inFlightTriggers.delete(key);
+        }
+      };
+
       schedulerTimer = setInterval(async () => {
-        if (disposed || ticking || killSwitch.isGlobalPaused()) return;
-        ticking = true;
+        if (disposed || sweeping) return;
+        if (killSwitch.isGlobalPaused()) {
+          if (activeWorkers === 0) drainDispatchQueue();
+          return;
+        }
+        sweeping = true;
         const epoch = services.resetEpoch;
-        const live = () => !disposed && services.resetEpoch === epoch;
+        const live = () => !disposed && services.resetEpoch === epoch && !fence.disposed;
+        const spawnedWorkers = [];
         try {
           const now = clock();
           const nowMs = now.getTime();
@@ -621,6 +776,13 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           scheduler.sweepInactivityWatchdog(now);
           if (typeof policyGate.sweepExpiredApprovals === 'function') {
             await policyGate.sweepExpiredApprovals(now).catch(() => {});
+          }
+
+          // MEM-8: Periodically prune expired memories independently of legacyAutoDreamer!
+          if (live() && typeof botMemory?.pruneExpired === 'function'
+              && (lastPruneAtMs === 0 || nowMs < lastPruneAtMs || (nowMs - lastPruneAtMs >= pruneIntervalMs))) {
+            lastPruneAtMs = nowMs;
+            try { botMemory.pruneExpired(); } catch {}
           }
 
           if (!live()) return;
@@ -646,31 +808,19 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           for (const bot of bots) {
             if (!live() || killSwitch.isBotPaused(bot.id)) continue;
             const triggers = await repository.getTriggers(bot.id);
-            const nextTriggers = [...triggers];
-            const saveState = async (index, updated) => {
-              if (!live()) return;
-              nextTriggers[index] = updated;
-              const patch = {
-                ...updated.runtimeState,
-                ...(updated.enabled !== triggers[index].enabled ? { enabled: updated.enabled } : {}),
-              };
-              schedulerWrite = (typeof repository.updateTriggerRuntimeStates === 'function'
-                ? repository.updateTriggerRuntimeStates(bot.id, { [updated.id]: patch })
-                : repository.saveTriggers(bot.id, nextTriggers)).catch(() => {});
-              await schedulerWrite;
-              schedulerWrite = null;
-            };
             for (let i = 0; i < triggers.length; i += 1) {
               if (!live() || killSwitch.isBotPaused(bot.id)) break;
               const trig = triggers[i];
               if (!trig || trig.enabled === false) continue;
+              const key = `${bot.id}:${trig.id}`;
+              if (inFlightTriggers.has(key)) continue;
               // H11: Isolate each trigger inside its own try/catch so 1 malformed/failing trigger NEVER stalls the fleet!
               try {
                 if (trig.runtimeState?.backoffUntil && Date.parse(trig.runtimeState.backoffUntil) > nowMs) continue;
                 if (!trig.runtimeState?.nextFireAt) {
                   const nextAt = scheduler.computeNextFire(trig, { now });
                   if (nextAt) {
-                    await saveState(i, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } });
+                    await saveTriggerPatch(bot.id, trig, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } }, epoch);
                   }
                   continue;
                 }
@@ -683,41 +833,16 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                     : (Number.isFinite(misfire?.fireCount) ? misfire.fireCount : 1);
                   if (fireCount <= 0) {
                     const nextAt = scheduler.computeNextFire(trig, { now });
-                    await saveState(i, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } });
+                    await saveTriggerPatch(bot.id, trig, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } }, epoch);
                     continue;
                   }
-                  let updatedTrig = trig;
-                  for (let f = 0; f < Math.min(3, fireCount); f += 1) {
-                    if (!live() || killSwitch.isBotPaused(bot.id)) break;
-                    let outcome = 'no_action';
-                    try {
-                      // If the run survived but the schedule write did not,
-                      // BotRunner can recover the same occurrence on restart.
-                      const runId = 'run_tick_' + computeStateHash([bot.id, trig.id, trig.runtimeState.nextFireAt, f]).slice(0, 32);
-                      const res = await botRunner.executeTick({ bot, trigger: updatedTrig, runId, now: clock() });
-                      if (res?.envelope) outcome = 'delivered';
-                      else if (res?.run?.status === 'completed') outcome = 'acted';
-                      else if (res?.run?.status === 'failed' || res?.run?.status === 'error') outcome = 'error';
-                    } catch {
-                      outcome = 'error';
-                    }
-                    if (!live()) return;
-                    try {
-                      updatedTrig = scheduler.recordTickOutcome(updatedTrig, { outcome, now: clock() });
-                    } catch (schedErr) {
-                      // H11: Quarantine trigger on backoff calculation failure so it never loops hot!
-                      updatedTrig = {
-                        ...updatedTrig,
-                        runtimeState: {
-                          ...(updatedTrig.runtimeState ?? {}),
-                          backoffUntil: new Date(clock().getTime() + 300_000).toISOString(),
-                          lastError: String(schedErr?.message ?? schedErr).slice(0, 240),
-                        },
-                      };
-                    }
-                    // Commit this occurrence before another worker can block.
-                    await saveState(i, updatedTrig);
-                  }
+                  inFlightTriggers.add(key);
+                  dispatchQueue.push({
+                    bot,
+                    trig,
+                    fireCount,
+                    epoch,
+                  });
                 }
               } catch (trigErr) {
                 let backedOff;
@@ -733,15 +858,43 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                     },
                   };
                 }
-                await saveState(i, backedOff);
+                await saveTriggerPatch(bot.id, trig, backedOff, epoch);
               }
+            }
+          }
+          if (live() && dispatchQueue.length > 0) {
+            const availableSlots = Math.max(0, fleetConcurrency - activeWorkers);
+            const workerCount = Math.min(availableSlots, dispatchQueue.length);
+            for (let w = 0; w < workerCount; w += 1) {
+              activeWorkers += 1;
+              spawnedWorkers.push((async () => {
+                try {
+                  while (live() && !killSwitch.isGlobalPaused()) {
+                    const item = dispatchQueue.shift();
+                    if (!item) break;
+                    if (item.epoch !== services.resetEpoch || killSwitch.isBotPaused(item.bot.id)) {
+                      inFlightTriggers.delete(`${item.bot.id}:${item.trig.id}`);
+                      continue;
+                    }
+                    await runDispatchItem(item);
+                  }
+                  if (!live() || killSwitch.isGlobalPaused()) {
+                    drainDispatchQueue();
+                  }
+                } finally {
+                  activeWorkers -= 1;
+                }
+              })());
             }
           }
           lastTickAt = now;
         } catch {
           // Never crash host loop on transient scheduler error
         } finally {
-          ticking = false;
+          sweeping = false;
+        }
+        if (spawnedWorkers.length > 0) {
+          await Promise.all(spawnedWorkers);
         }
       }, tickMs);
       schedulerTimer.unref?.();

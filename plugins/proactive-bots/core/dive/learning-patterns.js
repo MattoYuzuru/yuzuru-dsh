@@ -88,6 +88,8 @@ function variables(text) {
   return Array.from(text.matchAll(SLOT), m => m[1]);
 }
 
+const ACTION_OPS = new Set(['focus', 'controls', 'press', 'click', 'type', 'scroll', 'hotkey', 'observe']);
+
 export function inspectTemplate(value, redactor) {
   const clean = (raw, max) => {
     const text = safeText(raw, max, redactor);
@@ -103,7 +105,35 @@ export function inspectTemplate(value, redactor) {
     const app = s.app ? clean(s.app, 64) : '';
     if (blockedApp.test(app) || unsafeTemplate.test(app)) throw new ValidationError('Invalid application');
     const origin = ['frame', 'mark', 'note'].includes(s.origin) ? s.origin : 'edit';
-    return { app, text, origin };
+    const step = { app, text, origin };
+    if (typeof s?.bundleId === 'string' && s.bundleId.trim()) {
+      const b = safeText(s.bundleId, 160, redactor);
+      if (b && !blockedApp.test(b)) step.bundleId = b;
+    }
+    if (typeof s?.axRole === 'string' && s.axRole.trim()) {
+      const r = safeText(s.axRole, 64, redactor);
+      if (r) step.axRole = r;
+    }
+    if (typeof s?.axIdentifier === 'string' && s.axIdentifier.trim()) {
+      const id = safeText(s.axIdentifier, 128, redactor);
+      if (id) step.axIdentifier = id;
+    }
+    if (typeof s?.preconditionCue === 'string' && s.preconditionCue.trim()) {
+      const pre = safeText(s.preconditionCue, 180, redactor);
+      if (pre && !unsafeTemplate.test(pre.replace(SLOT, ''))) step.preconditionCue = pre;
+    }
+    if (typeof s?.actionOp === 'string' && ACTION_OPS.has(s.actionOp)) {
+      step.actionOp = s.actionOp;
+    }
+    if (typeof s?.postconditionCue === 'string' && s.postconditionCue.trim()) {
+      const post = safeText(s.postconditionCue, 180, redactor);
+      if (post && !unsafeTemplate.test(post.replace(SLOT, ''))) step.postconditionCue = post;
+    }
+    if (typeof s?.rationale === 'string' && s.rationale.trim()) {
+      const rat = safeText(s.rationale, 240, redactor);
+      if (rat && !unsafeTemplate.test(rat.replace(SLOT, ''))) step.rationale = rat;
+    }
+    return step;
   });
   const params = [...new Set([title, trigger, ...steps.map(s => s.text), outcome].flatMap(variables))];
   if (params.length > 12 || params.some(key => reserved.has(key))) throw new ValidationError('Use up to 12 named parameters');

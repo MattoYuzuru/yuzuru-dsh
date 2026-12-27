@@ -285,6 +285,9 @@
         this.listeners = new Set();
         this.ttsChunkListeners = new Set();
         this.deepCardListeners = new Set();
+        this.callLevelListeners = new Set();
+        this._callLevels = { micLevel: 0, botLevel: 0 };
+        this._lastCallControlError = null;
         this.stopEvents = null;
         this.toastTimer = null;
         this._dictationRetryTimers = [];
@@ -417,6 +420,23 @@
             browserFallback: typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
           },
           call: createInitialCallState(),
+          dive: {
+            supported: null,
+            capabilities: null,
+            session: null,
+            overlayOpen: false,
+            overlay: {
+              capsuleMode: 'normal',
+              position: null,
+              expandedActions: false,
+              clickThrough: false,
+              activeLayer: 'above_content',
+              paletteColor: '#2563eb',
+              strokeCount: 0,
+              primitives: [],
+            },
+            autonomous: null,
+          },
           toast: null,
         };
       }
@@ -434,6 +454,11 @@
       onDeepCard(fn) {
         this.deepCardListeners.add(fn);
         return () => this.deepCardListeners.delete(fn);
+      }
+
+      onCallLevels(fn) {
+        this.callLevelListeners.add(fn);
+        return () => this.callLevelListeners.delete(fn);
       }
 
       getSnapshot = () => this.state;
@@ -520,6 +545,7 @@
         this.listeners.clear();
         this.ttsChunkListeners.clear();
         this.deepCardListeners.clear();
+        this.callLevelListeners.clear();
         try { this.stopEvents?.(); } catch {}
         this.stopEvents = null;
       }
@@ -1552,6 +1578,93 @@
           return;
         }
 
+        // ---- Deep Dive State, Overlay & Autonomous Frames (`dive/*`) ----
+        if (type === 'dive.state') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const sessionId = payload.sessionId ?? payload.id ?? null;
+            const phase = payload.phase ?? 'idle';
+            const nextSession = !sessionId && (phase === 'idle' || phase === 'ended')
+              ? null
+              : {
+                  ...(cur.session ?? {}),
+                  id: sessionId ?? cur.session?.id ?? null,
+                  botId: payload.botId ?? cur.session?.botId ?? null,
+                  phase,
+                  source: payload.source ?? cur.session?.source ?? '',
+                  mode: payload.mode ?? cur.session?.mode ?? 'local',
+                  count: Number.isFinite(payload.count) ? payload.count : (cur.session?.count ?? 0),
+                  reason: payload.reason ?? '',
+                };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                ...(typeof payload.supported === 'boolean' ? { supported: payload.supported } : {}),
+                session: nextSession,
+              },
+            };
+          });
+          return;
+        }
+        if (type === 'dive.overlay') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const prevOv = cur.overlay ?? {};
+            const nextOverlay = {
+              ...prevOv,
+              ...(payload.botId !== undefined ? { botId: payload.botId } : {}),
+              ...(payload.capsuleMode ? { capsuleMode: payload.capsuleMode } : {}),
+              ...(payload.position !== undefined ? { position: payload.position } : {}),
+              ...(typeof payload.expandedActions === 'boolean' ? { expandedActions: payload.expandedActions } : {}),
+              ...(typeof payload.clickThrough === 'boolean' ? { clickThrough: payload.clickThrough } : {}),
+              ...(payload.activeLayer ? { activeLayer: payload.activeLayer } : {}),
+              ...(payload.paletteColor ? { paletteColor: payload.paletteColor } : {}),
+              ...(Number.isFinite(payload.strokeCount) ? { strokeCount: payload.strokeCount } : {}),
+              ...(Array.isArray(payload.primitives) ? { primitives: payload.primitives } : {}),
+            };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                overlayOpen: cur.overlayOpen || (Array.isArray(nextOverlay.primitives) && nextOverlay.primitives.length > 0),
+                overlay: nextOverlay,
+              },
+            };
+          });
+          return;
+        }
+        if (type === 'dive.autonomous') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const runId = payload.runId ?? payload.id ?? null;
+            const status = payload.status ?? '';
+            const nextAuto = !runId && status === 'idle'
+              ? null
+              : {
+                  ...(cur.autonomous ?? {}),
+                  runId,
+                  id: runId,
+                  botId: payload.botId ?? cur.autonomous?.botId ?? null,
+                  mode: payload.mode ?? cur.autonomous?.mode ?? 'guide',
+                  status: status || cur.autonomous?.status || 'running',
+                  currentStep: Number.isFinite(payload.currentStep) ? payload.currentStep : (cur.autonomous?.currentStep ?? 0),
+                  totalSteps: Number.isFinite(payload.totalSteps) ? payload.totalSteps : (cur.autonomous?.totalSteps ?? 0),
+                  awaitingApprovalId: payload.awaitingApprovalId !== undefined ? payload.awaitingApprovalId : (cur.autonomous?.awaitingApprovalId ?? null),
+                  targetApp: payload.targetApp ?? cur.autonomous?.targetApp ?? '',
+                  reason: payload.reason ?? '',
+                };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                autonomous: nextAuto,
+              },
+            };
+          });
+          return;
+        }
+
         // ---- Live Voice Call Stream Frames (`call.*`) ----
         // Reject stale call.* frames after hangup or from an old callId!
         if (type === 'call.ended' && payload.callId && payload.callId !== this.state.call.callId) {
@@ -2139,6 +2252,8 @@
             if (!this.disposed && !st?.available && typeof setTimeout === 'function') {
               for (const delay of [800, 2500]) {
                 const tid = setTimeout(() => {
+                  const idx = this._dictationRetryTimers.indexOf(tid);
+                  if (idx >= 0) this._dictationRetryTimers.splice(idx, 1);
                   if (!this.disposed && !this.state.dictation?.hostAvailable) {
                     void this.loadDictationStatus().catch(() => {});
                   }
@@ -4019,6 +4134,7 @@
           }));
         }
 
+        this._lastCallControlError = null;
         if (!callId) return null;
         try {
           const result = await this.api(API.CALL_CONTROL, {
@@ -4031,7 +4147,14 @@
             if (engineId) this.setState(prev => ({ ...prev, call: { ...prev.call, ttsEngineId: engineId } }));
           }
           return result;
-        } catch {
+        } catch (err) {
+          this._lastCallControlError = {
+            action,
+            callId,
+            status: err?.status ?? null,
+            code: err?.code || (typeof err?.message === 'string' ? err.message : '') || null,
+            message: err?.message || '',
+          };
           if (action === 'switch_voice' && this.state.call.callId === callId) this.showToast(this.t('call.voiceUnchanged'), 'error');
           return null;
         }
@@ -4062,10 +4185,53 @@
       }
 
       setCallLevels(micLevel, botLevel) {
+        if (this.disposed) return;
+        const mic = Number(micLevel) || 0;
+        const bot = Number(botLevel) || 0;
+        if (this._callLevels.micLevel === mic && this._callLevels.botLevel === bot) return;
+        this._callLevels = { micLevel: mic, botLevel: bot };
+        for (const fn of [...this.callLevelListeners]) {
+          try { fn(this._callLevels); } catch {}
+        }
+      }
+
+      syncDiveState(data) {
+        if (!data || this.disposed) return;
+        this.setState((prev) => {
+          const cur = prev.dive ?? {};
+          return {
+            ...prev,
+            dive: {
+              ...cur,
+              ...(typeof data.supported === 'boolean' ? { supported: data.supported } : {}),
+              ...(data.capabilities !== undefined ? { capabilities: data.capabilities } : {}),
+              ...(Object.hasOwn(data, 'session') ? { session: data.session } : {}),
+              ...(Object.hasOwn(data, 'overlay') && data.overlay ? { overlay: { ...(cur.overlay ?? {}), ...data.overlay } } : {}),
+              ...(Object.hasOwn(data, 'autonomous') ? { autonomous: data.autonomous } : {}),
+            },
+          };
+        });
+      }
+
+      setDiveOverlayOpen(open) {
         this.setState(prev => ({
           ...prev,
-          call: { ...prev.call, micLevel, botLevel },
+          dive: { ...(prev.dive ?? {}), overlayOpen: Boolean(open) },
         }));
+      }
+
+      async loadDiveState() {
+        const endpoint = API.DIVE || '/api/proactive-bots/dive';
+        const data = await this.api(endpoint);
+        if (data && !this.disposed) this.syncDiveState(data);
+        return data;
+      }
+
+      async postDive(body) {
+        const endpoint = API.DIVE || '/api/proactive-bots/dive';
+        const data = await this.api(endpoint, { method: 'POST', body });
+        if (data && !this.disposed) this.syncDiveState(data);
+        return data;
       }
     }
 

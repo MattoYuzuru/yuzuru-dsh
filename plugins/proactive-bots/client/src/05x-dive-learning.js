@@ -151,7 +151,9 @@
         if (!data) throw new Error();
         if (data.deleted || data.skill) {
           seq.current++;
-          setSkills(all => all.filter(s => s.id !== body.id).concat(data.skill ? [data.skill] : []));
+          setSkills(all => (all || []).filter(s => s.id !== body.id)
+            .concat(data.skill ? [data.skill] : [])
+            .sort((a, b) => (Number(b?.updatedAt) || 0) - (Number(a?.updatedAt) || 0)));
           setSelected(data.skill?.id || null);
           setError('');
         }

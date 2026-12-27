@@ -13,8 +13,10 @@ function decode(audio) {
   if (audio instanceof Uint8Array && audio.byteLength <= MAX_AUDIO_BYTES) {
     wav = Buffer.from(audio); // queued data must not alias caller memory
   } else {
-    const data = typeof audio === 'string' ? audio : audio?.format === 'wav' ? audio.data : null;
-    if (typeof data !== 'string' || data.length > Math.ceil(MAX_AUDIO_BYTES / 3) * 4) throw invalid();
+    const rawData = typeof audio === 'string' ? audio : audio?.format === 'wav' ? audio.data : null;
+    if (typeof rawData !== 'string') throw invalid();
+    const data = rawData.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!data || data.length > Math.ceil(MAX_AUDIO_BYTES / 3) * 4) throw invalid();
     wav = Buffer.from(data, 'base64');
     if (wav.toString('base64') !== data) throw invalid();
   }
@@ -47,12 +49,13 @@ function decode(audio) {
 // IDs, chat context, model selectors or file names down the pipe.
 export function createAdapter(launch) {
   const queue = [];
-  let child = null, active = null, ready = false, disposed = false;
+  let child = null, active = null, ready = false, disposed = false, launching = false;
   let idle, deadline;
 
   function stop(error = new Error('Local GigaAM-v4 unavailable')) {
     clearTimeout(idle);
     clearTimeout(deadline);
+    launching = false;
     const worker = child;
     child = null;
     ready = false;
@@ -66,8 +69,11 @@ export function createAdapter(launch) {
     }
   }
 
-  function start() {
-    const worker = launch();
+  function attachWorker(worker) {
+    if (!worker || disposed) {
+      try { worker?.kill?.('SIGKILL'); } catch {}
+      return;
+    }
     child = worker;
     let pending = '';
     const fail = () => { if (child === worker) stop(); };
@@ -95,7 +101,34 @@ export function createAdapter(launch) {
       } else return fail();
       pump();
     });
+  }
+
+  function start() {
+    if (launching || child) return;
+    launching = true;
     deadline = setTimeout(() => stop(new Error('Local STT startup timed out')), LIMIT_MS);
+    const launched = launch();
+    if (launched && typeof launched.then === 'function') {
+      launched.then((worker) => {
+        if (!launching) {
+          try { worker?.kill?.('SIGKILL'); } catch {}
+          return;
+        }
+        launching = false;
+        if (disposed || !queue.length) {
+          try { worker?.kill?.('SIGKILL'); } catch {}
+          if (!disposed && !queue.length) stop();
+          return;
+        }
+        attachWorker(worker);
+      }, (err) => {
+        if (!launching) return;
+        stop(err instanceof Error ? err : new Error('Local GigaAM-v4 unavailable'));
+      });
+    } else {
+      launching = false;
+      attachWorker(launched);
+    }
   }
 
   function pump() {
@@ -113,7 +146,9 @@ export function createAdapter(launch) {
       return;
     }
     if (!child) {
-      try { start(); } catch { stop(); }
+      if (!launching) {
+        try { start(); } catch { stop(); }
+      }
       return;
     }
     if (!ready) return;

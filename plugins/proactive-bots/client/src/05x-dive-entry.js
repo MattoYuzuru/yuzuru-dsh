@@ -16,13 +16,17 @@
       const [page, setPage] = useState(null);
       const [running, setRunning] = useState(false);
       const [error, setError] = useState('');
+      const [correctedNotice, setCorrectedNotice] = useState('');
       const seq = useRef(0);
       const pane = useRef(null);
       const search = useRef(null);
       const focused = useRef(false);
       const load = async (target, keepSetup = false) => {
         const n = ++seq.current;
-        if (!keepSetup) setPage(null);
+        if (!keepSetup) {
+          setPage(null);
+          setCorrectedNotice('');
+        }
         setError('');
         if (!enabled(store.state)) return;
         try {
@@ -53,7 +57,7 @@
         if (focused.current && document.activeElement !== document.body && !panel.contains(document.activeElement)) return;
         focused.current = true;
         (search.current || panel).focus();
-      }, [page, running, available]);
+      }, [page, available]);
       const cancel = e => {
         if (e.key !== 'Escape' || e.nativeEvent?.isComposing) return;
         e.preventDefault();
@@ -107,9 +111,11 @@
           'Завершите текущий сеанс в настройках DeepDive и обновите список.')), retry())
         : !skill ? choose() : h(Fragment, null,
           h(DotsDivePractice, {
-            skill, guide:diveSkillGuide(skill, t), t, onClose:() => load(),
-            onCorrected:updated => {
+            key: skill.id + '-' + skill.revision,
+            skill, guide:diveSkillGuide(skill, t), t, initialMessage: correctedNotice, onClose:() => load(),
+            onCorrected:(updated, msg) => {
               const selected = diveApprovedSkill(updated);
+              if (msg) setCorrectedNotice(msg);
               setPage(prev => prev?.selected === skill ? { ...prev, selected } : prev);
             },
             post:body => {

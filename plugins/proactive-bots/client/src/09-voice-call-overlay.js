@@ -2,10 +2,28 @@
     // Live Full-Duplex Voice Call Overlay (`shell.overlay` + 60fps Canvas Orb)
     // -------------------------------------------------------------------------
 
-    function VoiceOrb({ state, micLevel, botLevel }) {
+    function VoiceOrb({ state, micLevel, botLevel, store, theme }) {
       const canvasRef = useRef(null);
       const levelRef = useRef({ mic: 0, bot: 0, state: 'idle' });
-      levelRef.current = { mic: micLevel || 0, bot: botLevel || 0, state };
+      const colorsRef = useRef({
+        idle: '#2563eb',
+        speaking: '#10b981',
+        warn: '#f59e0b',
+        muted: '#64748b',
+      });
+      levelRef.current.state = state;
+      if (!store?.onCallLevels) {
+        levelRef.current.mic = micLevel || 0;
+        levelRef.current.bot = botLevel || 0;
+      }
+
+      useEffect(() => {
+        if (typeof store?.onCallLevels !== 'function') return;
+        return store.onCallLevels((levels) => {
+          levelRef.current.mic = levels?.micLevel || 0;
+          levelRef.current.bot = levels?.botLevel || 0;
+        });
+      }, [store]);
 
       const LOGICAL_W = 184;
       const LOGICAL_H = 148;
@@ -16,19 +34,6 @@
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
-          ? Math.min(3, Number(window.devicePixelRatio))
-          : 1;
-        canvas.width = Math.round(LOGICAL_W * dpr);
-        canvas.height = Math.round(LOGICAL_H * dpr);
-        if (typeof ctx.setTransform === 'function') {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        }
-
-        const reducedMotion = typeof window !== 'undefined'
-          && typeof window.matchMedia === 'function'
-          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
         const resolveTokenColor = (varName, fallback) => {
           try {
             const val = getComputedStyle(canvas).getPropertyValue(varName).trim();
@@ -38,22 +43,52 @@
           }
         };
 
+        const refreshPaletteAndDpr = () => {
+          const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
+            ? Math.min(3, Number(window.devicePixelRatio))
+            : 1;
+          const physW = Math.round(LOGICAL_W * dpr);
+          const physH = Math.round(LOGICAL_H * dpr);
+          if (canvas.width !== physW) canvas.width = physW;
+          if (canvas.height !== physH) canvas.height = physH;
+          if (typeof ctx.setTransform === 'function') {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
+          colorsRef.current = {
+            idle: resolveTokenColor('--dots-accent', '#2563eb'),
+            speaking: resolveTokenColor('--dsw-alias-state-success-primary', '#10b981'),
+            warn: resolveTokenColor('--dsw-alias-state-warn-primary', '#f59e0b'),
+            muted: resolveTokenColor('--dsw-alias-label-tertiary', '#64748b'),
+          };
+        };
+
+        refreshPaletteAndDpr();
+
+        let observer = null;
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(refreshPaletteAndDpr);
+          const themeHost = canvas.closest?.('[data-dots-theme]');
+          if (themeHost) observer.observe(themeHost, { attributes: true, attributeFilter: ['data-dots-theme', 'class', 'style'] });
+          if (typeof document !== 'undefined' && document.documentElement) {
+            observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dots-theme', 'class', 'style'] });
+          }
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', refreshPaletteAndDpr);
+        }
+
+        const reducedMotion = typeof window !== 'undefined'
+          && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
         let rafId = null;
         let phase = 0;
 
         const draw = () => {
-          const curDpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
-            ? Math.min(3, Number(window.devicePixelRatio))
-            : 1;
-          const physW = Math.round(LOGICAL_W * curDpr);
-          const physH = Math.round(LOGICAL_H * curDpr);
-          if (canvas.width !== physW) canvas.width = physW;
-          if (canvas.height !== physH) canvas.height = physH;
           const w = LOGICAL_W;
           const hgt = LOGICAL_H;
           const cx = w / 2;
           const cy = hgt / 2;
-          if (typeof ctx.setTransform === 'function') ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
           ctx.clearRect(0, 0, w, hgt);
 
           const st = levelRef.current.state;
@@ -61,10 +96,11 @@
             ? Math.max(0.2, Math.min(1, levelRef.current.bot))
             : (st === 'muted' || st === 'hold' ? 0.03 : Math.max(0.08, Math.min(1, levelRef.current.mic)));
 
-          let color = resolveTokenColor('--dots-accent', '#2563eb');
-          if (st === 'speaking') color = resolveTokenColor('--dsw-alias-state-success-primary', '#10b981');
-          else if (st === 'deep_running' || st === 'prewarming') color = resolveTokenColor('--dsw-alias-state-warn-primary', '#f59e0b');
-          else if (st === 'muted' || st === 'hold') color = resolveTokenColor('--dsw-alias-label-tertiary', '#64748b');
+          const palette = colorsRef.current;
+          let color = palette.idle;
+          if (st === 'speaking') color = palette.speaking;
+          else if (st === 'deep_running' || st === 'prewarming') color = palette.warn;
+          else if (st === 'muted' || st === 'hold') color = palette.muted;
 
           phase += reducedMotion ? 0 : (0.04 + amp * 0.075);
           const baseR = 26;
@@ -142,11 +178,15 @@
 
         draw();
         return () => {
+          observer?.disconnect?.();
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', refreshPaletteAndDpr);
+          }
           if (rafId !== null && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(rafId);
           }
         };
-      }, []);
+      }, [theme]);
 
       return h('canvas', {
         ref: canvasRef,
@@ -362,6 +402,10 @@
           }
         },
       }) : null;
+      const liveWindowRef = useRef(null);
+      liveWindowRef.current = liveWindow;
+      const changeChannelRef = useRef(null);
+      const handleUiRequestRef = useRef(null);
 
       useEffect(() => {
         abortedTurnIdsRef.current.clear();
@@ -455,6 +499,8 @@
 
         let errorToastId = null;
         let lastLevels = 0;
+        let lastMic = 0;
+        let lastBot = 0;
         const showAudioError = () => {
           if (!isCurrent()) return;
           store.showToast(dotsText(store.t || t,
@@ -488,9 +534,11 @@
             if (!isCurrent()) return;
             // Keep VAD at full resolution without rerendering every Dots view at 31 Hz.
             const now = Date.now();
-            if (now - lastLevels < 80 && (lvl || !store.state.call.micLevel)) return;
+            if (now - lastLevels < 80 && (lvl || !lastMic)) return;
             const bot = playback.getLevel();
-            if (lvl === store.state.call.micLevel && bot === store.state.call.botLevel) return;
+            if (lvl === lastMic && bot === lastBot) return;
+            lastMic = lvl;
+            lastBot = bot;
             lastLevels = now;
             store.setCallLevels(lvl, bot);
           },
@@ -536,7 +584,7 @@
               audioBase64: seg.audioBase64,
             }).then(result => {
               if (result?.ok === false || result?.error) showAudioError();
-              if (isCurrent()) handleUiRequest(result);
+              if (isCurrent()) handleUiRequestRef.current?.(result);
               if (isCurrent() && (result?.filtered || result?.text === '' || result?.ignored)) {
                 // Remove only this turn's stale partial, never a later final.
                 store.setState(prev => ({ ...prev, call: { ...prev.call,
@@ -557,7 +605,7 @@
 
         const offTts = store.onTtsChunk((chunk, markPlaying) => {
           if (!isCurrent()) return;
-          if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
+          if (chunk?.visual && !liveWindowRef.current?.acceptsSpeech()) return;
           if (playback.acceptsPacket?.(chunk) === false) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
@@ -765,16 +813,18 @@
           dropTurn(result.turnId);
           return;
         }
-        if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
+        if (result?.uiRequest === 'chat_handoff') void changeChannelRef.current?.(true);
         if (result?.uiRequest === 'review_window') {
           if (typeof DotsDiveShare !== 'function') {
             store.showToast(dotsText(t, 'Window sharing is unavailable.', 'Не удалось открыть выбор окна.'), 'error');
             return;
           }
           store.setCallMinimized(false);
-          if (!liveWindow?.busy()) setSharing('once');
+          if (!liveWindowRef.current?.busy()) setSharing('once');
         }
       };
+      changeChannelRef.current = changeChannel;
+      handleUiRequestRef.current = handleUiRequest;
       if (call.voiceInChat) {
         return h('div', { className:'dots-overlay dots-call-pill', 'data-dots-theme':theme, role:'region',
           'aria-label':dotsText(t, 'Call in chat', 'Звонок в чате'), style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 24px)' } },
@@ -981,31 +1031,8 @@
               call.transcript.findLast(row => row.role === 'bot')?.turnId) },
             dotsText(t, 'Interrupt', 'Перебить')) : null),
         windowStatus,
-        sharing === 'review' && typeof DotsCallReview === 'function' && !liveWindow?.active
-          ? (!call.onHold && h(DotsCallReview, { key:call.callId, call, store, t }))
-        : sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
-          ? h('div', { style:{ overflowY:'auto', maxHeight:'48%', padding:'0 12px 8px' } },
-              liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
-                style:{ display:'flex', gap:6, marginBottom:8 } },
-                ...['once', 'live'].map(tab => h('button', { key:tab, type:'button', 'aria-pressed':sharing === tab,
-                  className:'dots-btn dots-btn-sm' + (sharing === tab ? ' dots-btn-primary' : ''),
-                  onClick:() => setSharing(tab) },
-                  tab === 'once' ? dotsText(t, 'Review one excerpt', 'Разовый фрагмент')
-                    : dotsText(t, 'Until paused', 'До паузы')))),
-              sharing === 'live' && liveWindow
-                ? call.muted || call.onHold ? h('div', { className:'dots-hint' },
-                    dotsText(t, 'Resume and unmute to share a window.', 'Возобновите звонок и включите микрофон для показа.'))
-                  : h(DotsDiveLiveSetup, { key:[call.callId, ttsShortLabel, call.fastBrain, call.ttsEngineId].join('|'),
-                      store, call, bot:activeBotObj, t, voiceLabel:ttsShortLabel || dotsText(t, 'call speech provider', 'сервис озвучки звонка'),
-                      busy:hasFloor || transcribing, onStart:body => {
-                        setSharing(false);
-                        setVoiceMenuOpen(false);
-                        setBrainMenuOpen(false);
-                        void liveWindow.start(body);
-                      } })
-                : h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
-          : h('div', { className: 'dots-call-orb-wrap' },
-          h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
+        h('div', { className: 'dots-call-orb-wrap' + (sharing && !liveWindow?.active ? ' is-compact' : '') },
+          h(VoiceOrb, { state: call.state, store, theme, micLevel: call.micLevel, botLevel: call.botLevel }),
           h('div', { className:'dots-hint', style:{ textAlign:'center', overflowWrap:'anywhere' } },
             dotsText(t, 'AI-generated voice', 'Голос синтезирован ИИ'),
             call.voiceLocked && !call.ttsUnavailable ? ' · ' + dotsText(t, 'Voice locked', 'Голос закреплён') : '',
@@ -1016,6 +1043,30 @@
             onRetry: () => void pipelineRef.current?.retryInput().catch(() => {}),
           }),
           call.onHold && holdReady && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+        sharing === 'review' && typeof DotsCallReview === 'function' && !liveWindow?.active
+          ? (!call.onHold && h(DotsCallReview, { key:call.callId, call, store, t }))
+        : sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
+          ? h('div', { style:{ overflowY:'auto', maxHeight:'44%', padding:'0 12px 8px', flexShrink:0 } },
+              liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
+                style:{ display:'flex', gap:6, marginBottom:8 } },
+                ...['once', 'live'].map(tab => h('button', { key:tab, type:'button', 'aria-pressed':sharing === tab,
+                  className:'dots-btn dots-btn-sm' + (sharing === tab ? ' dots-btn-primary' : ''),
+                  onClick:() => setSharing(tab) },
+                  tab === 'once' ? dotsText(t, 'Review one excerpt', 'Разовый фрагмент')
+                    : dotsText(t, 'Until paused', 'До паузы')))),
+              sharing === 'live' && liveWindow
+                ? call.muted || call.onHold ? h('div', { className:'dots-hint' },
+                    dotsText(t, 'Resume and unmute to share a window.', 'Возобновите звонок и включите микрофон для показа.'))
+                  : h(DotsDiveLiveSetup, { key: call.callId,
+                      store, call, bot:activeBotObj, t, voiceLabel:ttsShortLabel || dotsText(t, 'call speech provider', 'сервис озвучки звонка'),
+                      busy:hasFloor || transcribing, onStart:body => {
+                        setSharing(false);
+                        setVoiceMenuOpen(false);
+                        setBrainMenuOpen(false);
+                        void liveWindow.start(body);
+                      } })
+                : h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
+          : null,
 
         // Dual-Track Live Transcript
         h(CallTranscript, { call, store, t }),

@@ -1,13 +1,13 @@
     // One component owns the entire run. No parameters or active steps in
     // the shared store. Switching skills, bots or views releases the panel.
-    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking, setEditing, onCorrected }) {
+    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking, setEditing, onCorrected, initialMessage = '' }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [surface, setSurface] = useState('list');
       const [params, setParams] = useState(guide.sample || {});
       const [consent, setConsent] = useState(false);
       const [voiceId, setVoiceId] = useState(null);
       const [view, setView] = useState(null);
-      const [message, setMessage] = useState('');
+      const [message, setMessage] = useState(initialMessage || '');
       const [busy, setBusy] = useState(false);
       // Only ordinals survive the run, and only until this view is closed.
       const [marked, setMarked] = useState([]);
@@ -93,7 +93,17 @@
           if (token !== epoch.current) return;
           if (!data.practice) { end(data.reason); return; }
           if (data.practice.id !== id || data.practice.expiresAt <= Date.now()) { end('timeout'); return; }
-          setView(prev => prev && data.practice.version >= prev.version ? data.practice : prev);
+          setView(prev => {
+            const next = data.practice;
+            if (!prev) return next;
+            if (next.version < prev.version) return prev;
+            if (next.id === prev.id && next.version === prev.version && next.phase === prev.phase &&
+                next.step === prev.step && next.hint === prev.hint && next.reading === prev.reading &&
+                next.result === prev.result && next.text === prev.text) {
+              return prev;
+            }
+            return next;
+          });
         } catch (e) {
           if (token !== epoch.current) return;
           // A voice or notch command may have won the same step. Refresh
@@ -102,15 +112,45 @@
           else end(e?.status === 403 ? 'revoked' : 'offline');
         } finally { if (token === epoch.current && action !== 'status') setBusy(false); }
       };
+      const watchdog = useRef(null);
       useEffect(() => {
         if (!view) return;
-        const timer = setTimeout(() => { void update('status'); }, view.phase === 'starting' ? 850 : 2000);
-        const remaining = view.expiresAt - Date.now();
-        const expiry = setTimeout(() => end(remaining <= 16000 ? 'timeout' : 'offline'), Math.max(0, Math.min(16000, remaining)));
-        return () => { clearTimeout(timer); clearTimeout(expiry); };
+        let cancelled = false;
+        let pollTimer = null;
+        const resetWatchdog = () => {
+          clearTimeout(watchdog.current);
+          if (cancelled || owner.current !== view.id) return;
+          const remaining = view.expiresAt - Date.now();
+          watchdog.current = setTimeout(() => {
+            if (!cancelled && owner.current === view.id) end(remaining <= 16000 ? 'timeout' : 'offline');
+          }, Math.max(0, Math.min(16000, remaining)));
+        };
+        const schedulePoll = () => {
+          if (cancelled || owner.current !== view.id) return;
+          pollTimer = setTimeout(async () => {
+            if (cancelled || owner.current !== view.id) return;
+            await update('status');
+            if (!cancelled && owner.current === view.id) {
+              resetWatchdog();
+              schedulePoll();
+            }
+          }, view.phase === 'starting' ? 850 : 2000);
+        };
+        resetWatchdog();
+        schedulePoll();
+        return () => {
+          cancelled = true;
+          clearTimeout(pollTimer);
+          clearTimeout(watchdog.current);
+        };
       }, [view]);
 
       const hint = text => h('div', { className:'dots-hint' }, text);
+      const nonMac = /^(win|linux|x11)/i.test(String(practice?.platform || (typeof navigator !== 'undefined' && navigator?.platform) || ''));
+      const l = (key, en, ru) => {
+        const v = typeof t === 'function' ? t(key) : null;
+        return (v && v !== key) ? v : tr(en, ru);
+      };
       const row = (...items) => h('div', { style:diveRow }, ...items);
       const btn = (label, action, css, disabled = false) => diveButton(label, action,
         { css, disabled:busy || revoking || disabled });
@@ -124,9 +164,10 @@
           setCorrecting(false);
           setCanCorrect(false);
           setMarked([]);
-          setMessage(diveChangedSteps(t, numbers) + '. ' + tr('Draft saved locally. Review it in Dots settings → DeepDive.',
-            'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.'));
-          onCorrected?.(updated);
+          const msg = diveChangedSteps(t, numbers) + '. ' + tr('Draft saved locally. Review it in Dots settings → DeepDive.',
+            'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.');
+          setMessage(msg);
+          onCorrected?.(updated, msg);
         } });
       if (!view) return h('div', { style:diveStack },
         h('strong', null, guide.title),
@@ -150,22 +191,29 @@
           h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
             onChange:e => { setSurface(e.target.value); setConsent(false); } },
             h('option', { value:'list' }, tr('Here, no screen access', 'Здесь, без доступа к экрану')),
-            h('option', { value:'island' }, tr('Mac panel, no screen access', 'Панель Mac без доступа к экрану')),
-            h('option', { value:'window' }, tr('Mac panel with window hints', 'Панель Mac с подсказками по окну')))),
-        practice.native && !windowMode && hint(tr('For “Where?” choose the Mac panel with window hints.',
-          'Для кнопки «Где?» выберите панель Mac с подсказками по окну.')),
+            h('option', { value:'island' }, l('divePractice.surfaceIsland',
+              nonMac ? 'Overlay panel, no screen access' : 'Mac panel, no screen access',
+              nonMac ? 'Панель поверх экрана без доступа' : 'Панель Mac без доступа к экрану')),
+            h('option', { value:'window' }, l('divePractice.surfaceWindow',
+              nonMac ? 'Overlay panel with window hints' : 'Mac panel with window hints',
+              nonMac ? 'Панель поверх экрана с подсказками по окну' : 'Панель Mac с подсказками по окну')))),
+        practice.native && !windowMode && hint(l('divePractice.whereHint',
+          nonMac ? 'For “Where?” choose the overlay panel with window hints.' : 'For “Where?” choose the Mac panel with window hints.',
+          nonMac ? 'Для кнопки «Где?» выберите панель с подсказками по окну.' : 'Для кнопки «Где?» выберите панель Mac с подсказками по окну.')),
         windowMode && h(Fragment, null,
           hint(tr('Stay in the selected window. Switching away stops practice. A label cannot verify the result.',
             'Оставайтесь в выбранном окне. При переходе в другое окно практика остановится. Надпись не подтверждает результат.')),
-          check(tr('Allow a single frame on this Mac per hint request, up to 60. No images or recognized text are saved.',
-            'Разрешаю читать один кадр выбранного окна на Mac по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.'), consent, setConsent)),
+          check(l('divePractice.windowConsent',
+            nonMac ? 'Allow a single frame on this device per hint request, up to 60. No images or recognized text are saved.' : 'Allow a single frame on this Mac per hint request, up to 60. No images or recognized text are saved.',
+            nonMac ? 'Разрешаю читать один кадр выбранного окна на этом устройстве по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.' : 'Разрешаю читать один кадр выбранного окна на Mac по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.'), consent, setConsent)),
         practice.callId && check(tr('Use “DeepDive” commands in this call only. Other speech stays in the normal call. Spoken hints require a local voice.',
           'Принимать команды «Практика, дальше» и «Дипдайв, назад» в этом звонке. Остальные фразы идут в обычный разговор. Для озвучки подсказок нужен локальный голос.'),
           voice, checked => setVoiceId(checked ? practice.callId : null)),
         !practice.callId && hint(tr('For voice commands, start a call with this Dot and unmute before starting practice.',
           'Для голосовых команд до начала практики откройте звонок с этим ботом и включите микрофон.')),
-        practice.idleId && !busy && hint(tr('Starting practice will close the empty Mac panel.',
-          'При запуске практики пустая панель Mac закроется.')),
+        practice.idleId && !busy && hint(l('divePractice.idleCloseHint',
+          nonMac ? 'Starting practice will close the empty overlay panel.' : 'Starting practice will close the empty Mac panel.',
+          nonMac ? 'При запуске практики пустая панель закроется.' : 'При запуске практики пустая панель Mac закроется.')),
         !practice.enabled && !busy && hint(practice.badFilter
           ? tr('Check the exclusions above first.', 'Сначала проверьте исключения выше.')
           : tr('Activate the Dot and close the current DeepDive session first.',
@@ -185,7 +233,9 @@
       ].filter(Boolean);
       return h('div', { style:diveStack },
         h('div', { role:'status', style:diveStack },
-          h('strong', null, waiting ? tr('Opening the panel on your Mac…', 'Открываю панель Mac…') :
+          h('strong', null, waiting ? l('divePractice.openingPanel',
+            nonMac ? 'Opening the overlay panel…' : 'Opening the panel on your Mac…',
+            nonMac ? 'Открываю панель…' : 'Открываю панель Mac…') :
             paused ? tr('Practice paused', 'Практика на паузе') :
             view.result ? tr('Check the expected result', 'Сверьте ожидаемый результат') : step + (view.app ? ' · ' + view.app : '')),
           !waiting && !paused && h(Fragment, null,

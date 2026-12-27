@@ -153,12 +153,14 @@ function openSession(socket, { voice, rate, started, signal }) {
     if (typeof delta !== 'string' || !delta || delta.length > MAX_PENDING_BYTES * 2) {
       return stop(failure('invalid audio'));
     }
-    const bytes = Buffer.from(delta, 'base64');
-    if (bytes.toString('base64') !== delta) return stop(failure('invalid audio'));
+    const normalized = delta.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!normalized) return stop(failure('invalid audio'));
+    const bytes = Buffer.from(normalized, 'base64');
+    if (bytes.toString('base64') !== normalized) return stop(failure('invalid audio'));
     const chunk = carry === null ? bytes : Buffer.concat([Buffer.from([carry]), bytes]);
     carry = chunk.length % 2 ? chunk.at(-1) : null;
     const frame = chunk.subarray(0, chunk.length - chunk.length % 2);
-    if (frame.length > output.desiredSize) return stop(failure('audio buffer exceeded'));
+    if (output.desiredSize !== null && output.desiredSize <= 0) return stop(failure('audio buffer exceeded'));
     if (frame.length) {
       if (!received) firstPcm = performance.now();
       received = true;

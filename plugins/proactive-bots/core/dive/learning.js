@@ -20,9 +20,6 @@ export function reportDemo(language) {
   return notes.map((note, i) => ({ kind: 'note', atMs: i * 3200, app: 'Numbers', labels: [], note }));
 }
 
-// Only corrections can inherit the built-in report's presentation. Older
-// libraries have no marker, so check the unbroken chain back to recording 1.
-// General edits and restores pass through inspectTemplate, which drops it.
 let reports;
 function hasReportLabels(skill, version) {
   if (skill.source !== 'demo') return false;
@@ -33,7 +30,6 @@ function hasReportLabels(skill, version) {
       (step.origin !== 'note' || step.text !== report.steps[i].text)))) return false;
   let index = skill.versions.indexOf(version);
   while (version?.reason === 'correction') {
-    // Rely on the stored marker only after the history limit evicts v1.
     if (skill.versions[0].number > 1 && version.reportLabels === true) return true;
     const previous = skill.versions[--index];
     if (!previous || previous.number + 1 !== version.number) return false;
@@ -42,8 +38,6 @@ function hasReportLabels(skill, version) {
   return version?.reason === 'recording' && version.number === 1 && sameSteps(report, version);
 }
 
-// Approval normally belongs to the latest version. While a practice
-// correction is under review, only its unchanged predecessor can be used.
 function approvedVersion(skill) {
   if (skill.approved) return latest(skill);
   if (skill.published) return skill.versions.find(v => v.number === skill.published.number);
@@ -57,30 +51,155 @@ function validPublication(skill) {
     && skill.versions.filter(v => v?.number === saved.number).length === 1;
 }
 
-function privateStore(dir) {
-  const file = dir && dir !== ':memory:' ? join(dir, 'deepdive-skills.json') : null;
-  let memory = [];
-  const failed = () => new ProactiveBotsError('DeepDive skill storage unavailable');
+function validSkillEnvelope(s) {
+  return Boolean(s?.versions?.length && Array.isArray(s.versions) && s.versions.length <= MAX_VERSIONS
+    && typeof s.approved === 'boolean' && typeof s.cloud === 'boolean' && Number.isSafeInteger(s.revision)
+    && validPublication(s));
+}
+
+function skillToMemoryPayload(skill) {
+  const ver = latest(skill);
+  const title = String(ver?.title || skill.id).slice(0, 240);
+  const lines = [
+    ver?.trigger || '',
+    ...(ver?.steps ?? []).map(s => (s.app ? `${s.app}: ` : '') + s.text),
+    ver?.outcome || '',
+  ].filter(Boolean);
+  const content = lines.join('\n').slice(0, 32_000) || title;
+  const cloud = Boolean(skill.cloud || skill.published?.cloud);
   return {
-    key: file ?? Symbol('memory'),
-    async load() {
-      if (!file) return structuredClone(memory);
-      try {
-        const stat = await lstat(file);
-        if (!stat.isFile() || stat.size > MAX_BYTES || (process.platform !== 'win32' && (stat.mode & 0o077))) throw failed();
-        const data = JSON.parse(await readFile(file, 'utf8'));
-        if (data.schema !== 1 || !Array.isArray(data.skills) || data.skills.length > MAX_SKILLS
-          || data.skills.some(s => !s?.versions?.length || !Array.isArray(s.versions) || s.versions.length > MAX_VERSIONS
-            || typeof s.approved !== 'boolean' || typeof s.cloud !== 'boolean' || !Number.isSafeInteger(s.revision)
-            || !validPublication(s))) throw failed();
-        return data.skills;
-      } catch (error) {
-        if (error.code === 'ENOENT') return [];
-        throw failed();
-      }
+    botId: skill.botId,
+    skillId: skill.id,
+    title,
+    content,
+    approved: skill.approved,
+    cloud,
+    compartment: cloud ? 'INTERNAL' : 'PERSONAL_PRIVATE',
+    syncPolicy: cloud ? 'cloud_mirror' : 'mac_only',
+    trustTier: (skill.approved || skill.published) ? 'T2_CONFIRMED' : 'T2_PROPOSED',
+    updatedAt: skill.updatedAt,
+    metadata: {
+      skillId: skill.id,
+      botId: skill.botId,
+      revision: skill.revision,
+      approved: skill.approved,
+      cloud: skill.cloud,
+      source: skill.source,
+      observations: skill.observations,
+      updatedAt: skill.updatedAt,
+      reviewed: Boolean(skill.reviewed),
+      ...(skill.published ? { published: skill.published } : {}),
+      versions: skill.versions,
     },
-    async save(skills, signal) {
+  };
+}
+
+function memoryRecordToSkill(rec) {
+  const meta = rec?.metadata;
+  if (!meta || typeof meta !== 'object') return null;
+  const skill = {
+    id: String(meta.skillId || rec.id),
+    botId: String(meta.botId || rec.botId),
+    source: meta.source || 'window',
+    observations: Number.isFinite(Number(meta.observations)) ? Number(meta.observations) : 1,
+    revision: Number.isSafeInteger(meta.revision) ? meta.revision : 1,
+    updatedAt: String(meta.updatedAt || rec.updatedAt),
+    reviewed: Boolean(meta.reviewed),
+    approved: Boolean(meta.approved),
+    cloud: Boolean(meta.cloud),
+    ...(meta.published ? { published: meta.published } : {}),
+    versions: Array.isArray(meta.versions) ? meta.versions : [],
+  };
+  return validSkillEnvelope(skill) ? skill : null;
+}
+
+function privateStore(dir, { botMemory = null, sqliteStore = null } = {}) {
+  const file = dir && dir !== ':memory:' ? join(dir, 'deepdive-skills.json') : null;
+  const useDendrem = Boolean(
+    botMemory?.upsertSkillRecord && botMemory?.listSkillRecords && botMemory?.deleteSkillRecord
+    && (sqliteStore || dir === ':memory:' ? Boolean(sqliteStore) : true),
+  );
+  let memory = [];
+  let migratedLegacyFile = false;
+  const knownBots = new Set();
+  const failed = () => new ProactiveBotsError('DeepDive skill storage unavailable');
+
+  async function readLegacyFile() {
+    if (!file) return [];
+    try {
+      const stat = await lstat(file);
+      if (!stat.isFile() || stat.size > MAX_BYTES || (process.platform !== 'win32' && (stat.mode & 0o077))) throw failed();
+      const data = JSON.parse(await readFile(file, 'utf8'));
+      if (data.schema !== 1 || !Array.isArray(data.skills) || data.skills.length > MAX_SKILLS
+        || data.skills.some(s => !validSkillEnvelope(s))) throw failed();
+      return data.skills;
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw failed();
+    }
+  }
+
+  async function migrateOnce() {
+    if (!useDendrem || migratedLegacyFile || !file) return;
+    migratedLegacyFile = true;
+    const legacySkills = await readLegacyFile().catch(() => []);
+    if (!legacySkills.length) return;
+    for (const s of legacySkills) {
+      const existing = botMemory.getSkillRecord?.(s.botId, s.id);
+      if (!existing) {
+        botMemory.upsertSkillRecord(skillToMemoryPayload(s), { caller: 'user' });
+      }
+    }
+    await rename(file, file + '.migrated').catch(() => {});
+  }
+
+  return {
+    key: useDendrem ? sqliteStore : (file ?? Symbol('memory')),
+    useDendrem,
+    async load(botId = null) {
+      if (useDendrem) {
+        await migrateOnce();
+        if (botId) knownBots.add(botId);
+        let records = [];
+        if (botId) {
+          records = botMemory.listSkillRecords(botId);
+        } else if (sqliteStore?.listBotMemoriesRaw) {
+          records = sqliteStore.listBotMemoriesRaw(null, { layer: 'procedural_skill' });
+        } else {
+          for (const bid of knownBots) records.push(...botMemory.listSkillRecords(bid));
+        }
+        return records.map(memoryRecordToSkill).filter(Boolean);
+      }
+      if (!file) return structuredClone(memory);
+      return readLegacyFile();
+    },
+    async save(skills, signal, { botId = null } = {}) {
       signal?.throwIfAborted();
+      if (useDendrem) {
+        await migrateOnce();
+        if (botId) knownBots.add(botId);
+        const existing = [];
+        if (botId) {
+          existing.push(...botMemory.listSkillRecords(botId));
+        } else if (sqliteStore?.listBotMemoriesRaw) {
+          existing.push(...sqliteStore.listBotMemoriesRaw(null, { layer: 'procedural_skill' }));
+        } else {
+          for (const bid of knownBots) existing.push(...botMemory.listSkillRecords(bid));
+        }
+        const keepIds = new Set(skills.map(s => `${s.botId}:${s.id}`));
+        for (const rec of existing) {
+          const skill = memoryRecordToSkill(rec);
+          const sid = skill?.id ?? rec.metadata?.skillId ?? rec.id;
+          if (!keepIds.has(`${rec.botId}:${sid}`)) {
+            botMemory.deleteSkillRecord(rec.botId, sid, { forget: false });
+          }
+        }
+        for (const s of skills) {
+          knownBots.add(s.botId);
+          botMemory.upsertSkillRecord(skillToMemoryPayload(s), { caller: 'user' });
+        }
+        return;
+      }
       if (!file) { memory = structuredClone(skills); return; }
       if (!skills.length) {
         try { await unlink(file); }
@@ -107,15 +226,12 @@ function privateStore(dir) {
 function addVersion(skill, template, now, reason) {
   skill.versions.push({ ...template, number: (latest(skill)?.number ?? 0) + 1, createdAt: now, reason });
   if (skill.versions.length > MAX_VERSIONS) {
-    // Keep the approved original even after a long series of draft edits.
     skill.versions.splice(skill.versions[0].number === skill.published?.number ? 1 : 0, 1);
   }
   skill.approved = false;
   skill.cloud = false;
 }
 
-// Take only owner-written replacements. Never build from the rendered
-// practice card, whose text includes transient parameter values and hints.
 function correctedTemplate(version, corrections, redactor) {
   const invalid = () => new ValidationError('dive_input');
   if (!Array.isArray(corrections) || !corrections.length || corrections.length > version.steps.length) throw invalid();
@@ -126,7 +242,7 @@ function correctedTemplate(version, corrections, redactor) {
     const index = patch.step - 1;
     if (!steps[index] || changed.has(index)) throw invalid();
     changed.add(index);
-    steps[index] = { app: steps[index].app, text: patch.text, origin: 'edit' };
+    steps[index] = { ...steps[index], app: steps[index].app, text: patch.text, origin: 'edit' };
   }
   const result = inspectTemplate({ ...version, steps }, redactor);
   for (const i of changed) if (result.steps[i].text === version.steps[i].text) throw invalid();
@@ -154,8 +270,6 @@ function relevance(version, requested) {
   return { hits, score };
 }
 
-// Shared words like "report" do not identify which approved task the owner
-// meant. Drop ties and weaker matches fully explained by a stronger one.
 function distinguishable(match, _index, all) {
   return !all.some(other => other !== match && other.score >= match.score
     && [...match.hits].every(word => other.hits.has(word)));
@@ -164,7 +278,10 @@ function distinguishable(match, _index, all) {
 /** Only the local owner controller may call handle. There is deliberately no
  * execute action, external provider, scheduler, agent tool or global snapshot. */
 export function createLearning(services = {}, overrides = {}) {
-  const store = privateStore(overrides.dataDir ?? services.dataDir);
+  const store = privateStore(overrides.dataDir ?? services.dataDir, {
+    botMemory: overrides.botMemory ?? services.botMemory,
+    sqliteStore: overrides.sqliteStore ?? services.sqliteStore,
+  });
   const redactor = services.redactor ?? new RedactionEngine();
   const clock = overrides.clock ?? (() => new Date());
   const serial = fn => queue.enqueue(store.key, fn);
@@ -199,24 +316,35 @@ export function createLearning(services = {}, overrides = {}) {
     }
     try { return { ...meta, version: ownerVersion(skill, latest(skill)) }; }
     catch {
-      // Vault entries can change after a lesson. Keep deletion/revocation
-      // available while withholding every text field of the affected skill.
       return { ...meta, withheld: true };
     }
   }
 
   return {
-    // Bind the owner-only practice session to this exact approval. Validate
-    // against the current vault even if a prompt was shown a moment ago.
     practice({ botId, id, revision, params }) {
       return serial(async () => {
         scope(botId);
-        const skill = (await store.load()).find(s => s.id === id && s.botId === botId);
+        const skill = (await store.load(store.useDendrem ? botId : null)).find(s => s.id === id && s.botId === botId);
         if (!skill || skill.revision !== revision) throw new ConflictError('dive_changed');
         const approved = approvedVersion(skill);
         if (!approved || !await active(botId)) throw new PolicyDeniedError('dive_denied');
         const template = publicVersion(approved);
         return { template, trial: rehearse(template, params, redactor) };
+      });
+    },
+
+    getSkill({ botId, id }) {
+      return serial(async () => {
+        scope(botId);
+        const skill = (await store.load(store.useDendrem ? botId : null)).find(s => s.id === id && s.botId === botId);
+        if (!skill) return null;
+        const approvedVer = approvedVersion(skill);
+        const target = approvedVer ?? latest(skill);
+        return {
+          skill: summary(skill),
+          approved: Boolean(approvedVer),
+          version: target ? publicVersion(target) : null,
+        };
       });
     },
 
@@ -226,12 +354,10 @@ export function createLearning(services = {}, overrides = {}) {
         scope(botId);
         if (!await active(botId)) throw new PolicyDeniedError('Dot paused or unavailable');
         const { candidates, ignored } = inferRecording(events, source, redactor, locale);
-        // The owner review will be erased after a successful save. Do not
-        // acknowledge partial output when the selection still needs a fix.
         if (requireAll && ignored) throw new ValidationError('dive_incomplete');
         const result = { drafts: 0, updated: 0, ignored, ids: [] };
         if (!candidates.length) return result;
-        const skills = await store.load();
+        const skills = await store.load(store.useDendrem ? botId : null);
         const now = new Date(clock()).toISOString();
         for (const { template, count } of candidates) {
           const own = skills.filter(s => s.botId === botId);
@@ -239,7 +365,6 @@ export function createLearning(services = {}, overrides = {}) {
             || (s.published && sameSteps(approvedVersion(s), template)));
           if (!match) {
             for (const other of own) {
-              // No implicit edits to an approved, revoked, or owner-edited plan.
               if (other.approved || other.reviewed) continue;
               const aligned = alignExamples(latest(other), template, redactor);
               if (!aligned) continue;
@@ -264,7 +389,7 @@ export function createLearning(services = {}, overrides = {}) {
           result.ids.push(match.id);
         }
         if (!await active(botId)) throw new PolicyDeniedError('Dot paused or unavailable');
-        await store.save(skills, signal);
+        await store.save(skills, signal, { botId: store.useDendrem ? botId : null });
         return result;
       });
     },
@@ -273,7 +398,7 @@ export function createLearning(services = {}, overrides = {}) {
       return serial(async () => {
         signal?.throwIfAborted();
         const botId = scope(method === 'GET' ? query?.get('botId') : body?.botId);
-        const skills = await store.load();
+        const skills = await store.load(store.useDendrem ? botId : null);
         if (method === 'GET') return {
           skills: skills.filter(s => s.botId === botId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary),
         };
@@ -302,9 +427,10 @@ export function createLearning(services = {}, overrides = {}) {
           }
           case 'skill.edit': {
             const template = inspectTemplate(body.template, redactor);
-            // Do not let a submitted edit forge the evidence badge of a recorded step.
-            template.steps = template.steps.map(({ text, app }) =>
-              latest(skill).steps.find(s => s.text === text && s.app === app) ?? { text, app, origin: 'edit' });
+            template.steps = template.steps.map(step => {
+              const prev = latest(skill).steps.find(s => s.text === step.text && s.app === step.app);
+              return prev ? { ...step, origin: prev.origin } : { ...step, origin: 'edit' };
+            });
             addVersion(skill, template, now, 'edit');
             break;
           }
@@ -328,7 +454,7 @@ export function createLearning(services = {}, overrides = {}) {
             break;
           case 'skill.delete':
             skills.splice(skills.indexOf(skill), 1);
-            await store.save(skills, signal);
+            await store.save(skills, signal, { botId: store.useDendrem ? botId : null });
             return { deleted: true };
           default:
             throw new ValidationError('Unsupported skill action');
@@ -337,7 +463,7 @@ export function createLearning(services = {}, overrides = {}) {
         skill.revision++;
         skill.updatedAt = now;
         const response = { skill: summary(skill) };
-        await store.save(skills, signal);
+        await store.save(skills, signal, { botId: store.useDendrem ? botId : null });
         return response;
       });
     },
@@ -348,7 +474,7 @@ export function createLearning(services = {}, overrides = {}) {
         const requested = terms(query.slice(0, 2000));
         if (!requested.size || !await active(botId)) return '';
         const matches = [];
-        for (const s of await store.load()) {
+        for (const s of await store.load(store.useDendrem ? botId : null)) {
           if (s.botId !== botId) continue;
           const approved = approvedVersion(s);
           if (!approved) continue;
@@ -358,11 +484,11 @@ export function createLearning(services = {}, overrides = {}) {
           if (score < 2) continue;
           const { title, trigger, params, outcome, steps } = version;
           matches.push({ score, hits, cloud: s.published?.cloud ?? s.cloud,
-            plan: { title, trigger, params, steps: steps.map(({ app, text }) => ({ app, text })), outcome } });
+            plan: { title, trigger, params, steps: steps.map(({ app, text, actionOp, bundleId }) => ({
+              app, text, ...(actionOp ? { actionOp } : {}), ...(bundleId ? { bundleId } : {}),
+            })), outcome } });
         }
         if (!matches.length || !await active(botId)) return '';
-        // A cloud-approved task must not be a substitute for a better matching
-        // local-only task. Resolve context before applying the route constraint.
         const plans = matches.filter(distinguishable).filter(m => localOnly === true || m.cloud)
           .sort((a, b) => b.score - a.score).slice(0, 2).map(m => m.plan);
         if (!plans.length) return '';
@@ -370,6 +496,15 @@ export function createLearning(services = {}, overrides = {}) {
           + 'No permission to use tools or execute actions. Present as a checklist.\n' + JSON.stringify(plans);
       });
     },
-    reset() { return serial(() => store.save([])); },
+    reset() {
+      return serial(async () => {
+        const dir = overrides.dataDir ?? services.dataDir;
+        if (dir && dir !== ':memory:') {
+          await unlink(join(dir, 'deepdive-skills.json')).catch(() => {});
+          await unlink(join(dir, 'deepdive-skills.json.migrated')).catch(() => {});
+        }
+        return store.save([]);
+      });
+    },
   };
 }

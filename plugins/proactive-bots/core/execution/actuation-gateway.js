@@ -280,20 +280,22 @@ export class CloudBrowserAdapter {
   }
 }
 
-export class MacOsComputerUseGuard {
-  constructor({ maxActionsPerMin = 30, clock = () => new Date() } = {}) {
+export class ComputerUseGuard {
+  constructor({ maxActionsPerMin = 30, clock = () => new Date(), escDoubleTapWindowMs = 500 } = {}) {
     this.maxActionsPerMin = maxActionsPerMin;
     this.clock = clock;
+    this.escDoubleTapWindowMs = Math.max(50, Number(escDoubleTapWindowMs) || 500);
     this.activeHolder = null; // { runId, botId, botName, acquiredAtMs, yielded: boolean, yieldReason: string | null }
     this.hudVisible = false;
     this.hudText = '';
     this._actionTimestamps = []; // ms timestamps within last 60s
+    this._lastEscapeAtMs = null;
   }
 
   acquireInputMutex({ runId, botId, botName = botId }) {
     if (this.activeHolder && this.activeHolder.runId !== runId && !this.activeHolder.yielded) {
       throw new PolicyDeniedError(
-        `macOS Computer Use Input Mutex is exclusively held by run "${this.activeHolder.runId}" (${this.activeHolder.botId})`,
+        `Computer Use Input Mutex is exclusively held by run "${this.activeHolder.runId}" (${this.activeHolder.botId})`,
         { holder: this.activeHolder },
       );
     }
@@ -305,23 +307,37 @@ export class MacOsComputerUseGuard {
       yielded: false,
       yieldReason: null,
     };
+    this._lastEscapeAtMs = null;
     this.hudVisible = true;
-    this.hudText = `Dot ${botName} active — Esc to Stop`;
+    this.hudText = `Dot ${botName} active — Esc×2 to Stop`;
     return { acquired: true, hudText: this.hudText };
   }
 
   /**
-   * Human-Priority Yield: any physical mouse movement > 25px or keyboard press
-   * (or Cmd+Opt+Esc) IMMEDIATELY pauses the active bot and yields OS input control!
+   * Human-Priority Yield: any physical mouse movement > 25px, keyboard press,
+   * Esc×2 double-tap (<= 500 ms via clock), or Cmd+Opt+Esc IMMEDIATELY yields OS input control.
    */
-  reportHumanInput({ mouseDeltaPx = 0, keyPressed = false, shortcut = null } = {}) {
-    const triggered = mouseDeltaPx > 25 || keyPressed === true || shortcut === 'Cmd+Opt+Esc';
+  reportHumanInput({ mouseDeltaPx = 0, keyPressed = false, shortcut = null, keyCode = null, timestampMs = null } = {}) {
+    const nowMs = Number.isFinite(timestampMs) ? timestampMs : this.clock().getTime();
+    const isEscape = keyCode === 'Escape' || keyCode === 27 || keyCode === 53 || shortcut === 'Escape' || shortcut === 'Esc';
+    let escDoubleTap = false;
+    if (isEscape) {
+      if (this._lastEscapeAtMs !== null && (nowMs - this._lastEscapeAtMs) >= 0 && (nowMs - this._lastEscapeAtMs) <= this.escDoubleTapWindowMs) {
+        escDoubleTap = true;
+        this._lastEscapeAtMs = null;
+      } else {
+        this._lastEscapeAtMs = nowMs;
+      }
+    }
+    const triggered = mouseDeltaPx > 25 || keyPressed === true || shortcut === 'Cmd+Opt+Esc' || escDoubleTap;
     if (!triggered || !this.activeHolder) {
       return { yielded: false };
     }
-    const reason = shortcut
-      ? `Human emergency yield (${shortcut})`
-      : (keyPressed ? 'Human keyboard input detected' : `Human mouse movement (${mouseDeltaPx}px > 25px)`);
+    const reason = escDoubleTap
+      ? 'Human emergency yield (Esc×2)'
+      : (shortcut
+          ? `Human emergency yield (${shortcut})`
+          : (keyPressed ? 'Human keyboard input detected' : `Human mouse movement (${mouseDeltaPx}px > 25px)`));
     const prevRunId = this.activeHolder.runId;
     this.activeHolder.yielded = true;
     this.activeHolder.yieldReason = reason;
@@ -331,14 +347,14 @@ export class MacOsComputerUseGuard {
   }
 
   /**
-   * Validate and execute a guarded macOS Computer Use action.
+   * Validate and execute a guarded Computer Use action.
    */
   executeAction({ runId, targetBundleId, actionKind = 'click', botDeniedBundleIds = [], botAllowedBundleIds = [] }) {
     if (!this.activeHolder || this.activeHolder.runId !== runId) {
-      throw new PolicyDeniedError(`Run "${runId}" does not hold the macOS Computer Use Input Mutex`);
+      throw new PolicyDeniedError(`Run "${runId}" does not hold the Computer Use Input Mutex`);
     }
     if (this.activeHolder.yielded) {
-      throw new PolicyDeniedError(`macOS Computer Use yielded to human: ${this.activeHolder.yieldReason}`, {
+      throw new PolicyDeniedError(`Computer Use yielded to human: ${this.activeHolder.yieldReason}`, {
         yieldReason: this.activeHolder.yieldReason,
       });
     }
@@ -347,7 +363,7 @@ export class MacOsComputerUseGuard {
     const denied = new Set([...DEFAULT_DENIED_BUNDLE_IDS, ...(botDeniedBundleIds ?? [])].map(s => s.toLowerCase()));
     if (bundle && denied.has(bundle.toLowerCase())) {
       throw new SecurityInvariantError(
-        `macOS Computer Use app denylist blocked sensitive target "${bundle}"`,
+        `Computer Use app denylist blocked sensitive target "${bundle}"`,
         { targetBundleId: bundle },
       );
     }
@@ -363,7 +379,7 @@ export class MacOsComputerUseGuard {
     const nowMs = this.clock().getTime();
     this._actionTimestamps = this._actionTimestamps.filter(t => nowMs - t < 60_000);
     if (this._actionTimestamps.length >= this.maxActionsPerMin) {
-      throw new PolicyDeniedError(`macOS Computer Use rate limit reached (${this.maxActionsPerMin} actions/min)`);
+      throw new PolicyDeniedError(`Computer Use rate limit reached (${this.maxActionsPerMin} actions/min)`);
     }
     this._actionTimestamps.push(nowMs);
 
@@ -382,17 +398,20 @@ export class MacOsComputerUseGuard {
     }
     const prev = this.activeHolder;
     this.activeHolder = null;
+    this._lastEscapeAtMs = null;
     this.hudVisible = false;
     this.hudText = '';
     return { released: Boolean(prev), previousRunId: prev?.runId ?? null };
   }
 }
 
+export { ComputerUseGuard as MacOsComputerUseGuard };
+
 export class ActuationGateway {
   constructor({ localChrome = null, cloudBrowser = null, computerUse = null, killSwitch = null } = {}) {
     this.localChrome = localChrome ?? new LocalAgentChromeAdapter();
     this.cloudBrowser = cloudBrowser ?? new CloudBrowserAdapter();
-    this.computerUse = computerUse ?? new MacOsComputerUseGuard();
+    this.computerUse = computerUse ?? new ComputerUseGuard();
     this._killSwitchDispose = killSwitch?.registerActuatorRelease?.('actuation-gateway', () => this.releaseAll()) ?? null;
   }
 

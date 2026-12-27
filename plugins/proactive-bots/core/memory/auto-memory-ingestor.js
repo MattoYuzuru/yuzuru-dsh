@@ -461,12 +461,13 @@ export class AutoMemoryIngestor {
     const digestLine = userClean
       ? `${unverifiedSpeaker ? 'Unverified speaker' : 'User'} asked "${clip(userClean, 110)}" → ${clip(assistantClean || '(no reply)', 110)}`
       : clip(assistantClean, 200);
-    const digestUpdated = !reminderHistory && this._updateWorkingCoreDigest({
+    // TMA-NM M2: never fold tainted turns into the clean Active Context Digest (`mem_digest_*`).
+    const digestUpdated = !reminderHistory && !tainted && this._updateWorkingCoreDigest({
       botId, episodicId,
       botWorkingCoreBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000,
       nowIso,
       latestLine: digestLine,
-      tainted,
+      tainted: false,
     });
 
     return {
@@ -479,15 +480,18 @@ export class AutoMemoryIngestor {
 
   /**
    * Persist a finished voice call transcript & extracted user facts into DendrEM.
+   * TMA-NM / MEM-8: Never fold `tainted: true` call transcripts into `Active Context Digest`
+   * (`mem_digest_*` `working_core`). Persist full call summaries (no 16-line truncation cap)
+   * as separate `episodic_run` / `semantic_note` records (`tainted: true`, `T3_EXTERNAL_UNTRUSTED`, `origin: 'voice_call'`).
    */
   async ingestVoiceCall({ bot, callRecord, now = this.clock() } = {}) {
     if (!callRecord) {
-      return { skipped: true, episodicId: null, extractedCount: 0, digestUpdated: false };
+      return { skipped: true, episodicId: null, semanticNoteId: null, extractedCount: 0, digestUpdated: false };
     }
     const botId = bot?.id || callRecord.botId || 'system';
     const callId = callRecord.callId ?? callRecord.id;
     if (this.isHistorySuppressed(botId, callId)) {
-      return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
+      return { skipped: 'private_turn', episodicId: null, semanticNoteId: null, extractedCount: 0, digestUpdated: false };
     }
     const nowDate = now instanceof Date ? now : new Date(now);
     const nowIso = nowDate.toISOString();
@@ -511,28 +515,30 @@ export class AutoMemoryIngestor {
       // Check the full utterance before clipping the displayed transcript.
       if (shouldSkipMemory(text)) {
         this.sqliteStore?.suppressHistory?.(botId, callId);
-        return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
+        return { skipped: 'private_turn', episodicId: null, semanticNoteId: null, extractedCount: 0, digestUpdated: false };
       }
-      transcriptLines.push(`${role === 'user' ? 'User' : 'Dot'}: ${clip(text, 280)}`);
+      transcriptLines.push(`${role === 'user' ? 'User' : 'Dot'}: ${text}`);
       if (role === 'user') userUtterances.push(text);
     }
 
     const summary = this._scrub(callRecord.summary ?? '').trim();
     if (shouldSkipMemory(summary)) {
       this.sqliteStore?.suppressHistory?.(botId, callId);
-      return { skipped: 'private_turn', episodicId: null, extractedCount: 0, digestUpdated: false };
+      return { skipped: 'private_turn', episodicId: null, semanticNoteId: null, extractedCount: 0, digestUpdated: false };
     }
     const contentParts = [
       `[${nowIso}] Voice call (${durationSec}s, callId=${callRecord.callId ?? callRecord.id ?? 'unknown'})`,
     ];
-    if (summary) contentParts.push(`Summary: ${clip(summary, 600)}`);
+    if (summary) contentParts.push(`Summary: ${summary}`);
     if (transcriptLines.length > 0) {
-      contentParts.push(`Highlights:\n${transcriptLines.slice(0, 16).join('\n')}`);
+      contentParts.push(`Transcript:\n${transcriptLines.join('\n')}`);
     }
-    const content = contentParts.join('\n');
+    const content = contentParts.join('\n').slice(0, 32_000);
     const title = clip(`${dayKey} voice call (${durationSec}s)${summary ? `: ${summary}` : ''}`, 96);
+    const retentionExpiresAt = new Date(nowDate.getTime() + (bot?.memoryScope?.episodicRetentionDays ?? 90) * 86_400_000).toISOString();
 
     let episodicId = null;
+    let semanticNoteId = null;
     if (this.botMemory) {
       try {
         const rec = this.botMemory.upsert({
@@ -540,17 +546,39 @@ export class AutoMemoryIngestor {
           layer: 'episodic_run',
           title,
           content,
-          tags: ['voice_call', dayKey, 'conversation_turn'],
-          sourceRunId: callRecord.callId ?? callRecord.id ?? null,
-          expiresAt: new Date(nowDate.getTime() + (bot?.memoryScope?.episodicRetentionDays ?? 90) * 86_400_000).toISOString(),
+          tags: ['voice_call', 'origin:voice_call', dayKey, 'conversation_turn'],
+          sourceRunId: callId ?? null,
+          expiresAt: retentionExpiresAt,
           compartment: 'PERSONAL_PRIVATE',
           trustTier: 'T3_EXTERNAL_UNTRUSTED',
           tainted: true,
           decayClass: 'Episodic',
           importance: 0.75,
+          metadata: { origin: 'voice_call', callId: callId ?? null, durationSec },
           createdAt: nowIso,
         }, { workingCoreTokenBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000, caller: 'agent' });
         episodicId = rec.id;
+
+        if (summary) {
+          const note = this.botMemory.upsert({
+            botId,
+            layer: 'semantic_note',
+            title: clip(`${dayKey} voice call summary (${durationSec}s)`, 96),
+            content: `[${nowIso}] (voice_call, callId=${callId ?? 'unknown'})\n${summary}`.slice(0, 32_000),
+            tags: ['voice_call', 'voice_call_summary', 'origin:voice_call', dayKey],
+            sourceRunId: callId ?? null,
+            lineageEventIds: episodicId ? [episodicId] : [],
+            expiresAt: retentionExpiresAt,
+            compartment: 'PERSONAL_PRIVATE',
+            trustTier: 'T3_EXTERNAL_UNTRUSTED',
+            tainted: true,
+            decayClass: 'Semantic',
+            importance: 0.7,
+            metadata: { origin: 'voice_call', callId: callId ?? null, durationSec },
+            createdAt: nowIso,
+          }, { workingCoreTokenBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000, caller: 'agent' });
+          semanticNoteId = note.id;
+        }
       } catch {
         // non-fatal
       }
@@ -565,19 +593,12 @@ export class AutoMemoryIngestor {
       // tainted and can never auto-promote to T0_USER_EXPLICIT.
       tainted: true,
       source: 'voice_call_user', episodicId,
-      runId: callRecord.callId ?? callRecord.id ?? null,
+      runId: callId ?? null,
       nowIso,
       allowUserExplicitTier: false,
     }).length;
 
-    const digestLine = `Voice call (${durationSec}s): ${clip(summary || userUtterances.join('; ') || 'brief call', 180)}`;
-    const digestUpdated = this._updateWorkingCoreDigest({
-      botId, episodicId,
-      botWorkingCoreBudget: bot?.memoryScope?.workingCoreTokenBudget ?? 4000,
-      nowIso,
-      latestLine: digestLine,
-      tainted: true,
-    });
+    const digestUpdated = false;
 
     if (this.sqliteStore) {
       try {
@@ -590,16 +611,17 @@ export class AutoMemoryIngestor {
           tainted: true,
           timestamp: nowIso,
           payload: {
-            callId: callRecord.callId ?? callRecord.id ?? null,
+            callId: callId ?? null,
             durationSec,
             episodicId,
+            semanticNoteId,
             extractedCount,
           },
         });
       } catch {}
     }
 
-    return { skipped: false, episodicId, extractedCount, digestUpdated };
+    return { skipped: false, episodicId, semanticNoteId, extractedCount, digestUpdated };
   }
 
   /**

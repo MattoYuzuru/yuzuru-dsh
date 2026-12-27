@@ -77,10 +77,12 @@ export function buildInjectPlan({
   recalledEdges = [],
   prospectiveCues = [],
   activePlan = '',
+  selfAwareness = '',
   userQuery = '',
   smallCorpusMaxRecords = 30,
   smallCorpusMaxTokens = 4000,
   forcePersonalRecall = false,
+  preferSmallCorpus = false,
   rankedRecallLines = [],
 } = {}) {
   // Tier 0: BP1 Frozen Sink (1h TTL) — strictly static, never contains volatile tokens
@@ -130,37 +132,45 @@ export function buildInjectPlan({
   let injectedMemoryTokens = 0;
   const tier3Blocks = [];
 
-  if (scopeNeedsMemory && rankedRecallLines.length) {
+  const visibleEpisodic = scopeNeedsMemory ? (episodicRecords ?? []).filter(visibleInPrompt) : [];
+  const totalEpisodicTokens = visibleEpisodic.reduce((s, r) => s + (r.tokenEstimate || estimateTokens(r.content)), 0);
+  const qualifiesSmallCorpus = scopeNeedsMemory
+    && visibleEpisodic.length > 0
+    && visibleEpisodic.length <= smallCorpusMaxRecords
+    && totalEpisodicTokens <= smallCorpusMaxTokens;
+
+  if (scopeNeedsMemory && qualifiesSmallCorpus && (preferSmallCorpus || !rankedRecallLines.length)) {
+    retrievalMode = 'convomem_small_corpus_passthrough';
+    const chronological = [...visibleEpisodic].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    const block = '<observational_log mode="convomem">\n'
+      + chronological.map(r => `- ${referenceText(r.title)}: ${referenceText(r.content)}`).join('\n')
+      + '\n</observational_log>';
+    tier3Blocks.push(block);
+    injectedMemoryTokens += estimateTokens(block);
+    if (Array.isArray(prospectiveCues) && prospectiveCues.length > 0) {
+      const cueBlock = '<prospective_cues>\n'
+        + prospectiveCues.map(c => `- [${referenceText(c.ceilingLevel)}] ${referenceText(c.cueSignature)} ${referenceText(c.summaryText)}`).join('\n')
+        + '\n</prospective_cues>';
+      tier3Blocks.push(cueBlock);
+      injectedMemoryTokens += estimateTokens(cueBlock);
+    }
+  } else if (scopeNeedsMemory && rankedRecallLines.length) {
     // Relevance-ranked memory is query-dependent. Keep it out of both prefixes.
     const block = formatRecallBlock(rankedRecallLines);
     retrievalMode = 'hybrid_recalled_tail';
     tier3Blocks.push(block);
     injectedMemoryTokens = estimateTokens(block);
   } else if (scopeNeedsMemory) {
-    const visibleEpisodic = (episodicRecords ?? []).filter(visibleInPrompt);
-    const totalEpisodicTokens = visibleEpisodic.reduce((s, r) => s + (r.tokenEstimate || estimateTokens(r.content)), 0);
-
-    // ConvoMem Small-Corpus Mode Switch
-    if (visibleEpisodic.length > 0 && visibleEpisodic.length <= smallCorpusMaxRecords && totalEpisodicTokens <= smallCorpusMaxTokens) {
-      retrievalMode = 'convomem_small_corpus_passthrough';
-      const chronological = [...visibleEpisodic].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-      const block = '<observational_log mode="convomem">\n'
-        + chronological.map(r => `- ${referenceText(r.title)}: ${referenceText(r.content)}`).join('\n')
-        + '\n</observational_log>';
+    retrievalMode = 'hybrid_recalled_tail';
+    const visibleEdges = (recalledEdges ?? [])
+      .map(item => (item?.edge ? item.edge : item))
+      .filter(visibleInPrompt);
+    if (visibleEdges.length > 0) {
+      const block = '<recalled_memory>\n'
+        + visibleEdges.map(e => `- (${referenceText(e.trustTier)}${e.tainted ? ',TAINTED' : ''}) ${referenceText(e.summaryText)}`).join('\n')
+        + '\n</recalled_memory>';
       tier3Blocks.push(block);
       injectedMemoryTokens += estimateTokens(block);
-    } else {
-      retrievalMode = 'hybrid_recalled_tail';
-      const visibleEdges = (recalledEdges ?? [])
-        .map(item => (item?.edge ? item.edge : item))
-        .filter(visibleInPrompt);
-      if (visibleEdges.length > 0) {
-        const block = '<recalled_memory>\n'
-          + visibleEdges.map(e => `- (${referenceText(e.trustTier)}${e.tainted ? ',TAINTED' : ''}) ${referenceText(e.summaryText)}`).join('\n')
-          + '\n</recalled_memory>';
-        tier3Blocks.push(block);
-        injectedMemoryTokens += estimateTokens(block);
-      }
     }
 
     if (Array.isArray(prospectiveCues) && prospectiveCues.length > 0) {
@@ -174,6 +184,10 @@ export function buildInjectPlan({
 
   if (!bypass && activePlan && String(activePlan).trim()) {
     tier3Blocks.push(`<active_plan>\n${referenceText(activePlan)}\n</active_plan>`);
+  }
+
+  if (!bypass && selfAwareness && String(selfAwareness).trim()) {
+    tier3Blocks.push(`<runtime_state>\n${referenceText(selfAwareness)}\n</runtime_state>`);
   }
 
   const tier3TailText = tier3Blocks.join('\n\n');

@@ -132,30 +132,67 @@ export function assertPromotionAllowed(record, targetKind, { humanExplicitOverri
 export class DendremService {
   /**
    * @param {import('../storage/sqlite-dendrem-store.js').SqliteDendremStore} store
-   * @param {{ clock?: () => Date, auditLedger?: object }} [options]
+   * @param {{ clock?: () => Date, auditLedger?: object, repository?: object | null }} [options]
    */
-  constructor(store, { clock = () => new Date(), auditLedger = null } = {}) {
+  constructor(store, { clock = () => new Date(), auditLedger = null, repository = null } = {}) {
     this.store = store;
     this.clock = clock;
     this.auditLedger = auditLedger;
-    this._botPolicies = new Map(); // botId -> { allowedCompartments, lifeGraphReadSlices, isOwner }
+    this.repository = repository;
+    this._botPolicies = new Map(); // botId -> { allowedCompartments, lifeGraphReadSlices, crossBotReadGrants, isOwner }
   }
 
-  registerBotAccessProfile(botId, { allowedCompartments = ['PUBLIC', 'INTERNAL'], lifeGraphReadSlices = null, isOwner = false } = {}) {
+  registerBotAccessProfile(botId, { allowedCompartments = ['PUBLIC', 'INTERNAL'], lifeGraphReadSlices = null, crossBotReadGrants = null, isOwner = false } = {}) {
     this._botPolicies.set(botId, {
       allowedCompartments: new Set(allowedCompartments),
       lifeGraphReadSlices: lifeGraphReadSlices ? new Set(lifeGraphReadSlices) : null,
+      crossBotReadGrants: Array.isArray(crossBotReadGrants) ? new Set(crossBotReadGrants) : null,
       isOwner: Boolean(isOwner),
     });
   }
 
+  _hasActiveGrantForRecord(botId, record, registered) {
+    const recordBotId = record.provenance?.botId ?? record.botId ?? null;
+    if (!recordBotId || recordBotId === botId) return false;
+    const nowMs = this.clock().getTime();
+
+    // 1. Check persisted SQLite cross_bot_grants
+    if (typeof this.store?.listGrantsRaw === 'function') {
+      const grants = this.store.listGrantsRaw({ requesterBotId: botId, targetBotId: recordBotId });
+      for (const g of grants) {
+        if (g.revoked) continue;
+        if (g.expiresAt && Date.parse(g.expiresAt) <= nowMs) continue;
+        if (g.scope === 'one_shot' && g.usedCount >= 1) continue;
+        const comps = new Set(g.allowedCompartments ?? ['PUBLIC', 'INTERNAL']);
+        comps.delete('SECRET_NO_MEMORY');
+        if (!comps.has(record.compartment)) continue;
+        const slices = Array.isArray(g.lifeGraphSlices) ? g.lifeGraphSlices : [];
+        if (record.domainSlice && record.compartment !== 'PUBLIC') {
+          if (!slices.includes('*') && !slices.includes(record.domainSlice)) continue;
+        }
+        return true;
+      }
+    }
+
+    // 2. Check manifest-derived crossBotReadGrants when registered
+    if (registered?.crossBotReadGrants && (registered.crossBotReadGrants.has(recordBotId) || registered.crossBotReadGrants.has('*'))) {
+      if (registered.allowedCompartments?.has(record.compartment)) {
+        if (!registered.lifeGraphReadSlices || !record.domainSlice || registered.lifeGraphReadSlices.has('*')
+          || registered.lifeGraphReadSlices.has(record.domainSlice) || record.compartment === 'PUBLIC') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /**
    * Unified DAO-level `canRead(requester, record)` guard enforced across:
-   *  - search (FTS5 + 2-table vector)
+   *  - search (FTS5 + 2-table vector + 2-hop PPR)
    *  - 2-hop graph traversal
    *  - direct ID fetches (`getEntityById`, `getEdgeById`)
    *
-   * `requester` can be `'user'` (owner), a `botId` string, or `{ botId, allowedCompartments?, lifeGraphReadSlices?, isOwner?, isCloudSync? }`.
+   * `requester` can be `'user'` (owner), a `botId` string, or `{ botId, allowedCompartments?, lifeGraphReadSlices?, crossBotReadGrants?, isOwner?, isCloudSync? }`.
    */
   canRead(requester, record) {
     if (!record) return false;
@@ -186,27 +223,35 @@ export class DendremService {
     const readSlices = requester?.lifeGraphReadSlices
       ? new Set(requester.lifeGraphReadSlices)
       : (registered?.lifeGraphReadSlices ?? null);
+    const reqGrants = Array.isArray(requester?.crossBotReadGrants)
+      ? new Set(requester.crossBotReadGrants)
+      : registered?.crossBotReadGrants ?? null;
 
-    // Check compartment clearance (explicit membership OR max rank check if maxCompartment set)
+    let ownOk = true;
     if (!allowedCompartments.has(record.compartment)) {
-      // Also allow if requester specified a maxCompartment higher than record compartment
       if (requester?.maxCompartment) {
         const maxRank = COMPARTMENT_RANK[requester.maxCompartment] ?? -1;
         const recRank = COMPARTMENT_RANK[record.compartment] ?? 99;
-        if (recRank > maxRank) return false;
+        if (recRank > maxRank) ownOk = false;
       } else {
-        return false;
+        ownOk = false;
       }
     }
 
-    // An explicit empty list grants no non-public slices.
-    if (readSlices && record.domainSlice && !readSlices.has('*')) {
+    if (ownOk && readSlices && record.domainSlice && !readSlices.has('*')) {
       if (!readSlices.has(record.domainSlice) && record.compartment !== 'PUBLIC') {
-        return false;
+        ownOk = false;
       }
     }
 
-    return true;
+    if (ownOk) return true;
+
+    // Cross-bot grant fallback (unifies cross_bot_grants + memoryScope.crossBotReadGrants + lifeGraphSlices)
+    return this._hasActiveGrantForRecord(botId, record, {
+      allowedCompartments,
+      lifeGraphReadSlices: readSlices,
+      crossBotReadGrants: reqGrants,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -627,7 +672,7 @@ export class DendremService {
   }
 
   /**
-   * Hybrid Retrieval (FTS5 + 2-Table SQL Vector Rescoring + Frozen Sigmoid ACT-R)
+   * Hybrid Retrieval (FTS5 + un-gated 2-Table Vector + RRF k=60 + 2-hop PPR + Frozen Sigmoid ACT-R)
    * with unified `canRead()` DAO guard and physical `visibleInPrompt()` quarantine.
    */
   search(requester, query, {
@@ -637,37 +682,194 @@ export class DendremService {
     now = this.clock(),
     isLocalRoute = true,
     exclusivityKey = null,
+    enablePpr = true,
   } = {}) {
     const cap = Math.max(0, Math.min(100, Math.trunc(Number(limit) || 0)));
     if (!cap) return [];
-    const policy = this._botPolicies.get(typeof requester === 'string' ? requester : requester?.botId);
+    const botId = typeof requester === 'string' ? requester : requester?.botId;
+    const policy = this._botPolicies.get(botId);
     const owner = requester === 'user' || requester?.isOwner === true;
-    const allowed = requester?.allowedCompartments ?? policy?.allowedCompartments ?? ['PUBLIC', 'INTERNAL'];
-    const slices = requester?.lifeGraphReadSlices ?? policy?.lifeGraphReadSlices;
-    // Filter before LIMIT. A more highly ranked inaccessible note must not crowd out
-    // relevant authorized evidence. A hash collision alone is never evidence.
+    const baseAllowed = [...(requester?.allowedCompartments ?? policy?.allowedCompartments ?? ['PUBLIC', 'INTERNAL'])];
+    const baseSlices = requester?.lifeGraphReadSlices ?? policy?.lifeGraphReadSlices;
+
+    // Expand SQL prefilter compartments/slices only for active cross_bot_grants when not owner
+    let sqlAllowed = owner || requester?.maxCompartment ? null : [...baseAllowed];
+    let sqlSlices = !owner && baseSlices ? [...baseSlices] : null;
+    if (!owner && botId && typeof this.store?.listGrantsRaw === 'function') {
+      const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+      const activeGrants = this.store.listGrantsRaw({ requesterBotId: botId }).filter(g =>
+        !g.revoked && (!g.expiresAt || Date.parse(g.expiresAt) > nowMs) && !(g.scope === 'one_shot' && g.usedCount >= 1));
+      if (activeGrants.length > 0) {
+        if (sqlAllowed) {
+          const compSet = new Set(sqlAllowed);
+          for (const g of activeGrants) {
+            for (const c of g.allowedCompartments ?? []) {
+              if (c !== 'SECRET_NO_MEMORY') compSet.add(c);
+            }
+          }
+          sqlAllowed = [...compSet];
+        }
+        if (sqlSlices && !sqlSlices.includes('*')) {
+          const sliceSet = new Set(sqlSlices);
+          for (const g of activeGrants) {
+            for (const s of g.lifeGraphSlices ?? []) sliceSet.add(s);
+          }
+          sqlSlices = [...sliceSet];
+        }
+      }
+    }
+
+    const asOfIso = new Date(now).toISOString();
+    const queryStr = String(query ?? '').trim();
+    const automaticBotId = requester?.automaticRecall === true ? requester.botId : null;
+    const filterOpts = {
+      includeRevoked: includeRevokedHistory && !promptOnly,
+      allowedCompartments: sqlAllowed,
+      readSlices: sqlSlices,
+      automaticBotId,
+      isLocalRoute,
+      promptOnly,
+      exclusivityKey,
+      asOf: asOfIso,
+    };
+
     const ftsHits = this.store.searchEdgesFts(query, {
-      limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,
-      allowedCompartments: owner || requester?.maxCompartment ? null : [...allowed],
-      readSlices: !owner && slices ? [...slices] : null,
-      automaticBotId: requester?.automaticRecall === true ? requester.botId : null,
-      isLocalRoute, promptOnly, exclusivityKey, asOf: new Date(now).toISOString(), recentIfEmpty: !String(query ?? '').trim(),
+      ...filterOpts,
+      limit: cap * 4,
+      recentIfEmpty: !queryStr,
     });
-    const vecHits = this.store.searchEdgeVectorsTwoTable(query, {
-      limit: cap * 4, includeRevoked: includeRevokedHistory && !promptOnly,
-      candidateIds: ftsHits.map(h => h.edge.id),
-    });
+    // Un-gated dense vector scan (two-phase: aligned view / top-K IDs first, hydrate JSON only for winners)
+    const vecHits = queryStr
+      ? this.store.searchEdgeVectorsTwoTable(query, {
+          ...filterOpts,
+          limit: cap * 4,
+        })
+      : [];
 
     const byId = new Map();
+    const groupKey = e => `${e.compartment || 'INTERNAL'}::${e.syncPolicy || 'cloud_mirror'}`;
+    const ftsGroupRank = new Map();
     for (const h of ftsHits) {
-      byId.set(h.edge.id, { edge: h.edge, ftsScore: h.ftsScore, vectorScore: 0 });
+      const gk = groupKey(h.edge);
+      const r = (ftsGroupRank.get(gk) ?? 0) + 1;
+      ftsGroupRank.set(gk, r);
+      byId.set(h.edge.id, { edge: h.edge, ftsScore: h.ftsScore, vectorScore: 0, rankFts: r, rankVec: 0, pprScore: 0 });
     }
+    const vecGroupRank = new Map();
     for (const h of vecHits) {
+      const gk = groupKey(h.edge);
+      const r = (vecGroupRank.get(gk) ?? 0) + 1;
+      vecGroupRank.set(gk, r);
       const prev = byId.get(h.edge.id);
       if (prev) {
         prev.vectorScore = h.vectorScore;
+        prev.rankVec = r;
       } else {
-        byId.set(h.edge.id, { edge: h.edge, ftsScore: 0, vectorScore: h.vectorScore });
+        byId.set(h.edge.id, { edge: h.edge, ftsScore: 0, vectorScore: h.vectorScore, rankFts: 0, rankVec: r, pprScore: 0 });
+      }
+    }
+
+    // Reciprocal Rank Fusion (k = 60) inside identical (compartment, syncPolicy) boundaries
+    const RRF_K = 60;
+    const MAX_RRF = 2 / (RRF_K + 1);
+    for (const item of byId.values()) {
+      const rrf = (item.rankFts > 0 ? 1 / (RRF_K + item.rankFts) : 0)
+        + (item.rankVec > 0 ? 1 / (RRF_K + item.rankVec) : 0);
+      item.rrfScore = rrf / MAX_RRF;
+    }
+
+    // 2-hop weighted Personalized PageRank (PPR) over active life_edges + memory_evidence
+    // Degree-capped <= 32 neighbors/seed, canRead + visibleInPrompt gated at every hop.
+    if (enablePpr && queryStr && !exclusivityKey && byId.size > 0
+        && typeof this.store?.listIncidentEdgesBounded === 'function') {
+      const seeds = [...byId.values()]
+        .filter(item => item.ftsScore > 0 || item.vectorScore >= 0.25)
+        .sort((a, b) => b.rrfScore - a.rrfScore)
+        .slice(0, 8);
+      if (seeds.length > 0) {
+        const entityMass = new Map();
+        const edgeMass = new Map();
+        const seedEntitySet = new Set();
+        const autoAllowed = (edge) => {
+          if (!automaticBotId) return true;
+          if (['PUBLIC', 'INTERNAL'].includes(edge.compartment)) return true;
+          const src = edge.provenance;
+          if (!src?.sourceKind || ['user_chat', 'voice_call_user', 'model_proposal'].includes(src.sourceKind)) {
+            return src?.botId === automaticBotId;
+          }
+          return true;
+        };
+        const edgeAllowed = (edge) =>
+          edge && this.canRead(requester, edge) && (!promptOnly || visibleInPrompt(edge)) && autoAllowed(edge);
+
+        for (const seed of seeds) {
+          const e = seed.edge;
+          if (!edgeAllowed(e)) continue;
+          const seedW = Math.max(0.1, seed.rrfScore);
+          if (e.toEntityId && e.toEntityId !== 'ent_user_self') {
+            entityMass.set(e.toEntityId, (entityMass.get(e.toEntityId) ?? 0) + seedW);
+            seedEntitySet.add(e.toEntityId);
+          }
+          if (e.fromEntityId && e.fromEntityId !== 'ent_user_self') {
+            entityMass.set(e.fromEntityId, (entityMass.get(e.fromEntityId) ?? 0) + seedW * 0.7);
+            seedEntitySet.add(e.fromEntityId);
+          }
+          // Evidence co-occurrence hop (HippoRAG 2 passage bridge)
+          if (typeof this.store.listEvidenceCooccurringEdges === 'function') {
+            const coEdges = this.store.listEvidenceCooccurringEdges(e.id, { ...filterOpts, limit: 32 });
+            for (const co of coEdges) {
+              if (!edgeAllowed(co)) continue;
+              const nextEnt = co.toEntityId !== 'ent_user_self' ? co.toEntityId : co.fromEntityId;
+              const w = seedW * 0.5 * Math.max(0.1, co.weight ?? 0.5);
+              edgeMass.set(co.id, { edge: co, mass: (edgeMass.get(co.id)?.mass ?? 0) + w });
+              if (nextEnt && nextEnt !== 'ent_user_self') {
+                entityMass.set(nextEnt, (entityMass.get(nextEnt) ?? 0) + w);
+              }
+            }
+          }
+        }
+
+        // 2 hops of weighted PPR from active non-hub entities
+        let frontier = [...entityMass.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+        const damping = 0.85;
+        for (let hop = 0; hop < 2 && frontier.length > 0; hop++) {
+          const nextFrontier = new Map();
+          for (const [entId, mass] of frontier) {
+            const neighbors = this.store.listIncidentEdgesBounded(entId, { ...filterOpts, limit: 32 });
+            const validNeighbors = neighbors.filter(edgeAllowed);
+            if (validNeighbors.length === 0) continue;
+            const totalW = validNeighbors.reduce((s, ne) => s + Math.max(0.05, ne.weight ?? 0.5), 0);
+            for (const ne of validNeighbors) {
+              const frac = Math.max(0.05, ne.weight ?? 0.5) / totalW;
+              const flow = damping * mass * frac;
+              const prevEdge = edgeMass.get(ne.id);
+              edgeMass.set(ne.id, { edge: ne, mass: (prevEdge?.mass ?? 0) + flow });
+              const otherEnt = ne.fromEntityId === entId ? ne.toEntityId : ne.fromEntityId;
+              if (otherEnt && otherEnt !== 'ent_user_self' && !seedEntitySet.has(otherEnt)) {
+                nextFrontier.set(otherEnt, (nextFrontier.get(otherEnt) ?? 0) + flow);
+              }
+            }
+          }
+          frontier = [...nextFrontier.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+        }
+
+        let maxPpr = 0;
+        for (const { mass } of edgeMass.values()) {
+          if (mass > maxPpr) maxPpr = mass;
+        }
+        if (maxPpr > 0) {
+          for (const { edge, mass } of edgeMass.values()) {
+            const normPpr = mass / maxPpr;
+            const existing = byId.get(edge.id);
+            if (existing) {
+              existing.pprScore = normPpr;
+            } else if (normPpr >= 0.08) {
+              byId.set(edge.id, {
+                edge, ftsScore: 0, vectorScore: 0, rrfScore: 0, pprScore: normPpr,
+              });
+            }
+          }
+        }
       }
     }
 
@@ -678,6 +880,8 @@ export class DendremService {
       const edge = item.edge;
       if (!this.canRead(requester, edge)) continue;
       if (promptOnly && (!visibleInPrompt(edge) || Date.parse(edge.validFrom) > nowMs)) continue;
+      // Drop weak hash-only collisions unless confirmed by FTS, decent cosine, or PPR mass
+      if (queryStr && item.ftsScore === 0 && item.vectorScore < 0.12 && item.pprScore < 0.08) continue;
 
       const lastMs = Date.parse(edge.lastAccessedAt ?? edge.updatedAt ?? edge.createdAt);
       const elapsedSeconds = Math.max(0, (nowMs - (Number.isFinite(lastMs) ? lastMs : nowMs)) / 1000);
@@ -687,22 +891,34 @@ export class DendremService {
         elapsedSeconds,
       });
 
-      const lexicalWeight = item.ftsScore > 0 ? 0.45 * item.ftsScore : 0;
-      const vectorWeight = 0.35 * item.vectorScore;
-      const actrWeight = 0.20 * actr.retrievalProb;
-      const score = Number(((lexicalWeight + vectorWeight + actrWeight) * (0.5 + 0.5 * edge.confidence)).toFixed(6));
+      const lexicalWeight = item.ftsScore > 0 ? 0.35 * item.ftsScore : 0;
+      const vectorWeight = 0.25 * item.vectorScore;
+      const rrfWeight = 0.15 * (item.rrfScore ?? 0);
+      const pprWeight = 0.10 * (item.pprScore ?? 0);
+      const actrWeight = 0.15 * actr.retrievalProb;
+      const score = Number(((lexicalWeight + vectorWeight + rrfWeight + pprWeight + actrWeight) * (0.5 + 0.5 * edge.confidence)).toFixed(6));
 
       ranked.push({
         edge,
         score,
         ftsScore: item.ftsScore,
         vectorScore: item.vectorScore,
+        rrfScore: Number((item.rrfScore ?? 0).toFixed(6)),
+        pprScore: Number((item.pprScore ?? 0).toFixed(6)),
         actr,
       });
     }
 
     ranked.sort((a, b) => b.score - a.score);
-    return ranked.slice(0, cap);
+    const top = ranked.slice(0, cap);
+    if (top.length > 0 && typeof this.store?.listEvidenceEpisodesForEdges === 'function') {
+      const evMap = this.store.listEvidenceEpisodesForEdges(top.map(r => r.edge.id));
+      for (const r of top) {
+        const eps = evMap.get(r.edge.id);
+        if (eps?.length) r.linkedEpisodeIds = eps;
+      }
+    }
+    return top;
   }
 
   /**
@@ -785,5 +1001,10 @@ export class DendremService {
       forgetGraphRecords(this.store, { edges, entities, botId, reason: 'clear_bot_graph' });
       return { clearedLifeGraph: true, edgeCount: edges.length, entityCount: entities.length };
     });
+  }
+
+  clearAll({ includeForensic = false } = {}) {
+    this.store.wipeAll({ includeForensic });
+    return { clearedAll: true };
   }
 }

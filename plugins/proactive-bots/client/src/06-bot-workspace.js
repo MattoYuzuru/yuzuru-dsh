@@ -1316,12 +1316,25 @@
         setPromptText(previous => previous || example);
         inputRef.current?.focus();
       };
+      const insertExampleRef = useRef(null);
+      insertExampleRef.current = insertExample;
+      const stableInsertExample = useMemo(() => (example => insertExampleRef.current?.(example)), []);
+      const openTryRef = useRef(null);
+      openTryRef.current = () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); };
+      const stableOpenTry = useMemo(() => (() => openTryRef.current?.()), []);
       // Onboarding saves one real message. Only that greeting counts as an empty conversation.
       const firstMessage = timelineItems.length === 1 && timelineItems[0].kind === 'chat' ? timelineItems[0].data : null;
       const welcomeOnly = firstMessage?.role === 'assistant' && firstMessage.metadata?.kind === 'onboarding_welcome'
         && firstMessage.metadata.onboarding === true;
-      const starters = isPrime && canStart && chatHistoryLoaded && (!timelineItems.length || welcomeOnly)
-        ? h(DotsChatStarters, { t, onDraft: insertExample, guide: tryGuide('dots-suggestion-chip') }) : null;
+      const showStarters = Boolean(isPrime && canStart && chatHistoryLoaded && (!timelineItems.length || welcomeOnly));
+      const starters = useMemo(() => {
+        if (!showStarters) return null;
+        const guideEl = h('button', {
+          type: 'button', className: 'dots-suggestion-chip dots-open-try',
+          onClick: stableOpenTry,
+        }, dotsText(t, 'More examples', 'Ещё примеры'));
+        return h(DotsChatStarters, { t, onDraft: stableInsertExample, guide: guideEl });
+      }, [showStarters, t, stableInsertExample, stableOpenTry]);
 
       // Composer input, dictation and worker heartbeats don't change the transcript.
       // Keep mounted controls and their drafts live while reusing unchanged elements.
@@ -1654,6 +1667,12 @@
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
                     tryGuide('dots-menu-item'),
+                    typeof DotsDiveOverlay === 'function' && typeof store.setDiveOverlayOpen === 'function' && h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.setDiveOverlayOpen(!snap.dive?.overlayOpen); },
+                    }, h(SmallIcon, { kind: 'palette', size: 14 }),
+                      typeof t === 'function' && t('dive.openOverlay') !== 'dive.openOverlay'
+                        ? t('dive.openOverlay') : dotsText(t, 'Overlay & Draw', 'Панель и рисование')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openDotsSettings(); },

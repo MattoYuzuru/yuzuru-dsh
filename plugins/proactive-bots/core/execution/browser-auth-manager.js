@@ -77,8 +77,8 @@ function isRealAuthCookie(cookie) {
   return AUTH_COOKIE_NAME_RE.test(cookie.name);
 }
 
-function activeCookies(cookies, domain) {
-  const now = Date.now() / 1000;
+function activeCookies(cookies, domain, nowDate = new Date()) {
+  const now = (nowDate instanceof Date ? nowDate.getTime() : Number(nowDate)) / 1000;
   return cookies.filter(c => cookieMatchesDomain(c.domain, domain)
     && (!c.expires || c.expires <= 0 || c.expires > now) && isRealAuthCookie(c) && c.value);
 }
@@ -219,7 +219,9 @@ export class BrowserAuthManager {
     verifySessionFn = null,
     managedChrome = new ManagedChrome(),
     idleMs = 90_000,
+    clock = () => new Date(),
   } = {}) {
+    this.clock = typeof clock === 'function' ? clock : () => new Date();
     this.sealedVault = sealedVault;
     this.redactor = redactor;
     this.cdpUrl = String(cdpUrl ?? DEFAULT_CDP_URL).trim().replace(/\/+$/, '');
@@ -529,7 +531,7 @@ export class BrowserAuthManager {
     const urls = [`https://${domain}`];
     if (destination && URL.parse(destination)?.origin === urls[0]) urls.push(destination);
     const { cookies } = await session.send('Network.getCookies', { urls });
-    const rows = activeCookies(cookies ?? [], domain).map(c => [c.name, c.domain, c.path || '/', c.value]);
+    const rows = activeCookies(cookies ?? [], domain, this.clock()).map(c => [c.name, c.domain, c.path || '/', c.value]);
     if (!rows.length) {
       if (ifMissing) return ifMissing();
       throw new Error('Session unavailable');
@@ -951,7 +953,7 @@ export class BrowserAuthManager {
         const cookieRes = await session.send('Network.getCookies', {
           urls: [urlCheck.url, `https://${normDomain}`],
         });
-        const authCookies = activeCookies(cookieRes.cookies ?? [], normDomain);
+        const authCookies = activeCookies(cookieRes.cookies ?? [], normDomain, this.clock());
 
         const hasErrorBanner = LOGIN_ERROR_RE.test(postText);
         if (hasErrorBanner) {
@@ -1150,7 +1152,7 @@ export class BrowserAuthManager {
       }
       const cookies = await this._withOwnedTab(async session => {
         const res = await session.send('Network.getCookies', { urls: targetUrls });
-        return activeCookies(res.cookies ?? [], normDomain);
+        return activeCookies(res.cookies ?? [], normDomain, this.clock());
       });
       let authenticated = cookies.length > 0;
       let verifyError = null;

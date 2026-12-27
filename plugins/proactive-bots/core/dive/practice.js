@@ -42,9 +42,52 @@ function command(text) {
 export function createPractice({ services, learning, active, native, supported, now, config, privateText, checkSource }) {
   let current = null;
   let ended = null;
+  const failureReasons = new Set(['capture', 'timeout', 'changed', 'hidden', 'private', 'revoked', 'offline']);
+  function recordMemory(s, { action, stepIndex = 0, stepApp = '', status = 'ok', reason = '' }) {
+    if (!services.botMemory?.upsert || !s?.botId) return;
+    try {
+      const app = stepApp ? safeText(stepApp, 64, services.redactor) : '';
+      if (app && privateText(app, s.options?.exclusions ?? [])) return;
+      if (status === 'ok') {
+        services.botMemory.upsert({
+          botId: s.botId,
+          layer: 'episodic_run',
+          compartment: 'PERSONAL_PRIVATE',
+          syncPolicy: 'mac_only',
+          trustTier: 'T1_VERIFIED_LOCAL',
+          tainted: false,
+          title: `Practice step ${stepIndex + 1}${app ? ' · ' + app : ''}`.slice(0, 240),
+          content: JSON.stringify({
+            skillId: s.binding?.id ?? '',
+            step: stepIndex + 1,
+            surface: s.surface,
+            action,
+            app,
+            outcome: 'completed',
+          }),
+          tags: ['deepdive_practice', 'episodic_run', 'outcome:ok'],
+        }, { caller: 'agent' });
+      } else if (failureReasons.has(reason)) {
+        services.botMemory.upsert({
+          botId: s.botId,
+          layer: 'semantic_note',
+          compartment: 'PERSONAL_PRIVATE',
+          syncPolicy: 'mac_only',
+          trustTier: 'T2_PROPOSED',
+          tainted: false,
+          title: `Reflexion: Practice ${reason}${app ? ' · ' + app : ''}`.slice(0, 240),
+          content: `Practice step ${stepIndex + 1} failed (${reason})${app ? ' in ' + app : ''}. Verify window focus, target control visibility, and precondition cues before retrying.`,
+          tags: ['deepdive_reflexion', 'practice_failure', reason],
+        }, { caller: 'agent' });
+      }
+    } catch {}
+  }
   function stop(s, reason = 'stopped') {
     if (!s || current !== s) return;
     current = null;
+    if (failureReasons.has(reason)) {
+      recordMemory(s, { action: 'stop', stepIndex: s.index || 0, stepApp: s.app || '', status: 'failure', reason });
+    }
     const receipt = { id:s.id, botId:s.botId, reason };
     ended = receipt;
     setTimeout(() => { if (ended === receipt) ended = null; }, ownerTimeout).unref?.();
@@ -184,8 +227,16 @@ export function createPractice({ services, learning, active, native, supported, 
     } else if (action === 'pause') s.phase = 'paused';
     else if (action === 'hint') return hint(s, plan, signal, fromCall);
     else if (action === 'back' && s.index > 0) s.index--;
-    else if (action === 'next' && s.index < plan.trial.steps.length) s.index++;
-    else if (action === 'finish' && s.index === plan.trial.steps.length) { stop(s, 'finished'); return null; }
+    else if (action === 'next' && s.index < plan.trial.steps.length) {
+      const completed = plan.trial.steps[s.index];
+      recordMemory(s, { action: 'next', stepIndex: s.index, stepApp: completed?.app || s.app || '', status: 'ok' });
+      s.index++;
+    }
+    else if (action === 'finish' && s.index === plan.trial.steps.length) {
+      recordMemory(s, { action: 'finish', stepIndex: s.index, stepApp: s.app || '', status: 'ok' });
+      stop(s, 'finished');
+      return null;
+    }
     else throw stale();
     cancelRead(s);
     s.hint = '';

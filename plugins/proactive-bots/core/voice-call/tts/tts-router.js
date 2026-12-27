@@ -241,7 +241,7 @@ export class TtsRouter {
     const initVoice = resolveVoiceForEngine(defaultVoice, this.activeEngineId);
     this.activeVoice = defaultVoice ? initVoice.voice : (initMeta?.defaultVoice ?? null);
     this.activeStyle = defaultStyle;
-    this.activeSpeed = Math.min(initMeta.maxSpeed ?? 2, Number.isFinite(defaultSpeed) ? defaultSpeed : 1.0);
+    this.activeSpeed = Math.max(0.5, Math.min(initMeta.maxSpeed ?? 2, Number.isFinite(defaultSpeed) ? defaultSpeed : 1.0));
 
     // Separate user-preferred engine/voice from transient runtime fallbacks so Call #2 restores preference cleanly!
     this._preferredEngineId = this.activeEngineId;
@@ -595,6 +595,10 @@ export class TtsRouter {
     this._callSpeech.delete(callId);
     for (const [key, entry] of this._yandexCoalescers) {
       if (entry.callId === callId) this._yandexCoalescers.delete(key);
+    }
+    if (this._callSpeech.size === 0 && this._cloudRequests) {
+      this._cloudRequests.abort(new Error('Call ended'));
+      this._cloudRequests = null;
     }
   }
 
@@ -1057,15 +1061,23 @@ export class TtsRouter {
     this._clearSpeech();
     this._yandexCoalescers.clear();
     this._callStickyFallback.clear();
+    if (this._cloudRequests) {
+      this._cloudRequests.abort(new Error('Call ended'));
+      this._cloudRequests = null;
+    }
     this.restorePreferredEngine();
-    this.localProvider.scheduleIdleUnload();
+    this.localProvider?.scheduleIdleUnload?.();
   }
 
   async dispose() {
     this._clearSpeech();
     this._yandexCoalescers.clear();
     this._callStickyFallback.clear();
-    await this.localProvider.dispose();
+    if (this._cloudRequests) {
+      this._cloudRequests.abort(new Error('TTS router disposed'));
+      this._cloudRequests = null;
+    }
+    await this.localProvider?.dispose?.();
   }
 }
 

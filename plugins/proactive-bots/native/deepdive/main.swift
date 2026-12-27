@@ -11,6 +11,7 @@ func send(_ message: [String: Any]) {
 
 @MainActor final class Coordinator: NSObject, NSApplicationDelegate {
     private let island = Island()
+    private let overlay = OverlayController()
     private var state = IslandState()
     private var selection: WindowPicker?
     private var openPanel: NSOpenPanel?
@@ -49,6 +50,23 @@ func send(_ message: [String: Any]) {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         island.view.action = { [weak self] cmd in self?.command(["cmd":cmd]) }
+        overlay.view.onStrokeDrawn = { prim in
+            send([
+                "kind": "overlay.stroke",
+                "primitive": [
+                    "id": prim.id,
+                    "type": prim.type,
+                    "layerDepth": prim.layerDepth.rawValue,
+                    "style": [
+                        "color": prim.style.color,
+                        "strokeWidth": prim.style.strokeWidth,
+                        "opacity": prim.style.opacity,
+                        "variant": prim.style.variant,
+                    ],
+                    "points": prim.points.map { ["x": $0.x, "y": $0.y] },
+                ],
+            ])
+        }
         if exercise == nil {
             displays = connectedDisplays()
             NotificationCenter.default.addObserver(self, selector: #selector(displayConfigurationChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -77,7 +95,7 @@ func send(_ message: [String: Any]) {
                 // This background block runs for the lifetime of the app.
                 // Drain temporary Foundation objects after every message.
                 autoreleasepool {
-                    guard line.utf8.count <= 8192, let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String:Any] else { return }
+                    guard line.utf8.count <= 262_144, let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String:Any] else { return }
                     DispatchQueue.main.async { [weak self] in self?.command(value) }
                 }
             }
@@ -87,8 +105,10 @@ func send(_ message: [String: Any]) {
 
     private func reflow() {
         guard configured && exercise == nil else { return }
+        island.targetRect = filter?.contentRect
         if (voice || !practice.isEmpty) && !state.busy { island.panel.orderOut(nil) }
         else { island.present(state) }
+        overlay.syncVisibility(on: Island.activeScreen(preferredRect: island.targetRect))
     }
 
     private func connectedDisplays() -> [UInt32] {
@@ -114,7 +134,7 @@ func send(_ message: [String: Any]) {
         if standalone { NSApp.terminate(nil) }
         else if state.busy { finish("idle", "sleep") }
     }
-    func applicationWillTerminate(_ notification: Notification) { release() }
+    func applicationWillTerminate(_ notification: Notification) { release(); overlay.clear() }
 
     private func push(_ reason: String = "") {
         if !standalone {
@@ -213,7 +233,81 @@ func send(_ message: [String: Any]) {
 
     private func command(_ data: [String:Any]) {
         guard let cmd = data["cmd"] as? String else { return }
-        if cmd == "quit" || cmd == "close" { release(); NSApp.terminate(nil); return }
+        if cmd == "quit" || cmd == "close" { release(); overlay.clear(); NSApp.terminate(nil); return }
+        if cmd == "actions" {
+            state.expandedActions.toggle()
+            reflow()
+            return
+        }
+        if cmd == "capsule.compact" || cmd == "capsule.normal" {
+            state.capsuleMode = cmd == "capsule.compact" ? "compact" : "normal"
+            island.expanded = state.capsuleMode == "normal"
+            reflow()
+            return
+        }
+        if cmd == "overlay.toggleDraw" {
+            state.clickThrough.toggle()
+            overlay.configure(clickThrough: state.clickThrough)
+            overlay.syncVisibility(on: Island.activeScreen(preferredRect: island.targetRect))
+            send(["kind": "overlay.state", "clickThrough": state.clickThrough])
+            reflow()
+            return
+        }
+        if cmd == "overlay.clear" {
+            overlay.clear()
+            send(["kind": "overlay.state", "cleared": true])
+            return
+        }
+        if cmd == "overlay.undo" {
+            overlay.undo()
+            return
+        }
+        if cmd == "overlay.configure" {
+            let ct = data["clickThrough"] as? Bool
+            let layer = data["activeLayer"] as? String
+            let color = data["paletteColor"] as? String
+            let tool = data["tool"] as? String
+            if let ct { state.clickThrough = ct }
+            if let layer { state.activeLayer = layer }
+            if let color { state.paletteColor = color }
+            overlay.configure(clickThrough: ct, activeLayer: layer, color: color, tool: tool)
+            overlay.syncVisibility(on: Island.activeScreen(preferredRect: island.targetRect))
+            reflow()
+            return
+        }
+        if cmd == "overlay.render" {
+            if let ct = data["clickThrough"] as? Bool {
+                state.clickThrough = ct
+                overlay.configure(clickThrough: ct)
+            }
+            if let layer = data["activeLayer"] as? String {
+                state.activeLayer = layer
+                overlay.configure(activeLayer: layer)
+            }
+            let rawList = (data["primitives"] as? [[String: Any]]) ?? []
+            let parsed = rawList.compactMap { OverlayPrimitive(dict: $0) }
+            overlay.render(primitives: parsed, on: Island.activeScreen(preferredRect: island.targetRect))
+            reflow()
+            return
+        }
+        if cmd == "island.configure" {
+            if let mode = data["capsuleMode"] as? String {
+                state.capsuleMode = mode == "compact" ? "compact" : "normal"
+                island.expanded = state.capsuleMode == "normal"
+            }
+            if let ea = data["expandedActions"] as? Bool { state.expandedActions = ea }
+            if let ct = data["clickThrough"] as? Bool {
+                state.clickThrough = ct
+                overlay.configure(clickThrough: ct)
+            }
+            if let pos = data["position"] as? [String: Any],
+               let x = pos["x"] as? Double, let y = pos["y"] as? Double,
+               x.isFinite, y.isFinite {
+                island.customOrigin = NSPoint(x: x, y: y)
+            }
+            reflow()
+            return
+        }
         if standalone {
             // Double-clicking the app is an interactive tutorial with no host,
             // no IPC and no capture. Only Dots can request a system picker.
@@ -221,7 +315,10 @@ func send(_ message: [String: Any]) {
                 state.t("Find report", "Найти отчёт"), state.t("Apply filter", "Применить фильтр"),
                 state.t("Review result", "Проверить итог"), state.t("Export PDF", "Экспортировать PDF"),
             ]
-            if cmd == "toggle" { island.expanded.toggle() }
+            if cmd == "toggle" {
+                island.expanded.toggle()
+                state.capsuleMode = island.expanded ? "normal" : "compact"
+            }
             if cmd == "pause" { state.phase = "paused" }
             if cmd == "resume" { state.phase = "recording" }
             if cmd == "mark" && state.live {
@@ -270,7 +367,10 @@ func send(_ message: [String: Any]) {
                 if card.paused && state.practice?.paused != true { island.expanded = true }
                 state.practice = card
                 reflow()
-            case "toggle": island.expanded.toggle(); reflow()
+            case "toggle":
+                island.expanded.toggle()
+                state.capsuleMode = island.expanded ? "normal" : "compact"
+                reflow()
             case "stop": finish("idle", "stopped")
             case "next", "back", "hint", "pause", "resume", "finish":
                 if state.live, let card = state.practice {
@@ -285,7 +385,10 @@ func send(_ message: [String: Any]) {
         }
         if voice {
             switch cmd {
-            case "toggle": island.expanded.toggle(); reflow()
+            case "toggle":
+                island.expanded.toggle()
+                state.capsuleMode = island.expanded ? "normal" : "compact"
+                reflow()
             case "call": if state.phase == "idle" { start("call", manual: true) }
             case "read":
                 if state.live, let request = data["request"] as? String, UUID(uuidString: request) != nil { readWindow(request) }
@@ -296,7 +399,10 @@ func send(_ message: [String: Any]) {
             return
         }
         switch cmd {
-        case "toggle": island.expanded.toggle(); reflow()
+        case "toggle":
+            island.expanded.toggle()
+            state.capsuleMode = island.expanded ? "normal" : "compact"
+            reflow()
         case "discard":
             guard state.phase == "review" else { return }
             send(["kind":"discard"])
@@ -551,6 +657,7 @@ func send(_ message: [String: Any]) {
 }
 
 Recognition.enterWorker()
+Recognition.persistentWorker = true
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let arguments = CommandLine.arguments

@@ -120,11 +120,23 @@ export function savedStatementCommand(prompt) {
   if (!command) return null;
   const { fact, action, slot } = command;
   const ru = /^[а-яё]/iu.test(prompt.trim());
-  return ({ memory, bot, runId, userText, now }) => {
+  return ({ memory, bot, runId, userText, now, route = null, modelRouter = null }) => {
     const store = memory?.sqliteStore;
     const requester = memoryRequester(bot);
-    const route = bot?.modelRouting?.pinnedRoute ?? null;
-    const local = isLocalFreeRoute(route);
+    let resolvedRouterRoute = null;
+    if (!route && modelRouter && typeof modelRouter.resolveRoute === 'function') {
+      try {
+        resolvedRouterRoute = modelRouter.resolveRoute({ bot })?.selected ?? null;
+      } catch {}
+    }
+    const effectiveRoute = route
+      ?? resolvedRouterRoute
+      ?? bot?.modelRouting?.pinnedRoute
+      ?? (bot?.modelRouting?.billingPolicy === 'free_only'
+        ? { provider: 'ollama', billingTier: 'free_local' }
+        : bot?.modelRouting?.primary)
+      ?? null;
+    const local = isLocalFreeRoute(effectiveRoute);
     verify(bot?.id && bot.status === 'active' && bot.governance?.defaultMode !== 'dry_run' && runId
       && store?._txDepth > 0 && memory.dendrem?.store === store && memory.botMemory?.store === store
       && userText === prompt && memory._scrub(userText) === userText
@@ -132,7 +144,7 @@ export function savedStatementCommand(prompt) {
       && requester.lifeGraphReadSlices?.some(slice => slice === 'personal' || slice === '*'));
 
     const at = now.toISOString();
-    const previous = action !== 'save' && findSavedStatement(memory, bot, route, slot, at);
+    const previous = action !== 'save' && findSavedStatement(memory, bot, effectiveRoute, slot, at);
     const priorTurn = slot && (fact || previous) && priorEpisode(memory, requester, local, command, at, previous?.edge);
     const earlier = priorTurn?.row;
     if (priorTurn?.ambiguous || (action !== 'save' && !previous && !earlier)) return {
@@ -142,7 +154,7 @@ export function savedStatementCommand(prompt) {
     if (slot && fact) {
       const target = autoEntityId(bot.id, fact, 'T0_USER_EXPLICIT');
       if (action === 'save' && ((priorTurn?.value && priorTurn.value !== fact.summaryText.toLowerCase())
-          || matchingStatements(memory, bot, route, slot).some(edge => edge.toEntityId !== target))) {
+          || matchingStatements(memory, bot, effectiveRoute, slot).some(edge => edge.toEntityId !== target))) {
         return { changed: false, text: ru ? 'Для этого предмета есть другое значение. Чтобы заменить его, начните с «Поправка».'
           : 'There is a different value for this item. Start with “Correction” to replace it.' };
       }
@@ -150,7 +162,7 @@ export function savedStatementCommand(prompt) {
         return { changed: false, text: ru ? 'Значение совпадает. Ничего не изменил.' : 'The value matches. Nothing changed.' };
       }
     } else if (fact) checkProfile(store, fact, bot.id);
-    const result = memory._writeTurn({ bot, runId, userText, trustedUserText: true, source: 'user_chat', route, now });
+    const result = memory._writeTurn({ bot, runId, userText, trustedUserText: true, source: 'user_chat', route: effectiveRoute, now });
     verify(!result.skipped && result.episodicId && result.extractedCount === (fact ? 1 : 0));
     const episode = store.findTurn(bot.id, runId);
     verify(episode?.id === result.episodicId && episode.botId === bot.id && episode.sourceRunId === runId

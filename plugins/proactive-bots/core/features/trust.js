@@ -13,7 +13,7 @@ const requireMatch = (bot, op) => {
   if (!bot || bot.status === 'archived' || bot.id !== op.botId || bot.revision !== op.revision ||
       (op.createdAt !== undefined && bot.createdAt !== op.createdAt)) throw new ConflictError('ACCESS_CHANGED');
 };
-const opTitle = { cloud_control: 'Cloud · Filter / Фильтр', permissions: 'Dots · Access / Доступ', computer: 'Mac · Action / Действие', cloud: 'Cloud · Signed-in page / Страница с авторизацией' };
+const opTitle = { cloud_control: 'Cloud · Filter / Фильтр', permissions: 'Dots · Access / Доступ', computer: 'Desktop · Action / Действие', cloud: 'Cloud · Signed-in page / Страница с авторизацией' };
 const previewOf = data => JSON.stringify(data);
 const activityTypes = ['trust.permissions','trust.computer','trust.cloud','trust.revoke','trust.cloud_read','trust.controls','trust.cloud_control',
   'browser.read','browser.actions','browser.access','vault.request','vault.grant','vault.use','vault.revoke','vault.check'];
@@ -283,6 +283,7 @@ export function createFeature(services, overrides = {}) {
         files: effective.filesystem, shell: effective.shell,
         mcp: effective.mcp.allowed.slice(0, 20), telegramMcp: effective.mcp.telegram,
         macApps: effective.computer.apps.slice(0, 8),
+        computerApps: effective.computer.apps.slice(0, 8),
         localWeb: effective.browser.local, cloudWeb: effective.browser.cloud, sites: effective.browser.sites.slice(0, 8),
         cloudSessionCount: effective.browser.cloudPages.length, lms: effective.lms,
         api: api.entries.slice(0, 8).map(v => [new URL(v.endpoint).hostname, v.kind, v.status]), issues: effective.issues,

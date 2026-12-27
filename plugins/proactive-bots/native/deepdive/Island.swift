@@ -1,30 +1,87 @@
 import AppKit
 
-// The top row is split around the physical camera. On an external display
-// the same controls form a small floating capsule below the menu bar.
+func pillTextWidth(_ title: String, size: CGFloat = 13, weight: NSFont.Weight = .semibold) -> CGFloat {
+    guard !title.isEmpty else { return 0 }
+    return ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
+}
+
+func pillRequiredWidth(_ title: String, minWidth: CGFloat = 72) -> CGFloat {
+    if title.isEmpty { return 36 }
+    return max(minWidth, pillTextWidth(title) + 34)
+}
+
+// Dynamic geometry sized from the active screen's visibleFrame and localized
+// button text metrics (no hardcoded MacBook 14" notch assumption).
 struct IslandGeometry: Equatable {
-    var gap: CGFloat = 172
+    var gap: CGFloat = 0
     var lip: CGFloat = 38
-    var cutout = true
+    var cutout = false
     var expanded = true
     var practice = false
+    var capsuleMode = "normal" // normal | compact
+    var expandedActions = false
+    var maxScreenWidth: CGFloat = 1440
+    var preferredWidth: CGFloat = 430
 
-    var width: CGFloat { expanded ? max(390, gap + 228) : gap + 138 }
-    var height: CGFloat { lip + (expanded ? (practice ? 150 : 98) : 0) }
+    var width: CGFloat {
+        if !expanded || capsuleMode == "compact" {
+            return min(maxScreenWidth, max(210, gap + 150))
+        }
+        let base = max(preferredWidth, gap + 240)
+        return min(maxScreenWidth, base)
+    }
+
+    var height: CGFloat {
+        if !expanded || capsuleMode == "compact" { return lip }
+        let body: CGFloat = practice ? 150 : 98
+        let drawer: CGFloat = expandedActions ? 44 : 0
+        return lip + body + drawer
+    }
+
     var size: NSSize { NSSize(width: width, height: height) }
 
     init() {}
-    init(_ screen: NSScreen, expanded: Bool) {
-        self.expanded = expanded
+    init(_ screen: NSScreen, expanded: Bool, capsuleMode: String = "normal",
+         expandedActions: Bool = false, language: String = "ru", source: String = "", busy: Bool = false) {
+        self.expanded = expanded && capsuleMode != "compact"
+        self.capsuleMode = capsuleMode == "compact" ? "compact" : "normal"
+        self.expandedActions = expandedActions
+        let visible = screen.visibleFrame
+        self.maxScreenWidth = max(320, visible.width - 24)
         let left = screen.auxiliaryTopLeftArea, right = screen.auxiliaryTopRightArea
         cutout = screen.safeAreaInsets.top > 0 && left != nil && right != nil
         gap = cutout ? max(0, right!.minX - left!.maxX) : 0
-        lip = max(37, ceil(screen.safeAreaInsets.top) + 4)
+        lip = max(38, ceil(screen.safeAreaInsets.top) + 4)
+
+        let ru = language == "ru"
+        if busy && source == "call" {
+            let stopW = pillRequiredWidth(ru ? "Завершить показ" : "Stop sharing", minWidth: 140)
+            preferredWidth = max(410, stopW + 84)
+        } else if busy && source == "window" {
+            let markW = pillRequiredWidth(ru ? "Шаг" : "Mark step", minWidth: 96)
+            let pauseW = pillRequiredWidth(ru ? "Продолжить" : "Resume", minWidth: 108)
+            let stopW = pillRequiredWidth(ru ? "Стоп" : "Stop", minWidth: 84)
+            preferredWidth = max(420, markW + pauseW + stopW + 52)
+        } else {
+            let primaryW = pillRequiredWidth(ru ? "Показать шаги" : "Show steps", minWidth: 146)
+            let videoW = pillRequiredWidth(ru ? "Видео" : "Video", minWidth: 96)
+            preferredWidth = max(420, primaryW + videoW + 96)
+        }
     }
-    func frame(on screen: NSScreen) -> NSRect {
-        let center = cutout ? (screen.auxiliaryTopLeftArea!.maxX + screen.auxiliaryTopRightArea!.minX) / 2 : screen.visibleFrame.midX
-        let top = cutout ? screen.frame.maxY : screen.visibleFrame.maxY - 5
-        return NSRect(x: round(center - width / 2), y: top - height, width: width, height: height)
+
+    func frame(on screen: NSScreen, customOrigin: NSPoint? = nil) -> NSRect {
+        let visible = screen.visibleFrame
+        if let customOrigin {
+            let clampedX = max(visible.minX + 8, min(visible.maxX - width - 8, round(customOrigin.x)))
+            let clampedY = max(visible.minY + 8, min(visible.maxY - height - 8, round(customOrigin.y)))
+            return NSRect(x: clampedX, y: clampedY, width: width, height: height)
+        }
+        let center = cutout ? (screen.auxiliaryTopLeftArea!.maxX + screen.auxiliaryTopRightArea!.minX) / 2 : visible.midX
+        let top = cutout ? screen.frame.maxY : visible.maxY - 6
+        let rawX = round(center - width / 2)
+        let clampedX = max(visible.minX + 8, min(visible.maxX - width - 8, rawX))
+        let clampedY = max(visible.minY + 8, min(screen.frame.maxY - height, top - height))
+        return NSRect(x: clampedX, y: clampedY, width: width, height: height)
     }
 }
 
@@ -97,6 +154,11 @@ struct IslandState: Equatable {
     var message = ""
     var demo = false
     var mode = "local"
+    var capsuleMode = "normal"
+    var expandedActions = false
+    var clickThrough = true
+    var activeLayer = "above_content"
+    var paletteColor = "#38BDF8"
     var practice: PracticeCard?
     var busy: Bool { ["recording", "paused", "picking"].contains(phase) }
     var live: Bool { phase == "recording" }
@@ -134,12 +196,12 @@ struct IslandState: Equatable {
         case "recording", "paused":
             if source == "call" {
                 let scope = mode == "cloud" ? t("Cloud · controls", "Облако · кнопки") :
-                    mode == "local" ? t("Mac · text", "Mac · текст") : t("Mac · controls", "Mac · кнопки")
+                    mode == "local" ? t("Local · text", "Текст · локально") : t("Local · controls", "Кнопки · локально")
                 return scope + "  ·  " + String(count) + "/60"
             }
             let caption = source == "video" ? t("Video", "Видео") :
                 source == "snapshot" ? t("Window", "Окно") : manual ? t("Mark each step", "Отмечайте шаги") : t("Window changes", "Изменения окна")
-            let scope = mode == "cloud" ? t("Frames on Mac", "Кадры на Mac") :
+            let scope = mode == "cloud" ? t("Frames · local", "Кадры · локально") :
                 mode == "hybrid" ? t("Text only", "Только текст") : caption
             return scope + "  ·  " + t("Steps", "Шагов") + "  \(count)"
         case "review": return t("Open DeepDive in Dots settings", "Настройки → DeepDive")
@@ -224,9 +286,9 @@ final class Pill: NSButton {
             return
         }
         let width = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]).width
-        let left = round((bounds.width - width - 22) / 2)
+        let left = max(8, round((bounds.width - width - 22) / 2))
         symbol(glyph, NSRect(x: left, y: 0, width: 18, height: bounds.height), color, size: 12)
-        label(title, rect: NSRect(x: left + 22, y: 0, width: width + 3, height: bounds.height), size: 13, weight: .semibold, color: color)
+        label(title, rect: NSRect(x: left + 22, y: 0, width: max(10, bounds.width - left - 26), height: bounds.height), size: 13, weight: .semibold, color: color)
     }
 }
 
@@ -234,13 +296,52 @@ final class IslandView: NSView {
     var state = IslandState()
     var geometry = IslandGeometry()
     var action: ((String) -> Void)?
+    var onDragged: ((NSPoint) -> Void)?
     private var avatar: NSImage?
     private var lines = [String]()
     private var page = 0
     private var pageCount: Int { max(1, (lines.count + 1) / 2) }
     private let gradient = NSGradient(starting: NSColor.black, ending: NSColor(srgbRed: 0.075, green: 0.08, blue: 0.10, alpha: 1))
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var didDrag = false
     var tick = 0
     override var isFlipped: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        dragStartMouse = NSEvent.mouseLocation
+        dragStartOrigin = window?.frame.origin
+        didDrag = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin, let win = window else { return }
+        let cur = NSEvent.mouseLocation
+        let dx = cur.x - startMouse.x
+        let dy = cur.y - startMouse.y
+        if !didDrag && hypot(dx, dy) < 4 { return }
+        didDrag = true
+        let screen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let nx = max(visible.minX + 8, min(visible.maxX - win.frame.width - 8, startOrigin.x + dx))
+        let ny = max(visible.minY + 8, min(visible.maxY - win.frame.height - 8, startOrigin.y + dy))
+        let nextOrigin = NSPoint(x: round(nx), y: round(ny))
+        win.setFrameOrigin(nextOrigin)
+        onDragged?(nextOrigin)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasDrag = didDrag
+        dragStartMouse = nil
+        dragStartOrigin = nil
+        didDrag = false
+        if !wasDrag {
+            let local = convert(event.locationInWindow, from: nil)
+            if local.y <= geometry.lip && local.x < bounds.width - 76 {
+                action?("toggle")
+            }
+        }
+    }
 
     @objc func pressed(_ sender: Pill) {
         if sender.event == "more" || sender.event == "less" {
@@ -253,7 +354,7 @@ final class IslandView: NSView {
         // In the compact strip the camera gap and Stop stay static.
         setNeedsDisplay(NSRect(x: 6, y: 0, width: 46, height: geometry.lip + 1))
         if !(geometry.expanded && state.live) && state.phase != "paused" {
-            let x = bounds.width - (geometry.expanded ? 72 : 63)
+            let x = bounds.width - (geometry.expanded ? 104 : 63)
             setNeedsDisplay(NSRect(x: x, y: (geometry.lip - 20)/2, width: 21, height: 20))
         }
     }
@@ -270,17 +371,17 @@ final class IslandView: NSView {
             lines = next.practice?.lines(width: place.width - 38) ?? []
             page = 0
         }
-        let refresh = force || next.practice != state.practice || changed || next.phase != state.phase || next.source != state.source || next.language != state.language ||
-            geometry != place || subviews.isEmpty
+        let refresh = force || next.practice != state.practice || changed || next.phase != state.phase ||
+            next.source != state.source || next.language != state.language ||
+            next.expandedActions != state.expandedActions || next.clickThrough != state.clickThrough ||
+            next.capsuleMode != state.capsuleMode || geometry != place || subviews.isEmpty
         let previous = state
         geometry = place
         state = next
         guard refresh else {
-            // The compact strip never shows elapsed time, the count or prose.
-            // Keep the latest state for expansion without dirtying the strip.
             guard place.expanded else { return }
             if previous.seconds != next.seconds && next.live {
-                setNeedsDisplay(NSRect(x: place.width - 100, y: 0, width: 58, height: place.lip))
+                setNeedsDisplay(NSRect(x: place.width - 134, y: 0, width: 58, height: place.lip))
             }
             if previous.count != next.count || previous.message != next.message ||
                 previous.manual != next.manual || previous.mode != next.mode || previous.demo != next.demo {
@@ -310,8 +411,11 @@ final class IslandView: NSView {
         let width = place.width, top = place.lip
         let t = state.t
         let toggle = place.expanded ? t("Collapse", "Свернуть") : t("Expand", "Развернуть")
-        add("toggle", "", "", NSRect(x: 0, y: 0, width: width - 44, height: top), hint: toggle, clear: true)
         let end = state.busy && !place.expanded
+        if place.expanded {
+            add("actions", "", "ellipsis.circle", NSRect(x: width - 70, y: (top - 27)/2, width: 27, height: 27),
+                state.expandedActions ? sky : muted, hint: t("More tools", "Дополнительно"), clear: !state.expandedActions)
+        }
         add(end ? "stop" : "toggle", "", end ? "stop.fill" : place.expanded ? "chevron.up" : "chevron.down",
             NSRect(x: width - 38, y: (top-27)/2, width: 27, height: 27), end ? pink : muted,
             hint: end ? t("Stop", "Остановить") : toggle, clear: !end)
@@ -320,8 +424,10 @@ final class IslandView: NSView {
         func row(_ x: CGFloat, _ w: CGFloat) -> NSRect { NSRect(x: x, y: y, width: w, height: 36) }
         if let card = state.practice {
             if card.paused {
-                add("resume", t("Resume", "Продолжить"), "play.fill", row(18, width - 154), sky, solid: true)
-                add("stop", t("Stop", "Стоп"), "stop.fill", row(width - 128, 110), pink)
+                let stopTitle = t("Stop", "Стоп")
+                let stopW = pillRequiredWidth(stopTitle, minWidth: 96)
+                add("resume", t("Resume", "Продолжить"), "play.fill", row(18, width - stopW - 44), sky, solid: true)
+                add("stop", stopTitle, "stop.fill", row(width - stopW - 18, stopW), pink)
                 return
             }
             var x: CGFloat = 18
@@ -329,48 +435,71 @@ final class IslandView: NSView {
                 add(page > 0 ? "less" : "back", "", "chevron.left", row(x, 36), hint:t("Back", "Назад"))
                 x += 44
             }
+            let hintTitle = t("Hint", "Где?")
+            let hintW: CGFloat = 80
             if card.canRead || card.reading {
                 // Keep Next in place during recognition. A second press in
                 // the hint slot must never skip an instruction.
                 if !card.reading {
-                    add("hint", t("Hint", "Где?"), "viewfinder", row(x, 80), sky,
+                    add("hint", hintTitle, "viewfinder", row(x, hintW), sky,
                         hint:t("Read the chosen window once", "Прочитать выбранное окно один раз"))
                 }
-                x += 88
+                x += hintW + 8
             }
             let more = page + 1 < pageCount
             let title = more ? t("More", "Ещё") : card.result ? t("Finish", "Готово") : t("Next", "Дальше")
             add(more ? "more" : card.result ? "finish" : "next", title, card.result && !more ? "checkmark" : "arrow.right",
-                row(x, width - x - 106), card.result ? mint : sky, solid: true)
+                row(x, max(76, width - x - 106)), card.result ? mint : sky, solid: true)
             add("pause", "", "pause.fill", row(width - 98, 36), hint:t("Pause practice", "Пауза"))
             add("stop", "", "stop.fill", row(width - 54, 36), pink, hint:t("Stop practice", "Завершить практику"))
-            return
-        }
-        if state.busy {
+        } else if state.busy {
             let canMark = state.live && state.source == "window"
             let canPause = state.source == "window" && state.phase != "picking"
             let inner = width - 36
-            let stopWidth = canPause ? 105.0 : inner
+            let stopTitle = state.source == "call" ? t("Stop sharing", "Завершить показ") : t("Stop", "Стоп")
+            let stopWidth = canPause ? pillRequiredWidth(stopTitle, minWidth: 96) : inner
             let rest = inner - stopWidth - 8
             if canMark {
-                add("mark", t("Mark step", "Шаг"), "flag.fill", row(18, rest - 113), sky, solid: true)
+                let pauseTitle = state.live ? t("Pause", "Пауза") : t("Resume", "Продолжить")
+                let pauseW = pillRequiredWidth(pauseTitle, minWidth: 96)
+                let markW = max(84, rest - pauseW - 8)
+                add("mark", t("Mark step", "Шаг"), "flag.fill", row(18, markW), sky, solid: true)
+                add(state.live ? "pause" : "resume", pauseTitle,
+                    state.live ? "pause.fill" : "play.fill", row(18 + markW + 8, pauseW))
+            } else if canPause {
+                let pauseTitle = state.live ? t("Pause", "Пауза") : t("Resume", "Продолжить")
+                add(state.live ? "pause" : "resume", pauseTitle,
+                    state.live ? "pause.fill" : "play.fill", row(18, rest))
             }
-            if canPause {
-                add(state.live ? "pause" : "resume", state.live ? t("Pause", "Пауза") : t("Resume", "Продолжить"),
-                    state.live ? "pause.fill" : "play.fill", row(canMark ? 18 + rest - 105 : 18, canMark ? 105 : rest))
-            }
-            let stop = state.source == "call" ? t("Stop sharing", "Завершить показ") : t("Stop", "Стоп")
-            add("stop", stop, "stop.fill", row(width - 18 - stopWidth, stopWidth), pink)
+            add("stop", stopTitle, "stop.fill", row(width - 18 - stopWidth, stopWidth), pink)
         } else {
             if state.phase == "review" {
-                add("toggle", t("Collapse", "Свернуть"), "chevron.up", row(18, width - 218), mint, solid: true)
-                add("discard", t("Discard", "Удалить"), "trash", row(width - 192, 130), pink,
+                let discardTitle = t("Discard", "Удалить")
+                let discardW = pillRequiredWidth(discardTitle, minWidth: 112)
+                let collapseW = max(110, width - discardW - 80)
+                add("toggle", t("Collapse", "Свернуть"), "chevron.up", row(18, collapseW), mint, solid: true)
+                add("discard", discardTitle, "trash", row(26 + collapseW, discardW), pink,
                     hint: t("Discard this recording", "Удалить эту запись"))
             } else {
-                add("window", t("Show steps", "Показать шаги"), "macwindow", row(18, width - 194), sky, solid: true)
-                add("video", t("Video", "Видео"), "film", row(width - 168, 106))
+                let videoTitle = t("Video", "Видео")
+                let videoW = pillRequiredWidth(videoTitle, minWidth: 96)
+                let showW = max(130, width - videoW - 80)
+                add("window", t("Show steps", "Показать шаги"), "macwindow", row(18, showW), sky, solid: true)
+                add("video", videoTitle, "film", row(26 + showW, videoW))
             }
             add("close", "", "xmark", row(width - 54, 36), muted, hint: t("Hide DeepDive", "Скрыть DeepDive"))
+        }
+
+        if place.expandedActions {
+            let dy = y + 42
+            let btnW = floor((width - 52) / 3)
+            let drawTitle = state.clickThrough ? t("Draw", "Рисовать") : t("Interact", "Курсор")
+            add("overlay.toggleDraw", drawTitle, state.clickThrough ? "pencil.tip" : "cursorarrow.click",
+                NSRect(x: 18, y: dy, width: btnW, height: 32), state.clickThrough ? sky : amber, solid: !state.clickThrough)
+            add("overlay.clear", t("Clear", "Очистить"), "eraser.fill",
+                NSRect(x: 26 + btnW, y: dy, width: btnW, height: 32), muted)
+            add("capsule.compact", t("Compact", "Компакт"), "rectangle.compress.vertical",
+                NSRect(x: 34 + btnW * 2, y: dy, width: btnW, height: 32), muted)
         }
     }
 
@@ -395,12 +524,12 @@ final class IslandView: NSView {
             label("Dots", rect: NSRect(x: 53, y: 0, width: 45, height: top), size: 15, weight: .bold)
         }
         let color = state.accent
-        let x = geometry.expanded ? width - 96 : width - 62
+        let x = geometry.expanded ? width - 128 : width - 62
         if state.live && geometry.expanded {
             label(String(format: "%02d:%02d", state.seconds / 60, state.seconds % 60), rect: NSRect(x: x - 1, y: 0, width: 50, height: top),
                   size: 13, weight: .semibold, color: color, align: .right, timer: true)
         } else {
-            let anchor = geometry.expanded ? width - 71 : x
+            let anchor = geometry.expanded ? width - 103 : x
             for i in 0..<4 {
                 let h = state.phase == "paused" ? 5 : 6 + 9 * abs(sin(wave*2 + CGFloat(i)*0.84))
                 rounded(NSRect(x: anchor + CGFloat(i)*5, y: (top-h)/2, width: 3, height: h), color, radius: 1.5)
@@ -437,9 +566,9 @@ final class IslandView: NSView {
             return
         }
         let title = state.title
-        let titleW = ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold)]).width) + 3
+        let titleW = min(width * 0.45, ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold)]).width) + 4)
         label(title, rect: NSRect(x: 19, y: top + 4, width: titleW, height: 30), size: 14, weight: .semibold, color: color)
-        label(state.detail, rect: NSRect(x: 30+titleW, y: top+4, width: width-49-titleW, height: 30), size: 12, color: muted, align: .right)
+        label(state.detail, rect: NSRect(x: 28+titleW, y: top+4, width: max(40, width-47-titleW), height: 30), size: 12, color: muted, align: .right)
     }
 }
 
@@ -453,6 +582,9 @@ final class Island {
     let panel = TopPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     let view = IslandView()
     var expanded = true
+    var customOrigin: NSPoint?
+    var targetRect: NSRect?
+
     init() {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -465,14 +597,37 @@ final class Island {
         panel.title = "Dots DeepDive"
         panel.isExcludedFromWindowsMenu = true
         panel.sharingType = .none
+        view.onDragged = { [weak self] origin in
+            self?.customOrigin = origin
+        }
     }
-    func present(_ state: IslandState) {
+
+    static func activeScreen(preferredRect: NSRect? = nil) -> NSScreen? {
         let screens = NSScreen.screens
-        let primary = NSScreen.main.flatMap { screens.contains($0) ? $0 : nil }
-        guard let screen = screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? primary ?? screens.first else { return }
-        var geometry = IslandGeometry(screen, expanded: expanded)
+        if let rect = preferredRect, !rect.isEmpty {
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            if let hit = screens.first(where: { $0.frame.contains(center) }) { return hit }
+        }
+        let cursor = NSEvent.mouseLocation
+        if let underCursor = screens.first(where: { $0.frame.contains(cursor) }) { return underCursor }
+        if let main = NSScreen.main, screens.contains(main) { return main }
+        return screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? screens.first
+    }
+
+    func present(_ state: IslandState) {
+        guard let screen = Self.activeScreen(preferredRect: targetRect) else { return }
+        let isExpanded = expanded && state.capsuleMode != "compact"
+        var geometry = IslandGeometry(
+            screen,
+            expanded: isExpanded,
+            capsuleMode: state.capsuleMode,
+            expandedActions: state.expandedActions,
+            language: state.language,
+            source: state.source,
+            busy: state.busy
+        )
         geometry.practice = state.practice != nil
-        let rect = geometry.frame(on: screen)
+        let rect = geometry.frame(on: screen, customOrigin: customOrigin)
         if rect != panel.frame { panel.setFrame(rect, display: false) }
         view.update(state, geometry)
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -485,6 +640,7 @@ func preview(_ url: URL, compact: Bool, language: String, style: String, palette
     let view = IslandView()
     var geometry = IslandGeometry()
     geometry.expanded = !compact
+    if compact { geometry.capsuleMode = "compact" }
     if flat { geometry.gap = 0; geometry.cutout = false }
     geometry.practice = practice
     var state = IslandState(language: language, style: style, palette: palette, phase: phase,

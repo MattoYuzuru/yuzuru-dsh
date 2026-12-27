@@ -85,7 +85,7 @@ async function fastReply(orchestrator, request) {
       orchestrator.runFastTurn({
         ...request, signal,
         onControl: value => { if (!finished && !signal.aborted) return request.onControl?.(value); },
-        onClause: value => { if (!finished && !signal.aborted) return request.onClause?.(value); },
+        onClause: (value, spokenText) => { if (!finished && !signal.aborted) return request.onClause?.(value, spokenText); },
         onDelta: (delta, text) => {
           if (finished || signal.aborted) return;
           if (delta?.trim()) {
@@ -364,6 +364,7 @@ export class CallSessionManager {
     this.prewarmer = prewarmer ?? new SpeculativePrewarmer({
       dendrem,
       botMemory,
+      hotBeliefState: servicesRef?.hotBeliefState ?? null,
       clock: () => this.clock().getTime(),
     });
     this.turnArbiter = turnArbiter ?? new TurnArbiter({
@@ -455,6 +456,9 @@ export class CallSessionManager {
     this._clearPlaybackSafetyTimer(session);
     session.activeTurnId = null;
     session.activeTurnSpokenText = '';
+    session.activeTurnRawText = '';
+    session.activeTurnEmittedCharEnd = 0;
+    session.activeTurnRoute = null;
     session.synthesisFinished = false;
     if (this._isCallActive(session) && session.state === CALL_STATES.FAST_SPEAKING && !session.held) {
       this._setState(session, CALL_STATES.LISTENING);
@@ -789,6 +793,9 @@ export class CallSessionManager {
       turnIndex: 0,
       activeTurnId: null,
       activeTurnSpokenText: '',
+      activeTurnRawText: '',
+      activeTurnEmittedCharEnd: 0,
+      activeTurnRoute: null,
       activeFastController: null,
       activeDeepControllers: new Map(), // turnId -> AbortController (up to 3 concurrent)
       deepPromises: new Set(),
@@ -946,6 +953,9 @@ export class CallSessionManager {
       } else if (chunk.fallbackFrom && (chunk.audioBase64 || chunk.pcm16Base64)) confirmed = chunk;
       session.lastBotSpokeAtMs = this.clock().getTime();
       session.recentPlayback = session.activeTurnSpokenText?.slice(-2500) || chunk.text || '';
+      if (session.activeTurnId === turnId && Number.isFinite(charEnd)) {
+        session.activeTurnEmittedCharEnd = Math.max(session.activeTurnEmittedCharEnd ?? 0, charEnd);
+      }
 
       const sample = !isAmendment && session.activeTurnId === turnId && session.visualTurn !== turnId
         ? session.voiceSample : null;
@@ -1045,10 +1055,13 @@ export class CallSessionManager {
       }
       if (!session.committedAmendmentIds?.has(amendment.amendmentId)) {
         session.committedAmendmentIds?.add(amendment.amendmentId);
+        const amendRoute = amendment.route ?? session.deepBrain;
         session.conversationHistory.push({
           role: 'assistant',
           turnId: amendTurnId,
           content: `[Deep Amendment]: ${cleanText}`,
+          ...(amendRoute?.provider && amendRoute?.model
+            ? { provider: amendRoute.provider, model: amendRoute.model } : {}),
         });
         session.fullTranscript.push({
           role: 'amendment',
@@ -1180,11 +1193,26 @@ export class CallSessionManager {
         outcome(deepResult.workerStatus || (unavailable ? 'failed' : 'done'));
         if (cleanAmendText && !session.committedAmendmentIds?.has(amendmentId)) {
           session.committedAmendmentIds?.add(amendmentId);
-          if (!unavailable) session.conversationHistory.push({
-            role: 'assistant',
-            sourceTurnId:turnId,
-            content: `[Deep Result]: ${cleanAmendText}`,
-          });
+          if (!unavailable) {
+            const deepRoute = deepResult.route ?? session.deepBrain;
+            session.conversationHistory.push({
+              role: 'assistant',
+              sourceTurnId: turnId,
+              content: `[Deep Result]: ${cleanAmendText}`,
+              ...(deepRoute?.provider && deepRoute?.model
+                ? { provider: deepRoute.provider, model: deepRoute.model } : {}),
+            });
+            (this.prewarmer?.hotBeliefState ?? this.servicesRef?.hotBeliefState)?.commitSystem2Lane?.(
+              session.botId,
+              {
+                turnId,
+                summary: cleanAmendText,
+                beliefs: cleanAmendText ? [{ key: 'system2_amendment', text: cleanAmendText }] : [],
+                lanesSummary: deepResult.lanesSummary,
+                tainted: Boolean(deepResult?.tainted),
+              },
+            );
+          }
           session.fullTranscript.push({
             role: 'amendment',
             turnId: `${turnId}:amendment`,
@@ -1317,11 +1345,14 @@ export class CallSessionManager {
     if (session.practiceTurns.has(effectiveTurnId) && session.practiceTurns.get(effectiveTurnId).key !== practiceKey) {
       return { callId, turnId:effectiveTurnId, ignored:true, reason:'practice_changed' };
     }
-    if (!isPartial && turnId) {
-      if (session.inFlightFinalTurns.has(effectiveTurnId)) {
+    if (!isPartial) {
+      if (turnId && session.inFlightFinalTurns.has(effectiveTurnId)) {
         return { callId, turnId: effectiveTurnId, ignored: true, reason: 'duplicate_final_in_flight' };
       }
-      session.inFlightFinalTurns.add(effectiveTurnId);
+    }
+    const inFlightToken = isPartial ? null : (turnId ? effectiveTurnId : `__final_${finalSeq}`);
+    if (!isPartial && inFlightToken) {
+      session.inFlightFinalTurns.add(inFlightToken);
     }
     if (isPartial) {
       if (session.inFlightFinalTurns.has(effectiveTurnId)) {
@@ -1347,7 +1378,7 @@ export class CallSessionManager {
     session.lastUserActivityMs = this.clock().getTime();
 
     const releaseInFlightFinal = () => {
-      if (!isPartial && turnId) session.inFlightFinalTurns.delete(effectiveTurnId);
+      if (!isPartial && inFlightToken) session.inFlightFinalTurns.delete(inFlightToken);
     };
 
     // Exclude typed shortcuts, manual endpoints, excerpts, visual turns and
@@ -1486,6 +1517,8 @@ export class CallSessionManager {
         turnId: effectiveTurnId,
         botId: session.botId,
         bot: session.bot ?? null,
+        routingPolicy: session.routingPolicy,
+        route: session.fastBrain,
         text: transcript,
         signal: session.abortController.signal,
       });
@@ -1526,6 +1559,22 @@ export class CallSessionManager {
         turnIndex:session.turnIndex, modelId:sttMeta.modelId, latencyMs:sttMeta.latencyMs });
       return { callId, turnId:finalTurnId, uiRequest:command.kind };
     }
+    const activeTurnIsParked = Boolean(
+      session.activeTurnId
+      && (session.activeTurnId === session.quietTurn
+        || (session.pendingReply?.turnId === session.activeTurnId && session.pendingReply?.parked)),
+    );
+    if (session.state === CALL_STATES.FAST_SPEAKING
+      && session.activeTurnId
+      && !activeTurnIsParked
+      && !session.bargeInCommittedTurns?.has(session.activeTurnId)) {
+      await this.handleControl({
+        callId,
+        action: 'barge_in',
+        turnId: session.activeTurnId,
+        spokenCharOffset: session.activeTurnEmittedCharEnd ?? 0,
+      }).catch(() => {});
+    }
     if (session.activeTurnId) session.ttsRouter.discardTurn?.(callId, session.activeTurnId);
     session.activeFastController?.abort();
     this._clearPlaybackSafetyTimer(session);
@@ -1535,6 +1584,9 @@ export class CallSessionManager {
     session.audioStarted = false;
     session.synthesisFinished = false;
     session.activeTurnSpokenText = '';
+    session.activeTurnRawText = '';
+    session.activeTurnEmittedCharEnd = 0;
+    session.activeTurnRoute = session.fastBrain ?? null;
     session.turnIndex += 1;
     const currentTurnIndex = session.turnIndex;
     session.activeTurnId = finalTurnId;
@@ -1645,6 +1697,8 @@ export class CallSessionManager {
       turnId: finalTurnId,
       botId: session.botId,
       bot: session.bot ?? null,
+      routingPolicy: session.routingPolicy,
+      route: session.fastBrain,
       finalText: transcript,
       signal: session.abortController.signal,
     }), 110, { bundle: this.prewarmer.getHotContext?.(callId, finalTurnId) ?? null, cacheHit: false, deltaFetched: false });
@@ -1687,6 +1741,9 @@ export class CallSessionManager {
       session.activeFastController?.abort();
       session.activeFastController = fastAc;
       session.activeTurnSpokenText = '';
+      session.activeTurnRawText = '';
+      session.activeTurnEmittedCharEnd = 0;
+      session.activeTurnRoute = session.fastBrain ?? null;
       if (!ephemeral) this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
       if (!session.held) this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
       if (!privateSpeech && permitted(session.lastBargeIn)) bargeInRecord = session.lastBargeIn;
@@ -1699,10 +1756,110 @@ export class CallSessionManager {
     let deepControl = null;
     let actionControl = null;
 
-    // Serialize clause TTS synthesis so clauses always play strictly in order without overlap
+    // Pipeline next-clause TTS synthesis ahead of ordered emission (OPT-5),
+    // while holding clause 1+ until clause 0 locks the active call voice.
     let ttsChain = Promise.resolve();
     let ttsError = null;
     let sawFinalClause = false;
+    let hasEmittedClause = false;
+    let resolveFirstClause = null;
+    const firstClauseGate = new Promise(resolve => { resolveFirstClause = resolve; });
+    const settleFirstClause = () => {
+      if (resolveFirstClause) {
+        const done = resolveFirstClause;
+        resolveFirstClause = null;
+        done();
+      }
+    };
+    const prefetchClause = (clause) => {
+      const buffer = [];
+      let done = false;
+      let err = null;
+      let wake = null;
+      let metaSettled = false;
+      let resolveMeta = null;
+      const metaPromise = new Promise(resolve => { resolveMeta = resolve; });
+      const settleMeta = (val) => {
+        if (!metaSettled) {
+          metaSettled = true;
+          resolveMeta(val);
+        }
+      };
+      const synthAc = new AbortController();
+      const notify = () => { if (wake) { const r = wake; wake = null; r(); } };
+      const startSynthesis = async () => {
+        await firstClauseGate;
+        const switchedToYandex = session.ttsConfig?.activeEngineId === 'yandex-speechkit-v3';
+        if (fastAc.signal.aborted || reply?.parked || ttsError || session.held || session.chatMode
+            || finalTurnId === session.quietTurn || !this._isCallActive(session)
+            || switchedToYandex
+            || (session.localTurns.has(finalTurnId) && !session.ttsRouter.localOnly)) {
+          done = true;
+          settleMeta({ skipped: true, switchedToYandex, epoch: session.voiceEpoch });
+          notify();
+          return;
+        }
+        let epoch = session.voiceEpoch;
+        try {
+          this._assertRunning(session.botId);
+          if (session.ttsBlocked) throw new ValidationError('Selected voice exceeds the available memory budget');
+          const clean = this.redactor?.scrubString?.(String(clause.text ?? '')) ?? clause.text;
+          const clauseLanguage = detectClauseLanguage(clean, session.language);
+          epoch = session.voiceEpoch;
+          const reqEngineId = session.ttsConfig.preferredEngineId;
+          const reqVoice = session.ttsConfig.preferredVoice;
+          const reqStyle = session.ttsConfig?.preferredStyle ?? undefined;
+          const reqSpeed = session.ttsConfig?.preferredSpeed ?? undefined;
+          settleMeta({ skipped: false, switchedToYandex: false, epoch, engineId: reqEngineId, voice: reqVoice });
+          const chunks = session.ttsRouter.synthesizeClause({
+            text: callSpeechText(clean, clauseLanguage, clause.clauseIndex, clause.isFinal),
+            engineId: reqEngineId,
+            ...(reqEngineId === OPENAI_SPEECH_ENGINE ? {
+              authorizeRealtime: () => this._realtimeAllowed(session, finalTurnId, epoch),
+            } : {}),
+            voice: reqVoice,
+            style: reqStyle,
+            speed: reqSpeed,
+            language: clauseLanguage,
+            callId: session.callId,
+            turnId: finalTurnId,
+            clauseIndex: clause.clauseIndex,
+            charStart: clause.charStart,
+            charEnd: clause.charEnd,
+            isFinal: clause.isFinal,
+            sttModelId: session.sttModelId,
+            signal: AbortSignal.any([fastAc.signal, session.playbackAbort.signal, synthAc.signal]),
+          });
+          for await (const chunk of chunks) {
+            if (session.voiceEpoch !== epoch) {
+              synthAc.abort();
+              break;
+            }
+            buffer.push(chunk);
+            notify();
+          }
+        } catch (e) {
+          if (session.voiceEpoch === epoch) err = e;
+        } finally {
+          settleMeta({ skipped: true, switchedToYandex: false, epoch });
+          done = true;
+          notify();
+        }
+      };
+      void startSynthesis();
+      return {
+        metaPromise,
+        async *[Symbol.asyncIterator]() {
+          while (true) {
+            while (buffer.length > 0) yield buffer.shift();
+            if (err) throw err;
+            if (done) return;
+            await new Promise(resolve => { wake = resolve; });
+          }
+        },
+      };
+    };
+
     // The reviewed excerpt is for this answer only. It cannot authorize tool
     // work, even if a model returns a control header embedded in the excerpt.
     const allowDeep = session.autoDeep && !ephemeral;
@@ -1742,41 +1899,78 @@ export class CallSessionManager {
       },
       onDelta: (delta, acc) => {
         if (!this._isCallActive(session) || fastAc.signal.aborted || reply?.parked) return;
-        session.activeTurnSpokenText = acc;
-        if (!ephemeral) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: acc });
+        session.activeTurnRawText = acc;
+        if (!hasEmittedClause) {
+          const strippedPreview = stripNonSpokenContent(acc).replace(/\s+/g, ' ').trim();
+          session.activeTurnSpokenText = strippedPreview;
+          if (!ephemeral) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: strippedPreview });
+        }
         this._emit('call.fast.delta', {
           callId, ...(ephemeral ? { visual:true } : {}),
           turnId: finalTurnId,
           delta,
         });
       },
-      onClause: (clause) => {
+      onClause: (clause, spokenText) => {
         if (reply?.parked) return;
         if (!fastAc.signal.aborted && clause.text?.trim()) sample?.clause();
+        hasEmittedClause = true;
+        if (typeof spokenText === 'string' && spokenText) {
+          session.activeTurnSpokenText = spokenText;
+          if (!ephemeral) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: spokenText });
+        }
         // Start independent work by the first playable clause. An interruption
         // after that point can stop the voice without cancelling the task.
-        startDeep(session.activeTurnSpokenText);
+        startDeep(session.activeTurnSpokenText || session.activeTurnRawText);
         if (clause.isFinal) sawFinalClause = true;
-        // Keep bargeInLedger aligned to exact chunked spoken text!
+        const canPipeline = clause.clauseIndex > 0 && session.ttsConfig?.activeEngineId !== 'yandex-speechkit-v3';
+        const prefetched = canPipeline ? prefetchClause(clause) : null;
         const prev = ttsChain;
         ttsChain = prev.then(async () => {
           if (fastAc.signal.aborted || reply?.parked || ttsError || !this._isCallActive(session)) return;
-          await this._speakClause(session, {
-            turnId: finalTurnId,
-            clauseIndex: clause.clauseIndex,
-            text: clause.text,
-            charStart: clause.charStart,
-            charEnd: clause.charEnd,
-            isFinal: clause.isFinal,
-            signal: fastAc.signal,
-          });
+          if (prefetched) {
+            const meta = await prefetched.metaPromise;
+            if (meta?.switchedToYandex) {
+              await this._speakClause(session, {
+                turnId: finalTurnId,
+                clauseIndex: clause.clauseIndex,
+                text: clause.text,
+                charStart: clause.charStart,
+                charEnd: clause.charEnd,
+                isFinal: clause.isFinal,
+                signal: fastAc.signal,
+              });
+            } else if (!meta?.skipped) {
+              await this._streamAudio(session, prefetched, {
+                turnId: finalTurnId,
+                clauseIndex: clause.clauseIndex,
+                charStart: clause.charStart,
+                charEnd: clause.charEnd,
+                signal: AbortSignal.any([fastAc.signal, session.playbackAbort.signal]),
+                epoch: meta.epoch,
+              });
+            }
+          } else {
+            await this._speakClause(session, {
+              turnId: finalTurnId,
+              clauseIndex: clause.clauseIndex,
+              text: clause.text,
+              charStart: clause.charStart,
+              charEnd: clause.charEnd,
+              isFinal: clause.isFinal,
+              signal: fastAc.signal,
+            });
+          }
         }).catch((err) => {
           if (!fastAc.signal.aborted && err?.name !== 'AbortError' && err?.code !== 'ABORTED') {
             ttsError = err;
           }
+        }).finally(() => {
+          if (clause.clauseIndex === 0) settleFirstClause();
         });
       },
     }).catch(() => ({ failed: true }));
+    settleFirstClause();
 
     if (!this._isCallActive(session)) {
       return { callId, turnId: finalTurnId, aborted: true, ended: true };
@@ -1873,8 +2067,13 @@ export class CallSessionManager {
     }
 
     // Commit truthful actual Fast Brain route & turn history (NEVER commit empty assistant replies or duplicate barge-in!)
-    if (!late && fastResult.route?.provider && fastResult.route?.model && fastResult.route.provider !== 'deterministic-fallback' && fastResult.route.provider !== 'free_only_unavailable' && fastResult.route.provider !== 'policy_unavailable') {
+    const hasRealFastRoute = Boolean(
+      fastResult.route?.provider && fastResult.route?.model
+      && !['deterministic-fallback', 'free_only_unavailable', 'policy_unavailable'].includes(fastResult.route.provider),
+    );
+    if (!late && hasRealFastRoute) {
       session.fastBrain = fastResult.route;
+      session.activeTurnRoute = fastResult.route;
     }
     const cleanSpoken = String(fastResult?.spokenText ?? '').trim();
     let answerRow;
@@ -1896,7 +2095,12 @@ export class CallSessionManager {
           if (index >= 0) rows.splice(index + 1, 0, entry);
         };
         if (!unavailable) {
-          append(session.conversationHistory, { role:'assistant', turnId:finalTurnId, content:safeAnswer });
+          append(session.conversationHistory, {
+            role: 'assistant',
+            turnId: finalTurnId,
+            content: safeAnswer,
+            ...(hasRealFastRoute ? { provider: fastResult.route.provider, model: fastResult.route.model } : {}),
+          });
           reply.answered = true;
           session.unansweredInChat.delete(reply.historyRow);
           session.unansweredInChat.delete(reply.transcriptRow);
@@ -2211,6 +2415,8 @@ export class CallSessionManager {
         inputTokens: Math.max(200, estimateTokensFromText(transcriptText)),
         outputTokens: 256,
         userPinned: false,
+        botHardCapDailyUsd: session.bot?.governance?.budgets?.maxUsdPerDay,
+        maxUsdPerRun: session.bot?.governance?.budgets?.maxUsdPerRun,
         botId: session.botId,
       });
       if (sumResv.allowed) {
@@ -2235,7 +2441,7 @@ export class CallSessionManager {
           }, 4500, '');
           const usd = cleaned
             ? estimateStepUsd(summaryRoute, usage.input || estimateTokensFromText(transcriptText),
-              usage.output || estimateTokensFromText(cleaned))
+              usage.output || estimateTokensFromText(cleaned), null, usage.cached)
             : 0;
           settleCashGuard(cashGuard, {
             reservationId: sumResv.reservationId,
@@ -2607,8 +2813,12 @@ export class CallSessionManager {
         interruptedAtMs: params.interruptedAtMs ?? this.clock().getTime(),
       });
 
+      const interruptedRoute = session.activeTurnRoute ?? session.fastBrain ?? null;
       session.activeTurnId = null;
       session.activeTurnSpokenText = '';
+      session.activeTurnRawText = '';
+      session.activeTurnEmittedCharEnd = 0;
+      session.activeTurnRoute = null;
       session.lastBargeIn = record;
       session.lastBotPlaybackEndedAtMs = this.clock().getTime();
       session.bargeInCommittedTurns?.add(targetTurnId);
@@ -2645,7 +2855,14 @@ export class CallSessionManager {
         }
       }
       if (!replacedInHistory) {
-        session.conversationHistory.push({ role: 'assistant', turnId: targetTurnId, content: record.historyBlock, interrupted: true });
+        session.conversationHistory.push({
+          role: 'assistant',
+          turnId: targetTurnId,
+          content: record.historyBlock,
+          interrupted: true,
+          ...(interruptedRoute?.provider && interruptedRoute?.model
+            ? { provider: interruptedRoute.provider, model: interruptedRoute.model } : {}),
+        });
       }
       session.lastUserActivityMs = this.clock().getTime();
 
@@ -2931,6 +3148,13 @@ export class CallSessionManager {
       for (const k of [...session.ttsRouter._yandexCoalescers.keys()]) {
         if (k === callId || k.startsWith(`${callId}:`)) session.ttsRouter._yandexCoalescers.delete(k);
       }
+    }
+    if (session.ttsRouter && session.ttsRouter !== this.ttsRouter) {
+      session.ttsRouter._cloudRequests?.abort(new Error('Call ended'));
+      session.ttsRouter._cloudRequests = null;
+      session.ttsRouter._yandexCoalescers?.clear?.();
+      session.ttsRouter._callStickyFallback?.clear?.();
+      session.ttsRouter.restorePreferredEngine?.();
     }
 
     const anyActive = [...this._sessions.values()].some(s => s.state !== CALL_STATES.ENDED);

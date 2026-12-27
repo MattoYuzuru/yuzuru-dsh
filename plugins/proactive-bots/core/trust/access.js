@@ -85,7 +85,7 @@ export function validateScopePatch(services, bot, input, host) {
     const cu = input.computerUse;
     onlyKeys(cu, ['enabled', 'allowedBundleIds']);
     const enabled = choice(cu.enabled, [true, false]);
-    const allowedBundleIds = list(cu.allowedBundleIds, b => eligibleBundle(b, bot.capabilities?.computerUse?.deniedBundleIds));
+    const allowedBundleIds = list(cu.allowedBundleIds, b => eligibleBundle(b, bot.capabilities?.computerUse?.deniedBundleIds, host?.computer?.platform));
     if (enabled && !allowedBundleIds.length) reject();
     patch.computerUse = { enabled, allowedBundleIds };
   }
@@ -164,7 +164,7 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   const commands = caps.shell.commandAllowlist.filter(v => caps.shell.mode === 'read_only'
     ? READ_COMMANDS.includes(v) : /^[a-z0-9][a-z0-9+_.-]{0,79}$/i.test(v));
   const shell = caps.shell.enabled && (caps.shell.mode === 'unrestricted' || commands.length > 0);
-  const allowedApps = hasApp ? caps.computerUse.allowedBundleIds.filter(b => eligibleBundle(b, bot.capabilities?.computerUse?.deniedBundleIds)) : [];
+  const allowedApps = hasApp ? caps.computerUse.allowedBundleIds.filter(b => eligibleBundle(b, bot.capabilities?.computerUse?.deniedBundleIds, host?.computer?.platform)) : [];
   const lms = host.lms.enabled && host.lms.domain && local && (!caps.browser.allowedDomains.length || caps.browser.allowedDomains.includes(host.lms.domain));
   const alert = [];
   if (paused) alert.push('paused');
@@ -177,7 +177,9 @@ export function effectiveAccess(services, bot, host, sites, cloudPages) {
   if (local && host.browser.cooldownSeconds && !host.browser.localConfigured) alert.push('browser_cooling');
   if (cloud && !host.browser.cloudConfigured) alert.push('cloud_missing');
   if (cloud && !caps.browser.allowedDomains.length) alert.push('cloud_domains_missing');
-  if (caps.computerUse.enabled && !hasApp) alert.push('mac_helper_missing');
+  if (caps.computerUse.enabled && !hasApp) {
+    alert.push((host.computer?.platform ?? process.platform) === 'darwin' ? 'mac_helper_missing' : 'helper_missing');
+  }
   if (hasApp && !allowedApps.length) alert.push('apps_missing');
   if (hasApp && host.computer.accessibility === false) alert.push('accessibility_missing');
   const helper = host.lms.helper && !host.lms.persistent && (bot.role === 'chief_meta' || bot.id === 'bot_prime');

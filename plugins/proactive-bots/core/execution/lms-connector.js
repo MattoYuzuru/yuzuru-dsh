@@ -153,11 +153,13 @@ export class LmsConnector {
 
   /** Apply updated `integrations.lms` settings at runtime (from Dots Settings UI). */
   configure({ enabled, domain, label, loginUrl, scriptPath, storageStatePath, cdpUrl, pythonBin } = {}) {
+    const prevDomain = this.domain;
     if (enabled !== undefined) this.enabled = enabled === true;
     if (domain !== undefined) this.domain = validateDomainField(domain, 'integrations.lms.domain', { allowEmpty: true });
     if (label !== undefined) this.label = String(label ?? '').trim().slice(0, 100);
     if (loginUrl !== undefined || domain !== undefined) {
-      const nextLogin = loginUrl !== undefined ? loginUrl : this.loginUrl;
+      const domainChanged = domain !== undefined && this.domain !== prevDomain;
+      const nextLogin = loginUrl !== undefined ? loginUrl : (domainChanged ? '' : this.loginUrl);
       this.loginUrl = nextLogin
         ? validateUrlField(nextLogin, 'integrations.lms.loginUrl')
         : (this.domain ? `https://${this.domain}/` : '');

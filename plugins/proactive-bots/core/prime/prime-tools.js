@@ -397,6 +397,10 @@ export function createPrimeToolHandlers(services) {
       });
 
       const savedManifest = await repository.saveBot(manifest);
+      dendrem?.registerBotAccessProfile?.(savedManifest.id, savedManifest.memoryScope);
+      if (savedManifest.memoryScope?.crossBotReadGrants?.length) {
+        crossBotMemory?.syncBotGrants?.(savedManifest);
+      }
       const soul = validateBotSoul({
         ...(args.soul ?? {}),
         botId: savedManifest.id,
@@ -686,6 +690,10 @@ export function createPrimeToolHandlers(services) {
       }
 
       const saved = await repository.saveBot(nextManifest, { expectedRevision: args.expectedRevision });
+      dendrem?.registerBotAccessProfile?.(saved.id, saved.memoryScope);
+      if (patch.memoryScope) {
+        crossBotMemory?.syncBotGrants?.(saved);
+      }
       let savedSoul = null;
       if (patch.soul) {
         const curSoul = await repository.getSoul(existing.id);
@@ -751,6 +759,7 @@ export function createPrimeToolHandlers(services) {
       });
 
       const saved = await repository.saveBot(clonedManifest);
+      dendrem?.registerBotAccessProfile?.(saved.id, saved.memoryScope);
       const srcSoul = await repository.getSoul(source.id);
       const clonedSoul = await repository.saveSoul({
         ...(srcSoul ?? { identity: saved.description }),
@@ -1054,9 +1063,11 @@ export function createPrimeToolHandlers(services) {
       const triggers = await repository.getTriggers(bot.id);
       const trigger = args.triggerId ? triggers.find(t => t.id === args.triggerId) ?? null : (triggers[0] ?? null);
       const rawAtts = Array.isArray(args.attachments) ? args.attachments : [];
-      const trustedAtts = typeof services.resolveTrustedAttachments === 'function'
-        ? services.resolveTrustedAttachments(rawAtts, { botId: bot.id, strictOwnership: true })
-        : [];
+      const trustedAtts = typeof services.resolveTrustedAttachmentsAsync === 'function'
+        ? await services.resolveTrustedAttachmentsAsync(rawAtts, { botId: bot.id, strictOwnership: true })
+        : (typeof services.resolveTrustedAttachments === 'function'
+            ? services.resolveTrustedAttachments(rawAtts, { botId: bot.id, strictOwnership: true })
+            : []);
       const promptOverride = normalizeChatPrompt(args, trustedAtts);
       return await botRunner.executeTick({
         bot, signal,

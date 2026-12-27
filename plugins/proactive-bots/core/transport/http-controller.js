@@ -92,6 +92,18 @@ function storedAttachmentName(dir, id) {
   return fs.readdirSync(dir).find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
 }
 
+async function storedAttachmentNameAsync(dir, id) {
+  const name = `${id}_data`;
+  try {
+    await fs.promises.lstat(path.join(dir, name));
+    return name;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const entries = await fs.promises.readdir(dir);
+  return entries.find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+}
+
 /**
  * Trusted server-side attachment resolver (`C1`, `H5`, `L2`).
  * NEVER trusts caller-supplied `localPath`, `mediaType`, `mimeType`, or `dshRef`!
@@ -199,6 +211,116 @@ export function resolveTrustedAttachments(rawAttachments = [], {
     } catch (err) {
       if (err instanceof PolicyDeniedError) throw err;
       // Fail closed: skip any missing, corrupt, symlinked, or escaped attachment
+    }
+  }
+  return out;
+}
+
+/**
+ * Non-blocking async variant of `resolveTrustedAttachments` (`OPT-2`) using `fs.promises`.
+ * Identical validation, symlink rejection, containment, per-bot ownership, and magic-byte rules.
+ */
+export async function resolveTrustedAttachmentsAsync(rawAttachments = [], {
+  attachmentsDir,
+  botId = null,
+  allowMockAttachments = false,
+  strictOwnership = false,
+} = {}) {
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return [];
+  const out = [];
+  let dirReal = null;
+  if (attachmentsDir) {
+    try { dirReal = await fs.promises.realpath(attachmentsDir); } catch { dirReal = null; }
+  }
+
+  for (const item of rawAttachments.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id ?? '').trim();
+    if (!SERVER_ATTACHMENT_ID_RE.test(id)) {
+      if (allowMockAttachments && !item.localPath && !item.dshRef) {
+        const mediaType = String(item.mediaType ?? item.mimeType ?? 'application/octet-stream').slice(0, 120);
+        out.push({
+          id: null,
+          botId: botId ?? null,
+          kind: mediaType.toLowerCase().startsWith('image/') ? 'image' : 'file',
+          name: String(item.name || 'attachment').slice(0, 200),
+          mediaType,
+          mimeType: mediaType,
+          sizeBytes: Number(item.sizeBytes) || 0,
+        });
+      }
+      continue;
+    }
+
+    if (!dirReal) continue;
+    try {
+      const metaPath = path.join(attachmentsDir, `${id}.meta.json`);
+      const metaStat = await fs.promises.lstat(metaPath);
+      if (metaStat.isSymbolicLink() || !metaStat.isFile()) continue;
+      const metaReal = await fs.promises.realpath(metaPath);
+      if (!metaReal.startsWith(dirReal + path.sep)) continue;
+
+      const fileEntry = await storedAttachmentNameAsync(attachmentsDir, id);
+      if (!fileEntry) continue;
+      const targetPath = path.join(attachmentsDir, fileEntry);
+      const targetStat = await fs.promises.lstat(targetPath);
+      if (targetStat.isSymbolicLink() || !targetStat.isFile()) continue;
+      const targetReal = await fs.promises.realpath(targetPath);
+      if (!targetReal.startsWith(dirReal + path.sep)) continue;
+
+      const meta = JSON.parse(await fs.promises.readFile(metaReal, 'utf8'));
+
+      if (!botId || !meta?.botId || meta.botId !== botId) {
+        if (botId && meta?.botId && meta.botId !== botId) {
+          throw new PolicyDeniedError(`Foreign attachment ID "${id}" denied for bot "${botId}"`);
+        }
+        continue;
+      }
+
+      if (meta.id !== id) continue;
+      const declaredMime = String(meta?.mediaType ?? meta?.mimeType ?? 'application/octet-stream').toLowerCase().slice(0, 120);
+      const fileBytes = (declaredMime.startsWith('image/') && targetStat.size <= INLINE_PREVIEW_MAX_BYTES)
+        ? await fs.promises.readFile(targetReal)
+        : null;
+      let sniffedMime = null;
+      if (declaredMime.startsWith('image/')) {
+        if (fileBytes) {
+          sniffedMime = sniffRasterImageMime(fileBytes);
+        } else {
+          const fh = await fs.promises.open(targetReal, 'r');
+          try {
+            const head = Buffer.alloc(16);
+            const { bytesRead } = await fh.read(head, 0, 16, 0);
+            sniffedMime = sniffRasterImageMime(head.subarray(0, bytesRead));
+          } finally {
+            await fh.close();
+          }
+        }
+      }
+      const effectiveMime = (declaredMime.startsWith('image/') && (!sniffedMime || sniffedMime !== declaredMime))
+        ? 'application/octet-stream'
+        : declaredMime;
+      const isVerifiedRaster = Boolean(sniffedMime && SAFE_INLINE_IMAGE_MIMES.has(effectiveMime));
+      const previewDataUrl = isVerifiedRaster
+        ? (fileBytes
+            ? `data:${effectiveMime};base64,${fileBytes.toString('base64')}`
+            : `/api/proactive-bots/attachments?id=${encodeURIComponent(id)}&botId=${encodeURIComponent(botId)}`)
+        : null;
+
+      out.push({
+        id,
+        botId: meta.botId,
+        kind: isVerifiedRaster ? 'image' : 'file',
+        name: String(meta?.name ?? fileEntry.slice(id.length + 1) ?? 'attachment').slice(0, 200),
+        mediaType: effectiveMime,
+        mimeType: effectiveMime,
+        sizeBytes: Number(targetStat.size) || Number(meta?.sizeBytes) || 0,
+        localPath: targetReal,
+        previewDataUrl,
+        dshRef: meta?.dshRef ?? null,
+      });
+    } catch (err) {
+      if (err instanceof PolicyDeniedError) throw err;
     }
   }
   return out;
@@ -436,10 +558,10 @@ export class ProactiveBotsHttpController {
               : await resolvePrimaryCompanionBot(this.services.repository).catch(() => null));
         if (!bot) throw new ValidationError(`Bot not found: ${body.botId ?? body.slug ?? 'primary'}`);
 
-        const trustedAttachments = resolveTrustedAttachments(
+        const trustedAttachments = await resolveTrustedAttachmentsAsync(
           Array.isArray(body.attachments) ? body.attachments : [],
           {
-            attachmentsDir: this._getAttachmentsDir(),
+            attachmentsDir: await this._getAttachmentsDirAsync(),
             botId: bot.id,
             allowMockAttachments: Boolean(this.services.allowMockAttachments),
             strictOwnership: true,
@@ -625,6 +747,7 @@ export class ProactiveBotsHttpController {
       const manifest = await this.services.repository.saveBot(bundle.manifest);
       const soul = await this.services.repository.saveSoul(bundle.soul);
       const triggers = await this.services.repository.saveTriggers(manifest.id, bundle.triggers);
+      this.services.dendrem?.registerBotAccessProfile?.(manifest.id, manifest.memoryScope);
       this.services.eventBus?.publish?.('bot/created', { bot: manifest });
       return jsonOk({ manifest, soul, triggers }, 201);
     } catch (error) {
@@ -672,6 +795,7 @@ export class ProactiveBotsHttpController {
             const bot = await applyApprovedGrant(this.services, decided, pendingOp,
               current => grantOwnMemory(this.services, current, decided));
             if (bot?.ownMemoryGrant !== decided.id) throw new ConflictError('ACCESS_CHANGED');
+            this.services.dendrem?.registerBotAccessProfile?.(bot.id, bot.memoryScope);
             this.services.eventBus?.publish?.('bot/updated', { bot });
             const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
             return jsonOk({ approval, applied: true, bot });
@@ -719,6 +843,10 @@ export class ProactiveBotsHttpController {
                 status: 404,
               });
             }
+            if (pendingOp.memoryScopePatch) {
+              this.services.crossBotMemory?.syncBotGrants?.(updatedBot);
+            }
+            this.services.dendrem?.registerBotAccessProfile?.(updatedBot.id, updatedBot.memoryScope);
             this.services.eventBus?.publish?.('bot/updated', { bot: updatedBot });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
               await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true, outcome: 'capabilities_applied' }).catch(() => {});
@@ -737,6 +865,19 @@ export class ProactiveBotsHttpController {
             }
             if (!pendingOp.retainLifeGraphFacts && typeof this.services.sqliteStore?.clearBotMemory === 'function') {
               this.services.sqliteStore.clearBotMemory(pendingOp.botId);
+            } else if (this.services.memoryIngestor?.clearMemory) {
+              await this.services.memoryIngestor.clearMemory({
+                botId: pendingOp.botId,
+                clearAll: true,
+                includeLifeGraph: false,
+                reason: 'bot_deleted',
+              }).catch(() => {});
+            }
+            this.services.hotBeliefState?.clear?.(pendingOp.botId);
+            this.services.dendrem?._botPolicies?.delete?.(pendingOp.botId);
+            const remainingBots = await this.services.repository.listBots({ includeArchived: false }).catch(() => []);
+            if (remainingBots.length === 0) {
+              await this.services.features?.dive?.reset?.().catch(() => {});
             }
             this.services.eventBus?.publish?.('bot/archived', { botId: pendingOp.botId, deleted: true });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
@@ -753,11 +894,35 @@ export class ProactiveBotsHttpController {
                 crossBotReadGrants: [...new Set([...(bot.memoryScope?.crossBotReadGrants ?? []), ...(pendingOp.grantBotIds ?? [])])],
               },
             }));
+            this.services.crossBotMemory?.syncBotGrants?.(updatedBot);
+            this.services.dendrem?.registerBotAccessProfile?.(updatedBot.id, updatedBot.memoryScope);
             this.services.eventBus?.publish?.('bot/updated', { bot: updatedBot });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
               await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true, outcome: 'cross_bot_grant_applied' }).catch(() => {});
             }
             return jsonOk({ approval: decided, applied: true, bot: updatedBot });
+          }
+
+          if (pendingOp.kind === 'dive_autonomous') {
+            const res = await this.services.features?.dive?.handle?.({
+              method: 'POST',
+              body: {
+                action: 'autonomous.confirm',
+                botId: decided.botId,
+                id: pendingOp.runId,
+                stepId: pendingOp.stepId,
+                approvalId: decided.id,
+                decision: 'approve',
+                ...(typeof body.stepUpToken === 'string' ? { stepUpToken: body.stepUpToken } : {}),
+              },
+            });
+            const approval = typeof this.services.policyGate.recordApplicationOutcome === 'function'
+              ? await this.services.policyGate.recordApplicationOutcome(decided.id, {
+                  applied: true,
+                  outcome: 'dive_autonomous_confirmed',
+                })
+              : decided;
+            return jsonOk({ approval, applied: true, autonomous: res?.autonomous ?? null });
           }
         } catch (applyErr) {
           if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
@@ -769,6 +934,18 @@ export class ProactiveBotsHttpController {
           }
           throw applyErr;
         }
+      } else if (decided?.status === 'rejected' && pendingOp?.kind === 'dive_autonomous') {
+        await this.services.features?.dive?.handle?.({
+          method: 'POST',
+          body: {
+            action: 'autonomous.confirm',
+            botId: decided.botId,
+            id: pendingOp.runId,
+            stepId: pendingOp.stepId,
+            approvalId: decided.id,
+            decision: 'reject',
+          },
+        }).catch(() => {});
       }
       return jsonOk({ approval: decided });
     } catch (error) {
@@ -1010,12 +1187,19 @@ export class ProactiveBotsHttpController {
             })
           : null;
         let graphCleared = Boolean(!targetBotId && ingestRes?.clearedLifeGraph);
-        if (targetBotId && typeof this.services.dendrem?.clearBotGraph === 'function') {
-          await this.services.dendrem.clearBotGraph(targetBotId);
-          graphCleared = true;
-        } else if (!targetBotId && !graphCleared && typeof this.services.dendrem?.clearAll === 'function') {
-          await this.services.dendrem.clearAll();
-          graphCleared = true;
+        if (targetBotId) {
+          if (typeof this.services.dendrem?.clearBotGraph === 'function') {
+            await this.services.dendrem.clearBotGraph(targetBotId);
+            graphCleared = true;
+          }
+          this.services.hotBeliefState?.clear?.(targetBotId);
+        } else {
+          if (typeof this.services.dendrem?.clearAll === 'function') {
+            await this.services.dendrem.clearAll();
+            graphCleared = true;
+          }
+          await this.services.features?.dive?.reset?.().catch(() => {});
+          this.services.hotBeliefState?.clearAll?.();
         }
         this.services.eventBus?.publish?.('memory/updated', { botId: targetBotId, clearedAll: true });
         return jsonOk({
@@ -1539,6 +1723,7 @@ export class ProactiveBotsHttpController {
           settings: created.settings ?? null,
         });
         if (created.manifest) {
+          this.services.dendrem?.registerBotAccessProfile?.(created.manifest.id, created.manifest.memoryScope);
           this.services.eventBus?.publish?.('bot/created', { bot: created.manifest });
         }
         if (created.welcomeMessage) {
@@ -1554,15 +1739,16 @@ export class ProactiveBotsHttpController {
         await this.services.botRunner?.drain?.();
         await this.services.laneManager?.cancelAll?.().catch?.(() => {});
         await this.services.callManager?.endAllCalls?.('onboarding_reset').catch?.(() => {});
+        this.services.hotBeliefState?.clearAll?.();
         try {
-          const dir = this._getAttachmentsDir();
-          const dirReal = fs.realpathSync(dir);
-          for (const entry of fs.readdirSync(dir)) {
+          const dir = await this._getAttachmentsDirAsync();
+          const dirReal = await fs.promises.realpath(dir);
+          for (const entry of await fs.promises.readdir(dir)) {
             const p = path.join(dir, entry);
             try {
-              const st = fs.lstatSync(p);
-              if (!st.isSymbolicLink() && st.isFile() && fs.realpathSync(p).startsWith(dirReal + path.sep)) {
-                fs.unlinkSync(p);
+              const st = await fs.promises.lstat(p);
+              if (!st.isSymbolicLink() && st.isFile() && (await fs.promises.realpath(p)).startsWith(dirReal + path.sep)) {
+                await fs.promises.unlink(p);
               }
             } catch {}
           }
@@ -1604,6 +1790,13 @@ export class ProactiveBotsHttpController {
     return dir;
   }
 
+  async _getAttachmentsDirAsync() {
+    const base = this.services.dataDir || path.join(os.homedir(), '.dsh', 'proactive-bots');
+    const dir = path.join(base, 'attachments');
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
   async handleAttachments(request) {
     try {
       const url = new URL(request.url, 'http://dsh.internal');
@@ -1613,18 +1806,18 @@ export class ProactiveBotsHttpController {
         if (!SERVER_ATTACHMENT_ID_RE.test(id)) {
           throw new ValidationError('Valid server-issued attachment id (att_*) is required');
         }
-        const dir = this._getAttachmentsDir();
-        const dirReal = fs.realpathSync(dir);
-        const match = storedAttachmentName(dir, id);
+        const dir = await this._getAttachmentsDirAsync();
+        const dirReal = await fs.promises.realpath(dir);
+        const match = await storedAttachmentNameAsync(dir, id);
         if (!match) {
           throw new ProactiveBotsError('Attachment not found', { code: 'proactive_bots/not_found', status: 404 });
         }
         const fullPath = path.join(dir, match);
-        const stat = fs.lstatSync(fullPath);
+        const stat = await fs.promises.lstat(fullPath);
         if (stat.isSymbolicLink() || !stat.isFile()) {
           throw new ValidationError('Invalid attachment file');
         }
-        const resolved = fs.realpathSync(fullPath);
+        const resolved = await fs.promises.realpath(fullPath);
         if (!resolved.startsWith(dirReal + path.sep)) {
           throw new ValidationError('Invalid attachment path');
         }
@@ -1634,9 +1827,9 @@ export class ProactiveBotsHttpController {
         // Require an exact owner and id even when the underlying bytes look valid.
         let meta;
         try {
-          const metaStat = fs.lstatSync(metaPath);
+          const metaStat = await fs.promises.lstat(metaPath);
           if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
-            meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+            meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8'));
           }
         } catch { /* Missing or unreadable metadata gives no access. */ }
         if (meta?.id !== id || !queryBotId || meta.botId !== queryBotId) {
@@ -1646,7 +1839,7 @@ export class ProactiveBotsHttpController {
         }
         if (meta.mediaType || meta.mimeType) mediaType = String(meta.mediaType ?? meta.mimeType).toLowerCase();
         if (meta.name) downloadName = sanitizeDownloadFilename(meta.name);
-        const bytes = fs.readFileSync(resolved);
+        const bytes = await fs.promises.readFile(resolved);
         // H5: Verify raster magic bytes match declared image/* MIME — NEVER serve spoofed bytes inline!
         const sniffedMime = sniffRasterImageMime(bytes);
         const isSafeInline = Boolean(
@@ -1706,7 +1899,7 @@ export class ProactiveBotsHttpController {
       const id = createPrefixedId('att');
       const isImage = isVerifiedRaster;
       const kind = isImage ? 'image' : 'file';
-      const dir = this._getAttachmentsDir();
+      const dir = await this._getAttachmentsDirAsync();
       // DSH accepts a single {data,mediaType,name} object, never positional bytes.
       // Let the host fully decode and normalize photos before publishing a chat reference.
       let dshRef = null;
@@ -1728,15 +1921,15 @@ export class ProactiveBotsHttpController {
       const targetPath = path.join(dir, `${id}_data`);
       const metaPath = path.join(dir, `${id}.meta.json`);
       const metaTmp = `${metaPath}.${process.pid}.tmp`;
-      fs.writeFileSync(targetPath, buffer, { mode: 0o600, flag: 'wx' });
+      await fs.promises.writeFile(targetPath, buffer, { mode: 0o600, flag: 'wx' });
       try {
-        fs.writeFileSync(metaTmp, JSON.stringify({
+        await fs.promises.writeFile(metaTmp, JSON.stringify({
           id, botId: ownerBotId, kind, name: rawName.slice(0, 200), mediaType,
           mimeType: mediaType, sizeBytes: buffer.length, dshRef,
         }), { mode: 0o600, flag: 'wx' });
-        fs.renameSync(metaTmp, metaPath);
+        await fs.promises.rename(metaTmp, metaPath);
       } catch (error) {
-        for (const file of [targetPath, metaTmp]) { try { fs.unlinkSync(file); } catch {} }
+        for (const file of [targetPath, metaTmp]) { try { await fs.promises.unlink(file); } catch {} }
         throw error;
       }
 
@@ -1782,10 +1975,10 @@ export class ProactiveBotsHttpController {
           originalPrompt: String(body.originalPrompt ?? body.objective ?? ''),
           ackText: body.ackText ?? '',
           lanes: Array.isArray(body.lanes) ? body.lanes : [],
-          attachments: resolveTrustedAttachments(
+          attachments: await resolveTrustedAttachmentsAsync(
             Array.isArray(body.attachments) ? body.attachments : [],
             {
-              attachmentsDir: this._getAttachmentsDir(),
+              attachmentsDir: await this._getAttachmentsDirAsync(),
               botId: bot.id,
               allowMockAttachments: Boolean(this.services.allowMockAttachments),
               strictOwnership: true,
@@ -1802,10 +1995,10 @@ export class ProactiveBotsHttpController {
           groupId: body.groupId ?? null,
           laneId: body.laneId ?? null,
           instruction: body.instruction ?? body.text ?? '',
-          attachments: resolveTrustedAttachments(
+          attachments: await resolveTrustedAttachmentsAsync(
             Array.isArray(body.attachments) ? body.attachments : [],
             {
-              attachmentsDir: this._getAttachmentsDir(),
+              attachmentsDir: await this._getAttachmentsDirAsync(),
               botId: steerBotId,
               allowMockAttachments: Boolean(this.services.allowMockAttachments),
               strictOwnership: true,

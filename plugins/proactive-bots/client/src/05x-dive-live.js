@@ -8,13 +8,24 @@
       const owns = s => current.current === s && store.state.call.callId === s.id;
       const control = async (id, action, body) => {
         try {
-          if (store.state.call.callId === id) return await store.sendCallControl(action, body);
+          if (store.state.call.callId === id) {
+            const res = await store.sendCallControl(action, body);
+            if (!res && action === 'window_start' && store._lastCallControlError?.action === 'window_start' && store._lastCallControlError?.callId === id) {
+              const err = store._lastCallControlError;
+              return { ok: false, status: err.status, code: err.code, error: err.message };
+            }
+            return res;
+          }
           // sendCallControl reads the *current* id. A late cleanup must never
           // target the replacement call.
           if (action === 'window_stop') return await store.api(API.CALL_CONTROL, {
             method:'POST', body:{ callId:id, action },
           });
-        } catch {}
+        } catch (err) {
+          if (action === 'window_start') {
+            return { ok: false, status: err?.status ?? null, code: err?.code ?? null, error: err?.message ?? '' };
+          }
+        }
         return null;
       };
       const update = (s, changes) => {
@@ -97,6 +108,22 @@
           }
           return;
         }
+        if (!result?.ok || result.visual === undefined) {
+          if (!s.reason && !s.stopping) {
+            const raw = String(result?.reason || result?.code || result?.error || '');
+            const reason = result?.reason && ['private', 'display', 'changed', 'hidden', 'limit', 'timeout', 'cancelled', 'paused', 'route', 'capture', 'budget', 'empty', 'denied', 'conflict', 'unsupported'].includes(result.reason)
+              ? result.reason
+              : (raw === 'dive_denied' || result?.status === 403) ? 'denied'
+              : (raw === 'dive_changed' || raw === 'source_busy' || result?.status === 409) ? 'conflict'
+              : raw === 'dive_route' ? 'route'
+              : (raw === 'dive_mac' || raw === 'dive_platform') ? 'unsupported'
+              : raw === 'dive_budget' ? 'budget'
+              : (raw === 'dive_start' || raw === 'capture') ? 'capture'
+              : 'offline';
+            end(s, reason);
+          }
+          return;
+        }
         apply(s, result);
       };
       useEffect(() => {
@@ -144,23 +171,33 @@
         case 'offline': return tr('Connection lost. Try again.', 'Связь прервалась. Попробуйте ещё раз.');
         case 'budget': return tr('The usage limit was reached.', 'Достигнут лимит расходов.');
         case 'empty': return tr('No readable controls found.', 'Не нашёл доступных для чтения элементов.');
+        case 'denied': return tr('Window sharing permission was denied.', 'Доступ к показу окна запрещён.');
+        case 'conflict': return tr('Another DeepDive session is already active.', 'Другой сеанс DeepDive уже активен.');
+        case 'unsupported': return tr('Live window sharing is unavailable. Check capture permissions and helper support.',
+          'Показ окна недоступен. Проверьте права захвата экрана и поддержку модуля.');
         default: return '';
       }
     }
 
     function DotsDiveLiveStatus({ live, t, compact = false }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const platform = live?.view?.platform || (typeof navigator !== 'undefined' && navigator?.platform) || '';
+      const nonMac = /^(win|linux|x11)/i.test(String(platform));
+      const l = (key, en, ru) => {
+        const v = typeof t === 'function' ? t(key) : null;
+        return (v && v !== key) ? v : tr(en, ru);
+      };
       const { phase, count, reason, mode, route } = live.view;
       const ended = phase === 'ended';
       const waiting = phase === 'stopping';
-      const label = ended ? tr('Window sharing ended', 'Показ окна завершён')
-        : phase === 'picking' ? tr('Choose one window on your Mac', 'Выберите одно окно на Mac')
-        : phase === 'unconfirmed' ? tr('Stop not confirmed. Retry or end the call.', 'Остановка не подтверждена. Повторите или завершите звонок.')
-        : waiting ? tr('Stopping sharing…', 'Останавливаю показ…')
-        : phase === 'reading' ? tr('Reading window…', 'Читаю окно…') : tr('Sharing one window', 'Показ одного окна');
+      const label = ended ? l('diveLive.ended', 'Window sharing ended', 'Показ окна завершён')
+        : phase === 'picking' ? l('diveLive.picking', nonMac ? 'Choose one window on this device' : 'Choose one window on your Mac', nonMac ? 'Выберите одно окно на этом устройстве' : 'Выберите одно окно на Mac')
+        : phase === 'unconfirmed' ? l('diveLive.unconfirmed', 'Stop not confirmed. Retry or end the call.', 'Остановка не подтверждена. Повторите или завершите звонок.')
+        : waiting ? l('diveLive.stopping', 'Stopping sharing…', 'Останавливаю показ…')
+        : phase === 'reading' ? l('diveLive.reading', 'Reading window…', 'Читаю окно…') : l('diveLive.sharing', 'Sharing one window', 'Показ одного окна');
       const detail = ended ? diveLiveReason(t, reason)
         : phase === 'ready' || phase === 'reading' ? [
-          mode === 'guide' ? tr('Guide', 'Подсказки') : mode === 'local' ? tr('On Mac', 'На Mac') : tr('Cloud', 'Облако'),
+          mode === 'guide' ? l('diveLive.guide', 'Guide', 'Подсказки') : mode === 'local' ? l('diveLive.local', nonMac ? 'On device' : 'On Mac', nonMac ? 'Локально' : 'На Mac') : l('diveLive.cloud', 'Cloud', 'Облако'),
           compact ? '' : route, count + '/60',
         ].filter(Boolean).join(' · ') : '';
       return h('div', { className:'dots-banner', style:{
@@ -177,6 +214,10 @@
 
     function DotsDiveLiveSetup({ store, call, bot, t, voiceLabel, onStart, busy }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const l = (key, en, ru) => {
+        const v = typeof t === 'function' ? t(key) : null;
+        return (v && v !== key) ? v : tr(en, ru);
+      };
       const [options, setOptions] = useState(null);
       const [mode, setMode] = useState('guide');
       const [filters, setFilters] = useState('');
@@ -207,10 +248,11 @@
         h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:() => setAttempt(n => n + 1) },
           tr('Retry', 'Повторить')));
       if (!options.supported) return h('div', { className:'dots-hint', role:'status' },
-        tr('Live window sharing is unavailable. It requires macOS 15.2 or newer.',
-          'Показ окна недоступен. Нужна macOS 15.2 или новее.'));
+        tr('Live window sharing is unavailable. Check capture permissions and helper support.',
+          'Показ окна недоступен. Проверьте права захвата экрана и поддержку модуля.'));
       const exclusions = filters.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
       const invalid = exclusions.length > 16 || exclusions.some(s => s.length > 60 || /[\p{Cc}\p{Cf}]/u.test(s));
+      const nonMac = /^(win|linux|x11)/i.test(String(options?.platform || (typeof navigator !== 'undefined' && navigator?.platform) || ''));
       const remote = mode === 'cloud';
       const allowCloudVoice = mode === 'guide' && options.localSpeech === false;
       const route = mode === 'guide' ? '' : remote ? options.cloudRoute : options.localRoute;
@@ -232,21 +274,30 @@
           h('select', { className:'dots-select', style:{ width:'100%', minWidth:0 }, value:mode, onChange:e => {
             setMode(e.target.value); setCloud(false); setSpeech(false);
           } },
-            h('option', { value:'guide' }, tr('Guide on this Mac', 'Подсказки на Mac')),
+            h('option', { value:'guide' }, l('diveLive.guideOption', nonMac ? 'Guide on this device' : 'Guide on this Mac', nonMac ? 'Подсказки на устройстве' : 'Подсказки на Mac')),
             h('option', { value:'local', disabled:!options.localRoute }, options.localRoute
-              ? tr('Detailed on Mac', 'Подробно на Mac') + ' · ' + options.localRoute
+              ? l('diveLive.localOption', nonMac ? 'Detailed on this device' : 'Detailed on Mac', nonMac ? 'Подробно на устройстве' : 'Подробно на Mac') + ' · ' + options.localRoute
               : tr('Detailed · no local model', 'Подробно · нет локальной модели')),
             h('option', { value:'cloud', disabled:!options.cloudRoute }, options.cloudRoute
-              ? tr('Cloud', 'Облако') + ' · ' + options.cloudRoute
+              ? l('diveLive.cloud', 'Cloud', 'Облако') + ' · ' + options.cloudRoute
               : tr('Cloud · no model', 'Облако · нет модели')))),
-        h('div', null, remote ? tr(
-          'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this Mac.',
-          'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на Mac.')
+        h('div', null, remote ? l('diveLive.cloudPrivacy',
+          nonMac
+            ? 'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this device.'
+            : 'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this Mac.',
+          nonMac
+            ? 'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на устройстве.'
+            : 'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на Mac.')
           : mode === 'local' ? tr(
             'After privacy checks the local model can read up to 36 recognized lines (3,000 characters), including your own text.',
             'После проверки локальная модель прочитает до 36 распознанных строк (3000 символов), включая ваш текст.') + ' · ' + route
-          : tr('Find known controls and their positions on this Mac without a model.',
-            'Поиск знакомых элементов и их расположения на Mac без модели.')),
+          : l('diveLive.guidePrivacy',
+            nonMac
+              ? 'Find known controls and their positions on this device without a model.'
+              : 'Find known controls and their positions on this Mac without a model.',
+            nonMac
+              ? 'Поиск знакомых элементов и их расположения на устройстве без модели.'
+              : 'Поиск знакомых элементов и их расположения на Mac без модели.')),
         !remote && !(allowCloudVoice && speech) && h('div', { className:'dots-hint' }, options.localSpeech
           ? tr('Local speech is available.', 'Доступна локальная озвучка.')
           : tr('Text replies only. Local speech is unavailable.', 'Ответы только текстом. Локальная озвучка недоступна.')),

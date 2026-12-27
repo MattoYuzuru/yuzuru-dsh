@@ -20,6 +20,7 @@ import { isLocalFreeRoute, memoryRequester, ownMemoryRequester } from './route-p
 import { exactClaim, refreshClaim, statedChange, selectRevisions, updateIntent } from './recall-updates.js';
 import { savedStatement } from './saved-withdrawal.js';
 import { localReminderEdge } from '../governor/contextual-reminders.js';
+import { normalizeCyrillicText, ruStem, RU_IRREGULAR_LEMMAS } from './cyrillic-fold.js';
 
 const MAX_RECORDS = 8;
 const DAY_MS = 86_400_000;
@@ -60,7 +61,7 @@ const ATTRIBUTES = {
 };
 
 function normalize(text) {
-  return String(text ?? '').normalize('NFKC').toLowerCase().replaceAll('ё', 'е');
+  return normalizeCyrillicText(text);
 }
 
 function words(text) {
@@ -73,18 +74,7 @@ function attributeWord(word, prefix) {
 }
 
 function stem(word) {
-  if (word.startsWith('вотчлист')) return 'watchlist';
-  if (/^[a-z]{5,}$/u.test(word)) {
-    if (word.endsWith('s') && !/(?:ss|us|is)$/u.test(word)) return word.slice(0, -1);
-    if (word.length >= 6 && word.endsWith('ed')) return word.slice(0, -2);
-    if (word.length >= 7 && word.endsWith('ing')) return word.slice(0, -3);
-  }
-  // Nouns ending in a vowel + й change that й in oblique cases
-  // (чай/чая, музей/музея). Match the nominative rather than a 2-letter prefix.
-  const oblique = /^([а-я]+[аеоу])(?:я|ю|ем)$/u.exec(word);
-  if (oblique && oblique[1].length >= 2) return oblique[1] + 'й';
-  const base = word.replace(/(?:иями|ами|ями|ыми|ими|ого|его|ому|ему|ой|ах|ях|ов|ев|ей|ом|ем|ам|ям|ую|ая|яя|ия|ии|ию|ие|ые|ый|ий|ое|ее|ых|их|ым|им|а|е|у|ы|и|ю|я|ь)$/u, '');
-  return base.length >= 4 ? base : word;
+  return ruStem(word);
 }
 
 function timeWindow(query, now, zone, historyRequest) {
@@ -154,9 +144,15 @@ function analyze(query, now, zone, raw, reading) {
     if (attr) attributes.add(attr);
     else {
       const term = stem(word);
-      // A reconstructed nominative (чая → чай) is not a prefix of the
-      // source token. Explicit searches must also find the literal spelling.
-      if (search && !word.startsWith(term) && !topics.has(term)) literalTerms.push(word);
+      // Enable literalTerms across ALL personal memory queries so oblique Russian
+      // stems (чай/чая, день/дня, отчет/отчёта) always reach FTS5.
+      if (!word.startsWith(term) && !topics.has(term) && !literalTerms.includes(word)) {
+        literalTerms.push(word);
+      }
+      const lemma = RU_IRREGULAR_LEMMAS.get(word);
+      if (lemma && lemma !== term && !literalTerms.includes(lemma)) {
+        literalTerms.push(lemma);
+      }
       topics.add(term);
     }
     if (topics.size >= 12) break;
@@ -437,6 +433,8 @@ function evidence(item, intent, summaryDay = null) {
     : undefined;
   return {
     layer, score, at, tainted, id: item.id, relation: item.relation,
+    compartment: item.compartment ?? 'INTERNAL',
+    syncPolicy: item.syncPolicy ?? 'cloud_mirror',
     localReminder: tags.includes('local_reminder') || item.localReminder === true || intent.reminderRuns?.has(item.sourceRunId),
     mixedQuestion, matches, titleOnly, pin,
     ...(intent.explicitSearch && { header, observed, sourceRunId: item.sourceRunId ?? item.provenance?.runId }),
@@ -503,7 +501,10 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
   }
   if (ingestor.dendrem && (intent.terms.length || intent.profile || intent.meal)) {
     const automatic = { ...requester, automaticRecall: true };
-    const graphQuery = intent.topics.size ? intent.terms : [...intent.attributes, ...intent.terms];
+    const graphTerms = intent.literalTerms?.length
+      ? [...new Set([...intent.terms, ...intent.literalTerms])]
+      : intent.terms;
+    const graphQuery = intent.topics.size ? graphTerms : [...intent.attributes, ...graphTerms];
     let hits = ingestor.dendrem.search(automatic, graphQuery.join(' '), {
       limit: 32, promptOnly: true, isLocalRoute: local, now, exclusivityKey: intent.deadlineKey,
     });
@@ -522,7 +523,7 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
       ? new Set(ingestor.sqliteStore.listArmedProspectiveTriggers({ botId })
         .filter(t => t.payload?.kind === 'contextual_reminder' && (!t.expiresAt || Date.parse(t.expiresAt) > now.getTime()))
         .flatMap(t => t.linkedEdgeIds)) : null;
-    for (const { edge } of hits) {
+    for (const { edge, rrfScore = 0 } of hits) {
       // Automatic personal recall is narrower than the shared graph API.
       // Without a matching source bot, private chat facts stay out of prompts.
       const source = edge.provenance;
@@ -551,7 +552,10 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
             || hasBorrowedSpeech(assertion) || disownedRevision(assertion))) continue;
       }
       const row = evidence({ ...edge, localReminder, summaryText: scrub(ingestor, edge.summaryText) }, intent);
-      if (row) rows.set('edge:' + edge.id, row);
+      if (row) {
+        if (rrfScore > 0) row.score += 1.5 * rrfScore;
+        rows.set('edge:' + edge.id, row);
+      }
     }
   }
   const ranked = [...rows.values()];
@@ -609,6 +613,8 @@ function appendRelated(ingestor, requester, local, now, budget, intent, initial,
 function prospectiveRows(cues, ingestor) {
   return cues.filter(cue => cue?.edgeId && cue.summaryText && visibleInPrompt(cue)).slice(0, 3).map(cue => ({
     layer: 'prospective', id: cue.edgeId, tainted: propagateTaint([cue]),
+    compartment: cue.compartment ?? 'INTERNAL',
+    syncPolicy: cue.syncPolicy ?? 'cloud_mirror',
     key: normalize(clip(scrub(ingestor, cue.summaryText), 360)),
     line: `[Reminder | ${clip(cue.ceilingLevel, 16)} | ${clip(cue.edgeId, 48)}] ${clip(scrub(ingestor, cue.cueSignature), 80)} — ${clip(scrub(ingestor, cue.summaryText), 360)}`,
   }));
@@ -617,6 +623,8 @@ function prospectiveRows(cues, ingestor) {
 export async function buildRecallBlock(ingestor, {
   bot, queryText = '', route = null, maxTokens = 1400, botSoul = null, activePlan = '', prospectiveCues = [], historyOnly = false,
   ownerNotes = false, ownerReminders = false, reminderRuns,
+  selfAwareness = '', workingCoreRecords = [], branchSummaries = [], appendOnlyLog = [],
+  episodicRecords = [], smallCorpusPassthrough = false, returnInjectPlan = false,
 } = {}) {
   const requester = memoryRequester(bot);
   const notes = ownerNotes === true ? ownMemoryRequester(bot, requester) : requester;
@@ -674,8 +682,14 @@ export async function buildRecallBlock(ingestor, {
     appendRelated(ingestor, requester, isLocalFreeRoute(route), now, budget, intent, support, used, rankedRecallLines);
   }
   const markdown = formatRecallBlock(rankedRecallLines);
-  const injectPlan = markdown ? buildInjectPlan({
-    botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
+  const shouldBuildPlan = Boolean(markdown)
+    || returnInjectPlan === true
+    || Boolean(smallCorpusPassthrough && episodicRecords.length)
+    || Boolean(selfAwareness && String(selfAwareness).trim());
+  const injectPlan = shouldBuildPlan ? buildInjectPlan({
+    botSoul, activePlan, selfAwareness, workingCoreRecords, branchSummaries, appendOnlyLog,
+    episodicRecords, userQuery: query, forcePersonalRecall: Boolean(markdown) || smallCorpusPassthrough,
+    preferSmallCorpus: smallCorpusPassthrough, rankedRecallLines,
   }) : null;
   const result = recallResult(used, markdown, injectPlan);
   if (used.some(row => row.localReminder)) result.localReminderRead = true;
@@ -698,6 +712,10 @@ export function unavailableRecall() {
 
 function recallResult(used, markdown, injectPlan, unavailable = false) {
   const count = layer => used.filter(r => r.layer === layer).length;
+  const hasMacOnly = used.some(r => r.syncPolicy === 'mac_only');
+  const hasNda = used.some(r => r.compartment === 'CONFIDENTIAL_NDA');
+  const localOnly = hasMacOnly || hasNda;
+  const compartments = [...new Set(used.map(r => r.compartment).filter(Boolean))];
   const stats = {
     ...(unavailable ? { memoryUnavailable: true } : {}),
     workingCoreCount: count('working_core'), episodicCount: count('episodic_run'),
@@ -706,6 +724,9 @@ function recallResult(used, markdown, injectPlan, unavailable = false) {
     evidenceIds: used.map(r => r.id),
     prospectiveEdgeIds: used.filter(r => r.layer === 'prospective').map(r => r.id),
     tainted: propagateTaint(used), tokenEstimate: estimateTokens(markdown),
+    hasMacOnly, hasNda, hasConfidentialNda: hasNda,
+    maxSyncPolicy: localOnly ? 'mac_only' : 'cloud_mirror',
+    localOnly, usedLocalOnly: localOnly, compartments,
   };
   return { markdown, markdownBlock: markdown, text: markdown, injectPlan, ...stats, stats };
 }

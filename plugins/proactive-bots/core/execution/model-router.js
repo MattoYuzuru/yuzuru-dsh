@@ -113,10 +113,18 @@ export function applyFleetLimits(policy, settings) {
   return { ...policy, billingPolicy: levels[Math.min(botLevel, fleetLevel)] ?? 'free_only', cashGuard };
 }
 
+const CACHE_READ_PROVIDERS = new Set([
+  'deepseek-official',
+  'deepseek',
+  'deepseek-account',
+  'openai',
+  'google',
+]);
+
 export function estimateTokensFromText(text) {
   const s = String(text ?? '');
   if (!s) return 0;
-  return Math.max(1, Math.ceil(s.length / 4));
+  return Math.max(1, Math.ceil(Buffer.byteLength(s, 'utf8') / 3));
 }
 
 export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContextTokens = null, cacheRead = 0) {
@@ -124,10 +132,11 @@ export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContext
   const input = Math.max(0, Number(tokensIn) || 0);
   // Only discount cache reads explicitly reported by a supported adapter.
   // Admission estimates deliberately assume a miss on every input token.
-  const cached = providerId(route.provider) === 'deepseek-official' && Number.isSafeInteger(cacheRead)
+  const p = providerId(route.provider);
+  const cached = CACHE_READ_PROVIDERS.has(p) && Number.isSafeInteger(cacheRead)
     && cacheRead > 0 && cacheRead <= input ? cacheRead : 0;
   const est = estimateTurnCostUsd({
-    provider: providerId(route.provider),
+    provider: p,
     model: route.model ?? '',
     billingTier: route.billingTier || null,
     inputTokens: input - cached, cachedInputTokens: cached,
@@ -641,18 +650,22 @@ export class ModelRouter {
     const models = [];
     const seen = new Set();
     const builtinByKey = new Map(this._builtinModels.map(m => [`${String(m.provider).toLowerCase()}/${String(m.id).toLowerCase()}`, m]));
-    for (const p of list) {
-      const pid = String(typeof p === 'string' ? p : (p?.id ?? p?.provider ?? '')).trim();
-      if (!pid) continue;
-      let listed = null;
-      if (typeof llm.listModels === 'function') {
+    const pids = list
+      .map(p => String(typeof p === 'string' ? p : (p?.id ?? p?.provider ?? '')).trim())
+      .filter(Boolean);
+    const hasListModels = typeof llm.listModels === 'function';
+    const providerCatalogs = await Promise.all(
+      pids.map(async (pid) => {
+        if (!hasListModels) return { pid, listed: null };
         try {
           const res = await Promise.resolve(llm.listModels(pid));
-          listed = Array.isArray(res) ? res : (Array.isArray(res?.models) ? res.models : []);
+          return { pid, listed: Array.isArray(res) ? res : (Array.isArray(res?.models) ? res.models : []) };
         } catch {
-          listed = [];
+          return { pid, listed: [] };
         }
-      }
+      }),
+    );
+    for (const { pid, listed } of providerCatalogs) {
       if (listed && listed.length > 0) {
         for (const raw of listed) {
           const id = String(raw?.id ?? raw?.model ?? '').trim();
@@ -678,7 +691,7 @@ export class ModelRouter {
             if (entry) models.push(entry);
           }
         }
-      } else if (typeof llm.listModels !== 'function') {
+      } else if (!hasListModels) {
         // Adapter has no catalog API: fall back to any reference entries for this provider id.
         for (const m of this._builtinModels) {
           if (String(m.provider).toLowerCase() !== pid.toLowerCase()) continue;
@@ -806,34 +819,42 @@ export class ModelRouter {
   }
 
   /**
-   * Dynamic lookup supporting aliases such as `deepseek-v4.1-flash-1214` -> `deepseek-official/deepseek-flash`.
+   * Dynamic lookup supporting aliases such as `deepseek-v4.1-flash-1214` -> `deepseek-official/deepseek-flash`,
+   * with `providerId()` normalization fallback for `agent-hub:` / `hub-` prefixes.
    */
   findModel(provider, model) {
     const p = String(provider ?? '').trim().toLowerCase();
+    const np = providerId(p);
     const m = String(model ?? '').trim().toLowerCase();
+    const matchesProvider = (ep, strict) => !p || (strict ? ep === p : providerId(ep) === np);
 
-    // 1. Exact provider + model or alias match
-    for (const entry of this.models) {
-      const ep = entry.provider.toLowerCase();
-      const em = entry.id.toLowerCase();
-      const aliases = (entry.aliases ?? []).map(a => a.toLowerCase());
-      if ((!p || ep === p) && (em === m || aliases.includes(m))) {
-        return entry;
+    for (const strict of [true, false]) {
+      if (!strict && !p) break;
+      // 1. Exact provider (or normalized providerId fallback) + model or alias match
+      for (const entry of this.models) {
+        const ep = String(entry?.provider ?? '').toLowerCase();
+        const em = String(entry?.id ?? entry?.model ?? '').toLowerCase();
+        const aliases = (entry?.aliases ?? []).map(a => String(a ?? '').toLowerCase());
+        if (matchesProvider(ep, strict) && (em === m || aliases.includes(m))) {
+          return entry;
+        }
       }
-    }
-    // 2. Dynamic DeepSeek v4.1 flash 1214 pattern matcher
-    if (/^deepseek[-_.]?v4\.1[-_.]?flash[-_.]?1214$/i.test(m)) {
-      const ds = this.models.find(e =>
-        (!p || e.provider.toLowerCase() === p) && /deepseek[-_.]?(?:v4\.1[-_.]?)?flash/i.test(e.id),
-      );
-      if (ds) return ds;
-    }
-    // 3. Dynamic GLM 5.4 MAX matcher
-    if (/^glm[-_.]?5\.4(?:[-_.]?max)?$/i.test(m)) {
-      const glm = this.models.find(e =>
-        (!p || e.provider.toLowerCase() === p) && /glm[-_.]?5\.4/i.test(e.id),
-      );
-      if (glm) return glm;
+      // 2. Dynamic DeepSeek v4.1 flash 1214 pattern matcher
+      if (/^deepseek[-_.]?v4\.1[-_.]?flash[-_.]?1214$/i.test(m)) {
+        const ds = this.models.find(e =>
+          matchesProvider(String(e?.provider ?? '').toLowerCase(), strict)
+          && /deepseek[-_.]?(?:v4\.1[-_.]?)?flash/i.test(String(e?.id ?? e?.model ?? '')),
+        );
+        if (ds) return ds;
+      }
+      // 3. Dynamic GLM 5.4 MAX matcher
+      if (/^glm[-_.]?5\.4(?:[-_.]?max)?$/i.test(m)) {
+        const glm = this.models.find(e =>
+          matchesProvider(String(e?.provider ?? '').toLowerCase(), strict)
+          && /glm[-_.]?5\.4/i.test(String(e?.id ?? e?.model ?? '')),
+        );
+        if (glm) return glm;
+      }
     }
     return null;
   }
@@ -1283,7 +1304,8 @@ export class ModelRouter {
         badge = 'FREE';
         extra = this._ollamaProbeCache.warm.has(entry.id) ? 'warm in RAM, $0' : 'local, $0';
       } else if (billingTier === 'flat_subscription') {
-        const is3p = entry.provider === 'antigravity' && (detectModelFamily(entry.provider, entry.id) === 'claude');
+        const fam = detectModelFamily(entry.provider, entry.id);
+        const is3p = providerId(entry.provider) === 'antigravity' && (fam === 'claude' || fam === 'gpt');
         badge = is3p ? 'SUB-SCARCE' : 'SUB';
         extra = remPct !== null
           ? `quota=${Math.round(remPct)}%${is3p ? ` (floor ${policy?.quotaGuard?.antigravity3pFloorPercent ?? 20}%)` : ''}`

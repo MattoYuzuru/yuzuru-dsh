@@ -256,6 +256,7 @@ window.__ModuleLoader__.load({
       VAULT: '/api/proactive-bots/vault',
       ATTACHMENTS: '/api/proactive-bots/attachments',
       LANES: '/api/proactive-bots/lanes',
+      DIVE: '/api/proactive-bots/dive',
     });
 
     const HORIZON_LIST = Object.freeze(['H0_reactive', 'H1_watcher', 'H2_daily', 'H3_mission', 'H4_evergreen']);
@@ -1064,6 +1065,175 @@ window.__ModuleLoader__.load({
       "relation.works_on": "Working on",
       "relation.academic_event": "Course event",
       "relation.commitment": "Commitment",
+      "dive.title": "DeepDive",
+      "dive.subtitle": "Teach a Dot by example",
+      "dive.dotToTeach": "Dot to teach",
+      "dive.trySample": "Try sample",
+      "dive.sampleHint": "Try four steps with a sample report. No screen access needed.",
+      "dive.howToAnalyze": "How to analyze",
+      "dive.processing": "Processing",
+      "dive.modeLocal": "This device",
+      "dive.modeHybrid": "Hybrid",
+      "dive.modeCloud": "Cloud",
+      "dive.localExplain": "On-device OCR reads text locally. No screenshots are saved. Only the reviewed checklist is kept.",
+      "dive.hybridExplain": "On-device OCR reads the window. Only text you select and confirm can go to the model.",
+      "dive.cloudExplain": "Up to six frames stay in memory for review. Only selected images and text go to the named model after confirmation.",
+      "dive.excludeLabel": "Exclude apps and words, separated by commas",
+      "dive.excludePlaceholder": "For example, Calendar, Personnel",
+      "dive.excludeError": "Use up to 16 exclusions, up to 60 characters each. Remove invisible characters.",
+      "dive.multipleWindows": "Select up to six windows together. Local only.",
+      "dive.continuousTitle": "Observe changes continuously",
+      "dive.continuousSwitch": "Continuous mode",
+      "dive.continuousExplain": "Selected windows every two seconds for up to 15 min or 120 changes. Switching to another app pauses recording. Stop from the overlay.",
+      "dive.manualExplain": "Select a source and press Mark step on the overlay after each action. No audio or keystrokes.",
+      "dive.recordChanges": "Record changes",
+      "dive.chooseWindows": "Choose windows",
+      "dive.chooseWindow": "Choose window",
+      "dive.videoLimit": "Video up to 15 min",
+      "dive.updateIsland": "Update overlay",
+      "dive.showIsland": "Show overlay",
+      "dive.openOverlay": "Overlay & Draw",
+      "dive.preparingPanel": "Preparing the native overlay. First launch can take a moment.",
+      "dive.checkingAvailability": "Checking availability…",
+      "dive.resumeDotsHint": "Resume Dots to start a demonstration.",
+      "dive.chooseActiveDot": "Choose an active Dot to start.",
+      "dive.phaseIdle": "Overlay open",
+      "dive.phaseStarting": "Starting…",
+      "dive.phasePicking": "Choose a source on this device",
+      "dive.phaseRecording": "Recording",
+      "dive.phasePaused": "Paused",
+      "dive.phaseReview": "Review",
+      "dive.phaseFailed": "Stopped",
+      "dive.phaseBlocked": "Blocked",
+      "dive.markStep": "Mark step",
+      "dive.pause": "Pause",
+      "dive.resume": "Resume",
+      "dive.stop": "Stop",
+      "dive.hide": "Hide",
+      "dive.discard": "Discard",
+      "dive.discardConfirm": "Discard all steps and notes?",
+      "dive.discardForever": "Discard permanently",
+      "dive.keepReviewing": "Keep reviewing",
+      "dive.explainStep": "Explain a step",
+      "dive.addNote": "Add note",
+      "dive.createDraft": "Create local draft",
+      "dive.savedLocally": "Saved locally",
+      "dive.newDemo": "New demonstration",
+      "dive.shareTitle": "Share one window",
+      "dive.shareLauncher": "Share a window or practice a skill",
+      "dive.shareHint": "Choose a window to read one frame on this device. Check the text before sending. No image is shared.",
+      "dive.practiceSkill": "Practice a skill",
+      "dive.sendToCall": "Send to call",
+      "dive.sendToChat": "Send to chat",
+      "dive.deliveryFailed": "Delivery failed. Check the selected model and retry.",
+      "dive.errStart": "DeepDive could not open. Check screen capture permissions and native helper availability, or try the demo.",
+      "dive.errPlatform": "Window sharing is unavailable on this device or requires capture permissions.",
+      "dive.errPrivate": "Private information or an excluded app was detected. Recording discarded.",
+      "dive.errCapture": "Could not read the selected window. Check sharing permissions and choose it again.",
+      "dive.errDisplay": "Display disconnected. Check the window before continuing.",
+      "dive.errCancelled": "Selection cancelled.",
+      "dive.errTimeout": "Session time limit reached.",
+      "dive.errSleep": "Recording stopped when the device went to sleep. Choose the window again.",
+      "dive.errHidden": "Recording stopped. Keep the overlay visible during the demonstration.",
+      "dive.errVideo": "Choose a local MP4, M4V or MOV up to 15 minutes long.",
+      "dive.errEmpty": "No steps captured. Mark a visible step before stopping.",
+      "dive.errRoute": "The model changed or is unavailable. Reopen review to verify the route.",
+      "dive.errBudget": "The current spending limits do not allow this analysis.",
+      "dive.errSelection": "Select up to 24 short steps. Cloud vision needs a frame.",
+      "dive.errShorter": "Select fewer steps for the on-device model.",
+      "dive.errAnalysis": "The model returned no usable steps. Continue with local analysis.",
+      "dive.errInput": "Check the length and remove personal data, links and secrets.",
+      "dive.errTemplate": "Shorten the note or split it up. Use up to 12 fields per step inside double curly braces.",
+      "dive.errIncomplete": "Some steps could not be saved. Check app names, reduce the number of fields or select fewer steps. The recording is still available for review.",
+      "dive.errStorageFull": "The local skill library is full. Free up space in the library and retry before the review expires.",
+      "dive.errConflict": "Another session is open or this one expired. Check DeepDive settings.",
+      "dive.errForbidden": "The Dot is paused or access was denied.",
+      "dive.errUnavailable": "DeepDive is unavailable. Check your connection and retry.",
+      "diveLive.ended": "Window sharing ended",
+      "diveLive.picking": "Choose one window on this device",
+      "diveLive.unconfirmed": "Stop not confirmed. Retry or end the call.",
+      "diveLive.stopping": "Stopping sharing…",
+      "diveLive.reading": "Reading window…",
+      "diveLive.sharing": "Sharing one window",
+      "diveLive.guide": "Guide",
+      "diveLive.local": "On device",
+      "diveLive.cloud": "Cloud",
+      "diveLive.dismiss": "Dismiss",
+      "diveLive.stopSharing": "Stop sharing",
+      "diveLive.unavailable": "Live window sharing is unavailable. Check capture permissions and helper support.",
+      "diveLive.denied": "Window sharing permission was denied.",
+      "diveLive.conflict": "Another DeepDive session is already active.",
+      "diveLive.guideOption": "Guide on this device",
+      "diveLive.localOption": "Detailed on this device",
+      "diveLive.cloudPrivacy": "Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this device.",
+      "diveLive.guidePrivacy": "Find known controls and their positions on this device without a model.",
+      "divePractice.surfaceIsland": "Overlay panel, no screen access",
+      "divePractice.surfaceWindow": "Overlay panel with window hints",
+      "divePractice.whereHint": "For “Where?” choose the overlay panel with window hints.",
+      "divePractice.windowConsent": "Allow a single frame on this device per hint request, up to 60. No images or recognized text are saved.",
+      "divePractice.idleCloseHint": "Starting practice will close the empty overlay panel.",
+      "divePractice.openingPanel": "Opening the overlay panel…",
+      "overlay.capsuleLabel": "DeepDive command capsule",
+      "overlay.dragHandle": "Drag overlay capsule",
+      "overlay.compact": "Compact mode",
+      "overlay.normal": "Normal mode",
+      "overlay.expandActions": "Expand actions",
+      "overlay.collapseActions": "Collapse actions",
+      "overlay.draw": "Draw",
+      "overlay.stopDrawing": "Hide drawing tools",
+      "overlay.clickThrough": "Click-through",
+      "overlay.drawMode": "Draw mode",
+      "overlay.interactMode": "Interact mode (click-through)",
+      "overlay.layerLabel": "Layer depth",
+      "overlay.layer.spotlight_backdrop": "Spotlight backdrop",
+      "overlay.layer.below_hud": "Below HUD",
+      "overlay.layer.above_content": "Above content",
+      "overlay.layer.hud_top": "Topmost HUD",
+      "overlay.tool.pen": "Pen",
+      "overlay.tool.highlighter": "Highlighter",
+      "overlay.tool.arrow": "Arrow",
+      "overlay.tool.circle": "Circle",
+      "overlay.tool.box": "Box",
+      "overlay.tool.callout": "Callout",
+      "overlay.tool.spotlight": "Spotlight",
+      "overlay.tool.eraser": "Eraser",
+      "overlay.colorPalette": "Brush color",
+      "overlay.strokeWidth": "Stroke size",
+      "overlay.calloutPrompt": "Callout label",
+      "overlay.calloutPlaceholder": "Note for this highlight…",
+      "overlay.undo": "Undo",
+      "overlay.redo": "Redo",
+      "overlay.clear": "Clear",
+      "overlay.canvasLabel": "DeepDive screen annotation canvas",
+      "overlay.close": "Hide overlay",
+      "overlay.quadrant.top-left": "Top left",
+      "overlay.quadrant.top-right": "Top right",
+      "overlay.quadrant.bottom-left": "Bottom left",
+      "overlay.quadrant.bottom-right": "Bottom right",
+      "overlay.contentInteract": "Ask about screen",
+      "overlay.contentPromptPlaceholder": "Ask about the selected region or visible content…",
+      "overlay.contentSend": "Analyze region",
+      "overlay.localOnlyBadge": "Local only",
+      "overlay.cloudConsentLabel": "Allow cloud processing for this region",
+      "autonomous.modeLabel": "Execution mode",
+      "autonomous.mode.guide": "Guide",
+      "autonomous.mode.dry_run": "Dry-Run",
+      "autonomous.mode.co_pilot": "Co-Pilot",
+      "autonomous.mode.autonomous_drive": "Autonomous Drive",
+      "autonomous.goalPlaceholder": "Describe the task goal…",
+      "autonomous.consentLabel": "Allow supervised screen actions for this session",
+      "autonomous.start": "Start task",
+      "autonomous.stop": "Stop task",
+      "autonomous.approve": "Approve step",
+      "autonomous.reject": "Reject step",
+      "autonomous.awaitingApproval": "Awaiting your confirmation before acting",
+      "autonomous.stepProgress": "Step {current}/{total}",
+      "autonomous.status.running": "Running",
+      "autonomous.status.awaiting_approval": "Needs approval",
+      "autonomous.status.paused": "Paused",
+      "autonomous.status.completed": "Completed",
+      "autonomous.status.stopped": "Stopped",
+      "autonomous.status.failed": "Failed",
     };
 
     const ru = {
@@ -1777,6 +1947,175 @@ window.__ModuleLoader__.load({
       "relation.works_on": "В работе",
       "relation.academic_event": "Учебное событие",
       "relation.commitment": "Договорённость",
+      "dive.title": "DeepDive",
+      "dive.subtitle": "Обучение на вашем примере",
+      "dive.dotToTeach": "Кого обучить",
+      "dive.trySample": "Открыть пример",
+      "dive.sampleHint": "Попробуйте четыре шага с учебным отчётом. Доступ к экрану не нужен.",
+      "dive.howToAnalyze": "Где разбирать",
+      "dive.processing": "Обработка",
+      "dive.modeLocal": "На устройстве",
+      "dive.modeHybrid": "Гибрид",
+      "dive.modeCloud": "Облако",
+      "dive.localExplain": "Локальное распознавание читает текст на устройстве. Кадры не сохраняются. Останется только проверенный список шагов.",
+      "dive.hybridExplain": "Локальное распознавание читает окно. Модели можно отправить только выбранный и подтверждённый текст.",
+      "dive.cloudExplain": "До шести кадров остаются в памяти для проверки. Только выбранные кадры и текст уйдут указанной модели после подтверждения.",
+      "dive.excludeLabel": "Исключить приложения и слова через запятую",
+      "dive.excludePlaceholder": "Например, Календарь, Кадры",
+      "dive.excludeError": "Укажите до 16 исключений по 60 символов. Уберите невидимые символы.",
+      "dive.multipleWindows": "Выбрать до шести окон одновременно. Только локально.",
+      "dive.continuousTitle": "Следить за изменениями непрерывно",
+      "dive.continuousSwitch": "Непрерывный режим",
+      "dive.continuousExplain": "Выбранные окна каждые две секунды, до 15 минут или 120 изменений. В другом приложении включится пауза. Остановить можно с панели.",
+      "dive.manualExplain": "Выберите источник. После каждого действия нажимайте «Отметить шаг» на панели. Звук и нажатия клавиш не записываются.",
+      "dive.recordChanges": "Записать изменения",
+      "dive.chooseWindows": "Выбрать окна",
+      "dive.chooseWindow": "Выбрать окно",
+      "dive.videoLimit": "Видео до 15 мин",
+      "dive.updateIsland": "Обновить панель",
+      "dive.showIsland": "Показать панель",
+      "dive.openOverlay": "Панель и рисование",
+      "dive.preparingPanel": "Готовлю панель наложения. Первый запуск может занять минуту.",
+      "dive.checkingAvailability": "Проверяю доступность…",
+      "dive.resumeDotsHint": "Снимите общую паузу в Dots, чтобы начать показ.",
+      "dive.chooseActiveDot": "Чтобы начать, выберите активного бота.",
+      "dive.phaseIdle": "Панель открыта",
+      "dive.phaseStarting": "Запуск…",
+      "dive.phasePicking": "Выберите источник на устройстве",
+      "dive.phaseRecording": "Идёт запись",
+      "dive.phasePaused": "Пауза",
+      "dive.phaseReview": "Проверка",
+      "dive.phaseFailed": "Остановлено",
+      "dive.phaseBlocked": "Заблокировано",
+      "dive.markStep": "Отметить шаг",
+      "dive.pause": "Пауза",
+      "dive.resume": "Продолжить",
+      "dive.stop": "Стоп",
+      "dive.hide": "Скрыть",
+      "dive.discard": "Удалить запись",
+      "dive.discardConfirm": "Удалить все шаги и пояснения?",
+      "dive.discardForever": "Удалить безвозвратно",
+      "dive.keepReviewing": "Продолжить проверку",
+      "dive.explainStep": "Поясните шаг",
+      "dive.addNote": "Добавить пояснение",
+      "dive.createDraft": "Создать локальный черновик",
+      "dive.savedLocally": "Сохранено локально",
+      "dive.newDemo": "Новая демонстрация",
+      "dive.shareTitle": "Показать одно окно",
+      "dive.shareLauncher": "Показать окно или пройти по шагам",
+      "dive.shareHint": "Выберите окно, чтобы распознать один кадр на устройстве. Проверьте текст перед отправкой. Картинка не отправляется.",
+      "dive.practiceSkill": "Пройти по шагам",
+      "dive.sendToCall": "Отправить в звонок",
+      "dive.sendToChat": "Отправить в чат",
+      "dive.deliveryFailed": "Не удалось отправить. Проверьте модель и повторите.",
+      "dive.errStart": "Не удалось открыть DeepDive. Проверьте права захвата экрана и вспомогательный модуль или попробуйте пример.",
+      "dive.errPlatform": "Показ окна недоступен на этом устройстве или требуются права захвата экрана.",
+      "dive.errPrivate": "Найдены личные данные или исключённое приложение. Запись удалена.",
+      "dive.errCapture": "Не удалось прочитать окно. Проверьте разрешение на показ и выберите окно ещё раз.",
+      "dive.errDisplay": "Монитор отключён. Проверьте окно перед продолжением.",
+      "dive.errCancelled": "Выбор отменён.",
+      "dive.errTimeout": "Время сеанса истекло.",
+      "dive.errSleep": "Запись остановилась при переходе устройства в режим сна. Выберите окно заново.",
+      "dive.errHidden": "Запись остановилась. Оставьте панель видимой во время показа.",
+      "dive.errVideo": "Выберите локальный MP4, M4V или MOV длительностью до 15 минут.",
+      "dive.errEmpty": "Нет шагов. Отметьте видимый шаг перед остановкой.",
+      "dive.errRoute": "Модель изменилась или недоступна. Откройте проверку заново.",
+      "dive.errBudget": "Анализ превышает лимит расходов.",
+      "dive.errSelection": "Выберите до 24 коротких шагов. Для облачного анализа нужен кадр.",
+      "dive.errShorter": "Выберите меньше шагов для локальной модели.",
+      "dive.errAnalysis": "Модель не вернула подходящие шаги. Доступен локальный разбор.",
+      "dive.errInput": "Проверьте длину. Уберите личные данные, ссылки и секреты.",
+      "dive.errTemplate": "Сократите пояснение или разбейте его на части. В каждом шаге допустимо до 12 полей вида {{имя}}.",
+      "dive.errIncomplete": "Не все шаги удалось сохранить. Проверьте названия приложений, сократите число полей или выберите меньше шагов. Запись пока доступна для проверки.",
+      "dive.errStorageFull": "В библиотеке навыков закончилось место. Освободите место и повторите сохранение до конца проверки.",
+      "dive.errConflict": "Уже идёт другой сеанс или истекло время. Проверьте настройки DeepDive.",
+      "dive.errForbidden": "Бот на паузе или доступ запрещён.",
+      "dive.errUnavailable": "DeepDive недоступен. Проверьте подключение и повторите.",
+      "diveLive.ended": "Показ окна завершён",
+      "diveLive.picking": "Выберите одно окно на устройстве",
+      "diveLive.unconfirmed": "Остановка не подтверждена. Повторите или завершите звонок.",
+      "diveLive.stopping": "Останавливаю показ…",
+      "diveLive.reading": "Читаю окно…",
+      "diveLive.sharing": "Показ одного окна",
+      "diveLive.guide": "Подсказки",
+      "diveLive.local": "На устройстве",
+      "diveLive.cloud": "Облако",
+      "diveLive.dismiss": "Скрыть",
+      "diveLive.stopSharing": "Остановить показ",
+      "diveLive.unavailable": "Показ окна недоступен. Проверьте права захвата экрана и поддержку модуля.",
+      "diveLive.denied": "Доступ к показу окна запрещён.",
+      "diveLive.conflict": "Другой сеанс DeepDive уже активен.",
+      "diveLive.guideOption": "Подсказки на устройстве",
+      "diveLive.localOption": "Подробно на устройстве",
+      "diveLive.cloudPrivacy": "Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на устройстве.",
+      "diveLive.guidePrivacy": "Поиск знакомых элементов и их расположения на устройстве без модели.",
+      "divePractice.surfaceIsland": "Панель наложения без доступа к экрану",
+      "divePractice.surfaceWindow": "Панель наложения с подсказками по окну",
+      "divePractice.whereHint": "Для кнопки «Где?» выберите панель наложения с подсказками по окну.",
+      "divePractice.windowConsent": "Разрешаю читать один кадр выбранного окна на устройстве по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.",
+      "divePractice.idleCloseHint": "При запуске практики пустая панель наложения закроется.",
+      "divePractice.openingPanel": "Открываю панель наложения…",
+      "overlay.capsuleLabel": "Командная капсула DeepDive",
+      "overlay.dragHandle": "Перетащить капсулу",
+      "overlay.compact": "Компактный режим",
+      "overlay.normal": "Обычный режим",
+      "overlay.expandActions": "Показать действия",
+      "overlay.collapseActions": "Скрыть действия",
+      "overlay.draw": "Рисовать",
+      "overlay.stopDrawing": "Скрыть рисование",
+      "overlay.clickThrough": "Сквозные клики",
+      "overlay.drawMode": "Режим рисования",
+      "overlay.interactMode": "Режим взаимодействия (сквозные клики)",
+      "overlay.layerLabel": "Глубина слоя",
+      "overlay.layer.spotlight_backdrop": "Подсветка фона",
+      "overlay.layer.below_hud": "Под интерфейсом",
+      "overlay.layer.above_content": "Поверх содержимого",
+      "overlay.layer.hud_top": "Поверх всего",
+      "overlay.tool.pen": "Перо",
+      "overlay.tool.highlighter": "Маркер",
+      "overlay.tool.arrow": "Стрелка",
+      "overlay.tool.circle": "Круг",
+      "overlay.tool.box": "Рамка",
+      "overlay.tool.callout": "Выноска",
+      "overlay.tool.spotlight": "Прожектор",
+      "overlay.tool.eraser": "Ластик",
+      "overlay.colorPalette": "Цвет кисти",
+      "overlay.strokeWidth": "Толщина",
+      "overlay.calloutPrompt": "Текст выноски",
+      "overlay.calloutPlaceholder": "Пояснение к пометке…",
+      "overlay.undo": "Отменить",
+      "overlay.redo": "Повторить",
+      "overlay.clear": "Очистить",
+      "overlay.canvasLabel": "Холст пометок DeepDive",
+      "overlay.close": "Скрыть панель",
+      "overlay.quadrant.top-left": "Верхний левый угол",
+      "overlay.quadrant.top-right": "Верхний правый угол",
+      "overlay.quadrant.bottom-left": "Нижний левый угол",
+      "overlay.quadrant.bottom-right": "Нижний правый угол",
+      "overlay.contentInteract": "Спросить по экрану",
+      "overlay.contentPromptPlaceholder": "Спросите про выбранную область или экран…",
+      "overlay.contentSend": "Разобрать область",
+      "overlay.localOnlyBadge": "Только локально",
+      "overlay.cloudConsentLabel": "Разрешить облачную обработку для этой области",
+      "autonomous.modeLabel": "Режим работы",
+      "autonomous.mode.guide": "Подсказки",
+      "autonomous.mode.dry_run": "Симуляция",
+      "autonomous.mode.co_pilot": "Со-пилот",
+      "autonomous.mode.autonomous_drive": "Автопилот",
+      "autonomous.goalPlaceholder": "Опишите цель задачи…",
+      "autonomous.consentLabel": "Разрешить управляемые действия на экране в этом сеансе",
+      "autonomous.start": "Запустить",
+      "autonomous.stop": "Остановить",
+      "autonomous.approve": "Подтвердить шаг",
+      "autonomous.reject": "Отклонить шаг",
+      "autonomous.awaitingApproval": "Требуется ваше подтверждение перед действием",
+      "autonomous.stepProgress": "Шаг {current}/{total}",
+      "autonomous.status.running": "Выполняется",
+      "autonomous.status.awaiting_approval": "Ждёт подтверждения",
+      "autonomous.status.paused": "На паузе",
+      "autonomous.status.completed": "Завершено",
+      "autonomous.status.stopped": "Остановлено",
+      "autonomous.status.failed": "Ошибка",
     };
 
     // Keep this preference local to Dots. Hosts without a Russian shell can still
@@ -4140,11 +4479,12 @@ window.__ModuleLoader__.load({
 
 .dots-call-drawer {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: clamp(8px, 2vw, 20px);
+  bottom: clamp(8px, 2vh, 20px);
   z-index: 1225;
-  width: min(440px, calc(100vw - 24px));
-  height: min(680px, calc(100vh - 48px));
+  width: min(440px, calc(100vw - 2 * clamp(8px, 2vw, 20px)));
+  height: min(680px, calc(100vh - 2 * clamp(8px, 2vh, 20px)));
+  container: dots-call-drawer / inline-size;
   display: flex;
   flex-direction: column;
   border-radius: var(--dsw-radius-lg, 16px);
@@ -4176,6 +4516,14 @@ window.__ModuleLoader__.load({
   padding: 12px 14px 10px;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   background: color-mix(in srgb, var(--dsw-alias-bg-base) 55%, transparent);
+  flex-shrink: 0;
+}
+.dots-call-orb-wrap.is-compact {
+  padding: 6px 12px;
+  gap: 4px;
+}
+.dots-call-orb-wrap.is-compact canvas {
+  height: clamp(42px, 8vh, 68px) !important;
 }
 .dots-call-transcript {
   flex: 1;
@@ -4259,8 +4607,14 @@ window.__ModuleLoader__.load({
   bottom: calc(100% + 8px);
   top: auto;
   width: auto;
-  max-height: 360px;
+  max-height: min(360px, calc(100vh - 140px), 56dvh);
+  overflow-y: auto;
   z-index: 1235;
+}
+@container dots-call-drawer (max-width: 360px) {
+  .dots-call-head { padding: 8px 10px; }
+  .dots-call-dock { padding: 8px 10px; gap: 4px; }
+  .dots-dock-btn { padding: 0 7px; min-width: 32px; height: 32px; font-size: 11px; }
 }
 .dots-dock-btn {
   display: inline-flex;
@@ -6535,6 +6889,129 @@ window.__ModuleLoader__.load({
   .dots-settings-group .dots-card { padding-inline: 12px; }
   .dots-theme-pill { padding-inline: 7px; }
 }
+/* DeepDive Adaptive Command Capsule & Drawing Canvas */
+.dots-dive-capsule {
+  container: dots-dive-capsule / inline-size;
+  width: min(clamp(288px, 34vw, 420px), calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--dsw-radius-lg, 14px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dots-surface-layer, var(--dsw-specific-menu, var(--dsw-alias-bg-overlay)));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px));
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px));
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.22));
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.dots-dive-capsule.is-compact {
+  width: auto;
+  max-width: min(380px, calc(100vw - 16px));
+  border-radius: 999px;
+}
+.dots-dive-capsule-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  flex-wrap: wrap;
+}
+.dots-dive-capsule-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow-y: auto;
+  max-height: calc(100vh - 24px);
+}
+.dots-dive-capsule-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dots-dive-capsule-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dots-dive-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: grab;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1;
+  touch-action: none;
+}
+.dots-dive-drag-handle:active {
+  cursor: grabbing;
+}
+.dots-dive-capsule-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dots-dive-draw-toolbar,
+.dots-dive-expanded-drawer,
+.dots-dive-auto-panel,
+.dots-dive-content-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.dots-dive-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+  gap: 4px;
+}
+.dots-dive-palette-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dots-dive-color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--dsw-alias-border-l2) 80%, transparent);
+  cursor: pointer;
+  padding: 0;
+}
+.dots-dive-color-swatch.is-selected {
+  outline: 2px solid var(--dots-accent, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.dots-dive-layer-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dots-dive-draw-surface.is-drawing {
+  cursor: crosshair;
+}
+.dots-dive-draw-surface.is-click-through {
+  pointer-events: none;
+}
+@container dots-dive-capsule (max-width: 320px) {
+  .dots-dive-capsule-body { padding: 8px 10px; gap: 6px; }
+  .dots-dive-tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (prefers-reduced-motion: reduce) {
   :is(.dots-root, .dots-overlay, .dots-settings, .dots-modal) * {
     animation: none !important;
@@ -6852,6 +7329,9 @@ window.__ModuleLoader__.load({
         this.listeners = new Set();
         this.ttsChunkListeners = new Set();
         this.deepCardListeners = new Set();
+        this.callLevelListeners = new Set();
+        this._callLevels = { micLevel: 0, botLevel: 0 };
+        this._lastCallControlError = null;
         this.stopEvents = null;
         this.toastTimer = null;
         this._dictationRetryTimers = [];
@@ -6984,6 +7464,23 @@ window.__ModuleLoader__.load({
             browserFallback: typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
           },
           call: createInitialCallState(),
+          dive: {
+            supported: null,
+            capabilities: null,
+            session: null,
+            overlayOpen: false,
+            overlay: {
+              capsuleMode: 'normal',
+              position: null,
+              expandedActions: false,
+              clickThrough: false,
+              activeLayer: 'above_content',
+              paletteColor: '#2563eb',
+              strokeCount: 0,
+              primitives: [],
+            },
+            autonomous: null,
+          },
           toast: null,
         };
       }
@@ -7001,6 +7498,11 @@ window.__ModuleLoader__.load({
       onDeepCard(fn) {
         this.deepCardListeners.add(fn);
         return () => this.deepCardListeners.delete(fn);
+      }
+
+      onCallLevels(fn) {
+        this.callLevelListeners.add(fn);
+        return () => this.callLevelListeners.delete(fn);
       }
 
       getSnapshot = () => this.state;
@@ -7087,6 +7589,7 @@ window.__ModuleLoader__.load({
         this.listeners.clear();
         this.ttsChunkListeners.clear();
         this.deepCardListeners.clear();
+        this.callLevelListeners.clear();
         try { this.stopEvents?.(); } catch {}
         this.stopEvents = null;
       }
@@ -8119,6 +8622,93 @@ window.__ModuleLoader__.load({
           return;
         }
 
+        // ---- Deep Dive State, Overlay & Autonomous Frames (`dive/*`) ----
+        if (type === 'dive.state') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const sessionId = payload.sessionId ?? payload.id ?? null;
+            const phase = payload.phase ?? 'idle';
+            const nextSession = !sessionId && (phase === 'idle' || phase === 'ended')
+              ? null
+              : {
+                  ...(cur.session ?? {}),
+                  id: sessionId ?? cur.session?.id ?? null,
+                  botId: payload.botId ?? cur.session?.botId ?? null,
+                  phase,
+                  source: payload.source ?? cur.session?.source ?? '',
+                  mode: payload.mode ?? cur.session?.mode ?? 'local',
+                  count: Number.isFinite(payload.count) ? payload.count : (cur.session?.count ?? 0),
+                  reason: payload.reason ?? '',
+                };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                ...(typeof payload.supported === 'boolean' ? { supported: payload.supported } : {}),
+                session: nextSession,
+              },
+            };
+          });
+          return;
+        }
+        if (type === 'dive.overlay') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const prevOv = cur.overlay ?? {};
+            const nextOverlay = {
+              ...prevOv,
+              ...(payload.botId !== undefined ? { botId: payload.botId } : {}),
+              ...(payload.capsuleMode ? { capsuleMode: payload.capsuleMode } : {}),
+              ...(payload.position !== undefined ? { position: payload.position } : {}),
+              ...(typeof payload.expandedActions === 'boolean' ? { expandedActions: payload.expandedActions } : {}),
+              ...(typeof payload.clickThrough === 'boolean' ? { clickThrough: payload.clickThrough } : {}),
+              ...(payload.activeLayer ? { activeLayer: payload.activeLayer } : {}),
+              ...(payload.paletteColor ? { paletteColor: payload.paletteColor } : {}),
+              ...(Number.isFinite(payload.strokeCount) ? { strokeCount: payload.strokeCount } : {}),
+              ...(Array.isArray(payload.primitives) ? { primitives: payload.primitives } : {}),
+            };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                overlayOpen: cur.overlayOpen || (Array.isArray(nextOverlay.primitives) && nextOverlay.primitives.length > 0),
+                overlay: nextOverlay,
+              },
+            };
+          });
+          return;
+        }
+        if (type === 'dive.autonomous') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const runId = payload.runId ?? payload.id ?? null;
+            const status = payload.status ?? '';
+            const nextAuto = !runId && status === 'idle'
+              ? null
+              : {
+                  ...(cur.autonomous ?? {}),
+                  runId,
+                  id: runId,
+                  botId: payload.botId ?? cur.autonomous?.botId ?? null,
+                  mode: payload.mode ?? cur.autonomous?.mode ?? 'guide',
+                  status: status || cur.autonomous?.status || 'running',
+                  currentStep: Number.isFinite(payload.currentStep) ? payload.currentStep : (cur.autonomous?.currentStep ?? 0),
+                  totalSteps: Number.isFinite(payload.totalSteps) ? payload.totalSteps : (cur.autonomous?.totalSteps ?? 0),
+                  awaitingApprovalId: payload.awaitingApprovalId !== undefined ? payload.awaitingApprovalId : (cur.autonomous?.awaitingApprovalId ?? null),
+                  targetApp: payload.targetApp ?? cur.autonomous?.targetApp ?? '',
+                  reason: payload.reason ?? '',
+                };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                autonomous: nextAuto,
+              },
+            };
+          });
+          return;
+        }
+
         // ---- Live Voice Call Stream Frames (`call.*`) ----
         // Reject stale call.* frames after hangup or from an old callId!
         if (type === 'call.ended' && payload.callId && payload.callId !== this.state.call.callId) {
@@ -8706,6 +9296,8 @@ window.__ModuleLoader__.load({
             if (!this.disposed && !st?.available && typeof setTimeout === 'function') {
               for (const delay of [800, 2500]) {
                 const tid = setTimeout(() => {
+                  const idx = this._dictationRetryTimers.indexOf(tid);
+                  if (idx >= 0) this._dictationRetryTimers.splice(idx, 1);
                   if (!this.disposed && !this.state.dictation?.hostAvailable) {
                     void this.loadDictationStatus().catch(() => {});
                   }
@@ -10586,6 +11178,7 @@ window.__ModuleLoader__.load({
           }));
         }
 
+        this._lastCallControlError = null;
         if (!callId) return null;
         try {
           const result = await this.api(API.CALL_CONTROL, {
@@ -10598,7 +11191,14 @@ window.__ModuleLoader__.load({
             if (engineId) this.setState(prev => ({ ...prev, call: { ...prev.call, ttsEngineId: engineId } }));
           }
           return result;
-        } catch {
+        } catch (err) {
+          this._lastCallControlError = {
+            action,
+            callId,
+            status: err?.status ?? null,
+            code: err?.code || (typeof err?.message === 'string' ? err.message : '') || null,
+            message: err?.message || '',
+          };
           if (action === 'switch_voice' && this.state.call.callId === callId) this.showToast(this.t('call.voiceUnchanged'), 'error');
           return null;
         }
@@ -10629,10 +11229,53 @@ window.__ModuleLoader__.load({
       }
 
       setCallLevels(micLevel, botLevel) {
+        if (this.disposed) return;
+        const mic = Number(micLevel) || 0;
+        const bot = Number(botLevel) || 0;
+        if (this._callLevels.micLevel === mic && this._callLevels.botLevel === bot) return;
+        this._callLevels = { micLevel: mic, botLevel: bot };
+        for (const fn of [...this.callLevelListeners]) {
+          try { fn(this._callLevels); } catch {}
+        }
+      }
+
+      syncDiveState(data) {
+        if (!data || this.disposed) return;
+        this.setState((prev) => {
+          const cur = prev.dive ?? {};
+          return {
+            ...prev,
+            dive: {
+              ...cur,
+              ...(typeof data.supported === 'boolean' ? { supported: data.supported } : {}),
+              ...(data.capabilities !== undefined ? { capabilities: data.capabilities } : {}),
+              ...(Object.hasOwn(data, 'session') ? { session: data.session } : {}),
+              ...(Object.hasOwn(data, 'overlay') && data.overlay ? { overlay: { ...(cur.overlay ?? {}), ...data.overlay } } : {}),
+              ...(Object.hasOwn(data, 'autonomous') ? { autonomous: data.autonomous } : {}),
+            },
+          };
+        });
+      }
+
+      setDiveOverlayOpen(open) {
         this.setState(prev => ({
           ...prev,
-          call: { ...prev.call, micLevel, botLevel },
+          dive: { ...(prev.dive ?? {}), overlayOpen: Boolean(open) },
         }));
+      }
+
+      async loadDiveState() {
+        const endpoint = API.DIVE || '/api/proactive-bots/dive';
+        const data = await this.api(endpoint);
+        if (data && !this.disposed) this.syncDiveState(data);
+        return data;
+      }
+
+      async postDive(body) {
+        const endpoint = API.DIVE || '/api/proactive-bots/dive';
+        const data = await this.api(endpoint, { method: 'POST', body });
+        if (data && !this.disposed) this.syncDiveState(data);
+        return data;
       }
     }
 
@@ -14098,7 +14741,7 @@ window.__ModuleLoader__.load({
       const [view, setView] = useState(null);
       const [writing, setWriting] = useState(false);
       const [notice, setNotice] = useState('');
-      const current = useRef({ active:false, seq:0, saving:false });
+      const current = useRef({ active:false, seq:0, saving:false, pendingRefresh:false });
       const latest = call.transcript.findLast(row => !row.isPartial)?.id;
       const owns = () => {
         const live = store.state.call;
@@ -14123,23 +14766,42 @@ window.__ModuleLoader__.load({
           current.current.saving = false;
           if (current.current.active) setWriting(false);
         }
-        if (!owns() || seq !== current.current.seq) return;
+        if (!owns() || seq !== current.current.seq) {
+          if (turnId && current.current.pendingRefresh) {
+            current.current.pendingRefresh = false;
+            void request();
+          }
+          return;
+        }
         if (!result?.ok || result.botId !== botId || result.callId !== callId || !Array.isArray(result.rows)) {
           setNotice(dotsText(t, 'Could not verify the selection. Refresh and try again.', 'Не удалось проверить отметку. Обновите список и попробуйте ещё раз.'));
           return;
         }
         setView(result);
-        if (turnId) setNotice(result.reason === 'full'
-          ? dotsText(t, 'Remove one item first.', 'Сначала снимите одну отметку.')
-          : !result.enabled ? '' : mark
-            ? dotsText(t, 'Marked for the summary.', 'Отмечено для итогов.')
-            : dotsText(t, 'Mark removed.', 'Отметка снята.'));
+        if (turnId) {
+          setNotice(result.reason === 'full'
+            ? dotsText(t, 'Remove one item first.', 'Сначала снимите одну отметку.')
+            : !result.enabled ? '' : mark
+              ? dotsText(t, 'Marked for the summary.', 'Отмечено для итогов.')
+              : dotsText(t, 'Mark removed.', 'Отметка снята.'));
+          if (current.current.pendingRefresh) {
+            current.current.pendingRefresh = false;
+            void request();
+          }
+        }
       };
       useEffect(() => {
         current.current.active = true;
         return () => { current.current.active = false; current.current.seq++; };
       }, [callId, botId]);
-      useEffect(() => { if (!writing) void request(); }, [callId, botId, latest, writing]);
+      useEffect(() => {
+        if (current.current.saving) {
+          current.current.pendingRefresh = true;
+          return;
+        }
+        current.current.pendingRefresh = false;
+        void request();
+      }, [callId, botId, latest]);
       const count = view?.rows.filter(row => row.mark).length ?? 0;
       const option = (value, en, ru) => h('option', { value }, dotsText(t, en, ru));
       return h('section', { style:{ padding:'0 12px 8px', overflowY:'auto', maxHeight:'42%', flexShrink:0 },
@@ -14187,13 +14849,17 @@ window.__ModuleLoader__.load({
       const [page, setPage] = useState(null);
       const [running, setRunning] = useState(false);
       const [error, setError] = useState('');
+      const [correctedNotice, setCorrectedNotice] = useState('');
       const seq = useRef(0);
       const pane = useRef(null);
       const search = useRef(null);
       const focused = useRef(false);
       const load = async (target, keepSetup = false) => {
         const n = ++seq.current;
-        if (!keepSetup) setPage(null);
+        if (!keepSetup) {
+          setPage(null);
+          setCorrectedNotice('');
+        }
         setError('');
         if (!enabled(store.state)) return;
         try {
@@ -14224,7 +14890,7 @@ window.__ModuleLoader__.load({
         if (focused.current && document.activeElement !== document.body && !panel.contains(document.activeElement)) return;
         focused.current = true;
         (search.current || panel).focus();
-      }, [page, running, available]);
+      }, [page, available]);
       const cancel = e => {
         if (e.key !== 'Escape' || e.nativeEvent?.isComposing) return;
         e.preventDefault();
@@ -14278,9 +14944,11 @@ window.__ModuleLoader__.load({
           'Завершите текущий сеанс в настройках DeepDive и обновите список.')), retry())
         : !skill ? choose() : h(Fragment, null,
           h(DotsDivePractice, {
-            skill, guide:diveSkillGuide(skill, t), t, onClose:() => load(),
-            onCorrected:updated => {
+            key: skill.id + '-' + skill.revision,
+            skill, guide:diveSkillGuide(skill, t), t, initialMessage: correctedNotice, onClose:() => load(),
+            onCorrected:(updated, msg) => {
               const selected = diveApprovedSkill(updated);
+              if (msg) setCorrectedNotice(msg);
               setPage(prev => prev?.selected === skill ? { ...prev, selected } : prev);
             },
             post:body => {
@@ -14460,7 +15128,9 @@ window.__ModuleLoader__.load({
         if (!data) throw new Error();
         if (data.deleted || data.skill) {
           seq.current++;
-          setSkills(all => all.filter(s => s.id !== body.id).concat(data.skill ? [data.skill] : []));
+          setSkills(all => (all || []).filter(s => s.id !== body.id)
+            .concat(data.skill ? [data.skill] : [])
+            .sort((a, b) => (Number(b?.updatedAt) || 0) - (Number(a?.updatedAt) || 0)));
           setSelected(data.skill?.id || null);
           setError('');
         }
@@ -14671,13 +15341,24 @@ window.__ModuleLoader__.load({
       const owns = s => current.current === s && store.state.call.callId === s.id;
       const control = async (id, action, body) => {
         try {
-          if (store.state.call.callId === id) return await store.sendCallControl(action, body);
+          if (store.state.call.callId === id) {
+            const res = await store.sendCallControl(action, body);
+            if (!res && action === 'window_start' && store._lastCallControlError?.action === 'window_start' && store._lastCallControlError?.callId === id) {
+              const err = store._lastCallControlError;
+              return { ok: false, status: err.status, code: err.code, error: err.message };
+            }
+            return res;
+          }
           // sendCallControl reads the *current* id. A late cleanup must never
           // target the replacement call.
           if (action === 'window_stop') return await store.api(API.CALL_CONTROL, {
             method:'POST', body:{ callId:id, action },
           });
-        } catch {}
+        } catch (err) {
+          if (action === 'window_start') {
+            return { ok: false, status: err?.status ?? null, code: err?.code ?? null, error: err?.message ?? '' };
+          }
+        }
         return null;
       };
       const update = (s, changes) => {
@@ -14760,6 +15441,22 @@ window.__ModuleLoader__.load({
           }
           return;
         }
+        if (!result?.ok || result.visual === undefined) {
+          if (!s.reason && !s.stopping) {
+            const raw = String(result?.reason || result?.code || result?.error || '');
+            const reason = result?.reason && ['private', 'display', 'changed', 'hidden', 'limit', 'timeout', 'cancelled', 'paused', 'route', 'capture', 'budget', 'empty', 'denied', 'conflict', 'unsupported'].includes(result.reason)
+              ? result.reason
+              : (raw === 'dive_denied' || result?.status === 403) ? 'denied'
+              : (raw === 'dive_changed' || raw === 'source_busy' || result?.status === 409) ? 'conflict'
+              : raw === 'dive_route' ? 'route'
+              : (raw === 'dive_mac' || raw === 'dive_platform') ? 'unsupported'
+              : raw === 'dive_budget' ? 'budget'
+              : (raw === 'dive_start' || raw === 'capture') ? 'capture'
+              : 'offline';
+            end(s, reason);
+          }
+          return;
+        }
         apply(s, result);
       };
       useEffect(() => {
@@ -14807,23 +15504,33 @@ window.__ModuleLoader__.load({
         case 'offline': return tr('Connection lost. Try again.', 'Связь прервалась. Попробуйте ещё раз.');
         case 'budget': return tr('The usage limit was reached.', 'Достигнут лимит расходов.');
         case 'empty': return tr('No readable controls found.', 'Не нашёл доступных для чтения элементов.');
+        case 'denied': return tr('Window sharing permission was denied.', 'Доступ к показу окна запрещён.');
+        case 'conflict': return tr('Another DeepDive session is already active.', 'Другой сеанс DeepDive уже активен.');
+        case 'unsupported': return tr('Live window sharing is unavailable. Check capture permissions and helper support.',
+          'Показ окна недоступен. Проверьте права захвата экрана и поддержку модуля.');
         default: return '';
       }
     }
 
     function DotsDiveLiveStatus({ live, t, compact = false }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const platform = live?.view?.platform || (typeof navigator !== 'undefined' && navigator?.platform) || '';
+      const nonMac = /^(win|linux|x11)/i.test(String(platform));
+      const l = (key, en, ru) => {
+        const v = typeof t === 'function' ? t(key) : null;
+        return (v && v !== key) ? v : tr(en, ru);
+      };
       const { phase, count, reason, mode, route } = live.view;
       const ended = phase === 'ended';
       const waiting = phase === 'stopping';
-      const label = ended ? tr('Window sharing ended', 'Показ окна завершён')
-        : phase === 'picking' ? tr('Choose one window on your Mac', 'Выберите одно окно на Mac')
-        : phase === 'unconfirmed' ? tr('Stop not confirmed. Retry or end the call.', 'Остановка не подтверждена. Повторите или завершите звонок.')
-        : waiting ? tr('Stopping sharing…', 'Останавливаю показ…')
-        : phase === 'reading' ? tr('Reading window…', 'Читаю окно…') : tr('Sharing one window', 'Показ одного окна');
+      const label = ended ? l('diveLive.ended', 'Window sharing ended', 'Показ окна завершён')
+        : phase === 'picking' ? l('diveLive.picking', nonMac ? 'Choose one window on this device' : 'Choose one window on your Mac', nonMac ? 'Выберите одно окно на этом устройстве' : 'Выберите одно окно на Mac')
+        : phase === 'unconfirmed' ? l('diveLive.unconfirmed', 'Stop not confirmed. Retry or end the call.', 'Остановка не подтверждена. Повторите или завершите звонок.')
+        : waiting ? l('diveLive.stopping', 'Stopping sharing…', 'Останавливаю показ…')
+        : phase === 'reading' ? l('diveLive.reading', 'Reading window…', 'Читаю окно…') : l('diveLive.sharing', 'Sharing one window', 'Показ одного окна');
       const detail = ended ? diveLiveReason(t, reason)
         : phase === 'ready' || phase === 'reading' ? [
-          mode === 'guide' ? tr('Guide', 'Подсказки') : mode === 'local' ? tr('On Mac', 'На Mac') : tr('Cloud', 'Облако'),
+          mode === 'guide' ? l('diveLive.guide', 'Guide', 'Подсказки') : mode === 'local' ? l('diveLive.local', nonMac ? 'On device' : 'On Mac', nonMac ? 'Локально' : 'На Mac') : l('diveLive.cloud', 'Cloud', 'Облако'),
           compact ? '' : route, count + '/60',
         ].filter(Boolean).join(' · ') : '';
       return h('div', { className:'dots-banner', style:{
@@ -14840,6 +15547,10 @@ window.__ModuleLoader__.load({
 
     function DotsDiveLiveSetup({ store, call, bot, t, voiceLabel, onStart, busy }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const l = (key, en, ru) => {
+        const v = typeof t === 'function' ? t(key) : null;
+        return (v && v !== key) ? v : tr(en, ru);
+      };
       const [options, setOptions] = useState(null);
       const [mode, setMode] = useState('guide');
       const [filters, setFilters] = useState('');
@@ -14870,10 +15581,11 @@ window.__ModuleLoader__.load({
         h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:() => setAttempt(n => n + 1) },
           tr('Retry', 'Повторить')));
       if (!options.supported) return h('div', { className:'dots-hint', role:'status' },
-        tr('Live window sharing is unavailable. It requires macOS 15.2 or newer.',
-          'Показ окна недоступен. Нужна macOS 15.2 или новее.'));
+        tr('Live window sharing is unavailable. Check capture permissions and helper support.',
+          'Показ окна недоступен. Проверьте права захвата экрана и поддержку модуля.'));
       const exclusions = filters.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
       const invalid = exclusions.length > 16 || exclusions.some(s => s.length > 60 || /[\p{Cc}\p{Cf}]/u.test(s));
+      const nonMac = /^(win|linux|x11)/i.test(String(options?.platform || (typeof navigator !== 'undefined' && navigator?.platform) || ''));
       const remote = mode === 'cloud';
       const allowCloudVoice = mode === 'guide' && options.localSpeech === false;
       const route = mode === 'guide' ? '' : remote ? options.cloudRoute : options.localRoute;
@@ -14895,21 +15607,30 @@ window.__ModuleLoader__.load({
           h('select', { className:'dots-select', style:{ width:'100%', minWidth:0 }, value:mode, onChange:e => {
             setMode(e.target.value); setCloud(false); setSpeech(false);
           } },
-            h('option', { value:'guide' }, tr('Guide on this Mac', 'Подсказки на Mac')),
+            h('option', { value:'guide' }, l('diveLive.guideOption', nonMac ? 'Guide on this device' : 'Guide on this Mac', nonMac ? 'Подсказки на устройстве' : 'Подсказки на Mac')),
             h('option', { value:'local', disabled:!options.localRoute }, options.localRoute
-              ? tr('Detailed on Mac', 'Подробно на Mac') + ' · ' + options.localRoute
+              ? l('diveLive.localOption', nonMac ? 'Detailed on this device' : 'Detailed on Mac', nonMac ? 'Подробно на устройстве' : 'Подробно на Mac') + ' · ' + options.localRoute
               : tr('Detailed · no local model', 'Подробно · нет локальной модели')),
             h('option', { value:'cloud', disabled:!options.cloudRoute }, options.cloudRoute
-              ? tr('Cloud', 'Облако') + ' · ' + options.cloudRoute
+              ? l('diveLive.cloud', 'Cloud', 'Облако') + ' · ' + options.cloudRoute
               : tr('Cloud · no model', 'Облако · нет модели')))),
-        h('div', null, remote ? tr(
-          'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this Mac.',
-          'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на Mac.')
+        h('div', null, remote ? l('diveLive.cloudPrivacy',
+          nonMac
+            ? 'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this device.'
+            : 'Only your question, known controls, statuses and positions go to the model. Screenshots and other window text stay on this Mac.',
+          nonMac
+            ? 'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на устройстве.'
+            : 'Модели передаются ваш вопрос, стандартные элементы, их состояние и расположение. Кадры и остальной текст окна остаются на Mac.')
           : mode === 'local' ? tr(
             'After privacy checks the local model can read up to 36 recognized lines (3,000 characters), including your own text.',
             'После проверки локальная модель прочитает до 36 распознанных строк (3000 символов), включая ваш текст.') + ' · ' + route
-          : tr('Find known controls and their positions on this Mac without a model.',
-            'Поиск знакомых элементов и их расположения на Mac без модели.')),
+          : l('diveLive.guidePrivacy',
+            nonMac
+              ? 'Find known controls and their positions on this device without a model.'
+              : 'Find known controls and their positions on this Mac without a model.',
+            nonMac
+              ? 'Поиск знакомых элементов и их расположения на устройстве без модели.'
+              : 'Поиск знакомых элементов и их расположения на Mac без модели.')),
         !remote && !(allowCloudVoice && speech) && h('div', { className:'dots-hint' }, options.localSpeech
           ? tr('Local speech is available.', 'Доступна локальная озвучка.')
           : tr('Text replies only. Local speech is unavailable.', 'Ответы только текстом. Локальная озвучка недоступна.')),
@@ -14935,16 +15656,1290 @@ window.__ModuleLoader__.load({
           tr('Allow and choose one window', 'Разрешить и выбрать окно')));
     }
 
+    // -------------------------------------------------------------------------
+    // Cross-Platform DeepDive Command Capsule & Rich Screen Drawing Overlay
+    // -------------------------------------------------------------------------
+
+    const DIVE_OVERLAY_PREF_KEY = 'dsh.dots.diveOverlayPref.v1';
+    const DIVE_OVERLAY_COLORS = Object.freeze([
+      '#2563eb',
+      '#ef4444',
+      '#10b981',
+      '#f59e0b',
+      '#a855f7',
+      '#ec4899',
+      '#06b6d4',
+      '#f8fafc',
+    ]);
+    const DIVE_OVERLAY_LAYERS = Object.freeze([
+      'spotlight_backdrop',
+      'below_hud',
+      'above_content',
+      'hud_top',
+    ]);
+    const DIVE_OVERLAY_LAYER_Z = Object.freeze({
+      spotlight_backdrop: 1190,
+      below_hud: 1210,
+      above_content: 1228,
+      hud_top: 1240,
+    });
+    const DIVE_OVERLAY_TOOLS = Object.freeze([
+      'pen',
+      'highlighter',
+      'arrow',
+      'circle',
+      'box',
+      'callout',
+      'spotlight',
+      'eraser',
+    ]);
+    const DIVE_AUTONOMOUS_MODES = Object.freeze([
+      'guide',
+      'dry_run',
+      'co_pilot',
+      'autonomous_drive',
+    ]);
+    const DIVE_TERMINAL_AUTO_STATUSES = new Set([
+      'idle',
+      'completed',
+      'stopped',
+      'rejected',
+      'failed',
+      'yielded',
+    ]);
+
+    function diveOverlayIsDefaultServerPos(pos) {
+      return Boolean(pos && Number(pos.x) === 24 && Number(pos.y) === 24 && (pos.quadrant === 'top-center' || !pos.quadrant));
+    }
+
+    function diveOverlayReconcilePrimitives(incoming, prevList) {
+      if (!Array.isArray(incoming)) return prevList;
+      const prevById = new Map((prevList || []).map(p => [p?.id, p]));
+      return incoming.map(p => {
+        if (!p || !p.id || p.text !== undefined) return p;
+        const prev = prevById.get(p.id);
+        return prev?.text !== undefined ? { ...p, text: prev.text } : p;
+      });
+    }
+
+    function diveOverlayIsNormalizedAnchor(a, prim) {
+      if (!a || typeof a !== 'object') return false;
+      if (prim?.normalized === false || a.normalized === false) return false;
+      if (prim?.normalized === true || a.normalized === true) return true;
+      const vals = [a.x, a.y, a.w, a.h].filter(v => v !== undefined);
+      return vals.length > 0 && vals.every(v => Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1);
+    }
+
+    function diveOverlayResolveAnchor(a, prim, viewport = diveOverlayViewport()) {
+      if (!a || typeof a !== 'object') return { x: 0, y: 0, w: 0, h: 0 };
+      const norm = diveOverlayIsNormalizedAnchor(a, prim);
+      const scaleX = norm ? viewport.width : 1;
+      const scaleY = norm ? viewport.height : 1;
+      const rawX = (Number(a.x) || 0) * scaleX;
+      const rawY = (Number(a.y) || 0) * scaleY;
+      const rawW = (Number(a.w) || 0) * scaleX;
+      const rawH = (Number(a.h) || 0) * scaleY;
+      return {
+        x: rawW < 0 ? rawX + rawW : rawX,
+        y: rawH < 0 ? rawY + rawH : rawY,
+        w: Math.abs(rawW),
+        h: Math.abs(rawH),
+      };
+    }
+
+    function diveOverlayResolvePoints(points, prim, viewport = diveOverlayViewport()) {
+      if (!Array.isArray(points) || points.length === 0) return [];
+      const norm = prim?.normalized !== false && (
+        prim?.normalized === true ||
+        points.every(pt => pt && Number.isFinite(Number(pt.x)) && Number(pt.x) >= 0 && Number(pt.x) <= 1 &&
+          Number.isFinite(Number(pt.y)) && Number(pt.y) >= 0 && Number(pt.y) <= 1)
+      );
+      if (!norm) return points;
+      return points.map(pt => ({ x: Number(pt.x) * viewport.width, y: Number(pt.y) * viewport.height }));
+    }
+
+    function diveOverlayL(t, key, enFallback, ruFallback) {
+      if (typeof t === 'function') {
+        const translated = t(key);
+        if (translated && translated !== key) return translated;
+      }
+      return dotsText(t, enFallback, ruFallback);
+    }
+
+    function diveOverlayViewport() {
+      const w = typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 1024;
+      const hgt = typeof window !== 'undefined' && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 768;
+      return { width: Math.max(320, w), height: Math.max(240, hgt) };
+    }
+
+    function diveOverlayQuadrant(x, y, capsuleW, capsuleH, viewport) {
+      const cx = x + capsuleW / 2;
+      const cy = y + capsuleH / 2;
+      const horiz = cx < viewport.width / 2 ? 'left' : 'right';
+      const vert = cy < viewport.height / 2 ? 'top' : 'bottom';
+      return `${vert}-${horiz}`;
+    }
+
+    function diveOverlayClampPosition(pos, capsuleW = 304, capsuleH = 120, viewport = diveOverlayViewport()) {
+      const margin = 8;
+      const maxX = Math.max(margin, viewport.width - capsuleW - margin);
+      const maxY = Math.max(margin, viewport.height - capsuleH - margin);
+      const rawX = Number.isFinite(Number(pos?.x)) ? Number(pos.x) : maxX;
+      const rawY = Number.isFinite(Number(pos?.y)) ? Number(pos.y) : margin + 12;
+      const x = Math.round(Math.max(margin, Math.min(maxX, rawX)));
+      const y = Math.round(Math.max(margin, Math.min(maxY, rawY)));
+      const quadrant = diveOverlayQuadrant(x, y, capsuleW, capsuleH, viewport);
+      return { x, y, quadrant };
+    }
+
+    function diveOverlayReadPref() {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          const raw = window.localStorage.getItem(DIVE_OVERLAY_PREF_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+              return {
+                mode: parsed.mode === 'compact' ? 'compact' : 'normal',
+                x: Number.isFinite(Number(parsed.x)) ? Number(parsed.x) : null,
+                y: Number.isFinite(Number(parsed.y)) ? Number(parsed.y) : null,
+                quadrant: typeof parsed.quadrant === 'string' ? parsed.quadrant : 'top-right',
+              };
+            }
+          }
+        }
+      } catch {}
+      return { mode: 'normal', x: null, y: null, quadrant: 'top-right' };
+    }
+
+    function diveOverlayWritePref(pref) {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(DIVE_OVERLAY_PREF_KEY, JSON.stringify({
+            mode: pref.mode === 'compact' ? 'compact' : 'normal',
+            x: Math.round(Number(pref.x) || 0),
+            y: Math.round(Number(pref.y) || 0),
+            quadrant: pref.quadrant || 'top-right',
+          }));
+        }
+      } catch {}
+    }
+
+    function diveOverlayBuildPath(points) {
+      if (!Array.isArray(points) || points.length === 0) return '';
+      return points
+        .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${Math.round(pt.x * 10) / 10} ${Math.round(pt.y * 10) / 10}`)
+        .join(' ');
+    }
+
+    function diveOverlayHitTest(primitive, x, y, tolerance = 14, viewport = diveOverlayViewport()) {
+      if (!primitive) return false;
+      if (Array.isArray(primitive.points) && primitive.points.length > 0) {
+        const pts = diveOverlayResolvePoints(primitive.points, primitive, viewport);
+        return pts.some(pt => Math.hypot((pt.x || 0) - x, (pt.y || 0) - y) <= tolerance);
+      }
+      const a = primitive.anchor;
+      if (!a) return false;
+      const resolved = diveOverlayResolveAnchor(a, primitive, viewport);
+      if (resolved.w > 0 || resolved.h > 0) {
+        return x >= resolved.x - tolerance && x <= resolved.x + resolved.w + tolerance &&
+          y >= resolved.y - tolerance && y <= resolved.y + resolved.h + tolerance;
+      }
+      return Math.hypot(resolved.x - x, resolved.y - y) <= tolerance + 12;
+    }
+
+    function diveOverlayRenderPrimitive(prim, idx, viewport = diveOverlayViewport()) {
+      if (!prim || !prim.type) return null;
+      const id = prim.id || `prim_${idx}`;
+      const style = prim.style || {};
+      const color = style.color || '#2563eb';
+      const strokeWidth = Math.max(1, Math.min(24, Number(style.strokeWidth) || 3));
+      const opacity = style.opacity != null ? Number(style.opacity) : (prim.type === 'highlighter' ? 0.36 : 0.94);
+      const dash = style.variant === 'dashed' ? `${strokeWidth * 2.5} ${strokeWidth * 1.6}` : undefined;
+      const resolved = prim.anchor ? diveOverlayResolveAnchor(prim.anchor, prim, viewport) : { x: 0, y: 0, w: 0, h: 0 };
+
+      if (prim.type === 'pen' || prim.type === 'highlighter') {
+        const d = diveOverlayBuildPath(diveOverlayResolvePoints(prim.points, prim, viewport));
+        if (!d) return null;
+        return h('path', {
+          key: id,
+          d,
+          fill: 'none',
+          stroke: color,
+          strokeWidth: prim.type === 'highlighter' ? Math.max(10, strokeWidth * 3) : strokeWidth,
+          strokeOpacity: opacity,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          strokeDasharray: dash,
+        });
+      }
+
+      if (prim.type === 'arrow') {
+        const pts = diveOverlayResolvePoints(prim.points, prim, viewport);
+        const x1 = pts[0]?.x ?? resolved.x;
+        const y1 = pts[0]?.y ?? resolved.y;
+        const x2 = pts[pts.length - 1]?.x ?? (x1 + (resolved.w || 40));
+        const y2 = pts[pts.length - 1]?.y ?? (y1 + resolved.h);
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const head = Math.max(10, strokeWidth * 3.2);
+        const hx1 = x2 - head * Math.cos(angle - Math.PI / 6);
+        const hy1 = y2 - head * Math.sin(angle - Math.PI / 6);
+        const hx2 = x2 - head * Math.cos(angle + Math.PI / 6);
+        const hy2 = y2 - head * Math.sin(angle + Math.PI / 6);
+        return h('g', { key: id, opacity },
+          h('line', {
+            x1, y1, x2, y2,
+            stroke: color, strokeWidth, strokeLinecap: 'round', strokeDasharray: dash,
+          }),
+          h('polyline', {
+            points: `${hx1},${hy1} ${x2},${y2} ${hx2},${hy2}`,
+            fill: 'none', stroke: color, strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round',
+          }));
+      }
+
+      if (prim.type === 'circle') {
+        const rx = Math.max(6, resolved.w / 2);
+        const ry = Math.max(6, resolved.h / 2);
+        const cx = resolved.x + resolved.w / 2;
+        const cy = resolved.y + resolved.h / 2;
+        return h('ellipse', {
+          key: id, cx, cy, rx, ry,
+          fill: color, fillOpacity: 0.08,
+          stroke: color, strokeWidth, strokeOpacity: opacity, strokeDasharray: dash,
+        });
+      }
+
+      if (prim.type === 'box') {
+        const w = Math.max(8, resolved.w);
+        const hgt = Math.max(8, resolved.h);
+        return h('rect', {
+          key: id, x: resolved.x, y: resolved.y, width: w, height: hgt, rx: 6,
+          fill: color, fillOpacity: 0.08,
+          stroke: color, strokeWidth, strokeOpacity: opacity, strokeDasharray: dash,
+        });
+      }
+
+      if (prim.type === 'callout') {
+        const x = resolved.x;
+        const y = resolved.y;
+        const text = String(prim.text || '•').slice(0, 80);
+        const boxW = Math.max(64, Math.min(260, text.length * 7.4 + 22));
+        return h('g', { key: id, opacity },
+          h('rect', {
+            x, y, width: boxW, height: 28, rx: 8,
+            fill: color, fillOpacity: 0.92,
+            stroke: '#ffffff', strokeWidth: 1.5,
+          }),
+          h('text', {
+            x: x + 10, y: y + 18,
+            fill: '#ffffff', fontSize: 12, fontWeight: 600,
+          }, text));
+      }
+
+      if (prim.type === 'spotlight') {
+        const cx = resolved.x + resolved.w / 2;
+        const cy = resolved.y + resolved.h / 2;
+        const rx = Math.max(24, resolved.w / 2);
+        const ry = Math.max(24, resolved.h / 2);
+        const maskId = `dive-spot-${String(id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        return h('g', { key: id },
+          h('defs', null,
+            h('mask', { id: maskId },
+              h('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: '#ffffff' }),
+              h('ellipse', { cx, cy, rx, ry, fill: '#000000' }))),
+          h('rect', {
+            x: 0, y: 0, width: '100%', height: '100%',
+            fill: 'rgba(6, 10, 20, 0.42)', mask: `url(#${maskId})`,
+          }),
+          h('ellipse', {
+            cx, cy, rx, ry,
+            fill: 'none', stroke: color, strokeWidth: Math.max(2, strokeWidth), strokeOpacity: 0.92,
+          }));
+      }
+
+      return null;
+    }
+
+    function DotsDiveDrawSurface({
+      primitives,
+      draftPrimitive,
+      activeLayer,
+      clickThrough,
+      drawActive,
+      viewport,
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      t,
+    }) {
+      const canInteract = Boolean(drawActive && !clickThrough);
+      const allPrimitives = draftPrimitive ? [...primitives, draftPrimitive] : primitives;
+
+      return h(Fragment, null,
+        ...DIVE_OVERLAY_LAYERS.map(layer => {
+          const layerPrims = allPrimitives.filter(p => (p?.layerDepth || 'above_content') === layer);
+          const isInteractiveLayer = canInteract && layer === activeLayer;
+          if (!layerPrims.length && !isInteractiveLayer) return null;
+          return h('svg', {
+            key: layer,
+            className: `dots-dive-draw-surface${isInteractiveLayer ? ' is-drawing' : ' is-click-through'}`,
+            'data-layer': layer,
+            'data-click-through': String(!isInteractiveLayer),
+            role: isInteractiveLayer ? 'application' : undefined,
+            'aria-label': isInteractiveLayer
+              ? diveOverlayL(t, 'overlay.canvasLabel', 'DeepDive screen annotation canvas', 'Холст пометок DeepDive')
+              : undefined,
+            'aria-hidden': isInteractiveLayer ? undefined : 'true',
+            width: viewport.width,
+            height: viewport.height,
+            viewBox: `0 0 ${viewport.width} ${viewport.height}`,
+            style: {
+              position: 'fixed',
+              inset: 0,
+              width: '100vw',
+              height: '100vh',
+              zIndex: DIVE_OVERLAY_LAYER_Z[layer] || 1228,
+              pointerEvents: isInteractiveLayer ? 'auto' : 'none',
+              touchAction: isInteractiveLayer ? 'none' : undefined,
+            },
+            onPointerDown: isInteractiveLayer ? onPointerDown : undefined,
+            onPointerMove: isInteractiveLayer ? onPointerMove : undefined,
+            onPointerUp: isInteractiveLayer ? onPointerUp : undefined,
+            onPointerCancel: isInteractiveLayer ? onPointerUp : undefined,
+          }, ...layerPrims.map((prim, idx) => diveOverlayRenderPrimitive(prim, idx, viewport)));
+        }));
+    }
+
+    function DotsDiveOverlay({ store, t }) {
+      const snap = useStore(store);
+      t = resolveDotsTranslator ? resolveDotsTranslator(store, t) : t;
+      const l = (key, enFallback, ruFallback) => diveOverlayL(t, key, enFallback, ruFallback);
+
+      const dive = snap.dive || {};
+      const session = dive.session || null;
+      const autonomous = dive.autonomous || null;
+      const serverOverlay = dive.overlay || {};
+      const serverPrimitives = Array.isArray(serverOverlay.primitives) ? serverOverlay.primitives : [];
+
+      const hasActiveSession = Boolean(session && ['starting', 'picking', 'recording', 'paused', 'review'].includes(session.phase));
+      const hasActiveAuto = Boolean(autonomous && !DIVE_TERMINAL_AUTO_STATUSES.has(autonomous.status));
+      const primSig = serverPrimitives.map(p => p?.id || '').join(',');
+
+      const bots = (snap.bots || []).filter(b => b.status !== 'archived');
+      const activeBot = bots.find(b => b.id === (session?.botId || autonomous?.botId || snap.selectedBotId))
+        ?? bots.find(b => b.status === 'active')
+        ?? bots[0]
+        ?? null;
+      const botId = session?.botId || autonomous?.botId || activeBot?.id || PRIME_BOT_ID;
+
+      const [pref, setPref] = useState(() => diveOverlayReadPref());
+      const [dismissedPrimSig, setDismissedPrimSig] = useState(null);
+      const [dragging, setDragging] = useState(false);
+      const [localPos, setLocalPos] = useState(() => (
+        pref.x !== null && pref.y !== null
+          ? { x: pref.x, y: pref.y, quadrant: pref.quadrant }
+          : (serverOverlay.position || null)
+      ));
+      const [viewport, setViewport] = useState(() => diveOverlayViewport());
+      const [capsuleSize, setCapsuleSize] = useState({ width: 320, height: 140 });
+      const [capsuleMode, setCapsuleMode] = useState(() => serverOverlay.capsuleMode || pref.mode || 'normal');
+      const [expandedActions, setExpandedActions] = useState(() => Boolean(serverOverlay.expandedActions));
+      const [drawOpen, setDrawOpen] = useState(false);
+      const [clickThrough, setClickThrough] = useState(() => Boolean(serverOverlay.clickThrough));
+      const [activeLayer, setActiveLayer] = useState(() => serverOverlay.activeLayer || 'above_content');
+      const [paletteColor, setPaletteColor] = useState(() => serverOverlay.paletteColor || DIVE_OVERLAY_COLORS[0]);
+      const [tool, setTool] = useState('pen');
+      const [strokeWidth, setStrokeWidth] = useState(3);
+      const [calloutText, setCalloutText] = useState('');
+      const [localPrimitives, setLocalPrimitives] = useState(serverPrimitives);
+      const [redoStack, setRedoStack] = useState([]);
+      const [draftPrimitive, setDraftPrimitive] = useState(null);
+
+      // Autonomous & content interaction controls
+      const [autoMode, setAutoMode] = useState(() => autonomous?.mode || 'guide');
+      const [autoGoal, setAutoGoal] = useState('');
+      const [autoConsent, setAutoConsent] = useState(false);
+      const [contentOpen, setContentOpen] = useState(false);
+      const [contentPrompt, setContentPrompt] = useState('');
+      const [contentCloud, setContentCloud] = useState(false);
+      const [contentResult, setContentResult] = useState(null);
+      const [busy, setBusy] = useState('');
+      const [error, setError] = useState('');
+      const [elapsedSec, setElapsedSec] = useState(0);
+
+      const capsuleRef = useRef(null);
+      const dragRef = useRef(null);
+      const drawStrokeRef = useRef(null);
+      const seqRef = useRef(0);
+      const hasLocalPosRef = useRef(pref.x !== null && pref.y !== null);
+      const lastServerPosKeyRef = useRef(serverOverlay.position
+        ? `${serverOverlay.position.x},${serverOverlay.position.y},${serverOverlay.position.quadrant || ''}`
+        : '');
+      const overlayStateRef = useRef({
+        capsuleMode,
+        expandedActions,
+        clickThrough,
+        activeLayer,
+        paletteColor,
+      });
+      overlayStateRef.current = {
+        capsuleMode,
+        expandedActions,
+        clickThrough,
+        activeLayer,
+        paletteColor,
+      };
+
+      const visible = Boolean(dive.overlayOpen || hasActiveSession || hasActiveAuto || (serverPrimitives.length > 0 && dismissedPrimSig !== primSig));
+
+      useEffect(() => {
+        if (dive.overlayOpen || hasActiveSession || hasActiveAuto || (primSig && dismissedPrimSig && primSig !== dismissedPrimSig)) {
+          if (dismissedPrimSig !== null) setDismissedPrimSig(null);
+        }
+      }, [dive.overlayOpen, hasActiveSession, hasActiveAuto, primSig, dismissedPrimSig]);
+
+      // Sync from incoming `dive/overlay` frames or GET responses
+      useEffect(() => {
+        if (serverOverlay.capsuleMode && (serverOverlay.capsuleMode === 'normal' || serverOverlay.capsuleMode === 'compact')) {
+          setCapsuleMode(serverOverlay.capsuleMode);
+        }
+        if (typeof serverOverlay.expandedActions === 'boolean') setExpandedActions(serverOverlay.expandedActions);
+        if (typeof serverOverlay.clickThrough === 'boolean') setClickThrough(serverOverlay.clickThrough);
+        if (serverOverlay.activeLayer && DIVE_OVERLAY_LAYERS.includes(serverOverlay.activeLayer)) {
+          setActiveLayer(serverOverlay.activeLayer);
+        }
+        if (serverOverlay.paletteColor) setPaletteColor(serverOverlay.paletteColor);
+        if (Array.isArray(serverOverlay.primitives)) {
+          setLocalPrimitives(prev => diveOverlayReconcilePrimitives(serverOverlay.primitives, prev));
+        }
+      }, [
+        serverOverlay.capsuleMode,
+        serverOverlay.expandedActions,
+        serverOverlay.clickThrough,
+        serverOverlay.activeLayer,
+        serverOverlay.paletteColor,
+        serverOverlay.primitives,
+      ]);
+
+      useEffect(() => {
+        const p = serverOverlay.position;
+        if (!p || dragRef.current) return;
+        const key = `${p.x},${p.y},${p.quadrant || ''}`;
+        if (key === lastServerPosKeyRef.current) return;
+        lastServerPosKeyRef.current = key;
+        if (hasLocalPosRef.current && diveOverlayIsDefaultServerPos(p)) return;
+        setLocalPos(p);
+      }, [serverOverlay.position]);
+
+      useEffect(() => {
+        if (autonomous?.mode && DIVE_AUTONOMOUS_MODES.includes(autonomous.mode)) {
+          setAutoMode(autonomous.mode);
+        }
+      }, [autonomous?.mode]);
+
+      // Track viewport & capsule dimensions with ResizeObserver + window resize
+      useEffect(() => {
+        const updateViewport = () => setViewport(diveOverlayViewport());
+        updateViewport();
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', updateViewport);
+        }
+        return () => {
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', updateViewport);
+          }
+        };
+      }, []);
+
+      useEffect(() => {
+        const el = capsuleRef.current;
+        if (!el || typeof ResizeObserver !== 'function') return;
+        const ro = new ResizeObserver(entries => {
+          const rect = entries[0]?.contentRect;
+          if (!rect || (!rect.width && !rect.height)) return;
+          setCapsuleSize(prev => (
+            Math.abs(prev.width - rect.width) < 2 && Math.abs(prev.height - rect.height) < 2
+              ? prev
+              : { width: Math.ceil(rect.width), height: Math.ceil(rect.height) }
+          ));
+        });
+        ro.observe(el);
+        return () => ro.disconnect();
+      }, [visible, capsuleMode, expandedActions, drawOpen]);
+
+      // Live timer while recording or autonomous run is active
+      useEffect(() => {
+        const startedAt = session?.startedAt || (hasActiveAuto ? Date.now() : null);
+        if (!visible || (!hasActiveSession && !hasActiveAuto) || !startedAt) {
+          setElapsedSec(0);
+          return;
+        }
+        const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+        tick();
+        const tid = setInterval(tick, 1000);
+        return () => clearInterval(tid);
+      }, [visible, hasActiveSession, hasActiveAuto, session?.startedAt]);
+
+      const clampedPos = useMemo(() => {
+        const raw = dragging ? localPos : (localPos || serverOverlay.position || (pref.x !== null && pref.y !== null ? pref : null));
+        return diveOverlayClampPosition(raw, capsuleSize.width, capsuleSize.height, viewport);
+      }, [dragging, localPos, serverOverlay.position, pref, capsuleSize.width, capsuleSize.height, viewport]);
+
+      const sendDive = async (body) => {
+        setError('');
+        try {
+          if (typeof store?.postDive === 'function') return await store.postDive({ botId, ...body });
+          return await store.api(API.DIVE || '/api/proactive-bots/dive', { method: 'POST', body: { botId, ...body } });
+        } catch (err) {
+          setError(err?.message || l('dive.errUnavailable', 'DeepDive is unavailable.', 'DeepDive недоступен.'));
+          return null;
+        }
+      };
+
+      const configureOverlay = async (patch) => {
+        const curOv = overlayStateRef.current;
+        const nextMode = patch.capsuleMode ?? curOv.capsuleMode;
+        const nextPos = patch.position
+          ? diveOverlayClampPosition(patch.position, capsuleSize.width, capsuleSize.height, viewport)
+          : clampedPos;
+        const nextExpanded = patch.expandedActions ?? curOv.expandedActions;
+        const nextClickThrough = patch.clickThrough ?? curOv.clickThrough;
+        const nextLayer = patch.activeLayer ?? curOv.activeLayer;
+        const nextColor = patch.paletteColor ?? curOv.paletteColor;
+        overlayStateRef.current = {
+          capsuleMode: nextMode,
+          expandedActions: nextExpanded,
+          clickThrough: nextClickThrough,
+          activeLayer: nextLayer,
+          paletteColor: nextColor,
+        };
+
+        const nextPref = { mode: nextMode, x: nextPos.x, y: nextPos.y, quadrant: nextPos.quadrant };
+        setPref(nextPref);
+        diveOverlayWritePref(nextPref);
+
+        await sendDive({
+          action: 'overlay.configure',
+          capsuleMode: nextMode,
+          position: nextPos,
+          expandedActions: nextExpanded,
+          clickThrough: nextClickThrough,
+          activeLayer: nextLayer,
+          paletteColor: nextColor,
+        });
+      };
+
+      // Dragging with pointer capture & viewport clamping
+      const onDragStart = (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault?.();
+        try { e.currentTarget?.setPointerCapture?.(e.pointerId); } catch {}
+        hasLocalPosRef.current = true;
+        setDragging(true);
+        dragRef.current = {
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          originX: clampedPos.x,
+          originY: clampedPos.y,
+        };
+      };
+
+      const onDragMove = (e) => {
+        const drag = dragRef.current;
+        if (!drag || (drag.pointerId !== undefined && e.pointerId !== drag.pointerId)) return;
+        const next = diveOverlayClampPosition(
+          { x: drag.originX + (e.clientX - drag.startClientX), y: drag.originY + (e.clientY - drag.startClientY) },
+          capsuleSize.width,
+          capsuleSize.height,
+          viewport,
+        );
+        setLocalPos(next);
+        setPref(prev => ({ ...prev, x: next.x, y: next.y, quadrant: next.quadrant }));
+      };
+
+      const onDragEnd = (e) => {
+        const drag = dragRef.current;
+        if (!drag || (drag.pointerId !== undefined && e.pointerId !== drag.pointerId)) return;
+        dragRef.current = null;
+        setDragging(false);
+        try { e.currentTarget?.releasePointerCapture?.(e.pointerId); } catch {}
+        const finalPos = diveOverlayClampPosition(
+          { x: drag.originX + (e.clientX - drag.startClientX), y: drag.originY + (e.clientY - drag.startClientY) },
+          capsuleSize.width,
+          capsuleSize.height,
+          viewport,
+        );
+        setLocalPos(finalPos);
+        void configureOverlay({ position: finalPos });
+      };
+
+      // Drawing pointer handlers
+      const toCanvasPoint = (e) => {
+        const rect = e.currentTarget?.getBoundingClientRect?.();
+        if (rect && rect.width > 0) {
+          return { x: Math.round(e.clientX - rect.left), y: Math.round(e.clientY - rect.top) };
+        }
+        return { x: Math.round(e.clientX || 0), y: Math.round(e.clientY || 0) };
+      };
+
+      const commitPrimitive = async (rawPrim) => {
+        let prim = rawPrim;
+        if (prim?.anchor && (Number(prim.anchor.w) < 0 || Number(prim.anchor.h) < 0)) {
+          const a = prim.anchor;
+          const rw = Number(a.w) || 0;
+          const rh = Number(a.h) || 0;
+          prim = {
+            ...prim,
+            anchor: {
+              ...a,
+              x: (Number(a.x) || 0) + (rw < 0 ? rw : 0),
+              y: (Number(a.y) || 0) + (rh < 0 ? rh : 0),
+              w: Math.abs(rw),
+              h: Math.abs(rh),
+            },
+          };
+        }
+        setLocalPrimitives(prev => [...prev.filter(p => p.id !== prim.id), prim]);
+        setRedoStack([]);
+        const res = await sendDive({
+          action: 'overlay.draw',
+          op: 'upsert',
+          layerDepth: prim.layerDepth || activeLayer,
+          style: prim.style,
+          primitive: prim,
+        });
+        if (Array.isArray(res?.overlay?.primitives)) {
+          setLocalPrimitives(prev => diveOverlayReconcilePrimitives(res.overlay.primitives, prev));
+        }
+      };
+
+      const erasePrimitive = async (primId) => {
+        if (!primId) return;
+        setLocalPrimitives(prev => prev.filter(p => p.id !== primId));
+        const res = await sendDive({
+          action: 'overlay.draw',
+          op: 'erase',
+          primitive: { id: primId },
+        });
+        if (Array.isArray(res?.overlay?.primitives)) {
+          setLocalPrimitives(prev => diveOverlayReconcilePrimitives(res.overlay.primitives, prev));
+        }
+      };
+
+      const onDrawDown = (e) => {
+        if (!drawOpen || clickThrough) return;
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault?.();
+        try { e.currentTarget?.setPointerCapture?.(e.pointerId); } catch {}
+        const pt = toCanvasPoint(e);
+        if (tool === 'eraser') {
+          const hit = [...localPrimitives].reverse().find(p => diveOverlayHitTest(p, pt.x, pt.y, 14, viewport));
+          if (hit) void erasePrimitive(hit.id);
+          drawStrokeRef.current = { pointerId: e.pointerId, erasing: true };
+          return;
+        }
+        const curOv = overlayStateRef.current;
+        const id = `stroke_${Date.now()}_${++seqRef.current}`;
+        const style = {
+          color: curOv.paletteColor,
+          strokeWidth,
+          opacity: tool === 'highlighter' ? 0.36 : 0.94,
+          variant: 'solid',
+        };
+        if (tool === 'callout') {
+          const prim = {
+            id,
+            type: 'callout',
+            layerDepth: curOv.activeLayer,
+            style,
+            anchor: { mode: 'screen', x: pt.x, y: pt.y, w: 140, h: 28 },
+            text: calloutText.trim() || l('overlay.tool.callout', 'Callout', 'Выноска'),
+          };
+          void commitPrimitive(prim);
+          return;
+        }
+        const prim = {
+          id,
+          type: tool,
+          layerDepth: curOv.activeLayer,
+          style,
+          ...(['pen', 'highlighter', 'arrow'].includes(tool)
+            ? { points: [pt] }
+            : { anchor: { mode: 'screen', x: pt.x, y: pt.y, w: 0, h: 0 } }),
+        };
+        drawStrokeRef.current = { pointerId: e.pointerId, start: pt, prim };
+        setDraftPrimitive(prim);
+      };
+
+      const onDrawMove = (e) => {
+        const active = drawStrokeRef.current;
+        if (!active || (active.pointerId !== undefined && e.pointerId !== active.pointerId)) return;
+        const pt = toCanvasPoint(e);
+        if (active.erasing) {
+          const hit = [...localPrimitives].reverse().find(p => diveOverlayHitTest(p, pt.x, pt.y, 14, viewport));
+          if (hit) void erasePrimitive(hit.id);
+          return;
+        }
+        const prev = active.prim;
+        let next;
+        if (prev.type === 'pen' || prev.type === 'highlighter') {
+          const pts = prev.points || [];
+          const last = pts[pts.length - 1];
+          if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+          next = { ...prev, points: [...pts, pt] };
+        } else if (prev.type === 'arrow') {
+          next = { ...prev, points: [active.start, pt] };
+        } else {
+          next = {
+            ...prev,
+            anchor: {
+              mode: 'screen',
+              x: Math.min(active.start.x, pt.x),
+              y: Math.min(active.start.y, pt.y),
+              w: Math.abs(pt.x - active.start.x),
+              h: Math.abs(pt.y - active.start.y),
+            },
+          };
+        }
+        active.prim = next;
+        setDraftPrimitive(next);
+      };
+
+      const onDrawUp = (e) => {
+        const active = drawStrokeRef.current;
+        if (!active || (active.pointerId !== undefined && e.pointerId !== active.pointerId)) return;
+        drawStrokeRef.current = null;
+        try { e.currentTarget?.releasePointerCapture?.(e.pointerId); } catch {}
+        if (active.erasing) return;
+        const prim = active.prim;
+        setDraftPrimitive(null);
+        if (!prim) return;
+        if ((prim.type === 'pen' || prim.type === 'highlighter') && prim.points?.length === 1) {
+          prim.points.push({ x: prim.points[0].x + 1, y: prim.points[0].y + 1 });
+        }
+        void commitPrimitive(prim);
+      };
+
+      const handleUndo = async () => {
+        if (!localPrimitives.length) return;
+        const last = localPrimitives[localPrimitives.length - 1];
+        setLocalPrimitives(prev => prev.slice(0, -1));
+        setRedoStack(prev => [...prev, last]);
+        const res = await sendDive({ action: 'overlay.draw', op: 'undo', layerDepth: last.layerDepth || activeLayer });
+        if (Array.isArray(res?.overlay?.primitives)) {
+          setLocalPrimitives(prev => diveOverlayReconcilePrimitives(res.overlay.primitives, prev));
+        }
+      };
+
+      const handleRedo = async () => {
+        if (!redoStack.length) return;
+        const nextPrim = redoStack[redoStack.length - 1];
+        setRedoStack(prev => prev.slice(0, -1));
+        setLocalPrimitives(prev => [...prev, nextPrim]);
+        const res = await sendDive({
+          action: 'overlay.draw',
+          op: 'upsert',
+          layerDepth: nextPrim.layerDepth || activeLayer,
+          style: nextPrim.style,
+          primitive: nextPrim,
+        });
+        if (Array.isArray(res?.overlay?.primitives)) {
+          setLocalPrimitives(prev => diveOverlayReconcilePrimitives(res.overlay.primitives, prev));
+        }
+      };
+
+      const handleClear = async () => {
+        if (!localPrimitives.length && !draftPrimitive) return;
+        setLocalPrimitives([]);
+        setRedoStack([]);
+        setDraftPrimitive(null);
+        const res = await sendDive({ action: 'overlay.draw', op: 'clear' });
+        if (Array.isArray(res?.overlay?.primitives)) {
+          setLocalPrimitives(prev => diveOverlayReconcilePrimitives(res.overlay.primitives, prev));
+        }
+      };
+
+      const closeOverlay = () => {
+        setDrawOpen(false);
+        setDismissedPrimSig(primSig || '__closed__');
+        store.setDiveOverlayOpen?.(false);
+      };
+
+      const toggleDraw = () => {
+        const nextDraw = !drawOpen;
+        setDrawOpen(nextDraw);
+        if (nextDraw && overlayStateRef.current.clickThrough) {
+          setClickThrough(false);
+          void configureOverlay({ clickThrough: false });
+        }
+      };
+
+      const handleStopAll = async () => {
+        if (busy) return;
+        setBusy('stop');
+        try {
+          if (hasActiveSession && session?.id) {
+            await sendDive({ action: session.phase === 'idle' ? 'discard' : 'stop', id: session.id });
+          }
+          if (hasActiveAuto && (autonomous?.runId || autonomous?.id)) {
+            await sendDive({ action: 'autonomous.stop', id: autonomous.runId || autonomous.id, reason: 'user_stop' });
+          }
+          if (!hasActiveSession && !hasActiveAuto) {
+            closeOverlay();
+          }
+        } finally {
+          setBusy('');
+        }
+      };
+
+      const handleSessionAction = async (action) => {
+        if (!session?.id || busy) return;
+        setBusy(action);
+        try {
+          await sendDive({ action, id: session.id });
+        } finally {
+          setBusy('');
+        }
+      };
+
+      const handleAutonomousStart = async () => {
+        if (busy || !autoGoal.trim()) return;
+        const needsConsent = autoMode === 'co_pilot' || autoMode === 'autonomous_drive';
+        if (needsConsent && !autoConsent) return;
+        setBusy('auto_start');
+        try {
+          await sendDive({
+            action: 'autonomous.start',
+            mode: autoMode,
+            goal: autoGoal.trim(),
+            consent: needsConsent ? autoConsent : true,
+          });
+        } finally {
+          setBusy('');
+        }
+      };
+
+      const handleAutonomousConfirm = async (decision) => {
+        if (!autonomous || busy) return;
+        setBusy(decision);
+        try {
+          await sendDive({
+            action: 'autonomous.confirm',
+            id: autonomous.runId || autonomous.id,
+            stepId: autonomous.stepId ?? autonomous.currentStep ?? 0,
+            approvalId: autonomous.awaitingApprovalId,
+            decision,
+          });
+        } finally {
+          setBusy('');
+        }
+      };
+
+      const handleContentInteract = async () => {
+        if (busy || !contentPrompt.trim()) return;
+        setBusy('content');
+        try {
+          const lastBox = [...localPrimitives].reverse().find(p => p.anchor && (p.anchor.w || p.anchor.h));
+          const resolvedBox = lastBox ? diveOverlayResolveAnchor(lastBox.anchor, lastBox, viewport) : null;
+          const region = resolvedBox && (resolvedBox.w || resolvedBox.h)
+            ? {
+                x: Math.max(0, Math.round(resolvedBox.x || 0)),
+                y: Math.max(0, Math.round(resolvedBox.y || 0)),
+                w: Math.max(40, Math.round(Math.abs(resolvedBox.w || 240))),
+                h: Math.max(40, Math.round(Math.abs(resolvedBox.h || 160))),
+              }
+            : { x: 0, y: 0, w: viewport.width, h: viewport.height };
+          const res = await sendDive({
+            action: 'content.interact',
+            id: session?.id,
+            region,
+            viewport: { width: viewport.width, height: viewport.height },
+            prompt: contentPrompt.trim(),
+            mode: contentCloud ? 'cloud' : 'local',
+            cloudConsent: contentCloud,
+          });
+          if (res?.reply) setContentResult(res);
+        } finally {
+          setBusy('');
+        }
+      };
+
+      if (!visible) return null;
+
+      const { theme } = typeof applyDotsAppearanceStyle === 'function'
+        ? applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) })
+        : { theme: 'abyssal_whale' };
+      const timerStr = typeof formatDurationSec === 'function'
+        ? formatDurationSec(elapsedSec)
+        : `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`;
+      const isCompactMode = capsuleMode === 'compact';
+      const isSmallScreen = viewport.width < 520;
+      const statusLabel = hasActiveAuto
+        ? l(`autonomous.status.${autonomous.status}`, autonomous.status || 'Running', autonomous.status || 'Выполняется')
+        : hasActiveSession
+          ? l(`dive.phase${session.phase[0].toUpperCase()}${session.phase.slice(1)}`, session.phase, session.phase)
+          : l('dive.title', 'DeepDive', 'DeepDive');
+
+      return h(Fragment, null,
+        h(DotsDiveDrawSurface, {
+          primitives: localPrimitives,
+          draftPrimitive,
+          activeLayer,
+          clickThrough,
+          drawActive: drawOpen,
+          viewport,
+          onPointerDown: onDrawDown,
+          onPointerMove: onDrawMove,
+          onPointerUp: onDrawUp,
+          t,
+        }),
+        h('aside', {
+          ref: capsuleRef,
+          className: `dots-overlay dots-dive-capsule${isCompactMode ? ' is-compact' : ''}${isSmallScreen ? ' is-narrow' : ''}`,
+          'data-dots-theme': theme,
+          'data-capsule-mode': capsuleMode,
+          'data-quadrant': clampedPos.quadrant,
+          'data-click-through': String(clickThrough),
+          role: 'region',
+          'aria-label': l('overlay.capsuleLabel', 'DeepDive command capsule', 'Командная капсула DeepDive'),
+          style: {
+            position: 'fixed',
+            left: `${clampedPos.x}px`,
+            top: `${clampedPos.y}px`,
+            zIndex: 1245,
+          },
+        },
+          isCompactMode
+            ? h('div', { className: 'dots-dive-capsule-pill' },
+                h('button', {
+                  type: 'button',
+                  className: 'dots-dive-drag-handle',
+                  'aria-label': l('overlay.dragHandle', 'Drag overlay capsule', 'Перетащить капсулу'),
+                  title: l(`overlay.quadrant.${clampedPos.quadrant}`, clampedPos.quadrant, clampedPos.quadrant),
+                  onPointerDown: onDragStart,
+                  onPointerMove: onDragMove,
+                  onPointerUp: onDragEnd,
+                  onPointerCancel: onDragEnd,
+                }, '⋮⋮'),
+                h(StatusDot, { status: session?.phase === 'paused' ? 'paused' : 'active', pulse: hasActiveSession || hasActiveAuto }),
+                h('span', { className: 'dots-dive-capsule-title' }, statusLabel),
+                (hasActiveSession || hasActiveAuto) && h('span', { className: 'dots-hint', style: { fontVariantNumeric: 'tabular-nums' } }, timerStr),
+                h('button', {
+                  type: 'button',
+                  className: `dots-btn dots-btn-sm${drawOpen ? ' dots-btn-primary' : ''}`,
+                  'aria-pressed': drawOpen,
+                  onClick: toggleDraw,
+                }, l('overlay.draw', 'Draw', 'Рисовать')),
+                h('button', {
+                  type: 'button',
+                  className: 'dots-btn dots-btn-sm',
+                  title: l('overlay.normal', 'Normal mode', 'Обычный режим'),
+                  'aria-label': l('overlay.normal', 'Normal mode', 'Обычный режим'),
+                  onClick: () => {
+                    setCapsuleMode('normal');
+                    void configureOverlay({ capsuleMode: 'normal' });
+                  },
+                }, h(SmallIcon, { kind: 'maximize', size: 13 })),
+                h('button', {
+                  type: 'button',
+                  className: 'dots-btn dots-btn-sm' + ((hasActiveSession || hasActiveAuto) ? ' dots-btn-danger' : ''),
+                  title: (hasActiveSession || hasActiveAuto) ? l('dive.stop', 'Stop', 'Стоп') : l('overlay.close', 'Hide overlay', 'Скрыть панель'),
+                  'aria-label': (hasActiveSession || hasActiveAuto) ? l('dive.stop', 'Stop', 'Стоп') : l('overlay.close', 'Hide overlay', 'Скрыть панель'),
+                  onClick: () => void handleStopAll(),
+                }, h(SmallIcon, { kind: (hasActiveSession || hasActiveAuto) ? 'stop' : 'close', size: 13 })))
+            : h('div', { className: 'dots-dive-capsule-body' },
+                h('div', { className: 'dots-dive-capsule-head' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dots-dive-drag-handle',
+                    'aria-label': l('overlay.dragHandle', 'Drag overlay capsule', 'Перетащить капсулу'),
+                    title: l(`overlay.quadrant.${clampedPos.quadrant}`, clampedPos.quadrant, clampedPos.quadrant),
+                    onPointerDown: onDragStart,
+                    onPointerMove: onDragMove,
+                    onPointerUp: onDragEnd,
+                    onPointerCancel: onDragEnd,
+                  }, '⋮⋮'),
+                  h(StatusDot, { status: session?.phase === 'paused' ? 'paused' : 'active', pulse: hasActiveSession || hasActiveAuto }),
+                  h('div', { style: { flex: 1, minWidth: 0 } },
+                    h('div', { className: 'dots-dive-capsule-title' }, statusLabel),
+                    h('div', { className: 'dots-hint', style: { fontSize: 11 } },
+                      [
+                        activeBot?.name,
+                        hasActiveSession && session.count > 0 ? `${l('dive.phaseRecording', 'Steps', 'Шагов')} ${session.count}` : '',
+                        hasActiveAuto ? `${autonomous.currentStep ?? 0}/${autonomous.totalSteps ?? 0}` : '',
+                        (hasActiveSession || hasActiveAuto) ? timerStr : '',
+                      ].filter(Boolean).join(' · '))),
+                  h('button', {
+                    type: 'button',
+                    className: 'dots-bare-icon',
+                    title: l('overlay.compact', 'Compact mode', 'Компактный режим'),
+                    'aria-label': l('overlay.compact', 'Compact mode', 'Компактный режим'),
+                    onClick: () => {
+                      setCapsuleMode('compact');
+                      void configureOverlay({ capsuleMode: 'compact' });
+                    },
+                  }, h(SmallIcon, { kind: 'minimize', size: 14 })),
+                  h('button', {
+                    type: 'button',
+                    className: 'dots-bare-icon',
+                    title: l('overlay.close', 'Hide overlay', 'Скрыть панель'),
+                    'aria-label': l('overlay.close', 'Hide overlay', 'Скрыть панель'),
+                    onClick: () => {
+                      if (hasActiveSession || hasActiveAuto) {
+                        setCapsuleMode('compact');
+                        void configureOverlay({ capsuleMode: 'compact' });
+                      } else {
+                        closeOverlay();
+                      }
+                    },
+                  }, h(SmallIcon, { kind: 'close', size: 14 }))),
+
+                error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error', style: { fontSize: 11.5 } }, error),
+
+                h('div', { className: 'dots-dive-capsule-bar' },
+                  h('button', {
+                    type: 'button',
+                    className: `dots-btn dots-btn-sm${expandedActions ? ' dots-btn-primary' : ''}`,
+                    'aria-expanded': expandedActions,
+                    onClick: () => {
+                      const next = !expandedActions;
+                      setExpandedActions(next);
+                      void configureOverlay({ expandedActions: next });
+                    },
+                  }, expandedActions
+                    ? l('overlay.collapseActions', 'Collapse actions', 'Скрыть действия')
+                    : l('overlay.expandActions', 'Expand actions', 'Показать действия')),
+                  h('button', {
+                    type: 'button',
+                    className: `dots-btn dots-btn-sm${drawOpen ? ' dots-btn-primary' : ''}`,
+                    'aria-pressed': drawOpen,
+                    onClick: toggleDraw,
+                  }, h(SmallIcon, { kind: 'palette', size: 13 }),
+                    drawOpen ? l('overlay.stopDrawing', 'Hide drawing tools', 'Скрыть рисование') : l('overlay.draw', 'Draw', 'Рисовать')),
+                  h('button', {
+                    type: 'button',
+                    className: `dots-btn dots-btn-sm${clickThrough ? ' dots-btn-primary' : ''}`,
+                    'aria-pressed': clickThrough,
+                    onClick: () => {
+                      const next = !clickThrough;
+                      setClickThrough(next);
+                      void configureOverlay({ clickThrough: next });
+                    },
+                  }, clickThrough
+                    ? l('overlay.interactMode', 'Interact mode (click-through)', 'Режим взаимодействия (сквозные клики)')
+                    : l('overlay.drawMode', 'Draw mode', 'Режим рисования')),
+                  (hasActiveSession || hasActiveAuto) && h('button', {
+                    type: 'button',
+                    className: 'dots-btn dots-btn-sm dots-btn-danger',
+                    disabled: Boolean(busy),
+                    onClick: () => void handleStopAll(),
+                  }, l('dive.stop', 'Stop', 'Стоп'))),
+
+                hasActiveAuto && autonomous.awaitingApprovalId && h('div', { className: 'dots-banner', role: 'alert', style: { flexDirection: 'column', alignItems: 'stretch', gap: 6 } },
+                  h('strong', { style: { fontSize: 12 } }, l('autonomous.awaitingApproval', 'Awaiting your confirmation before acting', 'Требуется ваше подтверждение перед действием')),
+                  autonomous.targetApp && h('span', { className: 'dots-hint' }, autonomous.targetApp),
+                  h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm dots-btn-primary',
+                      disabled: Boolean(busy),
+                      onClick: () => void handleAutonomousConfirm('approve'),
+                    }, l('autonomous.approve', 'Approve step', 'Подтвердить шаг')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm dots-btn-danger',
+                      disabled: Boolean(busy),
+                      onClick: () => void handleAutonomousConfirm('reject'),
+                    }, l('autonomous.reject', 'Reject step', 'Отклонить шаг')))),
+
+                drawOpen && h('div', { className: 'dots-dive-draw-toolbar', role: 'region', 'aria-label': l('overlay.draw', 'Draw', 'Рисовать') },
+                  h('div', { className: 'dots-dive-tool-grid' },
+                    ...DIVE_OVERLAY_TOOLS.map(item => h('button', {
+                      key: item,
+                      type: 'button',
+                      className: `dots-btn dots-btn-sm${tool === item ? ' dots-btn-primary' : ''}`,
+                      'aria-pressed': tool === item,
+                      onClick: () => {
+                        setTool(item);
+                        if (clickThrough) {
+                          setClickThrough(false);
+                          void configureOverlay({ clickThrough: false });
+                        }
+                      },
+                    }, l(`overlay.tool.${item}`, item, item)))),
+                  tool === 'callout' && h('input', {
+                    type: 'text',
+                    className: 'dots-input',
+                    maxLength: 80,
+                    value: calloutText,
+                    'aria-label': l('overlay.calloutPrompt', 'Callout label', 'Текст выноски'),
+                    placeholder: l('overlay.calloutPlaceholder', 'Note for this highlight…', 'Пояснение к пометке…'),
+                    onChange: e => setCalloutText(e.target.value),
+                  }),
+                  h('div', { className: 'dots-dive-palette-row', role: 'group', 'aria-label': l('overlay.colorPalette', 'Brush color', 'Цвет кисти') },
+                    ...DIVE_OVERLAY_COLORS.map(hex => h('button', {
+                      key: hex,
+                      type: 'button',
+                      className: `dots-dive-color-swatch${paletteColor === hex ? ' is-selected' : ''}`,
+                      'aria-label': hex,
+                      'aria-pressed': paletteColor === hex,
+                      style: { background: hex },
+                      onClick: () => {
+                        setPaletteColor(hex);
+                        void configureOverlay({ paletteColor: hex });
+                      },
+                    }))),
+                  h('div', { className: 'dots-dive-layer-row' },
+                    h('label', { className: 'dots-label', style: { flex: 1, minWidth: 120 } },
+                      l('overlay.layerLabel', 'Layer depth', 'Глубина слоя'),
+                      h('select', {
+                        className: 'dots-select',
+                        'aria-label': l('overlay.layerLabel', 'Layer depth', 'Глубина слоя'),
+                        value: activeLayer,
+                        onChange: e => {
+                          const nextLayer = e.target.value;
+                          setActiveLayer(nextLayer);
+                          void configureOverlay({ activeLayer: nextLayer });
+                        },
+                      }, ...DIVE_OVERLAY_LAYERS.map(layer => h('option', { key: layer, value: layer },
+                        l(`overlay.layer.${layer}`, layer, layer))))),
+                    h('label', { className: 'dots-label', style: { width: 84 } },
+                      l('overlay.strokeWidth', 'Stroke size', 'Толщина'),
+                      h('select', {
+                        className: 'dots-select',
+                        'aria-label': l('overlay.strokeWidth', 'Stroke size', 'Толщина'),
+                        value: String(strokeWidth),
+                        onChange: e => setStrokeWidth(Number(e.target.value) || 3),
+                      },
+                        h('option', { value: '2' }, '2px'),
+                        h('option', { value: '3' }, '3px'),
+                        h('option', { value: '6' }, '6px'),
+                        h('option', { value: '10' }, '10px')))),
+                  h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm',
+                      disabled: !localPrimitives.length,
+                      onClick: () => void handleUndo(),
+                    }, l('overlay.undo', 'Undo', 'Отменить')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm',
+                      disabled: !redoStack.length,
+                      onClick: () => void handleRedo(),
+                    }, l('overlay.redo', 'Redo', 'Повторить')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm',
+                      disabled: !localPrimitives.length && !draftPrimitive,
+                      onClick: () => void handleClear(),
+                    }, l('overlay.clear', 'Clear', 'Очистить')))),
+
+                expandedActions && h('div', { className: 'dots-dive-expanded-drawer' },
+                  hasActiveSession && ['recording', 'paused'].includes(session.phase) && h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                    session.phase === 'recording' && h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm dots-btn-primary',
+                      disabled: Boolean(busy),
+                      onClick: () => void handleSessionAction('mark'),
+                    }, l('dive.markStep', 'Mark step', 'Отметить шаг')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm',
+                      disabled: Boolean(busy),
+                      onClick: () => void handleSessionAction(session.phase === 'paused' ? 'resume' : 'pause'),
+                    }, session.phase === 'paused' ? l('dive.resume', 'Resume', 'Продолжить') : l('dive.pause', 'Pause', 'Пауза'))),
+
+                  h('div', { className: 'dots-dive-auto-panel' },
+                    h('label', { className: 'dots-label' },
+                      l('autonomous.modeLabel', 'Execution mode', 'Режим работы'),
+                      h('select', {
+                        className: 'dots-select',
+                        'aria-label': l('autonomous.modeLabel', 'Execution mode', 'Режим работы'),
+                        value: autoMode,
+                        disabled: hasActiveAuto,
+                        onChange: e => { setAutoMode(e.target.value); setAutoConsent(false); },
+                      }, ...DIVE_AUTONOMOUS_MODES.map(m => h('option', { key: m, value: m },
+                        l(`autonomous.mode.${m}`, m, m))))),
+                    !hasActiveAuto ? h(Fragment, null,
+                      h('input', {
+                        type: 'text',
+                        className: 'dots-input',
+                        maxLength: 240,
+                        value: autoGoal,
+                        'aria-label': l('autonomous.goalPlaceholder', 'Describe the task goal…', 'Опишите цель задачи…'),
+                        placeholder: l('autonomous.goalPlaceholder', 'Describe the task goal…', 'Опишите цель задачи…'),
+                        onChange: e => setAutoGoal(e.target.value),
+                      }),
+                      (autoMode === 'co_pilot' || autoMode === 'autonomous_drive') && h('label', {
+                        className: 'dots-label',
+                        style: { display: 'flex', alignItems: 'start', gap: 6, fontSize: 11.5 },
+                      },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: autoConsent,
+                          onChange: e => setAutoConsent(e.target.checked),
+                        }),
+                        l('autonomous.consentLabel', 'Allow supervised screen actions for this session', 'Разрешить управляемые действия на экране в этом сеансе')),
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-btn dots-btn-sm dots-btn-primary',
+                        disabled: Boolean(busy) || !autoGoal.trim() || ((autoMode === 'co_pilot' || autoMode === 'autonomous_drive') && !autoConsent),
+                        onClick: () => void handleAutonomousStart(),
+                      }, l('autonomous.start', 'Start task', 'Запустить')))
+                    : h('button', {
+                        type: 'button',
+                        className: 'dots-btn dots-btn-sm dots-btn-danger',
+                        disabled: Boolean(busy),
+                        onClick: () => void sendDive({ action: 'autonomous.stop', id: autonomous.runId || autonomous.id, reason: 'user_stop' }),
+                      }, l('autonomous.stop', 'Stop task', 'Остановить'))),
+
+                  h('div', { className: 'dots-dive-content-panel' },
+                    h('button', {
+                      type: 'button',
+                      className: 'dots-btn dots-btn-sm',
+                      'aria-expanded': contentOpen,
+                      onClick: () => setContentOpen(v => !v),
+                    }, l('overlay.contentInteract', 'Ask about screen', 'Спросить по экрану')),
+                    contentOpen && h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                      h('input', {
+                        type: 'text',
+                        className: 'dots-input',
+                        maxLength: 300,
+                        value: contentPrompt,
+                        'aria-label': l('overlay.contentPromptPlaceholder', 'Ask about the selected region or visible content…', 'Спросите про выбранную область или экран…'),
+                        placeholder: l('overlay.contentPromptPlaceholder', 'Ask about the selected region or visible content…', 'Спросите про выбранную область или экран…'),
+                        onChange: e => setContentPrompt(e.target.value),
+                      }),
+                      h('label', { className: 'dots-label', style: { display: 'flex', alignItems: 'start', gap: 6, fontSize: 11.5 } },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: contentCloud,
+                          onChange: e => setContentCloud(e.target.checked),
+                        }),
+                        l('overlay.cloudConsentLabel', 'Allow cloud processing for this region', 'Разрешить облачную обработку для этой области')),
+                      h('button', {
+                        type: 'button',
+                        className: 'dots-btn dots-btn-sm dots-btn-primary',
+                        disabled: Boolean(busy) || !contentPrompt.trim(),
+                        onClick: () => void handleContentInteract(),
+                      }, l('overlay.contentSend', 'Analyze region', 'Разобрать область')),
+                      contentResult && h('div', { className: 'dots-banner', role: 'status', style: { flexDirection: 'column', alignItems: 'start', gap: 4 } },
+                        contentResult.localOnly && h(Badge, { tone: 'accent' }, l('overlay.localOnlyBadge', 'Local only', 'Только локально')),
+                        h('div', { style: { fontSize: 12, overflowWrap: 'anywhere' } }, contentResult.reply))))))));
+    }
+
     // One component owns the entire run. No parameters or active steps in
     // the shared store. Switching skills, bots or views releases the panel.
-    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking, setEditing, onCorrected }) {
+    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking, setEditing, onCorrected, initialMessage = '' }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [surface, setSurface] = useState('list');
       const [params, setParams] = useState(guide.sample || {});
       const [consent, setConsent] = useState(false);
       const [voiceId, setVoiceId] = useState(null);
       const [view, setView] = useState(null);
-      const [message, setMessage] = useState('');
+      const [message, setMessage] = useState(initialMessage || '');
       const [busy, setBusy] = useState(false);
       // Only ordinals survive the run, and only until this view is closed.
       const [marked, setMarked] = useState([]);
@@ -15030,7 +17025,17 @@ window.__ModuleLoader__.load({
           if (token !== epoch.current) return;
           if (!data.practice) { end(data.reason); return; }
           if (data.practice.id !== id || data.practice.expiresAt <= Date.now()) { end('timeout'); return; }
-          setView(prev => prev && data.practice.version >= prev.version ? data.practice : prev);
+          setView(prev => {
+            const next = data.practice;
+            if (!prev) return next;
+            if (next.version < prev.version) return prev;
+            if (next.id === prev.id && next.version === prev.version && next.phase === prev.phase &&
+                next.step === prev.step && next.hint === prev.hint && next.reading === prev.reading &&
+                next.result === prev.result && next.text === prev.text) {
+              return prev;
+            }
+            return next;
+          });
         } catch (e) {
           if (token !== epoch.current) return;
           // A voice or notch command may have won the same step. Refresh
@@ -15039,15 +17044,45 @@ window.__ModuleLoader__.load({
           else end(e?.status === 403 ? 'revoked' : 'offline');
         } finally { if (token === epoch.current && action !== 'status') setBusy(false); }
       };
+      const watchdog = useRef(null);
       useEffect(() => {
         if (!view) return;
-        const timer = setTimeout(() => { void update('status'); }, view.phase === 'starting' ? 850 : 2000);
-        const remaining = view.expiresAt - Date.now();
-        const expiry = setTimeout(() => end(remaining <= 16000 ? 'timeout' : 'offline'), Math.max(0, Math.min(16000, remaining)));
-        return () => { clearTimeout(timer); clearTimeout(expiry); };
+        let cancelled = false;
+        let pollTimer = null;
+        const resetWatchdog = () => {
+          clearTimeout(watchdog.current);
+          if (cancelled || owner.current !== view.id) return;
+          const remaining = view.expiresAt - Date.now();
+          watchdog.current = setTimeout(() => {
+            if (!cancelled && owner.current === view.id) end(remaining <= 16000 ? 'timeout' : 'offline');
+          }, Math.max(0, Math.min(16000, remaining)));
+        };
+        const schedulePoll = () => {
+          if (cancelled || owner.current !== view.id) return;
+          pollTimer = setTimeout(async () => {
+            if (cancelled || owner.current !== view.id) return;
+            await update('status');
+            if (!cancelled && owner.current === view.id) {
+              resetWatchdog();
+              schedulePoll();
+            }
+          }, view.phase === 'starting' ? 850 : 2000);
+        };
+        resetWatchdog();
+        schedulePoll();
+        return () => {
+          cancelled = true;
+          clearTimeout(pollTimer);
+          clearTimeout(watchdog.current);
+        };
       }, [view]);
 
       const hint = text => h('div', { className:'dots-hint' }, text);
+      const nonMac = /^(win|linux|x11)/i.test(String(practice?.platform || (typeof navigator !== 'undefined' && navigator?.platform) || ''));
+      const l = (key, en, ru) => {
+        const v = typeof t === 'function' ? t(key) : null;
+        return (v && v !== key) ? v : tr(en, ru);
+      };
       const row = (...items) => h('div', { style:diveRow }, ...items);
       const btn = (label, action, css, disabled = false) => diveButton(label, action,
         { css, disabled:busy || revoking || disabled });
@@ -15061,9 +17096,10 @@ window.__ModuleLoader__.load({
           setCorrecting(false);
           setCanCorrect(false);
           setMarked([]);
-          setMessage(diveChangedSteps(t, numbers) + '. ' + tr('Draft saved locally. Review it in Dots settings → DeepDive.',
-            'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.'));
-          onCorrected?.(updated);
+          const msg = diveChangedSteps(t, numbers) + '. ' + tr('Draft saved locally. Review it in Dots settings → DeepDive.',
+            'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.');
+          setMessage(msg);
+          onCorrected?.(updated, msg);
         } });
       if (!view) return h('div', { style:diveStack },
         h('strong', null, guide.title),
@@ -15087,22 +17123,29 @@ window.__ModuleLoader__.load({
           h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
             onChange:e => { setSurface(e.target.value); setConsent(false); } },
             h('option', { value:'list' }, tr('Here, no screen access', 'Здесь, без доступа к экрану')),
-            h('option', { value:'island' }, tr('Mac panel, no screen access', 'Панель Mac без доступа к экрану')),
-            h('option', { value:'window' }, tr('Mac panel with window hints', 'Панель Mac с подсказками по окну')))),
-        practice.native && !windowMode && hint(tr('For “Where?” choose the Mac panel with window hints.',
-          'Для кнопки «Где?» выберите панель Mac с подсказками по окну.')),
+            h('option', { value:'island' }, l('divePractice.surfaceIsland',
+              nonMac ? 'Overlay panel, no screen access' : 'Mac panel, no screen access',
+              nonMac ? 'Панель поверх экрана без доступа' : 'Панель Mac без доступа к экрану')),
+            h('option', { value:'window' }, l('divePractice.surfaceWindow',
+              nonMac ? 'Overlay panel with window hints' : 'Mac panel with window hints',
+              nonMac ? 'Панель поверх экрана с подсказками по окну' : 'Панель Mac с подсказками по окну')))),
+        practice.native && !windowMode && hint(l('divePractice.whereHint',
+          nonMac ? 'For “Where?” choose the overlay panel with window hints.' : 'For “Where?” choose the Mac panel with window hints.',
+          nonMac ? 'Для кнопки «Где?» выберите панель с подсказками по окну.' : 'Для кнопки «Где?» выберите панель Mac с подсказками по окну.')),
         windowMode && h(Fragment, null,
           hint(tr('Stay in the selected window. Switching away stops practice. A label cannot verify the result.',
             'Оставайтесь в выбранном окне. При переходе в другое окно практика остановится. Надпись не подтверждает результат.')),
-          check(tr('Allow a single frame on this Mac per hint request, up to 60. No images or recognized text are saved.',
-            'Разрешаю читать один кадр выбранного окна на Mac по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.'), consent, setConsent)),
+          check(l('divePractice.windowConsent',
+            nonMac ? 'Allow a single frame on this device per hint request, up to 60. No images or recognized text are saved.' : 'Allow a single frame on this Mac per hint request, up to 60. No images or recognized text are saved.',
+            nonMac ? 'Разрешаю читать один кадр выбранного окна на этом устройстве по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.' : 'Разрешаю читать один кадр выбранного окна на Mac по каждому запросу подсказки, до 60 раз. Кадры и распознанный текст не сохраняются.'), consent, setConsent)),
         practice.callId && check(tr('Use “DeepDive” commands in this call only. Other speech stays in the normal call. Spoken hints require a local voice.',
           'Принимать команды «Практика, дальше» и «Дипдайв, назад» в этом звонке. Остальные фразы идут в обычный разговор. Для озвучки подсказок нужен локальный голос.'),
           voice, checked => setVoiceId(checked ? practice.callId : null)),
         !practice.callId && hint(tr('For voice commands, start a call with this Dot and unmute before starting practice.',
           'Для голосовых команд до начала практики откройте звонок с этим ботом и включите микрофон.')),
-        practice.idleId && !busy && hint(tr('Starting practice will close the empty Mac panel.',
-          'При запуске практики пустая панель Mac закроется.')),
+        practice.idleId && !busy && hint(l('divePractice.idleCloseHint',
+          nonMac ? 'Starting practice will close the empty overlay panel.' : 'Starting practice will close the empty Mac panel.',
+          nonMac ? 'При запуске практики пустая панель закроется.' : 'При запуске практики пустая панель Mac закроется.')),
         !practice.enabled && !busy && hint(practice.badFilter
           ? tr('Check the exclusions above first.', 'Сначала проверьте исключения выше.')
           : tr('Activate the Dot and close the current DeepDive session first.',
@@ -15122,7 +17165,9 @@ window.__ModuleLoader__.load({
       ].filter(Boolean);
       return h('div', { style:diveStack },
         h('div', { role:'status', style:diveStack },
-          h('strong', null, waiting ? tr('Opening the panel on your Mac…', 'Открываю панель Mac…') :
+          h('strong', null, waiting ? l('divePractice.openingPanel',
+            nonMac ? 'Opening the overlay panel…' : 'Opening the panel on your Mac…',
+            nonMac ? 'Открываю панель…' : 'Открываю панель Mac…') :
             paused ? tr('Practice paused', 'Практика на паузе') :
             view.result ? tr('Check the expected result', 'Сверьте ожидаемый результат') : step + (view.app ? ' · ' + view.app : '')),
           !waiting && !paused && h(Fragment, null,
@@ -15281,6 +17326,13 @@ window.__ModuleLoader__.load({
     const DIVE_API = '/api/proactive-bots/dive';
     const diveRow = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' };
     const diveStack = { display: 'flex', flexDirection: 'column', minWidth: 0, gap: 10 };
+    function diveLocale(t, key, enFallback, ruFallback) {
+      if (typeof t === 'function') {
+        const translated = t(key);
+        if (translated && translated !== key) return translated;
+      }
+      return dotsText(t, enFallback, ruFallback);
+    }
     function diveOptions(bot, t) {
       const cfg = resolveMascotConfig(bot);
       return { language: dotsText(t, 'en', 'ru'), style: cfg.style, palette: cfg.palette.id };
@@ -15302,43 +17354,50 @@ window.__ModuleLoader__.load({
     }
     function diveError(t, err) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const l = (key, en, ru) => diveLocale(t, key, en, ru);
       switch (err?.message || err) {
-        case 'dive_start': return tr('DeepDive could not open. Check macOS 15.2+ and Apple Command Line Tools, or try the demo.',
-          'Не удалось открыть DeepDive. Проверьте версию macOS (15.2+) и инструменты разработчика Apple или попробуйте пример.');
-        case 'dive_mac': return tr('Window sharing requires macOS 15.2 or newer.', 'Для показа окна нужна macOS 15.2 или новее.');
-        case 'private': return tr('Private information or an excluded app was detected. Recording discarded.', 'Найдены личные данные или исключённое приложение. Запись удалена.');
-        case 'capture': case 'picker': return tr('Could not read the selected window. Check sharing permissions and choose it again.',
+        case 'dive_start': return l('dive.errStart',
+          'DeepDive could not open. Check screen capture permissions and native helper availability, or try the demo.',
+          'Не удалось открыть DeepDive. Проверьте права захвата экрана и вспомогательный модуль или попробуйте пример.');
+        case 'dive_mac':
+        case 'dive_platform': return l('dive.errPlatform',
+          'Window sharing is unavailable on this device or requires capture permissions.',
+          'Показ окна недоступен на этом устройстве или требуются права захвата экрана.');
+        case 'private': return l('dive.errPrivate', 'Private information or an excluded app was detected. Recording discarded.',
+          'Найдены личные данные или исключённое приложение. Запись удалена.');
+        case 'capture': case 'picker': return l('dive.errCapture', 'Could not read the selected window. Check sharing permissions and choose it again.',
           'Не удалось прочитать окно. Проверьте разрешение на показ и выберите окно ещё раз.');
-        case 'display': return tr('Display disconnected. Check the window before continuing.', 'Монитор отключён. Проверьте окно перед продолжением.');
-        case 'cancelled': return tr('Selection cancelled.', 'Выбор отменён.');
-        case 'timeout': return tr('Session time limit reached.', 'Время сеанса истекло.');
-        case 'sleep': return tr('Recording stopped when the Mac went to sleep. Choose the window again.',
-          'Запись остановилась при переходе Mac в режим сна. Выберите окно заново.');
-        case 'hidden': return tr('Recording stopped. Keep the Mac panel visible during the demonstration.',
-          'Запись остановилась. Оставьте панель Mac видимой во время показа.');
-        case 'video': return tr('Choose a local MP4, M4V or MOV up to 15 minutes long.', 'Выберите локальный MP4, M4V или MOV длительностью до 15 минут.');
-        case 'empty': return tr('No steps captured. Mark a visible step before stopping.', 'Нет шагов. Отметьте видимый шаг перед остановкой.');
-        case 'dive_route': return tr('The model changed or is unavailable. Reopen review to verify the route.', 'Модель изменилась или недоступна. Откройте проверку заново.');
-        case 'dive_budget': return tr('The current spending limits do not allow this analysis.', 'Анализ превышает лимит расходов.');
-        case 'dive_selection': return tr('Select up to 24 short steps. Cloud vision needs a frame.', 'Выберите до 24 коротких шагов. Для облачного анализа нужен кадр.');
-        case 'dive_shorter': return tr('Select fewer steps for the on-device model.', 'Выберите меньше шагов для модели на Mac.');
-        case 'dive_analysis': return tr('The model returned no usable steps. Continue with local analysis.', 'Модель не вернула подходящие шаги. Доступен локальный разбор.');
-        case 'dive_input': return tr('Check the length and remove personal data, links and secrets.', 'Проверьте длину. Уберите личные данные, ссылки и секреты.');
-        case 'dive_note_template': return tr('Shorten the note or split it up. Use up to 12 fields per step, written as {{name}}.',
+        case 'display': return l('dive.errDisplay', 'Display disconnected. Check the window before continuing.', 'Монитор отключён. Проверьте окно перед продолжением.');
+        case 'cancelled': return l('dive.errCancelled', 'Selection cancelled.', 'Выбор отменён.');
+        case 'timeout': return l('dive.errTimeout', 'Session time limit reached.', 'Время сеанса истекло.');
+        case 'sleep': return l('dive.errSleep', 'Recording stopped when the device went to sleep. Choose the window again.',
+          'Запись остановилась при переходе устройства в режим сна. Выберите окно заново.');
+        case 'hidden': return l('dive.errHidden', 'Recording stopped. Keep the overlay visible during the demonstration.',
+          'Запись остановилась. Оставьте панель видимой во время показа.');
+        case 'video': return l('dive.errVideo', 'Choose a local MP4, M4V or MOV up to 15 minutes long.', 'Выберите локальный MP4, M4V или MOV длительностью до 15 минут.');
+        case 'empty': return l('dive.errEmpty', 'No steps captured. Mark a visible step before stopping.', 'Нет шагов. Отметьте видимый шаг перед остановкой.');
+        case 'dive_route': return l('dive.errRoute', 'The model changed or is unavailable. Reopen review to verify the route.', 'Модель изменилась или недоступна. Откройте проверку заново.');
+        case 'dive_budget': return l('dive.errBudget', 'The current spending limits do not allow this analysis.', 'Анализ превышает лимит расходов.');
+        case 'dive_selection': return l('dive.errSelection', 'Select up to 24 short steps. Cloud vision needs a frame.', 'Выберите до 24 коротких шагов. Для облачного анализа нужен кадр.');
+        case 'dive_shorter': return l('dive.errShorter', 'Select fewer steps for the on-device model.', 'Выберите меньше шагов для локальной модели.');
+        case 'dive_analysis': return l('dive.errAnalysis', 'The model returned no usable steps. Continue with local analysis.', 'Модель не вернула подходящие шаги. Доступен локальный разбор.');
+        case 'dive_input': return l('dive.errInput', 'Check the length and remove personal data, links and secrets.', 'Проверьте длину. Уберите личные данные, ссылки и секреты.');
+        case 'dive_note_template': return l('dive.errTemplate', 'Shorten the note or split it up. Use up to 12 fields per step, written as {{name}}.',
           'Сократите пояснение или разбейте его на части. В каждом шаге допустимо до 12 полей вида {{имя}}.');
-        case 'dive_incomplete': return tr('Some steps could not be saved. Check app names, reduce the number of fields or select fewer steps. The recording is still available for review.',
+        case 'dive_incomplete': return l('dive.errIncomplete', 'Some steps could not be saved. Check app names, reduce the number of fields or select fewer steps. The recording is still available for review.',
           'Не все шаги удалось сохранить. Проверьте названия приложений, сократите число полей или выберите меньше шагов. Запись пока доступна для проверки.');
-        case 'DeepDive storage full': return tr('The local skill library is full. Free up space in the library and retry before the review expires.',
+        case 'DeepDive storage full': return l('dive.errStorageFull', 'The local skill library is full. Free up space in the library and retry before the review expires.',
           'В библиотеке навыков закончилось место. Освободите место и повторите сохранение до конца проверки.');
         default: return err?.status === 409
-          ? tr('Another session is open or this one expired. Check DeepDive settings.', 'Уже идёт другой сеанс или истекло время. Проверьте настройки DeepDive.')
-          : err?.status === 403 ? tr('The Dot is paused or access was denied.', 'Бот на паузе или доступ запрещён.')
-          : tr('DeepDive is unavailable. Check your connection and retry.', 'DeepDive недоступен. Проверьте подключение и повторите.');
+          ? l('dive.errConflict', 'Another session is open or this one expired. Check DeepDive settings.', 'Уже идёт другой сеанс или истекло время. Проверьте настройки DeepDive.')
+          : err?.status === 403 ? l('dive.errForbidden', 'The Dot is paused or access was denied.', 'Бот на паузе или доступ запрещён.')
+          : l('dive.errUnavailable', 'DeepDive is unavailable. Check your connection and retry.', tr('DeepDive is unavailable. Check your connection and retry.', 'DeepDive недоступен. Проверьте подключение и повторите.'));
       }
     }
 
     function DotsDiveSettings({ store, snap, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const l = (key, en, ru) => diveLocale(t, key, en, ru);
       const bots = (snap.bots || []).filter(b => b.status !== 'archived');
       const [choice, setChoice] = useState(snap.selectedBotId || '');
       const [state, setState] = useState(null);
@@ -15354,6 +17413,8 @@ window.__ModuleLoader__.load({
       const [result, setResult] = useState(null);
       const [practicing, setPracticing] = useState(false);
       const sequence = useRef(0);
+      const skipNextPoll = useRef(false);
+      const errorSource = useRef('');
       const s = state?.session;
       const bot = bots.find(b => b.id === (s?.botId || choice)) ?? bots.find(b => b.status === 'active') ?? bots[0];
       const id = s?.botId || bot?.id;
@@ -15371,6 +17432,9 @@ window.__ModuleLoader__.load({
       const take = s && s.id + '/' + s.startedAt;
       const note = take && pendingNote?.take === take ? pendingNote.text : '';
       useEffect(() => {
+        if (!s && !busy && !practicing && !editing && snap.selectedBotId) setChoice(snap.selectedBotId);
+      }, [snap.selectedBotId, !!s, !!busy, practicing, editing]);
+      useEffect(() => {
         if ((!writing && !empty) || pendingNote?.take !== take) setPendingNote(null);
         if (!frozen) setDiscardId(null);
       }, [take, writing, empty, frozen]);
@@ -15379,22 +17443,49 @@ window.__ModuleLoader__.load({
         try {
           const data = await store.api(DIVE_API);
           if (!data) throw new Error();
-          if (n === sequence.current) setState(data);
-        } catch { if (n === sequence.current) setError(diveError(t)); }
+          if (n === sequence.current) {
+            setState(data);
+            if (errorSource.current === 'poll') {
+              errorSource.current = '';
+              setError('');
+            }
+            store.syncDiveState?.(data);
+          }
+          return data;
+        } catch {
+          if (n === sequence.current) {
+            errorSource.current = 'poll';
+            setError(diveError(t));
+          }
+          return null;
+        }
       };
       useEffect(() => {
         if (busy) return;
         let timer, cancelled = false;
-        const next = async () => {
-          await poll();
-          if (!cancelled && s) timer = setTimeout(next, live ? 850 : 2000);
+        const schedule = sessionObj => {
+          if (cancelled || !sessionObj) return;
+          const isLive = ['picking', 'recording', 'paused', 'starting'].includes(sessionObj.phase);
+          timer = setTimeout(next, isLive ? 850 : 2000);
         };
-        void next();
+        const next = async () => {
+          const fresh = await poll();
+          if (cancelled) return;
+          const cur = fresh && Object.hasOwn(fresh, 'session') ? fresh.session : s;
+          schedule(cur);
+        };
+        if (skipNextPoll.current) {
+          skipNextPoll.current = false;
+          schedule(s);
+        } else {
+          void next();
+        }
         return () => { sequence.current++; cancelled = true; clearTimeout(timer); };
       }, [store, busy, s?.id, live, practicing]);
       const run = async (action, extra = {}) => {
         if (busy) return;
         sequence.current++;
+        errorSource.current = '';
         setError('');
         setBusy(action);
         try {
@@ -15403,125 +17494,145 @@ window.__ModuleLoader__.load({
             exclusions,
           } : {};
           const data = await divePost(store, { botId: id, id: s?.id, action, ...setup, ...extra });
-          if (Object.hasOwn(data, 'session')) setState(data);
+          if (Object.hasOwn(data, 'session')) {
+            setState(data);
+            skipNextPoll.current = true;
+            store.syncDiveState?.(data);
+          }
           if (action === 'note' || action === 'discard' || action === 'save') setPendingNote(null);
           if (action === 'save') setChoice(id);
           setResult(action === 'save' ? { ...data, botId:id } : null);
           if (action === 'window') setAutomatic(false);
-        } catch (e) { setError(diveError(t, e)); }
+        } catch (e) {
+          errorSource.current = 'action';
+          if (state) skipNextPoll.current = true;
+          setError(diveError(t, e));
+        }
         finally { setBusy(''); }
       };
       const label = {
-        idle: tr('Island open', 'Панель открыта'), starting: tr('Starting…', 'Запуск…'),
-        picking: tr('Choose a source on your Mac', 'Выберите источник на Mac'),
-        recording: tr('Recording', 'Идёт запись'), paused: tr('Paused', 'Пауза'), review: tr('Review', 'Проверка'),
-        failed: tr('Stopped', 'Остановлено'), blocked: tr('Blocked', 'Заблокировано'),
+        idle: l('dive.phaseIdle', 'Island open', 'Панель открыта'),
+        starting: l('dive.phaseStarting', 'Starting…', 'Запуск…'),
+        picking: l('dive.phasePicking', 'Choose a source on this device', 'Выберите источник на устройстве'),
+        recording: l('dive.phaseRecording', 'Recording', 'Идёт запись'),
+        paused: l('dive.phasePaused', 'Paused', 'Пауза'),
+        review: l('dive.phaseReview', 'Review', 'Проверка'),
+        failed: l('dive.phaseFailed', 'Stopped', 'Остановлено'),
+        blocked: l('dive.phaseBlocked', 'Blocked', 'Заблокировано'),
       };
       const btn = (title, action, icon, css = '') => diveButton(title, () => run(action), { icon, css, disabled: !!busy });
       return h('div', { style: diveStack },
         h('section', { className: 'dots-card' },
           h('div', { className: 'dots-card-head' },
             h('div', { style: diveRow }, h(BotMascotAvatar, { bot, size: 38 }),
-              h('div', null, h('strong', { className: 'dots-card-title' }, 'DeepDive'),
-                h('div', { className: 'dots-hint' }, tr('Teach a Dot by example', 'Обучение на вашем примере')))),
-            h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing || editing,
-              'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => { setResult(null); setChoice(e.target.value); } },
-              ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id)))),
+              h('div', null, h('strong', { className: 'dots-card-title' }, l('dive.title', 'DeepDive', 'DeepDive')),
+                h('div', { className: 'dots-hint' }, l('dive.subtitle', 'Teach a Dot by example', 'Обучение на вашем примере')))),
+            h('div', { style: diveRow },
+              typeof store.setDiveOverlayOpen === 'function' && diveButton(
+                l('dive.openOverlay', 'Overlay & Draw', 'Панель и рисование'),
+                () => store.setDiveOverlayOpen(true),
+                { icon: 'palette', disabled: !id }),
+              h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing || editing,
+                'aria-label': l('dive.dotToTeach', 'Dot to teach', 'Кого обучить'), value: id || '', onChange: e => { setResult(null); setChoice(e.target.value); } },
+                ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id))))),
           error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error' }, error,
             diveButton(tr('Refresh', 'Обновить'), () => { setError(''); void poll(); })),
           s && !(practicing && idle) && h('div', { role: 'status', className: 'dots-banner' },
             h('div', { style: diveRow }, h(StatusDot, { status: s.phase === 'paused' ? 'paused' : 'active', pulse: s.phase === 'recording' }),
               label[s.phase], s.source === 'demo' && tr(' · sample', ' · пример'),
               s.count > 0 && tr(' · Steps ', ' · Шагов ') + s.count),
-            live && s.phase !== 'starting' && btn(tr('Stop', 'Стоп'), 'stop', 'stop', 'dots-btn-danger'),
-            !live && (!frozen ? btn(tr('Hide', 'Скрыть'), 'discard', 'close')
-              : discardId !== s.id ? diveButton(tr('Discard', 'Удалить запись'), () => setDiscardId(s.id), { icon:'trash', disabled:!!busy })
+            live && s.phase !== 'starting' && btn(l('dive.stop', 'Stop', 'Стоп'), 'stop', 'stop', 'dots-btn-danger'),
+            !live && (!frozen ? btn(l('dive.hide', 'Hide', 'Скрыть'), 'discard', 'close')
+              : discardId !== s.id ? diveButton(l('dive.discard', 'Discard', 'Удалить запись'), () => setDiscardId(s.id), { icon:'trash', disabled:!!busy })
               : h('div', { style:diveRow },
-                tr('Discard all steps and notes?', 'Удалить все шаги и пояснения?'),
-                btn(tr('Discard permanently', 'Удалить безвозвратно'), 'discard', 'trash', 'dots-btn-danger'),
-                diveButton(tr('Keep reviewing', 'Продолжить проверку'), () => setDiscardId(null))))),
+                l('dive.discardConfirm', 'Discard all steps and notes?', 'Удалить все шаги и пояснения?'),
+                btn(l('dive.discardForever', 'Discard permanently', 'Удалить безвозвратно'), 'discard', 'trash', 'dots-btn-danger'),
+                diveButton(l('dive.keepReviewing', 'Keep reviewing', 'Продолжить проверку'), () => setDiscardId(null))))),
           s?.reason && !frozen && h('div', { className: 'dots-hint' }, diveError(t, s.reason === 'start' ? 'dive_start' : s.reason)),
           empty && note && h('label', { className:'dots-field dots-label' },
             tr('No steps recorded. Copy this unsaved note before closing or restarting the panel.',
               'Шагов нет. Скопируйте несохранённое пояснение до закрытия панели или нового показа.'),
             h('input', { className:'dots-input', readOnly:true, value:note, autoComplete:'off' })),
           busy && ['show','window','video'].includes(busy) && h('div', { role: 'status', className: 'dots-hint' },
-            tr('Preparing the native panel. First launch can take a minute.', 'Готовлю панель macOS. Первый запуск может занять минуту.')),
-          !state && !error && h('div', { role: 'status' }, tr('Checking availability…', 'Проверяю доступность…')),
+            l('dive.preparingPanel', 'Preparing the native overlay. First launch can take a moment.', 'Готовлю панель наложения. Первый запуск может занять минуту.')),
+          !state && !error && h('div', { role: 'status' }, l('dive.checkingAvailability', 'Checking availability…', 'Проверяю доступность…')),
           state && !live && !frozen && !practicing && !editing && !saved && h(Fragment, null,
             !canStart && !busy && h('div', { role:'status', className:'dots-hint' }, snap.settings?.globalPaused
-              ? tr('Resume Dots to start a demonstration.', 'Снимите общую паузу в Dots, чтобы начать показ.')
-              : tr('Choose an active Dot to start.', 'Чтобы начать, выберите активного бота.')),
+              ? l('dive.resumeDotsHint', 'Resume Dots to start a demonstration.', 'Снимите общую паузу в Dots, чтобы начать показ.')
+              : l('dive.chooseActiveDot', 'Choose an active Dot to start.', 'Чтобы начать, выберите активного бота.')),
             h('div', { className: 'dots-card-head' },
-              h('span', { className: 'dots-hint' }, tr('Try four steps with a sample report. No screen access needed.',
+              h('span', { className: 'dots-hint' }, l('dive.sampleHint', 'Try four steps with a sample report. No screen access needed.',
                 'Попробуйте четыре шага с учебным отчётом. Доступ к экрану не нужен.')),
-              diveButton(tr('Try sample', 'Открыть пример'), () => run('demo'), { disabled: !canStart || badFilter })),
+              diveButton(l('dive.trySample', 'Try sample', 'Открыть пример'), () => run('demo'), { disabled: !canStart || badFilter })),
             state.supported ? h(Fragment, null,
               h('div', { className: 'dots-card-head' },
-                h('span', { className: 'dots-label' }, tr('How to analyze', 'Где разбирать')),
-                h(Segmented, { label: tr('Processing', 'Обработка'), value: mode, onChange: setMode, options: [
-                  { value: 'local', label: tr('Mac', 'На Mac') }, { value: 'hybrid', label: tr('Hybrid', 'Гибрид') },
-                  { value: 'cloud', label: tr('Cloud', 'Облако') }] })),
-              h('div', { className: 'dots-hint' }, mode === 'local' ? tr(
-                'Apple Vision reads text on this Mac. No screenshots are saved. Only the reviewed checklist is kept.',
-                'Apple Vision читает текст на Mac. Кадры не сохраняются. Останется только проверенный список шагов.')
-                : mode === 'hybrid' ? tr('Apple Vision reads the window. Only text you select and confirm can go to the model.',
-                  'Apple Vision распознаёт окно. Модели можно отправить только выбранный и подтверждённый текст.')
-                : tr('Up to six frames stay in memory for review. Only selected images and text go to the named model after confirmation.',
-                  'До шести кадров остаются в памяти для проверки. Только выбранные кадры и текст уйдут указанной модели после подтверждения.')),
-              h('label', { className: 'dots-field dots-label' }, tr('Exclude apps and words, separated by commas', 'Исключить приложения и слова через запятую'),
+                h('span', { className: 'dots-label' }, l('dive.howToAnalyze', 'How to analyze', 'Где разбирать')),
+                h(Segmented, { label: l('dive.processing', 'Processing', 'Обработка'), value: mode, onChange: setMode, options: [
+                  { value: 'local', label: l('dive.modeLocal', 'This device', 'На устройстве') },
+                  { value: 'hybrid', label: l('dive.modeHybrid', 'Hybrid', 'Гибрид') },
+                  { value: 'cloud', label: l('dive.modeCloud', 'Cloud', 'Облако') }] })),
+              h('div', { className: 'dots-hint' }, mode === 'local'
+                ? l('dive.localExplain', 'On-device OCR reads text locally. No screenshots are saved. Only the reviewed checklist is kept.',
+                  'Локальное распознавание читает текст на устройстве. Кадры не сохраняются. Останется только проверенный список шагов.')
+                : mode === 'hybrid'
+                  ? l('dive.hybridExplain', 'On-device OCR reads the window. Only text you select and confirm can go to the model.',
+                    'Локальное распознавание читает окно. Модели можно отправить только выбранный и подтверждённый текст.')
+                  : l('dive.cloudExplain', 'Up to six frames stay in memory for review. Only selected images and text go to the named model after confirmation.',
+                    'До шести кадров остаются в памяти для проверки. Только выбранные кадры и текст уйдут указанной модели после подтверждения.')),
+              h('label', { className: 'dots-field dots-label' }, l('dive.excludeLabel', 'Exclude apps and words, separated by commas', 'Исключить приложения и слова через запятую'),
                 h('input', { className: 'dots-input', value: exclude, maxLength: 300, autoComplete: 'off', 'aria-invalid':badFilter,
-                  placeholder: tr('For example, Calendar, Personnel', 'Например, Календарь, Кадры'), onChange: e => setExclude(e.target.value) })),
-              badFilter && h('div', { role:'alert', className:'dots-hint' }, tr(
+                  placeholder: l('dive.excludePlaceholder', 'For example, Calendar, Personnel', 'Например, Календарь, Кадры'), onChange: e => setExclude(e.target.value) })),
+              badFilter && h('div', { role:'alert', className:'dots-hint' }, l('dive.excludeError',
                 'Use up to 16 exclusions, up to 60 characters each. Remove invisible characters.',
                 'Укажите до 16 исключений по 60 символов. Уберите невидимые символы.')),
               mode === 'local' && h('label', { style: diveRow, className: 'dots-label' },
                 h('input', { type:'checkbox', checked:multiple, disabled:!!busy, onChange:e => setMultiple(e.target.checked) }),
-                tr('Select up to six windows together. Local only.', 'Выбрать до шести окон одновременно. Только на Mac.')),
+                l('dive.multipleWindows', 'Select up to six windows together. Local only.', 'Выбрать до шести окон одновременно. Только локально.')),
               h('div', { className: 'dots-card-head' },
-                h('strong', { className: 'dots-card-title' }, tr('Observe changes continuously', 'Следить за изменениями непрерывно')),
-                h(Switch, { checked: automatic, onChange: setAutomatic, disabled: !!busy, label: tr('Continuous mode', 'Непрерывный режим') })),
+                h('strong', { className: 'dots-card-title' }, l('dive.continuousTitle', 'Observe changes continuously', 'Следить за изменениями непрерывно')),
+                h(Switch, { checked: automatic, onChange: setAutomatic, disabled: !!busy, label: l('dive.continuousSwitch', 'Continuous mode', 'Непрерывный режим') })),
               h('div', { className: 'dots-hint' }, automatic
-                ? tr('Selected windows every two seconds for up to 15 min or 120 changes. Switching to another app pauses recording. Stop from the island.',
+                ? l('dive.continuousExplain', 'Selected windows every two seconds for up to 15 min or 120 changes. Switching to another app pauses recording. Stop from the overlay.',
                   'Выбранные окна каждые две секунды, до 15 минут или 120 изменений. В другом приложении включится пауза. Остановить можно с панели.')
-                : tr('Select a source and press Mark step on the island after each action. No audio or keystrokes.',
-                  'Выберите источник. После каждого действия нажимайте «Шаг» на панели. Звук и нажатия клавиш не записываются.')),
+                : l('dive.manualExplain', 'Select a source and press Mark step on the overlay after each action. No audio or keystrokes.',
+                  'Выберите источник. После каждого действия нажимайте «Отметить шаг» на панели. Звук и нажатия клавиш не записываются.')),
               h('div', { style: diveRow },
-                diveButton(automatic ? tr('Record changes', 'Записать изменения') : multiple && mode === 'local' ? tr('Choose windows', 'Выбрать окна') : tr('Choose window', 'Выбрать окно'), () => run('window'),
+                diveButton(automatic ? l('dive.recordChanges', 'Record changes', 'Записать изменения') : multiple && mode === 'local' ? l('dive.chooseWindows', 'Choose windows', 'Выбрать окна') : l('dive.chooseWindow', 'Choose window', 'Выбрать окно'), () => run('window'),
                   { icon: 'play', css: 'dots-btn-primary', disabled: !canStart || badFilter }),
-                diveButton(tr('Video up to 15 min', 'Видео до 15 мин'), () => run('video'), { icon: 'file', disabled: !canStart || badFilter }),
-                diveButton(s?.native ? tr('Update island', 'Обновить панель') : tr('Show island', 'Показать панель'), () => run('show'),
+                diveButton(l('dive.videoLimit', 'Video up to 15 min', 'Видео до 15 мин'), () => run('video'), { icon: 'file', disabled: !canStart || badFilter }),
+                diveButton(s?.native ? l('dive.updateIsland', 'Update overlay', 'Обновить панель') : l('dive.showIsland', 'Show overlay', 'Показать панель'), () => run('show'),
                   { icon: 'sparkles', disabled: !canStart || badFilter })))
-              : h('div', { className: 'dots-hint' }, diveError(t, 'dive_mac'))),
+              : h('div', { className: 'dots-hint' }, diveError(t, 'dive_platform'))),
           writing && h(Fragment, null,
             h('div', { className:'dots-hint' }, s.phase === 'paused'
               ? tr('You can add a note while paused. Resume and return to the selected window to continue.',
                 'На паузе можно добавить пояснение. Нажмите «Продолжить» и вернитесь к выбранному окну.')
-              : !s.manual ? tr('Changes are recorded automatically. Mark important steps on the Mac panel. Stop to review.',
-                'Изменения записываются автоматически. Отмечайте важные шаги на панели Mac. Для проверки нажмите «Стоп».')
-              : tr('Mark the result of each action on the Mac panel. Stop to review the steps.',
-                'Отмечайте результат каждого действия кнопкой «Шаг» на панели Mac. Для проверки нажмите «Стоп».')),
+              : !s.manual ? tr('Changes are recorded automatically. Mark important steps on the overlay. Stop to review.',
+                'Изменения записываются автоматически. Отмечайте важные шаги на панели. Для проверки нажмите «Стоп».')
+              : tr('Mark the result of each action on the overlay. Stop to review the steps.',
+                'Отмечайте результат каждого действия кнопкой «Шаг» на панели. Для проверки нажмите «Стоп».')),
             snap.call?.active && snap.call.botId === id && h('div', { className:'dots-hint' }, tr(
               'You can keep talking. To include an explanation in the steps, type it below.',
               'Можно продолжать разговор. Если пояснение должно попасть в шаги, напишите его ниже.')),
             h('div', { style: diveRow },
-              s.phase === 'recording' ? btn(tr('Mark step', 'Отметить шаг'), 'mark', 'plus', 'dots-btn-primary') : null,
-              s.phase === 'recording' ? btn(tr('Pause', 'Пауза'), 'pause', 'pause') : btn(tr('Resume', 'Продолжить'), 'resume', 'play')),
-            h('label', { className: 'dots-field dots-label' }, tr('Explain a step', 'Поясните шаг'),
+              s.phase === 'recording' ? btn(l('dive.markStep', 'Mark step', 'Отметить шаг'), 'mark', 'plus', 'dots-btn-primary') : null,
+              s.phase === 'recording' ? btn(l('dive.pause', 'Pause', 'Пауза'), 'pause', 'pause') : btn(l('dive.resume', 'Resume', 'Продолжить'), 'resume', 'play')),
+            h('label', { className: 'dots-field dots-label' }, l('dive.explainStep', 'Explain a step', 'Поясните шаг'),
               h('input', { className: 'dots-input', value: note, maxLength: 300, autoComplete: 'off', disabled:!!busy,
                 onChange: e => setPendingNote({ take, text:e.target.value }), placeholder: tr('Filter the “June” report', 'Отфильтровать отчёт за «июнь»') })),
-            diveButton(tr('Add note', 'Добавить пояснение'), () => run('note', { note }), { disabled: !!busy || !note.trim() })),
+            diveButton(l('dive.addNote', 'Add note', 'Добавить пояснение'), () => run('note', { note }), { disabled: !!busy || !note.trim() })),
           frozen && (s.source === 'snapshot'
             ? h('div', { className: 'dots-hint' }, tr('Review in chat or call. No data has been sent yet.', 'Проверьте в чате или звонке. Данные ещё не отправлены.'))
             : h(DotsDiveReview, { key: take, session: s, t, store, busy, unfinished:note, editing, onSave: args => run('save', args) })),
           saved && !practicing && h('div', { className:'dots-card-head' },
             h('span', { role:'status', className:'dots-hint' },
-              tr('Saved locally', 'Сохранено локально') + (saved.drafts + saved.updated > 1
+              l('dive.savedLocally', 'Saved locally', 'Сохранено локально') + (saved.drafts + saved.updated > 1
                 ? tr(' · Skills ', ' · Навыков ') + (saved.drafts + saved.updated) : ''),
               saved.ignored > 0 ? tr(' · Skipped ', ' · Пропущено ') + saved.ignored : null),
-            diveButton(tr('New demonstration', 'Новая демонстрация'), () => setResult(null), { disabled:editing }))),
+            diveButton(l('dive.newDemo', 'New demonstration', 'Новая демонстрация'), () => setResult(null), { disabled:editing }))),
         h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: saved, editing, setEditing,
-          practice: { enabled:!!state && canStart && (!s || idle) && !badFilter, native:state?.supported, setPracticing,
+          practice: { enabled:!!state && canStart && (!s || idle) && !badFilter, native:state?.supported,
+            platform: state?.capabilities?.platform, setPracticing,
             active:practicing, idleId:idle ? s.id : undefined, badFilter,
             options:{ ...diveOptions(bot, t), exclusions },
             callId:divePracticeCall(snap.call, id) } }));
@@ -15669,22 +17780,27 @@ window.__ModuleLoader__.load({
 
     function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare, onPractice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
+      const l = (key, en, ru) => diveLocale(t, key, en, ru);
       const voice = destination === 'voice';
       const [open, setOpen] = useState(voice);
       const [step, setStep] = useState('idle');
       const [excerpt, setExcerpt] = useState('');
       const [cloud, setCloud] = useState(false);
       const [error, setError] = useState('');
+      const [capSupported, setCapSupported] = useState(() => snap?.dive?.supported ?? null);
       const dialog = useRef(null);
       const icon = useRef(null);
       const shortcut = useRef(null);
       const [practiceCall, setPracticeCall] = useState(null);
       const active = useRef(null);
+      const pendingShare = useRef(null);
       const epoch = useRef(0);
-      const title = tr('Share one window', 'Показать одно окно');
-      const launcher = onPractice ? tr('Share a window or practice a skill', 'Показать окно или пройти по шагам') : title;
+      const title = l('dive.shareTitle', 'Share one window', 'Показать одно окно');
+      const launcher = onPractice ? l('dive.shareLauncher', 'Share a window or practice a skill', 'Показать окно или пройти по шагам') : title;
+      const effectiveSupported = snap?.dive?.supported ?? capSupported;
       const discard = () => {
         epoch.current++;
+        pendingShare.current = null;
         const session = active.current;
         active.current = null;
         if (session) void divePost(store, { action:'discard', id:session.id, botId:session.botId }).catch(() => {});
@@ -15696,9 +17812,21 @@ window.__ModuleLoader__.load({
       };
       useEffect(() => {
         if (open && !voice && !dialog.current?.open) dialog.current?.showModal?.();
+        if (open && !voice && snap?.dive?.supported === undefined && capSupported === null && typeof store?.api === 'function') {
+          let alive = true;
+          void store.api(DIVE_API).then(info => {
+            if (!alive || !info) return;
+            if (typeof info.supported === 'boolean') {
+              setCapSupported(info.supported);
+              store.syncDiveState?.(info);
+            }
+          }).catch(() => {});
+          return () => { alive = false; discard(); };
+        }
         return discard;
       }, [open, botId, destination]);
       useEffect(() => {
+        pendingShare.current = null;
         setExcerpt(''); setCloud(false); setStep('idle'); setError('');
       }, [botId]);
       useEffect(() => {
@@ -15713,7 +17841,12 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer);
       }, [step, botId]);
       const start = async () => {
+        if (effectiveSupported === false) {
+          setError(diveError(t, 'dive_platform'));
+          return;
+        }
         const generation = ++epoch.current;
+        pendingShare.current = null;
         setError('');
         setStep('waiting');
         try {
@@ -15726,7 +17859,11 @@ window.__ModuleLoader__.load({
           }
           active.current = session;
           let view = session;
+          let polls = 0;
+          const maxPolls = 150;
+          const deadline = Date.now() + 90000;
           while (generation === epoch.current && ['starting', 'picking', 'recording'].includes(view?.phase) && view.id === session.id) {
+            if (polls++ >= maxPolls || Date.now() >= deadline) throw new Error('timeout');
             await new Promise(resolve => setTimeout(resolve, 600));
             if (generation !== epoch.current) return;
             view = (await store.api(DIVE_API))?.session;
@@ -15749,22 +17886,35 @@ window.__ModuleLoader__.load({
       };
       const send = async () => {
         const session = active.current;
-        if (!session || !excerpt.trim() || (voice && !cloud)) return;
+        if ((!session && !pendingShare.current) || !excerpt.trim() || (voice && !cloud)) return;
         const generation = epoch.current;
         setError('');
         setStep('sending');
         try {
           const prompt = excerpt.trim();
-          const response = await divePost(store, { action:'share', destination, prompt, botId, id:session.id, localOnly:!cloud, cloudConsent:cloud });
-          if (epoch.current !== generation || !response.shareId) return;
-          active.current = null;
-          const result = await onShare(prompt, { shareId:response.shareId, localOnly:!cloud });
+          let shareId = pendingShare.current?.prompt === prompt && pendingShare.current?.localOnly === !cloud
+            ? pendingShare.current.shareId : null;
+          if (!shareId) {
+            const response = await divePost(store, { action:'share', destination, prompt, botId, id:session.id, localOnly:!cloud, cloudConsent:cloud });
+            if (epoch.current !== generation || !response.shareId) return;
+            shareId = response.shareId;
+            pendingShare.current = { shareId, prompt, localOnly:!cloud };
+          }
+          const result = await onShare(prompt, { shareId, localOnly:!cloud });
           if (result === false || result?.ok === false) throw new Error();
-          if (epoch.current === generation) reset();
+          if (epoch.current === generation) {
+            pendingShare.current = null;
+            active.current = null;
+            reset();
+          }
         } catch (e) {
           if (epoch.current !== generation) return;
-          setStep(active.current ? 'review' : 'idle');
-          setError(active.current ? diveError(t, e) : tr('Delivery failed. Check the selected model and retry.', 'Не удалось отправить. Проверьте модель и повторите.'));
+          if (e?.status === 403 || e?.status === 409) pendingShare.current = null;
+          const canRetry = !!(active.current || pendingShare.current);
+          setStep(canRetry ? 'review' : 'idle');
+          setError(e?.message ? diveError(t, e) : l('dive.deliveryFailed',
+            'Delivery failed. Check the selected model and retry.',
+            'Не удалось отправить. Проверьте модель и повторите.'));
         }
       };
       const callId = voice && snap.call?.active && snap.call.botId === botId ? snap.call.callId : null;
@@ -15776,27 +17926,30 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dots-card-head' },
           h('strong', { className: 'dots-card-title' }, title),
           (!voice || step !== 'idle') && diveButton(tr('Cancel', 'Отмена'), reset, { disabled: step === 'sending' })),
-        h('div', { className: 'dots-hint' }, tr('Choose a window to read one frame on this Mac. Check the text before sending. No image is shared.',
-          'Выберите окно, чтобы распознать один кадр на Mac. Проверьте текст перед отправкой. Картинка не отправляется.')),
+        h('div', { className: 'dots-hint' }, l('dive.shareHint',
+          'Choose a window to read one frame on this device. Check the text before sending. No image is shared.',
+          'Выберите окно, чтобы распознать один кадр на устройстве. Проверьте текст перед отправкой. Картинка не отправляется.')),
+        effectiveSupported === false && h('div', { role:'status', className:'dots-hint' }, diveError(t, 'dive_platform')),
         error && h('div', { role:'alert', className:'dots-banner dots-banner-error' }, error),
         step === 'idle' ? h('div', { style:diveRow },
-          diveButton(tr('Choose window', 'Выбрать окно'), start, { css:'dots-btn-primary', disabled: !botId }),
+          diveButton(l('dive.chooseWindow', 'Choose window', 'Выбрать окно'), start,
+            { css:'dots-btn-primary', disabled: !botId || effectiveSupported === false }),
           typeof DotsDiveEntry === 'function' && (onPractice || callId) && h('button', { type:'button',
             ref:shortcut, className:'dots-btn dots-btn-sm', title:tr('Use approved skills without sharing a window', 'Одобренные навыки без показа окна'), onClick:() => {
               if (voice) setPracticeCall(callId);
               else { reset(); onPractice(icon.current); }
-            } }, tr('Practice a skill', 'Пройти по шагам'))) :
+            } }, l('dive.practiceSkill', 'Practice a skill', 'Пройти по шагам'))) :
         step === 'waiting' || step === 'sending' ? h('div', { role:'status' }, step === 'waiting'
-          ? tr('Choose the window on your Mac and wait for recognition…', 'Выберите окно на Mac и дождитесь распознавания…')
+          ? tr('Choose the window and wait for recognition…', 'Выберите окно и дождитесь распознавания…')
           : tr('Sending…', 'Отправляю…')) : h(Fragment, null,
           h('label', { className:'dots-field dots-label' }, tr('Review text · ', 'Проверьте текст · ') + excerpt.length + '/1500',
             h('textarea', { className:'dots-textarea', value:excerpt, maxLength:1500, rows:6,
-              autoComplete:'off', onChange:e => { setExcerpt(e.target.value); setCloud(false); } })),
+              autoComplete:'off', onChange:e => { pendingShare.current = null; setExcerpt(e.target.value); setCloud(false); } })),
           h('label', { style:{ ...diveRow, flexWrap:'nowrap', fontSize:12 } },
-            h('input', { type:'checkbox', checked:cloud, onChange:e => setCloud(e.target.checked) }),
+            h('input', { type:'checkbox', checked:cloud, onChange:e => { pendingShare.current = null; setCloud(e.target.checked); } }),
             voice ? tr('Allow this text in call history and cloud processing, including speech.', 'Разрешаю добавить текст в историю звонка и обработать в облаке, в том числе для озвучки.')
               : tr('Allow cloud model for this text. Otherwise use a local model only.', 'Разрешаю облачную модель для этого текста. Без согласия доступна только локальная модель.')),
-          diveButton(voice ? tr('Send to call', 'Отправить в звонок') : tr('Send to chat', 'Отправить в чат'), send,
+          diveButton(voice ? l('dive.sendToCall', 'Send to call', 'Отправить в звонок') : l('dive.sendToChat', 'Send to chat', 'Отправить в чат'), send,
             { css:'dots-btn-primary', disabled: !excerpt.trim() || (voice && !cloud) })));
       if (voice) return content;
       return h(Fragment, null,
@@ -15804,7 +17957,7 @@ window.__ModuleLoader__.load({
           h('svg', { width:17, height:17, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:1.75, strokeLinecap:'round', strokeLinejoin:'round', 'aria-hidden':true },
             h('rect', { x:2, y:3, width:20, height:15, rx:3 }), h('path', { d:'M7 21h10M12 18v3M12 14V7m-3 3 3-3 3 3' }))),
         open && h('dialog', { ref:dialog, className:'dots-card', 'aria-label':title, onCancel:e => { e.preventDefault(); reset(); },
-          style:{ margin:'auto', color:'var(--dsw-alias-label-primary)', background:'var(--dsw-alias-bg-base)', width:'min(440px,92vw)', maxHeight:'85vh', boxShadow:'0 10px 60px #0004' } }, content));
+          style:{ margin:'auto', color:'var(--dsw-alias-label-primary)', background:'var(--dsw-alias-bg-base)', width:'min(440px,92vw)', maxHeight:'85vh', overflow:'auto', boxShadow:'0 10px 60px #0004' } }, content));
     }
 
     // Keep excerpts outside the reply/Markdown subtree and out of the store.
@@ -21768,12 +23921,25 @@ function DotsPerformanceSettings({ store, t }) {
         setPromptText(previous => previous || example);
         inputRef.current?.focus();
       };
+      const insertExampleRef = useRef(null);
+      insertExampleRef.current = insertExample;
+      const stableInsertExample = useMemo(() => (example => insertExampleRef.current?.(example)), []);
+      const openTryRef = useRef(null);
+      openTryRef.current = () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); };
+      const stableOpenTry = useMemo(() => (() => openTryRef.current?.()), []);
       // Onboarding saves one real message. Only that greeting counts as an empty conversation.
       const firstMessage = timelineItems.length === 1 && timelineItems[0].kind === 'chat' ? timelineItems[0].data : null;
       const welcomeOnly = firstMessage?.role === 'assistant' && firstMessage.metadata?.kind === 'onboarding_welcome'
         && firstMessage.metadata.onboarding === true;
-      const starters = isPrime && canStart && chatHistoryLoaded && (!timelineItems.length || welcomeOnly)
-        ? h(DotsChatStarters, { t, onDraft: insertExample, guide: tryGuide('dots-suggestion-chip') }) : null;
+      const showStarters = Boolean(isPrime && canStart && chatHistoryLoaded && (!timelineItems.length || welcomeOnly));
+      const starters = useMemo(() => {
+        if (!showStarters) return null;
+        const guideEl = h('button', {
+          type: 'button', className: 'dots-suggestion-chip dots-open-try',
+          onClick: stableOpenTry,
+        }, dotsText(t, 'More examples', 'Ещё примеры'));
+        return h(DotsChatStarters, { t, onDraft: stableInsertExample, guide: guideEl });
+      }, [showStarters, t, stableInsertExample, stableOpenTry]);
 
       // Composer input, dictation and worker heartbeats don't change the transcript.
       // Keep mounted controls and their drafts live while reusing unchanged elements.
@@ -22106,6 +24272,12 @@ function DotsPerformanceSettings({ store, t }) {
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
                     tryGuide('dots-menu-item'),
+                    typeof DotsDiveOverlay === 'function' && typeof store.setDiveOverlayOpen === 'function' && h('button', {
+                      type: 'button', className: 'dots-menu-item',
+                      onClick: () => { setMoreOpen(false); store.setDiveOverlayOpen(!snap.dive?.overlayOpen); },
+                    }, h(SmallIcon, { kind: 'palette', size: 14 }),
+                      typeof t === 'function' && t('dive.openOverlay') !== 'dive.openOverlay'
+                        ? t('dive.openOverlay') : dotsText(t, 'Overlay & Draw', 'Панель и рисование')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
@@ -26628,10 +28800,28 @@ function DotsPerformanceSettings({ store, t }) {
     // Live Full-Duplex Voice Call Overlay (`shell.overlay` + 60fps Canvas Orb)
     // -------------------------------------------------------------------------
 
-    function VoiceOrb({ state, micLevel, botLevel }) {
+    function VoiceOrb({ state, micLevel, botLevel, store, theme }) {
       const canvasRef = useRef(null);
       const levelRef = useRef({ mic: 0, bot: 0, state: 'idle' });
-      levelRef.current = { mic: micLevel || 0, bot: botLevel || 0, state };
+      const colorsRef = useRef({
+        idle: '#2563eb',
+        speaking: '#10b981',
+        warn: '#f59e0b',
+        muted: '#64748b',
+      });
+      levelRef.current.state = state;
+      if (!store?.onCallLevels) {
+        levelRef.current.mic = micLevel || 0;
+        levelRef.current.bot = botLevel || 0;
+      }
+
+      useEffect(() => {
+        if (typeof store?.onCallLevels !== 'function') return;
+        return store.onCallLevels((levels) => {
+          levelRef.current.mic = levels?.micLevel || 0;
+          levelRef.current.bot = levels?.botLevel || 0;
+        });
+      }, [store]);
 
       const LOGICAL_W = 184;
       const LOGICAL_H = 148;
@@ -26642,19 +28832,6 @@ function DotsPerformanceSettings({ store, t }) {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
-          ? Math.min(3, Number(window.devicePixelRatio))
-          : 1;
-        canvas.width = Math.round(LOGICAL_W * dpr);
-        canvas.height = Math.round(LOGICAL_H * dpr);
-        if (typeof ctx.setTransform === 'function') {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        }
-
-        const reducedMotion = typeof window !== 'undefined'
-          && typeof window.matchMedia === 'function'
-          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
         const resolveTokenColor = (varName, fallback) => {
           try {
             const val = getComputedStyle(canvas).getPropertyValue(varName).trim();
@@ -26664,22 +28841,52 @@ function DotsPerformanceSettings({ store, t }) {
           }
         };
 
+        const refreshPaletteAndDpr = () => {
+          const dpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
+            ? Math.min(3, Number(window.devicePixelRatio))
+            : 1;
+          const physW = Math.round(LOGICAL_W * dpr);
+          const physH = Math.round(LOGICAL_H * dpr);
+          if (canvas.width !== physW) canvas.width = physW;
+          if (canvas.height !== physH) canvas.height = physH;
+          if (typeof ctx.setTransform === 'function') {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
+          colorsRef.current = {
+            idle: resolveTokenColor('--dots-accent', '#2563eb'),
+            speaking: resolveTokenColor('--dsw-alias-state-success-primary', '#10b981'),
+            warn: resolveTokenColor('--dsw-alias-state-warn-primary', '#f59e0b'),
+            muted: resolveTokenColor('--dsw-alias-label-tertiary', '#64748b'),
+          };
+        };
+
+        refreshPaletteAndDpr();
+
+        let observer = null;
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(refreshPaletteAndDpr);
+          const themeHost = canvas.closest?.('[data-dots-theme]');
+          if (themeHost) observer.observe(themeHost, { attributes: true, attributeFilter: ['data-dots-theme', 'class', 'style'] });
+          if (typeof document !== 'undefined' && document.documentElement) {
+            observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dots-theme', 'class', 'style'] });
+          }
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', refreshPaletteAndDpr);
+        }
+
+        const reducedMotion = typeof window !== 'undefined'
+          && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
         let rafId = null;
         let phase = 0;
 
         const draw = () => {
-          const curDpr = (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0)
-            ? Math.min(3, Number(window.devicePixelRatio))
-            : 1;
-          const physW = Math.round(LOGICAL_W * curDpr);
-          const physH = Math.round(LOGICAL_H * curDpr);
-          if (canvas.width !== physW) canvas.width = physW;
-          if (canvas.height !== physH) canvas.height = physH;
           const w = LOGICAL_W;
           const hgt = LOGICAL_H;
           const cx = w / 2;
           const cy = hgt / 2;
-          if (typeof ctx.setTransform === 'function') ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
           ctx.clearRect(0, 0, w, hgt);
 
           const st = levelRef.current.state;
@@ -26687,10 +28894,11 @@ function DotsPerformanceSettings({ store, t }) {
             ? Math.max(0.2, Math.min(1, levelRef.current.bot))
             : (st === 'muted' || st === 'hold' ? 0.03 : Math.max(0.08, Math.min(1, levelRef.current.mic)));
 
-          let color = resolveTokenColor('--dots-accent', '#2563eb');
-          if (st === 'speaking') color = resolveTokenColor('--dsw-alias-state-success-primary', '#10b981');
-          else if (st === 'deep_running' || st === 'prewarming') color = resolveTokenColor('--dsw-alias-state-warn-primary', '#f59e0b');
-          else if (st === 'muted' || st === 'hold') color = resolveTokenColor('--dsw-alias-label-tertiary', '#64748b');
+          const palette = colorsRef.current;
+          let color = palette.idle;
+          if (st === 'speaking') color = palette.speaking;
+          else if (st === 'deep_running' || st === 'prewarming') color = palette.warn;
+          else if (st === 'muted' || st === 'hold') color = palette.muted;
 
           phase += reducedMotion ? 0 : (0.04 + amp * 0.075);
           const baseR = 26;
@@ -26768,11 +28976,15 @@ function DotsPerformanceSettings({ store, t }) {
 
         draw();
         return () => {
+          observer?.disconnect?.();
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', refreshPaletteAndDpr);
+          }
           if (rafId !== null && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(rafId);
           }
         };
-      }, []);
+      }, [theme]);
 
       return h('canvas', {
         ref: canvasRef,
@@ -26988,6 +29200,10 @@ function DotsPerformanceSettings({ store, t }) {
           }
         },
       }) : null;
+      const liveWindowRef = useRef(null);
+      liveWindowRef.current = liveWindow;
+      const changeChannelRef = useRef(null);
+      const handleUiRequestRef = useRef(null);
 
       useEffect(() => {
         abortedTurnIdsRef.current.clear();
@@ -27081,6 +29297,8 @@ function DotsPerformanceSettings({ store, t }) {
 
         let errorToastId = null;
         let lastLevels = 0;
+        let lastMic = 0;
+        let lastBot = 0;
         const showAudioError = () => {
           if (!isCurrent()) return;
           store.showToast(dotsText(store.t || t,
@@ -27114,9 +29332,11 @@ function DotsPerformanceSettings({ store, t }) {
             if (!isCurrent()) return;
             // Keep VAD at full resolution without rerendering every Dots view at 31 Hz.
             const now = Date.now();
-            if (now - lastLevels < 80 && (lvl || !store.state.call.micLevel)) return;
+            if (now - lastLevels < 80 && (lvl || !lastMic)) return;
             const bot = playback.getLevel();
-            if (lvl === store.state.call.micLevel && bot === store.state.call.botLevel) return;
+            if (lvl === lastMic && bot === lastBot) return;
+            lastMic = lvl;
+            lastBot = bot;
             lastLevels = now;
             store.setCallLevels(lvl, bot);
           },
@@ -27162,7 +29382,7 @@ function DotsPerformanceSettings({ store, t }) {
               audioBase64: seg.audioBase64,
             }).then(result => {
               if (result?.ok === false || result?.error) showAudioError();
-              if (isCurrent()) handleUiRequest(result);
+              if (isCurrent()) handleUiRequestRef.current?.(result);
               if (isCurrent() && (result?.filtered || result?.text === '' || result?.ignored)) {
                 // Remove only this turn's stale partial, never a later final.
                 store.setState(prev => ({ ...prev, call: { ...prev.call,
@@ -27183,7 +29403,7 @@ function DotsPerformanceSettings({ store, t }) {
 
         const offTts = store.onTtsChunk((chunk, markPlaying) => {
           if (!isCurrent()) return;
-          if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
+          if (chunk?.visual && !liveWindowRef.current?.acceptsSpeech()) return;
           if (playback.acceptsPacket?.(chunk) === false) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
@@ -27391,16 +29611,18 @@ function DotsPerformanceSettings({ store, t }) {
           dropTurn(result.turnId);
           return;
         }
-        if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
+        if (result?.uiRequest === 'chat_handoff') void changeChannelRef.current?.(true);
         if (result?.uiRequest === 'review_window') {
           if (typeof DotsDiveShare !== 'function') {
             store.showToast(dotsText(t, 'Window sharing is unavailable.', 'Не удалось открыть выбор окна.'), 'error');
             return;
           }
           store.setCallMinimized(false);
-          if (!liveWindow?.busy()) setSharing('once');
+          if (!liveWindowRef.current?.busy()) setSharing('once');
         }
       };
+      changeChannelRef.current = changeChannel;
+      handleUiRequestRef.current = handleUiRequest;
       if (call.voiceInChat) {
         return h('div', { className:'dots-overlay dots-call-pill', 'data-dots-theme':theme, role:'region',
           'aria-label':dotsText(t, 'Call in chat', 'Звонок в чате'), style:{ flexWrap:'wrap', maxWidth:'calc(100vw - 24px)' } },
@@ -27607,31 +29829,8 @@ function DotsPerformanceSettings({ store, t }) {
               call.transcript.findLast(row => row.role === 'bot')?.turnId) },
             dotsText(t, 'Interrupt', 'Перебить')) : null),
         windowStatus,
-        sharing === 'review' && typeof DotsCallReview === 'function' && !liveWindow?.active
-          ? (!call.onHold && h(DotsCallReview, { key:call.callId, call, store, t }))
-        : sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
-          ? h('div', { style:{ overflowY:'auto', maxHeight:'48%', padding:'0 12px 8px' } },
-              liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
-                style:{ display:'flex', gap:6, marginBottom:8 } },
-                ...['once', 'live'].map(tab => h('button', { key:tab, type:'button', 'aria-pressed':sharing === tab,
-                  className:'dots-btn dots-btn-sm' + (sharing === tab ? ' dots-btn-primary' : ''),
-                  onClick:() => setSharing(tab) },
-                  tab === 'once' ? dotsText(t, 'Review one excerpt', 'Разовый фрагмент')
-                    : dotsText(t, 'Until paused', 'До паузы')))),
-              sharing === 'live' && liveWindow
-                ? call.muted || call.onHold ? h('div', { className:'dots-hint' },
-                    dotsText(t, 'Resume and unmute to share a window.', 'Возобновите звонок и включите микрофон для показа.'))
-                  : h(DotsDiveLiveSetup, { key:[call.callId, ttsShortLabel, call.fastBrain, call.ttsEngineId].join('|'),
-                      store, call, bot:activeBotObj, t, voiceLabel:ttsShortLabel || dotsText(t, 'call speech provider', 'сервис озвучки звонка'),
-                      busy:hasFloor || transcribing, onStart:body => {
-                        setSharing(false);
-                        setVoiceMenuOpen(false);
-                        setBrainMenuOpen(false);
-                        void liveWindow.start(body);
-                      } })
-                : h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
-          : h('div', { className: 'dots-call-orb-wrap' },
-          h(VoiceOrb, { state: call.state, micLevel: call.micLevel, botLevel: call.botLevel }),
+        h('div', { className: 'dots-call-orb-wrap' + (sharing && !liveWindow?.active ? ' is-compact' : '') },
+          h(VoiceOrb, { state: call.state, store, theme, micLevel: call.micLevel, botLevel: call.botLevel }),
           h('div', { className:'dots-hint', style:{ textAlign:'center', overflowWrap:'anywhere' } },
             dotsText(t, 'AI-generated voice', 'Голос синтезирован ИИ'),
             call.voiceLocked && !call.ttsUnavailable ? ' · ' + dotsText(t, 'Voice locked', 'Голос закреплён') : '',
@@ -27642,6 +29841,30 @@ function DotsPerformanceSettings({ store, t }) {
             onRetry: () => void pipelineRef.current?.retryInput().catch(() => {}),
           }),
           call.onHold && holdReady && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
+        sharing === 'review' && typeof DotsCallReview === 'function' && !liveWindow?.active
+          ? (!call.onHold && h(DotsCallReview, { key:call.callId, call, store, t }))
+        : sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
+          ? h('div', { style:{ overflowY:'auto', maxHeight:'44%', padding:'0 12px 8px', flexShrink:0 } },
+              liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
+                style:{ display:'flex', gap:6, marginBottom:8 } },
+                ...['once', 'live'].map(tab => h('button', { key:tab, type:'button', 'aria-pressed':sharing === tab,
+                  className:'dots-btn dots-btn-sm' + (sharing === tab ? ' dots-btn-primary' : ''),
+                  onClick:() => setSharing(tab) },
+                  tab === 'once' ? dotsText(t, 'Review one excerpt', 'Разовый фрагмент')
+                    : dotsText(t, 'Until paused', 'До паузы')))),
+              sharing === 'live' && liveWindow
+                ? call.muted || call.onHold ? h('div', { className:'dots-hint' },
+                    dotsText(t, 'Resume and unmute to share a window.', 'Возобновите звонок и включите микрофон для показа.'))
+                  : h(DotsDiveLiveSetup, { key: call.callId,
+                      store, call, bot:activeBotObj, t, voiceLabel:ttsShortLabel || dotsText(t, 'call speech provider', 'сервис озвучки звонка'),
+                      busy:hasFloor || transcribing, onStart:body => {
+                        setSharing(false);
+                        setVoiceMenuOpen(false);
+                        setBrainMenuOpen(false);
+                        void liveWindow.start(body);
+                      } })
+                : h(DotsDiveShare, { store, snap, t, botId:call.botId, destination:'voice', onShare }))
+          : null,
 
         // Dual-Track Live Transcript
         h(CallTranscript, { call, store, t }),
@@ -28792,7 +31015,7 @@ function DotsPerformanceSettings({ store, t }) {
         inject: () => ({ store }),
       }, DotsStudioPage));
 
-      // 3. Persistent Live Voice Call Overlay & Toast (`shell.overlay`)
+      // 3. Persistent Live Voice Call Overlay, DeepDive Overlay & Toast (`shell.overlay`)
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
         id: 'proactive-bots-call-overlay',
@@ -28800,6 +31023,16 @@ function DotsPerformanceSettings({ store, t }) {
         locale: NS,
         inject: () => ({ store }),
       }, VoiceCallOverlay));
+
+      if (typeof DotsDiveOverlay === 'function') {
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'proactive-bots-dive-overlay',
+          order: 62,
+          locale: NS,
+          inject: () => ({ store }),
+        }, DotsDiveOverlay));
+      }
 
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
@@ -28936,6 +31169,10 @@ function DotsPerformanceSettings({ store, t }) {
       ApprovalsView,
       InboxFeedView,
       VoiceCallOverlay,
+      DotsDiveOverlay: typeof DotsDiveOverlay === 'function' ? DotsDiveOverlay : undefined,
+      DotsDiveSettings: typeof DotsDiveSettings === 'function' ? DotsDiveSettings : undefined,
+      DotsDiveShare: typeof DotsDiveShare === 'function' ? DotsDiveShare : undefined,
+      DotsDiveEntry: typeof DotsDiveEntry === 'function' ? DotsDiveEntry : undefined,
       DotsSettingsPage,
       LOCALES: { en, ru },
       API,

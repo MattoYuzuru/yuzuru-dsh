@@ -460,6 +460,7 @@ export class NightlyDreamer {
       if (actr.retrievalProb < 0.25 && edge.weight > 0.1) {
         const nextWeight = Number(Math.max(0, edge.weight * 0.92 - 0.02).toFixed(4));
         this.store.upsertEdge({ ...edge, weight: nextWeight, revision: edge.revision + 1 });
+        this.store.updateWarmVectorSalience?.(edge.id, nextWeight);
         decayedEdges += 1;
       }
     }
@@ -581,7 +582,8 @@ export class NightlyDreamer {
 
   /**
    * Anti-Sycophancy Disconfirming-Evidence Audit: finds active positive plans/commitments
-   * that have historical negative-polarity or retracted counter-evidence on the same topic/entity.
+   * that have historical negative-polarity or retracted counter-evidence scoped by
+   * `(subject, exclusivityKey/relation)` (`O(E)` map grouping).
    */
   _runDisconfirmingAudit(botId) {
     const allEdges = this.store.listEdgesRaw({ includeRevoked: true })
@@ -593,26 +595,56 @@ export class NightlyDreamer {
       || /failed|delayed|bottleneck|risk|broke|overrun|ошибк|задерж|риск|провал/i.test(e.summaryText),
     );
 
-    const findings = [];
-    for (const pos of activePositive) {
-      for (const neg of counterEvidence) {
-        if (neg.id === pos.id) continue;
-        const sharesSubject = neg.fromEntityId === pos.fromEntityId
-          || neg.toEntityId === pos.toEntityId
-          || neg.domainSlice === pos.domainSlice;
-        if (sharesSubject) {
-          findings.push({
-            claimEdgeId: pos.id,
-            claimSummary: pos.summaryText,
-            disconfirmingEdgeId: neg.id,
-            disconfirmingSummary: neg.summaryText,
-            domainSlice: pos.domainSlice,
-          });
-          break;
-        }
+    const bySubjectExclusivity = new Map();
+    const bySubjectRelation = new Map();
+    const byTarget = new Map();
+    const bySubjectPostmortemSlice = new Map();
+
+    for (const neg of counterEvidence) {
+      if (neg.exclusivityKey) {
+        const ekKey = `${neg.fromEntityId}::ek::${neg.exclusivityKey}`;
+        if (!bySubjectExclusivity.has(ekKey)) bySubjectExclusivity.set(ekKey, neg);
+      } else {
+        const relKey = `${neg.fromEntityId}::rel::${neg.relation}`;
+        if (!bySubjectRelation.has(relKey)) bySubjectRelation.set(relKey, neg);
+      }
+      if (neg.toEntityId && !byTarget.has(neg.toEntityId)) {
+        byTarget.set(neg.toEntityId, neg);
+      }
+      if (neg.relation === 'postmortem' && neg.domainSlice) {
+        const pmKey = `${neg.fromEntityId}::pm::${neg.domainSlice}`;
+        if (!bySubjectPostmortemSlice.has(pmKey)) bySubjectPostmortemSlice.set(pmKey, neg);
       }
     }
-    return findings.slice(0, 10);
+
+    const findings = [];
+    for (const pos of activePositive) {
+      if (findings.length >= 10) break;
+      let neg = null;
+      if (pos.exclusivityKey) {
+        neg = bySubjectExclusivity.get(`${pos.fromEntityId}::ek::${pos.exclusivityKey}`) ?? null;
+      } else {
+        neg = bySubjectRelation.get(`${pos.fromEntityId}::rel::${pos.relation}`) ?? null;
+      }
+      if (!neg || neg.id === pos.id) {
+        const targetNeg = byTarget.get(pos.toEntityId);
+        if (targetNeg && targetNeg.id !== pos.id) neg = targetNeg;
+      }
+      if ((!neg || neg.id === pos.id) && pos.domainSlice && !pos.exclusivityKey) {
+        const pmNeg = bySubjectPostmortemSlice.get(`${pos.fromEntityId}::pm::${pos.domainSlice}`);
+        if (pmNeg && pmNeg.id !== pos.id) neg = pmNeg;
+      }
+      if (neg && neg.id !== pos.id) {
+        findings.push({
+          claimEdgeId: pos.id,
+          claimSummary: pos.summaryText,
+          disconfirmingEdgeId: neg.id,
+          disconfirmingSummary: neg.summaryText,
+          domainSlice: pos.domainSlice,
+        });
+      }
+    }
+    return findings;
   }
 
   /**

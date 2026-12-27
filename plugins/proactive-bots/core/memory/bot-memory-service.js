@@ -14,7 +14,8 @@ import { validateBotMemoryRecord } from '../domain/schemas.js';
 import { NotFoundError, SecurityInvariantError } from '../shared/errors.js';
 import { estimateTokens } from '../shared/hash.js';
 import { assertPromotionAllowed, propagateTaint, visibleInPrompt } from './dendrem-service.js';
-import { pastTurn } from './memory-lineage.js';
+import { pastTurn, retireMemory } from './memory-lineage.js';
+export { HotBeliefState } from './hot-belief-state.js';
 
 export class BotMemoryService {
   /**
@@ -34,6 +35,9 @@ export class BotMemoryService {
       );
     }
     const record = validateBotMemoryRecord(rawRecord, { now });
+    if (rawRecord?.metadata && typeof rawRecord.metadata === 'object' && !Array.isArray(rawRecord.metadata)) {
+      record.metadata = structuredClone(rawRecord.metadata);
+    }
 
     const existing = this.store.getBotMemoryRaw(record.id);
     if (existing && caller === 'agent' && ['T0_USER_EXPLICIT', 'T2_CONFIRMED'].includes(existing.trustTier)) {
@@ -59,22 +63,136 @@ export class BotMemoryService {
     });
   }
 
-  list(botId, { layer = null, promptOnly = false, includeExpired = false, allowedCompartments = null, isLocalRoute = true } = {}) {
-    const nowMs = this.clock().getTime();
-    const compSet = Array.isArray(allowedCompartments)
-      ? new Set(allowedCompartments)
-      : null;
-    return this.store.listBotMemoriesRaw(botId, { layer }).filter((rec) => {
-      if (!includeExpired && rec.expiresAt && Date.parse(rec.expiresAt) <= nowMs) return false;
-      if (promptOnly && !visibleInPrompt(rec)) return false;
-      const comp = rec.compartment || 'INTERNAL';
-      if (comp === 'SECRET_NO_MEMORY' && promptOnly) return false;
-      if (compSet && !compSet.has(comp)) return false;
-      if (!isLocalRoute && (rec.syncPolicy === 'mac_only' || comp === 'CONFIDENTIAL_NDA' || comp === 'SECRET_NO_MEMORY')) {
-        return false;
-      }
-      return true;
+  list(botId, {
+    layer = null,
+    layers = null,
+    promptOnly = false,
+    includeExpired = false,
+    allowedCompartments = null,
+    isLocalRoute = true,
+    limit = null,
+    pinnedOnly = false,
+    recallTerms = null,
+    includeSuppressed = false,
+    excludePastRuns = false,
+    excludeTainted = false,
+  } = {}) {
+    return this.store.listBotMemoriesRaw(botId, {
+      layer,
+      layers,
+      recallTerms,
+      limit,
+      allowedCompartments,
+      isLocalRoute,
+      promptOnly,
+      pinnedOnly,
+      includeSuppressed,
+      excludeExpired: !includeExpired,
+      excludePastRuns,
+      excludeTainted,
     });
+  }
+
+  /**
+   * SQL-filtered prewarm query (`U3`, `MEM-6`, `OPT-3`):
+   * Pushes compartment, route, expiry, taint, and `memory_suppressions(kind='past_run')`
+   * filtering directly into SQL with bounded `limit`.
+   */
+  listRecentForPrewarm(botId, {
+    limit = 16,
+    allowedCompartments = ['PUBLIC', 'INTERNAL'],
+    isLocalRoute = false,
+    layers = null,
+    recallTerms = null,
+    promptOnly = true,
+  } = {}) {
+    return this.store.listBotMemoriesRaw(botId, {
+      layers,
+      recallTerms,
+      limit,
+      allowedCompartments,
+      isLocalRoute,
+      promptOnly,
+      includeSuppressed: false,
+      excludeExpired: true,
+      excludePastRuns: true,
+      excludeTainted: true,
+    });
+  }
+
+  /**
+   * `M1↔M3` DeepDive skill storage helpers (`U5`, `layer: 'procedural_skill'`).
+   */
+  upsertSkillRecord(rec = {}, { caller = null, workingCoreTokenBudget = 4000 } = {}) {
+    const skillId = String(rec.skillId || rec.metadata?.skillId || rec.id || '').trim();
+    if (!skillId) {
+      throw new SecurityInvariantError('Skill record requires non-empty skillId');
+    }
+    const botId = String(rec.botId ?? '').trim();
+    const recordId = String(rec.id || `skill_${botId}_${skillId}`).trim();
+    const approved = rec.approved !== undefined ? Boolean(rec.approved) : Boolean(rec.metadata?.approved);
+    const cloud = rec.cloud !== undefined ? Boolean(rec.cloud) : Boolean(rec.metadata?.cloud);
+    const tainted = Boolean(rec.tainted || rec.trustTier === 'T3_EXTERNAL_UNTRUSTED');
+    const trustTier = rec.trustTier ?? (approved ? 'T2_CONFIRMED' : 'T2_PROPOSED');
+
+    if (tainted && trustTier !== 'T0_USER_EXPLICIT') {
+      assertPromotionAllowed({ id: recordId, tainted, trustTier }, 'procedural_skill');
+    }
+
+    const effectiveCaller = caller ?? (!tainted && ['T2_CONFIRMED', 'T0_USER_EXPLICIT'].includes(trustTier) ? 'user' : 'agent');
+    const tags = [...new Set(['deepdive_skill', 'procedural_skill', `skill:${skillId}`, ...(Array.isArray(rec.tags) ? rec.tags : [])])];
+    const metadata = {
+      ...(rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : {}),
+      skillId,
+    };
+
+    return this.upsert({
+      id: recordId,
+      botId,
+      layer: 'procedural_skill',
+      title: String(rec.title ?? skillId).trim().slice(0, 240),
+      content: String(rec.content ?? rec.title ?? skillId).trim().slice(0, 32_000),
+      tags,
+      pinned: false,
+      compartment: rec.compartment ?? (cloud ? 'INTERNAL' : 'PERSONAL_PRIVATE'),
+      syncPolicy: rec.syncPolicy ?? (cloud ? 'cloud_mirror' : 'mac_only'),
+      trustTier,
+      tainted,
+      decayClass: 'Procedural',
+      importance: rec.importance ?? (approved ? 0.85 : 0.55),
+      metadata,
+      ...(rec.createdAt ? { createdAt: rec.createdAt } : {}),
+      ...(rec.updatedAt ? { updatedAt: rec.updatedAt } : {}),
+    }, { workingCoreTokenBudget, caller: effectiveCaller });
+  }
+
+  listSkillRecords(botId, { promptOnly = false, allowedCompartments = null, isLocalRoute = true } = {}) {
+    return this.list(botId, {
+      layer: 'procedural_skill',
+      promptOnly,
+      allowedCompartments,
+      isLocalRoute,
+      includeExpired: false,
+    });
+  }
+
+  getSkillRecord(botId, skillId) {
+    if (!botId || !skillId) return null;
+    const direct = this.store.getBotMemoryRaw(skillId, { botId })
+      ?? this.store.getBotMemoryRaw(`skill_${botId}_${skillId}`, { botId });
+    if (direct && direct.layer === 'procedural_skill') return direct;
+    return this.listSkillRecords(botId).find(r => r.metadata?.skillId === skillId || r.id === skillId) ?? null;
+  }
+
+  deleteSkillRecord(botId, skillId, { forget = false, reason = 'user_forget' } = {}) {
+    const rec = this.getSkillRecord(botId, skillId);
+    if (!rec) return false;
+    if (forget) {
+      retireMemory(this.store, { memories: [rec], forget: true, reason });
+      return true;
+    }
+    const res = this.store.deleteBotMemoryRaw(rec.id, { botId });
+    return Number(res?.changes ?? 0) > 0;
   }
 
   confirmT2(memId) {
