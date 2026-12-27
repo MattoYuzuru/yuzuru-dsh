@@ -15,7 +15,8 @@ import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
 import { localSemanticRanker } from './semantic-ranker.js';
 import { buildRecallBlock, unavailableRecall } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
-import { recordEvidence, retireMemory } from './memory-lineage.js';
+import { pastTurn, recordEvidence, retireMemory } from './memory-lineage.js';
+import { withdrawSavedStatement } from './saved-withdrawal.js';
 import { recallCommitments, trackCommitments } from '../governor/contextual-reminders.js';
 
 const USER_SELF_ENTITY_ID = 'ent_user_self';
@@ -95,8 +96,8 @@ export class AutoMemoryIngestor {
     return extractUserFacts(this._scrub(userText).trim());
   }
 
-  isHistorySuppressed(botId, runId) {
-    return this.sqliteStore?.isHistorySuppressed?.(botId, runId) ?? false;
+  isHistorySuppressed(botId, runId, { history = false } = {}) {
+    return this.sqliteStore?.isHistorySuppressed?.(botId, runId) || (!history && pastTurn(this.sqliteStore, botId, runId));
   }
 
   _cueKey(botId, runId, route) {
@@ -308,6 +309,11 @@ export class AutoMemoryIngestor {
 
     const summaryParts = [];
     const trustedTurn = isUserOrigin && trustedUserText === true && !tainted;
+    // Retire the earlier statement before storing this independent owner
+    // turn. Its prompt may itself have cited the now obsolete source.
+    if (learnFromUser && trustedTurn && graphEnabled && runId) {
+      withdrawSavedStatement(this, bot, route, userClean, nowIso);
+    }
     if (userClean) summaryParts.push('User: ' + turnWindow(userClean, trustedTurn));
     if (assistantClean) summaryParts.push('Dot: ' + turnWindow(assistantClean, trustedTurn));
     const content = `[${nowIso}] (${source})\n${summaryParts.join('\n')}`;

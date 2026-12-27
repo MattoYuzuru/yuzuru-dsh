@@ -18,6 +18,7 @@ import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
 import { isLocalFreeRoute, memoryRequester, ownMemoryRequester } from './route-policy.js';
 import { exactClaim, refreshClaim, statedChange, selectRevisions, updateIntent } from './recall-updates.js';
+import { savedStatement } from './saved-withdrawal.js';
 
 const MAX_RECORDS = 8;
 const DAY_MS = 86_400_000;
@@ -461,7 +462,8 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
       if (record.botId !== botId || !permitted(record, notes, local, now)) continue;
       if (personalNotesOnly && record.compartment === 'PERSONAL_PRIVATE' &&
         (record.trustTier !== 'T0_USER_EXPLICIT' || record.sourceRunId || propagateTaint([record]))) continue;
-      if (reading && record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId)) continue;
+      if (record.sourceRunId && (reading || savedStatement(record)) &&
+          ingestor.isHistorySuppressed?.(botId, record.sourceRunId, { history: intent.history || intent.updates?.past })) continue;
       const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
       if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
         if (personalNotesOnly && item.compartment === 'PERSONAL_PRIVATE') continue;
@@ -577,7 +579,7 @@ function appendRelated(ingestor, requester, local, now, budget, intent, initial,
       const known = new Set(initial.map(row => row.id));
       for (const record of records) {
         if (record.botId !== botId || known.has(record.id) || !permitted(record, requester, local, now)) continue;
-        if (record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId)) continue;
+        if (record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId, { history: true })) continue;
         const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
         const row = evidence(item, extended);
         if (row?.passage?.user && row.userObservation) extra.push(row);

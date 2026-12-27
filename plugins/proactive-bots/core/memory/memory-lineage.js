@@ -27,19 +27,50 @@ export function recordEvidence(store, edge, { botId, runId, episodicId }) {
     .run(edge.id, botId, episodicId, runId ?? null);
 }
 
+// Automatic prompts and recent chat must not revive a former value. An
+// explicit history read can still use the original, unexpired conversation.
+export function pastTurn(store, botId, runId) {
+  return Boolean(botId && runId && store?.db?.prepare(
+    "SELECT 1 FROM memory_suppressions WHERE kind='past_run' AND target_id=?",
+  ).get(sha256Hex([botId, runId])));
+}
+
+// All calls run in the same transaction as the owner's observation.
+export function retractEdges(store, edges, at, replacement = null, past = []) {
+  const revokedBy = replacement?.id ?? null;
+  for (const edge of edges) {
+    store.upsertEdge({
+      ...edge, revokedBy, validTo: at, expiredAt: at, status: 'retracted',
+      revision: edge.revision + 1, updatedAt: at,
+    });
+    store.db.prepare('DELETE FROM warm_vectors WHERE record_id = ?').run(edge.id);
+  }
+  retireMemory(store, { edges, past });
+  for (const old of edges) {
+    if (old.toEntityId === replacement?.toEntityId) continue;
+    const target = store.getEntityRaw(old.toEntityId);
+    if (!target?.attributes?.autoFact || store.listEdgesRaw({ toEntityId: target.id }).length) continue;
+    store.upsertEntity({ ...target, status: 'retracted', revokedBy, validTo: at });
+  }
+}
+
 // Corrections quarantine derivatives but preserve the old, dated graph edge for
 // explicit historical inspection. Forget removes the same lineage from snapshots too.
 export function retireMemory(store, {
-  edges = [], entities = [], memories = [], forget = false, reason = 'user_forget', clearScope = null,
+  edges = [], entities = [], memories = [], forget = false, reason = 'user_forget', clearScope = null, past = [],
 } = {}) {
   const sources = new Set([...edges, ...entities, ...memories].map(r => r.id));
   const memoryIds = new Set(memories.map(m => m.id));
   const byRun = new Set();
   const affectedBots = new Set();
+  const pastRuns = new Set(past.map(p => JSON.stringify([p.bot_id, p.run_id])));
   function markRun(botId, runId) {
     if (!botId || !runId) return;
-    store.suppressHistory(botId, runId);
-    byRun.add(JSON.stringify([botId, runId]));
+    const key = JSON.stringify([botId, runId]);
+    if (pastRuns.has(key)) {
+      store.db.prepare("INSERT OR IGNORE INTO memory_suppressions VALUES ('past_run',?)").run(sha256Hex([botId, runId]));
+    } else store.suppressHistory(botId, runId);
+    byRun.add(key);
     affectedBots.add(botId);
   }
   for (const mem of memories) markRun(mem.botId, mem.sourceRunId);
@@ -90,6 +121,12 @@ export function retireMemory(store, {
   }
   for (const id of memoryIds) sources.add(id);
   if (!forget) {
+    // Keep only the verified original turns, never answers or summaries
+    // derived from them. Ordinary suppression and forget still take precedence.
+    for (const source of past) {
+      memoryIds.delete(source.episode_id);
+      store.db.prepare('DELETE FROM dream_inputs WHERE record_id=?').run(source.episode_id);
+    }
     const suppress = store.db.prepare("INSERT OR IGNORE INTO memory_suppressions VALUES ('record',?)");
     for (const id of memoryIds) suppress.run(id);
     for (const edge of edges) store.db.prepare("INSERT OR IGNORE INTO memory_suppressions VALUES ('edge',?)").run(edge.id);

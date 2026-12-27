@@ -31,7 +31,7 @@ import {
   sha256Hex,
 } from '../shared/hash.js';
 
-import { forgetGraphRecords, hardForget, retireMemory } from './memory-lineage.js';
+import { forgetGraphRecords, hardForget, retractEdges } from './memory-lineage.js';
 import { deadlineSlot } from './named-deadline.js';
 
 const FUNCTIONAL_EXCLUSIVE_RELATIONS = new Set([
@@ -405,29 +405,8 @@ export class DendremService {
           return { outcome: 'proposed_pending_confirmation', edge: pendingEdge, revokedIds: [], blockedContradictionIds: trustedContradictions.map(e => e.id) };
         }
       }
-      const revokedIds = [];
-      for (const oldEdge of contradicted) {
-        const revokedOld = {
-          ...oldEdge,
-          revokedBy: candidate.id,
-          validTo: nowIso,
-          expiredAt: nowIso,
-          status: 'retracted',
-          revision: oldEdge.revision + 1,
-          updatedAt: nowIso,
-        };
-        this.store.upsertEdge(revokedOld);
-        this.store.db.prepare('DELETE FROM warm_vectors WHERE record_id = ?').run(oldEdge.id);
-        revokedIds.push(oldEdge.id);
-      }
-
-      retireMemory(this.store, { edges: contradicted });
-      for (const old of contradicted) {
-        if (old.toEntityId === candidate.toEntityId) continue;
-        const target = this.store.getEntityRaw(old.toEntityId);
-        if (!target?.attributes?.autoFact || this.store.listEdgesRaw({ toEntityId: target.id }).length) continue;
-        this.store.upsertEntity({ ...target, status: 'retracted', revokedBy: candidate.id, validTo: nowIso });
-      }
+      const revokedIds = contradicted.map(edge => edge.id);
+      retractEdges(this.store, contradicted, nowIso, candidate);
 
       const supersedingEdge = {
         ...candidate,

@@ -50,6 +50,219 @@ function setup(t, disk = false) {
   });
 }
 
+const withdrawalExamples = [
+  ['ru', 'Запомни: мой пропуск Лира — 314.', 'Мой пропуск Лира больше не действует.',
+    'Какой сейчас мой пропуск Лира?', 'Поищи в нашей переписке про пропуск Лира.', /— 314/, /больше не действует/],
+  ['en', 'Remember that my Brookline pass is Amber.', 'My Brookline pass is no longer valid.',
+    'What is my current Brookline pass?', 'Search our chat history about my Brookline pass.', /Amber/, /no longer valid/],
+];
+
+for (const [lang, original, withdrawal, query, history, old, note] of withdrawalExamples) {
+  for (const days of [0, 3]) {
+    test(`withdrawal of a saved statement, ${lang}, ${days} days after revocation`, async t => {
+      const f = setup(t, true);
+      const saved = await f.say('save', original);
+      assert.equal(saved.extractedCount, 1);
+      assert.match((await f.recall('before', query)).markdown, old);
+      f.advance(1000);
+      const revoked = await f.say('withdrawal', withdrawal);
+      f.advance(days * 86400000);
+      f.reopen();
+      for (const maxTokens of [250, 1400]) {
+        const now = await f.recall('now', query, { maxTokens });
+        assert.ok(!now.stats.memoryUnavailable);
+        assert.doesNotMatch(now.markdown, old);
+        if (!days) {
+          assert.match(now.markdown, note);
+          assert.ok(now.evidenceIds.includes(revoked.episodicId));
+        }
+      }
+      const earlier = await f.recall('history', history, { historyOnly: true });
+      if (!days) {
+        assert.match(earlier.markdown, old);
+        assert.match(earlier.markdown, note);
+      } else {
+        assert.doesNotMatch(earlier.markdown, old);
+        assert.doesNotMatch(earlier.markdown, note);
+      }
+    });
+  }
+}
+
+test('a saved statement withdrawal spares its price, another object and later assignments across reopen', async t => {
+  const f = setup(t, true);
+  const [, original, withdrawal, query, , old] = withdrawalExamples[0];
+  await f.say('save', original);
+  const saved = f.edges()[0];
+  await f.say('other', 'Запомни: мой пропуск Веста — медный.');
+  await f.say('price', 'Запомни: мой пропуск Лира стоит 880.');
+  const before = f.store.createSnapshot('before');
+  f.advance(1000);
+  await f.say('withdrawal', withdrawal);
+  assert.ok(f.ingestor.isHistorySuppressed(f.bot.id, 'save'));
+  f.reopen();
+  f.store.restoreSnapshot(before.snapshotId);
+  assert.equal(f.store.getEdgeRaw(saved.id).status, 'retracted');
+  assert.doesNotMatch((await f.recall('restored', query)).markdown, old);
+  assert.match((await f.recall('other-question', 'Какой мой пропуск Веста?')).markdown, /медный/);
+  assert.match((await f.recall('price-question', 'Сколько стоит мой пропуск Лира?')).markdown, /стоит 880/);
+  f.advance(2000);
+  await f.say('replacement', 'Запомни: мой пропуск Лира — золотой.');
+  f.advance(3 * 86400000);
+  f.reopen();
+  const fresh = await f.recall('fresh', query);
+  assert.doesNotMatch(fresh.markdown, old);
+  assert.match(fresh.markdown, /золотой/);
+});
+
+test('a late withdrawal cannot supersede a newer reaffirmation', async t => {
+  const f = setup(t, true);
+  const [, original, withdrawal, query, , old] = withdrawalExamples[1];
+  await f.say('save', original);
+  f.advance(1000);
+  const now = f.clock();
+  f.advance(1000);
+  await f.say('again', original);
+  await f.say('late', withdrawal, { now });
+  f.advance(3 * 86400000);
+  f.reopen();
+  assert.match((await f.recall('still', query)).markdown, old);
+  assert.equal(f.edges()[0].proofCount, 2);
+});
+
+test('another owner, a guess, restricted or ambiguous input cannot permanently retract a saved statement', async t => {
+  const [, original, withdrawal, query, , old] = withdrawalExamples[0];
+  const f = setup(t, true);
+  await f.say('save', original);
+  const edge = f.edges()[0];
+  const restricted = memoryScope => ({ bot: { ...f.bot, memoryScope: { ...f.bot.memoryScope, ...memoryScope } } });
+  const cases = [
+    ['Мой пропуск Лира отозван?'], ['Мой пропуск Лира, возможно, отозван.'],
+    ['Мой пропуск Лира отозван. Беру слова обратно.'], ['Переведи: мой пропуск Лира отозван.'],
+    ['Мой пропуск Лира отозван. Это пример.'], ['Мой пропуск Лира плюс отозван.'],
+    ['Мой пропуск Лира отозван. Не сохраняй.'], ['Без памяти. Мой пропуск Лира отозван.'],
+    ['Мне написали «Мой пропуск Лира отозван».'], ['Мой пропуск Лира и браслет отозваны.'],
+    ['Мой пропуск Лира действителен.', { assistantText: withdrawal }],
+    [withdrawal, { trustedUserText: false }], [withdrawal, { source: 'proactive_tick' }],
+    [withdrawal, { bot: { ...f.bot, id: 'foreign' } }], [withdrawal, { now: new Date('2029-01-10') }],
+    [withdrawal, restricted({ lifeGraphWritePolicy: 'disabled' })],
+    [withdrawal, restricted({ lifeGraphReadSlices: [] })], [withdrawal, restricted({ allowedCompartments: [] })],
+  ];
+  for (const [index, [text, opts]] of cases.entries()) {
+    f.advance(1000);
+    await f.say('probe-' + index, text, opts);
+    assert.deepEqual(f.store.getEdgeRaw(edge.id), edge, text);
+  }
+  await f.say('additional', 'Запомни: мой пропуск Лира — запасной.');
+  f.advance(1000);
+  await f.say('ambiguous', withdrawal);
+  f.advance(3 * 86400000);
+  f.reopen();
+  const result = await f.recall('both', query);
+  assert.match(result.markdown, old);
+  assert.match(result.markdown, /запасной/);
+});
+
+test('a shorter retention policy cannot revive the older sources, and a new explicit save is allowed', async t => {
+  const [, original, withdrawal, query, history, old, note] = withdrawalExamples[1];
+  const f = setup(t, true);
+  f.bot.memoryScope.episodicRetentionDays = 180;
+  const earlier = await f.say('first', original);
+  const compact = () => f.botMemory.compactRecords(f.bot.id, [earlier.episodicId],
+    { title: 'Brookline', summaryContent: 'My Brookline pass is Amber.' });
+  const summary = compact();
+  f.advance(1000);
+  await f.say('again', original);
+  const saved = f.edges()[0];
+  assert.equal(saved.proofCount, 2);
+  f.bot.memoryScope.episodicRetentionDays = 90;
+  f.advance(1000);
+  await f.say('withdrawal', withdrawal);
+  const during = await f.recall('during', query);
+  assert.match(during.markdown, note);
+  assert.doesNotMatch(during.markdown, old);
+  assert.ok(!f.store.listBotMemoriesRaw(f.bot.id).some(row => row.id === summary.id));
+  assert.throws(compact, /quarantined/);
+  f.advance(90 * 86400000);
+  f.reopen();
+  for (const id of ['first', 'again']) assert.ok(f.ingestor.isHistorySuppressed(f.bot.id, id));
+  assert.equal((await f.recall('now', query)).markdown, '');
+  const past = await f.recall('history', history, { historyOnly: true });
+  assert.match(past.markdown, old);
+  assert.doesNotMatch(past.markdown, note);
+  assert.equal((await f.recall('private', 'Without memory. ' + history)).markdown, '');
+  f.dendrem.hardForget(earlier.episodicId);
+  assert.ok(!(await f.recall('forgotten', history, { historyOnly: true })).evidenceIds.includes(earlier.episodicId));
+  await f.say('renew', original);
+  f.reopen();
+  const fresh = await f.recall('fresh', query);
+  assert.match(fresh.markdown, old);
+  assert.ok(!fresh.evidenceIds.includes(saved.id));
+  assert.equal(f.edges()[0].provenance.runId, 'renew');
+});
+
+test('withdrawing a single saved claim cannot suppress a compound original or a third-party assertion', async t => {
+  const f = setup(t, true);
+  for (const [original, withdrawal] of [
+    ['Запомни: моя карта Сосна — Май. Я люблю груши.', 'Моя карта Сосна отозвана.'],
+    ['Remember: my friend\'s membership is Jasper.', 'My friend\'s membership is cancelled.'],
+    ['Запомни: наш абонемент Утро — зелёный.', 'Наш абонемент Утро отменён.'],
+  ]) {
+    await f.say(original, original);
+    const active = f.edges();
+    assert.ok(active.some(edge => edge.provenance.runId === original));
+    f.advance(1000);
+    await f.say(withdrawal, withdrawal);
+    assert.deepEqual(f.edges(), active);
+    assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, original), false);
+  }
+});
+
+test('a withdrawal itself survives when its prompt recalled the obsolete statement', async t => {
+  const [, original, withdrawal, query, history, old, note] = withdrawalExamples[0];
+  const f = setup(t, true);
+  await f.say('save', original);
+  f.advance(1000);
+  const context = await f.recall('withdrawal', withdrawal);
+  assert.match(context.markdown, old);
+  const revoked = await f.say('withdrawal', withdrawal, { assistantText: 'Отмечено.' });
+  f.reopen();
+  const current = await f.recall('current', query);
+  assert.match(current.markdown, note);
+  assert.doesNotMatch(current.markdown, old);
+  assert.ok(current.evidenceIds.includes(revoked.episodicId));
+  const earlier = await f.recall('history', history, { historyOnly: true });
+  assert.match(earlier.markdown, old);
+  assert.match(earlier.markdown, note);
+});
+
+test('a saved withdrawal respects local routing, and a failed write leaves the original intact', async t => {
+  const [, original, withdrawal, query, , old, note] = withdrawalExamples[0];
+  const f = setup(t, true);
+  const local = { route: { provider: 'agent-hub:ollama' } };
+  await f.say('save', original);
+  const edge = f.edges()[0];
+  f.store.upsertEdge({ ...edge, syncPolicy: 'mac_only' });
+  f.advance(1000);
+  await f.say('remote', withdrawal);
+  assert.equal(f.store.getEdgeRaw(edge.id).status, 'confirmed');
+  f.advance(1000);
+  const append = f.store.appendForensicEvent.bind(f.store);
+  f.store.appendForensicEvent = event => {
+    if (event.eventType === 'life_graph.edge.withdraw') throw new Error('test interruption');
+    return append(event);
+  };
+  await assert.rejects(f.say('local', withdrawal, local), /test interruption/);
+  f.reopen();
+  assert.equal(f.store.getEdgeRaw(edge.id).status, 'confirmed');
+  assert.equal(f.ingestor.isHistorySuppressed(f.bot.id, 'save'), false);
+  await f.say('local', withdrawal, local);
+  assert.equal(f.store.getEdgeRaw(edge.id).status, 'retracted');
+  const result = await f.recall('current', query, local);
+  assert.match(result.markdown, note);
+  assert.doesNotMatch(result.markdown, old);
+});
+
 test('the same preference gains evidence, distinct ones coexist, a negative update retires only its object', async t => {
   const f = setup(t);
   await f.say('r1', 'Я люблю фасоль. Я люблю томаты.');

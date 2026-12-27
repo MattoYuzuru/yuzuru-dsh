@@ -16,6 +16,17 @@ export function updateIntent(query, owner) {
   return { past, current: current && !past, present: Boolean(present && !past), exactOnly: Boolean(exactOnly && !past) };
 }
 
+// Unlike a ranking hint, retiring a saved statement must be justified by
+// the whole turn. A sentence inside an example or a question is not enough.
+export function withdrawalSlot(text) {
+  if (!text || text.length > 240) return null;
+  const plain = text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').trim().replace(/[.!]$/u, '');
+  const subject = WITHDRAWN.exec(plain)?.[1];
+  if (!subject || !/^(?:my|мой|моя|мое) /u.test(subject)
+      || / (?:и|или|ли|and|or|maybe|perhaps|вероятно|возможно|наверное|кажется)(?: |$)/u.test(subject)) return null;
+  return subject + '|value';
+}
+
 // Exact repeated subjects only. Similarity and chronology alone cannot prove
 // the newer message invalidates an earlier one. Reject uncertain, quoted,
 // partial or multi-clause messages instead of guessing at their scope.

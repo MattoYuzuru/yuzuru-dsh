@@ -14,6 +14,7 @@ import { validateBotMemoryRecord } from '../domain/schemas.js';
 import { NotFoundError, SecurityInvariantError } from '../shared/errors.js';
 import { estimateTokens } from '../shared/hash.js';
 import { assertPromotionAllowed, propagateTaint, visibleInPrompt } from './dendrem-service.js';
+import { pastTurn } from './memory-lineage.js';
 
 export class BotMemoryService {
   /**
@@ -120,7 +121,7 @@ export class BotMemoryService {
       throw new NotFoundError('No source memory records found for compaction');
     }
     if (sources.some(rec => !visibleInPrompt(rec) || (rec.expiresAt && Date.parse(rec.expiresAt) <= this.clock().getTime())
-        || this.store.isHistorySuppressed(botId, rec.sourceRunId))) {
+        || this.store.isHistorySuppressed(botId, rec.sourceRunId) || pastTurn(this.store, botId, rec.sourceRunId))) {
       throw new SecurityInvariantError('Cannot compact expired or quarantined sources');
     }
     const compartment = sources.reduce((level, rec) =>
