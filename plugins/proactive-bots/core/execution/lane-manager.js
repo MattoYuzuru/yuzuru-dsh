@@ -20,6 +20,7 @@ import { ChatProgress } from './chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../domain/defaults.js';
 import { createPrefixedId } from '../shared/ids.js';
+import { NativeBudgetExceededError } from './native-budget.js';
 import { PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import {
   applyFleetLimits,
@@ -718,6 +719,23 @@ export class LaneManager {
     group.attempts.set(attempt, route);
     group.reservedTokens += admittedTokens;
     group.reservedUsd += reservedUsd;
+    // Replace this lane's initial estimate with its observed spend plus
+    // one in-flight request. Other lanes see this change before dispatch.
+    let heldTokens = admittedTokens, heldUsd = reservedUsd;
+    const budget = {
+      reservationId: resv.reservationId,
+      prior: () => ({
+        tokens: group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.reservedTokens - heldTokens,
+        usd: group.spentBeforeLaunch + group.metrics.totalUsd + group.reservedUsd - heldUsd,
+      }),
+      hold(tokens, usd) {
+        if (!group.attempts.has(attempt)) return;
+        group.reservedTokens += tokens - heldTokens;
+        group.reservedUsd += usd - heldUsd;
+        heldTokens = tokens;
+        heldUsd = usd;
+      },
+    };
     let out;
     try {
       const runFn = async ({ parent, signal: childSignal }) => {
@@ -735,7 +753,7 @@ export class LaneManager {
           ownerLookup: lane?.ownerObjective && !group.steeringSeq && needsSearch() ? lane.objective : undefined,
           dryRun: group.dryRun, readOnly: true, webRequired: needsSearch(), webDisabled, tainted: group.tainted,
         };
-        if (isolated) return this.botRunner.invokeIsolatedWorker(options);
+        if (isolated) return this.botRunner.invokeIsolatedWorker({ ...options, budget });
         return this.swarmOrchestrator.workerRunner({
           role: `lane_${lane.index}_${lane.title}`, task: prompt, route, signal: childSignal,
           context: { ...options, readOnly: true, groupId: group.groupId, laneId: lane.laneId, objective: lane.objective },
@@ -760,9 +778,12 @@ export class LaneManager {
       if (lane) inheritResearch(lane, out);
       group.tainted ||= Boolean(webRequired || out?.webRequested || out?.tainted || out?.taintedByExternalInput);
       return text;
+    } catch (error) {
+      if (error instanceof NativeBudgetExceededError && group.status === 'running') group.budgetExceeded = true;
+      throw error;
     } finally {
-      group.reservedTokens -= admittedTokens;
-      group.reservedUsd -= reservedUsd;
+      group.reservedTokens -= heldTokens;
+      group.reservedUsd -= heldUsd;
       group.attempts.delete(attempt);
       const usage = workerUsage(route, prompt, out, attempt);
       settleCashGuard(this.cashGuard, {
@@ -771,10 +792,12 @@ export class LaneManager {
       });
       // Late receipts still settle the reservation but cannot mutate an already returned snapshot.
       if (group.status === 'running') {
+        // Keep unknown tokens in the admission budget, never in the measured totals.
+        if (usage.incomplete) group.reservedTokens += Math.max(0, heldTokens - usage.input - usage.output);
         recordUsage(group, usage);
         // Charge even failed attempts before accepting content or admitting another worker.
         const limits = bot.governance?.budgets;
-        if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity) ||
+        if (group.budgetExceeded || group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity) ||
             group.metrics.totalUsd + group.spentBeforeLaunch > (limits?.maxUsdPerRun ?? Infinity)) {
           group.budgetExceeded = true;
           group.sealed = true;

@@ -21,6 +21,7 @@ import { assignmentContext } from './assignment-context.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
 import { observeNativeUsage } from './native-usage.js';
+import { nativeBudget, NativeBudgetExceededError } from './native-budget.js';
 import { researchMetadata } from './web-references.js';
 import { isPublicLookup, nativeResearchAvailable, restrictResearch } from './native-research.js';
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
@@ -1385,6 +1386,7 @@ export class BotRunner {
     noTools = false,
     purpose = 'worker',
     attempt,
+    budget,
     ownerLanguageCue = false,
     replyProfile = '',
     assignmentStep = false,
@@ -1830,7 +1832,11 @@ export class BotRunner {
       const executeActivation = async () => {
         let activation = null, research = null, accepted = false, usageIncomplete = false;
         const trace = effectiveDryRun ? null : this.servicesRef?.features?.performance?.begin?.(blind ? 'verification' : purpose);
-        const meter = observeNativeUsage(this.ctx, activationAgentId, route, attempt);
+        const flow = budget && nativeBudget({
+          ctx: this.ctx, bot, route, input: packed.input, output: replyTokens,
+          controller: wallAc, cashGuard: this.cashGuard, budget,
+        });
+        const meter = observeNativeUsage(this.ctx, activationAgentId, route, attempt, flow);
         try {
           if (typeof this.ctx?.on === 'function') {
             disposePreExec = this.ctx.on('tools/pre-execute', preExecHandler);
@@ -1901,6 +1907,7 @@ export class BotRunner {
           const result = await awaitWithSignal(completion, effectiveDryRun ? signal : wallAc.signal);
           const receipt = meter.finish(result?.usage);
           usageIncomplete = receipt?.usageIncomplete === true;
+          if (wallAc.signal.reason instanceof NativeBudgetExceededError) throw wallAc.signal.reason;
           if (research && result?.stopReason !== 'completed') throw new Error('Web research did not complete');
           // M10: Treat activation error/ok:false/failed status explicitly as a failed run!
           signal?.throwIfAborted();
@@ -1961,7 +1968,8 @@ export class BotRunner {
             }
           }
           const usage = meter.dispose();
-          trace?.end({ ok: accepted, usage, usageIncomplete, effort: route.reasoningEffort, clipped: packed.clipped });
+          trace?.end({ ok: accepted, usage, usageIncomplete: usageIncomplete || attempt?.usageIncomplete === true,
+            effort: route.reasoningEffort, clipped: packed.clipped });
         }
       };
 
@@ -1970,6 +1978,7 @@ export class BotRunner {
           ? await localMcpScope.runWithPolicy(mcpPolicy, executeActivation)
           : await executeActivation();
       } catch (err) {
+        if (wallAc.signal.reason instanceof NativeBudgetExceededError) throw wallAc.signal.reason;
         // A failed activation may already have executed tools. Never replay it as tool-free text.
         if (toolCallCount && err instanceof Error && Object.isExtensible(err)) err.toolCallCount = toolCallCount;
         throw err;
@@ -2279,7 +2288,7 @@ export class BotRunner {
     const fastAttempt = {};
     const attemptUsage = worker => {
       const total = field => (fastAttempt[field] ?? 0) + (worker?.[field] ?? 0);
-      if (!worker?.usageIncomplete && !total('costUsd') && !total('tokensIn') && !total('tokensOut')) return null;
+      if (worker?.costUsd !== 0 && !worker?.usageIncomplete && !total('costUsd') && !total('tokensIn') && !total('tokensOut')) return null;
       return { totalTokensIn: total('tokensIn'), totalTokensOut: total('tokensOut'),
         totalUsd: total('costUsd'), toolCallCount: worker?.toolCallCount ?? 0, durationMs: Date.now() - startMs,
         ...(worker?.usageIncomplete && { usageIncomplete: true }) };
@@ -3019,6 +3028,10 @@ export class BotRunner {
           surfaceDirective: uiTurn?.directive,
           ownerLanguageCue, ownerNotes, replyProfile: numeric ? replyProfile : '',
           attempt: activeReservation?.attempt,
+          budget: {
+            reservationId: preStep.reservationId,
+            prior: () => ({ tokens: (beat1?.tokensIn ?? 0) + (beat1?.tokensOut ?? 0), usd: beat1?.costUsd ?? 0 }),
+          },
           purpose: historyRead ? 'historyAnswer' : numeric ? 'calculation' : uiTurn ? 'form' : origin === 'surface' ? 'cardReply' : 'worker',
           remoteChannel,
           remoteEvidence,
@@ -3341,7 +3354,8 @@ export class BotRunner {
       }
       // A transport may use AbortError for its own timeout. Only the owner's
       // run signal can turn an exception into a silent cancellation.
-      const status = runController.signal.aborted ? 'aborted' : 'failed';
+      const status = runController.signal.aborted ? 'aborted'
+        : error instanceof NativeBudgetExceededError ? 'budget_capped' : 'failed';
       const failure = chatFailure(error, promptOverride, { cancelled: status === 'aborted', privateSource: Boolean(origin) });
       const safeErr = failure.code;
       const failedRun = await this.repository.saveRun(validateRunRecord({
@@ -3358,7 +3372,7 @@ export class BotRunner {
         startedAt: now.toISOString(),
         finishedAt: this.clock().toISOString(),
       }, { now }));
-      if (status === 'failed' && isDirectUser && !runController.signal.aborted) {
+      if (status !== 'aborted' && isDirectUser && !runController.signal.aborted) {
         measure('failed');
         return await reportBlocked({ run: failedRun, skipped: false, error: safeErr, envelope: null });
       }

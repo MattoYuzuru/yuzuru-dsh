@@ -376,8 +376,33 @@ export class CashGuard {
     }
 
     const reservationId = `res_${day}_${this._reservationSeq++}`;
-    this._reservations.set(reservationId, { day, botId, provider, billingTier, reservedUsd: est });
+    this._reservations.set(reservationId, { day, botId, provider, billingTier, reservedUsd: est, hardCapDailyUsd, botHardCapDailyUsd });
     return { ok: true, reservationId, reservedUsd: est, day };
+  }
+
+  // Replace this worker's hold atomically. Observed spend is unavoidable,
+  // but a further request must fit alongside every other live reservation.
+  reviseSpend({ reservationId, spentUsd, nextUsd = 0 }) {
+    const res = this._reservations.get(reservationId);
+    if (!res || !Number.isFinite(spentUsd + nextUsd) || spentUsd < 0 || nextUsd < 0) return false;
+    if (res.billingTier !== 'cash_api') return true;
+    const target = Number((spentUsd + nextUsd).toFixed(6));
+    const delta = target - res.reservedUsd;
+    const botKey = `${res.day}:${res.botId}`;
+    const monthKey = res.day.slice(0, 7);
+    const revised = current => Math.max(0, Number(((current ?? 0) + delta).toFixed(6)));
+    const global = revised(this._dailyCashByDay.get(res.day));
+    const bot = revised(this._dailyBotCash.get(botKey));
+    const month = revised(this._monthlyCashByMonth.get(monthKey));
+    if (nextUsd > 0 && ((this.monthlyCapUsd != null && month > this.monthlyCapUsd)
+      || (res.hardCapDailyUsd != null && global > res.hardCapDailyUsd)
+      || (res.botHardCapDailyUsd != null && bot > res.botHardCapDailyUsd))) return false;
+    this._dailyCashByDay.set(res.day, global);
+    this._dailyBotCash.set(botKey, bot);
+    this._monthlyCashByMonth.set(monthKey, month);
+    res.reservedUsd = target;
+    this._syncAttentionStateForDay(res.day);
+    return true;
   }
 
   /**
@@ -388,26 +413,15 @@ export class CashGuard {
     if (!res) {
       return { ok: false, reservationId, reason: 'reservation_not_found', dailyCashUsd: this.getDailyCashUsd(now) };
     }
+    const actual = Math.max(0, Number(actualUsd) || 0);
+    this.reviseSpend({ reservationId, spentUsd: actual });
     this._reservations.delete(reservationId);
-
     if (res.billingTier === 'cash_api') {
-      const actual = Math.max(0, Number(actualUsd) || 0);
-      const delta = actual - res.reservedUsd;
-      const nextGlobal = Math.max(0, Number(((this._dailyCashByDay.get(res.day) ?? 0) + delta).toFixed(6)));
-      const botKey = `${res.day}:${res.botId}`;
-      const nextBot = Math.max(0, Number(((this._dailyBotCash.get(botKey) ?? 0) + delta).toFixed(6)));
-      this._dailyCashByDay.set(res.day, nextGlobal);
-      this._dailyBotCash.set(botKey, nextBot);
-      const monthKey = res.day.slice(0, 7);
-      const nextMonth = Math.max(0, Number(((this._monthlyCashByMonth.get(monthKey) ?? 0) + delta).toFixed(6)));
-      this._monthlyCashByMonth.set(monthKey, nextMonth);
       this._pruneOldDays(14);
       this._pruneOldMonths(12);
-      this._syncAttentionStateForDay(res.day);
       this._persistLedgerAsync();
     }
-
-    return { ok: true, reservationId, actualUsd: Math.max(0, Number(actualUsd) || 0), dailyCashUsd: this.getDailyCashUsd(now) };
+    return { ok: true, reservationId, actualUsd: actual, dailyCashUsd: this.getDailyCashUsd(now) };
   }
 
   recordSpend({ provider, usd, botId = 'fleet', now = this.clock() }) {

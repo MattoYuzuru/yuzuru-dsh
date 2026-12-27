@@ -1,4 +1,5 @@
 import { readUsage } from '../features/performance.js';
+import { NativeBudgetExceededError } from './native-budget.js';
 import { classifyBillingTier } from './cash-guard.js';
 import { estimateStepUsd } from './model-router.js';
 
@@ -13,13 +14,13 @@ function lastUsage(data) {
 // DSH's spawn receipt contains output and stopReason, not the cost of the
 // requests that led to that output. Subscribe before admission and keep only
 // numbers for this exact child. The parent and siblings share a Cordis scope.
-export function observeNativeUsage(ctx, childId, route, attempt) {
+export function observeNativeUsage(ctx, childId, route, attempt, budget) {
   const paid = (route.billingTier || classifyBillingTier(route.provider)) === 'cash_api';
   const reserved = paid ? positive(attempt?.reservedUsd) : 0;
   const disposers = [];
-  let closed = false, lastSeq = -1;
+  let closed = false, blocked = false, lastSeq = -1;
   let input = 0, output = 0, read = null, write = 0, usd = 0;
-  let incomplete = false, pending;
+  let incomplete = false, pending, reported = false;
   let receipt, usage;
 
   function sample(raw) {
@@ -38,7 +39,8 @@ export function observeNativeUsage(ctx, childId, route, attempt) {
     const tokensIn = input + (pending?.input ?? 0);
     const tokensOut = output + (pending?.output ?? 0);
     const usageIncomplete = incomplete || pending?.incomplete === true;
-    const costUsd = Math.max(usageIncomplete ? reserved : 0, usd + (pending?.usd ?? 0));
+    const current = pending?.incomplete ? Math.max(pending.usd, budget?.pendingUsd ?? 0) : pending?.usd ?? 0;
+    const costUsd = Math.max(usageIncomplete ? reserved : 0, usd + current);
     const cached = pending?.cached == null ? read : (read ?? 0) + pending.cached;
     const cache = { ...(cached != null && { cacheReadTokens: cached }), cacheWriteTokens: write + (pending?.write ?? 0) };
     receipt = { tokensIn, tokensOut, costUsd, ...cache, ...(usageIncomplete && { usageIncomplete }) };
@@ -58,10 +60,12 @@ export function observeNativeUsage(ctx, childId, route, attempt) {
     output += part.output;
     if (part.cached != null) read = (read ?? 0) + part.cached;
     write += part.write;
-    usd += part.usd;
+    reported ||= Boolean(part.input || part.output || part.usd);
+    usd += budget?.settle(part) ?? part.usd;
     incomplete ||= part.incomplete;
     pending = undefined;
     publish();
+    budget?.sync(receipt);
   }
 
   function listen(name, handler) {
@@ -71,8 +75,29 @@ export function observeNativeUsage(ctx, childId, route, attempt) {
     } catch { /* Older hosts can still provide result.usage. */ }
   }
 
+  // The synchronous Cordis waterfall runs even on retries within one step.
+  // Never call next() for an over-budget request, or touch another child.
+  if (budget) listen('llm/stream', (request, next) => {
+    if (closed || request?.sessionId !== childId) return next();
+    try {
+      budget.admit(request);
+    } catch (error) {
+      if (!(error instanceof NativeBudgetExceededError)) throw error;
+      // An earlier middleware can defer next() until the stream's start
+      // marker. Drop this provisional attempt, including its empty abort
+      // settlement, without losing any already committed model receipts.
+      blocked = true;
+      if (error.details.reason !== 'missing_settlement') pending = undefined;
+      publish();
+      throw error;
+    }
+    pending ??= sample();
+    publish();
+    return next();
+  });
+
   listen('session/event', (session, event) => {
-    if (closed || session?.id !== childId) return;
+    if (closed || blocked || session?.id !== childId) return;
     if (event?.type !== 'assistant/message' && event?.type !== 'assistant/attempt') return;
     const raw = (event.type === 'assistant/message' ? event.data?.usage : undefined) ?? lastUsage(event.data);
     settle(raw == null && pending ? pending : sample(raw), event.seq);
@@ -82,7 +107,7 @@ export function observeNativeUsage(ctx, childId, route, attempt) {
   // The latest live sample replaces the previous one until settlement. In
   // 0.4 the committed event is synchronous and precedes the stream's end.
   listen('agent/assistant-stream', ({ agent, frame } = {}) => {
-    if (closed || agent?.id !== childId) return;
+    if (closed || blocked || agent?.id !== childId) return;
     if (frame?.type === 'start') pending = sample();
     else if (frame?.type === 'chunk' && frame.chunk?.type === 'usage') pending = sample(frame.chunk.usage);
     else if (frame?.type === 'end' && pending) return settle(pending, frame.outcome?.seq);
@@ -102,7 +127,8 @@ export function observeNativeUsage(ctx, childId, route, attempt) {
     },
     finish(fallback) {
       // A legacy aggregate must never be added on top of step receipts.
-      if (fallback && !input && !output && !usd && !pending?.input && !pending?.output && !pending?.usd) {
+      if (fallback && !blocked && !reported && !pending?.input && !pending?.output && !pending?.usd) {
+        usd = 0;
         incomplete = false;
         pending = sample(fallback);
         publish();

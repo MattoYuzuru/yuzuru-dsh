@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as tick } from 'node:timers/promises';
 import { BotRunner } from '../core/execution/bot-runner.js';
+import { LaneManager } from '../core/execution/lane-manager.js';
 import { CashGuard } from '../core/execution/cash-guard.js';
 import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
 import { ModelRouter } from '../core/execution/model-router.js';
@@ -57,7 +58,16 @@ function setup(start, selected = route) {
     for (const [event, listeners] of handlers) assert.equal(listeners.size, 0, event);
     assert.equal(cashGuard._reservations.size, 0);
   }
-  return { emit, durable, live, chat, worker, bot, repository, cashGuard, traces, performance, cleaned };
+  const calls = [];
+  function dispatch(sessionId, maxTokens = 2048) {
+    const hooks = [...handlers.get('llm/stream') ?? []];
+    const request = Object.freeze({ sessionId, maxTokens, get messages() { throw Error('Must not inspect messages'); } });
+    const next = () => hooks.length ? hooks.shift()(request, next) : calls.push(sessionId);
+    return next();
+  }
+  ctx.sessions = { get: id => ({ id }) };
+  return { emit, durable, live, chat, worker, bot, repository, cashGuard, traces, performance, cleaned,
+    ctx, runner, services, dispatch, calls };
 }
 
 test('DSH spawn counts tool requests and final answer once each, including disjoint cache buckets', async () => {
@@ -306,5 +316,243 @@ test('cancellation keeps the child guard installed while disposal drains the hos
   } finally { stopped.resolve(); }
   assert.equal((await reply).run.status, 'aborted');
   await tick();
+  f.cleaned();
+});
+
+test('native cap rejects the first assembled request without billing admission or a delayed abort event', async () => {
+  const started = Promise.withResolvers();
+  const f = setup(({ childId }) => {
+    started.resolve(childId);
+    return { childId, result: new Promise(() => {}) };
+  });
+  f.ctx.tokenMeter = { measure: () => ({ totalTokens: 2000 }) };
+  f.bot.governance.budgets.maxTokensPerRun = 1024;
+  const reply = f.chat();
+  const id = await started.promise;
+  await tick();
+  f.dispatch('other');
+  f.live(id, { type: 'start' });
+  assert.throws(() => f.dispatch(id, 50), { code: 'proactive_bots/budget_exceeded' });
+  f.durable(id, 5, { stream: [] }, 'assistant/attempt');
+  const { run, chatMessage, envelope } = await reply;
+  assert.equal(run.status, 'budget_capped');
+  assert.equal(run.error, 'budget');
+  assert.match(chatMessage.text, /budget/);
+  assert.equal(envelope, null);
+  assert.equal(run.metrics.totalUsd, 0);
+  assert.equal(run.metrics.usageIncomplete, undefined);
+  assert.deepEqual(f.calls, ['other']);
+  assert.equal(f.runner.chatProgress.size, 0);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0);
+  f.cleaned();
+});
+
+test('native cap prices assembled tool context and stops a retry in the same step before dispatch', async () => {
+  const f = setup(({ childId }) => {
+    for (let i = 1; i <= 3; i++) {
+      f.dispatch(childId);
+      f.durable(childId, i, { step: Math.min(i, 2), stream: [
+        chunk({ inputTokens: 5000, cacheReadTokens: 50000, outputTokens: 4000 }),
+      ] }, i === 2 ? 'assistant/attempt' : 'assistant/message');
+    }
+    return { childId, result };
+  });
+  const input = [55000, 55000, 60000];
+  f.ctx.tokenMeter = { measure: () => ({ totalTokens: input.shift() }) };
+  f.bot.governance.budgets.maxTokensPerRun = 180000;
+  const { run } = await f.chat();
+  assert.equal(run.status, 'budget_capped');
+  assert.equal(f.calls.length, 2);
+  assert.equal(run.metrics.totalTokensIn, 110000);
+  assert.equal(run.metrics.totalTokensOut, 8000);
+  assert.equal(run.metrics.totalUsd, 0.0132);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0.0132);
+  assert.equal(f.cashGuard.getMonthlyCashUsd(), 0.0132);
+  f.cleaned();
+});
+
+for (const limit of ['run', 'bot', 'fleet', 'month']) {
+  test('native cash guard revises a single reservation against the ' + limit + ' cap', async () => {
+    const f = setup(({ childId }) => {
+      f.dispatch(childId, 1000);
+      f.durable(childId, 3, { usage: { inputTokens: 4000, outputTokens: 200, costUsd: 0.02 } });
+      // One more request would cost $0.0042 before any cache discount.
+      f.dispatch(childId, 1000);
+      return { childId, result };
+    });
+    f.ctx.tokenMeter = { measure: () => ({ totalTokens: 10000 }) };
+    if (limit === 'run') f.bot.governance.budgets.maxUsdPerRun = 0.024;
+    if (limit === 'bot') f.bot.governance.budgets.maxUsdPerDay = 0.024;
+    if (limit === 'fleet') f.bot.modelRouting.cashGuard.hardCapDailyUsd = 0.024;
+    if (limit === 'month') f.cashGuard.monthlyCapUsd = 0.024;
+    const { run } = await f.chat();
+    assert.equal(run.status, 'budget_capped');
+    assert.equal(f.calls.length, 1);
+    assert.equal(run.metrics.totalUsd, 0.02);
+    assert.equal(f.cashGuard.getDailyCashUsd(), 0.02);
+    assert.equal(f.cashGuard.getBotDailyCashUsd('dot'), 0.02);
+    assert.equal(f.cashGuard.getMonthlyCashUsd(), 0.02);
+    f.cleaned();
+  });
+}
+
+test('subscription still admits a second step at the exact token limit when all cash limits are zero', async () => {
+  const f = setup(({ childId }) => {
+    for (let i = 1; i <= 2; i++) {
+      f.dispatch(childId, 1000);
+      f.durable(childId, i, { usage: { inputTokens: 4000, outputTokens: 1000, costUsd: 9 } });
+    }
+    return { childId, result };
+  }, { provider: 'zai-54', model: 'glm-5.4' });
+  f.ctx.tokenMeter = { measure: () => ({ totalTokens: 4000 }) };
+  Object.assign(f.bot.governance.budgets, { maxUsdPerDay: 0, maxUsdPerRun: 0, maxTokensPerRun: 10000 });
+  f.cashGuard.monthlyCapUsd = 0;
+  const { run } = await f.chat();
+  assert.equal(run.status, 'completed', run.summary);
+  assert.equal(f.calls.length, 2);
+  assert.equal(run.metrics.totalUsd, 0);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0);
+  f.cleaned();
+});
+
+test('parallel research shares the planner, completed requests and sibling holds before the next dispatch', { timeout: 2000 }, async t => {
+  const children = [];
+  const f = setup(({ childId }) => {
+    children.push(childId);
+    return { childId, result: new Promise(() => {}) };
+  });
+  const manager = new LaneManager({ botRunner: f.runner, jobsAnchor: f.services.jobsAnchor, cashGuard: f.cashGuard });
+  t.after(() => manager.dispose());
+  f.bot.modelRouting.maxParallelWorkers = 2;
+  f.bot.governance.budgets.maxTokensPerRun = 16000;
+  f.ctx.tokenMeter = { measure: ({ id }) => ({ totalTokens: id === children[0] ? 4000 : 6000 }) };
+  const group = await manager.launchGroup({ bot: f.bot, originalPrompt: 'Study', lanes: ['A', 'B'], spentTokens: 500 });
+  await tick();
+  assert.equal(children.length, 2);
+  const [a, b] = children;
+  f.dispatch(a, 1000);
+  f.durable(a, 3, { usage: { inputTokens: 4000, outputTokens: 100 } });
+  f.dispatch(b, 1000);
+  // 500 planning + 4100 observed + 7000 held + 5000 proposed > 16000.
+  assert.throws(() => f.dispatch(a, 1000), { code: 'proactive_bots/budget_exceeded' });
+  const final = await group.donePromise;
+  assert.equal(final.error, 'budget_capped');
+  assert.deepEqual(f.calls, [a, b]);
+  assert.equal(final.metrics.totalTokensIn, 4000);
+  assert.equal(final.metrics.totalTokensOut, 100);
+  assert.equal(final.metrics.usageIncomplete, true);
+  assert.ok(Math.abs(final.metrics.totalUsd - f.cashGuard.getDailyCashUsd()) < 1e-10);
+  await tick();
+  f.cleaned();
+});
+
+test('maxStepsPerRun records a fourth request but refuses to execute it', async () => {
+  let executed = 0;
+  const f = setup(async ({ childId }) => {
+    f.durable(childId, 1, { usage: first });
+    for (let i = 0; i < 4; i++) {
+      await Promise.all(f.emit('tools/pre-execute', { agent: { id: childId }, name: 'web_search', args: { query: String(i) } },
+        () => { executed++; }));
+    }
+    return { childId, result };
+  });
+  f.bot.governance.budgets.maxStepsPerRun = 3;
+  const { run } = await f.chat();
+  assert.equal(executed, 3);
+  assert.equal(run.metrics.toolCallCount, 4);
+  assert.equal(run.status, 'failed');
+  f.cleaned();
+});
+
+test('without a host meter, a prior sample still blocks a retry and unrelated calls pass through', async () => {
+  const f = setup(({ childId, parent }) => {
+    f.durable(childId, 1, { usage: { inputTokens: 91000, outputTokens: 1000 } });
+    f.dispatch(parent.id);
+    f.dispatch(childId);
+    return { childId, result };
+  });
+  const { run } = await f.chat();
+  assert.equal(f.calls.length, 1);
+  assert.equal(run.status, 'budget_capped');
+  assert.equal(run.metrics.totalTokensIn, 91000);
+  f.cleaned();
+});
+
+test('missing receipts take up room for further calls without becoming fabricated token metrics', async () => {
+  const f = setup(({ childId }) => {
+    f.dispatch(childId, 1000);
+    f.durable(childId, 1, { stream: [] }, 'assistant/attempt');
+    f.dispatch(childId, 1000);
+    return { childId, result };
+  });
+  f.ctx.tokenMeter = { measure: () => ({ totalTokens: 20000 }) };
+  f.bot.governance.budgets.maxTokensPerRun = 41999;
+  const { run } = await f.chat();
+  assert.equal(run.status, 'budget_capped');
+  assert.equal(run.metrics.usageIncomplete, true);
+  assert.equal(run.metrics.totalTokensIn + run.metrics.totalTokensOut, 0);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0.0072);
+  f.cleaned();
+});
+
+test('cancellation while waiting for usage keeps the current hold, superseded by a receipt if one arrived', async () => {
+  for (const received of [false, true]) {
+    const ready = Promise.withResolvers();
+    const f = setup(({ childId }) => {
+      ready.resolve(childId);
+      return { childId, result: new Promise(() => {}) };
+    });
+    const ctrl = new AbortController();
+    f.ctx.tokenMeter = { measure: () => ({ totalTokens: 20000 }) };
+    const done = f.chat(ctrl.signal);
+    const id = await ready.promise;
+    await tick();
+    f.dispatch(id, 1000);
+    f.live(id, { type: 'start' });
+    if (received) f.live(id, chunk(first));
+    ctrl.abort();
+    const { run } = await done;
+    assert.equal(run.status, 'aborted');
+    assert.equal(run.metrics.totalUsd, received ? 0.00048 : 0.0072);
+    assert.equal(run.metrics.totalTokensIn, received ? 6100 : 0);
+    assert.equal(f.cashGuard.getDailyCashUsd(), run.metrics.totalUsd);
+    await tick();
+    f.cleaned();
+  }
+});
+
+test('an in-flight reservation leaves the daily remainder to other workers, without a duplicate charge', () => {
+  const cg = new CashGuard();
+  const reserve = botId => cg.reserveSpend({ botId, provider: route.provider, estimatedUsd: 0.01, hardCapDailyUsd: 0.1 });
+  const a = reserve('A'), b = reserve('B');
+  assert.equal(cg.reviseSpend({ reservationId: a.reservationId, spentUsd: 0.02, nextUsd: 0.05 }), true);
+  assert.equal(cg.getDailyCashUsd(), 0.08);
+  assert.equal(cg.reviseSpend({ reservationId: b.reservationId, spentUsd: 0.01, nextUsd: 0.021 }), false);
+  assert.equal(cg.getDailyCashUsd(), 0.08);
+  assert.equal(cg.reviseSpend({ reservationId: b.reservationId, spentUsd: 0.01, nextUsd: 0.02 }), true);
+  assert.equal(cg.getDailyCashUsd(), 0.1);
+  cg.settleSpend({ reservationId: b.reservationId, actualUsd: 0.015 });
+  cg.settleSpend({ reservationId: a.reservationId, actualUsd: 0.025 });
+  assert.equal(cg.getDailyCashUsd(), 0.04);
+  assert.equal(cg.getBotDailyCashUsd('B'), 0.015);
+  assert.equal(cg.getMonthlyCashUsd(), 0.04);
+  assert.equal(cg.reviseSpend({ reservationId: a.reservationId, spentUsd: 2 }), false);
+  assert.equal(cg._reservations.size, 0);
+});
+
+test('missing settlement blocks another dispatch without losing the outstanding hold', async () => {
+  const f = setup(({ childId }) => {
+    f.dispatch(childId, 1000);
+    f.dispatch(childId, 1000);
+    return { childId, result };
+  });
+  f.ctx.tokenMeter = { measure: () => ({ totalTokens: 20000 }) };
+  const { run } = await f.chat();
+  assert.equal(run.status, 'budget_capped');
+  assert.equal(f.calls.length, 1);
+  assert.equal(run.metrics.usageIncomplete, true);
+  assert.equal(run.metrics.totalTokensIn, 0);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0.0072);
   f.cleaned();
 });
