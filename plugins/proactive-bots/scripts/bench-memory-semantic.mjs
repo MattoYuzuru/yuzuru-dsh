@@ -55,19 +55,25 @@ async function replay({ pairs, queries }, cases, ranker) {
         if (result.episodicId) sources.episodes.set(result.episodicId, runId);
       }
       now = q.time;
-      // The readers share the same ingested rows. Neither may write on recall.
+      // Reminder expiry can update trigger state during a read. Restore the
+      // identical state for every variant and reject different write counts.
       const writes = sqliteStore.db.prepare('SELECT total_changes() AS n');
-      const start = writes.get().n;
       for (const c of cases) {
+        let changes;
         const options = { bot, route, maxTokens: c.budget, queryText: modes[c.mode] + q.queryText };
         for (const variant of index % 2 ? ['after', 'before'] : ['before', 'after']) {
+          sqliteStore.db.exec('SAVEPOINT paired_recall');
+          const start = writes.get().n;
           const t = performance.now();
           const block = await readers[variant].buildPromptMemoryBlock(options);
           c.ms[variant].push(performance.now() - t);
+          const count = writes.get().n - start;
+          sqliteStore.db.exec('ROLLBACK TO paired_recall; RELEASE paired_recall');
+          changes ??= count;
+          if (changes !== count) throw new Error('inconsistent writes');
           c[variant].at(-1).push(measure(block, sources, q, c.budget));
         }
       }
-      if (writes.get().n !== start) throw new Error('writes');
     }
   } finally { sqliteStore.close(); }
 }
