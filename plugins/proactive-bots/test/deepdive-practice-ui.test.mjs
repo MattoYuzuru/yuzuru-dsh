@@ -45,18 +45,39 @@ async function setup(t, opts = {}) {
   await settle();
   await click('Создать локальный черновик');
   await settle();
-  const [{ id }] = (await api('/api/proactive-bots/dive?skills=1&botId=' + botId)).skills;
+  const [{ id, revision, version }] = (await api('/api/proactive-bots/dive?skills=1&botId=' + botId)).skills;
   assert.equal(render().find(node => node.type === 'select' && !node.props['aria-label']).props.value, id);
   assert.ok(visible('Пробный прогон'));
   assert.ok(visible('Новая демонстрация'));
   assert.equal(visible('Открыть пример'), false);
   assert.equal(visible('Пройти по шагам'), false);
+  if (opts.firstStep) {
+    version.steps[0].text = opts.firstStep;
+    await api('/api/proactive-bots/dive', { method:'POST', body:{ botId, id, revision, action:'skill.edit', template:version } });
+    await click('Обновить');
+  }
   await click('К одобрению');
   await click('Одобрить локально');
   assert.ok(render('en').includes('Practice step by step'));
   await click('Пройти по шагам');
   return { ...ui, dive, calls, helpers, call, visible, settle };
 }
+
+test('corrections preserve literal brackets, repeated fields and custom names in a hand-edited skill', async t => {
+  const firstStep = 'Посмотреть [Поле 1] и {{value1}}. Сравнить {{value1}} и [раздел] с {{раздел}}';
+  const { click, calls, find, visible } = await setup(t, { native:false, firstStep });
+  assert.equal(find('input', 'value1').props.value, '');
+  await click('Начать практику');
+  await click('Остановить практику');
+  await click('Исправить шаги');
+  const editor = find('textarea','Новая инструкция для шага 1').props;
+  assert.equal(editor.value, 'Посмотреть [Поле 1] и [Поле 1 (2)]. Сравнить [Поле 1 (2)] и [раздел] с [раздел (2)]');
+  editor.onChange({ target:{ value:editor.value + ' ещё раз' } });
+  await click('Сохранить черновик');
+  assert.deepEqual(calls.at(-1).corrections, [{ step:1, text:firstStep + ' ещё раз' }]);
+  assert.ok(visible('Исправлен шаг 1'));
+  assert.ok(!visible('Отчёт по поставкам'));
+});
 
 test('approved owner card practices a prefilled demo, pauses, goes back, checks the outcome and clears owner edits', async t => {
   const { visible, input, find, click, calls, helpers, dive } = await setup(t, { native:false });

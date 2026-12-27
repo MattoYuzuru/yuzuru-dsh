@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
-import { createLearning } from '../dive/learning.js';
+import { createLearning, reportDemo } from '../dive/learning.js';
 import { checkNoteTemplate, safeText } from '../dive/learning-patterns.js';
 import { analyze, analysisRoute } from '../dive/analysis.js';
 import { createCallWindows } from '../dive/call-window.js';
@@ -16,13 +16,6 @@ const sensitive = /incognito|inprivate|private (window|browsing|tab)|прива�
 const conflict = () => new ConflictError('dive_changed');
 const denied = () => new PolicyDeniedError('dive_denied');
 const invalid = () => new ValidationError('dive_input');
-
-function demo(language) {
-  const notes = language === 'ru'
-    ? ['Открыть отчёт «Поставки»', 'Выбрать период «май»', 'Проверить итог по поставкам', 'Экспортировать отчёт в «PDF»']
-    : ['Open the “Deliveries” report', 'Filter by “May”', 'Review the total deliveries', 'Export the report as “PDF”'];
-  return notes.map((note, i) => ({ kind: 'note', atMs: i * 3200, app: 'Numbers', labels: [], note }));
-}
 
 function selection(body, session) {
   if (!Array.isArray(body.selected) || body.selected.length > session.events.length ||
@@ -249,7 +242,7 @@ export function createFeature(services = {}, overrides = {}) {
     };
     register(s);
     if (action === 'demo') {
-      s.events = demo(s.language);
+      s.events = reportDemo(s.language);
       return metadata(s);
     }
     try {

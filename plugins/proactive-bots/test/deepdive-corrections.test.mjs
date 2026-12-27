@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createLearning } from '../core/dive/learning.js';
+import { createLearning, reportDemo } from '../core/dive/learning.js';
 import { createFeature } from '../core/features/dive.js';
 import { RedactionEngine } from '../core/security/redactor.js';
 import { ConflictError, NotFoundError, PolicyDeniedError, ValidationError } from '../core/shared/errors.js';
@@ -17,7 +17,7 @@ const demo = { botId, source:'window', events:[
 const edits = [{ step:2, text:'Check totals before export as {{format}}' },
   { step:3, text:'Reconcile deliveries for {{period}}' }];
 
-async function fixture(t, cloud = true) {
+async function fixture(t, cloud = true, input = demo) {
   const dataDir = await mkdtemp(join(tmpdir(), 'deepdive-corrections-'));
   const services = { dataDir, redactor:new RedactionEngine(), settings:{} };
   const learning = createLearning(services);
@@ -30,11 +30,56 @@ async function fixture(t, cloud = true) {
   const list = async () => (await dive.handle({ method:'GET', query:new URLSearchParams({ botId, skills:'1' }) })).skills;
   const recall = localOnly => createLearning(services).recall({ botId, query:'deliveries', localOnly });
   const contents = () => readFile(join(dataDir, 'deepdive-skills.json'), 'utf8');
-  await learning.ingest(demo);
+  await learning.ingest(input);
   const [recording] = await list();
   const { skill } = await post(recording, 'approve', { cloud });
   return { services, dive, learning, skill, request, post, list, recall, contents };
 }
+
+test('only corrections of the verified demo inherit report labels, never defaults, consent or hints', async t => {
+  const recording = { botId, source:'demo', events:reportDemo('en') };
+  const { skill, post, list, services, contents, recall } = await fixture(t, true, recording);
+  const correct = (current, n) => post(current, 'correct', {
+    corrections:[{ step:2, text:'Check range ' + n + ' for {{value2}}' }], reportLabels:true,
+    params:{value2:'private month'}, hint:'window hint', cloud:true,
+  });
+  let { skill:draft } = await correct(skill, 2);
+  assert.equal(draft.version.reportLabels, true);
+  assert.deepEqual(draft.version.params, ['value1','value2','value3']);
+  assert.equal(draft.cloud, false);
+  assert.doesNotMatch(await contents(), /private month|window hint|May|PDF/);
+  // Reload a pre-marker correction, then retain the labels after v1 ages out.
+  const saved = JSON.parse(await contents());
+  delete saved.skills[0].versions[1].reportLabels;
+  await writeFile(join(services.dataDir, 'deepdive-skills.json'), JSON.stringify(saved));
+  assert.deepEqual(await list(), [draft]);
+  for (let n=3; n<=8; n++) {
+    const { skill:approved } = await post(draft, 'approve');
+    assert.equal(approved.version.reportLabels, true);
+    ({ skill:draft } = await correct(approved, n));
+  }
+  assert.equal(draft.version.reportLabels, true);
+  assert.equal(draft.published.version.reportLabels, true);
+  const history = (await post(draft, 'history')).versions;
+  assert.equal(history.at(-1).number, 3);
+  assert.ok(history.every(v => v.reportLabels));
+  assert.doesNotMatch(await recall(true), /reportLabels|May|PDF/);
+  const { skill:edited } = await post(draft, 'edit', { template:{ ...draft.version, reportLabels:true } });
+  assert.equal(edited.version.reportLabels, undefined);
+  const { skill:restored } = await post(edited, 'restore', { number:8 });
+  assert.equal(restored.version.reportLabels, undefined);
+  const { skill:approved } = await post(restored, 'approve');
+  assert.equal((await correct(approved, 9)).skill.version.reportLabels, undefined);
+
+  for (const other of [{ ...recording, source:'window' }, { ...recording, events:recording.events.slice(0, 3) },
+    { ...recording, events:recording.events.map((e, i) => i === 2 ? { ...e, note:'Check something else' } : e) }]) {
+    const f = await fixture(t, false, other);
+    const { skill:copy } = await f.post(f.skill, 'correct', {
+      corrections:[{ step:2, text:'Review {{value2}}' }], reportLabels:true,
+    });
+    assert.equal(copy.version.reportLabels, undefined);
+  }
+});
 
 test('corrections rebuild only the named unexpanded steps and keep the original approval through further edits', async t => {
   const { skill, request, learning, post, list, recall, contents } = await fixture(t);

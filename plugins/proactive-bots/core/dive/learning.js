@@ -13,6 +13,35 @@ const MAX_VERSIONS = 6;
 const latest = skill => skill.versions.at(-1);
 const sameSteps = (a, b) => JSON.stringify(a.steps) === JSON.stringify(b.steps);
 
+export function reportDemo(language) {
+  const notes = language === 'ru'
+    ? ['Открыть отчёт «Поставки»', 'Выбрать период «май»', 'Проверить итог по поставкам', 'Экспортировать отчёт в «PDF»']
+    : ['Open the “Deliveries” report', 'Filter by “May”', 'Review the total deliveries', 'Export the report as “PDF”'];
+  return notes.map((note, i) => ({ kind: 'note', atMs: i * 3200, app: 'Numbers', labels: [], note }));
+}
+
+// Only corrections can inherit the built-in report's presentation. Older
+// libraries have no marker, so check the unbroken chain back to recording 1.
+// General edits and restores pass through inspectTemplate, which drops it.
+let reports;
+function hasReportLabels(skill, version) {
+  if (skill.source !== 'demo') return false;
+  reports ??= ['ru', 'en'].map(lang => inferRecording(reportDemo(lang), 'demo', null, lang).candidates[0].template);
+  const report = reports.find(r => r.title === version.title && r.trigger === version.trigger && r.outcome === version.outcome);
+  if (!report || report.steps.length !== version.steps.length || version.steps.some((step, i) =>
+    step.app !== report.steps[i].app || (step.origin !== 'edit' &&
+      (step.origin !== 'note' || step.text !== report.steps[i].text)))) return false;
+  let index = skill.versions.indexOf(version);
+  while (version?.reason === 'correction') {
+    // Rely on the stored marker only after the history limit evicts v1.
+    if (skill.versions[0].number > 1 && version.reportLabels === true) return true;
+    const previous = skill.versions[--index];
+    if (!previous || previous.number + 1 !== version.number) return false;
+    version = previous;
+  }
+  return version?.reason === 'recording' && version.number === 1 && sameSteps(report, version);
+}
+
 // Approval normally belongs to the latest version. While a practice
 // correction is under review, only its unchanged predecessor can be used.
 function approvedVersion(skill) {
@@ -154,16 +183,21 @@ export function createLearning(services = {}, overrides = {}) {
     const { number, createdAt, reason } = version;
     return { ...inspectTemplate(version, redactor), number, createdAt, reason };
   }
+  function ownerVersion(skill, version) {
+    const result = publicVersion(version);
+    if (result.reason === 'correction' && hasReportLabels(skill, version)) result.reportLabels = true;
+    return result;
+  }
   function summary(skill) {
     const { id, revision, approved, cloud, source, observations, updatedAt } = skill;
     const meta = { id, revision, approved, cloud, source, observations, updatedAt, versionCount: skill.versions.length };
     if (skill.published) {
       const { number, cloud } = skill.published;
       meta.published = { number, cloud };
-      try { meta.published.version = publicVersion(approvedVersion(skill)); }
+      try { meta.published.version = ownerVersion(skill, approvedVersion(skill)); }
       catch { meta.published.withheld = true; }
     }
-    try { return { ...meta, version: publicVersion(latest(skill)) }; }
+    try { return { ...meta, version: ownerVersion(skill, latest(skill)) }; }
     catch {
       // Vault entries can change after a lesson. Keep deletion/revocation
       // available while withholding every text field of the affected skill.
@@ -251,7 +285,7 @@ export function createLearning(services = {}, overrides = {}) {
         switch (body.action) {
           case 'skill.history':
             return { versions: skill.versions.flatMap(v => {
-              try { return [publicVersion(v)]; } catch { return []; }
+              try { return [ownerVersion(skill, v)]; } catch { return []; }
             }).reverse() };
           case 'skill.trial':
             return { trial: rehearse(publicVersion(latest(skill)), body.params, redactor) };
@@ -261,6 +295,7 @@ export function createLearning(services = {}, overrides = {}) {
               || !await active(botId)) throw new PolicyDeniedError('dive_denied');
             const original = publicVersion(latest(skill));
             const template = correctedTemplate(original, body.corrections, redactor);
+            if (hasReportLabels(skill, latest(skill))) template.reportLabels = true;
             skill.published = { number: original.number, cloud: skill.cloud };
             addVersion(skill, template, now, 'correction');
             break;

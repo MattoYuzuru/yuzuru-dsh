@@ -119,11 +119,12 @@
       const name = tr('Practice view', 'Где проходить шаги');
       const revoke = onRevoke && btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
       if (correcting) return h(DotsDiveCorrection, { skill, post, marked, t, setEditing, onClose:() => setCorrecting(false),
-        onSaved:updated => {
+        readable:guide.readable, encode:guide.encode, field:guide.field,
+        onSaved:(updated, numbers) => {
           setCorrecting(false);
           setCanCorrect(false);
           setMarked([]);
-          setMessage(tr('Draft saved locally. Review it in Dots settings → DeepDive.',
+          setMessage(diveChangedSteps(t, numbers) + '. ' + tr('Draft saved locally. Review it in Dots settings → DeepDive.',
             'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.'));
           onCorrected?.(updated);
         } });
@@ -212,27 +213,66 @@
             flagged => setMarked(prev => flagged ? [...prev, view.step].sort((a,b) => a - b) : prev.filter(n => n !== view.step))));
     }
 
-    // Work exclusively from unfilled skill steps. Displaying the original
-    // beside the edit makes it possible to spot a lost placeholder.
-    function DotsDiveCorrection({ skill, post, marked, t, setEditing, onSaved, onClose }) {
+    // Work exclusively from the unfilled template. Keep the display names
+    // stable during an edit, even if the interface language changes.
+    function DotsDiveCorrection({ skill, post, marked, t, setEditing, onSaved, onClose, readable, encode, field }) {
       const tr = (en, ru) => dotsText(t, en, ru);
-      const steps = skill.version.steps;
+      const { steps, params } = skill.version;
+      const fields = useRef({ readable, encode, field }).current;
       const [step, setStep] = useState(marked[0] || 1);
       const [edits, setEdits] = useState({});
+      const [remove, setRemove] = useState(false);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [confirm, setConfirm] = useState(false);
       const picker = useRef(null);
+      const editor = useRef(null);
+      const caret = useRef(null);
       useEffect(() => {
         setEditing?.(true);
         picker.current?.focus();
         return () => setEditing?.(false);
       }, [setEditing]);
-      const original = steps[step - 1].text;
-      const changed = n => edits[n] !== undefined && edits[n].normalize('NFKC').trim().replace(/ +/gu, ' ') !== steps[n - 1].text;
-      const corrections = steps.flatMap((_, i) => changed(i + 1) ? [{ step:i + 1, text:edits[i + 1] }] : []);
+      useEffect(() => {
+        if (caret.current === null) return;
+        editor.current.focus();
+        editor.current.setSelectionRange(caret.current, caret.current);
+        caret.current = null;
+      }, [edits]);
+      const change = value => {
+        setEdits({ ...edits, [step]:value });
+        setRemove(false); setConfirm(false); setError('');
+      };
+      const insert = name => {
+        const { value, selectionStart, selectionEnd } = editor.current;
+        // Tapping inside a field must not split its label in two.
+        let start = selectionStart, end = selectionEnd;
+        for (const match of value.matchAll(/\[[^\[\]]+\]/gu)) {
+          if (fields.encode(match[0]) === match[0]) continue;
+          const right = match.index + match[0].length;
+          if (start > match.index && start < right) start = start === end ? right : match.index;
+          if (end > match.index && end < right) end = right;
+        }
+        const before = value.slice(0, start), after = value.slice(end);
+        const left = before + (/[\p{L}\d\]]$/u.test(before) ? ' ' : '') + '[' + name + ']';
+        caret.current = left.length;
+        change(left + (/^[\p{L}\d\[]/u.test(after) ? ' ' : '') + after);
+      };
+      const original = fields.readable(steps[step - 1].text);
+      const corrections = steps.flatMap((s, i) => {
+        if (edits[i + 1] === undefined) return [];
+        const text = fields.encode(edits[i + 1]);
+        return text.normalize('NFKC').trim().replace(/ +/gu, ' ') === s.text ? [] : [{ step:i + 1, text }];
+      });
+      const numbers = corrections.map(c => c.step);
       const empty = corrections.find(c => !c.text.trim());
-      const invalid = !corrections.length || !!empty;
+      const long = corrections.find(c => c.text.length > 300);
+      const removed = corrections.flatMap(c => params.flatMap(key => {
+        const slot = '{{' + key + '}}';
+        return steps[c.step - 1].text.includes(slot) && !c.text.includes(slot)
+          ? [tr('Step ', 'Шаг ') + c.step + ' · ' + fields.readable(slot)] : [];
+      }));
+      const invalid = !corrections.length || !!empty || !!long || (removed.length > 0 && !remove);
       const save = async () => {
         if (busy || invalid) return;
         setBusy(true);
@@ -240,13 +280,13 @@
         try {
           const result = await post({ action:'skill.correct', id:skill.id, revision:skill.revision, corrections });
           if (!result?.skill) throw new Error();
-          onSaved(result.skill);
+          onSaved(result.skill, numbers);
         } catch (e) {
           setError(e?.message === 'DeepDive storage full' ? diveError(t, e) : [403,404,409].includes(e?.status)
             ? tr('This skill changed or is unavailable. Close the editor and refresh the list.',
               'Навык изменился или недоступен. Закройте редактор и обновите список.')
-            : tr('Could not save. Check the connection, changed steps and {{names}}. Remove private data.',
-              'Не удалось сохранить. Проверьте подключение, изменённые шаги и {{имена}}. Уберите личные данные.'));
+            : tr('Could not save. Check your connection and remove private data or stray braces.',
+              'Не удалось сохранить. Проверьте подключение, уберите личные данные и лишние фигурные скобки.'));
         } finally { setBusy(false); }
       };
       const label = tr('Step to correct', 'Какой шаг исправить');
@@ -260,22 +300,35 @@
         if (confirm) setConfirm(false); else cancel();
       } },
         h('strong', null, tr('Correct steps', 'Исправить шаги')),
-        h('div', { className:'dots-hint' }, tr('Write what to do next time. Keep {{names}} instead of real values. The approved version stays in use until you approve the draft.',
-          'Напишите, что делать в следующий раз. Оставьте {{имена}} вместо реальных данных. Прежняя версия действует до одобрения черновика.')),
+        h('div', { className:'dots-hint' }, tr('Describe the action without personal data or passwords. The previous version stays in use until you approve the draft.',
+          'Опишите действие без личных данных и паролей. До одобрения черновика действует прежняя версия.')),
         h('label', { className:'dots-label' }, label,
           h('select', { ref:picker, className:'dots-select', style:{ maxWidth:'100%' }, 'aria-label':label, value:step, disabled:busy,
             onChange:e => { setStep(Number(e.target.value)); setConfirm(false); } },
             ...steps.map((s, i) => h('option', { key:i, value:i + 1 },
-              tr('Step ', 'Шаг ') + (i + 1) + (changed(i + 1) ? tr(' · changed', ' · изменён')
-                : marked.includes(i + 1) ? tr(' · marked', ' · отмечен') : '') + ' · ' + s.text)))),
+              tr('Step ', 'Шаг ') + (i + 1) + (numbers.includes(i + 1) ? tr(' · changed', ' · изменён')
+                : marked.includes(i + 1) ? tr(' · marked', ' · отмечен') : '') + ' · ' + fields.readable(s.text))))),
         h('div', { className:'dots-hint', style:{ overflowWrap:'anywhere' } }, tr('Original · ', 'Было · ') + original),
         h('label', { className:'dots-label' }, replacement,
-          h('textarea', { className:'dots-input', 'aria-label':replacement, value:edits[step] ?? original, disabled:busy,
-            rows:3, maxLength:300, autoComplete:'off', spellCheck:false, style:{ height:'auto', width:'100%', boxSizing:'border-box', resize:'vertical' },
-            onChange:e => { setEdits({ ...edits, [step]:e.target.value }); setConfirm(false); setError(''); } })),
-        h('div', { role:'status', className:'dots-hint' }, empty ? tr('Fill in step ', 'Заполните шаг ') + empty.step : corrections.length
-          ? tr('Changed steps · ', 'Изменены шаги · ') + corrections.map(c => c.step).join(', ')
+          h('textarea', { ref:editor, className:'dots-input', 'aria-label':replacement, value:edits[step] ?? original, disabled:busy,
+            rows:3, maxLength:2048, autoComplete:'off', spellCheck:false, style:{ height:'auto', width:'100%', boxSizing:'border-box', resize:'vertical' },
+            onChange:e => change(e.target.value) })),
+        params.length > 0 && h('div', { style:diveRow },
+          h('span', { className:'dots-hint' }, tr('Insert a field at the cursor', 'Вставить поле на месте курсора')),
+          ...params.map(key => {
+            const { name, where, excerpt } = fields.field(key);
+            return h('button', { type:'button', key, className:'dots-btn dots-btn-sm', disabled:busy,
+              style:{ maxWidth:'100%', whiteSpace:'normal', overflowWrap:'anywhere', height:'auto' },
+              title:where + ' · ' + excerpt, 'aria-label':tr('Insert ', 'Вставить ') + name + ' · ' + where,
+              onClick:() => insert(name) }, '[' + name + ']');
+          })),
+        h('div', { role:'status', className:'dots-hint' }, empty ? tr('Fill in step ', 'Заполните шаг ') + empty.step
+          : long ? tr('Shorten step ', 'Сократите шаг ') + long.step : corrections.length
+          ? diveChangedSteps(t, numbers)
           : tr('No changes yet.', 'Пока нет изменений.')),
+        !empty && removed.length > 0 && h('label', { className:'dots-label' },
+          h('input', { type:'checkbox', disabled:busy, checked:remove, onChange:e => setRemove(e.target.checked) }),
+          tr(' Save without these fields · ', ' Сохранить без подстановок · ') + removed.join(', ')),
         error && h('div', { role:'alert', className:'dots-hint' }, error),
         confirm ? h('div', { style:diveRow },
           tr('Discard unsaved changes?', 'Отменить несохранённые правки?'),

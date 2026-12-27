@@ -13,13 +13,16 @@
       return { value1:ru ? 'Поставки' : 'Deliveries', value2:ru ? 'май' : 'May', value3:'PDF' };
     }
 
-    // Presentation only. Keep the original token in the editor and every
-    // request. A free-form slot is explained by its use, without guessing
+    // Presentation only. Keep the original token in every request.
+    // A free-form slot is explained by its use, without guessing
     // the subject, unit or value from a word that happens to be nearby.
     function diveSkillGuide(skill, t, version = skill.version) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const sample = diveSampleValues(skill, version);
-      const names = new Map(sample ? [
+      // Only a verified recording gets example values or the sample check.
+      // A server-verified correction inherits just the fixed UI labels.
+      const report = !!sample || (skill.source === 'demo' && version.reason === 'correction' && version.reportLabels === true);
+      const names = new Map(report ? [
         ['value1', tr('Report name', 'Название отчёта')], ['value2', tr('Period', 'Период')],
         ['value3', tr('Export format', 'Формат экспорта')],
       ] : [
@@ -27,24 +30,26 @@
         ['format', tr('Format', 'Формат')], ['item', tr('Item', 'Объект')],
         ['file', tr('File', 'Файл')], ['recipient', tr('Recipient', 'Получатель')],
       ]);
-      const labels = new Map();
+      const labels = new Map(), tokens = new Map();
+      const template = [version.title, version.trigger, version.outcome, ...version.steps.map(s => s.text)].join('\n');
       for (const [i, key] of version.params.entries()) {
         const fromWindow = version.steps.some(step => ['mark','frame'].includes(step.origin) && step.text.includes('{{' + key + '}}'));
-        const named = (sample || fromWindow) && names.get(key);
-        labels.set(key, named || (/^(?:value|arg)\d+$/u.test(key) ? tr('Field ', 'Поле ') + (i + 1) : key));
+        const named = (report || fromWindow) && names.get(key);
+        const base = named || (/^(?:value|arg)\d+$/u.test(key) ? tr('Field ', 'Поле ') + (i + 1) : key);
+        // A literal [name] or another translated label must never become
+        // a different parameter when a correction is saved.
+        let label = base, suffix = 2;
+        while (tokens.has(label) || template.includes('[' + label + ']')) label = base + ' (' + suffix++ + ')';
+        labels.set(key, label);
+        tokens.set(label, '{{' + key + '}}');
       }
       const readable = (text, gap) => text.replace(/\{\{([\p{L}][\p{L}\d_]{0,23})\}\}/gu,
         (_, key) => key === gap ? '___' : '[' + (labels.get(key) || key) + ']');
-      const title = sample ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
+      const encode = text => text.replace(/\[([^\[\]]+)\]/gu, (literal, label) => tokens.get(label) || literal);
+      const title = report ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
       const check = sample && tr('Check the file format. Compare the name, period and total with the original report.',
         'Проверьте формат файла. Сверьте название, период и итог с исходным отчётом.');
-      return { sample, title, labels, readable, check };
-    }
-
-    function DotsDiveFields({ version, guide, t, params, change, disabled }) {
-      const tr = (en, ru) => dotsText(t, en, ru);
-      if (!version.params.length) return null;
-      const fields = version.params.map(key => {
+      const field = key => {
         const slot = '{{' + key + '}}';
         const includes = text => text.includes(slot);
         const steps = version.steps.flatMap((step, i) => includes(step.text) ? [i + 1] : []);
@@ -53,10 +58,25 @@
         const where = steps.length ? (steps.length === 1 ? tr('Step ', 'Шаг ') : tr('Steps ', 'Шаги ')) + steps.join(', ')
           : includes(version.title) ? tr('Title', 'Название') : includes(version.trigger)
             ? tr('Use when', 'Когда применять') : tr('Expected result', 'Ожидаемый результат');
-        const context = guide.readable(source, key);
-        const at = guide.readable(source.slice(0, source.indexOf(slot))).length;
+        const context = readable(source, key);
+        const at = readable(source.slice(0, source.indexOf(slot))).length;
         const excerpt = (at > 52 ? '…' : '') + context.slice(Math.max(0, at - 52), at + 55) + (context.length > at + 55 ? '…' : '');
-        const name = guide.labels.get(key);
+        const name = labels.get(key);
+        return { name, where, excerpt };
+      };
+      return { sample, report, title, labels, readable, encode, field, check };
+    }
+
+    function diveChangedSteps(t, numbers) {
+      return (numbers.length === 1 ? dotsText(t, 'Changed step ', 'Исправлен шаг ')
+        : dotsText(t, 'Changed steps ', 'Исправлены шаги ')) + numbers.join(', ');
+    }
+
+    function DotsDiveFields({ version, guide, t, params, change, disabled }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      if (!version.params.length) return null;
+      const fields = version.params.map(key => {
+        const { name, where, excerpt } = guide.field(key);
         return h('label', { key, className:'dots-field dots-label', style:{ overflowWrap:'anywhere' } },
           h('span', null, h('strong', null, name), ' · ', where),
           !guide.sample && h('span', { className:'dots-hint' }, excerpt),
@@ -222,6 +242,9 @@
         label, h('input', { className: 'dots-input', value, maxLength, autoComplete: 'off', disabled: busy,
           'aria-label': label, onChange: e => change(e.target.value) }));
       const guide = diveSkillGuide(skill, t);
+      const previous = skill.published?.version;
+      const corrected = previous && v.reason === 'correction'
+        ? v.steps.flatMap((s, i) => s.text !== previous.steps[i]?.text ? [i + 1] : []) : [];
       const origin = {
         mark: tr('Marked', 'Отметка'), frame: tr('Inferred', 'Гипотеза'),
         note: tr('Note', 'Заметка'), edit: tr('Edited', 'Правка'),
@@ -229,10 +252,10 @@
       const steps = (plan, display) => h('ol', { style: { margin: 0, paddingInlineStart: 22 } },
         ...plan.steps.map((s, i) => h('li', { key: i, style: { marginBlock: 5 } },
           s.app ? h('strong', null, s.app + ' · ') : null, display.readable(s.text),
-          s.origin && !display.sample ? hint(origin[s.origin]) : null)));
+          s.origin && (!display.report || s.origin === 'edit') ? hint(origin[s.origin]) : null)));
       const plan = (data, display = guide) => h(Fragment, null,
-        h('strong', null, display.sample ? display.title : display.readable(data.title)),
-        (!display.sample || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
+        h('strong', null, display.report ? display.title : display.readable(data.title)),
+        (!display.report || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
         steps(data, display),
         h('div', { className:'dots-field' }, h('strong', { className:'dots-label' }, tr('Expected result', 'Ожидаемый результат')),
           h('span', null, display.readable(data.outcome)),
@@ -247,6 +270,7 @@
       return h(Fragment, null,
         hint([status, 'v' + v.number, skill.source === 'demo' ? tr('Demonstration', 'Демонстрация') : tr('Window', 'Окно'),
           tr('Observations ', 'Наблюдений ') + skill.observations].join(' · ')),
+        corrected.length > 0 && h('strong', { role:'status' }, diveChangedSteps(t, corrected)),
         skill.published && h('div', { role:'status', className:'dots-hint' },
           skill.published.withheld ? tr('Privacy checks blocked the approved version.', 'Проверка приватности заблокировала одобренную версию.')
             : tr('Until you approve the draft, practice and suggestions use v', 'До одобрения черновика для практики и подсказок действует v') +
