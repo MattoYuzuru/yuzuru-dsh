@@ -341,7 +341,7 @@ test('Budget across boots, changed price, no time extension, overuse and active-
   assert.ok(f.app.llmClient.spentCashTodayUsd > 0.009)
   f.act('project', 'стоп')
   for (let i = 0; i < 2; i++) { f.create(); f.act('project', 'стоп'); await f.reopen() }
-  assert.match(f.act(control(f.act('project', goal), 'Запустить до приёмки')).text, /три проекта/)
+  assert.match(f.act('project', goal).text, /0 из 3\nЛимит исчерпан/)
   await f.advance(day + 1000)
   f.create()
   await f.reopen(randomUUID())
@@ -644,4 +644,76 @@ test('A private fragment anywhere in a long result blocks transfer, including wh
   const next = f.act(control(card, 'Дальше ›'))
   assert.ok(!next.rows.flat().some(row => row.command.action === 'project_discuss'))
   assert.equal(f.requests.length, 3)
+})
+
+test('Project starts keep their entire rolling window across reduced and raised quotas, stops and restarts', async t => {
+  const f = await fixture(t)
+  const settings = f.config.telegramRemote.tasks.projects
+  assert.match(f.act('project').text, /Осталось запусков за 24 часа · 3 из 3/)
+  for (let i = 0; i < 3; i++) {
+    await f.advance(60_000)
+    assert.match(f.create().text, new RegExp((2 - i) + ' из 3'))
+    f.act('project', 'стоп')
+  }
+  await f.reopen()
+  const none = f.act('project', goal)
+  assert.ok(!none.rows.flat().some(row => row.command.action === 'project_confirm'))
+  assert.match(none.text, /Следующий запуск с 29\.12\.2026 · 15:01:00 Europe\/Moscow/)
+  settings.maxStartsPerDay = 8
+  await f.reopen()
+  assert.match(f.act('tasks').text, /5 из 8/)
+  const preview = f.act('project', goal)
+  assert.match(preview.text, /5 из 8/)
+  settings.maxStartsPerDay = 1
+  const refused = f.act(control(preview, 'Запустить до приёмки'))
+  assert.equal(refused.receipt, undefined)
+  assert.match(refused.text, /0 из 1\nЛимит исчерпан. Следующий запуск с 29\.12\.2026 · 15:03:00/)
+  await f.reopen()
+  settings.maxStartsPerDay = 8
+  for (let i = 0; i < 5; i++) {
+    await f.advance(60_000)
+    f.create()
+    f.act('project', 'стоп')
+  }
+  assert.match(f.act('project').text, /0 из 8/)
+  settings.maxStartsPerDay = 3
+  await f.reopen()
+  assert.match(f.act('tasks').text, /Следующий запуск с 29\.12\.2026 · 15:06:00/)
+  await f.advance(day - 120_001)
+  assert.match(f.act('project').text, /0 из 3/)
+  await f.advance(1)
+  assert.match(f.create().text, /0 из 3/)
+  f.act('project', 'стоп')
+  await f.reopen()
+  settings.maxStartsPerDay = 8
+  assert.match(f.act('tasks').text, /5 из 8/)
+  assert.equal(f.requests.length, 0)
+})
+
+test('Project start limits reject invalid values, follow elapsed hours over DST and remain separate from cash approval', async t => {
+  const f = await fixture(t)
+  const settings = f.config.telegramRemote.tasks.projects
+  for (const bad of [0, -1, 21, null, 2.3, true, '8', Infinity, NaN]) {
+    settings.maxStartsPerDay = bad
+    const card = f.act('project', goal)
+    assert.match(card.text, /maxStartsPerDay/)
+    assert.ok(!card.rows.flat().some(row => row.command.action === 'project_confirm'))
+  }
+  settings.maxStartsPerDay = 20
+  assert.match(f.act('project').text, /20 из 20/)
+  f.app.llmClient.dailyCashBudgetUsd = 0.0005
+  assert.match(f.act('project', goal).text, /Смета превышает лимит/)
+  f.config.telegramRemote.tasks.timeZone = 'America/New_York'
+  settings.maxStartsPerDay = 1
+  f.stub.now = Date.UTC(2026, 2, 7, 17, 0, 0, 123)
+  await f.reopen()
+  f.create()
+  f.act('project', 'стоп')
+  await f.reopen()
+  assert.match(f.act('project').text, /Следующий запуск с 08\.03\.2026 · 13:00:01 America\/New_York/)
+  await f.advance(day - 1)
+  assert.match(f.act('project', goal).text, /Лимит исчерпан/)
+  await f.advance(1)
+  f.create()
+  assert.equal(f.requests.length, 0)
 })

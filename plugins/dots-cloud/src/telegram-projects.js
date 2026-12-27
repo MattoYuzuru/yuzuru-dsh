@@ -2,7 +2,7 @@
 // by an encrypted write. Unknown results require a fresh owner decision.
 import { randomUUID } from 'node:crypto'
 import { beforeAbort } from './http-utils.js'
-import { discussionText, intro, preview, progress, summary, unavailable } from './project-cards.js'
+import { discussionText, intro, preview, progress, startAvailability, summary, unavailable } from './project-cards.js'
 import { parseAssignment, messagesFor, quote, orderFor, preparePart, readFee, maxCalls } from './project-plan.js'
 
 const day = 86_400_000
@@ -81,10 +81,20 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   function selected(view, p) {
     return !view.paused && view.botId === p.botId && view.modelId === p.modelId
   }
+  function quota(now = nowFn()) {
+    const limit = settings.maxStartsPerDay === undefined ? 3 : settings.maxStartsPerDay
+    // The rolling window is independent of the current configured count.
+    // Never truncate to a lower limit on restart, cancellation or acceptance.
+    const times = data.starts.filter(time => time > now - day).sort((a, b) => a - b)
+    return { times, ...startAvailability(limit, times, remote.tasks.timeZone) }
+  }
+  function card(p, extra) {
+    return progress(p, button, { ...extra, starts: quota().text })
+  }
   function show(note, extra) {
     if (closed || fault) return intro(button, false, failed)
     if (data.active && !allowed(data.active)) return unavailable(data.active, button)
-    return data.active ? progress(data.active, button, { note, ...extra }) : intro(button, canRead(), note || (data.expired ? elapsed : ''))
+    return data.active ? card(data.active, { note, ...extra }) : intro(button, canRead(), note || (data.expired ? elapsed : ''), quota().text)
   }
   function nextCost(p) { return p.step === 'source' ? readFee : p.quote.perCall }
 
@@ -116,7 +126,10 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     const now = nowFn()
     const p = data.active
     const { action, choice } = cmd
-    if (action === 'project' && !choice) return draft && !p && allowed(draft) ? preview(draft, button) : show()
+    if (action === 'project' && !choice) {
+      const starts = quota(now)
+      return draft && !p && starts.available && allowed(draft) ? preview(draft, button, starts.text) : show()
+    }
     if (action === 'project' && /^(?:стоп|stop|отмена)$/iu.test(choice)) {
       draft = null
       if (p) finish()
@@ -125,6 +138,8 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     if (action === 'project') {
       if (p) return show('Сначала завершите текущий проект или отправьте /project стоп.')
       draft = null
+      const starts = quota(now)
+      if (!starts.available) return show()
       const task = parseAssignment(choice, canRead())
       if (task.error) return show(task.error)
       if (!view.botId || !view.modelId || view.paused) return show(invalid)
@@ -138,7 +153,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       }
       if (!payable(proposal, pricing.total)) return show('Смета превышает лимит проекта или дневной остаток. Проверьте настройки доступа и бюджета.')
       draft = proposal
-      return preview(draft, button)
+      return preview(draft, button, starts.text)
     }
     if (action === 'project_confirm' || action === 'project_discard') {
       if (!draft || p || cmd.id !== draft.id) return show(expired)
@@ -146,9 +161,9 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       draft = null
       if (action === 'project_discard') return show('План удалён. Запросов к модели не было.')
       if (!selected(view, next) || !payable(next, next.quote.total)) return show(invalid)
-      data.starts = data.starts.filter(time => time > now - day)
-      if (data.starts.length >= 3) return show('Уже запущено три проекта за 24 часа. Повторите позже.')
-      data.starts.push(now)
+      const starts = quota(now)
+      if (!starts.available) return show()
+      data.starts = [...starts.times, now]
       delete data.expired
       data.active = Object.assign(next, {
         step: orderFor(next)[0], created: now, until: now + day, checkpoint: cmd.checkpoint === true,
@@ -219,17 +234,17 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
         if (!save()) return
         await beforeAbort(signal, () => {
           authorize()
-          return sendCard(progress(p, button), signal)
+          return sendCard(card(p), signal)
         }).catch(() => {})
         return
       }
       if (p.status === 'notice') {
         p.status = 'sending'
         if (!save()) return
-        const card = progress({ ...p, status: p.target }, button)
+        const notice = card({ ...p, status: p.target })
         const id = await beforeAbort(signal, () => {
           authorize()
-          return sendCard(card, signal)
+          return sendCard(notice, signal)
         })
         authorize()
         if (!Number.isSafeInteger(id) || id < 1) throw new Error('receipt')
@@ -332,8 +347,8 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     summary() {
       clean()
       if (closed || fault) return failed
-      if (!data.active && data.expired) return 'Срок истёк · материалы удалены'
-      return data.active && !allowed(data.active) ? 'На паузе' : summary(data.active)
+      if (!data.active) return (data.expired ? 'Срок истёк · материалы удалены\n' : '') + quota().text
+      return !allowed(data.active) ? 'На паузе' : summary(data.active)
     },
     close(revoke) {
       closed = true

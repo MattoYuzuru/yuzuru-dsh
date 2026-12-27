@@ -22,6 +22,22 @@ const reason = {
 }
 export const summary = p => p ? label[p.status] + ' · ' + clip(p.goal, 50) : 'Можно начать'
 
+export function startAvailability(limit, times, zone) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+    return { available: false, text: 'Новые запуски закрыты. Проверьте maxStartsPerDay на сервере. Нужно целое число от 1 до 20.' }
+  }
+  const left = limit - times.length
+  let text = 'Осталось запусков за 24 часа · ' + Math.max(0, left) + ' из ' + limit
+  if (left <= 0) {
+    // A reduced limit may require more than one earlier start to age out.
+    // Round up to seconds so the displayed instant is never too early.
+    const at = Math.ceil((times[times.length - limit] + 86_400_000) / 1000) * 1000
+    const seconds = String(new Date(at).getUTCSeconds()).padStart(2, '0')
+    text += '\nЛимит исчерпан. Следующий запуск с ' + wallLabel(zone, at) + ':' + seconds + ' ' + zone + '.'
+  }
+  return { available: left > 0, text }
+}
+
 export function unavailable(p, button) {
   return {
     text: '<b>Проект на паузе</b>\n\nПроверьте разрешения собеседника и исходную модель. Содержимое временно скрыто.',
@@ -43,7 +59,7 @@ function steps(p) {
   })
 }
 
-export function preview(p, button) {
+export function preview(p, button, starts) {
   const confirm = checkpoint => ({ action: 'project_confirm', id: p.id, checkpoint })
   return {
     text: [
@@ -54,7 +70,7 @@ export function preview(p, button) {
       'Три запроса и один запасной на доработку или ручной повтор. Проверяет та же модель в отдельном запросе.',
       'До 10 минут работы. Перед каждым этапом возможна задержка в несколько секунд.',
       'Сохраню материалы на сервере до приёмки, максимум на сутки. В историю чата Dots они не попадут.',
-      '', 'Можно остановиться перед итогом и выбрать формат. Подтвердите за три минуты.',
+      '', html(starts), 'Можно остановиться перед итогом и выбрать формат. Подтвердите за три минуты.',
     ].join('\n'),
     rows: [
       [button('Запустить до приёмки', confirm(false), 'success')],
@@ -64,7 +80,7 @@ export function preview(p, button) {
   }
 }
 
-export function intro(button, read, note) {
+export function intro(button, read, note, starts) {
   return {
     text: [
       ...(note ? [html(note), ''] : []),
@@ -73,7 +89,8 @@ export function intro(button, read, note) {
       '', '<code>/project Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽ и резервом 10 % от суммы с доставкой.</code>',
       ...(read ? ['', '<code>/project https://example.org/ Для чего нужен этот сайт?</code>'] : []),
       '', 'Только указанные материалы. Без доступа к компьютеру и другим чатам.',
-      'До 2 800 знаков. Один проект одновременно, до трёх за сутки. Управление через /project и /tasks.',
+      'До 2 800 знаков. Один проект одновременно. Управление через /project и /tasks.',
+      ...(starts ? ['', html(starts)] : []),
     ].join('\n'),
     rows: [[button('Модель', { action: 'model' }), button('‹ Задачи', { action: 'tasks' })]],
   }
@@ -102,7 +119,7 @@ export function discussionText(p, page, scrub) {
   return carryText(pages(body)[page], scrub)
 }
 
-export function progress(p, button, { note, part, page = 0, publishing = false } = {}) {
+export function progress(p, button, { note, part, page = 0, publishing = false, starts } = {}) {
   const ready = p.status === 'result' || p.status === 'question'
   const result = p.parts.revise ? 'revise' : 'final'
   const focus = part || (ready ? (p.status === 'result' ? result : 'review') : null)
@@ -179,5 +196,6 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
     lines.push('Фактические списания — в кабинете DeepSeek.')
   }
   lines.push('До ' + wallLabel(p.zone, p.until) + ' ' + html(p.zone) + '  ·  /project')
+  if (starts) lines.push(html(starts))
   return { text: lines.join('\n'), rows }
 }
