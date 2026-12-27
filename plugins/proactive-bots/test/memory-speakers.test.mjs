@@ -462,6 +462,14 @@ test('natural Russian inflections still permit a correction without mistaking a 
   assert.match((await ask('Какая у меня карта?')).markdown, /Искра/);
 });
 
+test('a later event sharing the verb and object cannot replace the requested context', async t => {
+  const { ask, say } = setup(t);
+  const expected = await say('В библиотеке я использую карточку 15.');
+  await say('В бассейне я использую карточку 82.');
+  const b = await ask('Какую карточку я использую в библиотеке?');
+  assert.equal(b.evidenceIds[0], expected.episodicId);
+});
+
 test('never fill an admitted source from an explicit example or a withdrawn claim in a later message', async t => {
   const { ask, say } = setup(t);
   await say('My access pass is Azure.');

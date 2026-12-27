@@ -9,8 +9,11 @@ const WITHDRAWN = /^((?:my|our|мой|моя|мое|мои|наш|наше|на�
 export function updateIntent(query, owner) {
   const past = /(?:^|[^\p{L}])(?:past|before|original(?:ly)?|earlier|prior|previous(?:ly)?|first|used to|was|were|all|both|compare|list|был[оаи]?|изначально|первоначально|раньше|ранее|прежн[а-я]*|предыдущ[а-я]*|перв[а-я]*|впервые|все|сравни|перечисли)(?!\p{L})/u.test(query);
   const current = /(?:^|[^\p{L}])(?:current(?:ly)?|now|most recent|latest|updated|сейчас|теперь|актуальн[а-я]*|текущ[а-я]*|последн[а-я]*)(?!\p{L})/u.test(query);
-  const present = owner && /(?:^|[^\p{L}])(?:what|where|when|who|which|how)(?:['’]s|(?: [\p{L}'’-]+){0,3} (?:is|are|do|does))\b|(?:^|[^\p{L}])(?:как(?:ой|ая|ое|ие|ую|ого|ому|ом|им|их|ими)?|где|что|сколько|когда|чем|кто)(?!\p{L})/u.test(query);
-  return { past, current: current && !past, present: Boolean(present && !past) };
+  const present = owner && /(?:^|[^\p{L}])(?:what|where|when|who|which|how)(?:['’]s|(?: [\p{L}'’-]+){0,3} (?:is|are|do|does))\b|(?:^|[^\p{L}])(?:какой|какая|какое|какие|где|что|сколько|когда|чем|кто)(?!\p{L})/u.test(query);
+  // An oblique question can be about a different object of the same verb.
+  // Permit exact keyed corrections without promoting a merely similar story.
+  const exactOnly = owner && /(?:^|[^\p{L}])как(?:ую|ого|ому|ом|им|их|ими)?(?!\p{L})/u.test(query);
+  return { past, current: current && !past, present: Boolean(present && !past), exactOnly: Boolean(exactOnly && !past) };
 }
 
 // Exact repeated subjects only. Similarity and chronology alone cannot prove

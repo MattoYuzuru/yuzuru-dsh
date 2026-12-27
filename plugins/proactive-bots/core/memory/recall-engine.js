@@ -355,7 +355,7 @@ function evidence(item, intent, summaryDay = null) {
   const userObservation = Boolean(!tainted && !pasted && (typed || stated));
   const change = userObservation && intent.updates ? statedChange(typed ? user : content) : null;
   let claim;
-  if (intent.owner && userObservation && (intent.updates?.current || intent.updates?.present)) {
+  if (intent.owner && userObservation && (intent.updates?.current || intent.updates?.present || intent.updates?.exactOnly)) {
     const assertion = exactClaim(typed ? user : content);
     const author = typed ? item.botId : item.provenance?.botId;
     if (author && assertion && ownerObservations(assertion.text) === assertion.text
