@@ -109,8 +109,8 @@
         }));
     }
 
-    function dotsForecastText(card, tr, t) {
-      const when = iso => formatDateTime(iso, t);
+    function dotsForecastText(card, tr, t, zone) {
+      const when = iso => formatDateTime(iso, t, zone);
       switch (card.reason) {
         case 'plan': return tr('A draft plan is ready. Check the order of steps.', 'План готов. Проверьте порядок шагов.');
         case 'approval': return tr('Review the pending approval to unblock the next step.', 'Проверьте запрос на подтверждение. Следующий шаг ждёт вашего решения.');
@@ -133,7 +133,7 @@
       }
     }
 
-    function dotsInitiativeDraft(draft, mission, tr, t) {
+    function dotsInitiativeDraft(draft, mission, tr, t, zone) {
       if (!draft) return null;
       const title = index => mission.steps?.[index]?.title || tr('Step ', 'Шаг ') + (index + 1);
       return h('details', { className: 'dots-details' },
@@ -142,7 +142,7 @@
           'Latest start limits at the current interval. Allow extra time for each step. The schedule has not changed.',
           'Начать нужно раньше указанных дат при текущем интервале. Заложите время на сами шаги. Расписание не изменилось.')) : null,
         draft.plan.length ? h('ol', null, ...draft.plan.map(row => h('li', { key: row.index },
-          title(row.index), row.beforeAt ? tr(' · before ', ' · до ') + formatDateTime(row.beforeAt, t) : null))) : null,
+          title(row.index), row.beforeAt ? tr(' · before ', ' · до ') + formatDateTime(row.beforeAt, t, zone) : null))) : null,
         draft.review.length ? h('strong', null, tr('Check the results', 'Проверить результаты')) : null,
         draft.review.length ? h('ul', null, ...draft.review.map(row => h('li', { key: row.index },
           title(row.index), row.references ? tr(' · references ', ' · ссылок ') + row.references : tr(' · no links attached', ' · без ссылок')))) : null);
@@ -150,6 +150,7 @@
 
     function DotsAnticipation(props) {
       const { t, snap } = props;
+      const zone = snap.settings?.defaultTimezone;
       const { data, assignments, save, busy, tr, status } = useDotsInitiative(props, true);
       if (!assignments.length || (!data && !status)) return null;
       const cards = (data?.items || []).flatMap(card => {
@@ -161,9 +162,9 @@
         return [h('article', { key: card.key, className: 'di-item' },
           h('div', { className: 'di-row' }, h('strong', null, mission.title),
             h('span', { className: 'dots-hint' }, bot.name),
-            card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t)) : null),
-          h('div', null, dotsForecastText(card, tr, t)),
-          dotsInitiativeDraft(card.draft, mission, tr, t),
+            card.deadlineAt ? h('span', { className: 'dots-hint' }, tr('Due · ', 'Срок · ') + formatDateTime(card.deadlineAt, t, zone)) : null),
+          h('div', null, dotsForecastText(card, tr, t, zone)),
+          dotsInitiativeDraft(card.draft, mission, tr, t, zone),
           h('div', { className: 'di-row' },
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
               props.onOpenAssignment?.(card.missionId);

@@ -161,7 +161,7 @@
                     h('span', { className: 'dots-chat-row-body' },
                       h('span', { className: 'dots-chat-row-top' },
                         h('span', { className: 'dots-chat-row-name' }, b.name),
-                        preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts)) : null),
+                        preview.ts ? h('span', { className: 'dots-chat-row-time' }, formatShortTime(preview.ts, snap.settings?.defaultTimezone)) : null),
                       h('span', { className: 'dots-chat-row-bottom' },
                         h('span', { className: 'dots-chat-row-preview' + (preview.active ? ' is-working' : '') },
                           isPaused ? t('status.paused') : preview.text),

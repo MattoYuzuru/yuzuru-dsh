@@ -137,20 +137,15 @@
       );
     }
 
-    function dayBucketLabel(iso, t) {
-      if (!iso) return t('panel.activityEarlier');
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return t('panel.activityEarlier');
-      const now = new Date();
-      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-      if (sameDay(d, now)) return t('panel.activityToday');
-      const yest = new Date(now.getTime() - 86_400_000);
-      if (sameDay(d, yest)) return t('panel.activityYesterday');
-      try {
-        return d.toLocaleDateString(detectLocaleLang(t), { month: 'short', day: 'numeric' });
-      } catch {
-        return t('panel.activityEarlier');
-      }
+    function dayBucketLabel(iso, t, zone, now = Date.now()) {
+      const key = dotsCivilMinute(iso, zone).slice(0, 10);
+      if (!key) return t('panel.activityEarlier');
+      const today = dotsCivilMinute(now, zone).slice(0, 10);
+      if (key === today) return t('panel.activityToday');
+      // Subtract a calendar day. Subtracting 24h from the current instant
+      // can land on the wrong date during a daylight-saving transition.
+      if (Date.parse(today) - Date.parse(key) === 86_400_000) return t('panel.activityYesterday');
+      return dotsCalendar(zone, detectLocaleLang(t)).shortDay.format(new Date(iso));
     }
 
     function TypingIndicatorBubble({ botName, activity, t }) {
@@ -1240,7 +1235,7 @@
                           }, sug)))
                     : null)
               : timelineItems.map((item) => {
-                  const dayLabel = dayBucketLabel(item.ts, t);
+                  const dayLabel = dayBucketLabel(item.ts, t, snap.settings?.defaultTimezone);
                   const showDay = dayLabel && dayLabel !== lastDayKey;
                   if (showDay) lastDayKey = dayLabel;
 
@@ -1358,7 +1353,7 @@
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
                         m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
                         !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
-                        h('span', null, formatShortTime(m.createdAt))));
+                        h('span', null, formatShortTime(m.createdAt, snap.settings?.defaultTimezone))));
 
                     bodyEl = h('div', {
                       className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
@@ -1376,7 +1371,7 @@
                         h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
                         h('div', { className: 'dots-msg-foot' },
                           h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
-                          h('span', null, formatShortTime(env.createdAt))),
+                          h('span', null, formatShortTime(env.createdAt, snap.settings?.defaultTimezone))),
                         h(DeliveryReactionBar, { envelope: env, store, t })));
                   }
 
@@ -1678,7 +1673,7 @@
 
       const grouped = new Map();
       for (const it of items) {
-        const key = dayBucketLabel(it.ts, t);
+        const key = dayBucketLabel(it.ts, t, snap.settings?.defaultTimezone);
         if (!grouped.has(key)) grouped.set(key, []);
         grouped.get(key).push(it);
       }
@@ -1732,7 +1727,7 @@
           h('div', { className: 'dots-card-head', style: { flexWrap: 'wrap', marginTop: 5 } },
             h('span', { className: 'dots-hint', title: new Date(item.expiresAt).toLocaleString(detectLocaleLang(t)) },
               item.explicit ? tr('Requested', 'По просьбе') : tr('Inferred', 'Из беседы'),
-              tr(' · until ', ' · до '), new Date(item.expiresAt).toLocaleDateString(detectLocaleLang(t))),
+              tr(' · until ', ' · до '), formatDateTime(item.expiresAt, t, store.state?.settings?.defaultTimezone)),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: Boolean(busy),
               'aria-label': tr('Cancel reminder · ', 'Отменить напоминание · ') + item.text,
               onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
@@ -2315,7 +2310,7 @@
             : h('div', { className: 'dots-profile-stack' },
                 h('div', { className: 'dots-profile-block' },
                   h('div', { style: { fontWeight: 600, fontSize: 14 } }, `${formatDurationSec(rec.durationSec ?? 0)} · ${t('panel.callLabel')}`),
-                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt, t)),
+                  h('div', { className: 'dots-hint' }, formatDateTime(rec.startedAt, t, snap.settings?.defaultTimezone)),
                   h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 } },
                     rec.sttModelId ? h(Badge, { tone: 'neutral' }, `STT: ${rec.sttModelId}`) : null,
                     (rec.ttsActualEngineId || rec.ttsEngineId) ? h(Badge, { tone: 'accent' }, `TTS: ${rec.ttsActualEngineId || rec.ttsEngineId}`) : null,

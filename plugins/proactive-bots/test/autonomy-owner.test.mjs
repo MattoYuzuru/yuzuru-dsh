@@ -34,7 +34,7 @@ function mount(store) {
   };
   const load = name => readFileSync(new URL('../client/src/' + name, import.meta.url), 'utf8');
   const helper = load('04-store.js').split('function upsertById')[1].split('class DotsClientStore')[0];
-  const ui = runInNewContext('function upsertById' + helper + load('05x-autonomy-assignments.js') + '\nDotsAssignments', dom);
+  const ui = runInNewContext(load('02-helpers.js') + '\nfunction upsertById' + helper + load('05x-autonomy-assignments.js') + '\nDotsAssignments', dom);
   function visit(node) {
     if (!node?.type) return;
     if (typeof node.type === 'function') {
@@ -126,6 +126,30 @@ test('Today owner screen drives creation, pause, edit, manual step and acceptanc
   assert.ok(render().has('Accepted'));
   assert.equal(store.state.missions[0].status, 'completed');
   assert.equal(render().button('Resume'), undefined);
+});
+
+test('assignment editor, deadline, timed pause and subsequent edit all use the configured timezone', async t => {
+  const { store, render } = await setup(t);
+  store.state.settings = { defaultTimezone: 'Asia/Kathmandu' };
+  const y = new Date().getUTCFullYear() + 2;
+  const fill = (label, value) => render().input(label).props.onChange({ target: { value } });
+  render().button('New assignment').props.onClick();
+  fill('Title', 'Review');
+  fill('Goal and constraints', 'Review the provided schedule');
+  fill('Acceptance criteria · one per line', 'Confirm timing');
+  fill('Start · blank for now', y + '-01-02T00:15');
+  fill('Deadline (optional)', y + '-01-02T12:15');
+  await render().button('Schedule').props.onClick();
+  assert.equal(store.state.missions[0].assignment.startAt, y + '-01-01T18:30:00.000Z');
+  assert.equal(store.state.missions[0].deadlineAt, y + '-01-02T06:30:00.000Z');
+  render().button('Pause…').props.onClick();
+  const pause = render().nodes.find(n => n.props.type === 'datetime-local');
+  pause.props.onChange({ target: { value: y + '-01-02T04:15' } });
+  await render().button('Pause').props.onClick();
+  assert.equal(store.state.missions[0].assignment.pauseUntil, y + '-01-01T22:30:00.000Z');
+  render().button('Edit').props.onClick();
+  assert.equal(render().input('Start · blank for now').props.value, y + '-01-02T00:15');
+  assert.equal(render().input('Deadline (optional)').props.value, y + '-01-02T12:15');
 });
 
 test('one API surface isolates assignments, lookahead and learning, with creation and cancellation through Today', async t => {

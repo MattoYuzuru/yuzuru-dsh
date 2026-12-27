@@ -41,10 +41,23 @@
       return dotsText(t, ...(pairs[outcome] ?? ['Review status', 'Проверить состояние']));
     }
 
-    function dotsLocalDate(iso) {
-      if (!iso) return '';
-      const date = new Date(iso);
-      return new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    // datetime-local carries no offset. Try offsets on both sides of any
+    // transition, then round-trip through the configured zone. Reject a gap
+    // or a repeated minute instead of silently shifting a new deadline.
+    function dotsAssignmentInstant(value, zone, original) {
+      if (!value) return null;
+      if (original && value === dotsCivilMinute(original, zone)) return original;
+      if (!/^(?!0000)\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) return undefined;
+      const wall = Date.parse(value + ':00Z');
+      if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 16) !== value) return undefined;
+      const matches = new Set();
+      for (const probe of [wall - 86400000, wall, wall + 86400000]) {
+        const offset = Date.parse(dotsCivilMinute(probe, zone) + ':00Z') - probe;
+        const candidate = wall - offset;
+        if (dotsCivilMinute(candidate, zone) === value) matches.add(candidate);
+      }
+      if (matches.size === 1) return new Date([...matches][0]).toISOString();
+      return undefined;
     }
 
     function dotsAssignmentButton(label, fn, disabled, style = '') {
@@ -52,14 +65,14 @@
         disabled: Boolean(disabled), onClick: fn }, label);
     }
 
-    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose }) {
+    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const request = useRef(null);
       const [form, set] = useState(() => ({
         botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
         title: original?.title ?? '', objective: original?.objective ?? '',
         criteria: original?.successCriteria?.join('\n') ?? '',
-        start: dotsLocalDate(original?.assignment.startAt), deadline: dotsLocalDate(original?.deadlineAt),
+        start: dotsCivilMinute(original?.assignment.startAt, zone), deadline: dotsCivilMinute(original?.deadlineAt, zone),
         cadence: String(original?.assignment.cadenceMinutes ?? 1440),
         guidance: original?.assignment.guidance ?? '',
       }));
@@ -73,14 +86,17 @@
             ...options.map(([value, name]) => h('option', { key: value, value }, name))));
       const frozen = Boolean(original?.runIds.length);
       const criteria = form.criteria.split('\n').map(s => s.trim()).filter(Boolean);
-      const dateError = [form.start, form.deadline].some(s => s && (!Number.isFinite(Date.parse(s)) || dotsLocalDate(s) !== s))
-        || (form.deadline && Date.parse(form.deadline) <= Math.max(Date.now(), Date.parse(form.start) || 0));
+      const startAt = dotsAssignmentInstant(form.start, zone, original?.assignment.startAt);
+      const deadlineAt = dotsAssignmentInstant(form.deadline, zone, original?.deadlineAt);
+      const invalidTime = startAt === undefined || deadlineAt === undefined;
+      const dateError = invalidTime || (deadlineAt && Date.parse(deadlineAt) <= Math.max(Date.now(), Date.parse(startAt) || 0));
       const criteriaError = criteria.length > 20 || new Set(criteria).size !== criteria.length || criteria.some(s => s.length > 240);
       const valid = !busy && form.botId && form.title.trim() && form.objective.trim() && criteria.length
         && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
       const submit = activate => {
+        if (!valid) return;
         if (!original) {
-          const key = JSON.stringify([form, activate]);
+          const key = JSON.stringify([form, activate, zone]);
           if (request.current?.key !== key) request.current = {
             key, id: globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2).padStart(12, '0'),
           };
@@ -89,10 +105,7 @@
           ...(!original ? { requestKey: request.current.id } : {}),
           botId: form.botId, title: form.title.trim(), objective: form.objective.trim(), successCriteria: criteria,
           cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
-          startAt: form.start && form.start === dotsLocalDate(original?.assignment.startAt) ? original.assignment.startAt
-            : form.start ? new Date(form.start).toISOString() : null,
-          deadlineAt: form.deadline && form.deadline === dotsLocalDate(original?.deadlineAt) ? original.deadlineAt
-            : form.deadline ? new Date(form.deadline).toISOString() : null,
+          startAt, deadlineAt,
         });
       };
       const presets = [[60, tr('Hourly', 'Каждый час')], [360, tr('Every 6 h', 'Каждые 6 ч')],
@@ -112,8 +125,11 @@
         h('div', { className: 'da-fields' },
           field(tr('Start · blank for now', 'Начало · можно сразу'), 'start', { type: 'datetime-local' }),
           field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local' })),
-        dateError ? h('div', { role: 'alert' }, tr('Use valid dates. The deadline must follow the start and be in the future.', 'Проверьте даты. Срок должен быть позже начала и текущего времени.')) : null,
-        h('div', { className: 'dots-hint' }, tr('Local time on this device', 'Местное время устройства') + ' · ' + Intl.DateTimeFormat().resolvedOptions().timeZone),
+        dateError ? h('div', { role: 'alert' }, invalidTime
+          ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
+            'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
+          : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
+        h('div', { className: 'dots-hint' }, tr('Dots time zone', 'Часовой пояс Dots') + ' · ' + zone),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
             className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
@@ -130,7 +146,7 @@
           dotsAssignmentButton(tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')));
     }
 
-    function DotsAssignmentRow({ mission: m, bot, t, open, onToggle, onEdit, save, busy, suspended }) {
+    function DotsAssignmentRow({ mission: m, bot, t, open, onToggle, onEdit, save, busy, suspended, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [action, setAction] = useState('');
       const [until, setUntil] = useState('');
@@ -145,7 +161,10 @@
       const expired = m.deadlineAt && Date.parse(m.deadlineAt) <= Date.now();
       const incomplete = !active && !closed && !reviewing;
       const label = key => dotsAssignmentLabel(key, t);
-      const when = iso => formatDateTime(iso, t);
+      const when = iso => formatDateTime(iso, t, zone);
+      const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, zone) : null;
+      const badPause = action === 'pause' && until && (!pauseUntil || Date.parse(pauseUntil) <= Date.now()
+        || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
       const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
       const btn = (name, fn, disabled, style) => dotsAssignmentButton(name, fn, busy || disabled, style);
       const stateLabel = reviewing ? 'review' : m.status === 'draft' ? 'draft' : m.status === 'paused' && a.lastOutcome === 'revised'
@@ -202,14 +221,15 @@
               action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
                 onChange: ev => setFeedback(ev.target.value) }) : null,
               action === 'pause' ? h('input', { className: 'dots-input', type: 'datetime-local', value: until, onChange: ev => setUntil(ev.target.value) }) : null),
+            action === 'pause' ? h('div', { className: 'dots-hint', role: badPause ? 'alert' : undefined },
+              zone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
+                ' · Выберите однозначное время в будущем до окончания срока.') : null) : null,
             h('div', { className: 'dots-actions' },
               btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : action === 'return'
                 ? tr('Return and pause', 'Вернуть и приостановить') : tr('Pause', 'Приостановить'),
               () => confirm(action, action === 'return' ? { stepIndex: step, guidance: feedback.trim() }
-                : action === 'pause' && until ? { pauseUntil: new Date(until).toISOString() } : {}),
-              (action === 'return' && !feedback.trim()) || (action === 'pause' && until && (
-                !Number.isFinite(Date.parse(until)) || Date.parse(until) <= Date.now()
-                || (m.deadlineAt && Date.parse(until) >= Date.parse(m.deadlineAt)) || dotsLocalDate(until) !== until)),
+                : action === 'pause' && pauseUntil ? { pauseUntil } : {}),
+              (action === 'return' && !feedback.trim()) || badPause,
               action === 'cancel' ? 'dots-btn-danger' : 'dots-btn-primary'),
               btn(tr('Back', 'Назад'), () => setAction('')))) : null,
           !closed && !action ? h('div', { className: 'dots-actions' },
@@ -230,6 +250,7 @@
     }
 
     function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, createRequest = 0 }) {
+      const { zone } = dotsCalendar(snap.settings?.defaultTimezone);
       const tr = (en, ru) => dotsText(t, en, ru);
       const [editor, setEditor] = useState(null);
       const [selected, setSelected] = useState(focusMissionId);
@@ -294,11 +315,11 @@
         !editor && !open.length && bots.length ? h('span', { className: 'dots-hint' }, tr(
           'Give a Dot a goal and criteria. It can work in stages and keep the results here between restarts.',
           'Укажите цель и критерии. Бот будет работать поэтапно, результаты сохранятся здесь даже после перезапуска.')) : null,
-        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId,
+        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId, zone,
           original: editor.id ? editor : null, save, busy, onClose: () => { setEditor(null); setError(''); } }) : null,
         error ? h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error) : null,
         ...[...open, ...(archive ? previous : [])].map(m => h(DotsAssignmentRow, {
-          key: m.id, mission: m, bot: bots.find(b => b.id === m.botId), t, open: selected === m.id,
+          key: m.id, mission: m, bot: bots.find(b => b.id === m.botId), t, zone, open: selected === m.id,
           onToggle: () => setSelected(selected === m.id ? null : m.id),
           onEdit: () => { setError(''); setEditor(m); }, save, busy: busy || Boolean(editor),
           suspended: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes?.(m.botId),

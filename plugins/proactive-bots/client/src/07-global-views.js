@@ -79,7 +79,7 @@
                       h(Badge, { tone }, dotsValueLabel(t, 'initiative', env.level || 'I2')),
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
                       h('span', null, env.title)),
-                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt, t))),
+                    h('span', { className: 'dots-hint' }, formatDateTime(env.createdAt, t, snap.settings?.defaultTimezone))),
                   h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: env.botId }),
                   h(DeliveryReactionBar, { envelope: env, store, t }));
               })),
@@ -154,7 +154,7 @@
                       ap.stepUpRequired ? h(Badge, { tone: 'error' }, h(SmallIcon, { kind: 'lock', size: 11 }), t('approvals.stepUp')) : null,
                       bot ? h(Badge, { tone: 'neutral' }, bot.name) : null,
                       h('strong', null, dotsDecisionTitle(ap, t))),
-                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t))),
+                    h('span', { className: 'dots-hint' }, formatDateTime(ap.createdAt, t, snap.settings?.defaultTimezone))),
                   ap.reason ? h('div', { className: 'dots-hint' }, ap.reason) : null,
                   ap.preview ? h('pre', { className: 'dots-pre' }, ap.preview) : null,
                   ap.applicationStatus === 'apply_failed' && h('div', { className: 'dots-banner dots-banner-error' },
@@ -510,7 +510,7 @@
               h('div', { className: 'dots-card-head' },
                 h('h3', { className: 'dots-card-title' }, t('cloud.syncSchedule')),
                 h(Badge, { tone: 'accent' }, t('cloud.scheduleBadge'))),
-              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt, t) : t('cloud.never')}`),
+              h('div', { className: 'dots-hint' }, `${t('cloud.lastSync')}: ${cloud.lastSyncAt ? formatDateTime(cloud.lastSyncAt, t, snap.settings?.defaultTimezone) : t('cloud.never')}`),
               h('div', { className: 'dots-hint' }, `${t('cloud.outboxPending')}: ${cloud.outboxCount ?? 0}`))),
 
           h('section', { className: 'dots-card' },
@@ -609,7 +609,7 @@
                         ev.tainted ? h(Badge, { tone: 'error' }, t('memory.tainted')) : null,
                         h('strong', { title: ev.actionType, style: { fontSize: 12 } }, dotsValueLabel(t, 'audit.action', ev.actionType))),
                       h('span', { className: 'dots-hint' },
-                        `${formatDateTime(ev.timestamp, t)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
+                        `${formatDateTime(ev.timestamp, t, snap.settings?.defaultTimezone)}${ev.costUsd ? ` · ${formatUsd(ev.costUsd)}` : ''}${ev.hash ? ` · ${ev.hash.slice(0, 10)}` : ''}`)),
                     h('div', { className: 'dots-hint' }, ev.redactedSummary));
                 }))),
       );

@@ -13,21 +13,11 @@
     function dotsTodayData(snap, t, now) {
       const lang = detectLocaleLang(t);
       const say = (a, b) => dotsText(t, a, b);
-      let zone = snap.settings?.defaultTimezone;
-      let day;
-      try {
-        day = new Intl.DateTimeFormat(lang, { timeZone: zone });
-      } catch {
-        day = new Intl.DateTimeFormat(lang);
-      }
-      zone = day.resolvedOptions().timeZone;
+      const { zone, day, clock } = dotsCalendar(snap.settings?.defaultTimezone, lang);
       const date = day.format(now);
       const title = new Intl.DateTimeFormat(lang, {
         weekday: 'long', month: 'long', day: 'numeric', timeZone: zone,
       }).format(now);
-      const clock = new Intl.DateTimeFormat(lang, {
-        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone,
-      });
       const time = stamp => {
         const ms = Date.parse(stamp);
         if (!Number.isFinite(ms)) return '';

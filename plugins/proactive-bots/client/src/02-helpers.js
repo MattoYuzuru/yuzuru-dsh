@@ -71,30 +71,54 @@
       return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
 
-    function formatShortTime(iso) {
-      if (!iso) return '—';
-      const ms = Date.parse(iso);
-      if (!Number.isFinite(ms)) return String(iso);
-      try {
-        const d = new Date(ms);
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      } catch {
-        return String(iso).slice(11, 16);
+    // Chat renders many rows on each stream update. Reuse formatters for
+    // one configured zone at a time, without changing the device time zone.
+    let dotsClockZone;
+    const dotsCalendarByLanguage = new Map();
+    function dotsCalendar(zone, lang = 'en') {
+      if (zone !== dotsClockZone) {
+        dotsClockZone = zone;
+        dotsCalendarByLanguage.clear();
       }
+      if (dotsCalendarByLanguage.has(lang)) return dotsCalendarByLanguage.get(lang);
+      let day;
+      try { day = new Intl.DateTimeFormat(lang, { timeZone: zone || 'UTC' }); }
+      catch { day = new Intl.DateTimeFormat(lang, { timeZone: 'UTC' }); }
+      const timeZone = day.resolvedOptions().timeZone;
+      const date = { day: 'numeric', month: 'short' };
+      const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+      const result = {
+        zone: timeZone, day,
+        shortDay: new Intl.DateTimeFormat(lang, { timeZone, ...date }),
+        clock: new Intl.DateTimeFormat(lang, { timeZone, ...time }),
+        timestamp: new Intl.DateTimeFormat(lang, { timeZone, ...date, ...time }),
+        civil: new Intl.DateTimeFormat('en-GB', { timeZone, ...time, year: 'numeric', month: '2-digit', day: '2-digit' }),
+      };
+      dotsCalendarByLanguage.set(lang, result);
+      return result;
     }
 
-    function formatDateTime(iso, t) {
+    function dotsCivilMinute(instant, zone) {
+      if (instant == null || instant === '') return '';
+      const ms = typeof instant === 'number' ? instant : Date.parse(instant);
+      if (!Number.isFinite(ms)) return '';
+      const values = {};
+      for (const { type, value } of dotsCalendar(zone).civil.formatToParts(ms)) values[type] = value;
+      return values.year.padStart(4, '0') + '-' + values.month + '-' + values.day + 'T' + values.hour + ':' + values.minute;
+    }
+
+    function formatShortTime(iso, zone) {
       if (!iso) return '—';
       const ms = Date.parse(iso);
       if (!Number.isFinite(ms)) return String(iso);
-      try {
-        const d = new Date(ms);
-        return d.toLocaleString(detectLocaleLang(t), {
-          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
-        });
-      } catch {
-        return String(iso).slice(0, 16).replace('T', ' ');
-      }
+      return dotsCalendar(zone).clock.format(ms);
+    }
+
+    function formatDateTime(iso, t, zone) {
+      if (!iso) return '—';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return String(iso);
+      return dotsCalendar(zone, detectLocaleLang(t)).timestamp.format(ms);
     }
 
     function detectLocaleLang(t) {
