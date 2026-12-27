@@ -1,5 +1,43 @@
 import assert from 'node:assert/strict';
 
+async function exerciseStarters({ find, d, w }, until, lang) {
+  const input = await until(() => find('.dots-composer-input'), 'first chat input');
+  const row = () => find('.dots-chat-starters[role=group][aria-label]');
+  const edit = text => {
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(input, text);
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  };
+  const labels = lang === 'ru' ? ['План на день', 'Объяснить тему', 'Ещё примеры']
+    : ['Plan my day', 'Explain a topic', 'More examples'];
+  const stale = (await until(row, 'first chat actions')).querySelector('button');
+  edit('My own question');
+  stale.click();
+  await until(() => !row(), 'suggestions hidden for an existing draft');
+  assert.equal(input.value, 'My own question');
+  edit('');
+  const topics = lang === 'ru' ? [/день/, /небо/] : [/day/, /sky/];
+  for (const [i, topic] of topics.entries()) {
+    const buttons = [...(await until(row, 'suggested questions')).querySelectorAll('button[type=button]')];
+    assert.deepEqual(buttons.map(b => b.textContent), labels);
+    assert.equal(input.value, '');
+    buttons[i].focus();
+    buttons[i].click();
+    buttons[1 - i].click(); // Two clicks before React commits must still yield one draft.
+    await until(() => !row(), 'suggestions hidden while editing');
+    assert.equal(d.activeElement, input);
+    assert.equal(input.value, buttons[i].title);
+    assert.match(input.value, topic);
+    assert.ok(!input.value.startsWith('/'));
+    edit('My own question');
+    await until(() => find('.dots-send-dsh:enabled'), 'editable draft');
+    assert.equal(input.value, 'My own question');
+    assert.ok(!row());
+    edit('');
+  }
+  await until(row, 'suggestions after clearing the draft');
+  assert.ok(!find('[data-message-role=user]'));
+}
+
 export async function exerciseOnboardingGuide({ mount, until, countProviderCalls, requests, runtime, stats, lang }) {
   const page = mount('?compact=320&lang=' + lang);
   const { find, d, w } = page;
@@ -37,13 +75,14 @@ export async function exerciseOnboardingGuide({ mount, until, countProviderCalls
       await until(() => find('.dots-rhythm-chip[aria-pressed=true]'), 'opt in to morning brief');
     }
     (await until(() => find('.dots-onboard-cta:enabled'), 'ready to create')).click();
-    const button = await until(() => find('[data-message-role=assistant] .dots-open-try'), 'onboarding welcome');
+    await until(() => find('[data-message-role=assistant] .dots-open-try'), 'onboarding welcome');
+    await exerciseStarters(page, until, lang);
     const bots = await runtime.repository.listBots();
     assert.equal(bots.length, 1);
     const triggers = await runtime.repository.getTriggers(bots[0].id);
     assert.equal(triggers.length, lang === 'en' ? 1 : 0);
     if (triggers.length) assert.equal(triggers[0].cron.expression, '0 9 * * *');
-    button.click();
+    find('[data-message-role=assistant] .dots-open-try').click();
     await until(() => find('.dots-try-command'), 'guide from the welcome message');
     assert.equal(d.activeElement, find('.dots-try-toggle'));
     const seats = [...d.querySelectorAll('.dots-try-command')].find(b => b.title === (lang === 'ru' ? '/места' : '/seats'));
@@ -109,12 +148,15 @@ export async function exerciseGuide({ mount, until, countProviderCalls, requests
     const available = () => until(() => find('.dots-try-command'), 'example cards');
     try {
       if (!enter) {
+        await exerciseStarters(page, until, lang);
         await click('.dots-chat-hero-empty .dots-open-try');
         await available();
         assert.match(d.activeElement.textContent, ru ? /Что попробовать/ : /What to try/);
         assert.equal(d.activeElement.getAttribute('aria-expanded'), 'true');
         continue;
       }
+      await until(() => find('[data-message-role=user]'), 'existing chat');
+      assert.equal(find('.dots-chat-starters'), null);
       await click('.dots-today-link');
       const toggle = await until(() => find('.dots-try-toggle'), 'collapsed guide on Today');
       assert.equal(toggle.getAttribute('aria-expanded'), 'false');

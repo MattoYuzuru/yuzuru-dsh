@@ -3479,6 +3479,11 @@
   transition: background-color 120ms, border-color 120ms;
 }
 .dots-suggestion-chip:hover { background: var(--dsw-alias-bg-base); border-color: var(--dsw-alias-border-l2); }
+.dots-chat-starters { margin-top: 6px; max-width: 100%; }
+.dots-chat-hero-empty .dots-chat-starters { justify-content: center; }
+.dots-chat-starters .dots-suggestion-chip {
+  max-width: 100%; padding-inline: 9px; white-space: normal; overflow-wrap: anywhere;
+}
 .dots-msg-bubble.is-bot:not(.is-proactive) {
   padding: 6px 2px; border-color: transparent; background: transparent;
 }

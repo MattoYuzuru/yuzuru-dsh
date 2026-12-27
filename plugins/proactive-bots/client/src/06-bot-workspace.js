@@ -580,6 +580,25 @@
       } : null;
     }
 
+    function DotsChatStarters({ t, onDraft, guide }) {
+      const suggest = (label, text) => h('button', {
+        type: 'button', className: 'dots-suggestion-chip', title: text,
+        'aria-description': dotsText(t, 'Insert an editable draft', 'Вставить черновик, который можно изменить'),
+        onClick: () => onDraft(text),
+      }, label);
+      return h('div', {
+        className: 'dots-suggestion-row dots-chat-starters', role: 'group',
+        'aria-label': dotsText(t, 'Start a conversation', 'С чего начать разговор'),
+      },
+        suggest(dotsText(t, 'Plan my day', 'План на день'), dotsText(t,
+          'Help me plan my day. First ask what I need to get done and how much time I have.',
+          'Помоги спланировать день. Сначала спроси, что мне нужно успеть и сколько у меня времени.')),
+        suggest(dotsText(t, 'Explain a topic', 'Объяснить тему'), dotsText(t,
+          'Why is the sky blue during the day and red at sunset? Explain it in simple terms.',
+          'Почему днём небо голубое, а на закате красное? Объясни простыми словами.')),
+        guide);
+    }
+
     function BotChatCanvas({ bot, store, snap, t, alert = null }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
@@ -632,7 +651,8 @@
             type: 'button', className: className + ' dots-open-try',
             onClick: () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); },
           }, className === 'dots-menu-item' && h(SmallIcon, { kind: 'compass', size: 14 }),
-            dotsText(t, 'What to try in 0.4', 'Что попробовать в 0.4'))
+            className === 'dots-menu-item' ? dotsText(t, 'What to try in 0.4', 'Что попробовать в 0.4')
+              : dotsText(t, 'More examples', 'Ещё примеры'))
         : null;
 
       // Restore before the first paint. A passive effect could clear a menu
@@ -1287,6 +1307,22 @@
         dictState.phase === 'idle' && promptText === '/' && typeof dotsSurfaceExamples === 'function';
       const canSend = !examplesOpen && !missingQuestion && Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
 
+      const canStart = !promptText && !stagedAttachments.length && !replyTarget && !isRunning && !activity && !isPaused &&
+        !assignments && !snap.call?.active && guideAvailable && snap.settings?.dotsEnabled !== false;
+      const insertExample = example => {
+        const live = dotsTryChat(store.state);
+        if (store.state.activeView !== 'bot' || live.bot?.id !== bot.id || activeBotIdRef.current !== bot.id ||
+            live.blocked || store.state.call?.active || dictSession.current || promptTextRef.current || inputRef.current?.value) return;
+        setPromptText(previous => previous || example);
+        inputRef.current?.focus();
+      };
+      // Onboarding saves one real message. Only that greeting counts as an empty conversation.
+      const firstMessage = timelineItems.length === 1 && timelineItems[0].kind === 'chat' ? timelineItems[0].data : null;
+      const welcomeOnly = firstMessage?.role === 'assistant' && firstMessage.metadata?.kind === 'onboarding_welcome'
+        && firstMessage.metadata.onboarding === true;
+      const starters = isPrime && canStart && chatHistoryLoaded && (!timelineItems.length || welcomeOnly)
+        ? h(DotsChatStarters, { t, onDraft: insertExample, guide: tryGuide('dots-suggestion-chip') }) : null;
+
       // Composer input, dictation and worker heartbeats don't change the transcript.
       // Keep mounted controls and their drafts live while reusing unchanged elements.
       const zone = snap.settings?.defaultTimezone;
@@ -1413,8 +1449,7 @@
               surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
                 surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
               }) : null,
-              isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
-                ? tryGuide('dots-suggestion-chip') : null,
+              starters,
               history ? h(DotsHistoryRead, {
                 key: bot.id + ':' + m.id, message: m, summary: history, store, t,
                 reader: historyReader, messagesById, zone, onJump: id => jumpToMessage(id, undefined, true),
@@ -1454,7 +1489,7 @@
             bodyEl);
         });
       }, [timelineItems, submittedSurfaces, bot.id, displayName, pinnedMessageId, highlightedMsgId,
-        isPrime, guideAvailable, store, t, zone, todayKey, commitment.source]);
+        starters, store, t, zone, todayKey, commitment.source]);
 
       return h('div', {
         ref: canvasRef,
@@ -1678,25 +1713,9 @@
                   h('div', { className: 'dots-chat-hero-name' }, displayName),
                   h('div', { className: 'dots-chat-intro' },
                     h(SettingsMarkdown, { text: dotsEmptyChatDescription(bot, manifest, snap.templates, t), t })),
-                  isPrime
-                    ? h('div', { className: 'dots-suggestion-row', style: { justifyContent: 'center', marginTop: 8 } },
-                        tryGuide('dots-suggestion-chip'),
-                        ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2')].map((sug, i) =>
-                          h('button', {
-                            key: i,
-                            type: 'button',
-                            className: 'dots-suggestion-chip',
-                            onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); inputRef.current?.focus?.(); },
-                          }, sug)))
-                    : !promptText && !stagedAttachments.length && !replyTarget && !isRunning && !isPaused &&
-                        !assignments && guideAvailable && snap.settings?.dotsEnabled !== false &&
-                        h(DotsPresetStarter, { manifest, soul: detail?.soul, templates: snap.templates, t, onDraft: example => {
-                          const live = dotsTryChat(store.state);
-                          if (live.bot?.id !== bot.id || live.blocked || activeBotIdRef.current !== bot.id ||
-                              promptTextRef.current || inputRef.current?.value) return;
-                          setPromptText(example);
-                          inputRef.current?.focus();
-                        } }))
+                  isPrime ? starters : canStart && h(DotsPresetStarter, {
+                    manifest, soul: detail?.soul, templates: snap.templates, t, onDraft: insertExample,
+                  }))
               : renderedHistory)),
 
         selectionReply
