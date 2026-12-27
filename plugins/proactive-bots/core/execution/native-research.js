@@ -8,6 +8,7 @@ import { PolicyDeniedError } from '../shared/errors.js';
 export function isPublicLookup(text) {
   if (typeof text !== 'string' || text.length > 720) return false;
   const input = text.normalize('NFKC').trim()
+    .replace(/^(?:без памяти|without memory)[.,!:]?\s+/iu, '')
     .replace(/(?<!\p{L})не\s+меняй\s+(?:никаких\s+)?файл(?:ов|ы)\s*(?=[.!?]|$)/giu, ' ');
   if (!/^(?:(?:пожалуйста|please)[ ,]+)?(?:найди|поищи|сверь|проверь|загугли|открой|прочитай|узнай|посмотри|сравни|search|open|read|fetch|verify|look up|check|compare|find)(?!\p{L})/iu.test(input)) return false;
   if (!/(?:https?:\/\/|официальн|в\s+интернете|на\s+сайте|в\s+сети|web_(?:search|fetch)|\b(?:official|online|the web)\b)/iu.test(input)) return false;

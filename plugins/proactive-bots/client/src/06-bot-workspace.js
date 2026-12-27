@@ -1146,8 +1146,8 @@
             'Допишите вопрос о прошлом обсуждении. Подходящие фрагменты могут попасть к выбранной модели.') },
         { title: dotsText(t, 'Without memory', 'Без памяти'),
           code: dotsText(t, 'Without memory. ', 'Без памяти. '),
-          hint: dotsText(t, 'Skip memory for this turn. Your message stays in the chat and goes to the selected model.',
-            'Этот вопрос не использует и не пополняет память. Сообщение останется в чате и уйдёт выбранной модели.') },
+          hint: dotsText(t, 'No chat history or private tools for this turn. The message stays in chat and goes to the model. You can still ask to search public websites.',
+            'Без истории чата и личных инструментов. Вопрос останется в чате и уйдёт модели, в память не попадёт. Можно попросить поиск в открытом интернете.') },
       ];
       const memoryStart = memoryStarts.find(item => promptText.startsWith(item.code.trimEnd()));
       const missingQuestion = memoryStart && promptText.trim() === memoryStart.code.trimEnd() && !stagedAttachments.length;
