@@ -1,5 +1,6 @@
 /** Portable presets. Examples are optional chat drafts and never part of a bot's instructions. */
 import { NotFoundError, ValidationError } from '../shared/errors.js';
+import { PRESET_REPLIES } from './preset-language.js';
 import { createBotId, createTriggerId } from '../shared/ids.js';
 import { assignmentText } from '../autonomy/assignment-state.js';
 import { validateBotManifest, validateBotSoul, validateTriggerSpec } from './schemas.js';
@@ -243,13 +244,7 @@ function instructionParts(soul, ru) {
       steps: 'Give numbered, practical steps with a check for each result.',
       table: 'Use a compact comparison table where useful. Mark missing values explicitly.',
     },
-    replies: ru ? {
-      en: 'Отвечай на английском, если пользователь не попросил иначе.',
-      ru: 'Отвечай на русском, если пользователь не попросил иначе.',
-    } : {
-      en: 'Use English unless requested otherwise.',
-      ru: 'Use Russian unless requested otherwise.',
-    },
+    replies: PRESET_REPLIES[ru ? 'ru' : 'en'],
     brief: ru ? '## Что важно учитывать\n' : '## Owner preferences\n',
   };
 }

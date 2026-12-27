@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { instantiateTemplate } from '../core/domain/templates.js';
+import { instantiateTemplate, listBotTemplates } from '../core/domain/templates.js';
+import { PRESET_REPLIES, presetLanguage } from '../core/domain/preset-language.js';
 import { createProactiveBotsRuntime } from '../index.js';
 
 async function fixture(t) {
@@ -39,6 +40,7 @@ test('a saved profile reaches short answers and isolated arithmetic, once, witho
   assert.equal(chat.chatMessage.text, 'reply-sample');
   const first = calls[0];
   assert.ok(first.system.includes(soul.rawMarkdown));
+  assert.match(first.system, /explicitly selected Russian/);
   assert.equal(first.system.split('JUNIPER8').length, 2);
   assert.match(first.system, /Start your output with EXACTLY ONE JSON line/);
   assert.doesNotMatch(JSON.stringify(first.messages), /JUNIPER8/);
@@ -47,6 +49,7 @@ test('a saved profile reaches short answers and isolated arithmetic, once, witho
   assert.equal(calls.length, 2);
   const second = calls[1];
   assert.ok(second.system.includes(soul.rawMarkdown));
+  assert.match(second.system, /explicitly selected Russian/);
   assert.ok(second.system.indexOf('JUNIPER8') < second.system.indexOf('final number only'));
   assert.doesNotMatch(JSON.stringify(second.messages), /JUNIPER8|Hello|reply-sample|recalled_memory|conversation_history/);
   assert.equal(second.tools, undefined);
@@ -60,7 +63,7 @@ test('same helper, same prefix across questions. Edits replace it on the next tu
   const next = await repository.saveSoul({ ...soul, rawMarkdown: 'Short voice. Use JUNIPER9.' });
   assert.equal(next.version, 2);
   await ask(sum);
-  assert.doesNotMatch(calls.at(-1).system, /JUNIPER8/);
+  assert.doesNotMatch(calls.at(-1).system, /JUNIPER8|explicitly selected Russian/);
   assert.match(calls.at(-1).system, /JUNIPER9/);
   await ask('Hi');
   assert.match(calls.at(-1).system, /JUNIPER9/);
@@ -88,4 +91,35 @@ test('the first quick call uses current redacted text, never another profile', a
   await ask('Привет');
   assert.match(calls.at(-1).system, /JUNIPER9/);
   assert.doesNotMatch(JSON.stringify(calls), /FIXTURE_ONLY/);
+});
+
+test('the language selection follows edits and is independent of the interface locale', () => {
+  for (const { id } of listBotTemplates()) {
+    for (const language of ['ru', 'en']) for (const instructionLanguage of ['ru', 'en']) {
+      const opposite = language === 'ru' ? 'en' : 'ru';
+      const other = PRESET_REPLIES[instructionLanguage][opposite];
+      const saved = PRESET_REPLIES[instructionLanguage][language];
+      const { soul } = instantiateTemplate(id, { language, instructionLanguage, brief: other });
+      const md = soul.rawMarkdown;
+      assert.equal(presetLanguage(md), language);
+      assert.equal(presetLanguage(md.replace(saved, '')), '');
+      assert.equal(presetLanguage(md.replace(saved, other)), opposite);
+      for (const text of ['> ' + saved, '    ' + saved, '~~~\n' + saved + '\n~~~']) {
+        assert.equal(presetLanguage(md.replace(saved, text)), '');
+      }
+      assert.equal(presetLanguage(md.replace(saved, saved + '\n' + other)), '');
+    }
+  }
+});
+
+test('the regular response path sees the same explicit setting, while a strict JSON contract takes priority', async t => {
+  const { runtime, bot, calls } = await fixture(t);
+  const ask = promptOverride => runtime.botRunner.executeTick({
+    bot: { ...bot, chatConfig: { twoBeat: false } }, promptOverride,
+    triggerKind: 'user_chat', directUserRequest: true, trustedUserText: true,
+  });
+  await ask('Explain the current plan in five steps.');
+  assert.match(calls.at(-1).system, /explicitly selected Russian/);
+  await ask('Return only JSON.');
+  assert.doesNotMatch(calls.at(-1).system, /explicitly selected Russian/);
 });

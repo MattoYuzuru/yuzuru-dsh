@@ -1,3 +1,5 @@
+import { presetReplyRule } from '../domain/preset-language.js';
+
 // Use a single reasoned pass for short, self-contained numerical questions.
 // Deliberately leave follow-ups, mixed tasks, web requests, decisions and
 // quoted material on the normal path with their original context and tools.
@@ -17,9 +19,9 @@ export function quantityQuestion(prompt, { replyProfile = '' } = {}) {
   const unitCount = prompt.match(unit)?.length ?? 0;
   if (!quantities.test(prompt) || (unitCount < 2 && (count < 2 || !quantitiesPresent.test(prompt)))) return '';
   const instruction = [
-    replyProfile && replyProfile + '\n',
+    replyProfile,
     schema,
-    replyProfile ? 'Use the preferred language and format unless explicitly overridden by the user or required below.'
+    replyProfile ? presetReplyRule(replyProfile) || 'Use the preferred language and format unless explicitly overridden by the user or required below.'
       : 'Use the language and format of the user.',
     'Do not invent missing inputs. No tools or actions.',
   ].filter(Boolean).join(' ');
