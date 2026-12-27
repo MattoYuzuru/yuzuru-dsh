@@ -1,6 +1,7 @@
 import { computeStateHash } from '../shared/hash.js';
 import { createMissionId, createRunId } from '../shared/ids.js';
 import { ConflictError, DisposedError, NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
+import { assignmentRequestBytes } from '../execution/assignment-context.js';
 import { requiresLiveSearch } from '../execution/chat-intent.js';
 import { assignmentExcerpt, checkChatAssignment, checkChatText } from './chat-assignment.js';
 import {
@@ -212,10 +213,12 @@ export function createAssignments(services, overrides = {}) {
       live(epoch);
       if (liveBot && !expired(m, clock()) && !controller.signal.aborted) {
         const criterion = m.successCriteria[m.currentStepIndex];
+        const ownerRequest = [m.objective, criterion, m.assignment.guidance].join('\n');
+        const requiresWeb = requiresLiveSearch(ownerRequest);
         result = await botRunner.executeTick({
           bot: liveBot, runId, missionId: m.id, triggerKind: 'prospective', signal: controller.signal,
-          assignmentStep: { requiresWeb: requiresLiveSearch([m.objective, criterion, m.assignment.guidance].join('\n')) },
-          promptOverride: checkpointPrompt(m),
+          assignmentStep: { requiresWeb, ownerRequest },
+          promptOverride: checkpointPrompt(m, assignmentRequestBytes(liveBot, services.modelRouter, requiresWeb)),
         }).catch(() => null);
       }
       live(epoch);

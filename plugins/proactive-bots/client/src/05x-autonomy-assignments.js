@@ -47,6 +47,8 @@
         stalled: ['No change after three attempts', 'Три попытки без изменений'], failed: ['Step failed. Check tools and model access.', 'Шаг не выполнен. Проверьте доступ к модели и инструментам.'],
         accepted: ['Accepted', 'Принято'], cancelled: ['Cancelled', 'Отменено'],
         budget: ['Check model availability and budget', 'Проверьте доступность модели и бюджет'],
+        context_limit: ['The brief and evidence need a larger model context. Change the model before resuming.',
+          'Задача и результаты шагов не помещаются в контекст модели. Выберите модель с большим окном и продолжите.'],
         denied: ['Blocked by policy', 'Действие запрещено правилами'], approval: ['Approval required', 'Нужно подтверждение'],
         deferred: ['Deferred by limits or pause', 'Отложено из-за лимитов или паузы'],
         invalid: ['No usable evidence. Clarify the task and retry.', 'Нет пригодного отчёта. Уточните задачу и повторите шаг.'],

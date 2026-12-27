@@ -431,3 +431,41 @@ test('365 daily checkpoints carry the recurrence through history truncation and 
   assert.equal((await f.control(done, 'accept')).status, 'completed');
   assert.equal((await f.repository.listDeliveries()).length, 0);
 });
+
+test('assignment references stay in their own brief, confer no permission and cannot turn the next task into research', async t => {
+  const link = 'https://example.org/press/report';
+  const f = await fixture(t, { worker: () => ({ ...sample, refs: [link] }) });
+  const decisions = [];
+  const original = f.services.modelRouter.resolveRoute.bind(f.services.modelRouter);
+  f.services.modelRouter.resolveRoute = args => { decisions.push(args); return original(args); };
+  const m = await f.run(await f.post(spec));
+  f.advance(60);
+  assert.equal((await f.run(m)).assignment.lastOutcome, 'review');
+  assert.ok(f.calls[1].prompt.includes(link));
+  assert.equal(f.calls[1].readOnly, true);
+  assert.equal(f.calls[1].onToolCall('bot_trigger_now', {}).abort, true);
+  assert.equal(f.calls[1].onToolCall('bot_browser', { action: 'read', url: link }).abort, true);
+  assert.equal(decisions[1].requiresTools, false);
+  assert.equal(decisions[1].taskDomain, 'hybrid');
+  assert.ok(!decisions[1].prompt.includes(link));
+  const other = await f.run(await f.post({ ...spec, title: 'Another brief', objective: 'Separate calculation' }));
+  assert.notEqual(other.id, m.id);
+  assert.ok(!f.calls[2].prompt.includes(link));
+  assert.equal((await f.repository.listChatMessages(spec.botId)).length, 0);
+});
+
+test('when mandatory research was skipped the unverified report is rejected but the model cost is retained', async t => {
+  const f = await fixture(t);
+  f.services.botRunner.workerInvoker = async () => ({
+    bodyMarkdown: JSON.stringify(sample), tokensIn: 100, tokensOut: 25, costUsd: 0.016,
+  });
+  const m = await f.run(await f.post({ ...spec, objective: 'Search the web for paper prices' }));
+  assert.equal(m.steps[0].status, 'pending');
+  assert.equal(m.assignment.lastOutcome, 'failed');
+  assert.equal(m.totalUsdSpent, 0.016);
+  const run = await f.repository.getRun(m.runIds[0]);
+  assert.equal(run.error, 'search_skipped');
+  assert.equal(run.metrics.totalTokensIn, 100);
+  assert.equal(run.metrics.totalTokensOut, 25);
+  assert.equal(run.metrics.totalUsd, m.totalUsdSpent);
+});
