@@ -41,6 +41,8 @@ import { TtsRouter } from './tts/tts-router.js';
 import { getTtsEngineMeta } from './tts/tts-catalog.js';
 import { answerWindow, stopWindow, windowControl } from './window-session.js';
 import { noteFromTranscript, parseCallCommand } from './call-commands.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
+import { reviewControl, reviewLines, reviewRestriction } from './call-review.js';
 import { handoffText, matchesPlayback, voiceChatContext } from './call-continuity.js';
 import { readActiveSttInfo } from '../prime/self-runtime.js';
 
@@ -572,7 +574,8 @@ export class CallSessionManager {
     const now = this.clock();
     const callId = createPrefixedId('call', { nowMs: now.getTime() });
     const settings = await this.repository?.getSettings?.().catch(() => null);
-    const bot = (await this.repository?.getBot?.(botId).catch(() => null)) ?? {
+    const storedBot = await this.repository?.getBot?.(botId).catch(() => null);
+    const bot = storedBot ?? {
       id: botId,
       name: botId === 'bot_prime' ? 'Prime' : botId,
     };
@@ -650,6 +653,8 @@ export class CallSessionManager {
     if (this._disposed) throw new ValidationError('CallSessionManager has been disposed');
     const session = {
       chatMode: false,
+      storedBot: Boolean(storedBot),
+      reviewMarks: new Map(),
       handoffCursor: 0,
       handoffQueue: Promise.resolve(),
       playbackAbort: new AbortController(),
@@ -897,7 +902,7 @@ export class CallSessionManager {
         ...(measureOutput ? { measureOutput: true } : {}),
         // All TTS is live only. Only a continuous window requires an active
         // capture lease on the client to play an incoming audio packet.
-        ...(session.visualTurn === turnId && !session.reviewedTurn ? { visual:true } : {}),
+        ...(session.visualTurn === turnId && !session.ephemeralReply ? { visual:true } : {}),
         ...(session.ttsRouter.localOnly ? { localOnly: true } : {}),
         ...(session.turnStartMs != null && session.activeTurnId === turnId && !session.audioStarted
           ? { ttfaMs: Math.max(0, this.clock().getTime() - session.turnStartMs) } : {}),
@@ -1273,7 +1278,8 @@ export class CallSessionManager {
     recognizing = false;
     sample?.recognized(sttMeta.modelId);
     const scrubbedTranscript = this.redactor?.scrubString?.(transcript) ?? transcript;
-    if (inputWindow && transcript !== scrubbedTranscript) {
+    const redacted = transcript !== scrubbedTranscript;
+    if (inputWindow && redacted) {
       inputWindow.close('private');
       return { callId, turnId:effectiveTurnId, isPartial:Boolean(isPartial), text:'', filtered:true };
     }
@@ -1317,13 +1323,14 @@ export class CallSessionManager {
     }
 
     if (inputWindow !== session.liveWindow) return { callId, turnId:effectiveTurnId, ignored:true, reason:'window_changed' };
+    const privateSpeech = shouldSkipMemory(transcript);
     // 2. Rolling partial path: publish transcript + Speculative Pre-Warm (zero LLM call!)
     if (isPartial) {
       if (!this._isCallActive(session) || session.finalizedTurns.has(effectiveTurnId)) {
         return { callId, turnId: effectiveTurnId, seq, isPartial: true, ignored: true, reason: !this._isCallActive(session) ? 'call_ended' : 'turn_already_finalized' };
       }
       this._emit('call.transcript.partial', {
-        callId, ...(inputWindow ? { visual:true } : {}),
+        callId, ...(inputWindow || privateSpeech ? { visual:true } : {}),
         turnId: effectiveTurnId,
         seq,
         text: transcript,
@@ -1331,7 +1338,7 @@ export class CallSessionManager {
         latencyMs: sttMeta.latencyMs,
       });
 
-      if (inputWindow) return { callId, turnId:effectiveTurnId, isPartial:true, seq, text:transcript, prewarmTriggered:false };
+      if (inputWindow || privateSpeech) return { callId, turnId:effectiveTurnId, isPartial:true, seq, text:transcript, prewarmTriggered:false };
       const prewarmRes = await this.prewarmer.onPartialTranscript({
         callId,
         turnId: effectiveTurnId,
@@ -1375,12 +1382,13 @@ export class CallSessionManager {
       session.finalizedTurns.delete(session.finalizedTurns.values().next().value);
     }
     session.activeTurnId = finalTurnId;
-    session.reviewedTurn = !!reviewedExcerpt;
-    session.visualTurn = reviewedExcerpt ? finalTurnId : null;
-    if (reviewedExcerpt) session.incompleteReply = true;
+    const ephemeral = Boolean(reviewedExcerpt || privateSpeech);
+    session.ephemeralReply = ephemeral;
+    session.visualTurn = ephemeral ? finalTurnId : null;
+    if (ephemeral) session.incompleteReply = true;
 
     this._emit('call.transcript.final', {
-      callId, ...(inputWindow || reviewedExcerpt ? { visual:true } : {}),
+      callId, ...(inputWindow || ephemeral ? { visual:true } : {}),
       turnId: finalTurnId,
       turnIndex: currentTurnIndex,
       text: transcript,
@@ -1395,9 +1403,18 @@ export class CallSessionManager {
       const stop = /^(?:(?:останови|заверши|прекрати|выключи) (?:показ|трансляцию|демонстрацию)(?: окна| экрана)?|stop (?:sharing|showing)(?: (?:the |my )?(?:window|screen))?)[.!?]*$/iu.test(transcript.trim());
       return await answerWindow(this, session, finalTurnId, transcript, { stop });
     }
+    if (!reviewedExcerpt && session.routingPolicy.billingPolicy === 'free_only') session.reviewLocal = true;
+    if (privateSpeech || command?.kind === 'private') {
+      session.privateTranscript = true;
+      session.reviewMarks.clear();
+      this._suppressCall(session);
+    }
     if (command) {
       if (inputWindow) stopWindow(session, 'paused');
       session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, callCommand: true, ts: this.clock().toISOString() });
+      if (command.kind === 'mark' || command.kind === 'private') {
+        return await this._reviewCommand(session, finalTurnId, command);
+      }
       if (command.kind === 'review_window' || command.kind === 'chat_handoff') {
         session.activeTurnId = null;
         if (!session.held) this._setState(session, CALL_STATES.LISTENING);
@@ -1408,7 +1425,7 @@ export class CallSessionManager {
         await this.endCall(callId, { reason: 'voice_hangup' });
         return { callId, turnId: finalTurnId, ended: true, reason: 'voice_hangup' };
       }
-      return await this._saveVoiceNote(session, finalTurnId, transcript, command);
+      return await this._saveVoiceNote(session, finalTurnId, transcript, command, redacted);
     }
     // 3a. Explicit cancel command ("стоп / отмена / не надо") cancels running Deep Brain!
     if (isExplicitCancelIntent(transcript) && session.activeDeepControllers.size > 0) {
@@ -1442,13 +1459,13 @@ export class CallSessionManager {
     // 3c. Finalize Speculative Pre-Warm (0-20 ms cache hit!)
     // Record a final immediately. Another turn or a chat handoff may arrive
     // while the optional read-only lookups are still in flight.
-    const priorHistorySnapshot = [...session.conversationHistory];
-    if (!reviewedExcerpt) {
+    const priorHistorySnapshot = privateSpeech ? [] : [...session.conversationHistory];
+    if (!ephemeral) {
       session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
       session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
     }
-    const recentChat = optionalWithin(() => voiceChatContext(this, session), 85, []);
-    const prewarmFinal = await optionalWithin(() => this.prewarmer.finalizeForTurn({
+    const recentChat = privateSpeech ? [] : optionalWithin(() => voiceChatContext(this, session), 85, []);
+    const prewarmFinal = privateSpeech ? { bundle:null, cacheHit:false, deltaFetched:false } : await optionalWithin(() => this.prewarmer.finalizeForTurn({
       callId,
       turnId: finalTurnId,
       botId: session.botId,
@@ -1466,7 +1483,7 @@ export class CallSessionManager {
     }
 
     // 3d. Check TurnArbiter for pending Deep amendments on this same topic
-    const boundary = this.turnArbiter.onTurnBoundary({
+    const boundary = privateSpeech ? {} : this.turnArbiter.onTurnBoundary({
       callId,
       callState: session.state,
       silentMs: Number.isFinite(silentMs) ? silentMs : 0,
@@ -1480,10 +1497,10 @@ export class CallSessionManager {
     const fastAc = new AbortController();
     session.activeFastController = fastAc;
     session.activeTurnSpokenText = '';
-    if (!reviewedExcerpt) this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
+    if (!ephemeral) this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
     if (!session.held) this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
 
-    const bargeInRecord = session.lastBargeIn;
+    const bargeInRecord = privateSpeech ? null : session.lastBargeIn;
     session.lastBargeIn = null;
 
     let deepSpawned = false;
@@ -1499,7 +1516,7 @@ export class CallSessionManager {
 
     // The reviewed excerpt is for this answer only. It cannot authorize tool
     // work, even if a model returns a control header embedded in the excerpt.
-    const allowDeep = session.autoDeep && !reviewedExcerpt;
+    const allowDeep = session.autoDeep && !ephemeral;
     let deepPromise = null;
     const startDeep = fastDraft => {
       if (!deepControl || deepSpawned || fastAc.signal.aborted || !this._isCallActive(session)) return;
@@ -1510,7 +1527,7 @@ export class CallSessionManager {
       });
     };
 
-    if (!reviewedExcerpt) this._prepareRealtime(session, finalTurnId, fastAc.signal);
+    if (!ephemeral) this._prepareRealtime(session, finalTurnId, fastAc.signal);
     const fastResult = await this.orchestrator.runFastTurn({
       callId,
       turnId: finalTurnId,
@@ -1536,9 +1553,9 @@ export class CallSessionManager {
       onDelta: (delta, acc) => {
         if (!this._isCallActive(session) || fastAc.signal.aborted) return;
         session.activeTurnSpokenText = acc;
-        if (!reviewedExcerpt) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: acc });
+        if (!ephemeral) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: acc });
         this._emit('call.fast.delta', {
-          callId, ...(reviewedExcerpt ? { visual:true } : {}),
+          callId, ...(ephemeral ? { visual:true } : {}),
           turnId: finalTurnId,
           delta,
         });
@@ -1584,7 +1601,7 @@ export class CallSessionManager {
       fastAc.abort();
       if (session.activeFastController === fastAc) session.activeFastController = null;
       session.ttsRouter.discardTurn?.(callId, finalTurnId);
-      if (!reviewedExcerpt) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: '' });
+      if (!ephemeral) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: '' });
       session.browserReceipt = null;
       session.incompleteReply = true;
       this._finishPlayback(session, finalTurnId);
@@ -1594,7 +1611,7 @@ export class CallSessionManager {
     }
     if (fastResult.spokenText) {
       session.activeTurnSpokenText = fastResult.spokenText;
-      if (!reviewedExcerpt) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: fastResult.spokenText });
+      if (!ephemeral) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: fastResult.spokenText });
     }
 
     // If user explicitly asked for Telegram / sessions / tools / self-repair and System 1 didn't emit spawn_deep, auto-escalate!
@@ -1660,12 +1677,12 @@ export class CallSessionManager {
     if (!fastResult.aborted && cleanSpoken && !session.bargeInCommittedTurns?.has(finalTurnId)) {
       const safeAnswer = this.redactor?.scrubString?.(cleanSpoken) ?? cleanSpoken;
       this._emit('call.fast.delta', {
-        callId, turnId: finalTurnId, fullText: safeAnswer, done: true, ...(reviewedExcerpt ? { visual:true } : {}),
+        callId, turnId: finalTurnId, fullText: safeAnswer, done: true, ...(ephemeral ? { visual:true } : {}),
         playbackPending: session.audioStarted && session.quietTurn !== finalTurnId && !ttsError && session.playbackDrained !== finalTurnId,
       });
       // The model can quote the entire excerpt. Treat both sides, including
       // interrupted prefixes, like live visual answers, even after the picker closes.
-      if (!reviewedExcerpt) {
+      if (!ephemeral) {
         session.incompleteReply = false;
         session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
         session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString() });
@@ -1723,7 +1740,52 @@ export class CallSessionManager {
     }
   }
 
-  async _saveVoiceNote(session, turnId, transcript, command) {
+  _suppressCall(session) {
+    try {
+      (this.servicesRef?.memoryIngestor ?? this.memoryIngestor)?.sqliteStore?.suppressHistory?.(session.botId, session.callId);
+    } catch { /* The call is still excluded locally. */ }
+  }
+
+  async _reviewRestriction(session, requireOwner = false) {
+    const result = await optionalWithin(() => Promise.all([
+      session.storedBot || requireOwner ? this.repository?.getBot?.(session.botId) : session.bot,
+      this.repository?.getSettings?.() ?? {},
+    ]), 350, null);
+    if (!result) return 'private';
+    const [bot, settings] = result;
+    if (!bot || !settings || settings.globalPaused) return 'private';
+    if (applyFleetLimits(bot.modelRouting, settings).billingPolicy === 'free_only') session.reviewLocal = true;
+    return reviewRestriction(this, session, bot);
+  }
+
+  async _reviewCommand(session, turnId, command) {
+    const { callId, botId } = session;
+    const en = session.language === 'en';
+    const active = () => this._isCallActive(session) && session.activeTurnId === turnId && !session.chatMode && !session.held;
+    let response, mark;
+    if (command.kind === 'private') {
+      response = en ? 'I won’t save a transcript or summary of this call.' : 'Не буду сохранять расшифровку и итоги этого звонка.';
+    } else {
+      const restricted = await this._reviewRestriction(session, true);
+      if (!active()) return { callId, turnId, aborted:true };
+      try {
+        const result = reviewControl(session, 'mark_turn', { botId, role:'user', turnId, mark:command.mark }, restricted);
+        if (result.reason === 'full') response = en ? 'Three items already. Remove one first.' : 'Уже три пункта. Сначала снимите одну отметку.';
+        else if (!result.enabled) response = en ? 'I can’t save a summary here.' : 'В этом режиме нельзя сохранять итоги.';
+        else {
+          mark = command.mark;
+          response = en ? 'Marked for the call summary.' : 'Отметил для итогов звонка.';
+        }
+      } catch {
+        response = en ? 'Please dictate a shorter item.' : 'Сформулируйте пункт короче.';
+      }
+    }
+    this._emit('call.fast.delta', { callId, turnId, fullText:response, done:true });
+    await this._speakQuickSystemConfirmation(session, turnId, response, { recordInTranscript:false });
+    return { callId, turnId, mark, spokenText:response };
+  }
+
+  async _saveVoiceNote(session, turnId, transcript, command, redacted = false) {
     const { callId, botId } = session;
     const ac = new AbortController();
     session.activeFastController = ac;
@@ -1733,6 +1795,12 @@ export class CallSessionManager {
     let saved = null;
     try {
       let note = '';
+      const restricted = await this._reviewRestriction(session);
+      // An explicit redacted dictation writes only that phrase to local chat.
+      // It never reads suppressed history or asks a model for a draft.
+      const redactedLiteral = redacted && command.source === 'literal' && /\[redacted\]/iu.test(command.text)
+        && !shouldSkipMemory(command.text.replace(/\[redacted\]/giu, ''));
+      if ((restricted && !redactedLiteral) || !active()) throw new PolicyDeniedError('Private call');
       if (command.source === 'compose') {
         const draft = await this.orchestrator.runFastTurn({
           callId, turnId, bot: session.bot, transcript: command.text, autoDeep: false,
@@ -1746,12 +1814,15 @@ export class CallSessionManager {
         note = draft.rawText?.trim() || draft.spokenText;
       } else if (command.source === 'summary') {
         const turns = session.fullTranscript.filter(t => !t.callCommand);
-        if (turns.length) note = await this._summarizeCall({ ...session, fullTranscript: turns }, ac.signal);
+        note = reviewLines(session).join('\n');
+        if (!note && turns.length) note = await this._summarizeCall({ ...session, fullTranscript: turns }, ac.signal);
       } else if (!session.incompleteReply || !['assistant', 'last'].includes(command.source)) {
         note = noteFromTranscript(command, session.fullTranscript);
       }
       if (!active()) return { callId, turnId, aborted: true };
       note = String(note ?? '').trim();
+      if (!redactedLiteral && (shouldSkipMemory(note) || await this._reviewRestriction(session))) throw new PolicyDeniedError('Private call');
+      if (!active()) return { callId, turnId, aborted: true };
       if (!note) {
         response = ru ? 'Что именно записать в чат?' : 'What would you like me to save in chat?';
       } else if (note.length > 12_000) {
@@ -1760,7 +1831,8 @@ export class CallSessionManager {
         const message = {
           id: createPrefixedId('voice_note'), role: 'assistant', callId, botId,
           text: this.redactor?.scrubString?.(note) ?? note,
-          metadata: { source: 'voice_note', from: command.source, tainted: true, trustTier: 'T3_EXTERNAL_UNTRUSTED' },
+          metadata: { source: 'voice_note', from: command.source, tainted: true, trustTier: 'T3_EXTERNAL_UNTRUSTED',
+            ...(restricted ? { localOnly:true } : {}) },
           createdAt: this.clock().toISOString(),
         };
         saved = await this.repository?.appendChatMessage?.(message);
@@ -1908,7 +1980,8 @@ export class CallSessionManager {
     );
 
     const llm = getOptionalService(this.ctx, 'llm');
-    if (routeAllowed && llm && typeof llm.prepareCall === 'function') {
+    if (routeAllowed && llm && typeof llm.prepareCall === 'function' &&
+        !signal?.aborted && !await this._reviewRestriction(session) && !signal?.aborted) {
       const cashGuard = this.orchestrator?.cashGuard ?? this.modelRouter?.cashGuard ?? null;
       const sumResv = reserveCashGuard(cashGuard, {
         route: summaryRoute,
@@ -2043,7 +2116,9 @@ export class CallSessionManager {
   // between the snapshot and the chat write. Advance the cursor only on receipt.
   _publishHandoff(session) {
     const deliver = async () => {
+      const restricted = await this._reviewRestriction(session);
       if (!this._isCallActive(session)) return { delivered: false };
+      if (restricted) return { delivered:true, empty:true, restricted:true };
       const end = session.fullTranscript.length;
       const text = handoffText(session, session.fullTranscript.slice(session.handoffCursor, end));
       if (!text) return { delivered: true, empty: true };
@@ -2072,6 +2147,13 @@ export class CallSessionManager {
 
     if (action !== 'hangup' && !this._isCallActive(session)) {
       throw new ValidationError('Call has ended');
+    }
+    if (action === 'mark_options' || action === 'mark_turn') {
+      if (params.botId !== session.botId) throw new ValidationError('Call does not match the Dot');
+      const restricted = await this._reviewRestriction(session, true);
+      this._assertRunning(session.botId);
+      if (!this._isCallActive(session) || this._sessions.get(callId) !== session) throw new ValidationError('Call has ended');
+      return reviewControl(session, action, params, restricted);
     }
     if (['window_start','share_context','switch_voice','switch_brain','retry_local_voice'].includes(action)) {
       session.ttsRouter.discardPreparation?.(callId);
@@ -2268,7 +2350,7 @@ export class CallSessionManager {
         session.lastBotPlaybackEndedAtMs = this.clock().getTime();
         const deepKeptRunning = session.activeDeepControllers.size > 0;
         this._emit('call.barge_in_ack', { callId, turnId:targetTurnId, spokenText:'', unspokenText:'', deepKeptRunning, visual:true });
-        return { ok:true, action, deepKeptRunning, ...(session.reviewedTurn
+        return { ok:true, action, deepKeptRunning, ...(session.ephemeralReply
           ? { record:{ callId, turnId:targetTurnId, spokenText:'', unspokenText:'', visual:true } } : {}) };
       }
       session.voiceSample?.interrupted();
@@ -2607,7 +2689,19 @@ export class CallSessionManager {
     if (this.repository && hasMeaningfulTurns && reason !== 'runtime_dispose') {
       const ttsActive = session.ttsRouter.getActiveConfig();
       const ttsActual = session.ttsRouter.getLastRuntimeMeta?.() ?? null;
-      const summary = await this._summarizeCall(session).catch(() => '') || handoffText(session, session.fullTranscript).slice(-520);
+      let restricted = await this._reviewRestriction(session);
+      let summary;
+      if (!restricted) {
+        summary = reviewLines(session).join('\n');
+        if (!summary) {
+          summary = await this._summarizeCall(session).catch(() => '') || handoffText(session, session.fullTranscript).slice(-520);
+          restricted = await this._reviewRestriction(session) || (shouldSkipMemory(summary) ? 'private' : null);
+        }
+      }
+      if (restricted) {
+        this._suppressCall(session);
+        summary = session.language === 'en' ? 'Private call. No summary saved.' : 'Частный звонок. Итоги не сохранены.';
+      }
       const recordPayload = {
         id: callId,
         callId,
@@ -2626,15 +2720,17 @@ export class CallSessionManager {
         deepBrain: session.deepBrain ? `${session.deepBrain.provider}/${session.deepBrain.model}` : null,
         reason,
         summary,
-        transcript: session.fullTranscript ?? [],
+        transcript: restricted === 'private' ? [] : session.fullTranscript,
       };
       if (typeof this.repository.saveCallRecord === 'function') {
         savedCallRecord = await this.repository.saveCallRecord(recordPayload).catch(() => null);
       }
-      if (savedCallRecord && this.servicesRef?.memoryIngestor?.ingestVoiceCall) {
+      if (savedCallRecord && !restricted && this.servicesRef?.memoryIngestor?.ingestVoiceCall) {
         await this.servicesRef.memoryIngestor.ingestVoiceCall({
           bot: session.bot,
-          callRecord: savedCallRecord,
+          // Local controls, dictated notes and withdrawn marks belong to the
+          // owner transcript only. Only the final selected marks are in summary.
+          callRecord: { ...savedCallRecord, transcript:savedCallRecord.transcript.filter(t => !t.callCommand) },
         }).catch(() => {});
         this.eventBus?.publish?.('memory/updated', { botId: session.botId });
       }
@@ -2644,6 +2740,7 @@ export class CallSessionManager {
           botId: session.botId,
           role: 'call_summary',
           callId,
+          ...(restricted ? { metadata:{ localOnly:true } } : {}),
           text: summary,
           createdAt: session.endedAt,
           callMeta: {

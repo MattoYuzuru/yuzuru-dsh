@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
-const source = (await Promise.all(['08-voice-call-audio.js', '08b-microphone.js', '09-voice-call-overlay.js']
+const source = (await Promise.all(['05x-call-review.js', '08-voice-call-audio.js', '08b-microphone.js', '09-voice-call-overlay.js']
   .map(file => readFile(new URL('../client/src/' + file, import.meta.url), 'utf8')))).join('\n');
 export function client(extras = {}) {
-  return runInNewContext(source + '\n({CallAudioPipeline, CallPlaybackEngine, VoiceCallOverlay, DotsVoiceFollowup})', {
+  return runInNewContext(source + '\n({CallAudioPipeline, CallPlaybackEngine, VoiceCallOverlay, DotsVoiceFollowup, DotsCallReview})', {
     Float32Array, Uint8Array, DataView, Buffer, clearTimeout, setTimeout,
     dotsText: (_, en) => en, h: (type, props, ...children) => ({ type, props, children }),
     ...extras,
@@ -12,7 +12,7 @@ export function client(extras = {}) {
 }
 // Exercise the actual overlay's effects, dependencies and event subscriptions
 // without asking for browser permissions or contacting a model.
-export function renderer() {
+export function renderer({ review = false } = {}) {
   const slots = [], streams = [], sources = [], contexts = [], controls = [], selected = [], played = [], chunks = [];
   let cursor, effects, onTts, node;
   const dependencies = (fn, deps) => {
@@ -37,7 +37,7 @@ export function renderer() {
       return { ok:true, delivered:true, voiceEpoch:1 };
     },
   };
-  const { VoiceCallOverlay } = client({
+  const { VoiceCallOverlay, DotsCallReview } = client({
     useRef(current) { return slots[cursor++] ??= { current }; },
     useState(initial) {
       const index = cursor++;
@@ -86,9 +86,10 @@ export function renderer() {
   const render = () => {
     cursor = 0;
     effects = [];
-    const tree = VoiceCallOverlay({ store, t:id => id });
+    const tree = review ? DotsCallReview({ store, call:store.state.call, t:id => id }) : VoiceCallOverlay({ store, t:id => id });
     effects.forEach(run => run());
     const visit = function*(el) {
+      if (Array.isArray(el)) { for (const child of el) yield* visit(child); return; }
       if (!el?.type) return;
       yield el;
       for (const child of el.children) yield* visit(child);

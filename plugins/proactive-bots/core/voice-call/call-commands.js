@@ -24,6 +24,14 @@ export function parseCallCommand(value, botName = '') {
   const bare = text.replace(/[\s.,!?…]+$/u, '').replace(/(?:[\s,]+(?:пожалуйста|сейчас|спасибо|please|now|thanks)){1,3}$/iu, '');
   const direct = bare.replace(/[, ]+пожалуйста[, ]+/iu, ' ');
   if (HANGUP.test(direct)) return { kind: 'hangup' };
+  if (/^(?:без памяти(?:,? не сохраняй(?: детали| разговор)?)?|не (?:сохраняй|запоминай|записывай)(?: (?:этот |наш )?(?:разговор|звонок|это))?|off the record|do not (?:save|store|remember)(?: this(?: call)?)?)$/iu.test(direct)) {
+    return { kind:'private' };
+  }
+  const marker = /^(?:отметь|запиши в итоги(?: звонка)?|mark|add to (?:the )?call summary)\s+(решение|следующий шаг|(?:открытый )?вопрос|decision|next step|(?:open )?question)[\s:,.—–-]+(.+)$/iu.exec(text);
+  if (marker && /[\p{L}\p{N}]/u.test(marker[2])) {
+    const mark = /решение|decision/iu.test(marker[1]) ? 'decision' : /шаг|step/iu.test(marker[1]) ? 'step' : 'question';
+    return { kind:'mark', mark, text:marker[2] };
+  }
   // Only surface the local controls. A transcript can never approve a window,
   // capture a screen, choose an external chat or turn the microphone back on.
   if (/^(?:(?:перейди|перейд[её]м|вернись|верн[её]мся|переключись|продолжим|продолжи) (?:в|на) (?:(?:этот|наш|текстовый) )?чат(?:е)?|(?:switch to|move to|continue in|go back to) (?:the |our )?(?:text )?chat)$/iu.test(direct)) {

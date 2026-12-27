@@ -289,7 +289,8 @@
     // Call summaries are references. A click sets an editable reply in this
     // Dot's composer, never an automatic task or an external message.
     function DotsVoiceFollowup({ store, t, message, onDraft }) {
-      if (!message?.id || !message.botId || !message.text?.trim()) return null;
+      if (!message?.id || !message.botId || !message.text?.trim() || message.metadata?.localOnly ||
+          message.metadata?.source === 'deepdive' || message.callMeta?.private) return null;
       const reply = text => {
         if (store.state.selectedBotId && store.state.selectedBotId !== message.botId) return;
         const quote = message.text.slice(0, 480).replace(/[\uD800-\uDBFF]$/u, '');
@@ -686,7 +687,11 @@
         if (failed) store.showToast(dotsText(t,
           'Could not switch. The microphone stays off. Try again.',
           'Не удалось переключиться. Микрофон выключен. Попробуйте ещё раз.'), 'error');
-        if (toChat && !failed) store.selectBot(call.botId);
+        if (toChat && !failed) {
+          store.selectBot(call.botId);
+          if (res.restricted) store.showToast(dotsText(t, 'Microphone off. Private conversation kept out of chat.',
+            'Микрофон выключен. Частные реплики остались за пределами чата.'));
+        }
       };
 
       const handleUiRequest = result => {
@@ -889,9 +894,13 @@
               'Перенести последние реплики в чат и выключить микрофон') },
             transcribing ? dotsText(t, 'Transcribing…', 'Распознаю…') : dotsText(t, 'To chat', 'В чат')),
           typeof DotsDiveShare === 'function' && !liveWindow?.active ? h('button', { type:'button', className:'dots-btn dots-btn-sm',
-            disabled:!call.callId || call.onHold, 'aria-expanded':!!sharing,
-            onClick:() => { liveWindow?.dismiss(); setSharing(v => v ? false : 'once'); } },
+            disabled:!call.callId || call.onHold, 'aria-expanded':!!sharing && sharing !== 'review',
+            onClick:() => { liveWindow?.dismiss(); setSharing(v => v && v !== 'review' ? false : 'once'); } },
             dotsText(t, 'Window', 'Окно')) : null,
+          typeof DotsCallReview === 'function' && !liveWindow?.active ? h('button', { type:'button',
+            className:'dots-btn dots-btn-sm', 'aria-expanded':sharing === 'review', disabled:!call.callId || call.onHold,
+            onClick:() => setSharing(v => v === 'review' ? false : 'review') },
+            dotsText(t, 'Highlights', 'В итоги')) : null,
           h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:call.onHold,
             'aria-pressed':longPauses, onClick:() => setLongPauses(v => !v),
             title:dotsText(t, 'Wait 1.5 seconds before answering', 'Ждать 1,5 секунды тишины перед ответом') },
@@ -903,7 +912,9 @@
               call.transcript.findLast(row => row.role === 'bot')?.turnId) },
             dotsText(t, 'Interrupt', 'Перебить')) : null),
         windowStatus,
-        sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
+        sharing === 'review' && typeof DotsCallReview === 'function' && !liveWindow?.active
+          ? (!call.onHold && h(DotsCallReview, { key:call.callId, call, store, t }))
+        : sharing && !liveWindow?.active && typeof DotsDiveShare === 'function'
           ? h('div', { style:{ overflowY:'auto', maxHeight:'48%', padding:'0 12px 8px' } },
               liveWindow && h('div', { role:'group', 'aria-label':dotsText(t, 'Sharing duration', 'Срок показа'),
                 style:{ display:'flex', gap:6, marginBottom:8 } },
