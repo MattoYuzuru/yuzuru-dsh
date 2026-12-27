@@ -1,3 +1,4 @@
+import { historyIntent } from './history-intent.js';
 import { deadlineSlot } from './named-deadline.js';
 import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
 import { extractReminderFacts } from '../governor/contextual-reminders.js';
@@ -24,11 +25,15 @@ const NO_MEMORY = /(?:не (?:запоминай|сохраняй|записыв
 const BYPASS = /(?:^|[^\p{L}\p{N}])(?:off[ -]the[ -]record|(?:without (?:using )?|(?:do not|don['’]t|never) (?:use|read|access|consult) )(?:any |the |my |your |saved |stored |long[- ]term )*(?:memory|memories|chat history)|без (?:использования )?(?:(?:моей|твоей|долговременной|сохран[её]нной) )?памяти|не (?:используй(?:те)?|читай(?:те)?|учитывай(?:те)?) (?:(?:мою|свою|долговременную|сохран[её]нную) )?(?:память|историю (?:чата|переписки))|не обращай(?:ся|тесь) к памяти)(?![\p{L}\p{N}])/iu;
 
 export function shouldBypassMemory(text) {
-  return BYPASS.test(String(text ?? '').normalize('NFKC').replace(/\s+/gu, ' '));
+  const { kind } = historyIntent(text);
+  return kind === 'decline' || kind === 'mention'
+    || BYPASS.test(String(text ?? '').normalize('NFKC').replace(/\s+/gu, ' '));
 }
 
 export function shouldSkipMemory(text) {
-  return shouldBypassMemory(text) || NO_MEMORY.test(String(text ?? '').normalize('NFKC').replace(/\s+/gu, ' '));
+  // A quoted command suppresses accidental retrieval without changing capture.
+  const value = String(text ?? '').normalize('NFKC').replace(/\s+/gu, ' ');
+  return BYPASS.test(value) || NO_MEMORY.test(value) || historyIntent(value).kind === 'decline';
 }
 
 function normalized(text) {

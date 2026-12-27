@@ -29,7 +29,7 @@ const EXPLANATION = /^(?:(?:please|пожалуйста)[, ]+)?(?:explain|how (?
 
 export function needsPersonalMemory(query) {
   const text = String(query ?? '').trim().toLowerCase().replaceAll('ё', 'е');
-  if (!text || GENERAL_REQUEST.test(text)) return false;
+  if (!text || GENERAL_REQUEST.test(text) || shouldBypassMemory(text)) return false;
   if (PERSONAL_SCOPE.test(text) || /(?:about me|обо мне)/u.test(text) || recallsAdvice(text)
       || explicitlySearchesHistory(text)) return true;
   // Politeness markers ("explain to me") alone do not imply a personal request.

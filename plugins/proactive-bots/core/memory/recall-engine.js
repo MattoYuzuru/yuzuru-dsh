@@ -2,13 +2,14 @@
  * Select prompt evidence before rendering it. Search scores nominate candidates,
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
+import { historyIntent } from './history-intent.js';
 import { semanticEligible } from './semantic-ranker.js';
 import { dreamHints } from './dream-patterns.js';
 import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
 import { shouldBypassMemory } from './fact-extractor.js';
 import { deadlineSlot, requestedDeadline } from './named-deadline.js';
 import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence, recallsAdvice, priorSpeech,
-  explicitlySearchesHistory, requestsHistoryDetail } from './recall-policy.js';
+  requestsHistoryDetail } from './recall-policy.js';
 import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
@@ -125,19 +126,27 @@ function analyze(query, now, zone, raw) {
   const window = timeWindow(query, now, zone);
   const advice = recallsAdvice(query);
   const speech = !advice && priorSpeech(query);
-  const search = explicitlySearchesHistory(query);
+  const request = historyIntent(raw);
+  const search = request.kind === 'search';
   const history = Boolean(window || HISTORY.test(query) || advice || speech || search || /what did i promise|что я обещал/u.test(query));
   const pendingReminders = !history && /напоминани|reminders?|pending|активн/u.test(query);
   const attributes = new Set();
   const topics = new Set();
-  for (const word of words(query.replace(/\d{4}-\d{2}-\d{2}/gu, ' '))) {
+  const literalTerms = [];
+  const topic = search ? request.topic : query;
+  for (const word of words(topic.replace(/\d{4}-\d{2}-\d{2}/gu, ' '))) {
     if (STOP_WORDS.has(word) || word.length < 2) continue;
-    if (search && /^(?:поищи|посмотри|найди|загляни|переписк|чат|сообщени|истори)/u.test(word)) continue;
     if (advice && /^(?:recommend|suggest|advise|advice|mention|say|give|send|ответ|совет|рекоменд|посовет|предлож|предлага|сказа|упомина|дал|присла|раньше|тогда)/u.test(word)) continue;
     if (speech && /^(?:ask|write|wrote|told|mention|say|describe|спраш|спрос|проси|расска|сказал|писал|упомина|сообщал|написал)/u.test(word)) continue;
     const attr = Object.keys(ATTRIBUTES).find(key => ATTRIBUTES[key].some(prefix => attributeWord(word, prefix)));
     if (attr) attributes.add(attr);
-    else topics.add(stem(word));
+    else {
+      const term = stem(word);
+      // A reconstructed nominative (чая → чай) is not a prefix of the
+      // source token. Explicit searches must also find the literal spelling.
+      if (search && !word.startsWith(term) && !topics.has(term)) literalTerms.push(word);
+      topics.add(term);
+    }
     if (topics.size >= 12) break;
   }
   if (/не люблю|не нравится|don['’]t like|do not like/u.test(query)) {
@@ -181,6 +190,7 @@ function analyze(query, now, zone, raw) {
   }
   const owner = !thirdPartyName && aboutOwner(query);
   return { topics, names, attributes, terms, profile, pins, history, window, pendingReminders, advice, speech,
+    historyTopic: request.topic, literalTerms,
     historyDetail: history && !speech && !advice && (search || requestsHistoryDetail(query)),
     updates: topics.size ? updateIntent(query, owner) : null, owner: !history && owner };
 }
@@ -446,7 +456,8 @@ function candidates(ingestor, requester, local, intent, now, claims) {
   }
   if (intent.pins) load({ layer: 'working_core', pinnedOnly: true, limit: 12 });
   if (!intent.deadlineKey && (intent.terms.length || intent.history)) {
-    load({ recallTerms: intent.terms, ...intent.window, limit: 128,
+    const recallTerms = intent.literalTerms?.length ? [...intent.terms, ...intent.literalTerms] : intent.terms;
+    load({ recallTerms, ...intent.window, limit: 128,
       ...(!intent.terms.length ? { layer: 'episodic_run' } : {}) });
   }
   if (intent.window) {
@@ -539,7 +550,7 @@ export async function buildRecallBlock(ingestor, {
         String(queryText).slice(0, 4096).trim());
       intent.narrow = budget <= 300;
       if (ingestor.semanticRanker?.enabled && semanticEligible(intent) && String(queryText).length <= 512) {
-        intent.semanticQuery = scrub(ingestor, String(queryText));
+        intent.semanticQuery = scrub(ingestor, intent.historyTopic ?? String(queryText));
       }
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims));
     }

@@ -1,3 +1,5 @@
+import { historyIntent } from './history-intent.js';
+
 // Use only the authorized candidates returned by the existing indexes. Never
 // compute corpus frequencies over a broader set of bots, slices or routes.
 const OTHER_SUBJECT = /^(?:(?:he|she|they|он|она|они)\s|(?:my|мой|моя|наш|наша)\s+(?:friend|sister|brother|colleague|coworker|partner|manager|друг|подруга|брат|сестра|коллега|партнер)(?!\p{L})|[\p{L}-]+(?:['’]s|\s+(?:has|uses|owns|bought|wears|chose|prefers|любит|использует|купил[аи]?|носит|выбрал[аи]?|предпочитает))(?!\p{L}))/iu;
@@ -20,8 +22,7 @@ export function recallsAdvice(query) {
 }
 
 export function explicitlySearchesHistory(query) {
-  return /(?:^|[^\p{L}])(?:поищи|посмотри|найди|проверь|загляни) (?:в |по )?(?:наш(?:ем|ей|и|их) )?(?:переписк[еу]|чате?|сообщения[х]?|истори[ию] (?:чата|переписки|сообщений))(?!\p{L})/u
-    .test(withoutQuotes(query));
+  return historyIntent(query).kind === 'search';
 }
 
 // Extra room for an already requested history. This does not turn a quoted
