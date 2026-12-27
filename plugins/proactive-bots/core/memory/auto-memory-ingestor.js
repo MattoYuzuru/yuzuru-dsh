@@ -12,6 +12,7 @@ import { ValidationError } from '../shared/errors.js';
 import { propagateTaint } from './dendrem-service.js';
 import { observeDreamTurn } from './dream-patterns.js';
 import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
+import { localSemanticRanker } from './semantic-ranker.js';
 import { buildRecallBlock, unavailableRecall } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { recordEvidence, retireMemory } from './memory-lineage.js';
@@ -47,6 +48,7 @@ export class AutoMemoryIngestor {
    * @param {import('./dendrem-service.js').DendremService | null} [options.dendrem]
    * @param {import('./bot-memory-service.js').BotMemoryService | null} [options.botMemory]
    * @param {import('../security/redactor.js').RedactionEngine | null} [options.redactor]
+   * @param {string | null} [options.semanticModelDir] Local, operator-selected Blink directory.
    * @param {object | null} [options.services]
    * @param {() => Date} [options.clock]
    */
@@ -56,6 +58,7 @@ export class AutoMemoryIngestor {
     botMemory = null,
     redactor = null,
     services = null,
+    semanticModelDir = null,
     clock = () => new Date(),
   } = {}) {
     this.sqliteStore = sqliteStore;
@@ -63,6 +66,7 @@ export class AutoMemoryIngestor {
     this.botMemory = botMemory;
     this.redactor = redactor;
     this.services = services;
+    this.semanticRanker = localSemanticRanker(semanticModelDir);
     // Prompt assembly may retry or switch provider. Only a completed turn
     // consumes the cues actually rendered for that route. Never keep chat text.
     this._preparedCues = new Map();

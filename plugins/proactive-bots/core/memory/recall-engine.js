@@ -2,6 +2,7 @@
  * Select prompt evidence before rendering it. Search scores nominate candidates,
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
+import { semanticEligible } from './semantic-ranker.js';
 import { dreamHints } from './dream-patterns.js';
 import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
 import { shouldBypassMemory } from './fact-extractor.js';
@@ -399,10 +400,16 @@ function evidence(item, intent, summaryDay = null) {
   }
   const prefix = '[' + provenance + '] ' + (title ? clip(title, 82) + ': ' : '');
   if (claim) claim.line = prefix + claim.text;
+  // Only rank the scrubbed words of the verified participant. In history
+  // mode, the assistant can share the rendered row but cannot earn a bonus.
+  const semantic = intent.semanticQuery && userObservation && typed && !change && !claim
+    && !tags.includes('disowned_revision') && !disownedRevision(user)
+    ? { text: intent.history ? user : content, at, compartment: item.compartment, syncPolicy: item.syncPolicy }
+    : undefined;
   return {
     layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matches, titleOnly, pin,
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
-    change, claim, userObservation, ownerTerms,
+    change, claim, userObservation, ownerTerms, semantic,
     requireOverlap: intent.history && !intent.speech && !intent.advice && !intent.historyDetail,
     key: (speaker && intent.history ? speaker + '|' : '') + normalize(value), line: prefix + value,
     expanded: context && context.length > value.length && context.length <= (intent.advice ? 1800 : 1220)
@@ -500,7 +507,10 @@ function candidates(ingestor, requester, local, intent, now, claims) {
   const current = ranked.filter(r => !r.tainted && intent.attributes.has(r.relation));
   const direct = !intent.history && !intent.topics.size && current.length;
   if (!direct) claims.push(...ranked.filter(row => row.claim));
-  return rankEvidence(direct ? current : ranked, intent);
+  const ordered = rankEvidence(direct ? current : ranked, intent);
+  if (!intent.semanticQuery) return ordered;
+  try { return ingestor.semanticRanker.rank(intent.semanticQuery, ordered); }
+  catch { return ordered; }
 }
 
 function prospectiveRows(cues, ingestor) {
@@ -528,6 +538,9 @@ export async function buildRecallBlock(ingestor, {
       intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
         String(queryText).slice(0, 4096).trim());
       intent.narrow = budget <= 300;
+      if (ingestor.semanticRanker?.enabled && semanticEligible(intent) && String(queryText).length <= 512) {
+        intent.semanticQuery = scrub(ingestor, String(queryText));
+      }
       rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims));
     }
     rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
