@@ -1494,7 +1494,7 @@ window.__ModuleLoader__.load({
       "onboard.loadFailed": "Не удалось загрузить список помощников. Проверьте подключение к DSH.",
       "onboard.retry": "Попробовать снова",
       "onboard.unconfirmed": "Связь прервалась. Проверьте, появился ли помощник, прежде чем создавать его снова.",
-      "onboard.checkAgain": "Проверить список помощников",
+      "onboard.checkAgain": "Проверить список",
       "onboard.saveFailed": "Помощник не появился в списке. Данные остались в форме. Попробуйте ещё раз.",
       "onboard.checkInputs": "Не удалось создать помощника. Проверьте имя и выбранные параметры.",
       "onboard.checkAccess": "Нет доступа к созданию помощника. Откройте Dots в профиле владельца DSH.",
@@ -5449,6 +5449,10 @@ window.__ModuleLoader__.load({
 .dots-onboard-card summary:hover { color: var(--dots-accent-text); }
 .dots-onboard .dots-language { justify-content: center; }
 .dots-onboard .dots-rhythm-chip { white-space: normal; }
+.dots-onboard .dots-suggestion-chip[aria-pressed=true] {
+  color: var(--dsw-alias-label-primary); border-color: var(--dots-accent);
+  box-shadow: inset 0 0 0 1px var(--dots-accent);
+}
 @container dots-main (max-width: 560px) {
   .dots-onboard { padding: 12px 12px 24px; }
   .dots-onboard-inner { gap: 12px; }
@@ -5605,6 +5609,13 @@ window.__ModuleLoader__.load({
 }
 .dots-onboard-cta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dots-onboard-cta > svg { flex: none; }
+/* The palest avatar themes need a darker fill behind the white label. */
+.dots-onboard-cta, .dots-start-retry {
+  background: color-mix(in srgb, var(--dots-accent) 70%, rgb(0, 0, 0));
+}
+.dots-onboard-cta:hover:not(:disabled), .dots-start-retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dots-accent) 65%, rgb(0, 0, 0));
+}
 
 /* Visual Rhythm Builder */
 .dots-rhythm-builder {
@@ -8414,7 +8425,7 @@ window.__ModuleLoader__.load({
       async loadAll() {
         const gen = this.generation;
         const initialMissions = this.state.missions;
-        const initialBots = this.state.bots;
+        const startedEmpty = !this.state.bots.some(bot => bot.status !== 'archived');
         if (!this.state.loaded && !this.state.loading) this.setState({ loading: true });
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
@@ -8429,11 +8440,13 @@ window.__ModuleLoader__.load({
           ]);
           if (this.disposed || gen !== this.generation) return;
 
-          // A failed request is not an empty account. A newer follow event
-          // (including a just-created assistant) also wins over a late GET.
+          // A failed request is not an empty account. During setup the first
+          // assistant may arrive over follow before the initial empty GET.
           const receivedBots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots);
           this.setState((prev) => {
-            const bots = receivedBots && prev.bots === initialBots
+            const staleSetup = startedEmpty && prev.bots.some(bot => bot.status !== 'archived')
+              && !(receivedBots && botsRes.value.bots.some(bot => bot.status !== 'archived'));
+            const bots = receivedBots && !staleSetup
               ? sortBotsPrimeFirst(botsRes.value.bots)
               : prev.bots;
             const templates = templatesRes.status === 'fulfilled' && Array.isArray(templatesRes.value?.templates)
@@ -8457,7 +8470,7 @@ window.__ModuleLoader__.load({
                   routes: Array.isArray(routingRes.value.routes) ? routingRes.value.routes : prev.routing.routes,
                 }
               : prev.routing;
-            const settings = settingsRes.status === 'fulfilled' && settingsRes.value?.settings
+            const settings = !staleSetup && settingsRes.status === 'fulfilled' && settingsRes.value?.settings
               ? { ...prev.settings, ...settingsRes.value.settings }
               : prev.settings;
 
@@ -8467,7 +8480,7 @@ window.__ModuleLoader__.load({
               : (liveBots.find(b => b.role === 'chief_meta')?.id ?? liveBots[0]?.id ?? null);
 
             let nextPinned = prev.pinnedMessageIdByBot ?? {};
-            if (receivedBots && prev.bots === initialBots) {
+            if (receivedBots && !staleSetup) {
               const liveBotIds = new Set(liveBots.map(b => b.id));
               let pruned = false;
               const filtered = {};
@@ -8728,6 +8741,7 @@ window.__ModuleLoader__.load({
             selectedBotId: data.manifest.id,
             activeView: 'bot',
             newBotModalOpen: false,
+            ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
             approvals: data.pendingApproval ? upsertById(prev.approvals, data.pendingApproval, true) : prev.approvals,
           }));
           void this.loadBotDetail(data.manifest.id);
@@ -8745,6 +8759,7 @@ window.__ModuleLoader__.load({
             selectedBotId: data.manifest.id,
             activeView: 'bot',
             newBotModalOpen: false,
+            ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
           }));
           void this.loadBotDetail(data.manifest.id);
           this.showToast(tpl(this.t('toast.created'), { name: data.manifest.name }), 'success');
@@ -19183,6 +19198,9 @@ function DotsPerformanceSettings({ store, t }) {
           h('button', {
             type: 'button',
             className: `dots-center-identity${snap.rightPanelOpen && snap.rightPanelMode === 'profile' ? ' is-open' : ''}`,
+            'aria-expanded': snap.rightPanelOpen && snap.rightPanelMode === 'profile',
+            'aria-label': dotsText(t, 'Open profile · ', 'Открыть профиль · ') + displayName,
+            'data-dots-open': 'panel',
             onClick: () => store.openBotProfile(bot.id),
             title: dotsText(t, 'Open profile · ', 'Открыть профиль · ') + displayName,
           },
@@ -19219,6 +19237,7 @@ function DotsPerformanceSettings({ store, t }) {
                   },
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
+                      'data-dots-open': 'panel',
                       onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
                     }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
                     !transfer && !isTransfer(promptText) && h('button', {
@@ -19241,6 +19260,7 @@ function DotsPerformanceSettings({ store, t }) {
                     h('div', { className: 'dots-menu-sep' }),
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
+                      'aria-haspopup': 'dialog', 'data-dots-open': 'creator',
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
                     tryGuide('dots-menu-item'),
@@ -19260,7 +19280,8 @@ function DotsPerformanceSettings({ store, t }) {
               type: 'button',
               className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
               title: t('panel.toggleRight'),
-              'aria-label': t('panel.toggleRight'),
+              'aria-label': t('panel.toggleRight'), 'aria-expanded': snap.rightPanelOpen,
+              'data-dots-open': 'panel',
               onClick: () => store.toggleRightPanel(),
             }, h(SmallIcon, { kind: 'sidebar-right', size: 16 })))),
 
@@ -20315,7 +20336,10 @@ function DotsPerformanceSettings({ store, t }) {
       useEffect(() => {
         if (typeof document === 'undefined') return;
         const onKey = (ev) => {
-          if (ev.key === 'Escape' && !ev.isComposing && !busy) store.setNewBotModalOpen(false);
+          if (ev.key !== 'Escape' || ev.isComposing || ev.defaultPrevented) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!busy) store.setNewBotModalOpen(false);
         };
         document.addEventListener('keydown', onKey, true);
         return () => document.removeEventListener('keydown', onKey, true);
@@ -20370,7 +20394,8 @@ function DotsPerformanceSettings({ store, t }) {
         className: 'dots-backdrop',
         onClick: (e) => { if (!busy && e.target === e.currentTarget) store.setNewBotModalOpen(false); },
       },
-        h('div', { className: 'dots-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('creator.title') },
+        h('div', { className: 'dots-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('creator.title'),
+          onKeyDown: dotsContainTab },
           h('div', { className: 'dots-modal-head' },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
               h('h3', { className: 'dots-card-title' }, t('creator.title')),
@@ -20492,7 +20517,8 @@ function DotsPerformanceSettings({ store, t }) {
             type: 'button',
             className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
             title: t('panel.toggleRight'),
-            'aria-label': t('panel.toggleRight'),
+            'aria-label': t('panel.toggleRight'), 'aria-expanded': snap.rightPanelOpen,
+            'data-dots-open': 'panel',
             onClick: () => store.toggleRightPanel(),
           }, h(SmallIcon, { kind: 'sidebar-right', size: 16 }))));
     }
@@ -22297,7 +22323,7 @@ function DotsPerformanceSettings({ store, t }) {
         for (const utt of this._pendingUtterances) {
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
-        const wasUsingSpeech = this._pendingUtterances.size > 0;
+        const wasUsingSpeech = this.isSpeaking || this._pendingUtterances.size > 0;
         this._pendingUtterances.clear();
         for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
         this._utteranceTimers.clear();
@@ -24406,6 +24432,7 @@ function DotsPerformanceSettings({ store, t }) {
               className: 'dots-bare-icon',
               title: t('sidebar.newBot'),
               'aria-label': t('sidebar.newBot'),
+              'aria-haspopup': 'dialog', 'data-dots-open': 'creator',
               onClick: () => store.setNewBotModalOpen(true),
             }, h(SmallIcon, { kind: 'plus', size: 16 })),
             h('button', {
@@ -24428,7 +24455,8 @@ function DotsPerformanceSettings({ store, t }) {
           }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize'))),
 
         // Telegram-style compact folder pills in native DSH tokens
-        h('div', { className: 'dots-folder-bar', role: 'tablist' },
+        h('div', { className: 'dots-folder-bar', role: 'tablist', 'aria-label': dotsText(t, 'Chat folders', 'Папки чатов'),
+          onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
           ...[
             { id: 'all', label: t('panel.folderAll') },
             { id: 'active', label: t('panel.folderActive') },
@@ -24438,6 +24466,7 @@ function DotsPerformanceSettings({ store, t }) {
             type: 'button',
             role: 'tab',
             'aria-selected': snap.chatFolder === f.id,
+            tabIndex: snap.chatFolder === f.id ? 0 : -1,
             className: `dots-folder-pill${snap.chatFolder === f.id ? ' is-active' : ''}`,
             onClick: () => store.setChatFolder(f.id),
           },
@@ -24510,6 +24539,57 @@ function DotsPerformanceSettings({ store, t }) {
       );
     }
 
+    // Let the browser handle ordinary tab order. Only wrap at the edges of
+    // the frontmost overlay, excluding folded content and inactive controls.
+    function dotsContainTab(e) {
+      if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('dialog[open]')) return;
+      const items = [...e.currentTarget.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+        .filter(el => el.tabIndex >= 0 && !el.matches(':disabled')
+          && !el.closest('[hidden], [inert], details:not([open]) > :not(summary)')
+          && el.checkVisibility?.({ checkVisibilityCSS: true }) !== false);
+      if (!items.length || e.target !== (e.shiftKey ? items[0] : items.at(-1))) return;
+      e.preventDefault();
+      (e.shiftKey ? items.at(-1) : items[0]).focus();
+    }
+
+    function useDotsPanelFocus(rootRef, snap, botId) {
+      const opener = useRef(null);
+      const creator = useRef(null);
+      const last = useRef(null);
+      const panel = botId && snap.rightPanelOpen ? snap.rightPanelMode : null;
+      const drawer = Boolean(panel && snap.compactStudio);
+      const modal = snap.newBotModalOpen;
+      const remember = event => {
+        const button = event.target.closest('[data-dots-open], [data-try=presets], .dots-call-summary-card');
+        if (!button || modal) return;
+        // A menu item disappears on activation. Its anchor remains available.
+        const target = button.matches('[data-dots-open=creator], [data-try=presets]') ? creator : opener;
+        target.current = button.closest('.dots-menu-pop')?.parentElement.querySelector('button') || button;
+      };
+      useEffect(() => {
+        const previous = last.current;
+        last.current = { panel, drawer, modal, botId };
+        const root = rootRef.current;
+        if (!root || !previous?.botId || !botId || modal) return;
+        const restore = target => {
+          const fallback = root.querySelector('.dots-center-identity, .dots-global-bar .dots-rpanel-back');
+          (target?.isConnected && !target.closest('[inert]') ? target : fallback)?.focus();
+        };
+        if (previous.modal) {
+          restore(botId === previous.botId ? creator.current : null);
+          creator.current = null;
+        } else if (panel && (panel !== previous.panel || (drawer && !previous.drawer))) {
+          const side = root.querySelector('.dots-rpanel');
+          const selected = side?.querySelector('[role=tab][aria-selected=true]');
+          (selected || side?.querySelector('.dots-rpanel-head button'))?.focus();
+        } else if (previous.panel && !panel && (previous.drawer || !snap.compactStudio)) {
+          restore(botId === previous.botId ? opener.current : null);
+          opener.current = null;
+        }
+      }, [botId, panel, drawer, modal, snap.compactStudio]);
+      return { remember, drawer };
+    }
+
     function DotsStudioPage({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
@@ -24532,8 +24612,10 @@ function DotsPerformanceSettings({ store, t }) {
       useEffect(() => {
         if (!snap.compactStudio || !snap.rightPanelOpen || typeof document === 'undefined') return;
         const dismiss = e => {
-          if (e.key === 'Escape' && !e.defaultPrevented && !store.state.newBotModalOpen
-              && !document.querySelector?.('dialog[open]')) store.setRightPanelOpen(false);
+          if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || store.state.newBotModalOpen
+              || document.querySelector?.('dialog[open]') || !rootRef.current?.contains(document.activeElement)) return;
+          e.preventDefault();
+          store.setRightPanelOpen(false);
         };
         document.addEventListener('keydown', dismiss);
         return () => document.removeEventListener('keydown', dismiss);
@@ -24581,6 +24663,7 @@ function DotsPerformanceSettings({ store, t }) {
       };
 
       const view = activeBot || snap.activeView === 'settings' ? snap.activeView : 'setup';
+      const { remember, drawer } = useDotsPanelFocus(rootRef, snap, activeBot?.id);
       const lastView = useRef(null);
       useEffect(() => {
         const previous = lastView.current;
@@ -24614,10 +24697,10 @@ function DotsPerformanceSettings({ store, t }) {
       return h('div', {
         ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen && activeBot ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
         'data-dots-theme': theme, lang: detectLocaleLang(t),
-        style: rootStyle,
+        style: rootStyle, onClickCapture: remember,
       },
         // Main Left Workspace: Active Chat Canvas OR Selected Global View (SINGLE 52px topbar!)
-        h('main', { className: 'dots-main' },
+        h('main', { className: 'dots-main', inert: drawer || snap.newBotModalOpen },
           snap.globalPaused
             ? h('div', { className: 'dots-banner dots-banner-error', style: { borderRadius: 0, borderLeft: 0, borderRight: 0, borderTop: 0 } },
                 h('span', { style: { fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 } },
@@ -24657,15 +24740,18 @@ function DotsPerformanceSettings({ store, t }) {
           view === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
-        activeBot && snap.rightPanelOpen && snap.compactStudio
-          ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'),
+        drawer
+          ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'), tabIndex: -1,
+              inert: snap.newBotModalOpen,
               onClick: () => store.setRightPanelOpen(false) }) : null,
         activeBot && snap.rightPanelOpen
-          ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
+          ? h('aside', { className: 'dots-rpanel', inert: snap.newBotModalOpen,
+              ...(drawer ? { role: 'dialog', 'aria-modal': true, onKeyDown: dotsContainTab } : {}),
+              'aria-label': snap.rightPanelMode === 'chats' ? dotsText(t, 'Chats', 'Чаты') : activeBot.name },
               h('div', {
                 className: 'dots-rpanel-resizer',
                 role: 'separator',
-                'aria-orientation': 'vertical', tabIndex: 0,
+                'aria-orientation': 'vertical', tabIndex: drawer ? -1 : 0,
                 'aria-label': dotsText(t, 'Panel width', 'Ширина панели'),
                 'aria-valuemin': 268, 'aria-valuemax': 560, 'aria-valuenow': snap.rightPanelWidth || 336,
                 onKeyDown: e => {
