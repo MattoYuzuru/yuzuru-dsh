@@ -307,6 +307,8 @@ test('short plans observe model and effort pins even at synthesis', async () => 
     assert.equal(group.targets.research, 15000);
     assert.equal((await donePromise).status, 'completed');
     assert.equal(calls.length, 3);
+    assert.ok(calls.slice(0, -1).every(call => !call.prompt.includes('Cross-check every stated number')));
+    assert.match(calls.at(-1).prompt, /Cross-check every stated number/);
     for (const { route } of calls) {
       assert.equal(route.provider, pinnedRoute.provider);
       assert.equal(route.model, pinnedRoute.model);
@@ -348,6 +350,7 @@ test('an edit, addition, cancellation or partial result keeps synthesis on the r
     assert.ok(choices.length, action);
     assert.ok(choices.every(domain => domain === 'research'), action);
     assert.equal(isSynthesis(calls.at(-1)), true);
+    assert.doesNotMatch(calls.at(-1).prompt, /Cross-check every stated number/);
   }
 });
 
