@@ -154,7 +154,7 @@ test('cinema pair is an explicit editable suggestion, with a quoted total before
   props.t = 'ru';
   let card = render();
   assert.equal(card.get('review').disabled, true);
-  assert.match(card.get('pair')['aria-label'], /Два рядом · Ряд 1 · Места 2 и 3 · Стандарт · Итого 1\s000\s₽/);
+  assert.match(card.get('pair')['aria-label'], /Два рядом · Ряд 1 · Места 2 и 3 · Стандарт · За пару 1\s000\s₽/);
   assert.equal(card.nodes.filter(n => n.props['aria-pressed']).length, 0);
   card.get('pair').onClick();
   assert.match(card.focused()['aria-label'], /Место 2/);
@@ -167,11 +167,11 @@ test('cinema pair is an explicit editable suggestion, with a quoted total before
   assert.match(render().text, /Итого\s+1\s000\s₽/);
   render().get('edit').onClick();
   render().seat('Ряд 1 · Место 2').onClick();
-  assert.match(render().get('pair')['aria-label'], /Добавить рядом · Ряд 1 · Места 2 и 3/);
+  assert.match(render().get('pair')['aria-label'], /Добавить рядом · Ряд 1 · Места 2 и 3 · Стандарт · За пару 1\s000\s₽/);
   render().seat('Ряд 1 · Место 3').onClick();
   props.t = 'en';
   render().seat('Row 3 · Seat 4').onClick();
-  assert.match(render().get('pair')['aria-label'], /Add adjacent seat · Row 3 · Seats 4 and 5 · Comfort · Total/);
+  assert.match(render().get('pair')['aria-label'], /Add adjacent seat · Row 3 · Seats 4 and 5 · Comfort · For both/);
   render().get('pair').onClick();
   render().get('review').onClick();
   assert.equal(calls.length, 0);
@@ -450,4 +450,25 @@ test('unsafe initial date ranges, legacy catalogs and missing offer renderers de
     assert.match(render().text, /unavailable/);
     assert.equal(render().get('review'), undefined);
   }
+});
+
+test('finishing a seat selection reveals review without hiding the keyboard cursor or moving the page', () => {
+  const fit = runInNewContext(component + '\ndotsFitSeatSelection');
+  const box = (top, bottom) => ({ getBoundingClientRect: () => ({ top, bottom }) });
+  const stream = { scrollTop: 140, ...box(210, 778) };
+  function choose(top, reviewBottom, enabled = true) {
+    const card = {
+      closest: s => s === '.dots-chat-stream' ? stream : null,
+      querySelector: s => s === '.dots-surface-review:not(:disabled)' && enabled ? box(reviewBottom - 32, reviewBottom) : null,
+    };
+    fit({ ...box(top, top + 36), closest: s => s === '.dots-surface-card' ? card : null });
+  }
+  choose(340, 824);
+  assert.equal(stream.scrollTop, 194);
+  choose(340, 770);
+  choose(240, 824);
+  choose(840, 924);
+  choose(340, 830, false);
+  fit(null);
+  assert.equal(stream.scrollTop, 194);
 });

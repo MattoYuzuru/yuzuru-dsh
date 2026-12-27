@@ -16675,6 +16675,21 @@ function DotsPerformanceSettings({ store, t }) {
       return best;
     }
 
+    // After picking seats the suggestion disappears and the legend can grow.
+    // Only move the message pane, by the minimum needed, if the focused seat
+    // and the enabled review button can both remain in view.
+    function dotsFitSeatSelection(target) {
+      const card = target?.closest?.('.dots-surface-card');
+      const review = card?.querySelector('.dots-surface-review:not(:disabled)');
+      const stream = card?.closest('.dots-chat-stream');
+      if (!review || !stream) return;
+      const bounds = stream.getBoundingClientRect();
+      const seat = target.getBoundingClientRect();
+      if (seat.bottom <= bounds.top || seat.top >= bounds.bottom) return;
+      const delta = Math.ceil(review.getBoundingClientRect().bottom + 8 - bounds.bottom);
+      if (delta > 0 && seat.top - bounds.top >= delta + 8) stream.scrollTop += delta;
+    }
+
     function DotsSurfaceSeats({ block, answer, change, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const first = dotsSurfaceValues(block)[0];
@@ -16684,7 +16699,7 @@ function DotsPerformanceSettings({ store, t }) {
       const pairLocation = pair && tr('Row ', 'Ряд ') + pair.row.label + tr(' · Seats ', ' · Места ') +
         pair.a.label + tr(' and ', ' и ') + pair.b.label + (pair.a.type ? ' · ' + dotsSurfaceType(pair.a.type, t) : '');
       const pairTotal = pair?.price == null ? tr('Price not listed', 'Цена не указана')
-        : tr('Total ', 'Итого ') + dotsSurfaceMoney(pair.price, block.currency, t);
+        : tr('For both ', 'За пару ') + dotsSurfaceMoney(pair.price, block.currency, t);
       const groups = new Map();
       for (const row of block.rows) {
         for (const seat of row.seats) {
@@ -16696,10 +16711,18 @@ function DotsPerformanceSettings({ store, t }) {
       const [cursor, setCursor] = useState(answer[0] || first?.value);
       const buttons = useRef(new Map());
       const atLimit = answer.length >= block.max;
+      const reveal = useRef(null);
+      const useSeatLayout = (typeof React !== 'undefined' && React.useLayoutEffect) || useEffect;
+      useSeatLayout(() => {
+        const picked = reveal.current;
+        reveal.current = null;
+        if (picked && atLimit && answer.includes(picked)) dotsFitSeatSelection(buttons.current.get(picked));
+      }, [answer, atLimit]);
       const choosePair = () => {
         if (!pair) return;
         const values = [pair.a.value, pair.b.value];
         const next = values.find(value => value !== answer[0]);
+        reveal.current = next;
         change(values);
         setCursor(next);
         const target = buttons.current.get(next);
@@ -16741,6 +16764,7 @@ function DotsPerformanceSettings({ store, t }) {
                     onKeyDown: e => move(e, i, j), onFocus: () => setCursor(seat.value),
                     onClick: () => {
                       if (seat.taken || locked) return;
+                      reveal.current = selected ? null : seat.value;
                       change(selected ? answer.filter(v => v !== seat.value)
                         : block.max === 1 ? [seat.value] : [...answer, seat.value]);
                     },
