@@ -191,6 +191,22 @@ function checked(rows) {
   return consolidate(clean.values());
 }
 
+// A step is tied to one label. Do not substitute nearby controls or infer
+// that an operation succeeded from a visible button or a result message.
+export function practiceHint(cues, target, language) {
+  const ru = language === 'ru';
+  const local = pair => pair[ru ? 1 : 0];
+  const matches = checked(cues).filter(row => row.control === target);
+  if (!matches.length) return ru ? 'Не различаю нужную подпись.' : 'I can’t see the expected label.';
+  const status = matches.filter(row => outcomes.has(row.control + '/' + row.state));
+  if (status.length > 1 || (!status.length && matches.length > 1))
+    return ru ? 'Несколько совпадений. Сверьте вручную.' : 'Multiple matches. Check manually.';
+  const row = status[0] ?? matches[0];
+  const label = local(outcomes.get(row.control + '/' + row.state) ?? controls.get(row.control));
+  return (ru ? 'В кадре «' + label + '» ' : 'Frame shows “' + label + '” ') + local(positions.get(row.position))
+    + (flags.has(row.state) ? ' (' + local(flags.get(row.state)) + ')' : '') + '.';
+}
+
 // Conflicting state qualifiers in the same coarse cell do not establish
 // availability. Retain the label only. Separate status messages may coexist.
 function consolidate(items) {

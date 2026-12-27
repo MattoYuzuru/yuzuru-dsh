@@ -4,6 +4,7 @@ import { createLearning } from '../dive/learning.js';
 import { safeText } from '../dive/learning-patterns.js';
 import { analyze, analysisRoute } from '../dive/analysis.js';
 import { createCallWindows } from '../dive/call-window.js';
+import { createPractice } from '../dive/practice.js';
 import { available, launchNative } from '../dive/native.js';
 
 const MODES = ['local', 'hybrid', 'cloud'];
@@ -49,6 +50,8 @@ export function createFeature(services = {}, overrides = {}) {
   const grants = new Map();
   let current = null, disposed = false;
   const windows = createCallWindows({ services, native, supported, now, active, config, privateText, local:overrides.localModel });
+  const practice = createPractice({ services, learning, active, native, supported, now, config, privateText,
+    busy:() => !!current || windows.busy() });
 
   function paused(id) {
     return disposed || !!(services.killSwitch?.isGlobalPaused?.() || services.killSwitch?.isBotPaused?.(id) ||
@@ -98,12 +101,13 @@ export function createFeature(services = {}, overrides = {}) {
     grants.delete(key);
   }
   function clear() {
+    practice.stop();
     windows.stop();
     stop(current);
     for (const key of grants.keys()) revoke(key);
   }
   function register(s) {
-    if (current || windows.busy()) throw conflict();
+    if (current || windows.busy() || practice.busy()) throw conflict();
     current = s;
     s.release = services.killSwitch?.registerActuatorRelease?.('deepdive:' + s.id, () => stop(s), { botId: s.botId });
     expire(s, s.source === 'demo' ? 600000 : 3600000);
@@ -282,8 +286,9 @@ export function createFeature(services = {}, overrides = {}) {
     stop(s);
     return { shareId, localOnly };
   }
-  const sourceBusy = botId => Boolean(current && (current.botId !== botId || current.phase !== 'idle'));
+  const sourceBusy = botId => practice.busy() || Boolean(current && (current.botId !== botId || current.phase !== 'idle'));
   return {
+    practiceVoice(args) { return paused(args.botId) ? null : practice.voice(args); },
     async callWindowOptions(args) {
       // Teaching and window guidance share a single source. Do not query
       // provider availability or reveal whose demonstration holds it.
@@ -320,7 +325,11 @@ export function createFeature(services = {}, overrides = {}) {
       if (method !== 'POST') throw invalid();
       const action = body?.action;
       if (typeof action !== 'string') throw invalid();
-      if (action.startsWith('skill.')) return learning.handle({ method, body, signal });
+      if (action.startsWith('practice.')) return practice.handle(body, signal);
+      if (action.startsWith('skill.')) {
+        if (['skill.revoke','skill.delete','skill.edit','skill.restore','skill.approve'].includes(action)) practice.invalidate(body);
+        return learning.handle({ method, body, signal });
+      }
       if (['show', 'demo', ...CAPTURE].includes(action)) return begin(body, signal);
       const s = current;
       if (!s || s.id !== body.id || s.botId !== body.botId) throw conflict();

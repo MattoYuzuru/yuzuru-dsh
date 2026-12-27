@@ -52,6 +52,18 @@ function classify(text) {
   return ACTIONS.find(([_, re]) => re.test(clean)) ?? ACTIONS.at(-1);
 }
 
+// Match the original template before parameter substitution. An example
+// value (or an arbitrary word inside a note) cannot choose a control.
+export function practiceTarget({ text, origin }) {
+  const generated = ACTIONS.find(([, , en, ru]) => text === en || text === ru);
+  const instruction = text.replace(SLOT, ' ');
+  const key = generated?.[0] ?? (['note', 'edit'].includes(origin) &&
+    !/(?:^| )(?:and|or|then|before|after|not|и|или|потом|затем|до|после|перед|не)(?: |$)|[›»→>|,;:]/iu.test(instruction)
+    ? classify(instruction)[0] : null);
+  if (key === 'review') return generated ? 'preview' : null;
+  return ['search', 'filter', 'export', 'import', 'save', 'open', 'download', 'create', 'copy', 'paste'].includes(key) ? key : null;
+}
+
 const failedCue = /(?:^| )(?:unavailable|disabled|failed|cancelled|error|ошибка|недоступно|отменено|не удалось)(?: |$)/u;
 const proseCue = /(?:^| )(?:before|after|when|without|must|unless|because|if|перед|после|когда|если|чтобы|следует|нужно)(?: |$)/u;
 const outcomeCue = /^(?:[a-z]+ed|sent|[а-яё]+но)(?: |$)| (?:complete|completed|finished|successful|завершен[ао]?|успешно)(?: |$)/u;

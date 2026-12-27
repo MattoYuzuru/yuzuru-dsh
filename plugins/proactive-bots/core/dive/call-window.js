@@ -33,6 +33,12 @@ function readRows(message, verify) {
   });
 }
 
+// The practice panel gets exactly the same image, audit and row checks as
+// live call guidance. Only the closed vocabulary leaves this function.
+export function practiceCues(message, services, exclusions, privateText) {
+  return visualCues(readRows(message, (text, max) => guarded(text, max, services, exclusions, privateText)));
+}
+
 // No public frame or polling endpoint. Only an in-memory lease held by the
 // active call can request one observation. The capture helper owns the picker.
 export function createCallWindows({ services, native, supported, now, active, config, privateText, local }) {

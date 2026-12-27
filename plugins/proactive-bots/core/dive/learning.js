@@ -128,6 +128,19 @@ export function createLearning(services = {}, overrides = {}) {
   }
 
   return {
+    // Bind the owner-only practice session to this exact approval. Validate
+    // against the current vault even if a prompt was shown a moment ago.
+    practice({ botId, id, revision, params }) {
+      return serial(async () => {
+        scope(botId);
+        const skill = (await store.load()).find(s => s.id === id && s.botId === botId);
+        if (!skill || skill.revision !== revision) throw new ConflictError('dive_changed');
+        if (!skill.approved || !await active(botId)) throw new PolicyDeniedError('dive_denied');
+        const template = publicVersion(latest(skill));
+        return { template, trial: rehearse(template, params, redactor) };
+      });
+    },
+
     ingest({ events, source, botId, locale, signal }) {
       return serial(async () => {
         signal?.throwIfAborted();
