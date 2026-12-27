@@ -30,13 +30,15 @@
 
     function InlineModelSwitcher({ bot, manifest, routeOptions, store, t, onClose }) {
       const routing = manifest?.modelRouting ?? {};
-      const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy ?? bot.billingPolicy ?? 'subscription_first');
-      const [tier, setTier] = useState(routing.tier ?? 'auto');
+      const billingPolicy = routing.billingPolicy ?? bot.billingPolicy ?? 'subscription_first';
+      const tier = routing.tier ?? 'auto';
       const [phrase, setPhrase] = useState('');
       const [query, setQuery] = useState('');
       const [busy, setBusy] = useState(false);
 
       const switching = useRef(false);
+      const popover = useRef(null);
+      const focusPin = useRef('');
       const applyAction = async (body, keepOpen = false) => {
         if (switching.current) return;
         switching.current = true;
@@ -44,6 +46,7 @@
         try {
           await store.switchRouting({ botId: bot.id, ...body });
           if (!keepOpen) onClose?.();
+          else focusPin.current = body.target.provider + '/' + body.target.model;
         } catch (err) {
           store.showToast(tpl(t('toast.error'), { msg: err.message }), 'error');
         } finally {
@@ -53,6 +56,16 @@
       };
 
       const currentRoute = routing.pinnedRoute ? routing.pinnedRoute.provider + '/' + routing.pinnedRoute.model : '';
+      const usePinEffect = React.useLayoutEffect ?? useEffect;
+      usePinEffect(() => {
+        if (busy || !currentRoute || focusPin.current !== currentRoute || !popover.current) return;
+        focusPin.current = '';
+        // A catalog can be much taller than the panel. Bring the newly
+        // available effort choice into view without scrolling the conversation.
+        popover.current.scrollTop = 0;
+        popover.current.querySelector('.dots-effort-field select')?.focus({ preventScroll: true });
+      }, [busy, currentRoute]);
+
       const models = routeOptions.filter(o => [o.label, o.model, o.provider].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
       const tiers = dotsText(t, ['Auto', 'Quick', 'General', 'Deep', 'Planning'],
         ['Авто', 'Быстро', 'Обычно', 'Глубоко', 'План']);
@@ -62,17 +75,17 @@
         { label: t('switcher.groupCash'), items: models.filter(o => o.billing === 'CASH') },
       ].filter(g => g.items.length > 0);
 
-      return h('div', { className: 'dots-popover', role: 'dialog', 'aria-label': t('switcher.title') },
+      return h('div', { ref: popover, className: 'dots-popover dots-switcher', role: 'dialog', 'aria-label': t('switcher.title') },
         h('div', { className: 'dots-card-head' },
           h('div', null,
             h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: 'cpu', size: 14 }), t('switcher.title')),
-            h('div', { className: 'dots-hint' }, t('switcher.sub'))),
+            !currentRoute ? h('div', { className: 'dots-hint' }, t('switcher.sub')) : null),
           h('button', { type: 'button', className: 'dots-bare-icon', onClick: onClose, 'aria-label': t('actions.close') }, h(SmallIcon, { kind: 'close', size: 14 }))),
         dotsEffortField({ t, pin: routing.pinnedRoute, routes: routeOptions, busy,
           onPin: target => applyAction({ action: 'pin', target }) }),
         routeOptions.length > 6
           ? h('input', { type: 'search', className: 'dots-input', value: query,
-              placeholder: dotsText(t, 'Find a model', 'Найти модель'), onChange: e => setQuery(e.target.value) })
+              'aria-label': dotsText(t, 'Find a model', 'Найти модель'), placeholder: dotsText(t, 'Find a model', 'Найти модель'), onChange: e => setQuery(e.target.value) })
           : null,
         h('button', {
           type: 'button', className: 'dots-auto-model', 'aria-pressed': !currentRoute, disabled: busy || !currentRoute,
@@ -81,23 +94,29 @@
         !models.length ? h('span', { className: 'dots-hint' }, query
           ? dotsText(t, 'No matching models', 'Модели не найдены')
           : dotsText(t, 'No models available', 'Нет доступных моделей')) : null,
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 244, overflowY: 'auto' } },
+        h('div', { className: 'dots-model-groups' },
             ...groupedModels.map(group => h('div', { key: group.label, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
               h('div', { className: 'dots-hint', style: { fontSize: 10.5, fontWeight: 600, padding: '2px 4px' } }, group.label),
               ...group.items.map((opt) => {
                 const full = `${opt.provider}/${opt.model}`;
                 const isSel = currentRoute === full;
+                const label = opt.label || opt.model;
+                const named = label === opt.model + ' (' + opt.provider + ')';
+                const providerName = {
+                  'qwen-token-plan-individual': 'Qwen', 'deepseek-official': 'DeepSeek', 'zai': 'Z.ai',
+                }[opt.provider];
+                const title = named && typeof providerName === 'string' ? opt.model + ' · ' + providerName : label;
                 return h('button', {
                   key: full,
                   type: 'button',
                   className: `dots-engine-opt${isSel ? ' is-selected' : ''}`,
-                  disabled: busy, 'aria-pressed': isSel,
+                  disabled: busy, 'aria-pressed': isSel, title: label, 'aria-label': label + ' · ' + dotsBillingLabel(t, opt.billing),
                   onClick: () => {
                     if (isSel) return onClose?.();
                     void applyAction({ action: 'pin', target: { provider: opt.provider, model: opt.model } }, dotsEfforts(opt).length > 0);
                   },
                 },
-                  h('span', null, opt.label || opt.model),
+                  h('span', null, title),
                   h(Badge, { tone: opt.billing === 'CASH' ? 'warn' : (opt.billing === 'LOCAL' ? 'accent' : 'success') }, dotsBillingLabel(t, opt.billing)));
               })))),
         h('details', { className: 'dots-model-advanced' },
@@ -113,7 +132,6 @@
                 options: dotsBillingOptions(t),
                 onChange: (next) => {
                   if (busy) return;
-                  setBillingPolicy(next);
                   void applyAction({ action: 'set_policy', policy: next });
                 },
               })),
@@ -124,7 +142,6 @@
                 options: CAPABILITY_TIERS.map((ct, i) => ({ value: ct, label: tiers[i] })),
                 onChange: (next) => {
                   if (busy) return;
-                  setTier(next);
                   void applyAction({ action: 'set_tier', tier: next });
                 },
               })),

@@ -496,19 +496,19 @@
 }
 .dots-tone-accent {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-button-info-fill)) 13%, transparent);
-  color: var(--dsw-alias-state-business-primary, var(--dsw-alias-button-info-fill));
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 52%, var(--dsw-alias-state-business-primary, var(--dsw-alias-button-info-fill)));
 }
 .dots-tone-success {
   background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 13%, transparent);
-  color: var(--dsw-alias-state-success-primary);
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 52%, var(--dsw-alias-state-success-primary));
 }
 .dots-tone-warn {
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
-  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 52%, var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary)));
 }
 .dots-tone-error {
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent);
-  color: var(--dsw-alias-state-error-primary);
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 52%, var(--dsw-alias-state-error-primary));
 }
 
 .dots-route-pill {
@@ -3407,6 +3407,13 @@
   border-bottom-color: color-mix(in srgb, var(--dsw-alias-border-l1) 60%, transparent);
 }
 .dots-chat-topbar-left .dots-popover { width: min(360px, calc(100cqw - 38px)); max-height: min(490px, 68vh); }
+.dots-chat-topbar-left .dots-popover.dots-switcher {
+  max-height: min(660px, calc(100dvh - 82px));
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+.dots-model-groups { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.dots-model-groups .dots-engine-opt > span:first-child { min-width: 0; white-space: normal; }
 .dots-chat-topbar-left .dots-popover > * { flex: none; }
 .dots-chat-topbar-left .dots-popover > .dots-card-head { flex-wrap: nowrap; align-items: flex-start; }
 .dots-engine-opt, .dots-model-chip { overflow-wrap: anywhere; }
