@@ -38,6 +38,7 @@ test('one-turn escalation can use verified chat evidence but cannot call a worke
     assert.equal(call.cwd, undefined);
     assert.equal(call.messages.length, 1);
     assert.ok(call.messages[0].content[0].text.endsWith(prompt));
+    if (i > 0) assert.match(call.system, /Do not offer to look it up, request account numbers, credentials/);
     if (i === 0) {
       assert.ok(runtime.sqliteStore.findTurn(botId, turn.run.id));
       assert.deepEqual(runtime.sqliteStore.listEdgesRaw(), []);

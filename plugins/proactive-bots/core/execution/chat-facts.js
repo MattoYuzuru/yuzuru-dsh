@@ -73,5 +73,5 @@ export const factInstruction = kind => kind === 'statement'
   : kind === 'conversation'
     ? 'Continue the conversation about the requested topic using the supplied context. If needed, ask which part to discuss. No tools or other sources are needed.'
   : kind === 'question'
-    ? 'Answer from the supplied conversation and memory alone. Match the exact subject. A corrected or withdrawn value is not current. If the current value is unknown, say so. No tools or other sources are needed. Match the language of the current question unless the owner has selected a different language.'
+    ? 'Answer from the supplied conversation and memory alone. Match the exact subject. A corrected or withdrawn value is not current. If the current value is unknown, briefly say so. Do not offer to look it up, request account numbers, credentials or other identifying details, or claim to have checked an external system. No tools or other sources are needed. Match the language of the current question unless the owner has selected a different language.'
     : '';
