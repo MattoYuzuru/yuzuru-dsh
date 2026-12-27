@@ -85,7 +85,7 @@ export function titleFor(entries, id, fallback) {
   return clip(entries?.find(e => e.id === id)?.title || id || fallback);
 }
 
-export function panel({ action, page = 0, view, mode, job, queued, button, notice, history, tasks, watches, projects, readback }) {
+export function panel({ action, page = 0, view, mode, job, queued, button, notice, history, tasks, watches, projects, readback, naturalHelp }) {
   const { bots, botId, models, modelId, effort, paused } = view;
   const current = models.find(m => m.id === modelId);
   const name = html(titleFor(bots, botId, 'Собеседник не выбран'));
@@ -141,6 +141,7 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
         'Use /listen once within 5 minutes for the latest Russian reply. Up to 1,200 characters. Cancel with /stop.',
       ] : []),
       ...(tasks ? ['', '<b>Личные задачи</b>   /tasks',
+        ...(naturalHelp || []),
         'Напишите <code>/remind 10м Перезвонить</code> или <code>/remind ежедневно 09:00 Почта</code> и подтвердите создание.',
         ...(watches ? ['<code>/watch https://example.org/</code> · проверка страницы каждые 6 часов.'] : []),
         ...(projects ? ['<code>/project Проверь смету на 20 комплектов по 350 ₽ с доставкой 900 ₽</code>',

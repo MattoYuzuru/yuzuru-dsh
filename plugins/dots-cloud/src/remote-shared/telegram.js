@@ -46,9 +46,18 @@ const mediaRef = value => value && ({
 });
 const mainChat = msg => !msg.message_thread_id && !msg.is_topic_message && !msg.direct_messages_topic
   && !msg.guest_query_id && !msg.sender_business_bot;
+// Preserve origin, never the quoted/forwarded payload, across the queue.
+// #admit already checked the private owner, sender, bot and pairing.
+const originalTime = msg => mainChat(msg) && !msg.edit_date && !msg.is_from_offline && !msg.ephemeral_message_id &&
+  !msg.reply_to_message && !msg.external_reply && !msg.quote && !msg.reply_to_story && !msg.media_group_id &&
+  !msg.photo && !msg.video_note && !msg.document && !msg.audio && !msg.video && !msg.animation && !msg.story &&
+  !msg.rich_message && !msg.caption && !msg.caption_entities && !msg.entities?.length &&
+  !Object.keys(msg).some(key => key.startsWith('forward_')) &&
+  (msg.voice ? msg.text == null : typeof msg.text === 'string') ? msg.date * 1000 : 0;
 const english = sender => /^en(?:-|$)/i.test(sender?.language_code);
 const receipt = msg => ({
   mainChat: mainChat(msg), english: english(msg.from),
+  ...(msg.voice && { voiceAt: originalTime(msg) }),
   messageId: msg.message_id, photo: msg.photo && (Array.isArray(msg.photo) ? msg.photo.map(mediaRef) : []),
   voice: mediaRef(msg.voice), video_note: mediaRef(msg.video_note),
 });
@@ -569,6 +578,14 @@ export class TelegramRemote {
     // Intercept malformed copies and captions before web, media, chat,
     // queues and the temporary conversation. Never downgrade to /project.
     const raw = String(msg.text ?? msg.caption ?? '').trim();
+    const natural = this.tasks?.natural;
+    if (natural && !(direct && raw.startsWith('/')) && natural.matches(raw)) {
+      const card = natural.propose(raw, {
+        view: await this.#view(), sentAt: direct && originalTime(msg),
+        temporary: this.#record.carry, privacy: raw !== text,
+      });
+      return this.#deliver(card.text, card.rows, undefined, this.#life.signal, msg.message_id);
+    }
     if (this.mode === 'cloud' && /^\/(?:listen|голос)(?![\p{L}\d_])/iu.test(raw)) {
       const target = /^\/(?:listen|голос)@(\w+)/iu.exec(raw)?.[1];
       if (target && target.toLowerCase() !== this.username.toLowerCase()) return;
@@ -973,6 +990,9 @@ export class TelegramRemote {
             '\n\nТекст не передан. Сначала выйдите через /carry стоп.', []);
           cmd = { action: 'carry', choice: part.text, projectUntil: part.until };
         }
+        if (cmd.action === 'carry' && this.tasks?.natural?.matches(cmd.choice, true)) {
+          return this.#deliver('Не переношу напоминания. Для новой задачи выйдите через /carry стоп и пришлите просьбу отдельно.', [], messageId);
+        }
         card = await cancellable(signal, () => this.#carry.handle(cmd, view, signal));
       } catch (error) {
         if (error?.code === 'storage') throw error;
@@ -1123,7 +1143,7 @@ export class TelegramRemote {
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
       tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
-      readback: Boolean(this.#readback), notice: cmd.notice || hint,
+      naturalHelp: this.tasks?.natural?.help, readback: Boolean(this.#readback), notice: cmd.notice || hint,
     });
     return this.#deliver(card.text, card.rows, messageId);
   }
@@ -1312,11 +1332,38 @@ export class TelegramRemote {
       }
       if (msg.voice || msg.video_note) onStage('speech');
       else mark(browse ? 'browser' : 'model');
+      // Only a speech-stage callback can provide a draft. Never inspect a
+      // generated response, a caption or video frames for an action to run.
+      const natural = this.tasks?.natural;
+      let proposal;
+      const onSpeech = natural && media && ((speech, privacy) => {
+        if (!natural.matches(speech, media.kind !== 'voice' || !msg.voiceAt)) return false;
+        signal.throwIfAborted();
+        proposal = natural.propose(speech, { view, voice: true, privacy,
+          sentAt: media.kind === 'voice' && msg.voiceAt, temporary: this.#record.carry });
+        return true;
+      });
       const result = await cancellable(signal, () => item.carry ? this.#carry.ask(text, signal) : this.adapter.ask({
         ...selection(view), revision: view.revision, text, media, signal, requestId: job.id, channelId: this.#record.channelId,
-        onProgress: progress, onStage, web: item.web, videoFrames: item.videoFrames,
+        onProgress: progress, onStage, web: item.web, videoFrames: item.videoFrames, ...(onSpeech && { onSpeech }),
       }));
       signal.throwIfAborted();
+      if (proposal) {
+        completed = { saved: false };
+        mark('delivery');
+        await stopIndicators();
+        const check = async () => {
+          const current = await this.#view(undefined, lifetime);
+          if (current.paused || !sameChoice(current, view) || this.#record.carry) throw failure('paused');
+          if (proposal.expired?.()) throw failure('expired');
+        };
+        issued = true;
+        const delivery = AbortSignal.any([lifetime, AbortSignal.timeout(180_000)]);
+        await this.#deliver(proposal.text, proposal.rows, messageId, delivery, msg.messageId, false, { mode: 'answer', check });
+        this.#receipt(messageId);
+        mark('delivered');
+        return;
+      }
       if (!result?.text?.trim()) throw failure('failed');
       completed = result;
       mark('delivery');
@@ -1367,7 +1414,7 @@ export class TelegramRemote {
       if (code === 'storage') throw error;
       const buttons = item.carry ? [this.#button('Перенести или выйти', { action: 'carry', preserve: true })]
         : [this.#button('Меню', { action: 'status' }), this.#button('Модель', { action: 'model' })];
-      let description = problem(code);
+      let description = !item.carry && code === 'expired' ? 'Черновик устарел. Повторите просьбу.' : problem(code);
       if (job.cleared) description += ' Убрано из очереди · ' + job.cleared + '.';
       if (completed && !['cancelled', 'paused', 'expired'].includes(code)) {
         // An unconfirmed first edit may already contain the full answer.

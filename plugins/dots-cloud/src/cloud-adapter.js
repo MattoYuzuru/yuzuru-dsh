@@ -6,6 +6,7 @@ import { sourceLink } from './remote-shared/public-web.js'
 import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
 import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
+import { hasReminder } from './natural-reminder.js'
 import { createPlan, isPlanId } from './siwc/plan.js'
 import { createHash } from 'node:crypto'
 import { carryText } from './remote-shared/carry.js'
@@ -39,6 +40,7 @@ function efforts(route) {
  */
 export function createCloudAdapter({ store, runner, llmClient, vault, config, readBrowser, plan = createPlan({ config }) }) {
   const options = config.telegramRemote || {}
+  const reminder = text => options.tasks?.enabled === true && options.tasks.naturalReminders === true && hasReminder(text, true)
   const historyKey = (id, channelId) => {
     if (typeof channelId !== 'string' || !ID.test(channelId)) fail('unavailable')
     return `telegram_history:${options.ownerId}:${channelId}:${id}`
@@ -134,7 +136,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
         const pair = [saved[i - 1], saved[i]]
         if (pair[0]?.role !== 'user' || pair[1]?.role !== 'assistant' ||
           pair.some(m => Object.keys(m).some(k => !['text', 'role'].includes(k)) ||
-            !carryText(m.text, clean) || shouldSkipMemory(m.text)) || /^\//.test(pair[0].text)) continue
+            !carryText(m.text, clean) || shouldSkipMemory(m.text) || reminder(m.text)) || /^\//.test(pair[0].text)) continue
         rows.push(...pair.map(({ role, text }) => ({ role, text })))
       }
       return rows.slice(-10)
@@ -158,6 +160,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
         : await llmClient.completeRemote({ ...request, routeId: modelId, effort, beforeDispatch: authorize })
       assertActive(options.botId)
       combined.throwIfAborted()
+      if (reminder(text)) fail('private')
       return clean(text)
     },
     ...(plan && { refreshModels: signal => !stopped() && plan.refreshCatalog(signal) }),
@@ -233,7 +236,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
       if (job && job.requestId === requestId) job.controller.abort()
     },
 
-    async ask({ botId, modelId, effort, text, media, web, signal, channelId, requestId, onProgress, onStage }) {
+    async ask({ botId, modelId, effort, text, media, web, signal, channelId, requestId, onProgress, onStage, onSpeech }) {
       assertActive(botId)
       if (active.has(botId)) fail('unavailable')
       const route = routes().find(r => r.id === modelId)
@@ -287,7 +290,12 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
           const spoken = speech.replaceAll('\u0301', '').replace(/[.,!?…:;—–]+/gu, ' ')
           bypass ||= shouldBypassMemory(speech) || shouldBypassMemory(spoken)
           skip ||= bypass || shouldSkipMemory(speech) || shouldSkipMemory(spoken)
-          transcript = limit(clean(speech), 12000)
+          // A reminder goes only to the owner's draft. In particular a video
+          // note cannot become a task, a model prompt or a future chat turn.
+          authorize()
+          const cleaned = clean(speech)
+          if (onSpeech?.(speech, skip || cleaned !== speech)) return { saved: false }
+          transcript = limit(cleaned, 12000)
         }
         authorize()
         let frames = [], mediaNote
@@ -336,7 +344,9 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
           }),
         }) : buildKvCacheSafeInjectPlan({
           frozenSystemPrompt: limit(clean(bot.prompt || 'Ты облачный помощник Dots. Отвечай на языке пользователя. У тебя нет доступа к компьютеру или внешним инструментам.'), 8192),
-          recentTurns: recent.map(m => ({ role: m.role, content: m.text })),
+          // History from before this opt-in may include a video transcript
+          // or generated imperative. Keep the saved copy out of model input.
+          recentTurns: recent.filter(m => !reminder(m.text)).map(m => ({ role: m.role, content: m.text })),
           userPrompt: limit(prompt, 16384),
         })
         await onProgress?.('Готовлю ответ…')
@@ -345,6 +355,10 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
           : await llmClient.completeRemote({ ...request, routeId: route.id, messages, effort, photo, frames })), 16000)
         authorize()
         const answer = web ? withoutGeneratedLinks(reply) || 'Нашёл источники, но не удалось составить пересказ.' : reply
+        if (reminder(answer)) return {
+          text: 'Модель не создаёт напоминаний. Чтобы получить напоминание, отправьте просьбу отдельно и подтвердите её в карточке.',
+          saved: false,
+        }
         const question = web ? '/' + web.kind + ' ' + prompt : prompt
         if (skip) {
           const note = bypass || web

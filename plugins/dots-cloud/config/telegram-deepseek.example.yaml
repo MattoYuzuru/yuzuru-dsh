@@ -15,6 +15,8 @@ telegramRemote:
   tasks:
     enabled: false
     timeZone: ""
+    # Optional owner-reviewed drafts from plain text or voice. See docs/telegram-tasks.ru.md.
+    naturalReminders: false
     watches: false
   videoFrames: false
   # Optional Piper overlay and pinned voice. See docs/telegram-readback.ru.md.

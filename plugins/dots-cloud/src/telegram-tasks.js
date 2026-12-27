@@ -7,6 +7,7 @@ import { shouldSkipMemory } from './memory-choices.js'
 import { validateWeb } from './deepseek-web.js'
 import { containsBankCardPan, containsPrivateKeyMaterial } from './vault.js'
 import { nextDaily, parseReminder, wallLabel } from './reminder-time.js'
+import { hasReminder, parseNaturalReminder, privateReminder, reminderIntent } from './natural-reminder.js'
 import { createProjects } from './telegram-projects.js'
 
 const hour = 3600_000
@@ -20,6 +21,11 @@ const labels = {
   deferred: 'Доставка отложена Telegram', rejected: 'Telegram отклонил отправку', offline: 'Жду связи с Telegram',
 }
 const draftMs = 3 * 60_000
+const naturalHelp = [
+  'Напишите или скажите «Напомни мне через десять минут перезвонить Саше». Проверьте время и нажмите «Создать».',
+  'Try “Remind me tomorrow at 9 am to call Alex”. Review the time and tap Create.',
+]
+const precise = (zone, ms) => wallLabel(zone, ms) + ':' + new Date(ms).toISOString().slice(17, 19)
 const denied = 'Не сохраняю ключи, пароли и сообщения с просьбой ничего не запоминать.'
 const validNote = value => value && value.length <= 280 && !shouldSkipMemory(value)
   && !containsBankCardPan(value) && !containsPrivateKeyMaterial(value)
@@ -72,6 +78,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
   if (settings?.enabled !== true) return null
   const zone = settings.timeZone
   const watches = settings.watches === true && remote.web === true
+  const natural = settings.naturalReminders === true && { matches: hasReminder, propose, help: naturalHelp }
   const drafts = new Map()
   const storage = privateState(store, token, channelId)
   let state, fault, job, timer, closed = false
@@ -133,6 +140,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
         lines.push('', '<b>Последние события</b>')
         for (const task of history) lines.push('№' + task.id + ' · ' + labels[task.status] + ' · ' + wallLabel(zone, task.attempt))
       }
+      if (natural) lines.push('', ...naturalHelp)
       lines.push('', '<code>/remind 10м Позвонить</code>', '<code>/remind ежедневно 09:00 Проверить почту</code>',
         'Можно указать «завтра 09:00» или дату в формате ГГГГ-ММ-ДД и время.')
       if (watches) lines.push('<code>/watch https://example.org/</code> · изменения раз в 6 часов')
@@ -161,14 +169,15 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     }
     if (action === 'task_discard') {
       drafts.delete(cmd.id)
-      return list(button, 'Черновик удалён.')
+      return list(button, cmd.en ? 'Draft discarded.' : 'Черновик удалён.')
     }
     if (action === 'task_confirm') {
       const draft = drafts.get(cmd.id)
       drafts.delete(cmd.id)
-      if (!draft) return list(button, 'Черновик устарел. Повторите команду.')
+      if (!draft) return list(button, cmd.en ? 'Draft expired. Send a new request.' : 'Черновик устарел. Повторите команду.')
       const task = draft.task
-      if (view.paused || task.botId !== view.botId || (task.kind === 'watch' && task.modelId !== view.modelId) || !allowed(task)) {
+      if (view.paused || task.botId !== view.botId || (task.kind === 'watch' && task.modelId !== view.modelId)
+        || (draft.natural && (settings.naturalReminders !== true || settings.timeZone !== task.zone)) || !allowed(task)) {
         return list(button, 'Права или выбор изменились. Проверьте /status.')
       }
       if (task.kind === 'watch') {
@@ -186,7 +195,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       if (state.sequence >= 999999999) return list(button, 'Достигнут предел задач.')
       Object.assign(task, { id: ++state.sequence, status: 'pending', count: 0, failures: 0 })
       state.items.push(task)
-      return list(button, persist() ? 'Создана задача №' + task.id + '.' : '')
+      return list(button, persist() ? (task.en ? 'Reminder created · #' : 'Создана задача №') + task.id + '.' : '')
     }
     if (!['remind', 'watch'].includes(action) || !choice) return list(button)
     if (!view.botId || view.paused) return list(button, 'Выберите активного собеседника через /bots.')
@@ -203,12 +212,52 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       if (!task) return list(button, 'Не удалось определить будущий срок. Проверьте дату и время.')
       if (!validNote(task.text)) return list(button, denied)
     }
+    return preview(task, view, button, now)
+  }
+
+  // Only the verified private owner can submit a standalone message.
+  // All other reminder-like inputs are consumed without entering chat.
+  function propose(input, { view, sentAt, voice, temporary, privacy }) {
+    const request = reminderIntent(input)
+    const en = request?.en
+    const now = nowFn()
+    const reject = text => ({ text: html(text), rows: [] })
+    if (temporary) return reject(en ? 'Leave the temporary chat with /carry stop, then resend.'
+      : 'Для напоминания выйдите из временного диалога через /carry стоп и повторите просьбу.')
+    if (!sentAt) return reject(en ? 'Send a separate text or voice message in the main chat.'
+      : 'Пришлите просьбу отдельно в основном чате, текстом или голосовым, без цитат и вложений.')
+    if (privacy || privateReminder(input, scrub)) return reject(en
+      ? 'Nothing saved. Leave out links, secrets, commands and private messages.'
+      : 'Ничего не сохранил. Уберите ссылки, секреты, команды и просьбы ничего не запоминать.')
+    if (!request) return reject('Сформулируйте напоминание своими словами в отдельном сообщении.')
+    if (fault) return reject(fault)
+    if (closed || !view.botId || view.paused || settings.naturalReminders !== true) return reject(en
+      ? 'Choose an active assistant in /bots.' : 'Выберите активного собеседника через /bots.')
+    if (!Number.isSafeInteger(sentAt) || sentAt > now + 5000 || now - sentAt >= draftMs) return reject(en
+      ? 'Check the time and send a fresh request.' : 'Проверьте время и отправьте просьбу заново.')
+    const task = parseNaturalReminder(request, zone, sentAt)
+    if (!task || task.due <= now || !validNote(task.text)) return reject(en
+      ? 'No reminder set. Try one future time and a short note, like “Remind me tomorrow at 9 am to call Alex”.'
+      : 'Напоминание не создано. Укажите один будущий срок и короткий текст. Например, «Напомни завтра в 09:00 позвонить Саше».')
+    if (en) task.en = true
+    return preview(task, view, button, now, voice ? 'voice' : 'text')
+  }
+
+  function preview(task, view, button, now, source) {
     task.botId = view.botId
     if (!allowed(task)) return list(button, 'Доступ к задаче закрыт.')
     const id = randomUUID()
     if (drafts.size >= 8) drafts.delete(drafts.keys().next().value)
-    drafts.set(id, { task, expires: now + draftMs })
-    const lines = action === 'watch'
+    const expires = source ? Math.min(task.due, now + draftMs) : now + draftMs
+    drafts.set(id, { task, expires, natural: Boolean(source) })
+    const en = task.en
+    const lines = source
+      ? [en ? '<b>Create a reminder?</b>' : '<b>Создать напоминание?</b>', '',
+        ...(source === 'voice' ? [en ? 'Check the transcription and time.' : 'Проверьте распознанный текст и время.'] : []),
+        '<blockquote>' + html(task.text) + '</blockquote>', '',
+        (task.kind === 'daily' ? (en ? 'Daily from ' : 'Ежедневно с ') : '') + precise(zone, task.due) + ' · ' + html(zone),
+        (en ? 'Only in this chat. Confirm before ' : 'Только вам в этом чате. Подтвердите до ') + precise(zone, expires) + '.']
+      : task.kind === 'watch'
       ? ['<b>Следить за изменениями?</b>', '', html(task.url), '',
         'Первая проверка через 5 секунд, затем каждые 6 часов в течение 30 дней. Сообщу только об изменениях.',
         'Адрес получит DeepSeek. До 120 проверок · до 0,09 $ из бюджета API. Модель не вызывается.']
@@ -216,9 +265,9 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
         (task.kind === 'daily' ? 'Ежедневно с ' : '') + wallLabel(zone, task.due) + ' · ' + html(zone),
         task.delay ? 'Отсчёт начнётся после подтверждения.' : 'Напомню только вам в этом чате.']
     return { text: lines.join('\n'), rows: [[
-      button('Создать', { action: 'task_confirm', id }, 'success'),
-      button('Отмена', { action: 'task_discard', id }),
-    ]] }
+      button(en ? 'Create' : 'Создать', { action: 'task_confirm', id, ...(en && { en }) }, 'success'),
+      button(en ? 'Discard' : 'Отмена', { action: 'task_discard', id, ...(en && { en }) }),
+    ]], ...(source && { expired: () => !drafts.has(id) || nowFn() >= expires }) }
   }
 
   function finish(task, status) {
@@ -325,7 +374,8 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       content = '<b>На странице есть изменения</b>\n\n<a href="' + html(target.href) + '">' + html(target.hostname)
         + '</a>\nИзменился открытый текст страницы. Проверьте первоисточник.'
     } else {
-      content = '<b>Напоминание</b>\n\n' + html(task.text) + '\n\n<i>' + wallLabel(task.zone, due) + ' · ' + html(task.zone) + '</i>'
+      content = (task.en ? '<b>Reminder</b>' : '<b>Напоминание</b>') + '\n\n' + html(task.text) + '\n\n<i>'
+        + wallLabel(task.zone, due) + ' · ' + html(task.zone) + '</i>'
     }
     // Telegram has no idempotency key on sendMessage. Commit the occurrence
     // first. Never retry a delivery that may already have reached the owner.
@@ -386,7 +436,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
   }
 
   return {
-    handle, tick, watches, projects: Boolean(projects), suspend,
+    handle, tick, watches, natural, projects: Boolean(projects), suspend,
     discussion: projects && projects.discussion,
     beforeEdit: projects?.beforeEdit,
     stop(args) {
