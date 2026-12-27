@@ -2527,6 +2527,10 @@
 .dots-onboard-card summary:hover { color: var(--dots-accent-text); }
 .dots-onboard .dots-language { justify-content: center; }
 .dots-onboard .dots-rhythm-chip { white-space: normal; }
+.dots-onboard .dots-suggestion-chip[aria-pressed=true] {
+  color: var(--dsw-alias-label-primary); border-color: var(--dots-accent);
+  box-shadow: inset 0 0 0 1px var(--dots-accent);
+}
 @container dots-main (max-width: 560px) {
   .dots-onboard { padding: 12px 12px 24px; }
   .dots-onboard-inner { gap: 12px; }
@@ -2683,6 +2687,13 @@
 }
 .dots-onboard-cta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dots-onboard-cta > svg { flex: none; }
+/* The palest avatar themes need a darker fill behind the white label. */
+.dots-onboard-cta, .dots-start-retry {
+  background: color-mix(in srgb, var(--dots-accent) 70%, rgb(0, 0, 0));
+}
+.dots-onboard-cta:hover:not(:disabled), .dots-start-retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dots-accent) 65%, rgb(0, 0, 0));
+}
 
 /* Visual Rhythm Builder */
 .dots-rhythm-builder {
