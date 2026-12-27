@@ -5,9 +5,9 @@ import { runInNewContext } from 'node:vm';
 
 const parts = await Promise.all(['05x-history-read', '05x-selection'].map(name =>
   readFile(new URL('../client/src/' + name + '.js', import.meta.url), 'utf8')));
-const { command, page, plan, summary, disclosure } = runInNewContext(parts.join('\n') + `
+const { command, page, plan, preview, summary, disclosure } = runInNewContext(parts.join('\n') + `
   ({ command: dotsSelectionCommand, page: dotsSelectionPage, plan: dotsSelectionPlan,
-     summary: dotsHistorySummary, disclosure: dotsHistoryResult })`);
+     preview: dotsExcerptPreview, summary: dotsHistorySummary, disclosure: dotsHistoryResult })`);
 const now = Date.parse('2026-12-01T10:00:00Z');
 const stamp = ms => new Date(now + ms).toISOString();
 const item = { id: 'm1', date: stamp(-400), bytes: 580, text: 'Чай на пикнике', shortened: false };
@@ -106,4 +106,24 @@ test('the filter and checks survive verified expansion, but never allow 21 short
   assert.throws(() => page(all, now));
   assert.throws(() => page({ ...base, more: 181 }, now));
   assert.equal(page(all, now + 600_000, existing).phase, 'expired');
+});
+
+test('local filter shows late matches without mutating text, fusing distant parts or splitting a surrogate pair', () => {
+  const view = p => p.parts.map(x => typeof x === 'string' ? x : x.match).join('');
+  const hits = p => [...p.parts].flatMap(x => x.match && typeof x === 'object' ? [x.match] : []);
+  const text = 'a\nb\nc\nd\ne\n' + 'x'.repeat(183) + '😀' + 'x'.repeat(55) + 'Найден ёж' + 'x'.repeat(220);
+  const local = plan({ items: [{ ...item, text }], picked: new Set(), filter:'еж Найден еж', limitBytes:9000 });
+  assert.equal(local.matching.size, 1);
+  assert.deepEqual([...local.words], ['еж', 'найден']);
+  const hit = preview(text, local.words, false);
+  assert.ok(hit.clipped);
+  assert.ok(view(hit).isWellFormed());
+  assert.equal(view(hit).indexOf('😀'), 1);
+  assert.deepEqual(hits(hit), ['Найден', 'ёж']);
+  assert.equal(view(preview(text, local.words, true)), text);
+  const apart = 'Первая' + 'x'.repeat(560) + 'Вторая';
+  assert.equal(view(preview(apart, ['первая', 'вторая'], false)), apart);
+  const overlap = preview('İzmir. Палатка', ['i', 'zmir', 'палат', 'атка'], false);
+  assert.equal(view(overlap), 'İzmir. Палатка');
+  assert.equal(hits(overlap).join(''), 'İzmirПалатка');
 });

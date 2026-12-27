@@ -222,16 +222,26 @@ for (const [width, language] of [[320, 'ru'], [390, 'en'], [768, 'ru'], [1440, '
     assert.equal(requests.length, beforeExpand + 1);
     assert.deepEqual(requests.at(-1), { area: 'selection', action: 'expand', botId, ticket: 'TEST-TICKET' });
     resolveList({ expanded: true, ticket: 'TEST-TICKET-2',
-      items: [...items, { ...items[1], text: 'TEST-EXCERPT earlier', id: 'TEST-ID20' }] });
+      items: [...items, { ...items[1], text: 'TEST-EXCERPT\n\n\n\n\n' + 'x'.repeat(210) + ' İzmir ёж EARLIER <img src=x>', id: 'TEST-ID20' }] });
     await wait('expanded list', () => row().length === 2);
     assert.equal(checked(), 1);
     assert.equal(filter().value, 'earlier');
     assert.ok(panel().textContent.includes(tr('Matches · 1', 'Найдено · 1')));
+    assert.ok(panel().textContent.includes(tr('Selected 1 of 20 · Loaded 21', 'Выбрано 1 из 20 · Загружено 21')));
+    assert.ok(row()[0].closest('label').textContent.includes(tr('Outside search', 'Вне поиска')));
+    assert.ok(!row()[1].closest('label').textContent.includes(tr('Outside search', 'Вне поиска')));
+    assert.equal(one('.dots-excerpts-list mark').textContent, 'EARLIER');
+    assert.ok(!panel().querySelector('img,a,.dots-md'));
+    assert.ok(!row()[1].closest('label').querySelector('bdi').textContent.includes('TEST-EXCERPT'));
+    type(filter(), 'еж earlier');
+    assert.deepEqual(all('.dots-excerpts-list mark').map(el => el.textContent), ['ёж', 'EARLIER']);
+    type(filter(), 'earlier');
     assert.ok(panel().textContent.includes(tr('Selected outside the filter · 1', 'Выбрано вне фильтра · 1')));
     assert.equal(d.activeElement, filter());
     assert.equal(one('.dots-excerpts-older'), null);
     assert.equal(question().value, 'Only what I marked');
     click(row()[1]);
+    assert.ok(panel().textContent.includes(tr('Selected 2 of 20 · Loaded 21', 'Выбрано 2 из 20 · Загружено 21')));
     click(ask());
     assert.deepEqual(requests.at(-1), { area: 'selection', action: 'ask', botId, ticket: 'TEST-TICKET-2',
       ids: ['TEST-ID1', 'TEST-ID20'], question: 'Only what I marked' });

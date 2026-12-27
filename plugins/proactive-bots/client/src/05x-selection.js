@@ -42,6 +42,10 @@
 .dots-excerpts-list input { flex: none; margin: 1px 0 0; width: 17px; height: 17px; accent-color: var(--dots-accent); }
 .dots-excerpts-list bdi { display: block; white-space: pre-wrap; unicode-bidi: plaintext; margin-top: 3px; }
 .dots-excerpts-list label > span { min-width: 0; }
+.dots-excerpts-list mark { background: #ffe28c; color: #242011; border-radius: 2px; }
+.dots-excerpts-list .dots-kept { font-weight: 600; }
+.dots-excerpts-actions > small { flex: 1 1 170px; }
+.dots-excerpts-actions small > span { display: inline-block; }
 .dots-excerpts-list label:has(:disabled) { cursor: default; }
 .dots-excerpts-list li:has(:checked) { box-shadow: inset 3px 0 var(--dots-accent); background: color-mix(in srgb, var(--dots-accent) 9%, transparent); }
 .dots-excerpts-list li:focus-within { outline: 2px solid var(--dots-accent); outline-offset: -2px; }
@@ -96,13 +100,16 @@
         picked: new Set(earlier?.picked), filter: earlier?.filter ?? '' };
     }
 
+    function dotsFoldExcerpt(s) { return s.toLowerCase().replace(/ё/gu, 'е'); }
+
     function dotsSelectionPlan({ items, picked, filter, limitBytes }) {
       // Filtering cannot conceal a checked message. Filling the remaining
       // space never drops earlier choices or selects a hidden result.
-      const normalize = s => s.toLowerCase().replace(/ё/gu, 'е');
-      const words = normalize(filter.trim()).split(/\s+/u);
-      const matches = row => words.every(word => normalize(row.text).includes(word));
-      const matchesFilter = items.filter(matches);
+      const words = [...new Set(dotsFoldExcerpt(filter).split(/\s+/u).filter(Boolean))];
+      const matchesFilter = !words.length ? items : items.filter(row => {
+        const folded = dotsFoldExcerpt(row.text);
+        return words.every(word => folded.includes(word));
+      });
       const matching = new Set(matchesFilter.map(row => row.id));
       const visible = items.filter(row => picked.has(row.id) || matching.has(row.id));
       const selected = items.filter(row => picked.has(row.id));
@@ -115,23 +122,74 @@
         add.push(row.id);
         free -= row.bytes;
       }
-      return { visible, selected, bytes, add, found: matching.size, retained: visible.length - matching.size };
+      return { visible, selected, bytes, add, matching, words, found: matching.size, retained: visible.length - matching.size };
     }
 
-    function DotsExcerptRow({ row, checked, blocked, onChange, t, zone }) {
+    // The positions are local display data. Never rewrite a saved excerpt
+    // or use the preview to form a model request. The server sees only IDs.
+    function dotsExcerptPreview(text, words, expanded) {
+      if (!words?.length) {
+        const short = sliceUtf16Safe(text.split('\n', 4).join('\n'), 180);
+        return { parts: [expanded || short === text ? text : short + '…'], clipped: short !== text };
+      }
+      const folded = dotsFoldExcerpt(text);
+      // Some characters, e.g. capital dotted I, occupy more units after
+      // lowercasing. Map a hit back onto complete original code points.
+      let offsets;
+      if (text.length !== folded.length) {
+        offsets = [];
+        let at = 0;
+        for (const cp of text) {
+          const end = at + cp.length;
+          for (let j = 0; j < cp.toLowerCase().length; j++) offsets.push([at, end]);
+          at = end;
+        }
+      }
+      const hits = [];
+      for (const word of words) {
+        const at = folded.indexOf(word);
+        if (at < 0 || !word) continue;
+        hits.push([offsets?.[at]?.[0] ?? at, offsets?.[at + word.length - 1]?.[1] ?? at + word.length]);
+      }
+      if (!hits.length) return dotsExcerptPreview(text, [], expanded);
+      hits.sort((a, b) => a[0] - b[0]);
+      const first = hits[0][0], last = Math.max(...hits.map(x => x[1]));
+      // Show a continuous context even for two widely spaced words. Do not
+      // join older and newer parts of the message into a misleading phrase.
+      let start = Math.max(0, Math.min(first - 56, text.length - 180));
+      let end = Math.min(text.length, Math.max(start + 180, last + 32));
+      if (start && /[\uDC00-\uDFFF]/u.test(text[start])) start--;
+      if (end < text.length && /[\uDC00-\uDFFF]/u.test(text[end])) end++;
+      const clipped = Boolean(start || end < text.length);
+      if (expanded) { start = 0; end = text.length; }
+      const parts = start ? ['…'] : [];
+      let at = start;
+      for (const [left, right] of hits) {
+        if (right <= at) continue;
+        if (at < left) parts.push(text.slice(at, left));
+        parts.push({ match: text.slice(Math.max(left, at), right) });
+        at = right;
+      }
+      if (at < end) parts.push(text.slice(at, end));
+      if (end < text.length) parts.push('…');
+      return { parts, clipped };
+    }
+
+    function DotsExcerptRow({ row, checked, blocked, words, outside, onChange, t, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [full, setFull] = useState(false);
-      const short = sliceUtf16Safe(row.text.split('\n', 4).join('\n'), 180);
+      const { parts, clipped } = dotsExcerptPreview(row.text, outside ? null : words, full);
       const stamp = formatDateTime(row.date, t, zone);
       return h('li', null,
         h('label', null,
           h('input', { type: 'checkbox', checked, onChange, disabled: blocked }),
           h('span', null,
             h('small', null, h('time', { dateTime: row.date }, stamp),
+              outside && h('span', { className: 'dots-kept' }, tr(' · Outside search', ' · Вне поиска')),
               row.shortened && tr(' · shortened excerpt', ' · сокращённая выдержка'),
               blocked && tr(' · exceeds selection limit', ' · не помещается в лимит')),
-            h('bdi', { dir: 'auto' }, full || short === row.text ? row.text : short + '…'))),
-        short !== row.text && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost',
+            h('bdi', { dir: 'auto' }, ...parts.map((p, i) => typeof p === 'string' ? p : h('mark', { key: i }, p.match))))),
+        clipped && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost',
           'aria-expanded': full, onClick: () => setFull(v => !v) },
           full ? tr('Show less', 'Свернуть') : tr('Read full excerpt', 'Показать всю выдержку')));
     }
@@ -292,7 +350,8 @@
               onKeyDown: e => dotsMoveBetweenButtons(e, 'input[type=checkbox]') },
               ...plan.visible.map(row => {
                 const checked = page.picked.has(row.id);
-                return h(DotsExcerptRow, { key: row.id, row, t, zone, checked,
+                return h(DotsExcerptRow, { key: row.id, row, t, zone, checked, words: plan.words,
+                  outside: filter && !plan.matching.has(row.id),
                   blocked: !checked && (count >= 20 || row.bytes + plan.bytes > page.limitBytes),
                   onChange: () => {
                     const picked = new Set(page.picked);
@@ -302,7 +361,9 @@
                 });
               })),
             h('div', { className: 'dots-excerpts-actions' },
-              h('small', { role: 'status' }, tr('Selected ', 'Выбрано ') + count + tr(' of ', ' из ') + page.items.length,
+              h('small', { role: 'status' },
+                h('span', null, tr('Selected ', 'Выбрано ') + count + tr(' of 20', ' из 20')), ' · ',
+                h('span', null, tr('Loaded ', 'Загружено ') + page.items.length),
                 count === 20 || plan.bytes === page.limitBytes ? tr(' · Limit reached', ' · Лимит исчерпан')
                 : fill ? tr(' · Some messages won’t fit', ' · Не все сообщения поместятся') : null),
               h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: !count, style: count ? undefined : { visibility: 'hidden' },
