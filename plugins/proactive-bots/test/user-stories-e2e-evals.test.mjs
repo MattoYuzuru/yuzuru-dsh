@@ -352,7 +352,12 @@ async function listenLoopback(server) {
 
 async function closeServer(server) {
   if (!server) return;
-  await new Promise(resolve => server.close(() => resolve()));
+  // Chromium may leave a speculative connection open before it sends an HTTP
+  // request. Stop listening first, then release every socket on this fixture.
+  await new Promise(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
 }
 
 async function probeAgentChrome(cdpUrl = CDP_URL) {
