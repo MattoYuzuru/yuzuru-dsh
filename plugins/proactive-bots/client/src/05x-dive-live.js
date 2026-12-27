@@ -199,8 +199,11 @@
         return () => { cancelled = true; mounted.current = false; };
       }, [call.callId, attempt]);
       if (options === null) return h('div', { role:'status' }, tr('Checking availability…', 'Проверяю доступность…'));
-      if (!options) return h('div', { className:'dots-banner', role:'alert' },
-        tr('Could not check sharing options.', 'Не удалось проверить доступные режимы.'),
+      if (!options || options.sourceBusy) return h('div', { className:'dots-banner', role:'alert' },
+        options?.sourceBusy
+          ? tr('DeepDive is busy. In Settings → DeepDive, finish the current session and save or discard any recording.',
+            'DeepDive занят. В настройках DeepDive завершите текущий сеанс. Если есть запись, сохраните или удалите её.')
+          : tr('Could not check sharing options.', 'Не удалось проверить доступные режимы.'),
         h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:() => setAttempt(n => n + 1) },
           tr('Retry', 'Повторить')));
       if (!options.supported) return h('div', { className:'dots-hint', role:'status' },

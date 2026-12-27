@@ -174,6 +174,10 @@ test('teaching a local skill alongside duplex voice, interruption, chat and resu
   await until('settings and microphone', () => shows('Выбрать окно')() && ui.streams.length === 1);
   await pane.click('Выбрать окно');
   await until('recording', shows('Идёт запись'));
+  const options = await control('window_options');
+  assert.equal(options.sourceBusy,true);
+  assert.equal(options.localRoute,undefined);
+  assert.equal(options.cloudRoute,undefined);
   assert.equal((await control('window_start', { mode:'guide', route:'', consent:true })).ok,false);
   await mark(1);
   say(1);

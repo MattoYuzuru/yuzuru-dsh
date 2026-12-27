@@ -282,11 +282,20 @@ export function createFeature(services = {}, overrides = {}) {
     stop(s);
     return { shareId, localOnly };
   }
+  const sourceBusy = botId => Boolean(current && (current.botId !== botId || current.phase !== 'idle'));
   return {
-    callWindowOptions(args) { return windows.options(args); },
+    async callWindowOptions(args) {
+      // Teaching and window guidance share a single source. Do not query
+      // provider availability or reveal whose demonstration holds it.
+      if (sourceBusy(args.botId)) {
+        await active(args.botId);
+        return { supported, sourceBusy:true };
+      }
+      return windows.options(args);
+    },
     startCallWindow(args) {
       if (disposed || paused(args.botId)) throw denied();
-      if (current && (current.botId !== args.botId || current.phase !== 'idle')) throw conflict();
+      if (sourceBusy(args.botId)) throw conflict();
       const lease = windows.start(args);
       stop(current);
       return lease;

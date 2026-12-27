@@ -392,3 +392,16 @@ test('a local voice never prompts for or sends cloud speech consent', async t =>
   await ui.click(start);
   assert.ok(!('speechConsent' in ui.calls.at(-1)));
 });
+
+test('a concurrent lesson blocks a second picker with an actionable hint, retry never grants consent', async t => {
+  const ui = mount(t, { lang:'ru', replies:{ window_options:() => ({ ok:true, supported:true, sourceBusy:true }) } });
+  await ui.click('Окно');
+  await ui.click('До паузы');
+  assert.match(ui.text(), /DeepDive занят.*сохраните или удалите/);
+  assert.doesNotMatch(ui.text(), /Разрешить и выбрать окно|Связь прервалась/);
+  ui.replies.window_options = () => options;
+  await ui.click('Повторить');
+  assert.match(ui.text(), /Разрешить и выбрать окно/);
+  assert.deepEqual(ui.calls.map(c => c.action), ['window_options', 'window_options']);
+  assert.equal(ui.timers.size, 0);
+});
