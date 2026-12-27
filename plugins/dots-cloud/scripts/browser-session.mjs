@@ -14,7 +14,8 @@ const redactor = new RedactionEngine()
 const missing = 'Check the private sessions file, its parent directory and the selected profile.'
 const invalid = 'Invalid session. Check the exact HTTPS URL, Dot ID, profile, port and account marker.'
 const busy = 'Profile busy. Fully close the other browser or check the launcher lock.'
-const failed = 'Browser failed to start or exited unexpectedly. Check the desktop, sandbox and profile.'
+const failed = 'Browser failed to start or exited unexpectedly. Run node scripts/browser-session.mjs doctor, then check the desktop and profile.'
+const doctorOk = 'Headless browser rendered an offline page with standard sandbox settings. Site access, desktop sign-in and account state were not tested.'
 class SetupError extends Error {}
 function requireSetup(ok, message = invalid) {
   if (!ok) throw new SetupError(message)
@@ -109,7 +110,10 @@ function launchOptions(mode, policy, host, ip, env, uid) {
     '--disable-sync', '--disable-background-networking', '--disable-background-mode',
     '--disable-extensions', '--no-proxy-server', '--disable-quic',
   ]
-  if (mode === 'serve') {
+  if (mode === 'doctor') {
+    args.push('--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND', '--dump-dom',
+      'data:text/html,%3Cmain%3EDotsOfflineCheck%3C%2Fmain%3E')
+  } else if (mode === 'serve') {
     args.push('--headless=new', '--enable-automation', '--remote-debugging-address=127.0.0.1',
       '--remote-debugging-port=' + session.port, '--host-resolver-rules=MAP ' + host + ' ' + ip + ', MAP * ~NOTFOUND',
       'about:blank')
@@ -127,34 +131,85 @@ function launchOptions(mode, policy, host, ip, env, uid) {
     // Interactive sign-in may need a separate identity provider. No debug endpoint.
     args.push('--host-resolver-rules=MAP ' + host + ' ' + ip, session.url)
   }
-  return { args, options: { shell: false, detached: false, stdio: 'ignore', cwd: directory, env: isolated } }
+  return { args, options: { shell: false, detached: false, stdio: mode === 'doctor' ? ['ignore','pipe','pipe'] : 'ignore', cwd: directory, env: isolated } }
 }
 
-async function supervise(spawnImpl, signals, executable, { args, options }) {
+// The operator can test Linux compatibility without site access. Only the fixed
+// offline document is inspected. Interactive and service sessions still use stdio=ignore.
+function inspectDoctor(child) {
+  let output = '', diagnostic = '', rendered = false, sandbox = false, library = false
+  child.stdout.on('data', chunk => {
+    const text = output + String(chunk)
+    rendered ||= text.includes('<main>DotsOfflineCheck</main>')
+    output = text.slice(-32)
+  })
+  child.stderr.on('data', chunk => {
+    const text = diagnostic + String(chunk)
+    sandbox ||= /No usable sandbox!|Failed to move to new namespace|(?:SUID|setuid) sandbox helper binary was found.*not configured correctly|setuid sandbox is not running as root/i.test(text)
+    library ||= /error while loading shared libraries/i.test(text)
+    diagnostic = text.slice(-160)
+  })
+  return (code, stopping) => {
+    requireSetup(!stopping, '[check_interrupted] Browser check timed out or was interrupted.')
+    if (code !== 0 || !rendered) {
+      requireSetup(!sandbox, '[sandbox_unavailable] Chrome could not start its sandbox. Use a Linux environment that supports sandboxed Chromium. Keep security controls enabled.')
+      requireSetup(!library, '[missing_library] Check the system browser installation and its shared libraries.')
+      throw new SetupError('[render_failed] Could not render the offline page. Check the system browser, memory and temporary storage.')
+    }
+  }
+}
+
+async function supervise(spawnImpl, signals, executable, { args, options }, doctor = false) {
   const child = spawnImpl(executable, args, options)
-  let stopping = false
+  const verify = doctor ? inspectDoctor(child) : null
+  let stopping = false, deadline, grace
   const stop = () => {
     if (stopping) return
     stopping = true
+    if (doctor) grace = setTimeout(() => { try { child.kill('SIGKILL') } catch {} }, 2000)
     try { child.kill('SIGTERM') } catch { /* the close event owns cleanup */ }
   }
   const watched = ['SIGHUP', 'SIGINT', 'SIGTERM']
   for (const signal of watched) signals.on(signal, stop)
   try {
-    await new Promise((resolve, reject) => {
-      child.once('error', () => reject(new SetupError(failed)))
-      child.once('close', code => (code === 0 || stopping) ? resolve() : reject(new SetupError(failed)))
+    if (doctor) deadline = setTimeout(stop, 15_000)
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', () => reject(new SetupError(doctor ? '[launch_failed] Could not start the system browser.' : failed)))
+      child.once('close', resolve)
     })
+    if (verify) verify(code, stopping)
+    else requireSetup(code === 0 || stopping, failed)
   } finally {
+    clearTimeout(deadline)
+    clearTimeout(grace)
     for (const signal of watched) signals.off(signal, stop)
   }
 }
 
 async function start(argv, { env, uid, platform, io, spawnImpl, signals, dnsLookup }) {
   const [mode, name] = argv
-  requireSetup(argv.length === 2 && ['signin', 'serve'].includes(mode) && profileName.test(name),
-    'Usage: node scripts/browser-session.mjs signin|serve PROFILE')
+  requireSetup((mode === 'doctor' && argv.length === 1) ||
+    (argv.length === 2 && ['signin', 'serve'].includes(mode) && profileName.test(name)),
+    'Usage: node scripts/browser-session.mjs doctor | signin PROFILE | serve PROFILE')
   requireSetup(platform === 'linux' && Number.isInteger(uid) && uid > 0, 'Use a dedicated non-root Linux account.')
+  if (mode === 'doctor') {
+    const binary = installedBrowser(io)
+    let directory
+    try {
+      directory = io.mkdtempSync('/tmp/dots-browser-check-')
+      privateDirectory(io, directory, uid)
+      await supervise(spawnImpl, signals, binary, launchOptions(mode, { directory }), true)
+      return doctorOk
+    } catch (error) {
+      if (error instanceof SetupError && error.message !== missing) throw error
+      throw new SetupError('[check_failed] Check the browser installation and access to private temporary storage.')
+    } finally {
+      if (directory) {
+        try { io.rmSync(directory, { recursive: true, force: true, maxRetries: 3 }) }
+        catch { throw new SetupError('[cleanup_failed] The temporary offline check directory could not be removed.') }
+      }
+    }
+  }
   const file = env.DSH_DOTS_BROWSER_SESSIONS_FILE
   const original = configuration(io, file, name, uid)
   const executable = installedBrowser(io)
@@ -189,7 +244,7 @@ export async function runBrowserSession(argv, {
   spawnImpl = spawn, signals = process, dnsLookup,
 } = {}) {
   try {
-    await start(argv, { env, uid, platform, io, spawnImpl, signals, dnsLookup })
+    return await start(argv, { env, uid, platform, io, spawnImpl, signals, dnsLookup })
   } catch (error) {
     // Filesystem errors, JSON diagnostics and subprocess failures can contain personal data.
     throw new SetupError(error instanceof SetupError ? error.message : missing)
@@ -197,7 +252,9 @@ export async function runBrowserSession(argv, {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runBrowserSession(process.argv.slice(2)).catch(error => {
+  runBrowserSession(process.argv.slice(2)).then(result => {
+    if (result === doctorOk) process.stdout.write(result + '\n')
+  }).catch(error => {
     process.stderr.write(error.message + '\n')
     process.exitCode = 1
   })

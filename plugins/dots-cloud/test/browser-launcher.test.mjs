@@ -217,3 +217,91 @@ test('optional controls stay in the private policy, never in the browser argumen
   }
   assert.equal(f.calls.length, 2)
 })
+
+function doctorFixture(t, render) {
+  const f = fixture(t)
+  const directories = []
+  const launches = []
+  f.opts.io.mkdtempSync = prefix => {
+    assert.equal(prefix, '/tmp/dots-browser-check-')
+    const dir = fs.mkdtempSync(path.join(f.root, 'offline-'))
+    directories.push(dir)
+    return dir
+  }
+  f.opts.dnsLookup = async () => assert.fail('offline check contacted DNS')
+  f.opts.spawnImpl = (binary, args, options) => {
+    launches.push({ binary, args, options })
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    queueMicrotask(() => render(child))
+    return child
+  }
+  const checkClean = () => {
+    assert.ok(directories.every(dir => !fs.existsSync(dir)))
+    assert.equal(fs.existsSync(f.directory), false)
+    assert.deepEqual(f.opts.signals.eventNames(), [])
+  }
+  return { ...f, launches, checkClean, doctor: () => runBrowserSession(['doctor'], f.opts) }
+}
+
+test('doctor uses an ephemeral profile without a policy, network request, desktop or debugging port', async t => {
+  const f = doctorFixture(t, child => {
+    child.stdout.emit('data', '<html><body><main>DotsOff')
+    child.stdout.emit('data', 'lineCheck</main></body></html>')
+    child.emit('close', 0)
+  })
+  fs.unlinkSync(f.file)
+  for (let i = 0; i < 2; i++) {
+    assert.match(await f.doctor(), /rendered an offline page/)
+    f.checkClean()
+  }
+  assert.notEqual(f.launches[0].options.cwd, f.launches[1].options.cwd)
+  const { binary, args, options } = f.launches[0]
+  assert.equal(binary, executable)
+  assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe'])
+  assert.deepEqual(options.env, { HOME: options.cwd, LANG: 'C.UTF-8', PATH: '/usr/bin:/bin' })
+  for (const arg of ['--headless=new','--dump-dom','--no-proxy-server','--disable-sync',
+    '--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--user-data-dir=' + options.cwd]) {
+    assert.ok(args.includes(arg))
+  }
+  assert.ok(args.at(-1).startsWith('data:text/html,'))
+  assert.ok(!args.some(a => /debugging|(?:https?:\/\/)|sandbox|disable-web-security|certificate/.test(a)))
+  await assert.rejects(runBrowserSession(['doctor','extra'], f.opts), /Usage/)
+  await assert.rejects(runBrowserSession(['doctor'], { ...f.opts, uid: 0 }), /non-root/)
+  await assert.rejects(runBrowserSession(['doctor'], { ...f.opts, platform: 'darwin' }), /Linux/)
+  assert.equal(f.launches.length, 2)
+})
+
+test('doctor classifies split diagnostics without including browser output or accepting blank pages', async t => {
+  for (const [parts, exit, expected] of [
+    [['No usa','ble sandbox!'], 1, 'sandbox_unavailable'],
+    [['Failed to move to new namespace'], 1, 'sandbox_unavailable'],
+    [['The SUID sandbox helper binary was found, but is not configured correctly.'], 1, 'sandbox_unavailable'],
+    [['error while loading shared libraries'], 1, 'missing_library'],
+    [['unexpected error'], 1, 'render_failed'],
+    [[], 0, 'render_failed'],
+  ]) {
+    const f = doctorFixture(t, child => {
+      child.stdout.emit('data', primary.accountMarker)
+      child.stderr.emit('data', primary.accountMarker)
+      for (const text of parts) child.stderr.emit('data', text)
+      child.emit('close', exit)
+    })
+    await assert.rejects(f.doctor, error => error.message.startsWith('[' + expected + ']') &&
+      !error.message.includes(primary.accountMarker))
+    f.checkClean()
+  }
+})
+
+test('doctor stops its own process on cancellation and cleans up after failed starts', async t => {
+  const f = doctorFixture(t, child => {
+    child.kill = signal => { assert.equal(signal, 'SIGTERM'); child.emit('close', null) }
+    f.opts.signals.emit('SIGTERM')
+  })
+  await assert.rejects(f.doctor, /check_interrupted/)
+  f.checkClean()
+  const g = doctorFixture(t, child => child.emit('error', new Error(primary.accountMarker)))
+  await assert.rejects(g.doctor, error => error.message.includes('launch_failed') && !error.message.includes(primary.accountMarker))
+  g.checkClean()
+})
