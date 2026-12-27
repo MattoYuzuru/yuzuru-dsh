@@ -224,7 +224,13 @@ async function exerciseVoices() {
     assert.equal(voice.value, 'Ryan', 'listening must not change the selected voice');
     second.click();
     await until(() => closed === 2 && stopped === 1, 'stop sample');
-    button.click();
+    const choose = name => find('.dots-voice-pick[aria-label*="' + name + '"]');
+    (await until(() => choose('Serena'), 'choose a second local sample')).click();
+    await until(() => voice.value === 'Serena', 'selection updates without playback');
+    assert.equal((await runtime.repository.getSettings()).defaultTtsVoice, original.defaultTtsVoice);
+    (await until(() => choose('Ryan'), 'choose the previous sample')).click();
+    await until(() => voice.value === 'Ryan', 'return to the first voice');
+    find('.dots-voice-row .dots-example-play').click();
     await until(() => started === 2, 'active preview');
     find('[data-dots-section=general]').click();
     await until(() => closed === 3 && stopped === 2, 'stop on navigation');
@@ -234,7 +240,7 @@ async function exerciseVoices() {
     assert.equal(saved.defaultTtsEngineId, 'local-qwen3-tts-0.6b');
     assert.equal(saved.defaultTtsVoice, 'Ryan');
     assert.equal(countProviderCalls(), before);
-    stats.audioPreview = { started, closed, stopped, providerCalls: 0 };
+    stats.audioPreview = { started, closed, stopped, choseTwice: true, providerCalls: 0 };
   } finally {
     release();
     page.close();

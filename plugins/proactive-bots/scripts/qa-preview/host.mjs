@@ -1,4 +1,4 @@
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -22,6 +22,20 @@ const bundle = await build({
   write: false, format: 'iife', define: { 'process.env.NODE_ENV': '"production"' },
 });
 const dataDir = await mkdtemp(join(tmpdir(), 'dots-ui-'));
+// Opt-in local synthetic previews, read only through the same fixed-name
+// validation as the product. No model files or user recordings.
+const sampleIds = new Set(['local-qwen3-tts-0.6b']);
+if (process.argv.includes('--voices')) {
+  const { speechExamples, speechExample } = await import(new URL('core/voice-call/tts/examples.js', plugin));
+  const path = join(dataDir, '.local/share/dsh-proactive-bots/silero-ru-v5.6/examples');
+  await mkdir(path, { recursive:true, mode:0o700 });
+  for (const { id, engineId } of await speechExamples()) {
+    if (engineId !== 'local-silero-v5' || !/^ru-[a-z]+$/.test(id)) continue;
+    const { audioBase64 } = await speechExample(id);
+    await writeFile(join(path, id + '.mp3'), Buffer.from(audioBase64, 'base64'), { mode:0o600, flag:'wx' });
+    sampleIds.add(engineId);
+  }
+}
 process.env.HOME = dataDir;
 for (const key of Object.keys(process.env)) if (key.startsWith('DSH_')) delete process.env[key];
 const { createProactiveBotsRuntime, buildFollowBaseline } = await import(new URL('index.js', plugin));
@@ -69,6 +83,15 @@ const runtime = await createProactiveBotsRuntime(ctx, {
   fetchImpl: async () => { throw new Error('Offline preview'); },
 });
 
+// Picker fixtures only. Calls on the preview server stay on Web Speech.
+if (process.argv.includes('--voices') || process.argv.includes('--all-tracks')) {
+  const list = runtime.ttsRouter.listEngines.bind(runtime.ttsRouter);
+  runtime.ttsRouter.listEngines = async options => {
+    const catalog = await list(options);
+    return { ...catalog, engines:catalog.engines.map(engine => sampleIds.has(engine.id)
+      ? { ...engine, configured:true, available:true, ramCheck:{ allowed:true } } : engine) };
+  };
+}
 if (process.argv.includes('--gallery')) {
   const { seedGallery } = await import('./scenario.mjs');
   await seedGallery(runtime, plugin, {

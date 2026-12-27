@@ -9,6 +9,8 @@
  * ?settings opens the settings slot; ?lang=en, ?dark, ?compact change the shell.
  * ?photo adds a demo PNG picker. ?devices enables two silent virtual microphones.
  * --empty starts at onboarding. --gallery seeds a seat map and Today.
+ * --voices copies the optional synthetic Russian MP3 samples into the
+ * disposable store. It simulates engine availability, never calls TTS.
  * Add --questions for a questionnaire, --english for English fixture data.
  * ?view=today, ?view=presets and ?section=surfaces open the named screen.
  * ?compact=320&measure reports actual panel width and horizontal overflow
@@ -18,7 +20,7 @@
 import { createServer } from 'node:http';
 import { routes, readClient, shellBundle, style, follow, dispose } from './host.mjs';
 
-const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates', 'dive', 'remote']);
+const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates', 'dive', 'remote', 'autonomy']);
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dots · QA</title><link rel="stylesheet" href="/shell.css"><div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>';
 const files = new Map([
   ['/', ['text/html', html]], ['/shell.css', ['text/css', style]],
@@ -74,12 +76,24 @@ const server = createServer(async (req, res) => {
       if (endpoint === 'call/control' && !['hangup', 'mute', 'unmute', 'hold', 'resume'].includes(JSON.parse(body).action)) return error(403);
       // The walkthrough only uses local example data. Never forward a native
       // launch, screen request, authorization change or cloud analysis.
-      if (endpoint === 'dive' && !['demo', 'review', 'save', 'discard'].includes(JSON.parse(body).action)) return error(403);
+      if (endpoint === 'dive') {
+        const { action, cloud, surface, consent, voiceConsent } = JSON.parse(body);
+        const offline = ['demo', 'review', 'save', 'discard', 'skill.trial',
+          'practice.status', 'practice.next', 'practice.back', 'practice.pause',
+          'practice.resume', 'practice.finish', 'practice.stop'];
+        if (!offline.includes(action) && !(action === 'skill.approve' && cloud === false) &&
+          !(action === 'practice.start' && surface === 'list' && !consent && !voiceConsent)) return error(403);
+      }
+      if (endpoint === 'autonomy') {
+        const { area, action, chatDraft } = JSON.parse(body);
+        if (area !== 'assignments' || !(action === 'excerpt' ||
+          (action === 'create' && chatDraft === true))) return error(403);
+      }
       // Exercise temporary transfer through the offline provider only. Never
       // let this development server start polling, link or manage a real bot.
       if (endpoint === 'remote') {
         const { action, op } = JSON.parse(body);
-        if (action !== 'transfer' || !['list', 'export', 'review', 'accept', 'ask', 'cancel', 'copy', 'clear'].includes(op)) return error(403);
+        if (action !== 'transfer' || !['list', 'summary', 'export', 'review', 'accept', 'ask', 'cancel', 'copy', 'clear'].includes(op)) return error(403);
       }
       if (endpoint === 'surfaces' && JSON.parse(body).action !== 'submit') return error(403);
       if (endpoint === 'bots' && JSON.parse(body).action !== 'trigger') return error(403);
