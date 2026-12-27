@@ -216,3 +216,62 @@ test('late TTS after interruption, chat, return and a new call cannot revive sou
   assert.equal(f.sources.length, 1);
   assert.equal(f.tracks.length, 3);
 });
+
+test('PTT cancels the previous speaker even on delayed packets during and after Space', async t => {
+  const f = await setup(t);
+  f.chunk('talking', speech);
+  f.click(f.tr('call.hold'));
+  assert.ok(f.utterances[0].canceled);
+  assert.equal(f.tracks[0].enabled, false);
+  const key = type => f.w.dispatchEvent(new f.w.KeyboardEvent(type, { code:'Space', bubbles:true }));
+  key('keydown');
+  await until('PTT enabled', () => f.tracks[0].enabled);
+  f.chunk('talking');
+  assert.equal(f.sources.length, 0);
+  f.speak(10, 0.125);
+  key('keyup');
+  assert.equal(f.tracks[0].enabled, false);
+  assert.equal(f.finals().length, 1);
+  assert.equal(f.finals()[0].pushToTalk, true);
+  f.click(f.tr('call.hold'));
+  await until('PTT transcript', () => f.button('To chat')?.disabled === false);
+  f.chunk('talking');
+  assert.equal(f.sources.length, 0);
+  f.chunk('new');
+  assert.equal(f.sources.length, 1);
+});
+
+test('a Web Speech device error cancels the remaining clauses, stale callbacks and later packets of that turn', async t => {
+  const f = await setup(t);
+  f.chunk('answer', speech);
+  f.chunk('answer', { ...speech, clauseIndex:1 });
+  const late = f.utterances[1].onend;
+  f.utterances[0].onerror();
+  assert.ok(f.utterances[1].canceled);
+  late();
+  f.chunk('answer', { ...speech, clauseIndex:2 });
+  assert.equal(f.utterances.length, 2);
+  assert.equal(f.store.state.call.ttsUnavailable, true);
+  assert.equal(f.store.state.call.state, 'listening');
+  f.chunk('retry', { ...speech, voiceEpoch:1 });
+  assert.equal(f.utterances.length, 3);
+  assert.equal(f.store.state.call.ttsUnavailable, false);
+});
+
+test('a typed turn interrupts Web Speech waiting for the OS voice list', async t => {
+  const f = await setup(t);
+  const voices = f.w.speechSynthesis.voices;
+  f.w.speechSynthesis.voices = [];
+  f.chunk('old', speech);
+  assert.equal(f.utterances.length, 0);
+  const field = f.w.document.querySelector('.dots-call-text-bar input');
+  Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype, 'value').set.call(field, 'Typed turn');
+  field.dispatchEvent(new f.w.Event('input', { bubbles:true }));
+  await until('typed draft', () => !f.w.document.querySelector('.dots-call-text-bar button').disabled);
+  f.w.document.querySelector('.dots-call-text-bar button').click();
+  f.w.speechSynthesis.voices = voices;
+  f.w.speechSynthesis.dispatchEvent(new f.w.Event('voiceschanged'));
+  assert.equal(f.utterances.length, 0);
+  assert.equal(f.requests.filter(r => r.action === 'barge_in' && r.turnId === 'old').length, 1);
+  assert.ok(f.requests.some(r => r.text === 'Typed turn'));
+});

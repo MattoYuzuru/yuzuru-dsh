@@ -131,3 +131,26 @@ test('overlay reports a playback fault once without a voice swap or sending the 
   ui.deliver(packet(20,{ turnId:'new' }));
   assert.equal(ui.sources.length,1);
 });
+
+test('one stalled system utterance is actually canceled before its timeout drops the queue', t => {
+  const timers = new Map(), pending = [], results = [];
+  let tick = 0, canceled = 0;
+  const { CallPlaybackEngine } = client({
+    setTimeout(fn) { timers.set(++tick, fn); return tick; },
+    clearTimeout(id) { timers.delete(id); },
+    SpeechSynthesisUtterance:class {},
+    speechSynthesis:{ speak:utt => pending.push(utt), cancel() { canceled++; } },
+  });
+  const playback = new CallPlaybackEngine({ onVoiceResult:result => results.push(result.ok) });
+  t.after(() => playback.dispose());
+  const first = { turnId:'answer', engineId:'browser-webspeech', text:'Test.', voiceEpoch:1 };
+  playback.enqueueChunk(first);
+  const late = pending[0].onend;
+  for (const timeout of [...timers.values()]) timeout();
+  assert.equal(canceled, 1);
+  late();
+  playback.enqueueChunk(first);
+  assert.deepEqual(results, [false]);
+  assert.equal(pending.length, 1);
+  assert.equal(timers.size, 0);
+});

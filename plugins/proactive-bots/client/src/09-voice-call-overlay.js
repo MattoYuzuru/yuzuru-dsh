@@ -339,6 +339,12 @@
       const lastPlayedTurnIdRef = useRef(null);
       const partialInFlightRef = useRef(false);
       const abortedTurnIdsRef = useRef(new Set());
+      const dropTurn = id => {
+        if (!id) return;
+        const stale = abortedTurnIdsRef.current;
+        stale.add(id);
+        if (stale.size > 64) stale.delete(stale.values().next().value);
+      };
       const windowSpeech = useRef(null);
       const liveWindow = typeof useDiveLiveWindow === 'function' ? useDiveLiveWindow({
         store, call,
@@ -346,7 +352,7 @@
           const id = windowSpeech.current;
           if (!id) return;
           windowSpeech.current = null;
-          abortedTurnIdsRef.current.add(id);
+          dropTurn(id);
           if (lastPlayedTurnIdRef.current === id) {
             playbackRef.current?.stopImmediate();
             lastPlayedTurnIdRef.current = null;
@@ -399,9 +405,13 @@
         abortedTurnIdsRef.current.clear();
         let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
-          onPlaybackIssue: receipt => {
+          onPlaybackIssue: (receipt, { browserVoice } = {}) => {
             if (!isCurrent()) return;
-            setSoundIssue(true);
+            // Web Speech has a separate local-voice retry control.
+            if (!browserVoice) setSoundIssue(true);
+            if (store.state.call.state === 'speaking') {
+              store.applyFrame({ type:'call.state', payload:{ callId:call.callId, state:'listening' } });
+            }
             void store.sendCallControl('playback_ended', { ...receipt, failed:true });
           },
           onVoiceOutput: receipt => {
@@ -455,10 +465,7 @@
           const pos = playback.stopImmediate();
           const turnId = incomingId || pos.turnId || lastPlayedTurnIdRef.current;
           if (!turnId || abortedTurnIdsRef.current.has(turnId)) return;
-          abortedTurnIdsRef.current.add(turnId);
-          if (abortedTurnIdsRef.current.size > 64) {
-            abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
-          }
+          dropTurn(turnId);
           void store.sendCallControl('barge_in', {
             turnId,
             spokenCharOffset: pos.turnId === turnId ? pos.spokenCharOffset : 0,
@@ -549,7 +556,11 @@
           if (playback.acceptsPacket?.(chunk) === false) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
-          if (store.state.call.onHold && !store.state.call.pttActive) return;
+          // Space enables only the input. The server stops synthesis on hold.
+          if (store.state.call.onHold) {
+            dropTurn(chunk?.turnId);
+            return;
+          }
           if ((chunk?.voiceEpoch ?? 0) < (store.state.call.resumeVoiceEpoch ?? 0)) return;
           if (recognizing === chunk?.turnId || (recognizing && store.state.call.transcript?.some(
             row => row.turnId === recognizing && row.role === 'user' && !row.isPartial,
@@ -605,6 +616,7 @@
         pipelineRef.current?.setMuted(call.muted);
         const holdEffective = Boolean(call.onHold && !call.pttActive);
         if (holdEffective) {
+          dropTurn(lastPlayedTurnIdRef.current);
           playbackRef.current?.stopImmediate();
         }
         pipelineRef.current?.setHold(holdEffective);
@@ -706,9 +718,7 @@
           // A provider can terminate after audio has already reached the client.
           // Cancel only that turn, without reporting a user interruption.
           if (lastPlayedTurnIdRef.current === result.turnId) playbackRef.current?.stopImmediate();
-          const stale = abortedTurnIdsRef.current;
-          stale.add(result.turnId);
-          if (stale.size > 64) stale.delete(stale.values().next().value);
+          dropTurn(result.turnId);
           return;
         }
         if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
@@ -786,9 +796,13 @@
         setVoiceMenuOpen(false);
       };
 
+      const interruptReply = () => {
+        const player = playbackRef.current;
+        if (player?.isSpeaking || player?._waitingForVoices?.length) interruptRef.current?.();
+      };
       const sendTyped = async () => {
         if (!fallbackText.trim() || !call.callId || call.onHold) return;
-        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
+        interruptReply();
         const msg = fallbackText;
         setFallbackText('');
         const result = await store.sendCallText(msg);
@@ -802,7 +816,7 @@
         const failed = dotsText(t, 'Could not use that excerpt. Try again.', 'Не удалось использовать фрагмент. Попробуйте ещё раз.');
         const live = store.state.call;
         if (liveWindow?.busy() || !shareId || !live.active || live.callId !== shareCallId || live.voiceInChat || live.onHold) throw new Error(failed);
-        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
+        interruptReply();
         const res = await store.sendCallControl('share_context', { text, shareId });
         if (!res?.ok || store.state.call.callId !== shareCallId) throw new Error(failed);
         setSharing(false);

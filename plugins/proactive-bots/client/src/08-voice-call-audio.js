@@ -846,7 +846,11 @@
       _releaseSpeechQueue() {
         clearTimeout(this._voiceWaitTimer);
         this._voiceWaitTimer = null;
-        for (const chunk of this._waitingForVoices.splice(0)) this.enqueueChunk(chunk, true);
+        const generation = this._playbackGen;
+        for (const chunk of this._waitingForVoices.splice(0)) {
+          if (generation !== this._playbackGen) break;
+          this.enqueueChunk(chunk, true);
+        }
       }
 
       _selectWebSpeechVoice(voices, targetLang, requestedVoice, localOnly, voiceExplicit) {
@@ -961,7 +965,7 @@
         return !Number.isSafeInteger(chunk.playbackSeq) || chunk.playbackSeq > this._lastPacket;
       }
 
-      _failPlayback(turnId) {
+      _failPlayback(turnId, { browserVoice = false } = {}) {
         if (this._stalledTurn === turnId && turnId) return;
         this._stalledTurn = turnId;
         this._reportOutput(this._output?.playbackSeq, true);
@@ -969,7 +973,9 @@
         // A suspended graph cannot execute a fade. Never leave buffered
         // speech queued for the next resume or the next device.
         this._flushPendingFadeStop();
-        try { this.onPlaybackIssue({ turnId, voiceEpoch:this._voiceEpoch, playbackSeq:this._lastPacket }); } catch {}
+        const voiceEpoch = this._voiceEpoch;
+        if (browserVoice) this.onVoiceResult({ turnId, voiceEpoch, ok:false });
+        try { this.onPlaybackIssue({ turnId, voiceEpoch, playbackSeq:this._lastPacket }, { browserVoice }); } catch {}
       }
 
       _watchGraph(ctx) {
@@ -1058,8 +1064,7 @@
             const target = this._speechLang || lang || (/[А-Яа-яЁё]/u.test(spokenStr) ? 'ru-RU' : 'en-US');
             const selectedVoice = this._selectWebSpeechVoice(voices, target, voice, chunk.localOnly, chunk.voiceExplicit);
             if (!selectedVoice && (canList || chunk.localOnly || this._speechVoice)) {
-              this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok:false});
-              return;
+              return this._failPlayback(turnId, { browserVoice:true });
             }
             this._speechLang = selectedVoice?.lang || target;
             this._flushPendingFadeStop();
@@ -1098,23 +1103,23 @@
             };
             const settle = ok => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
+              // Keep the failed utterance registered through cancellation.
+              // Even a single timed-out utterance can still start on the OS.
+              if (!ok) return this._failPlayback(turnId, { browserVoice:true });
               this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok, voice:selectedVoice?.name || null,
                 mapped: Boolean(selectedVoice && chunk.voiceExplicit !== false && voice && !['default','system-default',selectedVoice.name,selectedVoice.voiceURI].includes(voice))});
               finishUtterance();
             };
             // Some browser engines omit both callbacks after a device fault.
             // Stop the whole pending queue if a clause times out, never swap.
-            this._utteranceTimers.set(utt, setTimeout(() => {
-              if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
-              settle(false);
-              this.stopImmediate();
-            }, 5000 + 1000 * (startAt - now + 2.5 * estDuration / (utt.rate || 1))));
+            this._utteranceTimers.set(utt, setTimeout(() => settle(false),
+              5000 + 1000 * (startAt - now + 2.5 * estDuration / (utt.rate || 1))));
             utt.onend = () => settle(true);
             utt.onerror = () => settle(false);
             this._setSpeaking(true, null, {});
             try { this.env.speechSynthesis.speak(utt); } catch { settle(false); }
           } else {
-            this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok:false});
+            this._failPlayback(turnId, { browserVoice:true });
           }
           return;
         }
@@ -1215,7 +1220,7 @@
         for (const utt of this._pendingUtterances) {
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
-        const wasUsingSpeech = this.isSpeaking || this._pendingUtterances.size > 0;
+        const wasUsingSpeech = this._pendingUtterances.size > 0;
         this._pendingUtterances.clear();
         for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
         this._utteranceTimers.clear();
