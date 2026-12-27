@@ -109,8 +109,10 @@ export function observeNativeUsage(ctx, childId, route, attempt, budget) {
   listen('agent/assistant-stream', ({ agent, frame } = {}) => {
     if (closed || blocked || agent?.id !== childId) return;
     if (frame?.type === 'start') pending = sample();
-    else if (frame?.type === 'chunk' && frame.chunk?.type === 'usage') pending = sample(frame.chunk.usage);
-    else if (frame?.type === 'end' && pending) return settle(pending, frame.outcome?.seq);
+    else if (frame?.type === 'chunk' && frame.chunk?.type === 'usage') {
+      pending = sample(frame.chunk.usage);
+      budget?.observe(pending);
+    } else if (frame?.type === 'end' && pending) return settle(pending, frame.outcome?.seq);
     else return;
     publish();
   });

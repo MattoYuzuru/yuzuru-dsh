@@ -194,12 +194,36 @@ function deniedStep(lane, reason, message) {
   throw new Error(message);
 }
 
+function budgetExplanation(group, reason) {
+  const ru = /[А-Яа-яЁё]/u.test(group.originalPrompt);
+  const limits = group.bot.governance?.budgets;
+  if (reason === 'run_tokens') return ru
+    ? `Для этого запроса не хватило общего лимита токенов на запуск (${limits.maxTokensPerRun}). Сократи запрос или проверь лимит в настройках бота.`
+    : `The shared limit of ${limits.maxTokensPerRun} tokens for this run was too low. Shorten the request or check the bot’s token limit.`;
+  if (reason === 'run_usd') return ru
+    ? `Для этого запроса не хватило лимита расходов на запуск ($${limits.maxUsdPerRun}). Проверь бюджет бота.`
+    : `The spending limit of $${limits.maxUsdPerRun} for this run was too low. Check the bot’s budget.`;
+  if (reason === 'missing_settlement') return ru
+    ? 'Нет отчёта о расходе за предыдущий запрос. Без него нельзя проверить остаток бюджета.'
+    : 'The previous request has no usage report, so the remaining budget cannot be verified.';
+  return ru
+    ? 'Не удалось зарезервировать средства для запроса. Проверь лимиты расходов и доступ к модели.'
+    : 'Could not reserve funds for the request. Check spending limits and model access.';
+}
+
+function denyBudget(group, lane, reason) {
+  if (lane) lane.budgetReason = reason;
+  deniedStep(lane, 'budget', budgetExplanation(group, reason));
+}
+
 function blockedResearch(group) {
   const ru = /[А-Яа-яЁё]/u.test(group.originalPrompt);
-  if (group.budgetExceeded || group.lanes.some(l => l.blockedBy === 'budget')) {
-    return { error: 'budget_capped', text: ru
-      ? 'Исследование остановлено из-за лимита расходов или токенов. Уменьши число потоков или проверь лимиты бота.'
-      : 'The research hit a cost or token limit. Use fewer lanes or check the bot’s limits.' };
+  const budgetReason = group.budgetReason ?? group.lanes.find(l => l.budgetReason)?.budgetReason;
+  if (budgetReason) {
+    const preflight = !group.budgetExceeded && group.lanes.every(l => l.blockedBy === 'budget');
+    const status = preflight ? (ru ? 'Потоки не запускались.' : 'No lanes started.')
+      : (ru ? 'Исследование остановлено.' : 'Research stopped.');
+    return { error: 'budget_capped', budgetReason, text: status + ' ' + budgetExplanation(group, budgetReason) };
   }
   if (group.lanes.some(l => l.blockedBy === 'lookup')) {
     return { error: 'search_skipped', text: ru
@@ -276,6 +300,7 @@ export class LaneManager {
       synthesisStartedAtMs: group.synthesizing ? group.synthesisStartedAtMs ?? null : null,
       dryRun: group.dryRun,
       error: group.error ?? null,
+      ...(group.budgetReason && { budgetReason: group.budgetReason }),
       tainted: group.tainted,
       privateHistory: Boolean(group.privateHistory),
       metrics: { ...group.metrics },
@@ -303,6 +328,7 @@ export class LaneManager {
         finishedAtMs: l.finishedAtMs ?? null,
         summary: l.summary ?? '',
         error: l.error ?? null,
+        ...(l.budgetReason && { budgetReason: l.budgetReason }),
         steerHistory: (l.steerHistory ?? []).map(s => ({ ...s })),
       })),
     };
@@ -705,7 +731,7 @@ export class LaneManager {
       : `${group.groupId}_synth_s${group.steeringSeq}`;
     const admittedTokens = estimate.total;
     if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.reservedTokens + admittedTokens
-      > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)) deniedStep(lane, 'budget', 'Research token budget exhausted');
+      > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)) denyBudget(group, lane, 'run_tokens');
     const resv = reserveCashGuard(this.cashGuard, {
       route, policy: bot.modelRouting, userPinned, botId: bot.id, now: this.clock(),
       maxUsdPerRun: Math.max(0, (bot.governance?.budgets?.maxUsdPerRun ?? Infinity)
@@ -713,7 +739,7 @@ export class LaneManager {
       botHardCapDailyUsd: bot.governance?.budgets?.maxUsdPerDay,
       inputTokens: estimate.input, outputTokens: estimate.output,
     });
-    if (!resv.allowed) deniedStep(lane, 'budget', `CashGuard blocked: ${resv.reason}`);
+    if (!resv.allowed) denyBudget(group, lane, resv.reason === 'run_usd_cap_exceeded' ? 'run_usd' : 'cash_guard');
     const reservedUsd = resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
     const attempt = { reservedUsd };
     group.attempts.set(attempt, route);
@@ -779,7 +805,10 @@ export class LaneManager {
       group.tainted ||= Boolean(webRequired || out?.webRequested || out?.tainted || out?.taintedByExternalInput);
       return text;
     } catch (error) {
-      if (error instanceof NativeBudgetExceededError && group.status === 'running') group.budgetExceeded = true;
+      if (error instanceof NativeBudgetExceededError && group.status === 'running') {
+        group.budgetExceeded = true;
+        group.budgetReason ??= error.details.reason;
+      }
       throw error;
     } finally {
       group.reservedTokens -= heldTokens;
@@ -797,9 +826,11 @@ export class LaneManager {
         recordUsage(group, usage);
         // Charge even failed attempts before accepting content or admitting another worker.
         const limits = bot.governance?.budgets;
-        if (group.budgetExceeded || group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity) ||
+        const overTokens = group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity);
+        if (group.budgetExceeded || overTokens ||
             group.metrics.totalUsd + group.spentBeforeLaunch > (limits?.maxUsdPerRun ?? Infinity)) {
           group.budgetExceeded = true;
+          group.budgetReason ??= overTokens ? 'run_tokens' : 'run_usd';
           group.sealed = true;
           group.pendingQueue.length = 0;
           for (const other of group.lanes) {
@@ -808,7 +839,7 @@ export class LaneManager {
               this._laneControllers.get(`${group.groupId}:${other.laneId}`)?.abort();
             }
           }
-          deniedStep(lane, 'budget', 'Research budget exceeded');
+          denyBudget(group, lane, group.budgetReason);
         }
       }
     }
@@ -1113,6 +1144,7 @@ export class LaneManager {
         const completed = group.budgetExceeded ? 0 : group.lanes.filter(l => l.status === 'completed').length;
         const blocked = completed ? null : blockedResearch(group);
         if (blocked) synthesis = blocked.text;
+        if (blocked?.budgetReason) group.budgetReason = blocked.budgetReason;
         if (typeof this.repository?.appendChatMessage === 'function') {
           const finalMsg = await this.repository.appendChatMessage({
             botId: bot.id, role: 'assistant', text: synthesis, runId: group.parentRunId, dryRun: group.dryRun,
@@ -1121,6 +1153,7 @@ export class LaneManager {
               ...(completed && group.unmerged ? { unmerged: true } : {}),
               ...(completed && researchMetadata(synthesis, group.lanes.filter(lane => lane.status === 'completed'))),
               ...(!completed ? { error: true, status: blocked?.error === 'budget_capped' ? 'budget_capped' : 'failed' } : {}),
+              ...(blocked?.budgetReason && { budgetReason: blocked.budgetReason }),
               lanesTotal: group.lanes.length, steeringCount: group.steeringNotes.length,
             },
             createdAt: this.clock().toISOString(),

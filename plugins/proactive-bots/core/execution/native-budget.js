@@ -26,8 +26,8 @@ function requestInput(ctx, childId, fallback) {
 export function nativeBudget({ ctx, bot, route, input, output, controller, cashGuard, budget }) {
   const limits = bot.governance?.budgets ?? {};
   let spentTokens = 0, spentUsd = 0, next;
-  const revise = nextUsd => !budget.reservationId || !cashGuard?.reviseSpend ||
-    cashGuard.reviseSpend({ reservationId: budget.reservationId, spentUsd, nextUsd });
+  const revise = (observedUsd, nextUsd = 0) => !budget.reservationId || !cashGuard?.reviseSpend ||
+    cashGuard.reviseSpend({ reservationId: budget.reservationId, spentUsd: observedUsd, nextUsd });
   function stop(reason) {
     const error = new NativeBudgetExceededError('Native worker budget exhausted', { reason });
     controller.abort(error);
@@ -46,9 +46,23 @@ export function nativeBudget({ ctx, bot, route, input, output, controller, cashG
       const prior = budget.prior();
       if (prior.tokens + spentTokens + tokens > (limits.maxTokensPerRun ?? Infinity)) stop('run_tokens');
       if (money(prior.usd + spentUsd + usd) > (limits.maxUsdPerRun ?? Infinity)) stop('run_usd');
-      if (!revise(usd)) stop('cash_guard');
+      if (!revise(spentUsd, usd)) stop('cash_guard');
       next = { tokens, usd };
       budget.hold?.(spentTokens + tokens, money(spentUsd + usd));
+    },
+    observe(part) {
+      // Another lane may dispatch between a live usage chunk and the
+      // committed event. Grow this request's hold immediately, but only
+      // settlement can free unused room. Chunks replace, never accumulate.
+      if (!next) return;
+      const tokens = part.input + part.output;
+      if (tokens <= next.tokens && part.usd <= next.usd) return;
+      next.tokens = Math.max(next.tokens, tokens);
+      if (part.usd > next.usd) {
+        next.usd = part.usd;
+        revise(spentUsd + next.usd);
+      }
+      budget.hold?.(spentTokens + next.tokens, money(spentUsd + next.usd));
     },
     settle(part) {
       // If the host omitted a receipt, carry the admitted estimate for
@@ -62,7 +76,7 @@ export function nativeBudget({ ctx, bot, route, input, output, controller, cashG
     },
     sync(receipt) {
       spentUsd = receipt.costUsd;
-      revise(0);
+      revise(spentUsd);
       budget.hold?.(spentTokens, spentUsd);
     },
   };

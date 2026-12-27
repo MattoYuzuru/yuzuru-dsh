@@ -88,7 +88,9 @@ for (const stage of ['lane', 'synthesis']) {
       assert.equal(final.status, 'budget_capped');
       assert.equal(group.status, 'failed');
       assert.equal(message.metadata.error, true);
-      assert.match(message.text, /лимит/iu);
+      assert.equal(message.metadata.budgetReason, resource === 'tokens' ? 'run_tokens' : 'run_usd');
+      assert.match(message.text, resource === 'tokens' ? /лимита токенов.*12000/iu : /лимита расходов.*\$0\.25/iu);
+      assert.doesNotMatch(message.text, /не запускались/iu);
       assert.doesNotMatch(JSON.stringify([final, group, message]), /over-budget-result/);
       assert.equal(f.memory.length, 0);
       assert.equal(f.workers.includes('synthesis'), stage === 'synthesis');
@@ -105,10 +107,21 @@ for (const blocked of ['quota', 'tokens', 'unavailable']) {
     const f = await setup(t, () => ({ text: 'unexpected' }), blocked === 'tokens' ? { maxTokensPerRun: 1024 } : {});
     if (blocked === 'quota') f.runtime.modelRouter.readQuota = () => ({ status: 'ok', kind: 'balance', tone: 'critical' });
     if (blocked === 'unavailable') f.runtime.modelRouter.models = [];
-    const { message, final } = await f.run();
+    const { message, final, group } = await f.run();
     assert.equal(final.status, blocked === 'tokens' ? 'budget_capped' : 'failed');
     assert.equal(message.metadata.error, true);
     assert.match(message.text, blocked === 'tokens' ? /лимит/iu : /модел/iu);
+    if (blocked === 'tokens') {
+      assert.equal(message.metadata.status, 'budget_capped');
+      assert.equal(message.metadata.budgetReason, 'run_tokens');
+      assert.equal(group.status, 'failed');
+      assert.equal(group.error, 'budget_capped');
+      assert.equal(group.budgetReason, 'run_tokens');
+      assert.ok(group.lanes.every(lane => lane.status === 'failed' && lane.budgetReason === 'run_tokens' && /1024/.test(lane.error)));
+      assert.match(message.text, /Потоки не запускались.*лимита токенов.*1024/iu);
+      assert.equal(final.summary, message.text);
+      assert.equal(group.synthesisSummary, message.text);
+    } else assert.equal(message.metadata.budgetReason, undefined);
     assert.equal(final.metrics.totalUsd, 0);
     assert.deepEqual(f.workers, []);
     assert.deepEqual(f.memory, []);

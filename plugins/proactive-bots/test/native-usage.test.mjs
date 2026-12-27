@@ -415,7 +415,7 @@ test('subscription still admits a second step at the exact token limit when all 
   f.cleaned();
 });
 
-test('parallel research shares the planner, completed requests and sibling holds before the next dispatch', { timeout: 2000 }, async t => {
+async function parallel(t, maxTokensPerRun, meter, limits = {}) {
   const children = [];
   const f = setup(({ childId }) => {
     children.push(childId);
@@ -424,12 +424,16 @@ test('parallel research shares the planner, completed requests and sibling holds
   const manager = new LaneManager({ botRunner: f.runner, jobsAnchor: f.services.jobsAnchor, cashGuard: f.cashGuard });
   t.after(() => manager.dispose());
   f.bot.modelRouting.maxParallelWorkers = 2;
-  f.bot.governance.budgets.maxTokensPerRun = 16000;
-  f.ctx.tokenMeter = { measure: ({ id }) => ({ totalTokens: id === children[0] ? 4000 : 6000 }) };
+  Object.assign(f.bot.governance.budgets, { maxTokensPerRun, ...limits });
+  f.ctx.tokenMeter = { measure: ({ id }) => ({ totalTokens: meter[children.indexOf(id)] }) };
   const group = await manager.launchGroup({ bot: f.bot, originalPrompt: 'Study', lanes: ['A', 'B'], spentTokens: 500 });
   await tick();
   assert.equal(children.length, 2);
-  const [a, b] = children;
+  return { f, group, a: children[0], b: children[1] };
+}
+
+test('parallel research shares the planner, completed requests and sibling holds before the next dispatch', { timeout: 2000 }, async t => {
+  const { f, group, a, b } = await parallel(t, 16000, [4000, 6000]);
   f.dispatch(a, 1000);
   f.durable(a, 3, { usage: { inputTokens: 4000, outputTokens: 100 } });
   f.dispatch(b, 1000);
@@ -437,11 +441,85 @@ test('parallel research shares the planner, completed requests and sibling holds
   assert.throws(() => f.dispatch(a, 1000), { code: 'proactive_bots/budget_exceeded' });
   const final = await group.donePromise;
   assert.equal(final.error, 'budget_capped');
+  assert.equal(final.budgetReason, 'run_tokens');
+  assert.match(final.synthesisSummary, /Research stopped.*16000 tokens/);
   assert.deepEqual(f.calls, [a, b]);
   assert.equal(final.metrics.totalTokensIn, 4000);
   assert.equal(final.metrics.totalTokensOut, 100);
   assert.equal(final.metrics.usageIncomplete, true);
   assert.ok(Math.abs(final.metrics.totalUsd - f.cashGuard.getDailyCashUsd()) < 1e-10);
+  await tick();
+  f.cleaned();
+});
+
+test('a live partial receipt above the estimate protects both holds before its sibling dispatches', { timeout: 2000 }, async t => {
+  const { f, group, a, b } = await parallel(t, 12000, [4000, 5000]);
+  f.dispatch(a, 1000);
+  f.live(a, chunk({ inputTokens: 6600, costUsd: 0.02 }));
+  // 500 planning + 6600 already observed (5000 initially held) + 6000 proposed.
+  assert.throws(() => f.dispatch(b, 1000), { code: 'proactive_bots/budget_exceeded' });
+  assert.ok(f.cashGuard.getDailyCashUsd() >= 0.02);
+  const final = await group.donePromise;
+  assert.equal(final.error, 'budget_capped');
+  assert.deepEqual(f.calls, [a]);
+  assert.equal(final.metrics.totalTokensIn, 6600);
+  assert.equal(final.metrics.totalTokensOut, 0);
+  assert.equal(final.metrics.usageIncomplete, true);
+  assert.equal(final.metrics.totalUsd, 0.02);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0.02);
+  await tick();
+  f.cleaned();
+});
+
+for (const [limit, reason] of [['maxUsdPerRun', 'run_usd'], ['maxUsdPerDay', 'cash_guard']]) {
+  test('live usage protects ' + limit + ' while the other lane still has room for tokens', { timeout: 2000 }, async t => {
+    const { f, group, a, b } = await parallel(t, 24000, [4000, 5000], { [limit]: 0.02 });
+    f.dispatch(a, 1000);
+    f.live(a, chunk({ inputTokens: 4000, costUsd: 0.02 }));
+    f.live(a, chunk({ inputTokens: 4000, costUsd: 0.02 }));
+    assert.throws(() => f.dispatch(b, 1000), { code: 'proactive_bots/budget_exceeded' });
+    const final = await group.donePromise;
+    assert.equal(final.budgetReason, reason);
+    assert.equal(final.metrics.totalUsd, 0.02);
+    assert.equal(f.cashGuard.getDailyCashUsd(), 0.02);
+    assert.deepEqual(f.calls, [a]);
+    await tick();
+    f.cleaned();
+  });
+}
+
+test('a partial report never frees in-flight tokens and the exact boundary is still allowed', { timeout: 2000 }, async t => {
+  const { f, group, a, b } = await parallel(t, 24000, [13500, 8000]);
+  f.dispatch(a, 1000);
+  f.live(a, chunk({ inputTokens: 800, costUsd: 0.002 }));
+  f.dispatch(b, 1000); // 500 planning + 14500 in flight + 9000 proposed.
+  f.durable(b, 1, { usage: { inputTokens: 1, outputTokens: 1 } });
+  assert.throws(() => f.dispatch(b, 1000), { code: 'proactive_bots/budget_exceeded' });
+  const final = await group.donePromise;
+  assert.deepEqual(f.calls, [a, b]);
+  assert.equal(final.metrics.totalTokensIn, 801);
+  assert.equal(final.metrics.totalTokensOut, 1);
+  assert.equal(final.metrics.usageIncomplete, true);
+  assert.ok(Math.abs(final.metrics.totalUsd - f.cashGuard.getDailyCashUsd()) < 1e-10);
+  await tick();
+  f.cleaned();
+});
+
+test('a committed receipt releases a larger provisional hold for the sibling exactly once', { timeout: 2000 }, async t => {
+  const { f, group, a, b } = await parallel(t, 12000, [4000, 5000], { maxUsdPerDay: 0.02 });
+  f.dispatch(a, 1000);
+  f.live(a, chunk({ inputTokens: 6600, costUsd: 0.02 }));
+  f.durable(a, 1, { usage: { inputTokens: 5400, outputTokens: 100, costUsd: 0.005 } });
+  f.dispatch(b, 1000); // 500 planning + 5500 committed + 6000 proposed.
+  f.durable(b, 1, { usage: { inputTokens: 5000, outputTokens: 100, costUsd: 0.006 } });
+  assert.throws(() => f.dispatch(a, 1000), { code: 'proactive_bots/budget_exceeded' });
+  const final = await group.donePromise;
+  assert.deepEqual(f.calls, [a, b]);
+  assert.equal(final.metrics.totalTokensIn, 10400);
+  assert.equal(final.metrics.totalTokensOut, 200);
+  assert.equal(final.metrics.usageIncomplete, undefined);
+  assert.equal(final.metrics.totalUsd, 0.011);
+  assert.equal(f.cashGuard.getDailyCashUsd(), 0.011);
   await tick();
   f.cleaned();
 });
