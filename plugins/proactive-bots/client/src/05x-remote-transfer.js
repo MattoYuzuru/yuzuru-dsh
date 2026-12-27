@@ -9,6 +9,7 @@
       const [selected, setSelected] = useState([]);
       const [session, setSession] = useState(null);
       const [command, setCommand] = useState('');
+      const [direct, setDirect] = useState(null);
       const [project, setProject] = useState(null);
       const [notice, setNotice] = useState('');
       const [busy, setBusy] = useState(false);
@@ -52,6 +53,14 @@
           await receive(result);
         } catch (error) {
           if (id !== sequence.current) return;
+          if (op === 'send' && !['transfer_selection', 'transfer_expired', 'transfer_unavailable', 'transfer_private'].includes(error.message)) {
+            setNotice(error.message === 'transfer_destination'
+              ? tr('Check the cloud bot and /desktop pairing. You can still copy manually.',
+                'Проверьте облачного бота и привязку через /desktop. Можно скопировать вручную.')
+              : tr('Delivery uncertain. Check Telegram before trying again. There is no automatic retry.',
+                'Доставка не подтверждена. Перед повтором проверьте Telegram. Автоматического повтора нет.'));
+            return;
+          }
           if (step === 'copy') {
             go(session ? 'chat' : 'home');
             if (!session) setItems([]);
@@ -94,12 +103,22 @@
       };
       const cancel = () => { void api('cancel', { sessionId: live.current }).catch(() => {}); };
       const projectForm = () => { setNotice(''); setProject({ goal: '', note: '' }); setStep('project'); };
-      const checked = receive => {
-        if (project && !selected.length) return run('summary', project, receive);
+      const checked = (receive, ticket) => {
         const source = session ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) };
-        return run(session ? 'copy' : 'export', project ? { ...source, goal: project.goal } : source, receive);
+        const op = project && !selected.length ? 'summary' : session ? 'copy' : 'export';
+        const body = op === 'summary' ? project : project ? { ...source, goal: project.goal } : source;
+        return ticket ? run('send', { ...body, ticket, source: op }, receive) : run(op, body, receive);
       };
-      const prepare = () => checked(result => { setCommand(result.command); setStep('copy'); });
+      const prepare = () => checked(result => { setCommand(result.command); setDirect(result.direct || null); setStep('copy'); });
+      const sendDirect = () => {
+        if (!direct?.ticket || busy) return;
+        setDirect(null);
+        void checked(result => {
+          if (!result.delivered) throw new Error();
+          setNotice(tr('Sent. In Telegram, tap the button under the file within 10 minutes. No download needed.',
+            'Отправлено. В течение 10 минут нажмите кнопку под файлом в Telegram. Скачивать его не нужно.'));
+        }, direct.ticket);
+      };
       const copy = () => checked(async result => {
         if (result.command !== command) throw new Error('transfer_selection');
         try {
@@ -181,15 +200,18 @@
         row(button(tr('Back', 'Назад'), () => { setNotice(''); setProject(null); setStep(selected.length ? 'select' : 'home'); }),
           button(tr('Preview', 'Предпросмотр'), prepare, true, !project.goal.trim() || (!selected.length && !project.note.trim()))),
       ] : step === 'copy' ? [
-        hint(project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
+        hint(direct ? tr('Check the text and recipient. Telegram receives an encrypted file. Open it in your private chat to review it before using the model.',
+          'Сверьте текст и получателя. В Telegram придёт зашифрованный файл. Откройте его кнопкой в личном чате и проверьте текст до обращения к модели.')
+          : project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
           'Проверьте цель и фрагмент. Вставьте команду целиком в личный чат Dots Cloud с включёнными проектами. Копия останется в Telegram и в буфере обмена.')
           : tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
             'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
         h('textarea', { className: 'dots-textarea', value: command, ref: output, readOnly: true, rows: 7, style: area,
           'aria-label': tr('Command for Telegram', 'Команда для Telegram') }),
+        direct && row(button(tr('Send to @', 'Отправить в @') + direct.username + ' · ID ' + direct.ownerId, sendDirect, true)),
         row(button(project ? tr('Edit project', 'Изменить проект') : tr('Change selection', 'Изменить выбор'),
           () => { setStep(project ? 'project' : 'select'); setNotice(''); setCommand(''); }),
-          button(tr('Copy command', 'Скопировать команду'), copy, true)),
+          button(tr('Copy command', 'Скопировать команду'), copy, !direct)),
       ] : step === 'paste' ? [
         hint(outbound ? tr('This command goes to your private Dots Cloud bot in Telegram. To return a result, choose “На компьютер” in /project.',
           'Эта команда для личного чата Dots Cloud в Telegram. Чтобы вернуть итог, выберите «На компьютер» в /project.')

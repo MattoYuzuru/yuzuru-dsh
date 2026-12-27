@@ -11,10 +11,14 @@
       const secret = useRef(null);
       const owner = useRef(null);
       const bot = useRef(null);
+      const desktopSecret = useRef(null), desktopOwner = useRef(null), desktopCode = useRef(null);
       const version = useRef(0);
       const bots = (snap.bots || []).filter(item => item.status !== 'archived');
       const issue = warning || status?.error;
       const errors = {
+        desktop_owner: tr('Enter the numeric ID shown by /desktop.', 'Введите числовой ID из ответа на /desktop.'),
+        desktop_pair: tr('Check the code. If it expired, send /desktop stop and pair again.',
+          'Проверьте код. Если срок истёк, отправьте /desktop стоп и повторите привязку.'),
         token: tr('Check the token in BotFather.', 'Проверьте токен в BotFather.'),
         owner: tr('Use your numeric Telegram user ID or leave it blank.', 'Укажите числовой ID своего аккаунта в Telegram или оставьте поле пустым.'),
         pair: tr('The code expired or the account changed. Start over.', 'Код истёк или изменился аккаунт. Начните заново.'),
@@ -52,6 +56,17 @@
       const run = async action => {
         if (busy) return;
         const body = { action };
+        if (action === 'desktop_connect') {
+          body.ownerId = desktopOwner.current?.value.trim();
+          body.token = desktopSecret.current?.value.trim();
+          desktopSecret.current.value = '';
+          if (!body.token) { setWarning('token'); return; }
+          if (!body.ownerId) { setWarning('desktop_owner'); return; }
+        }
+        if (action === 'desktop_confirm') {
+          body.code = desktopCode.current?.value.trim();
+          desktopCode.current.value = '';
+        }
         if (action === 'connect') {
           body.token = secret.current?.value.trim();
           if (!body.token) { setWarning('token'); secret.current?.focus(); return; }
@@ -72,7 +87,12 @@
           setConfirming(false);
           if (result.released === false) setWarning('cleanup');
         } catch (error) {
-          const key = String(error?.message || '').replace(/^telegram_/, '');
+          let key = String(error?.message || '').replace(/^telegram_/, '');
+          if (action.startsWith('desktop_')) {
+            if (key === 'owner') key = 'desktop_owner';
+            if (key === 'pair' || key === 'expired') key = 'desktop_pair';
+            if (key === 'rate') key = 'request';
+          }
           if (revision === version.current) setWarning(Object.hasOwn(errors, key) ? key : 'request');
         } finally { setBusy(false); }
       };
@@ -90,11 +110,37 @@
         : !status.enabled ? tr('Off', 'Выключен') : !status.connected ? tr('Connecting', 'Подключение')
           : !status.ownerId ? tr('Pairing', 'Привязка') : status.running ? tr('Replying', 'Отвечает') : tr('Connected', 'Подключён');
       const stage = status?.enabled && !status.ownerId;
+      const sender = status?.sender;
+      const senderFields = () => h('details', { onToggle: e => {
+        if (!e.currentTarget.open && desktopSecret.current) desktopSecret.current.value = '';
+      } },
+        h('summary', { style: { cursor: 'pointer' } }, tr('Send directly to my cloud bot', 'Отправлять прямо в облачного бота')),
+        hint(tr('In your private Dots Cloud chat, send /desktop. Enter the ID it shows. Never send the bot token in chat.',
+          'В личном чате Dots Cloud отправьте /desktop и введите ID из ответа. Никогда не отправляйте токен в чат.')),
+        h('label', { className: 'dots-label' }, tr('My Telegram ID', 'Мой ID в Telegram'),
+          h('input', { ...fields, ref: desktopOwner, autoComplete: 'off', inputMode: 'numeric', maxLength: 16 })),
+        h('label', { className: 'dots-label' }, tr('Cloud bot token', 'Токен облачного бота'),
+          h('input', { ...fields, ref: desktopSecret, type: 'password', autoComplete: 'new-password', maxLength: 145 })),
+        hint(tr('The bot token grants full bot access. Dots encrypts it locally and only sends transfers you approve. This sends a blank pairing request first.',
+          'Токен даёт полный доступ к боту. Dots хранит его на компьютере в зашифрованном виде и отправляет выбранный текст только по вашей кнопке. Сначала придёт запрос привязки без личных данных.')),
+        row(button(tr('Send pairing request', 'Отправить запрос привязки'), 'desktop_connect', 'dots-btn-primary')));
+      const senderPanel = () => h('div', { style: { display: 'grid', gap: 8 } },
+        h('strong', null, '@' + sender.username + ' · ID ' + sender.ownerId),
+        sender.linked ? hint(tr('Ready to send. In a Dots chat, choose … → Transfer discussion → To Telegram. Check the preview and send.',
+          'Отправка доступна. В чате Dots выберите … → Перенести диалог → В Telegram. Проверьте текст и отправьте.'))
+          : h('label', { className: 'dots-label' }, tr('Confirm the request in your private chat and enter the 8-digit code within 5 minutes.',
+            'Подтвердите запрос в личном чате и введите 8 цифр в течение 5 минут.'),
+          h('input', { ...fields, ref: desktopCode, inputMode: 'numeric', autoComplete: 'off', type: 'password', maxLength: 8 })),
+        hint(tr('To unlink, send /desktop stop in Telegram, then remove the token here. This leaves the cloud bot running.',
+          'Для отключения отправьте /desktop стоп в Telegram и удалите токен здесь. Облачный бот продолжит работать.')),
+        row(!sender.linked && button(tr('Confirm code', 'Проверить код'), 'desktop_confirm', 'dots-btn-primary'),
+          button(sender.linked ? tr('Remove local token', 'Удалить локальный токен') : tr('Cancel pairing', 'Отменить привязку'),
+            'desktop_off', 'dots-btn-danger')));
       const efforts = { off: tr('Off', 'Выключено'), none: tr('None', 'Без рассуждения'), low: tr('Low', 'Низкая'),
         medium: tr('Medium', 'Средняя'), high: tr('High', 'Высокая'), xhigh: tr('Very high', 'Очень высокая'),
         minimal: tr('Minimal', 'Минимальная'), max: tr('Maximum', 'Максимальная') };
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
-        h('div', { className: 'dots-card' },
+        !sender && h('div', { className: 'dots-card' },
           h('div', { className: 'dots-card-head' },
             heading('send', tr('Telegram on this computer', 'Telegram на этом компьютере')),
             h('span', { className: 'dots-badge dots-tone-' + (issue ? 'warn' : status?.connected && !stage ? 'success' : 'neutral') },
@@ -154,8 +200,10 @@
               button(tr('Disconnect', 'Отключить'), () => setConfirming(true), 'dots-btn-danger'))) : null),
         h('div', { className: 'dots-card' },
           heading('cloud', 'Dots Cloud'),
+          sender && issue ? h('div', { role: 'alert', className: 'dots-hint' }, Object.hasOwn(errors, issue) ? errors[issue] : fallback) : null,
           hint(tr('To keep chatting while the computer sleeps, run Dots Cloud on your own always-on server. It has separate models, history and billing.',
             'Чтобы получать ответы при выключенном компьютере, запустите Dots Cloud на своём сервере. Там отдельные модели, история и расходы.')),
+          status && !status.enabled && (sender ? senderPanel() : senderFields()),
           h('details', null, h('summary', { style: { cursor: 'pointer' } }, tr('How to move the bot', 'Как перенести бота')),
             h('ol', { className: 'dots-hint', style: { paddingInlineStart: 18, display: 'grid', gap: 8 } },
               h('li', null, tr('Save your verified numeric ID, then disconnect this bot locally. Only one service can use it at a time.',

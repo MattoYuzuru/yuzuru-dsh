@@ -19,8 +19,8 @@ export class RemoteStore {
   #key;
   #volatile;
 
-  constructor(dataDir) {
-    this.#dir = dataDir && dataDir !== ':memory:' ? join(dataDir, 'telegram-remote') : null;
+  constructor(dataDir, { sender = false } = {}) {
+    this.#dir = dataDir && dataDir !== ':memory:' ? join(dataDir, sender ? 'telegram-outbox' : 'telegram-remote') : null;
   }
 
   #open() {

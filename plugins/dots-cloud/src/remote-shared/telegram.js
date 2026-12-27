@@ -8,6 +8,7 @@ import { telegramCarry } from './carry-telegram.js';
 import { isProjectPacket, projectResult } from './carry.js';
 import { choiceCommand, telegramChoices } from './choices.js';
 import { deliveryMonitor } from './delivery.js';
+import { desktopProtocol, isDesktopButton } from './desktop-transfer.js';
 import { answers, clip, commands, html, panel, privateScope, problem, titleFor } from './panels.js';
 
 const fatal = new Set(['conflict', 'webhook', 'menu', 'token', 'storage', 'revoked']);
@@ -71,6 +72,7 @@ export class TelegramRemote {
   #running;
   #job;
   #carry;
+  #desktop;
   #choices;
   #pendingReset;
   #waiting = [];
@@ -131,6 +133,7 @@ export class TelegramRemote {
       button: this.#button.bind(this),
     });
     if (mode === 'cloud' && !this.#record.revoked) {
+      this.#desktop = desktopProtocol(token, this.ownerId);
       this.tasks = options.createTasks?.({
         scrub: this.scrub,
         channelId: this.#record.channelId,
@@ -277,10 +280,12 @@ export class TelegramRemote {
           // explicit stop before acknowledging its offset, even before an
           // answerCallbackQuery. Repeating the same stop is harmless.
           if (entry && this.tasks?.stop) entry.stop = this.#recordStop(entry);
-          this.#save({ offset: cursor, lastUpdate: this.now(), ...((lock || entry?.enterProject || entry?.enterChoice) && { carry: true }) });
+          const direct = entry && this.#desktop && this.#desktopUpdate(entry);
+          this.#save({ offset: cursor, lastUpdate: this.now(), ...(direct?.desktop && { desktop: direct.desktop }),
+            ...((lock || entry?.enterProject || entry?.enterChoice || direct?.kind === 'c') && { carry: true }) });
           if (entry) {
             this.#delivery.poll('dispatch');
-            try { await this.#dispatch(entry); }
+            try { await this.#dispatch(entry, direct); }
             catch (error) {
               // An outgoing edit failure must not stop receiving owner
               // cancellations or cause a second polling loop to start.
@@ -382,7 +387,69 @@ export class TelegramRemote {
     return result;
   }
 
-  async #dispatch({ cb, msg, sender, seen, stop, enterProject, enterChoice }) {
+  #desktopUpdate(entry) {
+    const { cb, msg } = entry;
+    if (cb) {
+      if (!isDesktopButton(cb.data)) return;
+      const event = this.#desktop.admit(entry, this.#record.desktop, this.now());
+      if (!event) return { error: 'Кнопка устарела или связь изменилась. Проверьте /desktop.' };
+      if (this.#record.carry) return { error: 'Сначала выйдите через /carry стоп. Затем нажмите кнопку ещё раз.' };
+      if (this.#job) return { error: problem('busy') };
+      if (event.kind === 'j' && !this.tasks?.projects) return { error: 'Проекты на сервере выключены.' };
+      return event;
+    }
+    if (typeof msg.text !== 'string') return;
+    const input = msg.text.trim();
+    const state = this.#record.desktop;
+    if (state?.id && input === this.#desktop.code(state.id, state.messageId)) return { kind: 'pin' };
+    const match = /^\/desktop(?:@(\w+))?(?:\s+([\s\S]*))?$/i.exec(input);
+    if (!match || (match[1] && match[1].toLowerCase() !== this.username.toLowerCase())) return;
+    if (!/^(?:стоп|stop)$/iu.test(match[2] || '')) return { kind: 'status' };
+    // Revoke before acknowledging the offset, including on process death.
+    return { kind: 'off', previous: state?.messageId, desktop: { floor: Math.max(state?.floor || 0, msg.message_id) } };
+  }
+
+  async #desktopAction(event, cb, msg) {
+    const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(22_000)]);
+    if (cb) void this.#call('answerCallbackQuery', { callback_query_id: cb.id,
+      ...(event.error && { text: event.error, show_alert: true }),
+    }, AbortSignal.any([signal, AbortSignal.timeout(1800)])).catch(() => {});
+    if (event.error) return;
+    if (event.kind === 'pin') return this.#deliver('Введите код только в настройках Dots на компьютере.', []);
+    if (event.kind === 'status') return this.#deliver([
+      '<b>Перенос с компьютера</b> · Dots Cloud',
+      'Ваш ID · <code>' + this.ownerId + '</code>',
+      this.#record.desktop?.id
+        ? 'Связь разрешена. Отключить и заблокировать все неоткрытые переносы — /desktop стоп.'
+        : 'Связь выключена. В Dots откройте настройки Telegram → Dots Cloud и введите этот ID. Никогда не присылайте токен в чат.',
+    ].join('\n'), []);
+    if (event.kind === 'off') {
+      if (event.previous) await this.#call('editMessageText', {
+        chat_id: this.ownerId, message_id: event.previous, text: 'Связь с компьютером отозвана.',
+      }, signal).catch(() => {});
+      return this.#deliver('Доступ с компьютера отозван. Удалите привязку и в настройках Dots на компьютере. Уже открытые диалоги и проекты останутся.', []);
+    }
+    if (event.kind === 'p') {
+      return this.#deliver(this.#desktop.confirmation(event.desktop), [], msg.message_id, signal, undefined, true);
+    }
+    let command;
+    try {
+      const view = await this.#view(undefined, signal);
+      if (view.paused || !view.botId || !view.modelId) throw failure('blocked');
+      const bytes = await this.#api.desktopFile(msg.document, signal);
+      if (this.now() >= event.until || this.#record.desktop?.id !== event.desktop.id) throw failure('expired');
+      command = this.#desktop.open(event, bytes, this.scrub);
+    } catch {
+      this.#life.signal.throwIfAborted();
+      return this.#deliver('Не удалось открыть перенос. Проверьте доступ и отправьте заново с компьютера.' +
+        (event.kind === 'c' ? ' Для выхода — /carry стоп.' : ''), []);
+    }
+    signal.throwIfAborted();
+    return this.#command(event.kind === 'c' ? { action: 'carry', choice: command.slice(7) }
+      : { action: 'project_from', choice: command });
+  }
+
+  async #dispatch({ cb, msg, sender, seen, stop, enterProject, enterChoice }, directEvent) {
     if (!this.ownerId) {
       if (!cb && typeof msg.text === 'string') this.onPair?.({ ownerId: String(sender.id), text: msg.text });
       return;
@@ -392,6 +459,10 @@ export class TelegramRemote {
     // including switching models and coming back to the original one.
     if (this.#pendingReset?.id !== cb?.data) this.#pendingReset = undefined;
     this.#save({ contact: this.#lastContact, ...(!cb && { received: [...seen.slice(-63), msg.message_id] }) });
+    if (directEvent) {
+      this.#choices.clear();
+      return this.#desktopAction(directEvent, cb, msg);
+    }
     if (cb) {
       const entry = this.#buttons.get(cb.data);
       const fresh = entry && entry.messageId === msg.message_id && entry.expires > this.now();

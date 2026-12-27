@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ConflictError, DisposedError, ValidationError } from '../shared/errors.js';
 import { createLocalAdapter } from '../remote/local.js';
 import { createOwnerCarry } from '../remote/carry-owner.js';
+import { createDirectSender } from '../remote/direct-sender.js';
 import { RemoteStore } from '../remote/remote-store.js';
 import { TelegramRemote } from '../remote/shared/telegram.js';
 import { validUserId } from '../remote/shared/bot-api.js';
@@ -16,7 +17,9 @@ export function createFeature(services, overrides = {}) {
   const adapter = overrides.adapter || createLocalAdapter(services, overrides);
   const now = overrides.nowFn || Date.now;
   const life = new AbortController();
-  const transfer = createOwnerCarry({ adapter, now, life, scrub: value => services.redactor?.scrubString?.(value) ?? value });
+  const sender = createDirectSender({ dir, now, life, redactor: services.redactor,
+    fetchImpl: overrides.fetchImpl ?? services.fetchImpl ?? globalThis.fetch, maxWaitMs: overrides.requestTimeoutMs });
+  const transfer = createOwnerCarry({ adapter, now, life, sender, scrub: value => services.redactor?.scrubString?.(value) ?? value });
   let config, remote, error, timer, started = false, disposed = false;
   let queue = Promise.resolve();
   const serialize = task => {
@@ -34,6 +37,7 @@ export function createFeature(services, overrides = {}) {
         expiresAt: config?.expiresAt || null,
         videoFrames: config?.videoFrames ?? (services.env?.DSH_DOTS_TELEGRAM_VIDEO_FRAMES === '1'),
         persistent: Boolean(dir && dir !== ':memory:'),
+        sender: sender.status(),
       }, ...extra,
     };
   }
@@ -115,6 +119,7 @@ export function createFeature(services, overrides = {}) {
     started = true;
     try {
       config = store.read();
+      if (!config) sender.start();
       if (!config) return;
       if (config.state?.revoked) { forget(); return; }
       if (!config.ownerId && (!config.expiresAt || config.expiresAt <= now())) {
@@ -126,10 +131,17 @@ export function createFeature(services, overrides = {}) {
 
   async function mutate({ body, signal }) {
     if (disposed) throw new DisposedError();
+    if (body?.action === 'desktop_off') { sender.disconnect(); return result(); }
     if (body?.action === 'revoke') return revoke();
     if (error === 'storage') throw new ValidationError('telegram_storage');
-    if (body?.action === 'connect') {
+    if (body?.action === 'desktop_connect' || body?.action === 'desktop_confirm') {
       if (config || remote) throw new ConflictError('telegram_connected');
+      if (body.action === 'desktop_connect') await sender.begin(body, signal);
+      else sender.confirm(body.code);
+      return result();
+    }
+    if (body?.action === 'connect') {
+      if (config || remote || sender.status()) throw new ConflictError('telegram_connected');
       const token = typeof body.token === 'string' ? body.token.trim() : '';
       const ownerId = String(body.ownerId ?? '').trim();
       if (ownerId && !validUserId(ownerId)) throw new ValidationError('telegram_owner');
@@ -193,10 +205,14 @@ export function createFeature(services, overrides = {}) {
       try { return await serialize(() => mutate(request)); }
       catch (err) {
         if (err instanceof ValidationError || err instanceof ConflictError || err instanceof DisposedError) throw err;
-        throw new ValidationError('telegram_' + (allowedErrors.has(err?.code) ? err.code : 'network'));
+        throw new ValidationError('telegram_' + (allowedErrors.has(err?.code) ||
+          ['pair', 'busy', 'expired'].includes(err?.code) ? err.code : 'network'));
       }
     },
-    reset() { transfer.reset(); return serialize(revoke); },
+    reset() {
+      transfer.reset();
+      return serialize(async () => { sender.disconnect(); return revoke(); });
+    },
     async dispose() {
       disposed = true;
       life.abort();
@@ -204,6 +220,7 @@ export function createFeature(services, overrides = {}) {
       clearTimeout(timer);
       await serialize(async () => {
         await remote?.dispose();
+        sender.close();
         store.close();
         services.redactor?.unregisterSecret?.(secret);
         remote = config = null;

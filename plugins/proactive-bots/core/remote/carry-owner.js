@@ -3,9 +3,9 @@ import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { ValidationError } from '../shared/errors.js';
 
 const fail = code => { throw new ValidationError('transfer_' + code); };
-const allowed = new Set(['busy', 'private', 'expired', 'budget', 'cancelled', 'project_size']);
+const allowed = new Set(['busy', 'private', 'expired', 'budget', 'cancelled', 'project_size', 'destination', 'delivery', 'selection']);
 
-export function createOwnerCarry({ adapter, scrub, now, life }) {
+export function createOwnerCarry({ adapter, scrub, now, life, sender }) {
   const sessions = new Map();
   let generation = 0;
   function remove(key) {
@@ -14,7 +14,7 @@ export function createOwnerCarry({ adapter, scrub, now, life }) {
     sessions.delete(key);
   }
   function reset() { generation++; for (const key of sessions.keys()) remove(key); }
-  async function handle({ body, signal }) {
+  async function handle({ body, signal }, issue = true) {
     const { op, botId, sessionId } = body;
     const stop = AbortSignal.any([signal, life.signal, AbortSignal.timeout(95_000)].filter(Boolean));
     const revision = generation;
@@ -22,11 +22,17 @@ export function createOwnerCarry({ adapter, scrub, now, life }) {
     if (!valid()) fail('expired');
     for (const [key, thread] of sessions) if (!thread.live()) remove(key);
     const command = text => {
-      if (!Object.hasOwn(body, 'goal')) return { command: '/carry\n' + text };
-      if (shouldSkipMemory(body.goal) || shouldSkipMemory(text)) fail('private');
-      return { command: projectCommand(body.goal, text, scrub) };
+      const project = Object.hasOwn(body, 'goal');
+      if (project && (shouldSkipMemory(body.goal) || shouldSkipMemory(text))) fail('private');
+      const command = project ? projectCommand(body.goal, text, scrub) : '/carry\n' + text;
+      const direct = issue && sender?.preview(botId, op, command);
+      return { command, ...(direct && { direct }) };
     };
     try {
+      if (op === 'send' && issue && sender && ['summary', 'copy', 'export'].includes(body.source)) {
+        return await sender.send({ botId, op: body.source, ticket: body.ticket, signal: stop,
+          rebuild: () => handle({ body: { ...body, op: body.source }, signal: stop }, false) });
+      }
       if (op === 'summary') {
         // A newly authored public note. Do not fetch a mission, its title,
         // checkpoint, conversation or other LocalBound material here.

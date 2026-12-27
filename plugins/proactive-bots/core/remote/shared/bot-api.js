@@ -72,7 +72,7 @@ export class BotApi {
       // Include header and body reads. A transport which never settles after
       // cancellation must not trap the sole polling loop or an answer forever.
       const response = await Promise.race([end.promise, this.#fetch(origin + path, {
-        ...(params === null ? {} : {
+          ...(params === null ? {} : params instanceof FormData ? { method: 'POST', body: params } : {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params),
         }),
         signal: guard,
@@ -109,6 +109,21 @@ export class BotApi {
   call(method, params, signal) {
     return this.#request('/bot' + this.#token + '/' + method, params, signal,
       4 * 1024 * 1024, method === 'getUpdates' ? 34_000 : 10_000);
+  }
+
+  // Only for the bot's own authenticated transfer cards. Never resolve a
+  // document supplied by an ordinary user message or an arbitrary URL.
+  async desktopFile(document, signal) {
+    const limit = 9000;
+    if (document?.file_name !== 'Dots.bin' || !Number.isSafeInteger(document.file_size) ||
+        document.file_size < 29 || document.file_size > limit ||
+        !/^[\w-]{1,512}$/.test(document.file_id || '') || !/^[\w-]{1,256}$/.test(document.file_unique_id || '')) throw failure('media');
+    const info = await this.call('getFile', { file_id: document.file_id }, signal);
+    if (info?.file_unique_id !== document.file_unique_id || info.file_size !== document.file_size ||
+        !/^documents\/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)?$/.test(info.file_path || '')) throw failure('media');
+    const bytes = await this.#request('/file/bot' + this.#token + '/' + info.file_path, null, signal, limit, 10_000);
+    if (bytes.length !== document.file_size) throw failure('media');
+    return bytes;
   }
 
   async media(message, signal) {
