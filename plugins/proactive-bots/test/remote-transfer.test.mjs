@@ -378,7 +378,7 @@ for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → M
   });
 
 test('Cloud and desktop share an identical Telegram transfer protocol', { skip: !cloudInstalled }, async () => {
-  for (const name of ['carry', 'carry-telegram', 'telegram', 'panels', 'choices']) {
+  for (const name of ['carry', 'carry-telegram', 'telegram', 'panels', 'choices', 'desktop-transfer', 'bot-api']) {
     const a = await readFile(new URL('../core/remote/shared/' + name + '.js', import.meta.url));
     const b = await readFile(new URL('../../dots-cloud/src/remote-shared/' + name + '.js', import.meta.url));
     assert.ok(a.equals(b), name);
@@ -506,6 +506,49 @@ test('Localized owner dialog selects only visible rows, copies once after previe
   assert.equal(f.tools.length + f.memories.length, 0);
   assert.equal(f.calls.length, 2);
   assert.equal((await f.repo.listChatMessages(botId)).some(row => /Count/.test(row.text)), false);
+});
+
+for (const language of ['ru', 'en']) test('Direct sending requires an exact preview and separate destination button · ' + language, async t => {
+  const f = await fixture(t);
+  await seed(f.repo, f.services);
+  const ru = language === 'ru';
+  const destination = (ru ? 'Отправить в @' : 'Send to @') + 'fixture_bot · ID 270195';
+  const requests = [];
+  const original = f.services.http.handleFeature.bind(f.services.http);
+  f.services.http.handleFeature = async (key, request) => {
+    const body = await request.clone().json();
+    requests.push(body);
+    if (body.op === 'send') {
+      if (!ru) return Response.json({ error: { message: 'transfer_delivery' } }, { status: 400 });
+      return Response.json({ delivered: true });
+    }
+    const response = await original(key, request);
+    if (body.op !== 'export') return response;
+    return Response.json({ ...await response.json(), direct: {
+      username: 'fixture_bot', ownerId: '270195', ticket: 'preview-1', expiresAt: Date.now() + 180_000,
+    } });
+  };
+  const ui = await transferWindow(f, language);
+  await ui.click(ru ? 'В Telegram' : 'To Telegram');
+  ui.find('input').props.onChange();
+  await ui.redraw();
+  assert.ok(!ui.find('button', destination));
+  await ui.click(ru ? 'Предпросмотр · 1' : 'Preview · 1');
+  assert.ok(ui.find('textarea').props.value.includes(text));
+  assert.deepEqual(ui.ops, ['list', 'export']);
+  await ui.click(destination);
+  assert.deepEqual(ui.ops, ['list', 'export', 'send']);
+  assert.ok(!ui.find('button', destination));
+  assert.match(ui.state(), ru ? /Отправлено/ : /Delivery uncertain/);
+  assert.equal(requests.at(-1).ticket, 'preview-1');
+  assert.equal(requests.at(-1).source, 'export');
+  assert.equal(requests.at(-1).command, undefined);
+  assert.equal(requests.at(-1).ownerId, undefined);
+  assert.deepEqual(requests.at(-1).ids, requests.at(-2).ids);
+  assert.equal(ui.writes.length, 0);
+  await ui.click(ru ? 'Скопировать команду' : 'Copy command');
+  assert.equal(ui.writes.length, 1);
+  assert.equal(requests.filter(r => r.op === 'send').length, 1);
 });
 
 test('A public note is authored separately in either language and rechecked on copy without reading missions or chat', async t => {

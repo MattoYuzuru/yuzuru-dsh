@@ -21,6 +21,15 @@ function fixture(language = 'ru') {
       assert.equal(request.method, 'POST');
       const body = request.body;
       actions.push(body.action);
+      if (body.action === 'desktop_connect') {
+        assert.ok(body.token === sensitive && body.ownerId === ownerId);
+        status = { ...status, sender: { username: 'cloud_fixture', ownerId, linked: false } };
+      }
+      if (body.action === 'desktop_confirm') {
+        assert.ok(body.code === '91234567');
+        status = { ...status, sender: { ...status.sender, linked: true } };
+      }
+      if (body.action === 'desktop_off') status = { ...status, sender: null };
       if (body.action === 'connect') {
         if (body.token !== sensitive) throw new Error('Rejected private value ' + body.token);
         if (body.botId !== 'prime') throw new Error('Wrong initial bot');
@@ -69,11 +78,36 @@ function fixture(language = 'ru') {
     button.props.onClick();
     await redraw();
   };
-  return { redraw, click, find, actions, sensitive, code,
+  return { redraw, click, find, actions, sensitive, code, inputs: () => elements(tree).filter(el => el.type === 'input'),
     pending: () => { status = { ...status, pendingOwnerId: ownerId }; },
     state: () => JSON.stringify([tree, values, store]),
   };
 }
+
+for (const language of ['ru', 'en']) test('Cloud sender settings clear both protected fields and never start the poller · ' + language, async () => {
+  const ui = fixture(language);
+  const ru = language === 'ru';
+  await ui.redraw();
+  await ui.redraw();
+  const [id, token] = ui.inputs().slice(-2);
+  id.props.ref.current.value = '270195';
+  token.props.ref.current.value = ui.sensitive;
+  assert.equal(token.props.type, 'password');
+  await ui.click(ru ? 'Отправить запрос привязки' : 'Send pairing request');
+  assert.equal(token.props.ref.current.value, '');
+  assert.ok(!ui.state().includes(ui.sensitive));
+  assert.ok(!ui.find('button', ru ? 'Подключить Telegram' : 'Connect Telegram'));
+  const pin = ui.inputs()[0];
+  assert.equal(pin.props.type, 'password');
+  pin.props.ref.current.value = '91234567';
+  await ui.click(ru ? 'Проверить код' : 'Confirm code');
+  assert.equal(pin.props.ref.current.value, '');
+  assert.ok(!ui.state().includes('91234567'));
+  assert.match(ui.state(), /@cloud_fixture · ID 270195/);
+  await ui.click(ru ? 'Удалить локальный токен' : 'Remove local token');
+  assert.ok(!ui.state().includes('@cloud_fixture'));
+  assert.deepEqual(ui.actions, ['desktop_connect', 'desktop_confirm', 'desktop_off']);
+});
 
 test('the owner settings form clears the password, binds explicitly, toggles frames and confirms revoke', async () => {
   const ui = fixture();

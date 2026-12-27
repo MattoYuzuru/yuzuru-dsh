@@ -94,6 +94,7 @@
             if (key === 'rate') key = 'request';
           }
           if (revision === version.current) setWarning(Object.hasOwn(errors, key) ? key : 'request');
+          if (revision === version.current && action === 'desktop_confirm') await refresh();
         } finally { setBusy(false); }
       };
       const heading = (icon, text) => h('div', { className: 'dots-card-title' }, h(SmallIcon, { kind: icon }), text);

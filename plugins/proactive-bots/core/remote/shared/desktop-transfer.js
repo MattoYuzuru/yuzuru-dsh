@@ -65,8 +65,9 @@ export function desktopProtocol(token, owner) {
   function admit({ cb, msg }, state, now) {
     const data = cb.data;
     const match = /^dt1\.([pcj])\.([a-z0-9]{1,10})\.([\w-]{16})\.([\w-]{22})$/.exec(data);
+    const buttons = msg.reply_markup?.inline_keyboard;
     if (!match || msg.has_protected_content !== true || cb.inline_message_id || !Number.isSafeInteger(msg.date) ||
-        !msg.reply_markup?.inline_keyboard?.some(row => Array.isArray(row) && row.some(b => b.callback_data === data))) return;
+        !Array.isArray(buttons) || !buttons.some(row => Array.isArray(row) && row.some(b => b?.callback_data === data))) return;
     const [, kind, ts, id, proof] = match, issued = parseInt(ts, 36);
     const until = issued + (kind === 'p' ? pairMs : 600_000);
     if (issued > now + 60_000 || now >= until || Math.abs(msg.date * 1000 - issued) > 60_000 ||
@@ -77,7 +78,8 @@ export function desktopProtocol(token, owner) {
       if (state?.id || msg.text !== invite || msg.document) return;
       return { kind, until, desktop: { id, messageId: msg.message_id, floor: msg.message_id, used: [] } };
     }
-    if (msg.caption !== caption || !msg.document || msg.reply_to_message?.message_id !== state.messageId) return;
+    if (msg.caption !== caption || !msg.document || !Array.isArray(state.used) ||
+        (msg.reply_to_message && msg.reply_to_message.message_id !== state.messageId)) return;
     const used = state.used.filter(entry => entry.until > now);
     if (used.length >= 64 || used.some(entry => entry.id === id)) return;
     return { kind, until, data, desktop: { ...state, used: [...used, { id, until }] } };

@@ -132,7 +132,10 @@ export function createFeature(services, overrides = {}) {
   async function mutate({ body, signal }) {
     if (disposed) throw new DisposedError();
     if (body?.action === 'desktop_off') { sender.disconnect(); return result(); }
-    if (body?.action === 'revoke') return revoke();
+    if (body?.action === 'revoke') {
+      if (sender.status()) sender.disconnect();
+      return revoke();
+    }
     if (error === 'storage') throw new ValidationError('telegram_storage');
     if (body?.action === 'desktop_connect' || body?.action === 'desktop_confirm') {
       if (config || remote) throw new ConflictError('telegram_connected');

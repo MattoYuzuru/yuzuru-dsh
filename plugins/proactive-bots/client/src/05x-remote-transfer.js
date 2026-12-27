@@ -35,6 +35,14 @@
         return () => clearTimeout(timer);
       }, [session]);
       useEffect(() => {
+        if (step !== 'copy' || !direct?.ticket) return;
+        const timer = setTimeout(() => {
+          setDirect(null);
+          setNotice(tr('Open a fresh preview to send directly.', 'Для прямой отправки откройте предпросмотр заново.'));
+        }, Math.max(0, direct.expiresAt - Date.now()));
+        return () => clearTimeout(timer);
+      }, [step, direct]);
+      useEffect(() => {
         if (step === 'chat') bottom.current?.scrollIntoView?.({ block: 'nearest' });
       }, [items, step]);
 
@@ -83,7 +91,7 @@
               'Проверьте собеседника и выберите текстовую модель. Внешние агенты здесь недоступны.'));
         } finally { if (id === sequence.current) setBusy(false); }
       };
-      const go = next => { setNotice(''); setSelected([]); setCommand(''); setProject(null); setStep(next); };
+      const go = next => { setNotice(''); setSelected([]); setCommand(''); setDirect(null); setProject(null); setStep(next); };
       const fromChat = () => run('list', {}, result => { setItems(result.items); go('select'); });
       const review = () => run('review', { text: value }, result => {
         live.current = result.sessionId;
@@ -112,7 +120,7 @@
       const prepare = () => checked(result => { setCommand(result.command); setDirect(result.direct || null); setStep('copy'); });
       const sendDirect = () => {
         if (!direct?.ticket || busy) return;
-        setDirect(null);
+        setDirect({ ...direct, ticket: null });
         void checked(result => {
           if (!result.delivered) throw new Error();
           setNotice(tr('Sent. In Telegram, tap the button under the file within 10 minutes. No download needed.',
@@ -200,7 +208,7 @@
         row(button(tr('Back', 'Назад'), () => { setNotice(''); setProject(null); setStep(selected.length ? 'select' : 'home'); }),
           button(tr('Preview', 'Предпросмотр'), prepare, true, !project.goal.trim() || (!selected.length && !project.note.trim()))),
       ] : step === 'copy' ? [
-        hint(direct ? tr('Check the text and recipient. Telegram receives an encrypted file. Open it in your private chat to review it before using the model.',
+        (!direct || direct.ticket) && hint(direct ? tr('Check the text and recipient. Telegram receives an encrypted file. Open it in your private chat to review it before using the model.',
           'Сверьте текст и получателя. В Telegram придёт зашифрованный файл. Откройте его кнопкой в личном чате и проверьте текст до обращения к модели.')
           : project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
           'Проверьте цель и фрагмент. Вставьте команду целиком в личный чат Dots Cloud с включёнными проектами. Копия останется в Telegram и в буфере обмена.')
@@ -208,7 +216,7 @@
             'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
         h('textarea', { className: 'dots-textarea', value: command, ref: output, readOnly: true, rows: 7, style: area,
           'aria-label': tr('Command for Telegram', 'Команда для Telegram') }),
-        direct && row(button(tr('Send to @', 'Отправить в @') + direct.username + ' · ID ' + direct.ownerId, sendDirect, true)),
+        direct?.ticket && row(button(tr('Send to @', 'Отправить в @') + direct.username + ' · ID ' + direct.ownerId, sendDirect, true)),
         row(button(project ? tr('Edit project', 'Изменить проект') : tr('Change selection', 'Изменить выбор'),
           () => { setStep(project ? 'project' : 'select'); setNotice(''); setCommand(''); }),
           button(tr('Copy command', 'Скопировать команду'), copy, !direct)),

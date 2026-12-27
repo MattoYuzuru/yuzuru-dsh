@@ -237,7 +237,7 @@ test('Owner desktop → cloud runs a single authenticated file transfer. No clou
   assert.deepEqual(f.local, ['getMe', 'sendMessage', 'getMe', 'sendDocument']);
 });
 
-test('A direct project only opens the existing paid plan. Unlink blocks delivered, pending and stale screenshots of controls', full, async t => {
+test('A direct project only opens the existing paid plan. Unlink blocks delivered files and stale controls', full, async t => {
   const f = await fixture(t);
   await f.pair();
   const file = await f.send('Составь план рассадки');
@@ -256,5 +256,134 @@ test('A direct project only opens the existing paid plan. Unlink blocks delivere
   await assert.rejects(f.api(pending), /selection/);
   await f.restartLaptop();
   assert.equal((await f.api()).status.sender, null);
+  assert.equal(f.models.length, 0);
+});
+
+test('Pairing cannot send a selection before cloud approval, after three bad guesses or with an expired request', full, async t => {
+  const f = await fixture(t);
+  const invite = await f.begin();
+  const prepared = await f.prepare();
+  assert.equal(prepared.ticket, undefined);
+  await assert.rejects(f.api({ ...prepared, ticket: randomUUID() }), /selection/);
+  assert.equal(f.local.includes('sendDocument'), false);
+  const verified = await f.next(() => f.click(invite), /Введите код/);
+  const pin = verified.text.match(/\d{8}/)[0];
+  await f.next(() => f.say(pin), /только в настройках/);
+  const wrong = pin === '00000000' ? '11111111' : '00000000';
+  for (let i = 1; i <= 3; i++) {
+    await assert.rejects(f.api({ action: 'desktop_confirm', code: wrong }), i === 3 ? /expired/ : /pair/);
+  }
+  await assert.rejects(f.api({ action: 'desktop_confirm', code: pin }), /pair/);
+  assert.equal((await f.api()).status.sender, null);
+  await f.next(() => f.say('/desktop стоп'), /Доступ с компьютера отозван/);
+  f.click(invite);
+  await f.next(() => f.say('/desktop'), /Связь выключена/);
+  const second = await f.begin();
+  f.stub.now += 300_000;
+  f.click(second);
+  await f.next(() => f.say('/desktop'), /Связь выключена/);
+  assert.equal((await f.api()).status.sender, null);
+  assert.equal(f.models.length + f.uploads.length, 0);
+});
+
+test('Tickets cannot be retargeted, modified, repeated, restored after restart, or used after local pause and redaction changes', full, async t => {
+  const f = await fixture(t);
+  await f.pair();
+  const normal = await f.prepare('Уточнить');
+  await assert.rejects(f.api({ ...normal, goal: 'Изменить' }), /selection/);
+  await assert.rejects(f.api(normal), /selection/);
+  const stale = await f.prepare();
+  f.stub.now += 180_000;
+  await assert.rejects(f.api(stale), /selection/);
+  const rotated = await f.prepare();
+  f.stub.replaced = true;
+  await assert.rejects(f.api(rotated), /destination/);
+  f.stub.replaced = false;
+  const old = await f.prepare();
+  await f.restartLaptop();
+  await assert.rejects(f.api(old), /selection/);
+  const hidden = await f.prepare();
+  await f.runtime.repository.appendChatMessage({ botId, id: 'choice', role: 'user', text: excerpt, metadata: { localOnly: true } });
+  await assert.rejects(f.api(hidden), /selection/);
+  const summary = { ...transfer, op: 'summary', note: 'Open text', goal: 'Create a schedule' };
+  const draft = await f.api(summary);
+  const send = { ...summary, op: 'send', source: 'summary', ticket: draft.direct.ticket };
+  await assert.rejects(f.api({ ...send, note: 'Updated text' }), /selection/);
+  const paused = await f.api(summary);
+  await f.runtime.killSwitch.triggerGlobal();
+  await assert.rejects(f.api({ ...send, ticket: paused.direct.ticket }), /unavailable/);
+  assert.ok(!f.local.includes('sendDocument'));
+  assert.equal(f.models.length, 0);
+});
+
+test('A lost upload receipt does not retry and disconnect interrupts an identity check before any second upload', full, async t => {
+  const f = await fixture(t);
+  await f.pair();
+  const request = await f.prepare();
+  f.stub.missingReceipt = true;
+  await assert.rejects(f.api(request), /transfer_delivery/);
+  await assert.rejects(f.api(request), /selection/);
+  const file = f.cards.at(-1);
+  assert.equal(f.uploads.length, 1);
+  const next = await f.prepare();
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  f.stub.beforeCheck = () => { entered.resolve(); return gate.promise; };
+  const sending = assert.rejects(f.api(next), /destination|selection|unavailable/);
+  await entered.promise;
+  await assert.rejects(f.api(next), /busy|selection/);
+  await f.api({ action: 'desktop_off' });
+  gate.resolve();
+  await sending;
+  assert.equal(f.uploads.length, 1);
+  // Local deletion does not silently tear down cloud access or alter copies.
+  await f.next(() => f.click(file), /Продолжить здесь/);
+  assert.equal(f.models.length, 0);
+});
+
+test('A swapped attachment, bad download path, expiry and changed owner cannot recover cleartext', full, async t => {
+  const f = await fixture(t);
+  await f.pair();
+  const first = await f.send(), second = await f.send();
+  const rejected = await f.next(() => f.click({ ...first, document: second.document }), /Не удалось открыть/);
+  assert.doesNotMatch(rejected.text, /мест/);
+  await f.next(() => f.say('This must stay isolated'), /Временный диалог закрыт/);
+  await f.next(() => f.say('/carry stop'), /удалён из Dots/);
+  f.stub.filePath = 'documents/../../foreign.bin';
+  await f.next(() => f.click(second), /Не удалось открыть/);
+  assert.ok(!f.cloud.includes('foreign.bin'));
+  await f.next(() => f.say('/carry stop'), /удалён из Dots/);
+  const stale = await f.send();
+  f.stub.now += 600_000;
+  f.click(stale);
+  await f.next(() => f.say('/desktop'), /Ваш ID/);
+  const before = f.cloud.filter(x => x === 'getFile').length;
+  const previous = await f.send();
+  await f.restartCloud(owner.id + 1);
+  const count = f.cloud.length;
+  const newOwner = { id: owner.id + 1, is_bot: false };
+  f.click(previous);
+  f.click({ ...previous, chat: { id: newOwner.id, type: 'private' } }, '', newOwner);
+  await until(() => f.cloud.slice(count).includes('answerCallbackQuery'), 'rejected stale callback');
+  assert.equal(f.cloud.filter(x => x === 'getFile').length, before);
+  assert.equal(before, 2);
+  assert.equal(f.models.length, 0);
+});
+
+test('Crash on download keeps the private lock and invalidates the opening button', full, async t => {
+  const f = await fixture(t);
+  await f.pair();
+  const file = await f.send();
+  const blocked = Promise.withResolvers();
+  f.stub.beforeFile = signal => new Promise(resolve => {
+    blocked.resolve();
+    signal.addEventListener('abort', resolve, { once: true });
+  });
+  f.click(file);
+  await blocked.promise;
+  await f.restartCloud();
+  f.stub.beforeFile = null;
+  f.click(file);
+  await f.next(() => f.say('Still private'), /Временный диалог закрыт/);
+  assert.equal(f.cloud.filter(x => x === 'getFile').length, 1);
   assert.equal(f.models.length, 0);
 });
