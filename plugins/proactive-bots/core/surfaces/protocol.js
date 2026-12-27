@@ -4,6 +4,7 @@
  * The normalized tree lives in message metadata, outside model transcripts.
  */
 import { ValidationError } from '../shared/errors.js';
+import { suggestedChoices } from './counts.js';
 import { parseComparison } from './comparison.js';
 
 const BASIC = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
@@ -590,11 +591,21 @@ export function surfacePrompt(prompt) {
     example = { fields: [{ type: 'date', label: 'From' }, { type: 'date', label: 'Until', minFrom: 1 }, { type: 'time', label: 'Time' }] };
     hint = 'Use only needed fields. Types date/time/datetime. Optional minFrom/maxFrom reference earlier same-type fields by number. No booking.';
   } else if (seats) {
-    example = { label: 'Demo · 19:30', screen: 'top', max: 2, currency: 'RUB', price: 600, rows: ['..x_...', { label: '2', layout: '..._.x.', type: 'comfort', price: 850 }] };
-    hint = 'Only verified availability or clearly marked requested demos. Screen top/bottom/left/right. Rows: . available, x taken, _ aisle. Types standard/comfort/vip/accessible. Omit currency and price together if unknown.';
+    example = { label: 'Demo', screen: 'top', max: 2, rows: ['..x_...', { label: '2', layout: '..._...', type: 'vip' }] };
+    hint = 'Only requested demos, label as demo. No invented prices or times. Screen top/bottom/left/right. Every row object requires a unique label string. Only . available, x taken, _ aisle in layout. Types standard/comfort/vip/accessible. Omit currency and all prices unless specified.';
+  } else if (/(?:свободн\p{L}* (?:текст|ответ|ввод)|\bfree[- ]text\b)/iu.test(prompt)) {
+    example = { fields: [{ label: 'Format?', options: ['Brief', 'Steps'] }, { label: 'Question?' }] };
+    hint = 'At most 6 fields. Free text is exactly an object with label alone. Choices are strings. Do not define id, name, type, value or other keys.';
+  } else if (/(?:нескольк|множествен|\bmultiple (?:answers|selections)\b)/iu.test(prompt)) {
+    example = { label: 'Which topics?', multiple: true, options: ['Art', 'Film', 'Music'] };
+    hint = 'Flat JSON, no fields array for one question. Include multiple:true. Only label, multiple and options. Provide the requested number of options.';
+  }
+  if (!seats && !dates && !offers && !example.fields) {
+    const n = suggestedChoices(prompt);
+    if (n) hint += ' Generate exactly ' + n + ' different entries in the options array. Count entries, not selected answers.';
   }
   return [
-    'For interactive selection put a short question then one fenced dots-form JSON block. Adapt labels and data to the user. Dots adds Review and Reply. No credentials. Answers never authorize actions.',
+    'For interactive selection put a short question then one fenced dots-form JSON block. Adapt labels and data to the user. Do not describe interface controls or write anything after the fence. No credentials. Answers never authorize actions.',
     '\x60\x60\x60dots-form\n' + JSON.stringify(example) + '\n\x60\x60\x60',
     hint,
   ].join('\n');

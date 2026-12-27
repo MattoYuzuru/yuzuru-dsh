@@ -65,9 +65,9 @@ export function interactiveRequest(text, attachments = []) {
   if (typeof text !== 'string' || !text || text.length > 2200 || attachments.length || wantsRawJson(text)
     || requiresLiveSearch(text)) return null;
   const directive = surfacePrompt(text);
-  if (!directive || /(?:без (?:форм|кнопок|интерактив)|не (?:показывай|делай|добавляй|рисуй)|\b(?:no|without) (?:interactive|buttons|forms?)|объясни|расскажи|напиши код|реализуй|протокол|документаци|настрой|файл|отправь|поищи|найди|проверь|забронируй|купи|оплати|свободн|наличи|регистраци|актуальн|сегодня|завтра в кино|утвержд|сайт|https?:\/\/|\b(?:api|implementation|register|docs|documentation|buy|book|pay|availability|available|reserve|today|search|live)\b)/iu.test(text)) return null;
+  if (!directive || /(?:без (?:форм|кнопок|интерактив)|не (?:показывай|делай|добавляй|рисуй)|\b(?:no|without) (?:interactive|buttons|forms?)|объясни|расскажи|напиши код|реализуй|протокол|документаци|настрой|файл|отправь|поищи|найди|проверь|забронируй|купи|оплати|свободн(?!\p{L}*\s+(?:текст|ответ|ввод))|наличи|регистраци|актуальн|сегодня|завтра в кино|утвержд|сайт|https?:\/\/|\b(?:api|implementation|register|docs|documentation|buy|book|pay|availability|available|reserve|today|search|live)\b)/iu.test(text)) return null;
   const seating = /схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|\b(?:seat(?:s|ing)?|tickets?)\b/iu.test(text);
-  if (seating && !/(?:демо|пример|воображаем|вымышлен|макет|образец|sample|demo|mock|fictional)/iu.test(text)) return null;
+  if (seating && !/(?:^|[^\p{L}])(?:демо(?:нстрационн\p{L}*)?|пример(?:а|ом|ы)?|воображаем\p{L}*|вымышлен\p{L}*|макет(?:а|ом)?|образец|sample|demo|mock|fictional)(?!\p{L})/iu.test(text)) return null;
   if (!seating && !/(?:покажи|выведи|нарисуй|сделай|составь|предложи|спроси|дай выбра|создай|давай выбер|хочу выбра|помоги выбра|\b(?:create|show|give|poll|let me|ask me|make|draw|offer)\b)/iu.test(text)) return null;
   if (!seating && !/(?:кнопк|опрос|интерактив|варианты ответа|выбор дат|выбрать дат|календар[ья] (?:с выбором|для выбора)|форм[ау] (?:для|с )|a2ui|дай выбра|\b(?:poll|questionnaire|interactive|buttons|multiple choice|picker)\b)/iu.test(text)) return null;
   return { seating, directive };
