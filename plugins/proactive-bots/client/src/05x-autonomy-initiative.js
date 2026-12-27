@@ -4,6 +4,8 @@
       .dots-initiative .di-row > strong { flex:1 1 98px; min-width:0; }
       .dots-initiative .di-row > select { width:auto; max-width:100%; min-width:0; flex:0 1 auto; }
       .dots-initiative .di-item { display:grid; gap:6px; min-width:0; }
+      .dots-initiative .di-item > .di-row:first-child { row-gap:3px; }
+      .dots-initiative .di-item > .di-row:first-child > strong { flex-basis:15rem; }
       .dots-initiative .di-item + .di-item { border-block-start:1px solid var(--dsw-alias-border-l1); padding-block-start:10px; }
       .dots-initiative .di-title { display:flex; gap:6px; align-items:center; color:var(--dots-accent-text); }
     `;
