@@ -4323,7 +4323,10 @@ window.__ModuleLoader__.load({
 .dots-voice-sample b { font-size: 13px; font-weight: 550; }
 .dots-voice-sample .dots-hint { display: block; margin: 0; }
 .dots-voice-sample .dots-voice-pick { margin-left: auto; flex: none; }
-.dots-voice-chosen { margin-left: auto; flex: none; font-size: 11.5px; color: var(--dots-accent-text); }
+.dots-voice-sample .dots-voice-limit, .dots-voice-chosen {
+  margin-inline-start: auto; max-width: 46%; text-align: end; line-height: 1.35;
+}
+.dots-voice-chosen { flex: none; font-size: 11.5px; color: var(--dots-accent-text); }
 .dots-voice-choice .dots-example-play { min-height: 32px; border-radius: 8px; white-space: nowrap; color: var(--dots-accent-text); }
 .dots-voice-choice .dots-example-play[aria-pressed=true] { background: var(--dots-accent); color: white; }
 .dots-voice-sample .dots-example-play { width: 32px; flex: 0 0 32px; padding: 0; border-radius: 50%; }
@@ -11316,15 +11319,46 @@ window.__ModuleLoader__.load({
       return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd, hiddenHeading });
     }
 
-    function dotsEngineLabel(t, engine) {
-      const browser = engine.location === 'browser' || engine.id === 'browser-webspeech';
+    function dotsVoiceLocation(engine) {
+      if (engine?.id === 'browser-webspeech') return 'browser';
+      return engine?.location || engine?.group || (engine?.id?.startsWith('local-') ? 'local' : 'cloud');
+    }
+
+    // The fallback catalog lists supported models, not their installation state.
+    // A bundled recording can exist even if no live voice is available.
+    function dotsVoiceRestriction(t, engine, localOnly, voice) {
+      if (!engine) return dotsText(t, 'Voice unavailable', 'Голос недоступен');
+      const location = dotsVoiceLocation(engine);
+      if (location === 'browser') return '';
+      if (localOnly && location === 'cloud') return dotsText(t, 'Cloud voices are off', 'Облачные голоса отключены');
+      if (engine.configured === false) return t('panel.ttsNotReady');
+      if (engine.ramCheck?.allowed === false) return dotsText(t, 'Not enough memory', 'Не хватает памяти');
+      if (engine.available === false) return dotsText(t, 'Temporarily unavailable', 'Сейчас недоступен');
+      if (engine.configured !== true && engine.available !== true) return dotsText(t, 'Availability unknown', 'Доступность не подтверждена');
+      if (voice && !(Array.isArray(engine.voices) && engine.voices.includes(voice))) {
+        return dotsText(t, 'Voice unavailable', 'Голос недоступен');
+      }
+      return '';
+    }
+
+    function dotsEngineOptions(t, engines, current, localOnly) {
+      const options = engines.map(engine => ({ engine, reason: dotsVoiceRestriction(t, engine, localOnly) }));
+      if (current && current !== 'auto' && !engines.some(e => e.id === current)) {
+        options.push({ engine: { id: current }, reason: dotsVoiceRestriction(t, { id: current }, localOnly) });
+      }
+      return options.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ engine, reason }) =>
+        h('option', { key: engine.id, value: engine.id, disabled: !!reason }, dotsEngineLabel(t, engine, reason)));
+    }
+
+    function dotsEngineLabel(t, engine, reason) {
+      const browser = dotsVoiceLocation(engine) === 'browser';
       const name = engine.id === 'openai-gpt-4o-mini-tts'
         ? dotsText(t, 'OpenAI gpt-4o-mini-tts · legacy, retires Jan 6, 2027', 'OpenAI gpt-4o-mini-tts · устарел, отключение 6 января 2027')
         : browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
         .replace('(Local ', '(').replace('Russian CPU', 'RU CPU');
-      if (engine.configured === false && !browser) return `${name} · ${t('panel.ttsNotReady')}`;
+      if (reason) return `${name} · ${reason}`;
       if (browser) return name;
-      const location = engine.location === 'local' ? t('settings.voiceLocal') : t('settings.voiceCloud');
+      const location = dotsVoiceLocation(engine) === 'local' ? t('settings.voiceLocal') : t('settings.voiceCloud');
       return `${name} · ${location}`;
     }
 
@@ -19758,7 +19792,8 @@ function DotsPerformanceSettings({ store, t }) {
       }
     }
 
-    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, chooseExample, busy, inCall }) {
+    function DotsVoiceChoice({ store, t, engines, engineId, voice, changeVoice, chooseExample, busy, inCall,
+      localOnly, forBot, inherited, pending }) {
       const say = (a, b) => dotsText(t, a, b);
       const engine = engines.find(e => e.id === engineId);
       const language = detectLocaleLang(t);
@@ -19842,15 +19877,22 @@ function DotsPerformanceSettings({ store, t }) {
         }
       };
       const label = name => voiceOptionLabel(t, name);
-      const choices = browser ? ['system-default', ...installed] : (engine?.voices ?? []);
+      const choices = browser ? ['system-default', ...installed] : Array.isArray(engine?.voices) ? engine.voices : [];
       const current = voice || engine?.defaultVoice || choices[0];
       const selected = examples.find(item => item.engineId === engineId && item.voice === current);
-      const needsSilero = !inCall && (browser || engineId === 'auto' || engineId === 'local-silero-v5') &&
-        engines.some(e => e.id === 'local-silero-v5' && e.configured === false);
+      const blocked = engine && dotsVoiceRestriction(t, engine, localOnly);
+      const samples = examples.map(item => {
+        const model = engines.find(e => e.id === item.engineId);
+        return { item, model, reason: dotsVoiceRestriction(t, model, localOnly, item.voice) };
+      }).sort((a, b) => Number(!!a.reason) - Number(!!b.reason));
+      const selection = pending ? say('Save to apply', 'После сохранения')
+        : inherited ? say('General setting', 'Общий голос') : say('Selected', 'Выбран');
+      const needsSilero = !inCall && engines.some(e => e.id === 'local-silero-v5' && e.configured === false);
       const playButton = (item, compact = false) => {
         const isPlaying = playing === item.id;
-        const action = isPlaying ? say('Stop', 'Стоп') : say('Listen', 'Послушать');
-        const title = action + (compact ? say(' sample', ' образец') : '') + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
+        const action = isPlaying ? say('Stop', 'Стоп') : say('Play sample', 'Послушать образец');
+        const model = engines.find(e => e.id === item.engineId);
+        const title = action + ' · ' + label(item.voice) + ' · ' + (model?.label || model?.name || item.engineId);
         return h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-example-play',
           onClick: () => void play(item), 'aria-label': title, title, 'aria-pressed': isPlaying, disabled: !!inCall },
           h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'currentColor' },
@@ -19866,7 +19908,7 @@ function DotsPerformanceSettings({ store, t }) {
           ? h('div', { className: 'dots-voice-row' },
               h('label', { className: 'dots-field' },
                 h('span', { className: 'dots-label' }, say('Voice', 'Голос')),
-                h('select', { className: 'dots-select', value: current, disabled: !!busy,
+                h('select', { className: 'dots-select', value: current, disabled: !!busy || !!blocked,
                   onChange: ev => changeVoice(ev.target.value) },
                   !choices.includes(current) && h('option', { value: current, disabled: true }, label(current) + ' · ' + t('panel.ttsNotReady')),
                   ...choices.map(v => h('option', { key: v, value: v }, label(v))))),
@@ -19900,20 +19942,21 @@ function DotsPerformanceSettings({ store, t }) {
           onToggle: ev => { if (!ev.currentTarget.open) stop(); } },
           h('summary', null, say('Compare voices', 'Сравнить голоса')),
           h('div', { className: 'dots-details-body' },
-            h('div', { className: 'dots-hint' }, say('Same line in Russian. Recordings play locally and do not change your selection.',
-              'Одна фраза на русском. Записи воспроизводятся на устройстве. Ваш выбор не изменится.')),
-            ...examples.map(item => {
-              const model = engines.find(e => e.id === item.engineId);
-              const name = String(model?.label || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
-              const canChoose = chooseExample && model?.configured === true && model?.ramCheck?.allowed !== false &&
-                model.voices?.includes(item.voice);
-              const caption = model?.location === 'cloud' ? say('Cloud', 'Облако') : say('On device', 'На устройстве');
+            h('div', { className: 'dots-hint' }, say('Samples play on this device without changing any settings.',
+              'Образцы звучат на этом устройстве. Прослушивание не меняет настройки.')),
+            ...samples.map(({ item, model, reason }) => {
+              const name = String(model?.label || model?.name || item.engineId).replace(/\s*\(.*?\)|\s*MLX$/g, '').trim();
+              const caption = dotsVoiceLocation(model) === 'cloud' ? say('Cloud', 'Облако') : say('On device', 'На устройстве');
+              const choose = forBot ? say('Choose for this Dot', 'Выбрать для этого бота')
+                : say('Choose as default', 'Выбрать по умолчанию');
               return h('div', { key: item.id, className: 'dots-voice-sample' }, playButton(item, true),
                 h('span', null, h('b', null, label(item.voice)), h('span', { className: 'dots-hint' },
                   name + (model ? ' · ' + caption : ''))),
-                selected === item ? h('span', { className: 'dots-voice-chosen' }, say('Selected', 'Выбран'))
-                  : canChoose ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-voice-pick',
-                      disabled:!!busy, 'aria-label':say('Choose', 'Выбрать') + ' · ' + label(item.voice) + ' · ' + name,
+                reason ? h('span', { className: 'dots-hint dots-voice-limit' },
+                    say('Sample only · ', 'Только образец · ') + reason.toLowerCase())
+                  : selected === item ? h('span', { className: 'dots-voice-chosen' }, selection)
+                  : chooseExample ? h('button', { type:'button', className:'dots-btn dots-btn-sm dots-voice-pick',
+                      disabled:!!busy, 'aria-label':choose + ' · ' + label(item.voice) + ' · ' + name, title: choose,
                       onClick:() => { stop(); chooseExample(item.engineId, item.voice); } }, say('Choose', 'Выбрать'))
                   : null);
             }))) : null,
@@ -22266,6 +22309,8 @@ function DotsPerformanceSettings({ store, t }) {
       const voiceName = manifest.voiceConfig?.voice ||
         (ttsEngineId === inheritedEngine ? snap.settings?.defaultTtsVoice : null);
       const inheritVoice = !manifest.voiceConfig?.ttsEngineId && !manifest.voiceConfig?.voice && !manifest.voiceConfig?.style;
+      const localVoiceOnly = snap.settings?.billingPolicy === 'free_only' || routing.billingPolicy === 'free_only';
+      const inheritedModel = engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine };
       const changingVoice = useRef(false);
       const [billingPolicy, setBillingPolicy] = useState(routing.billingPolicy || 'subscription_first');
       // Read the confirmed route so a rejected change never looks applied.
@@ -22455,18 +22500,20 @@ function DotsPerformanceSettings({ store, t }) {
               className: 'dots-inline-code', title: dotsText(t, 'Speech recognition', 'Распознавание речи'),
             }, runtime.stt.modelId)),
           typeof DotsVoiceDisclosure === 'function' && h(DotsVoiceDisclosure, { t, engineId: ttsEngineId }),
+          h('div', { className: 'dots-hint' }, dotsText(t, 'Choosing a voice saves it immediately for this Dot only.',
+            'Выбранный голос сразу сохранится только для этого бота.')),
           h('label', { className: 'dots-field' },
             h('span', { className: 'dots-label' }, dotsText(t, 'Speech for this Dot', 'Озвучка этого бота')),
             h('select', { className: 'dots-select', value: inheritVoice ? '' : ttsEngineId,
               disabled: busy, onChange: ev => void applyTts(ev.target.value) },
               h('option', { value: '' }, dotsText(t, 'Use general settings', 'Как в общих настройках')),
-              ...engines.map(eng => h('option', { key: eng.id, value: eng.id, disabled: eng.configured === false && eng.location !== 'browser' },
-                dotsEngineLabel(t, eng))))),
+              ...dotsEngineOptions(t, engines, inheritVoice ? '' : ttsEngineId, localVoiceOnly))),
           inheritVoice && h('div', { className: 'dots-hint' },
             inheritedEngine === 'auto' ? dotsText(t, 'Automatic · on device', 'Автоматически на устройстве')
-              : dotsEngineLabel(t, engines.find(eng => eng.id === inheritedEngine) || { id: inheritedEngine })),
+              : dotsEngineLabel(t, inheritedModel, dotsVoiceRestriction(t, inheritedModel, localVoiceOnly))),
           h(DotsVoiceChoice, { store, t, engines, engineId: ttsEngineId, voice: voiceName,
-            busy, inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next),
+            busy, localOnly: localVoiceOnly, forBot: true, inherited: inheritVoice,
+            inCall: snap.call.active, changeVoice: next => void applyTts(ttsEngineId, next),
             chooseExample:(id, name) => void applyTts(id, name) }),
           runtime?.tts?.fallbackFrom
             ? h('div', { className: 'dots-banner dots-banner-warn', style: { padding: '6px 9px', fontSize: 11.5 } },
@@ -27500,8 +27547,8 @@ function DotsPerformanceSettings({ store, t }) {
 
     function DotsVoiceDisclosure({ t, engineId }) {
       return h('div', { className: 'dots-hint' }, dotsText(t,
-        'Your bot speaks using AI-generated audio. Cloud voices send the text to the provider.',
-        'Голос бота создаёт ИИ. При выборе облачного голоса текст отправляется провайдеру.'),
+        'Your bot speaks using AI-generated audio. Cloud voices send text to the provider during a call.',
+        'Голос бота создаёт ИИ. При использовании облачного голоса в звонке текст отправляется провайдеру.'),
         engineId === 'openai-gpt-realtime-2.1-mini' ? dotsText(t,
           ' Realtime may rephrase the text. Check the original for exact wording.',
           ' Realtime может перефразировать текст. Если важна точность, сверьтесь с оригиналом.') : null);
@@ -27777,6 +27824,9 @@ function DotsPerformanceSettings({ store, t }) {
       const quiet = draft.quietHoursEnabled !== false;
       const busy = saving || resetting || changingVisibility;
       const tts = draft.defaultTtsEngineId || 'browser-webspeech';
+      const localOnly = draft.billingPolicy === 'free_only';
+      const voicePending = draft.defaultTtsEngineId !== snap.settings.defaultTtsEngineId ||
+        draft.defaultTtsVoice !== snap.settings.defaultTtsVoice;
 
       return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
         h(DotsSettingsSearch, { t, active, choose, quiet }),
@@ -27847,16 +27897,15 @@ function DotsPerformanceSettings({ store, t }) {
               row(limit('settings.monthlyCapUsd', 'globalMaxUsdPerMonth', 150), limit('settings.perTurnConfirmUsd', 'perTurnConfirmUsd', 0.5)))),
           section('voice', 'settings.voiceSection',
             h(DotsVoiceDisclosure, { t, engineId: tts }),
+            h('div', { className: 'dots-hint' }, dotsText(t, 'Save to change the default for new calls. A voice set in a Dot’s profile takes precedence.',
+              'Сохраните выбор для новых звонков. Если у бота есть свой голос в профиле, он останется прежним.')),
             select('settings.defaultTts', tts, defaultTtsEngineId => change({ defaultTtsEngineId, defaultTtsVoice: '' }), [
               h('option', { key: 'auto', value: 'auto' }, dotsText(t, 'Choose on this device', 'Подобрать на устройстве')),
-              engines.some(engine => engine.id === tts) || tts === 'auto' ? null : h('option', { key: tts, value: tts }, tts),
-              ...engines.map(engine => h('option', { key: engine.id, value: engine.id }, dotsEngineLabel(t, engine))),
+              ...dotsEngineOptions(t, engines, tts, localOnly),
             ]),
             active === 'voice' && h(DotsVoiceChoice, { store, t, engines, engineId: tts, voice: draft.defaultTtsVoice,
-              busy, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }),
+              busy, localOnly, pending: voicePending, inCall: snap.call.active, changeVoice: defaultTtsVoice => change({ defaultTtsVoice }),
               chooseExample: (defaultTtsEngineId, defaultTtsVoice) => change({ defaultTtsEngineId, defaultTtsVoice }) }),
-            h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
-              'Если в профиле бота выбран свой голос, он останется прежним.')),
             typeof CallMicrophonePreference === 'function'
               ? h('div', { 'data-dots-setting': 'microphone' }, h(CallMicrophonePreference, { t })) : null,
             toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
