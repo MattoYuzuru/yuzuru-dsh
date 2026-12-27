@@ -517,6 +517,12 @@ test('A public note is authored separately in either language and rechecked on c
   assert.ok(editor.find('button', 'Preview').props.disabled);
   editor.find('textarea').props.onChange({ target: { value: 'We chose 4 teams.' } });
   await editor.redraw();
+  editor.find('input').props.onChange({ target: { value: 'a'.repeat(2800) } });
+  await editor.redraw();
+  await editor.click('Preview');
+  assert.match(editor.state(), /Shorten the goal/);
+  assert.equal(editor.writes.length, 0);
+  assert.equal(editor.find('textarea').props.value, 'We chose 4 teams.');
   editor.find('input').props.onChange({ target: { value: 'Create a schedule' } });
   await editor.redraw();
   await editor.click('Preview');
@@ -525,9 +531,17 @@ test('A public note is authored separately in either language and rechecked on c
   assert.match(command, /^\/project_from\n.*\nCreate a schedule\n\nWe chose 4 teams\.\n\[\/Dots\]$/);
   await editor.click('Edit project');
   assert.equal(editor.find('input').props.value, 'Create a schedule');
+  editor.find('input').props.onChange({ target: { value: 'Create a short schedule' } });
+  await editor.redraw();
   await editor.click('Preview');
+  const updated = editor.find('textarea').props.value;
+  assert.match(updated, /Create a short schedule\n\nWe chose 4 teams/);
   await editor.click('Copy command');
-  assert.deepEqual(editor.writes, [command]);
+  assert.deepEqual(editor.writes, [updated]);
+  const inbound = await transferWindow(f, 'en', updated);
+  assert.match(inbound.state(), /This command goes to your private Dots Cloud bot/);
+  assert.ok(inbound.find('button', 'Review').props.disabled);
+  assert.deepEqual(inbound.ops, []);
   await f.services.killSwitch.triggerGlobal();
   await editor.click('Copy command');
   assert.equal(editor.writes.length, 1);
@@ -736,6 +750,18 @@ test('The real narrow-screen composer intercepts full Telegram paste and typed c
   await sleep(0);
   assert.equal(render().dialog.initial, command);
   assert.equal(render().area.value, '');
+  for (const text of ['/project_from\n[Dots · 6]\nPlan\nA\n[/Dots]', '/project_from', '[Dots · 4]\nPlan\n[/Dots]', 'Plan\n[/Dots]']) {
+    render().dialog.onClose();
+    intercepted = false;
+    render().area.onPaste({ clipboardData: { getData: () => text }, preventDefault: () => { intercepted = true; } });
+    assert.ok(intercepted);
+    assert.equal(render().area.value, '');
+    assert.equal(render().dialog.initial, text);
+    assert.ok(!JSON.stringify(store.getSnapshot()).includes('[/Dots]'));
+  }
+  render().dialog.onClose();
+  render().area.onPaste({ clipboardData: { getData: () => '[Dots](guide)' }, preventDefault: () => assert.fail('Ordinary Markdown') });
+  assert.equal(render().dialog, undefined);
   assert.equal(requests.length, 0);
   assert.ok(!JSON.stringify(store.getSnapshot()).includes('Только для временного'));
 });

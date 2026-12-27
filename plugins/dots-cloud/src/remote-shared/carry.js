@@ -25,7 +25,7 @@ export function carryText(value, scrub = s => s, max = carryLimit) {
 // length check, never proof of origin. Both ends still review the full text.
 const frame = text => '[Dots · ' + text.length + ']\n' + text + '\n[/Dots]';
 const reserved = /(?:^|[^\p{L}\d])\/[a-z_]\w*|\/\/|(?:^|\s)(?:system|developer|система)\s*:|(?:local[_ -]?bound|(?:local|owner|mac)[_ -]?only|system prompt|системный промпт)|(?:\d[ ()+-]*){10,}|[A-Z]:\\|~\/|\\\\/iu;
-export const isProjectPacket = text => typeof text === 'string' && /\/project_from\b|\[\/?Dots(?:\s*·|\])/iu.test(text);
+export const isProjectPacket = text => typeof text === 'string' && /\/project_from\b|\[Dots\s*·|\[\/Dots\]/iu.test(text);
 export function projectText(text, scrub, limit) {
   const clean = carryText(text, scrub, limit);
   const normal = clean.normalize('NFKC');

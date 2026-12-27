@@ -531,7 +531,8 @@
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
-      const isTransfer = text => typeof text === 'string' && /^\s*\/carry(?:@\w+)?(?:\s|$)/im.test(text);
+      const isTransfer = text => typeof text === 'string' &&
+        /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
       const openTransfer = (text = '') => {
         setMoreOpen(false);
         setTransfer({ botId: bot.id, text });

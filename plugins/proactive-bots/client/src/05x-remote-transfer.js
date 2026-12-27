@@ -152,6 +152,7 @@
       const back = button(tr('Back', 'Назад'), () => session && step !== 'review' ? go('chat') : home());
       const duration = tr('Temporary · 20 min · no tools or Dots memory. Closing this window clears this copy.',
         'На 20 минут · без инструментов и памяти Dots. При закрытии окна эта копия удалится.');
+      const outbound = step === 'paste' && /\/project_from\b/i.test(value);
       const current = step === 'home' ? [
         hint(tr('Choose messages for a discussion or cloud project. Nothing is sent automatically.',
           'Выберите реплики для обсуждения или проекта в облаке. Автоматической отправки нет.')),
@@ -190,9 +191,11 @@
           () => { setStep(project ? 'project' : 'select'); setNotice(''); setCommand(''); }),
           button(tr('Copy command', 'Скопировать команду'), copy, true)),
       ] : step === 'paste' ? [
-        hint(tr('In your private Telegram chat, send /carry and select messages. Paste them here and review the model.',
-          'В личном Telegram отправьте /carry и выберите реплики. Вставьте их сюда и проверьте модель.')),
-        input(false), row(back, button(tr('Review', 'Проверить'), review, true, !value.trim())),
+        hint(outbound ? tr('This command goes to your private Dots Cloud bot in Telegram. To return a result, choose “На компьютер” in /project.',
+          'Эта команда для личного чата Dots Cloud в Telegram. Чтобы вернуть итог, выберите «На компьютер» в /project.')
+          : tr('In your private Telegram chat, send /carry and select messages. Paste them here and review the model.',
+            'В личном Telegram отправьте /carry и выберите реплики. Вставьте их сюда и проверьте модель.')),
+        input(false), row(back, button(tr('Review', 'Проверить'), review, true, outbound || !value.trim())),
       ] : step === 'review' ? [
         list, hint(tr('The selected model receives this text only with your first question.', 'Выбранная модель получит текст только с первым вопросом.')),
         row(back, button(tr('Continue here', 'Продолжить здесь'), () => run('accept', {}, () => go('chat')), true)),
