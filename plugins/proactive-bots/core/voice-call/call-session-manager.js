@@ -881,6 +881,9 @@ export class CallSessionManager {
       }
 
       session.playbackDrained = null;
+      if (session.outputSpan?.turnId !== turnId || session.outputSpan.epoch !== epoch) {
+        session.outputSpan = { turnId, epoch, first:session.playbackSeq + 1 };
+      }
       this._emit('call.tts.chunk', {
         callId: session.callId,
         turnId,
@@ -1652,7 +1655,7 @@ export class CallSessionManager {
       const safeAnswer = this.redactor?.scrubString?.(cleanSpoken) ?? cleanSpoken;
       this._emit('call.fast.delta', {
         callId, turnId: finalTurnId, fullText: safeAnswer, done: true,
-        playbackPending: session.audioStarted && !ttsError && session.playbackDrained !== finalTurnId,
+        playbackPending: session.audioStarted && session.quietTurn !== finalTurnId && !ttsError && session.playbackDrained !== finalTurnId,
       });
       session.incompleteReply = false;
       session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
@@ -2187,6 +2190,26 @@ export class CallSessionManager {
     }
 
     if (action === 'playback_ended') {
+      if (params.failed === true) {
+        // A suspended graph may lag several packets. Accept only a receipt
+        // inside that turn's emitted span and the same call/voice lifetime.
+        const span = session.outputSpan;
+        if (!span || session.chatMode || session.held || params.turnId !== span.turnId ||
+            session.activeTurnId !== span.turnId || session.quietTurn === span.turnId ||
+            params.voiceEpoch !== span.epoch || span.epoch !== session.voiceEpoch ||
+            !Number.isSafeInteger(params.playbackSeq) || params.playbackSeq < span.first ||
+            params.playbackSeq > session.playbackSeq) return { ok:true, action, ignored:'stale_playback' };
+        session.quietTurn = span.turnId;
+        if (session.visualTurn !== span.turnId) session.voiceSample?.failed('playback');
+        session.voiceReceiptSeq = null;
+        session.playbackAbort.abort();
+        session.playbackAbort = new AbortController();
+        session.ttsRouter.discardTurn?.(callId, span.turnId);
+        session.lastBotPlaybackEndedAtMs = this.clock().getTime();
+        session.playbackDrained = span.turnId;
+        if (session.synthesisFinished) this._finishPlayback(session, span.turnId);
+        return { ok:true, action, textOnly:true };
+      }
       // A receipt can cross the next clause in transit. Only the newest
       // playable chunk drains the turn. Older renderers omit this counter.
       if ((params.turnId && params.turnId !== session.activeTurnId)

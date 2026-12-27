@@ -322,6 +322,7 @@
       const interruptRef = useRef(null);
       const voiceIdentity = useRef(null);
       const [playbackMs, setPlaybackMs] = useState(null);
+      const [soundIssue, setSoundIssue] = useState(false);
       const [awaitingStt, setAwaitingStt] = useState([]);
       const [mic, setMic] = useState({ inputs: [], selected: '', status: 'pending' });
 
@@ -357,6 +358,7 @@
         setAwaitingStt([]);
         voiceIdentity.current = null;
         setPlaybackMs(null);
+        setSoundIssue(false);
         setVoiceMenuOpen(false);
         setBrainMenuOpen(false);
         setStackInfoOpen(false);
@@ -391,9 +393,15 @@
         abortedTurnIdsRef.current.clear();
         let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
+          onPlaybackIssue: receipt => {
+            if (!isCurrent()) return;
+            setSoundIssue(true);
+            void store.sendCallControl('playback_ended', { ...receipt, failed:true });
+          },
           onVoiceOutput: receipt => {
             if (!isCurrent()) return;
             setPlaybackMs(receipt.startedMs ?? null);
+            if (receipt.startedMs != null) setSoundIssue(false);
             void store.sendCallControl('voice_output', receipt);
           },
           onVoiceResult: result => {
@@ -532,6 +540,7 @@
         const offTts = store.onTtsChunk((chunk) => {
           if (!isCurrent()) return;
           if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
+          if (playback.acceptsPacket?.(chunk) === false) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
           if (store.state.call.onHold && !store.state.call.pttActive) return;
@@ -657,6 +666,7 @@
           minimized: true, changingChannel: true, pttActive: false } }));
         setHasFloor(false);
         setSharing(false);
+        setSoundIssue(false);
         // A spoken handoff parks the call before the segment finally handler.
         // Never keep a pending STT flag across an audio epoch (including
         // when delivery of the final transcript event was interrupted).
@@ -855,6 +865,18 @@
               onClick: () => store.setCallMinimized(true),
             }, h(SmallIcon, { kind: 'minimize', size: 15 })))),
 
+        soundIssue ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
+          dotsText(t, 'Audio stopped. Follow the text below.', 'Звук прервался. Ответ можно прочитать ниже.'), ' ',
+          h('button', { type:'button', className:'dots-btn dots-btn-sm', onClick:async () => {
+            const playback = playbackRef.current;
+            const ctx = playback?.audioContext;
+            try { if (ctx && ctx.state !== 'running') await ctx.resume(); } catch {}
+            if (playbackRef.current !== playback || store.state.call.callId !== call.callId) return;
+            if (ctx?.state === 'running') setSoundIssue(false);
+            else store.showToast(dotsText(t,
+              'Switch to chat and resume the call to reopen audio.',
+              'Перейдите в чат и вернитесь в звонок, чтобы заново подключить звук.'), 'error');
+          } }, dotsText(t, 'Enable sound', 'Включить звук'))) :
         call.ttsUnavailable ? h('div', { role:'status', className:'dots-hint', style:{paddingInline:16} },
           t('call.textOnly'), ' ', h('button', { type:'button', className:'dots-btn dots-btn-sm',
             onClick:()=>void store.sendCallControl('retry_local_voice') }, t('call.retryLocal'))) :

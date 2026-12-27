@@ -203,3 +203,28 @@ for (const action of ['reset', 'dispose']) {
     } else assert.equal(f.routes.size, 0);
   });
 }
+
+test('a stuck client audio graph stops synthesis only for the matching turn, leaving text and voice intact', { timeout:5000 }, async t => {
+  const f = await setup(t,{ blockFirstAudio:true });
+  const reply = f.audio('first');
+  const signal = await f.streaming.promise;
+  const { turnId, voiceEpoch, playbackSeq } = f.frames('call.tts.chunk')[0];
+  const receipt = { turnId, voiceEpoch, playbackSeq, failed:true };
+  for (const mismatch of [{ turnId:'other' }, { voiceEpoch:voiceEpoch + 1 }, { playbackSeq:0 }, { playbackSeq:playbackSeq + 1 }]) {
+    const stale = await f.control('playback_ended', { ...receipt, ...mismatch });
+    assert.equal(stale.ignored,'stale_playback');
+    assert.equal(signal.aborted,false);
+  }
+  assert.equal((await f.control('playback_ended',receipt)).textOnly,true);
+  assert.ok(signal.aborted);
+  assert.equal((await reply).spokenText, answer);
+  assert.equal(f.frames('call.tts.chunk').length,1);
+  assert.equal(f.frames('call.fast.delta').at(-1).playbackPending,false);
+  assert.equal(f.frames('call.barge_in_ack').length,0);
+  assert.equal((await f.audio('second')).spokenText,answer);
+  assert.equal((await f.control('playback_ended',receipt)).ignored,'stale_playback');
+  assert.equal(f.frames('call.tts.chunk').length,2);
+  assert.ok(f.spoken.every(s => s.voice === voice && s.engineId === engineId));
+  const ended = await f.control('hangup');
+  assert.deepEqual(ended.callRecord.transcript.filter(t => t.role === 'assistant').map(t => t.text),[answer,answer]);
+});

@@ -643,42 +643,63 @@
     // Match residual PCM playback after browser echo cancellation. This is a
     // conservative veto, not an acoustic echo canceller. Keep Web Speech on
     // the amplitude + transcript path because it exposes no reference PCM.
+    const CALL_AUDIO_AHEAD_SEC = 180;
+
     class CallPlaybackReference {
       constructor() {
-        this.segments = [];
+        // Index by audio graph time. A fast provider can queue thousands of
+        // small packets before the first reaches the speakers. Keep one
+        // 16 kHz copy, independent of packet count and native output rate.
+        this.pages = new Map();
         this.history = new Float32Array(5120); // 320 ms at 16 kHz
       }
 
+      _trim(now) {
+        const first = Math.floor(now - this.history.length / 16000);
+        for (const second of this.pages.keys()) {
+          if (second >= first) break;
+          this.pages.delete(second);
+        }
+      }
+
       schedule(samples, rate, start, now = 0) {
-        const from = now - this.history.length / 16000;
-        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
-        // Muted calls can schedule a lot of audio without a single mic callback.
-        if (this.segments.length >= 256 || start > now + 30) return;
-        this.segments.push({ samples, rate, start, end: start + samples.length / rate });
+        if (!samples.length || !Number.isFinite(rate) || rate <= 0 || !Number.isFinite(start)) return;
+        this._trim(now);
+        const first = Math.max(Math.round(start * 16000), Math.floor(now * 16000) - this.history.length);
+        const end = Math.round(Math.min(start + samples.length / rate, now + CALL_AUDIO_AHEAD_SEC) * 16000);
+        for (let tick = first; tick < end;) {
+          const second = Math.floor(tick / 16000);
+          let page = this.pages.get(second);
+          if (!page) this.pages.set(second, page = new Float32Array(16000));
+          const stop = Math.min(end, (second + 1) * 16000);
+          for (; tick < stop; tick++) {
+            const at = Math.max(0, (tick / 16000 - start) * rate);
+            const left = Math.floor(at), x = samples[left] || 0;
+            page[tick - second * 16000] = x + ((samples[left + 1] ?? x) - x) * (at - left);
+          }
+        }
       }
 
       clear() {
-        this.segments.length = 0;
+        this.pages.clear();
         this.history.fill(0);
       }
 
       matches(frame, now) {
-        if (!this.segments.length || !Number.isFinite(now)) return false;
+        if (!this.pages.size || !Number.isFinite(now)) return false;
+        this._trim(now);
+        if (!this.pages.size || computeRms(frame) < 0.009) return false;
         const window = this.history;
-        const from = now - window.length / 16000;
-        while (this.segments.length && this.segments[0].end < from) this.segments.shift();
-        if (!this.segments.length || computeRms(frame) < 0.009) return false;
+        const end = Math.round(now * 16000);
+        const from = end - window.length;
         window.fill(0);
-        // Recreate only the small, currently audible part of the output.
-        for (const { samples, rate, start, end } of this.segments) {
-          if (start >= now) break;
-          const begin = Math.max(0, Math.ceil((start - from) * 16000));
-          const finish = Math.min(window.length, Math.ceil((end - from) * 16000));
-          for (let i = begin; i < finish; i++) {
-            const at = Math.max(0, (from - start + i / 16000) * rate);
-            const left = Math.floor(at), x = samples[left] || 0;
-            window[i] = x + ((samples[left + 1] ?? x) - x) * (at - left);
-          }
+        for (let tick = from; tick < end;) {
+          const second = Math.floor(tick / 16000);
+          const base = second * 16000;
+          const stop = Math.min(end, base + 16000);
+          const page = this.pages.get(second);
+          if (page) window.set(page.subarray(tick - base, stop - base), tick - from);
+          tick = stop;
         }
         // Screen candidate delays cheaply, then check the full frame. Even
         // a strong match must leave little residual energy. Independent
@@ -725,13 +746,17 @@
      * 120 ms two-tone amendment chime (440 Hz -> 554 Hz @ -20 dBFS), and deterministic Web Speech fallback.
      */
     class CallPlaybackEngine {
-      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onVoiceOutput = () => {}, onLevel = () => {} } = {}) {
+      constructor({ audioContext = null, env = globalThis, onSpeakingChange = () => {}, onVoiceResult = () => {}, onVoiceOutput = () => {}, onPlaybackIssue = () => {}, onLevel = () => {} } = {}) {
         this.env = env;
-        this.audioContext = audioContext;
+        this.audioContext = null;
         this._ownsContext = false;
         this.onSpeakingChange = onSpeakingChange;
         this.onVoiceResult = onVoiceResult;
         this.onVoiceOutput = onVoiceOutput;
+        this.onPlaybackIssue = onPlaybackIssue;
+        this._graphTimer = null;
+        this._lastPacket = -1;
+        this._stalledTurn = null;
         this._outputTimer = null;
         this._output = null;
         this.onLevel = onLevel;
@@ -757,6 +782,7 @@
         this._clockMode = null;
         this._lastPlayedTurnId = null;
 
+        if (audioContext) this.attachContext(audioContext);
         if (this.env.speechSynthesis && typeof this.env.speechSynthesis.addEventListener === 'function') {
           this._voicesListener = () => {
             if (this._waitingForVoices.length && this._getSpeechVoices().length) this._releaseSpeechQueue();
@@ -928,6 +954,47 @@
         try { this.onSpeakingChange(flag, endedTurnId, meta); } catch {}
       }
 
+      acceptsPacket(chunk) {
+        const epoch = Number.isSafeInteger(chunk?.voiceEpoch) ? chunk.voiceEpoch : 0;
+        if (epoch !== this._voiceEpoch) return epoch > this._voiceEpoch;
+        if (this._stalledTurn && chunk.turnId === this._stalledTurn) return false;
+        return !Number.isSafeInteger(chunk.playbackSeq) || chunk.playbackSeq > this._lastPacket;
+      }
+
+      _failPlayback(turnId) {
+        if (this._stalledTurn === turnId && turnId) return;
+        this._stalledTurn = turnId;
+        this._reportOutput(this._output?.playbackSeq, true);
+        this.stopImmediate();
+        // A suspended graph cannot execute a fade. Never leave buffered
+        // speech queued for the next resume or the next device.
+        this._flushPendingFadeStop();
+        try { this.onPlaybackIssue({ turnId, voiceEpoch:this._voiceEpoch, playbackSeq:this._lastPacket }); } catch {}
+      }
+
+      _watchGraph(ctx) {
+        if (this._graphTimer != null || typeof setTimeout !== 'function') return;
+        const generation = this._playbackGen;
+        let graphTime = ctx.currentTime, advancedAt = callMonotonicMs();
+        const check = () => {
+          if (generation !== this._playbackGen || ctx !== this.audioContext) return;
+          this._graphTimer = null;
+          if (!this.activeSources.size) return;
+          const current = ctx.currentTime, now = callMonotonicMs();
+          if (current > graphTime) { graphTime = current; advancedAt = now; }
+          // Check actual graph progress, never the gap between packets.
+          // New packets must not reset a stuck device's deadline.
+          if (ctx.state === 'closed' || now - advancedAt >= 3000 || current > this.nextPlayTime + 2) {
+            this._failPlayback(this._lastPlayedTurnId);
+            return;
+          }
+          this._graphTimer = setTimeout(check, 500);
+          this._graphTimer?.unref?.();
+        };
+        this._graphTimer = setTimeout(check, 500);
+        this._graphTimer?.unref?.();
+      }
+
       enqueueChunk(chunk, voicesWaited = false) {
         if (!chunk || typeof chunk !== 'object') return;
         const {
@@ -948,7 +1015,7 @@
         } = chunk;
         const rawPcmBase64 = pcm16Base64 ?? audioBase64 ?? null;
         const epoch = Number.isSafeInteger(chunk.voiceEpoch) ? chunk.voiceEpoch : 0;
-        if (epoch < this._voiceEpoch) return;
+        if (epoch < this._voiceEpoch || (!voicesWaited && !this.acceptsPacket(chunk))) return;
         if (epoch > this._voiceEpoch) {
           if (this._voiceEpoch >= 0) {
             const next = this._output;
@@ -956,10 +1023,13 @@
             if (next?.turnId === turnId && next.receivedMs == null) this._output = next;
           }
           this._voiceEpoch = epoch;
+          this._lastPacket = -1;
+          this._stalledTurn = null;
           this._speechVoice = null;
           this._speechLang = null;
         }
 
+        if (!voicesWaited && Number.isSafeInteger(chunk.playbackSeq)) this._lastPacket = chunk.playbackSeq;
         const measure = this._output;
         if (measure && measure.turnId === turnId && !chunk.visual && !chunk.isAmendment &&
             chunk.measureOutput === true && measure.receivedMs == null) {
@@ -1051,7 +1121,7 @@
 
         if (!rawPcmBase64) return;
         const ctx = this.ensureContext();
-        if (!ctx || !this.masterGain) return this._reportOutput(chunk.playbackSeq, true);
+        if (!ctx || !this.masterGain || ctx.state === 'closed') return this._failPlayback(turnId);
 
         // Immediately stop any fading sources from a prior barge-in so old audio NEVER overlaps new PCM!
         this._flushPendingFadeStop();
@@ -1065,6 +1135,9 @@
         if (!samples.length) return this._reportOutput(chunk.playbackSeq, true);
 
         const rate = Number(sampleRate) || 24000;
+        if (this.activeSources.size >= 8192 || Math.max(0, this.nextPlayTime - now) + samples.length / rate > CALL_AUDIO_AHEAD_SEC) {
+          return this._failPlayback(turnId);
+        }
         const audioBuf = ctx.createBuffer(1, samples.length, rate);
         audioBuf.getChannelData(0).set(samples);
 
@@ -1103,6 +1176,8 @@
           // A short packet can finish before the first graph poll.
           if (chunk.measureOutput && ctx.state === 'running' && ctx.currentTime >= startAt) this._reportOutput(chunk.playbackSeq);
           if (this.activeSources.size === 0 && this._pendingUtterances.size === 0) {
+            clearTimeout(this._graphTimer);
+            this._graphTimer = null;
             const finished = this.clock.turnId ?? this._lastPlayedTurnId;
             this.lastDrain = this.clock.computeSpokenAt(Infinity);
             this.nextPlayTime = 0;
@@ -1110,7 +1185,8 @@
             this._setSpeaking(false, finished, { interrupted: false });
           }
         };
-        source.start(startAt);
+        try { source.start(startAt); } catch { this._failPlayback(turnId); return; }
+        this._watchGraph(ctx);
         if (chunk.measureOutput) this._observePcmStart(ctx, startAt, chunk.playbackSeq);
       }
 
@@ -1126,6 +1202,8 @@
           : { turnId: waitingId ?? null, spokenCharOffset: 0, spokenText: '', unspokenTail: '' };
 
         this.echo.clear();
+        clearTimeout(this._graphTimer);
+        this._graphTimer = null;
         clearTimeout(this._outputTimer);
         this._output = null;
         // Bump generation immediately to neutralize all stale callbacks
