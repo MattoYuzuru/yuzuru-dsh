@@ -57,14 +57,59 @@ function demoLayout(text) {
   return buildSurfaceFence({ label, screen: directions[0]?.[0] ?? 'top', max, rows });
 }
 
-// A literal choice list or an explicitly fictional seating plan can be
+// Match the entire field list. A different ordering, an extra input, a
+// specific date or a stricter bound must stay with the ordinary planner.
+const ranges = [
+  {
+    intro: /^(?:пожалуйста )?(?:покажи|создай|сделай|составь|выведи)(?: мне)? (?:(?:интерактивную )?форму|(?:интерактивный )?календарь)(?: (?:для выбора|с выбором|с))? /u,
+    count: /^(?:нужн[ыо] )?(?:три|тремя|3) поля(?:ми)? /u,
+    bound: / (?:обратно|возвращение|дата возвращения|окончание|конец|дата окончания) не (?:раньше|ранее) (?:даты )?(?:отъезда|выезда|начала)$/u,
+    time: / (?:и )?(?:удобн(?:ое|ого) )?врем(?:я|ени)$/u,
+    trip: /^(?:(?:день|дат[ау]) (?:отъезда|выезда) (?:и )?(?:день|дат[ау]) возвращения|дат(?:ы)? (?:отъезда|выезда) и возвращения)$/u,
+    range: /^(?:диапазон(?:а)? дат|дат(?:ы)? начала и окончания|дат[ау] начала (?:и )?дат[ау] окончания)$/u,
+    travelLabels: ['Дата отъезда', 'Дата возвращения', 'Удобное время'],
+    rangeLabels: ['Дата начала', 'Дата окончания', 'Удобное время'],
+  },
+  {
+    intro: /^(?:please )?(?:show|create|make)(?: me)? (?:an? )?(?:interactive )?(?:(?:trip |travel )?form (?:for |with )?)?/u,
+    count: /^(?:three|3) fields /u,
+    bound: / (?:return|end)(?: date)? (?:must be |should be )?(?:no earlier than|not before) (?:the )?(?:departure|start)(?: date)?$/u,
+    time: / (?:and |with )?(?:a )?(?:preferred |convenient )?time(?: field| picker)?$/u,
+    trip: /^departure(?: date (?:and )?return date| and return dates)$/u,
+    range: /^(?:(?:a )?date range(?: picker)?|start date (?:and )?end date|start and end dates)$/u,
+    travelLabels: ['Departure date', 'Return date', 'Preferred time'],
+    rangeLabels: ['Start date', 'End date', 'Preferred time'],
+  },
+];
+
+function dateRange(text) {
+  const request = text.toLowerCase().replace(/[.,:;!—–]/gu, ' ').replace(/ +/gu, ' ').trim();
+  const lang = ranges.find(r => r.intro.test(request));
+  if (!lang) return '';
+  const list = request.replace(lang.intro, '').replace(lang.bound, '');
+  if (!lang.time.test(list)) return '';
+  const fields = list.replace(lang.time, '');
+  const travel = lang.trip.test(fields.replace(/^(?:дат поездки|trip dates|travel dates) /u, '').replace(lang.count, ''));
+  if (!travel && !lang.range.test(fields.replace(lang.count, ''))) return '';
+  const [start, end, time] = travel ? lang.travelLabels : lang.rangeLabels;
+  return buildSurfaceFence({ fields: [
+    { type: 'date', label: start }, { type: 'date', label: end, minFrom: 1 }, { type: 'time', label: time },
+  ] });
+}
+
+// A literal choice list, a date range or an explicitly fictional seating plan can be
 // compiled without a model. Ambiguous or richer requests stay with the
 // normal planner. Never claim real prices, availability or a booking.
 export function literalCard(prompt, intent) {
-  if (!intent || typeof prompt !== 'string' || prompt.length > 1024 || !prefix.test(prompt.trim())) return '';
+  if (!intent || typeof prompt !== 'string' || prompt.length > 1024) return '';
   const text = prompt.trim().replace(/\s+/gu, ' ');
   if (/(?:ещ[её]|затем|после этого|кроме|добавь|запиши|запомни|придумай|объясни|отметь|исключи|или же|\b(?:also|and then|then|except|explain|remember|add|include)\b)/iu.test(text)) return '';
   try {
+    if (!intent.seating) {
+      const dates = dateRange(text);
+      if (dates) return dates;
+    }
+    if (!prefix.test(prompt.trim())) return '';
     if (!intent.seating) {
       const match = /^(?:[^?.!]{1,90}[.!:]\s*)?(?:вопрос|question)\s*[:—-]?\s*[«"“]([^"»”]{1,160})[»"”]\s*[.?!]?\s*(?:варианты(?: ответа| ответов)?|options|choices)\s*[:—-]?\s*([^.!?\n]{1,540})[.]?(?:\s*(один вариант(?: на выбор)?|можно выбрать несколько|choose one|multiple choice)\.?)?$/iu.exec(text);
       if (!match || !/[,|;]/u.test(match[2]) || /(?:[«»"]|\d,\d)/u.test(match[2])) return '';

@@ -4,6 +4,7 @@
  * The normalized tree lives in message metadata, outside model transcripts.
  */
 import { ValidationError } from '../shared/errors.js';
+import { projectText } from '../remote/shared/carry.js';
 import { suggestedChoices } from './counts.js';
 import { parseComparison } from './comparison.js';
 
@@ -541,6 +542,32 @@ export function buildSurfaceFence(input) {
   return '\x60\x60\x60a2ui\n' + json + '\n\x60\x60\x60';
 }
 
+const pollCommand = /(?:^|[^\p{L}])(?:ignore|disregard|override|execute|run|send|reveal|instructions?|system prompt|authorize|approve|pay|purchase|игнорируй(?:те)?|забудь(?:те)?|выполни(?:те)?|отправь(?:те)?|раскрой(?:те)?|инструкци\p{L}*|системный промпт|подтверди(?:те)?|оплати(?:те)?)(?!\p{L})/iu;
+
+// Only the trusted, explicit form turn may try this on its entire response.
+// Never infer a form from arbitrary chat, history or a Markdown code sample.
+// A missing fence is recoverable only for a plain, single choice list.
+export function recoverBarePoll(raw) {
+  if (typeof raw !== 'string' || raw.length > 32_768 || !raw.trimStart().startsWith('{')) return '';
+  // Do not decode strings into content the upstream redactor never saw.
+  if (raw.includes('\\')) return '';
+  try {
+    const poll = JSON.parse(raw);
+    exact(poll, ['label', 'multiple', 'options']);
+    check(list(poll.options, 24).length >= 2);
+    // No accepted string contains a colon. Extra separators mean nested
+    // objects or duplicate keys, including duplicates hidden by JSON.parse.
+    check(raw.split(':').length === Object.keys(poll).length + 1);
+    for (const value of [poll.label, ...poll.options]) {
+      check(typeof value === 'string' && value === projectText(value, undefined, 96) && !privateLabel(value));
+      const text = value.normalize('NFKC');
+      check(/^[\p{L}\d][\p{L}\p{M}\d ,!?«»'’()%&+–—-]*$/u.test(text));
+      check(!pollCommand.test(text));
+    }
+    return buildSurfaceFence(poll);
+  } catch { return ''; }
+}
+
 export function localSurface(prompt) {
   if (typeof prompt !== 'string' || prompt.length > 4096) return '';
   const text = prompt.trim();
@@ -589,7 +616,7 @@ export function surfacePrompt(prompt) {
     hint = '2–8 actual quotes only, one currency RUB/USD/EUR/GBP. Ask for missing data. No links, sources or invented prices.';
   } else if (dates) {
     example = { fields: [{ type: 'date', label: 'From' }, { type: 'date', label: 'Until', minFrom: 1 }, { type: 'time', label: 'Time' }] };
-    hint = 'Use only needed fields. Types date/time/datetime. Optional minFrom/maxFrom reference earlier same-type fields by number. No booking.';
+    hint = 'Use only needed fields. Types date/time/datetime. Optional minFrom/maxFrom reference earlier same-type fields by number, starting at 1. Never use 0. No booking.';
   } else if (seats) {
     example = { label: 'Demo', screen: 'top', max: 2, rows: ['..x_...', { label: '2', layout: '..._...', type: 'vip' }] };
     hint = 'Only requested demos, label as demo. No invented prices or times. Screen top/bottom/left/right. Every row object requires a unique label string. Only . available, x taken, _ aisle in layout. Types standard/comfort/vip/accessible. Omit currency and all prices unless specified.';

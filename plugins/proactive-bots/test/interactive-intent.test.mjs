@@ -2,13 +2,55 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { interactiveRequest } from '../core/execution/context-budget.js';
 import { literalCard } from '../core/surfaces/intent.js';
-import { prepareSurfaceMessage } from '../core/surfaces/protocol.js';
+import { prepareSurfaceMessage, resolveSurfaceAction } from '../core/surfaces/protocol.js';
 import { suggestedChoices } from '../core/surfaces/counts.js';
 
 function local(prompt) {
   const match = interactiveRequest(prompt);
   return literalCard(prompt, match);
 }
+
+test('a complete request for a date range and one time uses a local inclusive range', () => {
+  for (const [request, label] of [
+    ['Покажи интерактивную форму для выбора дат поездки. Нужно три поля — день отъезда, дата возвращения и удобное время. Обратно не раньше отъезда.', 'Дата возвращения'],
+    ['Создай форму для выбора дат выезда и возвращения и удобного времени.', 'Дата возвращения'],
+    ['Покажи календарь с выбором диапазона дат и времени.', 'Дата окончания'],
+    ['Сделай интерактивную форму с 3 полями: дата начала, дата окончания и время.', 'Дата окончания'],
+    ['Create an interactive travel form with three fields: departure date, return date and preferred time. Return must be no earlier than departure.', 'Return date'],
+    ['Show an interactive form for departure and return dates and a time.', 'Return date'],
+    ['Please show me an interactive date range picker with a time field.', 'End date'],
+    ['Make an interactive form with start and end dates and preferred time. End date not before start date.', 'End date'],
+  ]) {
+    const text = local(request);
+    const card = prepareSurfaceMessage({ role: 'assistant', text }).metadata?.surface;
+    assert.ok(card, request);
+    assert.deepEqual(card.blocks.map(b => b.mode), ['date', 'date', 'time']);
+    assert.equal(card.blocks[1].label, label);
+    assert.equal(card.blocks[1].minFrom, 'q1');
+    const sameDay = { q1: '2028-02-29', q2: '2028-02-29', q3: '12:00' };
+    assert.deepEqual(resolveSurfaceAction(card, sameDay).answers, sameDay);
+    assert.throws(() => resolveSurfaceAction(card, { ...sameDay, q2: '2028-02-28' }));
+  }
+});
+
+test('leave other date constraints, instructions, samples and additional fields to the planner', () => {
+  const prompt = 'Покажи интерактивную форму для выбора дат поездки. День отъезда, дата возвращения и время.';
+  assert.equal(literalCard(prompt, null), '');
+  assert.equal(literalCard(prompt, interactiveRequest(prompt, [{}])), '');
+  for (const request of [
+    prompt + ' Минимум на неделю.', prompt + ' Только будни.', prompt + ' Не раньше 12:00.',
+    prompt + ' Обратно строго позже отъезда.', prompt + ' И номер поезда.', prompt + ' Отправь в чат.',
+    prompt.replace('дата возвращения', 'дата прибытия'), prompt.replace(' и время', ''),
+    'Покажи интерактивную форму с временем, датой начала и датой окончания.',
+    'Create an interactive form: start date, end date and time after 09:00.',
+    'Show an interactive date range picker with a preferred time and timezone.',
+    'Show an interactive form with start date, end date and time. The end must be later.',
+    'Show an interactive form with two fields: start date, end date and time.',
+    'Show an interactive form with a date range and time. Return JSON only.',
+    '~~~text\n' + prompt + '\n~~~',
+  ]) assert.equal(local(request), '', request);
+});
+
 function hall(prompt) {
   const text = local(prompt);
   const surface = prepareSurfaceMessage({ role: 'assistant', text }).metadata?.surface;
