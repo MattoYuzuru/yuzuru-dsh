@@ -895,7 +895,9 @@ export class CallSessionManager {
         ...(amendmentId ? { amendmentId } : {}),
         ...chunk, voiceEpoch: epoch, playbackSeq: ++session.playbackSeq,
         ...(measureOutput ? { measureOutput: true } : {}),
-        ...(session.visualTurn === turnId ? { visual:true } : {}),
+        // All TTS is live only. Only a continuous window requires an active
+        // capture lease on the client to play an incoming audio packet.
+        ...(session.visualTurn === turnId && !session.reviewedTurn ? { visual:true } : {}),
         ...(session.ttsRouter.localOnly ? { localOnly: true } : {}),
         ...(session.turnStartMs != null && session.activeTurnId === turnId && !session.audioStarted
           ? { ttfaMs: Math.max(0, this.clock().getTime() - session.turnStartMs) } : {}),
@@ -1373,10 +1375,12 @@ export class CallSessionManager {
       session.finalizedTurns.delete(session.finalizedTurns.values().next().value);
     }
     session.activeTurnId = finalTurnId;
-    session.visualTurn = null;
+    session.reviewedTurn = !!reviewedExcerpt;
+    session.visualTurn = reviewedExcerpt ? finalTurnId : null;
+    if (reviewedExcerpt) session.incompleteReply = true;
 
     this._emit('call.transcript.final', {
-      callId, ...(inputWindow ? { visual:true } : {}),
+      callId, ...(inputWindow || reviewedExcerpt ? { visual:true } : {}),
       turnId: finalTurnId,
       turnIndex: currentTurnIndex,
       text: transcript,
@@ -1439,8 +1443,10 @@ export class CallSessionManager {
     // Record a final immediately. Another turn or a chat handoff may arrive
     // while the optional read-only lookups are still in flight.
     const priorHistorySnapshot = [...session.conversationHistory];
-    session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
-    session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
+    if (!reviewedExcerpt) {
+      session.conversationHistory.push({ role: 'user', turnId: finalTurnId, content: transcript });
+      session.fullTranscript.push({ role: 'user', turnId: finalTurnId, text: transcript, ts: this.clock().toISOString() });
+    }
     const recentChat = optionalWithin(() => voiceChatContext(this, session), 85, []);
     const prewarmFinal = await optionalWithin(() => this.prewarmer.finalizeForTurn({
       callId,
@@ -1474,7 +1480,7 @@ export class CallSessionManager {
     const fastAc = new AbortController();
     session.activeFastController = fastAc;
     session.activeTurnSpokenText = '';
-    this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
+    if (!reviewedExcerpt) this.bargeInLedger.registerTurn({ callId, turnId: finalTurnId, fullText: '' });
     if (!session.held) this._setState(session, CALL_STATES.FAST_SPEAKING, { turnId: finalTurnId });
 
     const bargeInRecord = session.lastBargeIn;
@@ -1530,9 +1536,9 @@ export class CallSessionManager {
       onDelta: (delta, acc) => {
         if (!this._isCallActive(session) || fastAc.signal.aborted) return;
         session.activeTurnSpokenText = acc;
-        this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: acc });
+        if (!reviewedExcerpt) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: acc });
         this._emit('call.fast.delta', {
-          callId,
+          callId, ...(reviewedExcerpt ? { visual:true } : {}),
           turnId: finalTurnId,
           delta,
         });
@@ -1578,7 +1584,7 @@ export class CallSessionManager {
       fastAc.abort();
       if (session.activeFastController === fastAc) session.activeFastController = null;
       session.ttsRouter.discardTurn?.(callId, finalTurnId);
-      this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: '' });
+      if (!reviewedExcerpt) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: '' });
       session.browserReceipt = null;
       session.incompleteReply = true;
       this._finishPlayback(session, finalTurnId);
@@ -1588,7 +1594,7 @@ export class CallSessionManager {
     }
     if (fastResult.spokenText) {
       session.activeTurnSpokenText = fastResult.spokenText;
-      this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: fastResult.spokenText });
+      if (!reviewedExcerpt) this.bargeInLedger.updateFullText({ callId, turnId: finalTurnId, fullText: fastResult.spokenText });
     }
 
     // If user explicitly asked for Telegram / sessions / tools / self-repair and System 1 didn't emit spawn_deep, auto-escalate!
@@ -1654,12 +1660,16 @@ export class CallSessionManager {
     if (!fastResult.aborted && cleanSpoken && !session.bargeInCommittedTurns?.has(finalTurnId)) {
       const safeAnswer = this.redactor?.scrubString?.(cleanSpoken) ?? cleanSpoken;
       this._emit('call.fast.delta', {
-        callId, turnId: finalTurnId, fullText: safeAnswer, done: true,
+        callId, turnId: finalTurnId, fullText: safeAnswer, done: true, ...(reviewedExcerpt ? { visual:true } : {}),
         playbackPending: session.audioStarted && session.quietTurn !== finalTurnId && !ttsError && session.playbackDrained !== finalTurnId,
       });
-      session.incompleteReply = false;
-      session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
-      session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString() });
+      // The model can quote the entire excerpt. Treat both sides, including
+      // interrupted prefixes, like live visual answers, even after the picker closes.
+      if (!reviewedExcerpt) {
+        session.incompleteReply = false;
+        session.conversationHistory.push({ role: 'assistant', turnId: finalTurnId, content: safeAnswer });
+        session.fullTranscript.push({ role: 'assistant', turnId: finalTurnId, text: safeAnswer, ts: this.clock().toISOString() });
+      }
     }
     if (session.conversationHistory.length > 24) {
       session.conversationHistory.splice(0, session.conversationHistory.length - 24);
@@ -2258,7 +2268,8 @@ export class CallSessionManager {
         session.lastBotPlaybackEndedAtMs = this.clock().getTime();
         const deepKeptRunning = session.activeDeepControllers.size > 0;
         this._emit('call.barge_in_ack', { callId, turnId:targetTurnId, spokenText:'', unspokenText:'', deepKeptRunning, visual:true });
-        return { ok:true, action, deepKeptRunning };
+        return { ok:true, action, deepKeptRunning, ...(session.reviewedTurn
+          ? { record:{ callId, turnId:targetTurnId, spokenText:'', unspokenText:'', visual:true } } : {}) };
       }
       session.voiceSample?.interrupted();
       session.voiceReceiptSeq = null;

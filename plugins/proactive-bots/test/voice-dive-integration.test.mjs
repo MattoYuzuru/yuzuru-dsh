@@ -14,7 +14,7 @@ const prompt = 'Сводка по Вологде';
 const ignored = 'Таблица Гатчина';
 const answer = 'Проверяю исходные данные.';
 
-async function setup(t, { blockFirstAudio = false } = {}) {
+async function setup(t, { blockFirstAudio = false, windowAnswer = answer } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-voice-dive-'));
   const routes = new Map(), handles = [], spoken = [], fast = [], deep = [], speech = [];
   const streaming = Promise.withResolvers();
@@ -46,7 +46,7 @@ async function setup(t, { blockFirstAudio = false } = {}) {
       fast.push(input);
       const header = input.autoDeep ? { track: 'fast_only' }
         : { track: 'spawn_deep', deep_brief: 'Compare', lanes: ['compare'] };
-      return JSON.stringify(header) + '\n' + answer;
+      return JSON.stringify(header) + '\n' + (input.autoDeep ? answer : windowAnswer);
     },
     deepInvoker: async input => { deep.push(input); },
   });
@@ -161,6 +161,28 @@ test('barge-in during a reviewed window answer aborts audio and leaves the same 
   assert.ok(chunks.every(c => c.engineId === engineId && c.voice === voice && c.chunkIndex === 0));
   assert.equal(chunks[1].turnId, 'next');
 });
+
+for (const interrupt of [false, true]) {
+  test('a quoted window answer stays ephemeral during handoff, replay, notes and later turns, interrupt=' + interrupt, async t => {
+    const f = await setup(t, { blockFirstAudio:interrupt, windowAnswer:prompt + '.' });
+    const pending = (await f.share())();
+    if (interrupt) {
+      await f.streaming.promise;
+      const { record } = await f.control('barge_in', { spokenCharOffset:9 });
+      assert.doesNotMatch(JSON.stringify(record), /Сводка|Вологде/);
+    }
+    const shared = await pending;
+    if (!interrupt) await f.control('playback_ended', { turnId:shared.turnId });
+    assert.ok(f.spoken[0].text.includes('Вологде'));
+    assert.equal((await f.audio('note', { text:'Сохрани свой последний ответ в чат.' })).noteSaved, false);
+    await f.control('chat_handoff');
+    await f.control('resume_voice');
+    await f.audio('next');
+    const ended = await f.control('hangup');
+    const chat = await f.runtime.repository.listChatMessages(botId);
+    assert.doesNotMatch(JSON.stringify([f.fast.slice(1), f.runtime.eventBus.eventsSince(), chat, ended]), /Сводка|Вологде/);
+  });
+}
 
 test('window capture and audio coexist without sharing, pausing the Dot releases both', async t => {
   const f = await setup(t);
