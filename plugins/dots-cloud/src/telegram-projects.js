@@ -5,6 +5,7 @@ import { beforeAbort } from './http-utils.js'
 import { discussionText, intro, preview, progress, startAvailability, summary, unavailable } from './project-cards.js'
 import { parseAssignment, parseHandoff, messagesFor, quote, orderFor, preparePart, readFee, maxCalls } from './project-plan.js'
 import { projectCommand } from './remote-shared/carry.js'
+import { projectBoard } from './project-updates.js'
 
 const day = 86_400_000
 const windowMs = 10 * 60_000
@@ -21,7 +22,7 @@ function interrupted(p, reason) {
   else Object.assign(p, { status: 'interrupted', reason })
 }
 
-export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button, scrub }) {
+export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button, scrub, projectUpdates }) {
   const remote = config.telegramRemote
   const settings = remote.tasks.projects
   const owner = remote.ownerId
@@ -29,6 +30,8 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     remote.tasks.projects === settings && settings.enabled === true
   const canRead = () => settings.read === true && remote.web === true
   let data, draft, job, fault = false, closed = false
+  const board = projectBoard({ updates: projectUpdates, now: nowFn, save, allowed, render: card,
+    current: () => !closed && !fault && data?.active })
   function save() {
     if (closed || fault) return false
     try { storage.write(data, nowFn()); return true }
@@ -39,6 +42,8 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     }
   }
   function finish() {
+    board.retire(data.active?.board, data.expired ? 'Срок проекта истёк.'
+      : data.active?.status === 'result' ? 'Проект завершён.' : 'Проект остановлен.')
     data.active = null
     job?.controller.abort()
     save()
@@ -98,7 +103,18 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   function show(note, extra) {
     if (closed || fault) return intro(button, false, failed)
     if (data.active && !allowed(data.active)) return unavailable(data.active, button)
-    return data.active ? card(data.active, { note, ...extra }) : intro(button, canRead(), note || (data.expired ? elapsed : ''), quota().text)
+    const p = data.active
+    if (!p) return intro(button, canRead(), note || (data.expired ? elapsed : ''), quota().text)
+    const view = card(p, { note, ...extra })
+    if (!extra?.part && !note && ['queue', 'working', 'notice'].includes(p.status)) {
+      const rev = p.rev
+      view.observe = id => {
+        if (closed || fault || p !== data.active || p.rev !== rev) return
+        board.observe(p, id)
+        save()
+      }
+    }
+    return view
   }
   function nextCost(p) { return p.step === 'source' ? readFee : p.quote.perCall }
 
@@ -113,12 +129,15 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     const rev = p.rev
     return {
       ...show('', { publishing: true }),
-      receipt(ok) {
+      receipt(ok, messageId) {
         if (closed || fault || data.active !== p || p.rev !== rev || p.status !== 'arming') return
         const now = nowFn()
         p.window = Math.min(now + windowMs, p.until)
         p.next = now + 4000
-        if (ok) p.status = p.step ? 'queue' : 'notice'
+        if (ok) {
+          p.status = p.step ? 'queue' : 'notice'
+          board.observe(p, messageId)
+        }
         else Object.assign(p, { status: 'paused', reason: 'noReceipt' })
         save()
       },
@@ -218,10 +237,10 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   }
 
   async function run(p, current) {
-    const { controller, rev } = current
+    const { controller } = current
     const timeout = AbortSignal.timeout(Math.max(1, Math.min(70_000, p.until - nowFn(), p.window - nowFn())))
     const signal = AbortSignal.any([controller.signal, timeout, runner.atc.stopSignal].filter(Boolean))
-    const valid = () => !closed && !fault && p === data.active && p.rev === rev
+    const valid = () => !closed && !fault && p === data.active && p.rev === current.rev
     const authorize = () => {
       signal.throwIfAborted()
       if (!valid() || nowFn() >= p.until || nowFn() >= p.window || !allowed(p)) throw new Error('stopped')
@@ -230,6 +249,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       await beforeAbort(signal, () => probe(signal))
       authorize()
       if (!online()) return
+      if ((p.alert || p.status === 'notice') && projectUpdates && !projectUpdates.ready()) return
       if (p.alert) {
         // A provider error also needs to reach the owner. Commit the one
         // notification before transmission. The /project card stays usable
@@ -243,6 +263,9 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
         return
       }
       if (p.status === 'notice') {
+        // The running card and its late Stop clicks must not be able to
+        // discard a result once its separate delivery is underway.
+        current.rev = ++p.rev
         p.status = 'sending'
         if (!save()) return
         const notice = card({ ...p, status: p.target })
@@ -269,6 +292,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       if (!reading) p.calls++
       p.status = 'working'
       if (!save()) return
+      board.sync()
       const value = await beforeAbort(signal, async () => {
         authorize()
         // A foreground request may hold the shared LLM queue for a while.
@@ -320,21 +344,23 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
 
   async function tick() {
     clean()
-    if (closed || fault || job || !online()) return
+    if (closed || fault || !online()) return
     const p = data.active
-    if (!p || (!p.alert && !['queue', 'notice'].includes(p.status)) || p.next > nowFn()) return
+    if (!p) return
+    if (job || (!p.alert && !['queue', 'notice'].includes(p.status)) || p.next > nowFn()) return board.sync()
     if (p.window <= nowFn() || !allowed(p)) {
       if (p.alert) p.alert = false
       else Object.assign(p, { status: 'paused', reason: p.window <= nowFn() ? 'timeout' : 'access' })
       save()
-      return
+      return board.sync()
     }
+    if ((p.alert || p.status === 'notice') && projectUpdates && !projectUpdates.ready()) return
     job = { controller: new AbortController(), rev: p.rev }
-    try { await run(p, job) } finally { job = null }
+    try { await run(p, job) } finally { job = null; if (online()) board.sync() }
   }
-  const suspend = () => job?.controller.abort()
+  const suspend = () => { job?.controller.abort(); board.suspend() }
   return {
-    handle, tick, suspend,
+    handle, tick, suspend, beforeEdit: board.detach,
     failed: () => closed || fault,
     active: () => Boolean(data?.active),
     discussion(cmd, view, scrub) {

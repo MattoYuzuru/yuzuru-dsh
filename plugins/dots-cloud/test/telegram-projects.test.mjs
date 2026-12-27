@@ -471,6 +471,22 @@ test('Long replies keep each Telegram page intact. A review card cannot accept a
   assert.equal(control(page, 'Принять и завершить').preserve, true)
 })
 
+test('A running-card Stop cannot discard the result as its own fresh controls are in flight', async t => {
+  const f = await fixture(t)
+  const running = f.create()
+  for (let i = 0; i < 3; i++) await f.advance()
+  let late
+  f.stub.send = () => {
+    late = f.act(control(running, 'Остановить'))
+    return 17
+  }
+  await f.advance()
+  assert.match(late.text, /устарела/)
+  assert.match(f.act('project').text, /Жду приёмки/)
+  assert.match(f.act(control(f.sent[0], 'Принять и завершить')).text, /Проект принят/)
+  assert.equal(f.requests.length, 3)
+})
+
 test('One error notice per failed request. No silent repeat after a failed notice or restart', async t => {
   const f = await fixture(t)
   f.create()

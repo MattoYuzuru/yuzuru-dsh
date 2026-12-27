@@ -141,6 +141,14 @@ export class TelegramRemote {
           && this.now() - this.#lastPoll < 35_000,
         probe: signal => this.#menu({ signal }),
         button: this.#button.bind(this),
+        projectUpdates: {
+          ready: () => !this.#delivery.wait(),
+          edit: (id, card, signal) => {
+            if (!Number.isSafeInteger(id) || id < 1 || !this.#connected || this.#record.revoked) return;
+            const guard = AbortSignal.any([signal, this.#life.signal, AbortSignal.timeout(1800)]);
+            return this.#deliver(card.text, card.rows, id, guard, undefined, false, { mode: 'pulse', project: true });
+          },
+        },
         sendCard: (card, signal) => this.#deliver(card.text, card.rows, undefined,
           AbortSignal.any([signal, this.#life.signal]), undefined, true),
         // A scheduled notification always goes directly to this verified owner.
@@ -847,12 +855,15 @@ export class TelegramRemote {
         rows.push([this.#button('К переносу диалога', { action: 'carry' })]);
         return this.#deliver(card.text + '\n\nРежим переноса остаётся включён. Для выхода — /carry стоп.', rows, messageId);
       }
-      if (!card.receipt) return this.#deliver(card.text, card.rows, messageId);
-      let delivered = false;
+      if (!card.receipt) {
+        const target = await this.#deliver(card.text, card.rows, messageId);
+        card.observe?.(target);
+        return;
+      }
+      let target;
       try {
-        await this.#deliver(card.text, card.rows, messageId, this.#life.signal, undefined, true);
-        delivered = true;
-      } finally { card.receipt(delivered); }
+        target = await this.#deliver(card.text, card.rows, messageId, this.#life.signal, undefined, true);
+      } finally { card.receipt(Boolean(target), target); }
       return;
     }
     if (action === 'drop' && messageId) {
@@ -976,8 +987,15 @@ export class TelegramRemote {
   }
 
   async #deliver(text, rows, messageId, signal = this.#life.signal, replyTo, strict = false, options = {}) {
+    if (messageId && !options.project && this.tasks?.beforeEdit) await this.tasks.beforeEdit(messageId);
     const bindings = [];
     const inline_keyboard = rows.map(row => row.map(({ text, command, style, id }) => {
+      // Automatic edits must not invalidate an in-flight Pause, Stop or
+      // Refresh click just because the next project step has started.
+      if (options.project) for (const [key, entry] of this.#buttons) {
+        if (entry.messageId === messageId && entry.expires > this.now() &&
+            JSON.stringify(entry.command) === JSON.stringify(command)) { id = key; break; }
+      }
       bindings.push([id, command]);
       return { text, callback_data: id, style };
     }));
@@ -1000,24 +1018,36 @@ export class TelegramRemote {
       }, { signal, mode, messageId, check: options.check });
     }
     catch (error) {
+      if (options.project && (!rows.length || ['request', 'blocked'].includes(error?.code))) {
+        this.#forgetControls(messageId);
+        this.#saveStops();
+      }
       if (mode === 'message' && error.code === 'request' && messageId) return this.#deliver(text, rows, null, signal);
       throw Object.assign(error, { outgoing: true });
     }
     signal.throwIfAborted();
     const target = response?.message_id || messageId;
-    for (const [id, entry] of this.#buttons) {
-      if (entry.messageId === target || entry.expires < this.now()) this.#buttons.delete(id);
-    }
+    this.#forgetControls(target);
     for (const [id, command] of bindings) {
       this.#buttons.set(id, { command, messageId: target, expires: this.now() + 15 * 60_000 });
     }
     while (this.#buttons.size > 200) this.#buttons.delete(this.#buttons.keys().next().value);
+    this.#saveStops();
+    return target;
+  }
+
+  #forgetControls(target) {
+    for (const [id, entry] of this.#buttons) {
+      if (entry.messageId === target || entry.expires < this.now()) this.#buttons.delete(id);
+    }
+  }
+
+  #saveStops() {
     if (this.tasks && !this.#record.revoked && !this.#life.signal.aborted) {
       const stops = Object.fromEntries([...this.#buttons].map(([key, entry]) => [key, savedStop(this.tasks, key, entry, this.now())])
         .filter(([, entry]) => entry).slice(-64));
       if (JSON.stringify(this.#record.stops || {}) !== JSON.stringify(stops)) this.#save({ stops });
     }
-    return target;
   }
 
   async #answer(job, item) {

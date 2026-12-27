@@ -59,6 +59,10 @@ function steps(p) {
     return mark + '  ' + stages[key]
   })
 }
+const activity = {
+  source: 'Читаю страницу', draft: 'Готовлю черновик', review: 'Проверяю факты и расчёты',
+  final: 'Собираю итог', revise: 'Дорабатываю итог',
+}
 
 export function preview(p, button, starts) {
   const confirm = checkpoint => ({ action: 'project_confirm', id: p.id, checkpoint })
@@ -121,7 +125,7 @@ export function discussionText(p, page, scrub) {
   return carryText(pages(body)[page], scrub)
 }
 
-export function progress(p, button, { note, part, page = 0, publishing = false, starts } = {}) {
+export function progress(p, button, { note, part, page = 0, publishing = false, starts, seconds } = {}) {
   const ready = p.status === 'result' || p.status === 'question'
   const result = p.parts.revise ? 'revise' : 'final'
   const focus = part || (ready ? (p.status === 'result' ? result : 'review') : null)
@@ -158,6 +162,12 @@ export function progress(p, button, { note, part, page = 0, publishing = false, 
       }
     }
   } else {
+    if (p.step && ['arming', 'queue', 'working'].includes(p.status)) {
+      const order = orderFor(p)
+      const current = p.status === 'working' ? activity[p.step] : 'Далее · ' + stages[p.step]
+      lines.push('<b>Этап ' + (order.indexOf(p.step) + 1) + ' из ' + order.length + '</b> · ' + current +
+        (seconds ? ' · ' + seconds + ' с' : ''), '')
+    }
     lines.push(...steps(p))
     if (p.status === 'uncertain') lines.push('', p.deliveryDeferred
       ? 'Результат сохранён. После долгой паузы я не отправляю его автоматически. Откройте без нового запроса к модели.'
@@ -178,7 +188,7 @@ export function progress(p, button, { note, part, page = 0, publishing = false, 
   } else if (p.status === 'paused' || p.status === 'interrupted') {
     rows.push([open(p.status === 'paused' ? 'Продолжить' : 'Повторить этап', 'resume', {}, 'primary')])
   } else if (['arming', 'queue', 'working', 'notice'].includes(p.status)) {
-    if (publishing) lines.push('', 'Каждый этап может начаться с задержкой. Ход работы — кнопка «Обновить».')
+    if (!part) lines.push('', 'Обновляю карточку сам. Если связь задерживается, нажмите «Обновить».')
     if (p.checkpoint && !p.parts.review) lines.push('', 'Перед итогом дождусь вашего выбора.')
     rows.push([open('Обновить', 'refresh'), open('Пауза', 'pause')])
   }

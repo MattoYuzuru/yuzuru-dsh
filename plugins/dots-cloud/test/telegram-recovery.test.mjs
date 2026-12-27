@@ -65,6 +65,16 @@ async function fixture(t) {
       case '/sendMessage':
       case '/editMessageText': {
         const card = { ...body, message_id: body.message_id ?? ++message }
+        if (req.url === '/editMessageText' && /·  В работе/.test(card.text)) {
+          peer.edits = (peer.edits || 0) + 1
+          if (peer.deleted) { res.writeHead(400).end(JSON.stringify({ error_code: 400 })); return }
+          if (peer.limit) {
+            peer.limit = false
+            res.writeHead(429).end(JSON.stringify({ error_code: 429, parameters: { retry_after: 1 } }))
+            return
+          }
+          if (peer.holdEdit) { peer.stalled = 'edit'; return }
+        }
         records.push(card)
         if (peer.holdChat && card.text.includes('Ответ обычного чата.')) { peer.stalled = 'chat'; return }
         if (peer.holdResult && card.text.includes(result)) { peer.stalled = 'result'; return }
@@ -141,6 +151,115 @@ async function fixture(t) {
   await launch()
   return { launch, kill, next, click, push, advance, begin, records, requests, peer, menu: () => menu, state: () => call('state') }
 }
+
+test('Live steps edit the acknowledged plan across restart and retire before acceptance, keeping one separate result', timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  const board = () => f.records.filter(card => card.message_id === plan.message_id)
+  const key = card => card.reply_markup.inline_keyboard.flat().find(b => b.text === 'Пауза')?.callback_data
+  const start = f.records.length
+  assert.match(plan.text, /Этап 1 из 3/)
+  for (const [i, title] of ['Готовлю черновик', 'Проверяю факты и расчёты', 'Собираю итог'].entries()) {
+    if (i === 1) { await f.kill('SIGTERM'); await f.launch() }
+    await f.advance()
+    const visible = await waitFor(() => board().find(card => card.text.includes(title)), title)
+    assert.ok(visible.text.includes('Этап ' + (i + 1) + ' из 3'))
+    assert.equal(key(visible), key(plan))
+    assert.equal(f.requests.length, i + 1)
+    if (i) assert.ok(visible.reply_markup.inline_keyboard.flat().some(b => b.text === 'Черновик'))
+    if (i === 2) assert.ok(visible.reply_markup.inline_keyboard.flat().some(b => b.text === 'Рецензия'))
+  }
+  await f.advance()
+  await waitFor(() => board().at(-1).text.includes('Итог отправлен'), 'retired board')
+  assert.deepEqual(board().at(-1).reply_markup.inline_keyboard, [])
+  const delivered = f.records.slice(start).filter(card => card.message_id !== plan.message_id)
+  assert.equal(delivered.length, 1)
+  assert.ok(delivered[0].text.includes(result))
+  assert.equal(delivered[0].protect_content, true)
+  f.push(f.click(plan, 'Остановить'))
+  await f.next(f.click(delivered[0], 'Принять и завершить'), /Проект принят/)
+  assert.equal(f.requests.length, 3)
+})
+
+test('A slow stage updates elapsed seconds sparingly. A click on the original Pause still aborts it', timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  f.peer.blockModel = true
+  const pending = f.advance()
+  await waitFor(() => f.requests.length && f.peer.edits, 'working board')
+  await f.advance(6000)
+  assert.equal(f.peer.edits, 1)
+  await f.advance(7000)
+  const pulse = await waitFor(() => f.records.find(m => m.text.includes('13 с')), 'elapsed time on long stage')
+  assert.equal(pulse.message_id, plan.message_id)
+  assert.equal(f.peer.edits, 2)
+  const paused = await f.next(f.click(plan, 'Пауза'), /Нужен ручной повтор/)
+  await pending
+  await f.advance(20000)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.records.filter(m => m.message_id === plan.message_id).at(-1), paused)
+})
+
+test('Explicit refresh and draft reading retain focus until returning to the live board', timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  await f.advance()
+  const changed = await f.next(f.click(plan, 'Обновить'), /Этап 2 из 3/)
+  const draft = await f.next(f.click(changed, 'Черновик'), /Материалы черновика/)
+  await f.advance()
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.records.filter(c => c.message_id === plan.message_id).at(-1), draft)
+  await f.next(f.click(draft, 'К проекту'), /Этап 3 из 3/)
+  await f.advance()
+  const finalizing = await waitFor(() => f.records.find(c => c.text.includes('Собираю итог')), 'live again')
+  assert.equal(finalizing.message_id, plan.message_id)
+  await f.advance()
+  assert.equal(f.requests.length, 3)
+})
+
+test('A stalled edit neither delays the model nor overwrites manual Pause and task navigation', timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  f.peer.holdEdit = true
+  await f.advance()
+  await waitFor(() => f.peer.stalled === 'edit', 'held progress edit')
+  assert.equal(f.requests.length, 1)
+  const paused = await f.next(f.click(plan, 'Пауза'), /На паузе/)
+  assert.equal(paused.message_id, plan.message_id)
+  f.peer.holdEdit = false
+  await f.advance()
+  assert.equal(f.requests.length, 1)
+  const running = await f.next(f.click(paused, 'Продолжить'), /План принят/)
+  const tasks = await f.next(f.click(running, '‹ Задачи'), /Открыть проект|Напоминаний и наблюдений нет/)
+  await f.advance()
+  await f.advance()
+  await f.advance()
+  await waitFor(() => f.records.some(c => c.text.includes(result)), 'ordinary final notice')
+  assert.equal(f.records.filter(c => c.message_id === plan.message_id).at(-1), tasks)
+  assert.equal(f.requests.length, 3)
+})
+
+for (const mode of ['deleted', 'limit']) test('No new progress message or paid replay after ' + mode, timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  const start = f.records.length
+  f.peer[mode] = true
+  await f.advance()
+  await waitFor(() => f.peer.edits, 'first edit')
+  await f.advance()
+  await f.advance()
+  await f.advance()
+  if (mode === 'limit') {
+    await sleep(1100)
+    await f.advance()
+  }
+  await waitFor(() => f.records.some(c => c.text.includes(result)), 'final notice')
+  const sent = f.records.slice(start).filter(c => c.message_id !== plan.message_id)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /Жду приёмки/)
+  assert.equal(f.requests.length, 3)
+  if (mode === 'deleted') assert.equal(f.peer.edits, 1)
+})
 
 test('SIGKILL during model work, restart with the same SQLite WAL, delayed result, explicit owner-only discussion and TTL', timeout, async t => {
   const f = await fixture(t)
