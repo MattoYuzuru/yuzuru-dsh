@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-proactive-bots",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Dots — portable Proactive Agent Subsystem for DeepSeek Harness: Chief Meta-Bot companion, DendrEM memory with trust tiers, initiative governor, subscription-first model routing + CashGuard, encrypted Secret Vault, configurable integrations (LMS helper, browser automation, cloud bridge, MCP scope), swarm runtime, and voice calls.",
   "type": "module",

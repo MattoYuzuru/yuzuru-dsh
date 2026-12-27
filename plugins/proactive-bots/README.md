@@ -8,10 +8,14 @@ sealed website login, and optional live voice calls. Everything that is specific
 machine is configured by you — no VPN endpoints, local usernames, university portals, browser
 binaries, model aliases, or timezones are baked into the source.
 
-## Try Dots 0.4.0
+## Try Dots 0.4.1
 
 | Goal | First step |
 |---|---|
+| Try a private follow-up | Start a new question with `Without memory.` to omit past conversation, personal recall and profile notes from this turn. Your current message still goes to the selected model. |
+| Correct a saved fact | Try `Remember that my gym membership is Silver.` followed by `Correction: my gym membership is Gold.` [Local memory commands](docs/memory-saved-command.ru.md) handle these examples without calling a model. |
+| Ask for a reminder | Send `When we discuss the trip, remind me to check my passport.` Ask `What are my active reminders?` to review topic reminders. See scheduled tasks separately. |
+| Verify web results | Ask `Read https://www.iana.org/domains/reserved and cite the two RFCs in the first paragraph.` Open the source details under the reply. [Usage](docs/usage.ru.md) distinguishes measured tokens from uncertain costs. |
 | Create a specialist | Pick one of [ten presets](docs/presets-and-progress.ru.md), choose the reply language and format, and try the editable example. |
 | Choose with a click | Send `/poll Which format? \| Short \| Step by step` or `/seats`. [A2UI cards](docs/interactive-cards.md) include a review before submitting. The theater uses simulated inventory. |
 | Find a setting | Search Dots settings for “quiet hours”, “microphone” or “budget”. [Search](docs/settings-search.ru.md) takes you to the matching control. |
