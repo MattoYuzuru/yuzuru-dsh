@@ -391,6 +391,64 @@ test('legacy graph evidence cannot outrun its linked role and route restrictions
   assert.equal((await ask(q, { route: { provider: 'local' } })).markdown, '');
 });
 
+test('a topic-matched prior statement gets the complete correction, with its own source and budget', async t => {
+  const { ask, say } = setup(t);
+  const old = await say('My visitor badge is Amber.');
+  const latest = await say('New information. Correction: my visitor badge is 984. Can you help with the map?',
+    'Try using 901 for Amber.');
+  await say('My visitor badge for guests is 880.');
+  const query = 'What is my current Amber visitor badge?';
+  const b = await ask(query);
+  assert.deepEqual(b.evidenceIds, [latest.episodicId]);
+  assert.match(b.markdown, /Correction: my visitor badge is 984\./);
+  assert.doesNotMatch(b.markdown, /Amber|901|880|map/);
+  for (const maxTokens of [20, 70, 90, 120, 250]) {
+    const block = await ask(query, { maxTokens });
+    assert.ok(block.tokenEstimate <= maxTokens);
+    if (block.markdown) assert.match(block.markdown, /badge is 984\./);
+    assert.doesNotMatch(block.markdown, /Amber|901|880/);
+  }
+  const history = await ask('What did we discuss about the visitor badge?');
+  assert.ok(history.evidenceIds.includes(old.episodicId));
+  assert.match(history.markdown, /Amber/);
+  assert.match(history.markdown, /984/);
+});
+
+test('a withdrawal applies to the specific label and only within the trusted source boundary', async t => {
+  const { ask, say, bot } = setup(t);
+  await say('Мой пропуск Лира — 314.');
+  await say('Мой пропуск Лира стоит 880.');
+  await say('Мой пропуск Арка — 526.');
+  const q = 'Какой сейчас мой пропуск Лира?';
+  for (const [body, extra] of [
+    ['Мой пропуск Лира больше не действует?', {}],
+    ['Мой пропуск Лира отозван.', { trustedUserText: false }],
+    ['Мой пропуск Лира отозван.', { bot: { ...bot, id: 'foreign' } }],
+    ['Мой пропуск Лира отозван. Не сохраняй.', {}],
+    ['Мой пропуск Лира отозван.', { now: new Date('2029-01-01T10:00:00Z') }],
+    ['Мой пропуск Арка отозван.', {}],
+  ]) {
+    await say(body, '', extra);
+    assert.match((await ask(q)).markdown, /314/);
+  }
+  const withdrawn = await say('Мой пропуск Лира больше не действует.');
+  const current = await ask(q);
+  assert.equal(current.evidenceIds[0], withdrawn.episodicId);
+  assert.match(current.markdown, /больше не действует/);
+  assert.match(current.markdown, /стоит 880/);
+  assert.doesNotMatch(current.markdown, /314|526/);
+  assert.match((await ask('Какой был мой пропуск Лира?')).markdown, /314/);
+});
+
+test('the most recent unmarked return prevents a prior withdrawal from taking priority', async t => {
+  const { ask, say } = setup(t);
+  await say('My ticket code is 701.');
+  await say('My ticket code is no longer valid.');
+  const current = await say('My ticket code is 701.');
+  const block = await ask('What is my current ticket code?');
+  assert.equal(block.evidenceIds[0], current.episodicId);
+});
+
 test('only an explicit history request gets longer cross-topic excerpts and keeps the same sources', async t => {
   const { ask, say } = setup(t);
   for (const name of ['Вега', 'Лира']) {

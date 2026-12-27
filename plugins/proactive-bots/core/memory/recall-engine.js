@@ -12,7 +12,7 @@ import { estimateTokens } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
 import { isLocalFreeRoute, memoryRequester } from './route-policy.js';
-import { statedChange, selectRevisions, updateIntent } from './recall-updates.js';
+import { exactClaim, refreshClaim, statedChange, selectRevisions, updateIntent } from './recall-updates.js';
 
 const MAX_RECORDS = 8;
 const DAY_MS = 86_400_000;
@@ -353,6 +353,16 @@ function evidence(item, intent, summaryDay = null) {
     && item.trustTier === 'T0_USER_EXPLICIT' && source === 'user_chat';
   const userObservation = Boolean(!tainted && !pasted && (typed || stated));
   const change = userObservation && intent.updates ? statedChange(typed ? user : content) : null;
+  let claim;
+  if (intent.owner && userObservation && (intent.updates?.current || intent.updates?.present)) {
+    const assertion = exactClaim(typed ? user : content);
+    const author = typed ? item.botId : item.provenance?.botId;
+    if (author && assertion && ownerObservations(assertion.text) === assertion.text
+        && aboutOwner(normalize(assertion.text))
+        && words(assertion.slot.split('|')[0]).some(w => intent.topics.has(stem(w)))) {
+      claim = { ...assertion, typed: Boolean(typed), scope: JSON.stringify([author, item.compartment]) };
+    }
+  }
   let ownerTerms;
   if (userObservation && matches.length >= 2 && (intent.updates?.current || intent.updates?.present)) {
     const self = ownerObservations(observations(typed ? user : content))
@@ -360,7 +370,7 @@ function evidence(item, intent, summaryDay = null) {
     const asserted = new Set(words(self).map(stem));
     ownerTerms = matches.filter(term => asserted.has(term) && !/^(?:от|для|около|под|подо|возле|при|перед|позади)$/u.test(term));
   }
-  const precise = intent.window || (chat && intent.history) || change || ownerTerms?.length >= 2
+  const precise = intent.window || (chat && intent.history) || change || claim || ownerTerms?.length >= 2
     || (userObservation && intent.updates?.current);
   const observed = precise && !summaryDay ? at : at?.slice(0, 10);
   const provenance = [observed, label, source, item.trustTier, tainted && 'TAINTED', item.id]
@@ -387,10 +397,11 @@ function evidence(item, intent, summaryDay = null) {
     context ??= content;
   }
   const prefix = '[' + provenance + '] ' + (title ? clip(title, 82) + ': ' : '');
+  if (claim) claim.line = prefix + claim.text;
   return {
     layer, score, at, tainted, id: item.id, relation: item.relation, mixedQuestion, matches, titleOnly, pin,
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
-    change, userObservation, ownerTerms,
+    change, claim, userObservation, ownerTerms,
     requireOverlap: intent.history && !intent.speech && !intent.advice && !intent.historyDetail,
     key: (speaker && intent.history ? speaker + '|' : '') + normalize(value), line: prefix + value,
     expanded: context && context.length > value.length && context.length <= (intent.advice ? 1800 : 1220)
@@ -398,7 +409,7 @@ function evidence(item, intent, summaryDay = null) {
   };
 }
 
-function candidates(ingestor, requester, local, intent, now) {
+function candidates(ingestor, requester, local, intent, now, claims) {
   const { botId, allowedCompartments } = requester;
   const options = { promptOnly: true, isLocalRoute: local, allowedCompartments };
   const rows = new Map();
@@ -483,6 +494,7 @@ function candidates(ingestor, requester, local, intent, now) {
   // notes or episodes. Explicit history questions still show dated evidence.
   const current = ranked.filter(r => !r.tainted && intent.attributes.has(r.relation));
   const direct = !intent.history && !intent.topics.size && current.length;
+  if (!direct) claims.push(...ranked.filter(row => row.claim));
   return rankEvidence(direct ? current : ranked, intent);
 }
 
@@ -505,12 +517,13 @@ export async function buildRecallBlock(ingestor, {
   if (budget && requester.allowedCompartments.length && !shouldBypassMemory(queryText)) {
     // Cue selection, including its route and slice checks, is done by the ingestor.
     const rows = prospectiveRows(prospectiveCues, ingestor);
+    const claims = [];
     let intent;
     if (needsPersonalMemory(query) || GREETING.test(query)) {
       intent = analyze(query, now, bot?.initiative?.quietHours?.timezone ?? 'UTC',
         String(queryText).slice(0, 4096).trim());
       intent.narrow = budget <= 300;
-      rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now));
+      rows.push(...candidates(ingestor, requester, isLocalFreeRoute(route), intent, now, claims));
     }
     rows.push(...dreamHints(ingestor.sqliteStore, bot, route, query, now));
     for (const row of rows) {
@@ -520,6 +533,10 @@ export async function buildRecallBlock(ingestor, {
       if (estimateTokens(block) <= budget) used.push(row);
       if (used.length >= MAX_RECORDS) break;
     }
+    used = refreshClaim(used, claims, {
+      scrub: line => scrub(ingestor, line),
+      fits: next => estimateTokens(formatRecallBlock(next.map(r => r.line))) <= budget,
+    });
     used = selectRevisions(used, intent);
   }
 
