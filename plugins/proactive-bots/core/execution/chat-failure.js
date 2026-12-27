@@ -15,6 +15,7 @@ const messages = {
   search_unavailable: ['Не удалось выполнить веб-поиск. Проверьте подключение инструментов в Harness.', 'Live search is unavailable. Check your web tools in Harness.'],
   search_skipped: ['Модель не вызвала веб-поиск. Данные не проверены. Выберите модель с поддержкой инструментов.', 'The model skipped web search. The answer is unverified. Choose a tool-capable model.'],
   policy_denied: ['Запрос остановлен правилами доступа. Проверьте права бота.', 'Access rules stopped this request. Review this Dot’s permissions.'],
+  unexpected_tool_request: ['Модель вернула вызов инструмента вместо ответа. Dots не выполнил этот вызов.', 'The model returned a tool request instead of an answer. Dots did not run that request.'],
   incomplete_response: ['Ответ оборвался. Неполный текст не сохранён. Попробуйте сократить запрос.', 'The response was interrupted. Incomplete text was discarded. Try a shorter prompt.'],
   response_unavailable: ['Не удалось получить ответ. Проверьте подключение или выберите другую модель.', 'No response was received. Check your connection or switch models.'],
 };
@@ -27,6 +28,7 @@ function classify(error) {
   if (hint.startsWith('A photo is unavailable')) return 'missing_image';
   if (hint.startsWith('Selected model cannot see images')) return 'vision_required';
   if (hint === 'execution_provider_unavailable') return 'missing_model';
+  if (hint === 'unexpected_tool_request') return 'unexpected_tool_request';
   if (error?.code === 'proactive_bots/policy_denied' && error.details?.reason === 'context_limit') return 'context_limit';
   if (error?.code === 'proactive_bots/policy_denied') return 'policy_denied';
   if (error?.code === 'proactive_bots/budget_exceeded') return 'budget';

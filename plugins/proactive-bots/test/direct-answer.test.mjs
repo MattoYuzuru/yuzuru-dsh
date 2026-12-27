@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createProactiveBotsRuntime } from '../index.js';
+import { estimateStepUsd } from '../core/execution/model-router.js';
+import { CashGuard } from '../core/execution/cash-guard.js';
+import { CallSessionManager, DualBrainOrchestrator } from '../core/voice-call/index.js';
+
+const route = { provider: 'deepseek-official', model: 'deepseek-flash', billingTier: 'cash_api' };
+const policy = { billingPolicy: 'unrestricted', pinnedRoute: route };
+const usage = { inputTokens: 484, outputTokens: 81 };
+const billed = estimateStepUsd(route, usage.inputTokens, usage.outputTokens);
+const frame = [
+  '<｜｜DSML｜｜ calls>',
+  '<｜｜DSML｜｜ invoke name="bot_sessions_query">',
+  '<｜｜DSML｜｜ parameter name="query" string="true">test-marker</｜｜DSML｜｜ parameter>',
+  '</｜｜DSML｜｜ invoke>',
+  '</｜｜DSML｜｜ calls>',
+].join('\n');
+const v4 = frame.replaceAll('｜｜DSML｜｜ ', '｜DSML｜').replaceAll('calls>', 'tool_calls>');
+const v32 = v4.replaceAll('tool_calls>', 'function_calls>');
+const ctxFor = fixture => ({ llm: {
+  listProviders: () => [route.provider],
+  listModels: () => [{ id: route.model }],
+  prepareCall: config => ({ config, async *stream(body) {
+    fixture.calls.push(body);
+    for (const text of fixture.chunks) yield { type: 'text-delta', text };
+    yield { type: 'usage', usage };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  } }),
+} });
+
+async function setup(t, chunks) {
+  const events = [], ingested = [], fixture = { calls: [], chunks };
+  const runtime = await createProactiveBotsRuntime(ctxFor(fixture), {}, {
+    dbPath: ':memory:', env: {}, forensicJsonlPath: null, fetchImpl: async () => { throw Error('offline'); },
+  });
+  t.after(() => runtime.dispose());
+  runtime.eventBus.subscribe(e => events.push(e));
+  runtime.memoryIngestor.ingestTurn = async args => ingested.push(args.assistantText);
+  const bot = await runtime.repository.getBot('bot_prime');
+  bot.modelRouting = { ...bot.modelRouting, ...policy };
+  const ask = (promptOverride, twoBeat = false) => runtime.botRunner.executeTick({
+    bot: { ...bot, chatConfig: { twoBeat } }, triggerKind: 'user_chat', directUserRequest: true,
+    trustedUserText: true, promptOverride,
+  });
+  return { runtime, bot, ask, events, ingested, fixture };
+}
+
+for (const [role, prompt, raw, expected] of [
+  ['worker', 'Напиши короткий ответ', frame, /инструмент/],
+  ['reflex', 'Hi', '{"mode":"direct"}' + v4, /tool/],
+  ['historyAnswer', 'Поищи в нашей переписке. Где мой зонт?', 'Проверяю.\n' + v32, /инструмент/],
+]) test(role + ' rejects a split text tool request once, retaining usage and no partial answer', async t => {
+  const { runtime, bot, ask, events, ingested, fixture } = await setup(t, [...raw]);
+  const outcome = await ask(prompt, role === 'reflex');
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(outcome.run.status, 'failed');
+  assert.equal(outcome.error, 'unexpected_tool_request');
+  assert.equal(outcome.envelope, null);
+  assert.equal(outcome.chatMessage.metadata.error, true);
+  assert.match(outcome.chatMessage.text, expected);
+  assert.equal(outcome.run.metrics.totalTokensIn, usage.inputTokens);
+  assert.equal(outcome.run.metrics.totalTokensOut, usage.outputTokens);
+  assert.ok(billed > 0);
+  assert.equal(outcome.run.metrics.totalUsd, billed);
+  assert.equal(runtime.cashGuard.getDailyCashUsd(), billed);
+  assert.equal(runtime.cashGuard._reservations.size, 0);
+  const row = runtime.features.performance.snapshot().byRole.find(r => r.role === role);
+  assert.equal(row.failed, 1);
+  assert.equal(row.output, usage.outputTokens);
+  assert.deepEqual(ingested, []);
+  const messages = await runtime.repository.listChatMessages(bot.id);
+  assert.doesNotMatch(JSON.stringify({ outcome, events, messages }), /DSML|bot_sessions_query|test-marker|Проверяю\./);
+});
+
+test('long text, documented protocol samples and requested JSON data remain literal', async t => {
+  const { ask, fixture } = await setup(t, []);
+  const tick = String.fromCharCode(96);
+  for (const [prompt, text] of [
+    ['Explain', 'Text\n'.repeat(700) + 'Final paragraph: DSML, tool_calls, <invoke name="ok">, <calls>.'],
+    ['Explain', 'Example\n' + tick.repeat(3) + 'xml\n' + frame + '\n' + tick.repeat(3) + '\nEnd.'],
+    ['Explain', 'Syntax ' + tick + '<｜DSML｜invoke name="demo">' + tick + ' is shown here.'],
+    ['Explain', v32.split('\n').map(line => '> ' + line).join('\n')],
+    ['Return only JSON', JSON.stringify({ mode: 'direct', example: v4 })],
+  ]) {
+    fixture.chunks = [text];
+    const outcome = await ask(prompt);
+    assert.equal(outcome.run.status, 'completed');
+    assert.equal(outcome.chatMessage.text, text);
+  }
+});
+
+function voice(chunks) {
+  const fixture = { calls: [], chunks };
+  const ctx = ctxFor(fixture);
+  const cashGuard = new CashGuard();
+  const modelRouter = { cashGuard, resolveRoute: () => ({ action: 'selected', selected: route }) };
+  const orchestrator = new DualBrainOrchestrator({ ctx, modelRouter });
+  return { fixture, ctx, cashGuard, modelRouter, orchestrator };
+}
+
+for (const role of ['fast', 'deep']) test('voice ' + role + ' blocks split frames before captions or speech, charges once', async () => {
+  const prefix = role === 'fast' ? '{"track":"fast_only"}\n' : '';
+  const { fixture, cashGuard, orchestrator } = voice([prefix, ...frame]);
+  const exposed = [];
+  const opts = { policy, turnId: 'offline', transcript: 'Hi',
+    onDelta: delta => exposed.push(delta), onClause: clause => exposed.push(clause.text) };
+  await assert.rejects(role === 'fast' ? orchestrator.runFastTurn(opts) : orchestrator.runDeepTrack(opts),
+    { code: 'unexpected_tool_request' });
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(cashGuard.getDailyCashUsd(), billed);
+  assert.deepEqual(exposed, []);
+});
+
+test('call summary falls back to actual dialogue without replaying the model', async () => {
+  const deps = voice([frame]);
+  const manager = new CallSessionManager(deps);
+  const summary = await manager._summarizeCall({
+    botId: 'bot_prime', bot: { id: 'bot_prime', modelRouting: policy }, language: 'en',
+    routingPolicy: policy, fastBrain: route, fullTranscript: [{ role: 'user', text: 'Umbrella' }],
+  });
+  assert.equal(deps.fixture.calls.length, 1);
+  assert.equal(summary, 'Umbrella');
+  assert.equal(deps.cashGuard.getDailyCashUsd(), billed);
+});

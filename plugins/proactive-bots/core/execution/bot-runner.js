@@ -8,6 +8,7 @@ import { historyQuestion, historySystem, datedHistoryLine } from './history-answ
 import { declinesParallel, explicitParallelPlan } from './parallel-plan.js';
 import { chatIntent, isWebRead, requiresLiveSearch } from './chat-intent.js';
 import { TASK_CONTRACT, wantsRawJson, checkedJson } from './task-contract.js';
+import { hasToolFrame } from './tool-frame.js';
 import { ChatProgress, answerTaskStatus, isTaskStatus, isConversationTurn } from './chat-progress.js';
 import { canReuseChatMessage, chatExtras, withChatReply, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import { assembleContext, contextLimit, contextOverflow, estimatedText, interactiveRequest, responseLimit } from './context-budget.js';
@@ -814,6 +815,21 @@ function interrupted(result) {
     REJECTED_STOPS.has(String(tag?.kind ?? tag ?? '').toLowerCase().replace(/[- ]/g, '_')));
 }
 
+// Keep a billable failure receipt, never the text or the alleged tool arguments.
+// The caller owns the spend reservation and must not retry this as an empty reply.
+class RejectedToolFrame {
+  constructor(route, text, tokensIn, tokensOut, costUsd, toolCallCount = 0) {
+    this.status = 'failed';
+    this.ok = false;
+    this.error = 'unexpected_tool_request';
+    this.text = '';
+    this.tokensIn = tokensIn;
+    this.tokensOut = tokensOut || estimatedText(text);
+    this.costUsd = costUsd || estimateStepUsd(route, tokensIn, this.tokensOut);
+    this.toolCallCount = toolCallCount;
+  }
+}
+
 export class BotRunner {
   /**
    * @param {object} deps
@@ -916,6 +932,10 @@ export class BotRunner {
     let ok = false;
     try {
       const result = await this._collectDirect({ ...options, clock, usage });
+      if (hasToolFrame(result?.text, { allowJson: options.allowJson })) {
+        return new RejectedToolFrame(options.route, result.text,
+          result.tokensIn || estimatedText(options.system) + estimatedText(options.userText), result.tokensOut);
+      }
       ok = Boolean(result?.text);
       return result;
     } finally {
@@ -923,7 +943,7 @@ export class BotRunner {
     }
   }
 
-  async _collectDirect({ route, purpose, noTools = false, system, userText, maxTokens = 1024, extraContentBlocks = [],
+  async _collectDirect({ route, purpose, noTools = false, allowJson, system, userText, maxTokens = 1024, extraContentBlocks = [],
     signal, clock, usage, beforeStream, onDispatch }) {
     maxTokens = responseLimit(this.modelRouter?.findModel?.(route.provider, route.model), maxTokens);
     // Both the host's initial controls and its returned configuration may
@@ -989,7 +1009,10 @@ export class BotRunner {
       signal,
     })) {
       signal?.throwIfAborted?.();
-      if (interrupted(chunk)) throw new Error('LLM stream failed');
+      if (interrupted(chunk)) {
+        if (hasToolFrame(text, { allowJson })) break;
+        throw new Error('LLM stream failed');
+      }
       if (isolated && /^tool[-_]/i.test(String(chunk?.type))) {
         throw new PolicyDeniedError(carry ? 'transfer_tool_not_allowed' : 'isolated_tool_not_allowed');
       }
@@ -1028,6 +1051,7 @@ export class BotRunner {
           maxTokens: 512,
           signal,
         });
+        if (res instanceof RejectedToolFrame) return res;
         const text = res?.text ?? '';
         const parsed = tryParseJsonObject(text);
         if (parsed) return parsed;
@@ -1178,11 +1202,18 @@ export class BotRunner {
         : this._streamDirectLlm({ route: fastRoute, purpose: 'reflex', clipped, system, userText: userMessage, maxTokens, signal });
       const res = await awaitWithSignal(invocation, signal);
       signal?.throwIfAborted();
+      if (res instanceof RejectedToolFrame) {
+        usedCostUsd = res.costUsd;
+        return res;
+      }
       if (interrupted(res)) return null;
       rawOutput = typeof res === 'string' ? res : String(res?.text ?? '');
       usedTokensIn = Number(res?.tokensIn) || estimatedInput;
       usedTokensOut = Number(res?.tokensOut) || estimatedText(rawOutput);
       usedCostUsd = Number(res?.costUsd) || estimateStepUsd(fastRoute, usedTokensIn, usedTokensOut);
+      if (hasToolFrame(rawOutput)) {
+        return new RejectedToolFrame(fastRoute, rawOutput, usedTokensIn, usedTokensOut, usedCostUsd);
+      }
     } finally {
       settleCashGuard(this.cashGuard, {
         reservationId: resv.reservationId, provider: fastRoute.provider, botId: bot.id,
@@ -1519,6 +1550,10 @@ export class BotRunner {
       });
       signal?.throwIfAborted();
       if (interrupted(res)) throw new Error('Worker returned an incomplete response');
+      const body = res?.bodyMarkdown ?? res?.text ?? res?.summary;
+      if (hasToolFrame(body, { allowJson: rawJson }) || hasToolFrame(res?.summary, { allowJson: rawJson })) {
+        return new RejectedToolFrame(route, body, res.tokensIn || packed.input, res.tokensOut, res.costUsd, toolCallCount);
+      }
       return { ...res, webRequested, tainted: Boolean(res?.tainted || runtimeTainted), toolCallCount: res?.toolCallCount ?? toolCallCount };
     }
 
@@ -1710,14 +1745,17 @@ export class BotRunner {
           }
           const rawText = extractTextFromContentBlocks(result?.output)
             || String(result?.text ?? result?.summary ?? '').trim();
+          usage = result?.usage;
+          const { input: tokensIn, output: tokensOut } = readUsage(usage);
+          if (hasToolFrame(rawText, { allowJson: rawJson })) {
+            return new RejectedToolFrame(route, rawText, tokensIn || packed.input, tokensOut, usage?.costUsd, toolCallCount);
+          }
           // The assignment parser validates the exact payload after usage settlement.
           const text = assignmentStep ? rawText : rawJson ? checkedJson(rawText) : stripLeakedControlJson(rawText);
           if (!text) {
             throw new Error('Subagent returned empty output');
           }
-          usage = result?.usage;
           accepted = true;
-          const { input: tokensIn, output: tokensOut } = readUsage(usage);
           const costUsd = result?.usage?.costUsd ?? estimateStepUsd(route, tokensIn, tokensOut);
           return {
             summary: text.slice(0, 280),
@@ -1785,9 +1823,11 @@ export class BotRunner {
           // This fallback is text-only. Do not inherit host tools or workspace
           // defaults here. Tool-capable workers above retain their read scope.
           noTools: noTools || assignmentStep,
+          allowJson: rawJson,
           extraContentBlocks,
           signal,
         });
+        if (llmRes instanceof RejectedToolFrame) return llmRes;
         if (llmRes?.text) {
           const cleanLlmText = assignmentStep ? llmRes.text : rawJson ? checkedJson(llmRes.text) : stripLeakedControlJson(llmRes.text);
           if (!cleanLlmText) throw new Error('Empty LLM result');
@@ -2043,7 +2083,16 @@ export class BotRunner {
       }
       return result;
     };
-    let activeReservation = null, assignmentUsage = null;
+    let activeReservation = null, failureUsage = null;
+    const failToolFrame = (receipt, previous) => {
+      failureUsage = {
+        totalTokensIn: receipt.tokensIn + (previous?.tokensIn ?? 0),
+        totalTokensOut: receipt.tokensOut + (previous?.tokensOut ?? 0),
+        totalUsd: receipt.costUsd + (previous?.costUsd ?? 0),
+        toolCallCount: receipt.toolCallCount, durationMs: Date.now() - startMs,
+      };
+      throw new Error(receipt.error);
+    };
     try {
       runController.signal.throwIfAborted();
       const effectiveSettings = await this.repository?.getSettings?.();
@@ -2179,11 +2228,12 @@ export class BotRunner {
               settleCashGuard(this.cashGuard, {
                 reservationId: triageResv.reservationId,
                 provider: triageRoute.provider,
-                usd: estimateStepUsd(triageRoute, tIn, tOut),
+                usd: triageSignal instanceof RejectedToolFrame ? triageSignal.costUsd : estimateStepUsd(triageRoute, tIn, tOut),
                 botId: bot.id,
                 now,
               });
               triageSettled = true;
+              if (triageSignal instanceof RejectedToolFrame) failToolFrame(triageSignal);
             } catch (err) {
               if (!triageSettled) {
                 settleCashGuard(this.cashGuard, { reservationId: triageResv.reservationId, provider: triageRoute.provider, botId: bot.id, releaseOnly: true, now });
@@ -2362,6 +2412,7 @@ export class BotRunner {
         }), fastSignal).catch(() => null);
         reflexTimedOut = deadline.aborted;
         runController.signal.throwIfAborted();
+        if (beat1 instanceof RejectedToolFrame) failToolFrame(beat1);
 
         if ((beat1?.tokensIn ?? 0) + (beat1?.tokensOut ?? 0) > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)
           || (beat1?.costUsd ?? 0) > (bot.governance?.budgets?.maxUsdPerRun ?? Infinity)) {
@@ -2724,6 +2775,12 @@ export class BotRunner {
         });
       }
 
+      if (execResult instanceof RejectedToolFrame) {
+        settleCashGuard(this.cashGuard, { reservationId: preStep.reservationId, provider: executionRoute.provider,
+          usd: execResult.costUsd, botId: bot.id, now });
+        activeReservation = null;
+        failToolFrame(execResult, beat1);
+      }
       if (!execResult || execResult.isError || execResult.ok === false || execResult.error
         || execResult.success === false || execResult.aborted || execResult.cancelled || execResult.timedOut
         || (execResult.status && !['ok', 'completed', 'success'].includes(execResult.status))) {
@@ -2757,7 +2814,7 @@ export class BotRunner {
         now,
       });
       activeReservation = null;
-      if (assignmentStep) assignmentUsage = {
+      if (assignmentStep) failureUsage = {
         totalTokensIn: execResult.tokensIn ?? 0, totalTokensOut: execResult.tokensOut ?? 0,
         totalUsd: finalCostUsd, toolCallCount: execResult.toolCallCount ?? 0, durationMs: Date.now() - startMs,
       };
@@ -2977,7 +3034,7 @@ export class BotRunner {
         status,
         summary: localOnly && status === 'failed' ? windowUnavailable(promptOverride) : failure.text,
         error: safeErr,
-        ...(assignmentUsage && { metrics: assignmentUsage }),
+        ...(failureUsage && { metrics: failureUsage }),
         startedAt: now.toISOString(),
         finishedAt: this.clock().toISOString(),
       }, { now }));

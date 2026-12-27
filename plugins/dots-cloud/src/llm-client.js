@@ -11,6 +11,7 @@
 import { beforeAbort, readResponseJsonBounded, readResponseTextBounded } from './http-utils.js'
 import { deepSeekOptions, isDeepSeekSpeech, isOfficial, speech } from './deepseek-remote.js'
 import { lookup, validateWeb } from './deepseek-web.js'
+import { hasToolFrame } from './tool-frame.js'
 
 export const DEFAULT_LLM_ROUTES = Object.freeze([
   {
@@ -435,7 +436,7 @@ export class CloudLlmClient {
       signal.throwIfAborted()
       authorize()
       if (timeout.aborted) throw remoteFailure('timeout')
-      if (result.incomplete) throw remoteFailure('incomplete')
+      if (result.incomplete || (!audio && hasToolFrame(result.text, { allowJson: true }))) throw remoteFailure('incomplete')
       if (typeof result.text !== 'string' || !result.text.trim()) {
         throw remoteFailure(audio ? 'transcription' : 'unavailable')
       }
@@ -483,6 +484,7 @@ export class CloudLlmClient {
       }
       const apiKey = this._resolveRouteKey(route)
       if (!apiKey) continue
+      let unexpectedTool = false
       try {
         const baseUrl = this._validateRouteEndpoint(route)
         const safeMessages = this._redactMessages(messages)
@@ -490,6 +492,7 @@ export class CloudLlmClient {
           ? await this._callGemini({ ...route, baseUrl }, apiKey, safeMessages, { temperature, maxTokens })
           : await this._callOpenAiCompatible({ ...route, baseUrl }, apiKey, safeMessages, { temperature, maxTokens })
 
+        unexpectedTool = hasToolFrame(res.text, { allowJson: true })
         if (route.tier === 'cash') {
           this._rolloverCashBudget()
           if (!res.usagePresent) {
@@ -506,6 +509,15 @@ export class CloudLlmClient {
           if (this.persistSpent) this.persistSpent(this.spentCashDay, this.spentCashTodayUsd)
         }
 
+        // A text-only request has already run. Settle its usage above, then
+        // fail the mission without trying another (possibly paid) route.
+        if (unexpectedTool) {
+          const ru = /[А-Яа-яЁё]/u.test(messages?.at(-1)?.content)
+          const err = new Error(ru ? 'Модель вернула вызов инструмента вместо ответа. Dots не выполнил этот вызов.'
+            : 'The model returned a tool request instead of an answer. Dots did not run that request.')
+          err.code = 'LLM_UNEXPECTED_TOOL_REQUEST'
+          throw err
+        }
         return {
           routeId: route.id,
           tier: route.tier,
@@ -516,11 +528,13 @@ export class CloudLlmClient {
           costUsd,
         }
       } catch (err) {
+        if (unexpectedTool && err.code === 'LLM_UNEXPECTED_TOOL_REQUEST') throw err
         // Any paid-route error (HTTP 5xx, timeout/abort, malformed 2xx body, stream/parse error)
         // may have consumed unknown usage; fail closed and stop further cash candidates.
         if (route.tier === 'cash') cashUsageAborted = true
         const safeErr = this.vault?.redactor ? this.vault.redactor.redactError(err) : err
         errors.push(`${route.id}: ${safeErr.message}`)
+        if (unexpectedTool) break
       }
     }
 

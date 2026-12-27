@@ -1,5 +1,7 @@
 import { voiceReferenceBlock, voiceTranscriptReference } from './call-continuity.js';
 import { voiceTask } from '../execution/task-contract.js';
+import { hasToolFrame } from '../execution/tool-frame.js';
+import { readUsage } from '../features/performance.js';
 /**
  * Dual-Brain Voice Call Orchestrator (`dual-brain-orchestrator.js`).
  *
@@ -31,6 +33,12 @@ import {
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { ProsodicClauseChunker, stripNonSpokenContent, truncateAtSentenceBoundary } from './clause-chunker.js';
 import { buildBotSelfAwarenessPrompt } from '../prime/self-runtime.js';
+
+function checkVoiceAnswer(text) {
+  if (hasToolFrame(text)) {
+    throw Object.assign(new Error('Invalid voice reply'), { code: 'unexpected_tool_request' });
+  }
+}
 
 const EXPLICIT_CANCEL_RE = /^(?:(?:эй|слушай|пожалуйста|давай|ок|окей)[,\s]+)?(?:стоп|отмена|отмени|не\s+надо|останови|хватит|прерви|cancel|abort|stop(?:\s+deep|\s+research|\s+analysis)?|never\s*mind)(?:[\s.,!?]+(?:глубок\p{L}*|разбор\p{L}*|поиск\p{L}*|анализ\p{L}*|это|всё|все)){0,2}[.!?]*$/iu;
 
@@ -584,7 +592,7 @@ export class DualBrainOrchestrator {
     });
   }
 
-  async *_streamFromDshLlm({ route, system, messages, maxTokens = 1024, signal }) {
+  async *_streamFromDshLlm({ route, system, messages, maxTokens = 1024, signal, usage }) {
     signal?.throwIfAborted?.();
     const llm = getOptionalService(this.ctx, 'llm');
     if (!llm || typeof llm.prepareCall !== 'function') return false;
@@ -670,6 +678,11 @@ export class DualBrainOrchestrator {
             err.streamFailure = true;
             throw err;
           }
+        }
+        if (usage && chunk?.type === 'usage' && chunk.usage) {
+          const counts = readUsage(chunk.usage);
+          usage.input = (usage.input || 0) + counts.input;
+          usage.output = (usage.output || 0) + counts.output;
         }
         if (chunk?.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text) {
           yield chunk.text;
@@ -821,7 +834,7 @@ export class DualBrainOrchestrator {
       }
     };
 
-    const consumeDelta = async (chunk) => {
+    const parseDelta = async (chunk) => {
       signal?.throwIfAborted?.();
       const parsed = headerParser.push(chunk);
       if (parsed.controlReady && !controlEmitted) {
@@ -834,6 +847,19 @@ export class DualBrainOrchestrator {
       if (parsed.textDelta) {
         await handleVisibleDelta(parsed.textDelta);
       }
+    };
+
+    // A delimiter may arrive one character at a time. Stream ordinary words
+    // immediately, but hold a possible frame from '<' through end of stream.
+    // Continue draining usage before deciding whether to discard the reply.
+    let held = '';
+    const consumeDelta = async chunk => {
+      signal?.throwIfAborted?.();
+      if (held.length > 1) { held += chunk; return; }
+      const tail = held + chunk;
+      const index = tail.search(/<(?=[｜|]|$)/);
+      held = index < 0 ? '' : tail.slice(index);
+      if (index !== 0) await parseDelta(index < 0 ? tail : tail.slice(0, index));
     };
 
     try {
@@ -975,15 +1001,16 @@ export class DualBrainOrchestrator {
             }
             let fastSettled = false;
             try {
-              for await (const delta of this._streamFromDshLlm({ route: cand, system: systemPrompt, messages, signal })) {
+              const usage = {};
+              for await (const delta of this._streamFromDshLlm({ route: cand, system: systemPrompt, messages, signal, usage })) {
                 if (!streamedAny) {
                   rawSpokenStreamState.actualRoute = { ...cand };
                 }
                 streamedAny = true;
                 await consumeDelta(delta);
               }
-              const fIn = estimatedInput;
-              const fOut = estimateTokensFromText(rawSpokenStream);
+              const fIn = usage.input || estimatedInput;
+              const fOut = usage.output || estimateTokensFromText(rawSpokenStream + held);
               const fUsd = streamedAny ? estimateStepUsd(cand, fIn, fOut) : 0;
               settleCashGuard(this.cashGuard, {
                 reservationId: resv.reservationId,
@@ -1041,6 +1068,10 @@ export class DualBrainOrchestrator {
         }
       }
 
+      if (held) {
+        checkVoiceAnswer(rawSpokenStream + held);
+        await parseDelta(held);
+      }
       const tail = headerParser.flush();
       if (tail.controlReady && !controlEmitted) {
         controlEmitted = true;
@@ -1381,17 +1412,18 @@ export class DualBrainOrchestrator {
               let deepLlmSettled = false;
               let candAcc = '';
               try {
+                const usage = {};
                 for await (const delta of this._streamFromDshLlm({
                   route: cand,
                   system,
                   messages: [{ role: 'user', content: user }],
                   maxTokens: 2048,
-                  signal,
+                  signal, usage,
                 })) {
                   candAcc += delta;
                 }
-                const dIn = estimateTokensFromText(system + '\n' + user);
-                const dOut = estimateTokensFromText(candAcc);
+                const dIn = usage.input || estimateTokensFromText(system + '\n' + user);
+                const dOut = usage.output || estimateTokensFromText(candAcc);
                 const dUsd = candAcc ? estimateStepUsd(cand, dIn, dOut) : 0;
                 settleCashGuard(this.cashGuard, {
                   reservationId: deepResv.reservationId,
@@ -1401,6 +1433,7 @@ export class DualBrainOrchestrator {
                   releaseOnly: !candAcc,
                 });
                 deepLlmSettled = true;
+                checkVoiceAnswer(candAcc);
                 if (candAcc.trim()) {
                   acc = candAcc;
                   route = cand;
