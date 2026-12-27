@@ -12567,8 +12567,11 @@ window.__ModuleLoader__.load({
       const [action, setAction] = useState('');
       const [until, setUntil] = useState('');
       const [pauseZone, setPauseZone] = useState(zone);
-      const [feedback, setFeedback] = useState('');
+      // Drafts belong only to this expanded assignment revision. The API
+      // accepts one zero-based step index and its own comment per request.
+      const [feedback, setFeedback] = useState({});
       const [step, setStep] = useState(0);
+      const revisionInput = useRef(null);
       const a = m.assignment;
       const active = m.status === 'active';
       const closed = ['completed', 'cancelled'].includes(m.status);
@@ -12582,7 +12585,15 @@ window.__ModuleLoader__.load({
       const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, pauseZone) : null;
       const badPause = action === 'pause' && until && (!pauseUntil || Date.parse(pauseUntil) <= Date.now()
         || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
-      const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
+      const reset = () => { setAction(''); setFeedback({}); setUntil(''); };
+      useEffect(() => {
+        if (action !== 'return') return;
+        if (!open) { reset(); return; }
+        const input = revisionInput.current;
+        input?.focus({ preventScroll: true });
+        input?.closest('.da-revision')?.scrollIntoView?.({ block: 'nearest' });
+      }, [action, step, open]);
+      const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) reset(); });
       const btn = (name, fn, disabled, style) => dotsAssignmentButton(name, fn, busy || disabled, style);
       const number = finished + '/' + m.steps.length;
       const conflict = open && !paused && dotsAssignmentConflict(m);
@@ -12590,8 +12601,32 @@ window.__ModuleLoader__.load({
       const interval = cadence % 1440 === 0 ? (cadence / 1440) + tr(' d', ' дн.')
         : cadence % 60 === 0 ? (cadence / 60) + tr(' h', ' ч') : cadence + tr(' min', ' мин');
       const actionLabel = action === 'cancel' ? tr('Cancel assignment and stop work?', 'Отменить поручение и остановить работу?')
-        : action === 'pause' ? tr('Resume at (optional)', 'Возобновить в указанное время (необязательно)')
-        : tr('What needs revising?', 'Что нужно исправить?');
+        : tr('Resume at (optional)', 'Возобновить в указанное время (необязательно)');
+      const revision = (s, i) => {
+        if (closed || a.inFlight || s.status !== 'done') return null;
+        if (action !== 'return' || step !== i) return btn(tr('Request revision', 'Вернуть на доработку'), () => {
+          setStep(i); setAction('return');
+        }, false, 'dots-btn-ghost');
+        const text = feedback[i] || '';
+        const otherDrafts = Object.keys(feedback).some(key => Number(key) !== i && feedback[key].trim());
+        return h('div', { className: 'da-stack da-revision', style: { marginTop: 8 } },
+          h('label', { className: 'dots-field' },
+            h('strong', null, tr('Step ', 'Шаг ') + (i + 1) + ' · ' + s.title),
+            tr('What needs revising?', 'Что нужно исправить?'),
+            h('textarea', { className: 'dots-textarea', ref: revisionInput, rows: 2, maxLength: 1000,
+              autoComplete: 'off', disabled: busy, value: text,
+              onChange: ev => setFeedback({ ...feedback, [i]: ev.target.value }) })),
+          m.steps.slice(i + 1).some(next => next.status === 'done') && h('div', { className: 'dots-hint' },
+            tr('Later results stay as submitted. Request a revision for any that depend on this step.',
+              'Результаты следующих шагов останутся прежними. Если они зависят от этой правки, верните их на доработку отдельно.')),
+          otherDrafts && h('div', { className: 'dots-hint', role: 'status' },
+            tr('Only this comment will be sent. Sending it or leaving the editor clears the other drafts.',
+              'Отправится только этот комментарий. При отправке или выходе из формы остальные черновики удалятся.')),
+          h('div', { className: 'dots-actions' },
+            btn(tr('Return and pause', 'Вернуть и приостановить'), () => confirm('return', { stepIndex: i, guidance: text.trim() }),
+              !text.trim(), 'dots-btn-primary'),
+            btn(tr('Back', 'Назад'), reset)));
+      };
       return h('article', { id: rowId, tabIndex: -1, className: 'dots-card da-stack' },
         h('div', { className: 'da-row' },
           h('button', { type: 'button', className: 'da-open da-grow', 'aria-expanded': open, onClick: onToggle },
@@ -12633,34 +12668,24 @@ window.__ModuleLoader__.load({
             a.revisionNotes?.[i] && h('div', { className: 'da-note' }, tr('Revision request · ', 'Комментарий к доработке · ') + a.revisionNotes[i]),
             s.checkpointNote ? h('div', { className: 'da-note' }, s.checkpointNote) : null,
             ...s.artifactRefs.map(ref => h('div', { key: ref, className: 'dots-hint' }, ref)),
-            !closed && !a.inFlight && s.status === 'done' ? btn(tr('Request revision', 'Вернуть на доработку'), () => {
-              setStep(i); setAction('return'); setFeedback('');
-            }, false, 'dots-btn-ghost') : null)),
+            revision(s, i))),
           !closed && action === 'activate' && bot ? h('div', { className: 'da-stack' },
             h(DotsAssignmentReview, { t, bot, title: m.title, objective: m.objective, criteria: m.successCriteria,
               guidance: a.guidance, startAt: a.startAt, deadlineAt: m.deadlineAt, cadence, zone }),
             h('div', { className: 'da-row' },
               btn(tr('Confirm schedule', 'Подтвердить запуск'), () => confirm('activate'), paused || expired, 'dots-btn-primary'),
               btn(tr('Back', 'Назад'), () => setAction(''))))
-          : !closed && action ? h('div', { className: 'da-stack' },
+          : !closed && (action === 'pause' || action === 'cancel') ? h('div', { className: 'da-stack' },
             h('label', { className: 'dots-field' }, actionLabel,
-              action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
-                onChange: ev => setFeedback(ev.target.value) }) : null,
               action === 'pause' ? h('input', { className: 'dots-input', type: 'datetime-local', value: until, onChange: ev => setUntil(ev.target.value) }) : null),
-            action === 'return' && m.steps.slice(step + 1).some(s => s.status === 'done') && h('div', { className: 'dots-hint' },
-              tr('Later results stay as submitted. Request a revision for any that depend on this step.',
-                'Результаты следующих шагов останутся прежними. Если они зависят от этой правки, верните их на доработку отдельно.')),
             action === 'pause' && dotsAssignmentZoneNotice(t, pauseZone, zone),
             action === 'pause' ? h('div', { className: 'dots-hint', role: badPause ? 'alert' : undefined },
               pauseZone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
                 ' · Выберите однозначное время в будущем до окончания срока.') : null) : null,
             h('div', { className: 'dots-actions' },
-              btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : action === 'return'
-                ? tr('Return and pause', 'Вернуть и приостановить') : tr('Pause', 'Приостановить'),
-              () => confirm(action, action === 'return' ? { stepIndex: step, guidance: feedback.trim() }
-                : action === 'pause' && pauseUntil ? { pauseUntil } : {}),
-              (action === 'return' && !feedback.trim()) || badPause,
-              action === 'cancel' ? 'dots-btn-danger' : 'dots-btn-primary'),
+              btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : tr('Pause', 'Приостановить'),
+                () => confirm(action, pauseUntil ? { pauseUntil } : {}), badPause,
+                action === 'cancel' ? 'dots-btn-danger' : 'dots-btn-primary'),
               btn(tr('Back', 'Назад'), () => setAction('')))) : null,
           !closed && !action ? h('div', { className: 'dots-actions' },
             reviewing ? btn(tr('Accept result', 'Принять результат'), () => confirm('accept'), false, 'dots-btn-primary') : null,
@@ -12779,7 +12804,7 @@ window.__ModuleLoader__.load({
         error ? h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error) : null,
         ...(chat && editor ? [] : [...open, ...(archive ? previous : [])]).map(m => h(DotsAssignmentRow, {
           // A confirmation applies only to the exact version the owner saw.
-          key: m.id + ':' + m.revision, rowId: rowId(m.id), mission: m, bot: bots.find(b => b.id === m.botId), t, zone, open: selected === m.id,
+          key: m.botId + ':' + m.id + ':' + m.revision, rowId: rowId(m.id), mission: m, bot: bots.find(b => b.id === m.botId), t, zone, open: selected === m.id,
           onToggle: () => setSelected(selected === m.id ? null : m.id),
           onEdit: () => { setError(''); setEditor(m); }, save, busy: busy || Boolean(editor),
           suspended: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes?.(m.botId),
