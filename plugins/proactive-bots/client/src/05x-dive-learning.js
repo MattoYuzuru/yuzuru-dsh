@@ -12,18 +12,39 @@
       const [selected, setSelected] = useState(null);
       const [error, setError] = useState('');
       const seq = useRef(0);
+      const opened = useRef(null);
+      const picker = useRef(null);
+      const focus = useRef(null);
       const path = '/api/proactive-bots/dive';
       const load = async () => {
         const id = ++seq.current;
         try {
           const data = await store.api(path + '?skills=1&botId=' + encodeURIComponent(botId));
           if (!Array.isArray(data?.skills)) throw new Error();
-          if (seq.current === id) { setSkills(data.skills); setError(''); }
+          if (seq.current !== id) return;
+          setSkills(data.skills);
+          setError('');
+          // A save can match an existing skill or yield several drafts. Open
+          // only an ID returned by that save in this bot's library, once.
+          if (refreshKey?.botId === botId && opened.current !== refreshKey && Array.isArray(refreshKey.ids)) {
+            const first = refreshKey.ids.find(key => data.skills.some(skill => skill.id === key));
+            if (first) {
+              opened.current = refreshKey;
+              focus.current = first;
+              setSelected(first);
+            }
+          }
         } catch {
           if (seq.current === id) setError(tr('Could not load skills.', 'Не удалось загрузить навыки.'));
         }
       };
       useEffect(() => { void load(); return () => { seq.current++; }; }, [store, refreshKey]);
+      useEffect(() => {
+        if (!focus.current || focus.current !== selected) return;
+        focus.current = null;
+        picker.current?.focus?.({ preventScroll:true });
+        picker.current?.scrollIntoView?.({ block:'nearest' });
+      }, [skills, selected]);
       const post = async body => {
         const data = await store.api(path, { method: 'POST', body: { ...body, botId } });
         if (!data) throw new Error();
@@ -48,11 +69,12 @@
           : !skills.length ? h('div', { className: 'dots-hint' }, tr(
             'Record a demonstration or add a step. Quoted examples become parameters. Drafts stay out of chat until approved.',
             'Покажите задачу или добавьте шаг. Примеры в кавычках станут параметрами. Черновики не попадут в чат без одобрения.'))
-          : h('label', { className: 'dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
-            h('select', { className: 'dots-select', value: current?.id ?? '', onChange: e => setSelected(e.target.value) },
+          : h('label', { className: 'dots-field dots-label' }, tr('Choose a skill to review', 'Выберите навык для проверки'),
+            h('select', { ref:picker, className:'dots-select', style:{ minWidth:0, maxWidth:'100%' }, value: current?.id ?? '',
+              onChange:e => { opened.current = refreshKey; setSelected(e.target.value); } },
               h('option', { value: '' }, tr('Select a skill…', 'Выберите навык…')),
-              ...skills.map(s => h('option', { key: s.id, value: s.id }, status(s) + ' · '
-                + (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title)
+              ...skills.map(s => h('option', { key: s.id, value: s.id },
+                (s.withheld ? tr('Content hidden', 'Содержимое скрыто') : s.version.title) + ' · ' + status(s)
                 + ' · ' + new Date(s.updatedAt).toLocaleString(tr('en', 'ru')))))),
         current ? h(DotsDiveSkill, { key: current.id + '-' + current.revision, skill: current, status: status(current), t, post, practice }) : null);
     }

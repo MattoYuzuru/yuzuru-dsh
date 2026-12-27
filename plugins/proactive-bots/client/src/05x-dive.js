@@ -63,6 +63,7 @@
       const s = state?.session;
       const bot = bots.find(b => b.id === (s?.botId || choice)) ?? bots.find(b => b.status === 'active') ?? bots[0];
       const id = s?.botId || bot?.id;
+      const saved = result?.botId === id && !s ? result : null;
       const canStart = !!id && !busy && bot?.status === 'active' && !snap.settings?.globalPaused;
       const live = s && ['picking', 'recording', 'paused', 'starting'].includes(s.phase);
       const frozen = s?.phase === 'review';
@@ -97,7 +98,8 @@
           const data = await divePost(store, { botId: id, id: s?.id, action, ...setup, ...extra });
           if (Object.hasOwn(data, 'session')) setState(data);
           if (action === 'note' || action === 'discard' || action === 'save') setNote('');
-          setResult(action === 'save' ? data : null);
+          if (action === 'save') setChoice(id);
+          setResult(action === 'save' ? { ...data, botId:id } : null);
           if (action === 'window') setAutomatic(false);
         } catch (e) { setError(diveError(t, e)); }
         finally { setBusy(''); }
@@ -116,7 +118,7 @@
               h('div', null, h('strong', { className: 'dots-card-title' }, 'DeepDive'),
                 h('div', { className: 'dots-hint' }, tr('Teach a Dot by example', 'Обучение на вашем примере')))),
             h('select', { className: 'dots-select', style: { width: 'auto', maxWidth: '100%' }, disabled: !!s || !!busy || practicing,
-              'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => setChoice(e.target.value) },
+              'aria-label': tr('Dot to teach', 'Кого обучить'), value: id || '', onChange: e => { setResult(null); setChoice(e.target.value); } },
               ...bots.map(b => h('option', { key: b.id, value: b.id }, b.name || b.id)))),
           error && h('div', { role: 'alert', className: 'dots-banner dots-banner-error' }, error,
             diveButton(tr('Refresh', 'Обновить'), () => { setError(''); void poll(); })),
@@ -130,7 +132,7 @@
           busy && ['show','window','video'].includes(busy) && h('div', { role: 'status', className: 'dots-hint' },
             tr('Preparing the native panel. First launch can take a minute.', 'Готовлю панель macOS. Первый запуск может занять минуту.')),
           !state && !error && h('div', { role: 'status' }, tr('Checking availability…', 'Проверяю доступность…')),
-          state && !live && !frozen && !practicing && h(Fragment, null,
+          state && !live && !frozen && !practicing && !saved && h(Fragment, null,
             state.supported ? h(Fragment, null,
               h('div', { className: 'dots-card-head' },
                 h('span', { className: 'dots-label' }, tr('How to analyze', 'Где разбирать')),
@@ -179,10 +181,13 @@
           frozen && (s.source === 'snapshot'
             ? h('div', { className: 'dots-hint' }, tr('Review in chat or call. No data has been sent yet.', 'Проверьте в чате или звонке. Данные ещё не отправлены.'))
             : h(DotsDiveReview, { key: s.id, session: s, t, store, busy, onSave: args => run('save', args) })),
-          result && !practicing && h('div', { role: 'status', className: 'dots-banner dots-banner-success' },
-            tr('Drafts created or matched', 'Добавлено или найдено черновиков') + ' · ' + (result.drafts + result.updated),
-            result.ignored > 0 ? tr('Skipped', 'Пропущено') + ' · ' + result.ignored : null)),
-        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: result,
+          saved && !practicing && h('div', { className:'dots-card-head' },
+            h('span', { role:'status', className:'dots-hint' },
+              tr('Saved locally', 'Сохранено локально') + (saved.drafts + saved.updated > 1
+                ? tr(' · Skills ', ' · Навыков ') + (saved.drafts + saved.updated) : ''),
+              saved.ignored > 0 ? tr(' · Skipped ', ' · Пропущено ') + saved.ignored : null),
+            diveButton(tr('New demonstration', 'Новая демонстрация'), () => setResult(null)))),
+        h(DotsDiveLearning, { store, snap, t, botId: id, refreshKey: saved,
           practice: { enabled:!!state && canStart && !s, native:state?.supported, setPracticing,
             options:{ ...diveOptions(bot, t), exclusions:exclude.split(/[,\n]/).map(s => s.trim()).filter(Boolean) },
             callId:snap.call?.active && snap.call.botId === id && !snap.call.muted && !snap.call.onHold &&

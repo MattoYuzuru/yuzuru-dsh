@@ -37,7 +37,7 @@ async function setup(t, opts = {}) {
   };
   const ui = library(dive, botId, api, call);
   t.after(async () => { ui.close(); await dive.dispose(); });
-  const { click, render, select } = ui;
+  const { click, render } = ui;
   const visible = label => render().includes(label);
   const settle = async () => { for (let i=0; i<3; i++) { render(); await new Promise(resolve => setImmediate(resolve)); } };
   await settle();
@@ -46,7 +46,10 @@ async function setup(t, opts = {}) {
   await click('Создать локальный черновик');
   await settle();
   const [{ id }] = (await api('/api/proactive-bots/dive?skills=1&botId=' + botId)).skills;
-  select(id);
+  assert.equal(render().find(node => node.type === 'select' && !node.props['aria-label']).props.value, id);
+  assert.ok(visible('Пробный прогон'));
+  assert.ok(visible('Новая демонстрация'));
+  assert.equal(visible('Открыть пример'), false);
   assert.equal(visible('Пройти по шагам'), false);
   await click('К одобрению');
   await click('Одобрить локально');
