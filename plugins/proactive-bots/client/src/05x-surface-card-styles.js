@@ -185,6 +185,13 @@
   .dots-surface-quick .dots-btn { flex: 1 1 5em; padding-inline: 5px; }
   .dots-surface-head, .dots-surface-body, .dots-surface-foot { padding-inline: 10px; }
   .dots-surface-theatre { gap: 5px; padding: 4px; }
+  .dots-surface-seats { gap: 6px; }
+  .dots-surface-field:has(> .dots-surface-seats) { gap: 6px; }
+  .dots-surface-label:has(+ .dots-surface-seats) {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
+  }
+  .dots-surface-seats .dots-surface-selected { padding-block: 1px 3px; }
+  .dots-surface-seats .dots-surface-pills span { padding-block: 3px; }
   .dots-surface-plan { --seat-width: 30px; --aisle-width: 8px; --seat-axis: 20px; }
   .dots-surface-row { gap: 4px; }
   .dots-surface-viewport { scroll-padding-inline-start: 28px; }

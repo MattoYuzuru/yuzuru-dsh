@@ -163,8 +163,11 @@ test('cinema pair is an explicit editable suggestion, with a quoted total before
   assert.equal(card.seat('Ряд 1 · Место 2')['aria-pressed'], true);
   assert.equal(card.seat('Ряд 1 · Место 3')['aria-pressed'], true);
   assert.equal(card.nodes.filter(n => n.props['aria-atomic'] && n.props.role === 'status').length, 1);
+  assert.match(card.text, /Ряд\s*1\s*· Места\s*2\s*,\s*3\s*· Стандарт\s*· 2 ×\s*500\s₽/);
   card.get('review').onClick();
   assert.match(render().text, /Итого\s+1\s000\s₽/);
+  assert.match(render().text, /Ряд 1 · Место 2 · Стандарт/);
+  assert.match(render().text, /Ряд 1 · Место 3 · Стандарт/);
   render().get('edit').onClick();
   render().seat('Ряд 1 · Место 2').onClick();
   assert.match(render().get('pair')['aria-label'], /Добавить рядом · Ряд 1 · Места 2 и 3 · Стандарт · За пару 1\s000\s₽/);

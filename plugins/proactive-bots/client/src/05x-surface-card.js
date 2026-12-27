@@ -148,7 +148,7 @@
     }
 
     // Only show a total if every selected seat has a quote.
-    function DotsSurfaceSelection({ block, answer, t }) {
+    function DotsSurfaceSelection({ block, answer, t, compactPair = false }) {
       if (block.kind === 'offers') return h(DotsOfferSelection, { block, answer, t });
       if (block.kind === 'datetime') return h('time', { dateTime: answer }, dotsSurfaceDateLabel(answer, t),
         block.mode === 'date' ? null : dotsText(t, ' · local time', ' · местное время'));
@@ -159,8 +159,18 @@
       const selected = block.rows.flatMap(row => row.seats.filter(seat => seat && answer.includes(seat.value))
         .map(seat => ({ row, seat })));
       const priced = selected.length && selected.every(({ seat }) => seat.price != null);
+      // Only group equal quotes while editing. Keep each full row, class and
+      // price in the review and the final receipt, even for an identical pair.
+      const [a, b] = selected;
+      const pair = compactPair && selected.length === 2 && priced && a.row === b.row &&
+        a.seat.type === b.seat.type && a.seat.price === b.seat.price &&
+        /^\d+$/.test(a.seat.label) && /^\d+$/.test(b.seat.label) && a.seat.label !== b.seat.label;
       return h('div', { className: 'dots-surface-selected' },
-        h('div', { className: 'dots-surface-pills' },
+        pair ? h('div', { className: 'dots-surface-pills' }, h('span', null,
+          dotsText(t, 'Row ', 'Ряд '), a.row.label, dotsText(t, ' · Seats ', ' · Места '), a.seat.label, ', ', b.seat.label,
+          a.seat.type ? ' · ' + dotsSurfaceType(a.seat.type, t) : '',
+          ' · 2 × ', dotsSurfaceMoney(a.seat.price, block.currency, t)))
+        : h('div', { className: 'dots-surface-pills' },
           ...selected.map(({ row, seat }) => h('span', { key: seat.value }, dotsSurfaceSeatName(row, seat, t),
             selected.length > 1 && seat.price != null ? ' · ' + dotsSurfaceMoney(seat.price, block.currency, t) : null))),
         priced ? h('strong', null, dotsText(t, 'Total ', 'Итого '),
@@ -326,9 +336,9 @@
               price ? ' · ' + price : null);
           })) : null,
         h('div', { role: 'status', 'aria-atomic': true },
-          answer.length ? h(DotsSurfaceSelection, { block, answer, t }) : null,
+          answer.length ? h(DotsSurfaceSelection, { block, answer, t, compactPair: true }) : null,
           !first ? tr('No seats available', 'Свободных мест нет')
-            : atLimit && block.max > 1 ? tr('Deselect a seat to choose another.', 'Чтобы выбрать другое место, снимите одно из выделений.') : null));
+            : atLimit && block.max > 1 ? tr('Deselect a seat to choose another.', 'Чтобы снять выбор, нажмите ещё раз.') : null));
     }
 
     function dotsSurfaceDateLabel(value, t, compact = false) {
@@ -606,7 +616,7 @@
             ? h('small', null, tr('Keep passwords, login codes and payment details out of chat.',
                 'Не указывайте пароли, коды входа и платёжные данные.')) : null,
           hasSeats || fields.some(block => block.kind === 'offers') ? h('small', null, tr('This only sends a chat reply. No booking or payment.',
-            'Ответ уйдёт в чат. Бронирования и оплаты не будет.')) : null,
+            'Ответ в чат. Без брони и оплаты.')) : null,
           failed ? h('div', { role: 'alert' }, failureStatus === 409
             ? tr('This card has another reply. Check the chat.', 'На карточку уже отвечают или ответили. Проверьте чат.')
             : failureStatus === 403
