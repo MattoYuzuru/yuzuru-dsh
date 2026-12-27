@@ -13,12 +13,21 @@ const bytes = readFileSync(process.argv[2]);
 assert.equal(sha256Hex(bytes), sha);
 const sample = process.argv[3] ?? 'first';
 assert.ok(['first', 'second', 'all'].includes(sample));
+const phrasing = process.argv[4] ?? 'original';
+assert.ok(['original', 'owner', 'history'].includes(phrasing));
+function ask(question) {
+  if (phrasing === 'original') return question;
+  const adapted = question.replace(/\b(?:the )?user['’]s\b/giu, 'my')
+    .replace(/\bhas the user\b/giu, 'have I').replace(/\bdoes the user\b/giu, 'do I')
+    .replace(/\bis the user\b/giu, 'am I').replace(/\b(?:the )?user\b/giu, 'I');
+  return phrasing === 'owner' ? adapted : 'Recall our conversation. ' + adapted;
+}
 const lines = bytes.toString('utf8').trim().split('\n');
 assert.equal(lines.length, 30);
 const cases = lines.map((data, i) => ({ data, key: sha256Hex('dots-mc1|' + i) }))
   .sort((a, b) => a.key.localeCompare(b.key));
 const group = sample === 'all' ? cases : sample === 'first' ? cases.slice(0, 12) : cases.slice(12);
-const results = { sha, sample, profiles: group.length, sessions: 0, turns: 0, skipped: 0, invalid: 0,
+const results = { sha, sample, phrasing, profiles: group.length, sessions: 0, turns: 0, skipped: 0, invalid: 0,
   questions: 0, budget: 1400, totals: {}, byProfile: [] };
 const bot = { id: 'dot', memoryScope: { allowedCompartments: ['PERSONAL_PRIVATE'],
   lifeGraphReadSlices: ['personal', 'study', 'project'], episodicRetentionDays: 90 } };
@@ -35,6 +44,21 @@ function mark(stats, key, amount = 1) {
   stats[key] = (stats[key] ?? 0) + amount;
 }
 
+// A multi-field update can only be used when the same field on both sides
+// has a literal value. Keep only the latest transition for that attribute.
+function transitions(record, before, after, key) {
+  if (typeof before === 'string' && typeof after === 'string') {
+    const from = normalize(before), to = normalize(after);
+    if (literal(from) && literal(to) && from !== to && !pattern(from).test(to) && !pattern(to).test(from)) {
+      record.push({ key, from, to, previous: pattern(from), latest: pattern(to) });
+    }
+  } else if (before && after && typeof before === 'object' && typeof after === 'object') {
+    for (const child of Object.keys(before)) {
+      if (Object.hasOwn(after, child)) transitions(record, before[child], after[child], key + '.' + child);
+    }
+  }
+}
+
 function measure(block, store, sessions, sources, current, q, stats) {
   assert.ok(!block.stats.memoryUnavailable);
   const items = block.markdown.split('\n').filter(l => l.startsWith('- '));
@@ -49,10 +73,6 @@ function measure(block, store, sessions, sources, current, q, stats) {
   mark(counts, 'tokens', block.tokenEstimate);
 
   const answer = normalize(q.answer);
-  if (!literal(answer) || pattern(answer).test(normalize(q.question))) return;
-  const match = pattern(answer);
-  if (!match.test(sessions)) return;
-  mark(counts, 'verbatimInUserTurns');
   const hits = items.map((line, i) => {
     const id = block.evidenceIds[i];
     const record = sources.get(id) ?? sources.get(store.getEdgeRaw(id)?.provenance?.runId);
@@ -62,17 +82,26 @@ function measure(block, store, sessions, sources, current, q, stats) {
     return { source: record ?? '', text: normalize(user) };
   });
   const locate = re => hits.findIndex(({ source, text }) => re.test(source) && re.test(text));
-  const index = locate(match);
-  mark(counts, 'visible', Number(index >= 0));
-  mark(counts, 'first', Number(index === 0));
-  mark(counts, 'visibleEmpty', Number(!items.length));
+  if (literal(answer)) {
+    const match = pattern(answer);
+    if (!match.test(normalize(q.question)) && match.test(sessions)) {
+      const index = locate(match);
+      mark(counts, 'verbatimInUserTurns');
+      mark(counts, 'visible', Number(index >= 0));
+      mark(counts, 'first', Number(index === 0));
+      mark(counts, 'visibleEmpty', Number(!items.length));
+    }
+  }
 
   if (type !== 'dynamic_conflict') return;
-  const candidates = [...current.values()].filter(x => x.after === answer && x.before !== answer && literal(x.before));
+  const candidates = [...current.values()].flat()
+    .filter(x => x.latest.test(answer) && !x.latest.test(normalize(q.question)));
   if (candidates.length !== 1) return;
-  const previous = pattern(candidates[0].before);
-  if (!previous.test(sessions) || previous.test(answer) || match.test(candidates[0].before)) return;
+  const { previous, latest } = candidates[0];
+  if (!previous.test(sessions) || !latest.test(sessions)) return;
   mark(counts, 'paired');
+  mark(counts, 'answerAlsoNamesPrior', Number(previous.test(answer)));
+  const index = locate(latest);
   const previousIndex = locate(previous);
   mark(counts, 'pairedVisible', Number(index >= 0));
   mark(counts, 'pairedPriorOnly', Number(index < 0 && previousIndex >= 0));
@@ -118,13 +147,12 @@ for (const { data } of group) {
       for (const change of session.Updated_Attributes ?? []) {
         const { Attribute, Before, After } = change;
         if (typeof Attribute !== 'string') continue;
-        current.delete(Attribute);
-        if (typeof Before === 'string' && typeof After === 'string') {
-          current.set(Attribute, { before: normalize(Before), after: normalize(After) });
-        }
+        const changes = [];
+        transitions(changes, Before, After, Attribute);
+        current.set(Attribute, changes);
       }
       for (const q of session.Session_Questions) {
-        const block = await ingestor.buildPromptMemoryBlock({ bot, route, queryText: q.question, maxTokens: results.budget });
+        const block = await ingestor.buildPromptMemoryBlock({ bot, route, queryText: ask(q.question), maxTokens: results.budget });
         measure(block, store, sessions, sources, current, q, stats);
         results.questions++;
       }
