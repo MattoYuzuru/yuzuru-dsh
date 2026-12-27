@@ -2046,6 +2046,25 @@
               onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
     }
 
+    function dotsMemoryPresentation(rec, t) {
+      // Only localize the system wrappers. Keep source records and user
+      // wording intact even when the owner switches the UI language.
+      const content = rec.content || '';
+      if (rec.tags?.includes('auto_digest') && rec.title === 'Active Context Digest') {
+        return {
+          title:dotsText(t, 'Conversation summary', 'Сводка беседы'),
+          content:content.replace(/^(- \[\d{4}-\d\d-\d\d\] )User asked "(?=.*" → )/gm,
+            (_, date) => date + dotsText(t, 'User asked "', 'Вы спросили "'))
+            .replace(/^(- \[\d{4}-\d\d-\d\d\] )Unverified speaker asked "(?=.*" → )/gm,
+              (_, date) => date + dotsText(t, 'Unverified speaker asked "', 'Голос не подтверждён "')),
+        };
+      }
+      const onboarding = rec.tags?.includes('onboarding') && ['User Onboarding Note', 'First note', 'Заметка при знакомстве'].includes(rec.title);
+      const automatic = rec.trustTier === 'T0_USER_EXPLICIT' && rec.title === content.trim().slice(0, 80);
+      return { title:onboarding ? dotsText(t, 'First note', 'Заметка при знакомстве')
+        : automatic ? dotsText(t, 'Note', 'Заметка') : rec.title || rec.id, content };
+    }
+
     function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t, active = true }) {
       const [layer, setLayer] = useState('working_core');
       const savedText = detail?.soul?.rawMarkdown || detail?.soul?.identity || '';
@@ -2217,12 +2236,13 @@
 
           filtered.length === 0
             ? h('div', { className: 'dots-hint', style: { padding: '6px 2px' } }, t('botMem.empty'))
-            : filtered.map(rec => h('div', { key: rec.id, className: 'dots-visual-card' },
+            : filtered.map(rec => {
+                const shown = dotsMemoryPresentation(rec, t);
+                return h('div', { key: rec.id, className: 'dots-visual-card' },
                 h('div', { className: 'dots-card-head' },
                   h('div', { style: { fontWeight: 600, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 } },
                     rec.pinned ? h(SmallIcon, { kind: 'pin', size: 12 }) : null,
-                    h('span', null, rec.tags?.includes('onboarding') && ['User Onboarding Note', 'First note', 'Заметка при знакомстве'].includes(rec.title)
-                      ? dotsText(t, 'First note', 'Заметка при знакомстве') : (rec.title || rec.id))),
+                    h('span', null, shown.title)),
                   h('div', { className: 'dots-actions' },
                     h('button', {
                       type: 'button',
@@ -2236,7 +2256,8 @@
                       title: t('botMem.forget'),
                       onClick: () => void store.forgetMemory(rec.id, 'ui_forget', bot.id).catch(() => {}),
                     }, h(SmallIcon, { kind: 'trash', size: 12 })))),
-                h(SettingsMarkdown, { text: rec.content, t })))),
+                h(SettingsMarkdown, { text: shown.content, t }));
+              })),
 
         h(AuthVaultPanel, { store, snap, t }),
       );
@@ -2646,14 +2667,15 @@
       const manifest = detail?.manifest ?? bot;
       const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true;
       const displayName = isPrime ? (bot.name || 'Prime') : bot.name;
-      return h('div', { className: 'dots-rpanel-inner' },
-        // Top Bar: Back to Chats ("Отмена") on left, icon-only Close (×) on right
+      const returnToSelection = snap.selectionReviewBotId === bot.id;
+      return h('div', { className: 'dots-rpanel-inner' + (returnToSelection ? ' is-selection-return' : '') },
         h('div', { className: 'dots-rpanel-head' },
           h('button', {
             type: 'button',
             className: 'dots-rpanel-back',
-            onClick: () => store.openChatsList(),
-          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, t('panel.backToChats'))),
+            onClick: () => returnToSelection ? store.setRightPanelOpen(false) : store.openChatsList(),
+          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, returnToSelection
+            ? dotsText(t, 'Back to messages', 'К выбору сообщений') : t('panel.backToChats'))),
           h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
             h('button', {
               type: 'button',
@@ -2672,7 +2694,7 @@
 
         // Centered Mascot + Name + 3-pill Segmented Tabs (Screenshot 5 style!)
         h('div', { className: 'dots-profile-hero' },
-          h(BotMascotAvatar, { bot: manifest, size: 74 }),
+          h(BotMascotAvatar, { bot: manifest, size: returnToSelection ? 34 : 74 }),
           h('h3', { className: 'dots-profile-name' }, displayName),
           h('div', { className: 'dots-profile-pills', role: 'tablist', 'aria-label': displayName,
             onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },

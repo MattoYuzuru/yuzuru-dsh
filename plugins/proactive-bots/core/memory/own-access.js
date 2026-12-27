@@ -4,11 +4,11 @@ import { memoryRequester } from './route-policy.js';
 const copy = {
   en: {
     title: 'Allow this bot to read its own notes and selected messages?',
-    preview: 'In this chat the bot can use relevant personal notes you added to its profile, including earlier notes. In “Ask about messages” it sees only your question and checked excerpts. A cloud model may receive this data. This grants no access to other bots or the shared graph. Revoke in Profile → Memory. Revoking cannot recall data already sent.',
+    preview: 'This bot can use relevant notes you saved in its profile, including older ones. When you ask about messages, it sees only your question and the excerpts you select. A cloud model may receive this data. Other bots and shared memory keep their existing permissions. Revoke in Profile → Memory. You cannot recall data already sent.',
   },
   ru: {
     title: 'Разрешить боту читать свои заметки и выбранные сообщения?',
-    preview: 'В этом чате бот сможет учитывать подходящие личные заметки, которые вы добавили в его профиль, включая прежние. В режиме «Спросить по сообщениям» он получит только вопрос и отмеченные выдержки. Эти данные могут попасть в облачную модель. Доступ к другим ботам и общему графу не изменится. Отозвать разрешение можно в профиле → «Память». Уже отправленные данные вернуть нельзя.',
+    preview: 'Бот сможет учитывать ваши заметки в этом профиле, в том числе старые. При выборе сообщений он увидит только вопрос и отмеченные выдержки. Данные могут попасть в облачную модель. Права других ботов и доступ к общей памяти не изменятся. Отозвать разрешение можно в профиле → «Память». Уже отправленные данные вернуть нельзя.',
   },
 };
 

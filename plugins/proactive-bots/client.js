@@ -6361,6 +6361,17 @@ window.__ModuleLoader__.load({
   box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgb(0 0 0 / 16%));
 }
 .dots-studio-v2.is-compact .dots-rpanel-resizer { display: none; }
+.dots-studio-v2.is-compact .dots-rpanel:has(.is-selection-return) { width: min(440px, 100%); }
+.dots-rpanel-inner.is-selection-return .dots-profile-hero {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: center;
+  padding: 8px 12px; gap: 7px 10px;
+}
+.is-selection-return .dots-profile-name { font-size: 15px; margin: 0; }
+.is-selection-return .dots-profile-pills { grid-column: 1 / -1; justify-self: center; margin-top: 0; }
+.dots-rpanel [data-dots-memory-access] .dots-btn { min-height: 34px; }
+@media (pointer: coarse) {
+  .dots-rpanel [data-dots-memory-access] .dots-btn { min-height: 42px; }
+}
 .dots-main { container: dots-main / inline-size; }
 .dots-rpanel { container: dots-panel / inline-size; }
 .dots-root .dots-chat-row-item {
@@ -8384,8 +8395,8 @@ window.__ModuleLoader__.load({
 
       setRightPanelOpen(open) {
         const flag = Boolean(open);
-        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', flag);
-        this.setState(prev => ({ ...prev, rightPanelOpen: flag }));
+        if (!this.state.compactStudio && !this.state.selectionReviewBotId) writeStoredPref('dsh.dots.rightPanelOpen', flag);
+        this.setState(prev => ({ ...prev, rightPanelOpen: flag, selectionReviewBotId: null }));
       }
 
       toggleRightPanel() {
@@ -8398,11 +8409,12 @@ window.__ModuleLoader__.load({
         this.setState(prev => (prev.rightPanelWidth === clamped ? prev : { ...prev, rightPanelWidth: clamped }));
       }
 
-      openBotProfile(botId = null, tab = null) {
+      openBotProfile(botId = null, tab = null, { fromSelection = false } = {}) {
         const targetId = botId || this.state.selectedBotId || PRIME_BOT_ID;
-        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!fromSelection && !this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
+          selectionReviewBotId: fromSelection ? targetId : null,
           selectedBotId: targetId,
           rightPanelOpen: true,
           rightPanelMode: 'profile',
@@ -8418,7 +8430,7 @@ window.__ModuleLoader__.load({
 
       openChatsList() {
         if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
-        this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', activeCallDetailId: null }));
+        this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', selectionReviewBotId: null, activeCallDetailId: null }));
       }
 
       async openCallDetail(callId) {
@@ -16953,7 +16965,7 @@ function DotsPerformanceSettings({ store, t }) {
 .dots-excerpts-head .dots-icon-btn { flex: none; width: 36px; height: 36px; }
 .dots-excerpts-head .dots-hint { white-space: normal; }
 .dots-excerpts-head .dots-hint bdi { display: inline-block; vertical-align: bottom; overflow: hidden;
-  white-space: nowrap; max-width: 13ch; text-overflow: ellipsis; }
+  white-space: nowrap; max-width: min(100%, 28ch); text-overflow: ellipsis; }
 .dots-excerpts-tools, .dots-excerpts-actions { flex-wrap: wrap; }
 .dots-excerpts-tools > .dots-input { flex: 1 1 118px; }
 .dots-excerpts-tools button { margin-inline-start: auto; }
@@ -17190,10 +17202,17 @@ function DotsPerformanceSettings({ store, t }) {
       };
       const refresh = () => post({ action: 'list' });
       const usePreviewEffect = React.useLayoutEffect ?? useEffect;
+      // The parent panel needs a return destination only while this picker
+      // exists. Changing the grant refreshes the ticket, not the draft.
+      usePreviewEffect(() => () => {
+        if (store.state.selectionReviewBotId === botId && store.generation === generation) {
+          store.setState({ selectionReviewBotId:null });
+        }
+      }, [store, botId, generation]);
       usePreviewEffect(() => {
         active.current = true;
         if (!current()) { close(false, false); return; }
-        pane.current?.focus();
+        if (!store.state.rightPanelOpen || store.state.selectionReviewBotId !== botId) pane.current?.focus();
         const stop = store.subscribe(() => { if (active.current && !current()) close(false, false); });
         const leave = () => close(false, false);
         const hide = () => { if (document.hidden) leave(); };
@@ -17306,7 +17325,7 @@ function DotsPerformanceSettings({ store, t }) {
                 page.canRequest && h('div', null, h('button', { type: 'button', className: 'dots-btn dots-btn-primary',
                   'data-dots-open': 'panel', onClick: () => {
                     if (!current()) return;
-                    store.openBotProfile(botId, 'memory');
+                    store.openBotProfile(botId, 'memory', { fromSelection:true });
                     queueMicrotask(() => pane.current?.closest('.dots-root')?.querySelector('[data-dots-memory-access]')?.focus());
                   } },
                   tr('Review access in profile', 'Настроить доступ в профиле'))),
@@ -22160,6 +22179,25 @@ function DotsPerformanceSettings({ store, t }) {
               onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
     }
 
+    function dotsMemoryPresentation(rec, t) {
+      // Only localize the system wrappers. Keep source records and user
+      // wording intact even when the owner switches the UI language.
+      const content = rec.content || '';
+      if (rec.tags?.includes('auto_digest') && rec.title === 'Active Context Digest') {
+        return {
+          title:dotsText(t, 'Conversation summary', 'Сводка беседы'),
+          content:content.replace(/^(- \[\d{4}-\d\d-\d\d\] )User asked "(?=.*" → )/gm,
+            (_, date) => date + dotsText(t, 'User asked "', 'Вы спросили "'))
+            .replace(/^(- \[\d{4}-\d\d-\d\d\] )Unverified speaker asked "(?=.*" → )/gm,
+              (_, date) => date + dotsText(t, 'Unverified speaker asked "', 'Голос не подтверждён "')),
+        };
+      }
+      const onboarding = rec.tags?.includes('onboarding') && ['User Onboarding Note', 'First note', 'Заметка при знакомстве'].includes(rec.title);
+      const automatic = rec.trustTier === 'T0_USER_EXPLICIT' && rec.title === content.trim().slice(0, 80);
+      return { title:onboarding ? dotsText(t, 'First note', 'Заметка при знакомстве')
+        : automatic ? dotsText(t, 'Note', 'Заметка') : rec.title || rec.id, content };
+    }
+
     function RightProfileMemoryTab({ bot, detail, manifest, store, snap, t, active = true }) {
       const [layer, setLayer] = useState('working_core');
       const savedText = detail?.soul?.rawMarkdown || detail?.soul?.identity || '';
@@ -22331,12 +22369,13 @@ function DotsPerformanceSettings({ store, t }) {
 
           filtered.length === 0
             ? h('div', { className: 'dots-hint', style: { padding: '6px 2px' } }, t('botMem.empty'))
-            : filtered.map(rec => h('div', { key: rec.id, className: 'dots-visual-card' },
+            : filtered.map(rec => {
+                const shown = dotsMemoryPresentation(rec, t);
+                return h('div', { key: rec.id, className: 'dots-visual-card' },
                 h('div', { className: 'dots-card-head' },
                   h('div', { style: { fontWeight: 600, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 } },
                     rec.pinned ? h(SmallIcon, { kind: 'pin', size: 12 }) : null,
-                    h('span', null, rec.tags?.includes('onboarding') && ['User Onboarding Note', 'First note', 'Заметка при знакомстве'].includes(rec.title)
-                      ? dotsText(t, 'First note', 'Заметка при знакомстве') : (rec.title || rec.id))),
+                    h('span', null, shown.title)),
                   h('div', { className: 'dots-actions' },
                     h('button', {
                       type: 'button',
@@ -22350,7 +22389,8 @@ function DotsPerformanceSettings({ store, t }) {
                       title: t('botMem.forget'),
                       onClick: () => void store.forgetMemory(rec.id, 'ui_forget', bot.id).catch(() => {}),
                     }, h(SmallIcon, { kind: 'trash', size: 12 })))),
-                h(SettingsMarkdown, { text: rec.content, t })))),
+                h(SettingsMarkdown, { text: shown.content, t }));
+              })),
 
         h(AuthVaultPanel, { store, snap, t }),
       );
@@ -22760,14 +22800,15 @@ function DotsPerformanceSettings({ store, t }) {
       const manifest = detail?.manifest ?? bot;
       const isPrime = bot.id === PRIME_BOT_ID || manifest.immutableSystemBot === true;
       const displayName = isPrime ? (bot.name || 'Prime') : bot.name;
-      return h('div', { className: 'dots-rpanel-inner' },
-        // Top Bar: Back to Chats ("Отмена") on left, icon-only Close (×) on right
+      const returnToSelection = snap.selectionReviewBotId === bot.id;
+      return h('div', { className: 'dots-rpanel-inner' + (returnToSelection ? ' is-selection-return' : '') },
         h('div', { className: 'dots-rpanel-head' },
           h('button', {
             type: 'button',
             className: 'dots-rpanel-back',
-            onClick: () => store.openChatsList(),
-          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, t('panel.backToChats'))),
+            onClick: () => returnToSelection ? store.setRightPanelOpen(false) : store.openChatsList(),
+          }, h(SmallIcon, { kind: 'back', size: 15 }), h('span', null, returnToSelection
+            ? dotsText(t, 'Back to messages', 'К выбору сообщений') : t('panel.backToChats'))),
           h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
             h('button', {
               type: 'button',
@@ -22786,7 +22827,7 @@ function DotsPerformanceSettings({ store, t }) {
 
         // Centered Mascot + Name + 3-pill Segmented Tabs (Screenshot 5 style!)
         h('div', { className: 'dots-profile-hero' },
-          h(BotMascotAvatar, { bot: manifest, size: 74 }),
+          h(BotMascotAvatar, { bot: manifest, size: returnToSelection ? 34 : 74 }),
           h('h3', { className: 'dots-profile-name' }, displayName),
           h('div', { className: 'dots-profile-pills', role: 'tablist', 'aria-label': displayName,
             onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
@@ -27524,7 +27565,11 @@ function DotsPerformanceSettings({ store, t }) {
           const selected = side?.querySelector('[role=tab][aria-selected=true]');
           (selected || side?.querySelector('.dots-rpanel-head button'))?.focus();
         } else if (previous.panel && !panel && (previous.drawer || !snap.compactStudio)) {
-          restore(botId === previous.botId ? opener.current : null);
+          const picker = botId === previous.botId && root.querySelector('.dots-excerpts');
+          if (picker) {
+            const button = picker.querySelector('input[type="checkbox"]:not(:disabled), [data-dots-open="panel"]');
+            (button || picker).focus({ preventScroll:true });
+          } else restore(botId === previous.botId ? opener.current : null);
           opener.current = null;
         }
       }, [botId, panel, drawer, modal, snap.compactStudio]);

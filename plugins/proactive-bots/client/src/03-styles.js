@@ -3394,6 +3394,17 @@
   box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgb(0 0 0 / 16%));
 }
 .dots-studio-v2.is-compact .dots-rpanel-resizer { display: none; }
+.dots-studio-v2.is-compact .dots-rpanel:has(.is-selection-return) { width: min(440px, 100%); }
+.dots-rpanel-inner.is-selection-return .dots-profile-hero {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: center;
+  padding: 8px 12px; gap: 7px 10px;
+}
+.is-selection-return .dots-profile-name { font-size: 15px; margin: 0; }
+.is-selection-return .dots-profile-pills { grid-column: 1 / -1; justify-self: center; margin-top: 0; }
+.dots-rpanel [data-dots-memory-access] .dots-btn { min-height: 34px; }
+@media (pointer: coarse) {
+  .dots-rpanel [data-dots-memory-access] .dots-btn { min-height: 42px; }
+}
 .dots-main { container: dots-main / inline-size; }
 .dots-rpanel { container: dots-panel / inline-size; }
 .dots-root .dots-chat-row-item {

@@ -23,7 +23,7 @@
 .dots-excerpts-head .dots-icon-btn { flex: none; width: 36px; height: 36px; }
 .dots-excerpts-head .dots-hint { white-space: normal; }
 .dots-excerpts-head .dots-hint bdi { display: inline-block; vertical-align: bottom; overflow: hidden;
-  white-space: nowrap; max-width: 13ch; text-overflow: ellipsis; }
+  white-space: nowrap; max-width: min(100%, 28ch); text-overflow: ellipsis; }
 .dots-excerpts-tools, .dots-excerpts-actions { flex-wrap: wrap; }
 .dots-excerpts-tools > .dots-input { flex: 1 1 118px; }
 .dots-excerpts-tools button { margin-inline-start: auto; }
@@ -260,10 +260,17 @@
       };
       const refresh = () => post({ action: 'list' });
       const usePreviewEffect = React.useLayoutEffect ?? useEffect;
+      // The parent panel needs a return destination only while this picker
+      // exists. Changing the grant refreshes the ticket, not the draft.
+      usePreviewEffect(() => () => {
+        if (store.state.selectionReviewBotId === botId && store.generation === generation) {
+          store.setState({ selectionReviewBotId:null });
+        }
+      }, [store, botId, generation]);
       usePreviewEffect(() => {
         active.current = true;
         if (!current()) { close(false, false); return; }
-        pane.current?.focus();
+        if (!store.state.rightPanelOpen || store.state.selectionReviewBotId !== botId) pane.current?.focus();
         const stop = store.subscribe(() => { if (active.current && !current()) close(false, false); });
         const leave = () => close(false, false);
         const hide = () => { if (document.hidden) leave(); };
@@ -376,7 +383,7 @@
                 page.canRequest && h('div', null, h('button', { type: 'button', className: 'dots-btn dots-btn-primary',
                   'data-dots-open': 'panel', onClick: () => {
                     if (!current()) return;
-                    store.openBotProfile(botId, 'memory');
+                    store.openBotProfile(botId, 'memory', { fromSelection:true });
                     queueMicrotask(() => pane.current?.closest('.dots-root')?.querySelector('[data-dots-memory-access]')?.focus());
                   } },
                   tr('Review access in profile', 'Настроить доступ в профиле'))),

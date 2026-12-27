@@ -219,7 +219,11 @@
           const selected = side?.querySelector('[role=tab][aria-selected=true]');
           (selected || side?.querySelector('.dots-rpanel-head button'))?.focus();
         } else if (previous.panel && !panel && (previous.drawer || !snap.compactStudio)) {
-          restore(botId === previous.botId ? opener.current : null);
+          const picker = botId === previous.botId && root.querySelector('.dots-excerpts');
+          if (picker) {
+            const button = picker.querySelector('input[type="checkbox"]:not(:disabled), [data-dots-open="panel"]');
+            (button || picker).focus({ preventScroll:true });
+          } else restore(botId === previous.botId ? opener.current : null);
           opener.current = null;
         }
       }, [botId, panel, drawer, modal, snap.compactStudio]);

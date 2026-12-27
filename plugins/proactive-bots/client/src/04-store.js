@@ -1848,8 +1848,8 @@
 
       setRightPanelOpen(open) {
         const flag = Boolean(open);
-        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', flag);
-        this.setState(prev => ({ ...prev, rightPanelOpen: flag }));
+        if (!this.state.compactStudio && !this.state.selectionReviewBotId) writeStoredPref('dsh.dots.rightPanelOpen', flag);
+        this.setState(prev => ({ ...prev, rightPanelOpen: flag, selectionReviewBotId: null }));
       }
 
       toggleRightPanel() {
@@ -1862,11 +1862,12 @@
         this.setState(prev => (prev.rightPanelWidth === clamped ? prev : { ...prev, rightPanelWidth: clamped }));
       }
 
-      openBotProfile(botId = null, tab = null) {
+      openBotProfile(botId = null, tab = null, { fromSelection = false } = {}) {
         const targetId = botId || this.state.selectedBotId || PRIME_BOT_ID;
-        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!fromSelection && !this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
+          selectionReviewBotId: fromSelection ? targetId : null,
           selectedBotId: targetId,
           rightPanelOpen: true,
           rightPanelMode: 'profile',
@@ -1882,7 +1883,7 @@
 
       openChatsList() {
         if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
-        this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', activeCallDetailId: null }));
+        this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', selectionReviewBotId: null, activeCallDetailId: null }));
       }
 
       async openCallDetail(callId) {

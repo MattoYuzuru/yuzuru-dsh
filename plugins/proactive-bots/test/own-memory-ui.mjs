@@ -82,13 +82,22 @@ for (const [language, width] of [['ru', 320], ['en', 1440]]) {
     const open = tr('Review access in profile', 'Настроить доступ в профиле');
     await wait(open, () => button(open));
     type(one('.dots-excerpts textarea'), 'Question draft');
+    const back = tr('Back to messages', 'К выбору сообщений');
     await click(open);
+    await wait('return path', () => button(back));
     await click(t('botMem.addNote'));
     const note = one('.dots-visual-card textarea');
     type(note, 'Example note');
     await click(tr('Save without access', 'Сохранить без доступа'));
     const noteCard = () => [...d.querySelectorAll('.dots-visual-card')].find(el => el.textContent.includes('Example note'));
     const pin = await wait('saved note', () => noteCard()?.querySelector('button[title="' + t('botMem.pin') + '"]'));
+    assert.equal(noteCard().textContent.split('Example note').length, 2, 'The same manual note is displayed once');
+    if (language === 'ru') {
+      const digest = await wait('localized digest', () => [...d.querySelectorAll('.dots-visual-card')]
+        .find(el => el.textContent.includes('Сводка беседы')));
+      assert.doesNotMatch(digest.textContent, /Active Context Digest|User asked/);
+      assert.match(digest.textContent, /Встреча|встреча/);
+    }
     pin.click();
     await wait('pin', () => noteCard()?.querySelector('button[title="' + t('botMem.unpin') + '"]'));
     const review = tr('Review access', 'Настроить доступ');
@@ -104,6 +113,11 @@ for (const [language, width] of [['ru', 320], ['en', 1440]]) {
     const item = await wait('original message', () => one('.dots-excerpts-list bdi'));
     assert.equal(item.textContent, text);
     assert.equal(one('.dots-excerpts textarea').value, 'Question draft');
+    await click(back);
+    await wait('picker without profile', () => !one('.dots-rpanel'));
+    assert.equal(one('.dots-excerpts textarea').value, 'Question draft');
+    assert.ok(one('.dots-excerpts').contains(d.activeElement), 'Keyboard focus returns to the picker');
+    flushSync(() => store.openBotProfile(botId, 'memory'));
     await click(tr('Revoke access', 'Отозвать доступ'));
     await wait('restricted again', () => button(open));
     assert.ok(!one('.dots-excerpts-list'));
