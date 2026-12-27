@@ -305,6 +305,7 @@
     "settings.defaultDeepBrain": "Подробный анализ",
     "settings.autoDeepDefault": "При необходимости подключать подробный анализ",
     "settings.saved": "Настройки Dots сохранены.",
+    "settings.conflict": "Эту настройку уже изменили в другом окне. Проверьте свой выбор перед повторным сохранением.",
     "settings.unsaved": "Есть несохранённые изменения",
     "settings.dangerZone": "Сброс Dots",
     "settings.resetOnboarding": "Начать заново",

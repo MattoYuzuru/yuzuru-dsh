@@ -384,7 +384,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     agentBotRegistry,
     cloudBridgeUrl: overrides.cloudBridgeUrl ?? null,
   };
-  services.getEffectiveSettings = async () => applyEffectiveTz(await repository.getSettings().catch(() => settings));
+  services.getEffectiveSettings = async stored => applyEffectiveTz(stored ?? await repository.getSettings().catch(() => settings));
   services.timezoneOverridden = Boolean(forcedTz);
   services.resolveIntegrationsFor = (storedSettings = {}) => resolveIntegrationsConfig({
     hostConfig: effectiveRawConfig,
@@ -750,19 +750,16 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
 }
 
 export async function buildFollowBaseline(runtime) {
-  const [bots, approvals, missions, deliveries, storedSettings] = await Promise.all([
+  const [bots, approvals, missions, deliveries, effectiveSettings] = await Promise.all([
     runtime.repository.listBots(),
     runtime.repository.listApprovals().catch(() => []),
     runtime.repository.listMissions().catch(() => []),
     runtime.repository.listDeliveries({ limit: 100 }).catch(() => []),
-    runtime.repository.getSettings().catch(() => ({})),
+    (runtime.getEffectiveSettings?.() ?? runtime.repository.getSettings()).catch(() => ({})),
   ]);
-  const effectiveSettings = typeof runtime.getEffectiveSettings === 'function'
-    ? await runtime.getEffectiveSettings().catch(() => storedSettings)
-    : storedSettings;
   const effectiveIntegrations = typeof runtime.resolveIntegrationsFor === 'function'
-    ? runtime.resolveIntegrationsFor(storedSettings)
-    : (runtime.integrations ?? storedSettings.integrations ?? {});
+    ? runtime.resolveIntegrationsFor(effectiveSettings)
+    : (runtime.integrations ?? effectiveSettings.integrations ?? {});
   const settingsView = { ...effectiveSettings, integrations: effectiveIntegrations };
   return {
     bots,

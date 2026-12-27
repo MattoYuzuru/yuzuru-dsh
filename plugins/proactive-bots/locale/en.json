@@ -305,6 +305,7 @@
     "settings.defaultDeepBrain": "Detailed analysis",
     "settings.autoDeepDefault": "Use deeper analysis when needed",
     "settings.saved": "Dots settings saved.",
+    "settings.conflict": "This setting changed elsewhere. Review your choice before saving again.",
     "settings.unsaved": "Unsaved changes",
     "settings.dangerZone": "Reset Dots",
     "settings.resetOnboarding": "Start over",

@@ -159,6 +159,41 @@
       return result;
     }
 
+    // A slow initial read or POST must not roll back a newer follow frame.
+    function dotsMergeSettings(previous, incoming) {
+      if (!incoming || incoming.revision < previous?.revision) return previous;
+      return { ...previous, ...incoming };
+    }
+
+    // The settings endpoint replaces integrations as a unit. Reapply just the
+    // fields edited here, including when another window changed a sibling.
+    function dotsSettingsPatch(draft, base, current, originals, t) {
+      const patch = { ...draft };
+      const check = (key, before, now, value) => {
+        const original = originals?.has(key) ? originals.get(key) : before;
+        if (JSON.stringify(now) !== JSON.stringify(original) && JSON.stringify(now) !== JSON.stringify(value)) {
+          throw Object.assign(new Error(t('settings.conflict')), { status: 409 });
+        }
+      };
+      for (const [key, value] of Object.entries(draft)) {
+        if (key !== 'integrations') {
+          check(key, base[key], current[key], value);
+          continue;
+        }
+        patch.integrations = structuredClone(current.integrations ?? {});
+        for (const [section, entries] of Object.entries(value)) {
+          for (const [field, next] of Object.entries(entries)) {
+            const path = section + '.' + field;
+            const before = base.integrations?.[section]?.[field];
+            if (originals ? !originals.has(path) : JSON.stringify(next) === JSON.stringify(before)) continue;
+            check(path, before, current.integrations?.[section]?.[field], next);
+            (patch.integrations[section] ??= {})[field] = next;
+          }
+        }
+      }
+      return patch;
+    }
+
     // In-memory only. Dots can unmount the entire chat on a visit to Today.
     // Key by message, and compare the exact card including labels, prices and availability.
     class DotsSurfaceDrafts {
@@ -1024,7 +1059,7 @@
               approvals: Array.isArray(payload.approvals) ? payload.approvals : prev.approvals,
               missions: Array.isArray(payload.missions) ? dotsMergeMissions(prev.missions, payload.missions) : prev.missions,
               deliveries: Array.isArray(payload.deliveries) ? payload.deliveries : prev.deliveries,
-              ...(payload.settings ? { settings: { ...prev.settings, ...payload.settings } } : {}),
+              settings: dotsMergeSettings(prev.settings, payload.settings),
             };
           });
           return;
@@ -1093,6 +1128,7 @@
         }
 
         if (type === 'settings.updated') {
+          if (payload.settings?.revision < this.state.settings?.revision) return;
           if (payload.settings) {
             const s = payload.settings;
             this.setState(prev => ({
@@ -2010,7 +2046,7 @@
                 }
               : prev.routing;
             const settings = !staleSetup && settingsRes.status === 'fulfilled' && settingsRes.value?.settings
-              ? { ...prev.settings, ...settingsRes.value.settings }
+              ? dotsMergeSettings(prev.settings, settingsRes.value.settings)
               : prev.settings;
 
             const liveBots = bots.filter(b => b.status !== 'archived');
@@ -3532,12 +3568,30 @@
         return data;
       }
 
-      async saveSettings(draft) {
-        const data = await this.api(API.SETTINGS, {
-          method: 'POST',
-          body: { settings: draft, expectedRevision: this.state.settings?.revision },
-        });
-        const nextSettings = { ...this.state.settings, ...draft, ...(data?.settings ?? {}) };
+      async saveSettings(draft, originals) {
+        const base = this.state.settings;
+        const generation = this.generation;
+        const save = current => {
+          const settings = dotsSettingsPatch(draft, base, current, originals, this.t);
+          return this.api(API.SETTINGS, {
+            method: 'POST', body: { settings, expectedRevision: current.revision },
+          });
+        };
+        // Pausing the fleet and recording spend also advance the revision.
+        // Refresh on a server conflict and retry once, still using CAS.
+        let data;
+        try {
+          data = await save(base);
+        } catch (error) {
+          if (error.status !== 409 || error.code !== 'proactive_bots/conflict' ||
+              this.disposed || generation !== this.generation) throw error;
+          const fresh = await this.api(API.SETTINGS);
+          if (!Number.isSafeInteger(fresh?.settings?.revision) || this.disposed || generation !== this.generation) throw error;
+          this.applyFrame({ type: 'settings.updated', payload: fresh });
+          data = await save(this.state.settings);
+        }
+        if (this.disposed || generation !== this.generation) return this.state.settings;
+        const nextSettings = dotsMergeSettings(this.state.settings, data?.settings ?? draft);
         this.setState(prev => ({
           ...prev,
           settings: nextSettings,

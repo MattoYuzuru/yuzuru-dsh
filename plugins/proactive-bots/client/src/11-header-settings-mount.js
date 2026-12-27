@@ -133,6 +133,7 @@
       const [changes, setChanges] = useState({});
       const [integrationChanges, setIntegrationChanges] = useState({});
       const [catalogInput, setCatalogInput] = useState(null);
+      const originals = useRef(new Map());
       const [saving, setSaving] = useState(false);
       const [switchingModel, setSwitchingModel] = useState(false);
       const [resetArmed, setResetArmed] = useState(false);
@@ -180,7 +181,12 @@
 
       const isDirty = catalogInput !== null || Object.keys(integrationChanges).length > 0
         || Object.keys(changes).some(key => changes[key] !== snap.settings[key]);
+      const readField = (settings, key) => {
+        const [section, field] = key.split('.');
+        return field ? settings.integrations?.[section]?.[field] : settings[key];
+      };
       const discard = () => {
+        originals.current.clear();
         setChanges({});
         setIntegrationChanges({});
         setCatalogInput(null);
@@ -204,9 +210,13 @@
         }
         setSaving(true);
         try {
-          await store.saveSettings(patch);
+          await store.saveSettings(patch, originals.current);
           discard();
         } catch (err) {
+          // Keep the draft. A second explicit save can confirm the user's choice.
+          if (err.status === 409) {
+            for (const key of originals.current.keys()) originals.current.set(key, readField(store.state.settings, key));
+          }
           showError(err);
         } finally {
           setSaving(false);
@@ -261,14 +271,23 @@
 
       const { theme, fontStyle } = applyDotsAppearanceStyle(draft);
       const engines = snap.call.engines?.length ? snap.call.engines : DEFAULT_TTS_ENGINES;
-      const change = patch => setChanges(prev => ({ ...prev, ...patch }));
+      const remember = key => {
+        if (!originals.current.has(key)) originals.current.set(key, readField(snap.settings, key));
+      };
+      const change = patch => {
+        for (const key of Object.keys(patch)) remember(key);
+        setChanges(prev => ({ ...prev, ...patch }));
+      };
       const preview = patch => {
         change(patch);
         store.setPreviewAppearance(patch);
       };
-      const editIntegration = (section, key, value, list = false) => setIntegrationChanges(prev => ({
-        ...prev, [section]: { ...prev[section], [key]: { value, list } },
-      }));
+      const editIntegration = (section, key, value, list = false) => {
+        remember(section + '.' + key);
+        setIntegrationChanges(prev => ({
+          ...prev, [section]: { ...prev[section], [key]: { value, list } },
+        }));
+      };
       const hint = key => h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: t(key), t }));
       const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
       const field = (label, ...children) => h('div', { className: 'dots-field', 'data-dots-setting': label },
@@ -445,7 +464,10 @@
                 h('textarea', {
                   className: 'dots-input', rows: 5, spellCheck: false, 'aria-label': t('settings.modelCatalog'),
                   'aria-invalid': Boolean(catalogError), style: { fontFamily: 'var(--dots-code-font)' },
-                  value: catalogText, placeholder: '[]', onChange: e => setCatalogInput(e.target.value),
+                  value: catalogText, placeholder: '[]', onChange: e => {
+                    remember('models.catalog');
+                    setCatalogInput(e.target.value);
+                  },
                 }),
                 catalogError && h('div', { role: 'alert', className: 'dots-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, catalogError),
                 hint('settings.modelCatalogHint')))),

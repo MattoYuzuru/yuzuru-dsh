@@ -1199,9 +1199,10 @@ export class ProactiveBotsHttpController {
   }
 
   async _effectiveSettingsView() {
+    // Keep the revision and the integration overrides on one snapshot.
     const storedRaw = await this.services.repository.getSettings();
     const effective = typeof this.services.getEffectiveSettings === 'function'
-      ? await this.services.getEffectiveSettings()
+      ? await this.services.getEffectiveSettings(storedRaw)
       : storedRaw;
     const integrations = typeof this.services.resolveIntegrationsFor === 'function'
       ? this.services.resolveIntegrationsFor(storedRaw)
