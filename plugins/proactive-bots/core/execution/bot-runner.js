@@ -21,6 +21,7 @@ import { assignmentContext } from './assignment-context.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
 import { observeNativeUsage } from './native-usage.js';
+import { researchMetadata } from './web-references.js';
 import { isPublicLookup, nativeResearchAvailable, restrictResearch } from './native-research.js';
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
@@ -1395,6 +1396,7 @@ export class BotRunner {
     tainted = false,
     priorAckText = '',
     webRequired = false,
+    ownerLookup,
     webDisabled = null,
     blind = false,
     progress = null,
@@ -1847,7 +1849,7 @@ export class BotRunner {
           }
           if (restrictedWeb) {
             research = await restrictResearch({
-              ctx: this.ctx, childId: activationAgentId, signal: wallAc.signal, disabled: webDisabled,
+              ctx: this.ctx, childId: activationAgentId, signal: wallAc.signal, disabled: webDisabled, ownerRequest: ownerLookup,
               authorize: (toolName, toolArgs) => evaluateManifestToolCall({ bot, toolName, toolArgs }).allowed,
               record: (name, ms, ok) => trace?.source?.(name, ms, ok),
             });
@@ -1917,7 +1919,7 @@ export class BotRunner {
             throw new Error('Subagent returned empty output');
           }
           accepted = true;
-          return {
+          const outcome = {
             summary: text.slice(0, 280),
             bodyMarkdown: text,
             ...receipt,
@@ -1928,6 +1930,8 @@ export class BotRunner {
             toolCallCount,
             abortedByLoopBreaker: false,
           };
+          research?.retain(outcome);
+          return outcome;
         } finally {
           // A cancelled DSH child may still publish its last attempt while
           // stopping. Keep both policy guards and accounting until it stops.
@@ -2959,6 +2963,9 @@ export class BotRunner {
       const execCwd = (bot.id === PRIME_BOT_ID || bot.role === 'chief_meta')
         ? PLUGIN_ROOT_DIR
         : process.cwd();
+      const ownerLookup = webRequired && !source && !sourceTaint && !externalTaint && !missionId && triggerKind === 'user_chat'
+        && trustedUserText && directUserRequest && !isExternalCliProvider(executionRoute.provider)
+        && isPublicLookup(promptOverride) && nativeResearchAvailable(this.ctx) ? promptOverride : undefined;
       const execResult = await this.jobsAnchor.admit(runId, {
         botId: bot.id,
         maxWallClockMs: bot.governance?.budgets?.maxWallClockMs,
@@ -2973,10 +2980,8 @@ export class BotRunner {
           prompt: withChatReply(prompt, replyTo),
           route: executionRoute,
           dryRun: effectiveDryRun,
-          readOnly: restricted || effectiveDryRun || attachmentReview || Boolean(assignmentStep)
-            || (webRequired && !source && !sourceTaint && !externalTaint && !missionId && triggerKind === 'user_chat'
-              && trustedUserText && directUserRequest && !isExternalCliProvider(executionRoute.provider)
-              && isPublicLookup(promptOverride) && nativeResearchAvailable(this.ctx)),
+          readOnly: restricted || effectiveDryRun || attachmentReview || Boolean(assignmentStep) || Boolean(ownerLookup),
+          ownerLookup,
           assignmentStep: Boolean(assignmentStep),
           noTools,
           surfaceDirective: uiTurn?.directive,
@@ -3248,6 +3253,7 @@ export class BotRunner {
             reasoningEffort: executionRoute.reasoningEffort,
             beat: priorAckText ? 'deep' : 'single',
             ...(historyRead && execResult.historyReceipt && { historyRead: execResult.historyReceipt.metadata }),
+            ...researchMetadata(scrubbedBody || scrubbedSummary, [execResult]),
             ...originMeta,
             ...noteTurnMetadata(execResult.noteScope, bot.id, runId, scrubbedBody || scrubbedSummary),
             durationMs: Date.now() - startMs,

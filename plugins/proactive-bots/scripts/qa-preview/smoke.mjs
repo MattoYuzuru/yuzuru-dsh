@@ -293,7 +293,10 @@ async function exerciseSettings(lang) {
 
 try {
   const journey = process.argv.find(arg => arg.startsWith('--preset-journey='));
-  if (journey) {
+  if (process.argv.includes('--web-evidence')) {
+    const { exerciseWebEvidence } = await import('./web-evidence.mjs');
+    await exerciseWebEvidence({ stats, mount, until, countProviderCalls, requests });
+  } else if (journey) {
     const { exercisePresetJourney } = await import('../../test/preset-journey.mjs');
     await exercisePresetJourney({ stats, mount, until, countProviderCalls, requests, runtime }, journey.split('=')[1]);
   } else if (process.argv.includes('--from-scratch')) {

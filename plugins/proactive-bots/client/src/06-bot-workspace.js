@@ -1450,6 +1450,8 @@
                 surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
               }) : null,
               starters,
+              !isUser && !isAck && m.metadata?.webSources && typeof DotsWebReferences === 'function'
+                ? h(DotsWebReferences, { message: m, t }) : null,
               history ? h(DotsHistoryRead, {
                 key: bot.id + ':' + m.id, message: m, summary: history, store, t,
                 reader: historyReader, messagesById, zone, onJump: id => jumpToMessage(id, undefined, true),

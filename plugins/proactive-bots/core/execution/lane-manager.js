@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { TARGETS } from '../domain/performance-targets.js';
 import { searchMode } from './owner-search.js';
 import { referencesResources, simpleParallelCalculation, suppliedParallelData } from './parallel-plan.js';
+import { inheritResearch, researchMetadata } from './web-references.js';
 import { boundedFindings, contextLimit, estimatedText, responseLimit } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
@@ -731,6 +732,7 @@ export class LaneManager {
         const options = {
           bot, runId, parent, prompt, route, signal: childSignal, attachments, attempt,
           purpose: lane ? 'lane' : 'synthesis', noTools,
+          ownerLookup: lane?.ownerObjective && !group.steeringSeq && needsSearch() ? lane.objective : undefined,
           dryRun: group.dryRun, readOnly: true, webRequired: needsSearch(), webDisabled, tainted: group.tainted,
         };
         if (isolated) return this.botRunner.invokeIsolatedWorker(options);
@@ -755,6 +757,7 @@ export class LaneManager {
           : 'This lane skipped the requested online lookup.');
       }
       const text = workerText(out, this.redactor);
+      if (lane) inheritResearch(lane, out);
       group.tainted ||= Boolean(webRequired || out?.webRequested || out?.tainted || out?.taintedByExternalInput);
       return text;
     } finally {
@@ -937,6 +940,7 @@ export class LaneManager {
       title: item.title,
       objective: item.objective,
       focus: item.focus,
+      ownerObjective: listed,
       webMode: perLane ? searchMode(typeof supplied[idx] === 'string' ? supplied[idx]
         : [supplied[idx]?.objective ?? supplied[idx]?.task, supplied[idx]?.focus].join('\n')) ?? webMode : webMode,
       status: 'queued',
@@ -1089,6 +1093,7 @@ export class LaneManager {
             metadata: {
               beat: 'multi_lane_synthesis', groupId, lanesCompleted: completed, tainted: Boolean(group.tainted),
               ...(completed && group.unmerged ? { unmerged: true } : {}),
+              ...(completed && researchMetadata(synthesis, group.lanes.filter(lane => lane.status === 'completed'))),
               ...(!completed ? { error: true, status: blocked?.error === 'budget_capped' ? 'budget_capped' : 'failed' } : {}),
               lanesTotal: group.lanes.length, steeringCount: group.steeringNotes.length,
             },

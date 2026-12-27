@@ -1,4 +1,5 @@
 import { getOptionalService } from '../shared/cordis-utils.js';
+import { researchSources } from './web-references.js';
 import { PolicyDeniedError } from '../shared/errors.js';
 
 // Route only standalone public lookups. Keep compound actions, accounts,
@@ -30,35 +31,18 @@ const deny = () => ({
 });
 const usable = callback => typeof callback === 'function' || typeof callback?.dispose === 'function';
 
-function link(value) {
-  if (typeof value !== 'string' || value.length > 8192) return false;
-  try {
-    const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
-  } catch { return false; }
-}
-
-// The result is a scoped, typed tool event. Never use a model's prose,
-// a requested tool name, or an optimistic progress indicator as evidence.
-function observed(name, result) {
-  if (result?.isError !== false || typeof result.meta?.truncated !== 'boolean') return false;
-  const { sources, url, statusCode } = result.meta;
-  return name === 'web_search'
-    ? Array.isArray(sources) && sources.some(item => link(item?.url))
-    : name === 'web_fetch' && link(url) && Number.isInteger(statusCode) && statusCode >= 200 && statusCode < 300;
-}
-
 // DSH 0.4 waits for agent/created after mounting the actual preset and
 // before processing input. An activation is eligible only inside this
 // exact two-tool composition. A missing hook never selects the general
 // worker. This path neither installs nor invokes any MCP capability.
-export async function restrictResearch({ ctx, childId, signal, disabled, authorize, record: noteOutcome }) {
+export async function restrictResearch({ ctx, childId, signal, disabled, authorize, record: noteOutcome, ownerRequest }) {
   const registry = getOptionalService(ctx, 'agentPresets');
   if (!nativeResearchAvailable(ctx)) throw unavailable();
   const resolved = await registry.resolve(preset);
   signal.throwIfAborted();
   if (resolved?.id !== preset || resolved.broken || disabled?.()) throw unavailable();
-  let joined = false, closed = false, evidence = false;
+  const sources = researchSources(ownerRequest);
+  let joined = false, closed = false;
   const dispose = ctx.on('agent/created', ({ agent }) => {
     if (agent?.id !== childId) return;
     if (closed || joined || signal.aborted || disabled?.() || !agent.ctx) throw unavailable();
@@ -81,15 +65,17 @@ export async function restrictResearch({ ctx, childId, signal, disabled, authori
     const guard = scoped.guard(exec => {
       if (closed || signal.aborted || disabled?.() || exec?.agent?.id !== childId || !allowed.includes(exec.name)
         || !authorize(exec.name, exec.arguments ?? exec.args ?? exec.input ?? {})) return deny();
-      if (!admitted.has(exec)) admitted.set(exec, { name: exec.name, at: performance.now() });
+      if (!admitted.has(exec)) {
+        const requestedUrl = (exec.arguments ?? exec.args ?? exec.input)?.url;
+        admitted.set(exec, { name: exec.name, at: performance.now(), requestedUrl });
+      }
     });
     if (!usable(guard)) throw unavailable();
     const result = agent.ctx.on('tools/result', (exec, value) => {
       if (closed || signal.aborted || disabled?.() || exec?.agent?.id !== childId || !admitted.has(exec)) return;
-      const { name, at } = admitted.get(exec);
+      const { name, at, requestedUrl } = admitted.get(exec);
       admitted.delete(exec);
-      const ok = exec.name === name && observed(name, value);
-      evidence ||= ok;
+      const ok = exec.name === name && sources.add(name, value, requestedUrl);
       noteOutcome?.(name, performance.now() - at, ok);
     });
     if (!usable(result)) throw unavailable();
@@ -99,8 +85,10 @@ export async function restrictResearch({ ctx, childId, signal, disabled, authori
     joined = true;
   });
   if (!usable(dispose)) throw unavailable();
+  const verified = () => joined && !closed && !signal.aborted && !disabled?.() && sources.fulfilled();
   return {
-    verified: () => joined && !closed && !signal.aborted && !disabled?.() && evidence,
+    verified,
+    retain(result) { if (verified()) sources.retain(result); },
     close() {
       closed = true;
       if (typeof dispose === 'function') dispose();

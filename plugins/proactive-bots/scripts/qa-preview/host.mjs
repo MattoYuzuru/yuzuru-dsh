@@ -101,6 +101,10 @@ if (process.argv.includes('--voices') || process.argv.includes('--all-tracks')) 
       ? { ...engine, configured:true, available:true, ramCheck:{ allowed:true } } : engine) };
   };
 }
+if (process.argv.includes('--web-evidence')) {
+  const { seedWebEvidence } = await import('./web-evidence.mjs');
+  await seedWebEvidence(runtime, process.argv.includes('--english'));
+}
 if (process.argv.includes('--gallery')) {
   const { seedGallery } = await import('./scenario.mjs');
   await seedGallery(runtime, plugin, {

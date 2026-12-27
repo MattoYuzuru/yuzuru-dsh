@@ -13,6 +13,7 @@
  * disposable store. It simulates engine availability, never calls TTS.
  * --commitments permits local draft suggestions for the fixture bot.
  * Add --questions for a questionnaire, --english for English fixture data.
+ * --web-evidence seeds synthetic source receipts and partial web timings.
  * --history-proof seeds a picnic chat and simulates its local excerpt lookup.
  * --selection seeds saved messages for /excerpts or /выдержки. Both the
  * picker and What the bot saw use real routes, with the offline QA model.

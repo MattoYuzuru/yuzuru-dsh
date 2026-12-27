@@ -1,6 +1,7 @@
 import { PolicyDeniedError } from '../shared/errors.js';
 import { compactSurfaceText, surfacePrompt } from '../surfaces/protocol.js';
 import { wantsRawJson } from './task-contract.js';
+import { webReferences } from './web-references.js';
 import { requiresLiveSearch } from './chat-intent.js';
 
 // Inputs are estimates until the host reports actual usage. UTF-8 bytes
@@ -125,12 +126,20 @@ export function assembleContext({
 // and separators. Finish small lanes first and share their unused capacity.
 const jsonBytes = value => bytes(JSON.stringify(value));
 function compactFinding(row, room) {
-  const links = /https?:\/\/[^\s<>")\]]+/giu;
-  const text = row.findings.replace(links, '').trim();
+  const links = new Set();
+  const segments = [];
+  let pos = 0;
+  for (const { href, start, end } of webReferences(row.findings)) {
+    segments.push(row.findings.slice(pos, start));
+    pos = end;
+    links.add(href);
+  }
+  segments.push(row.findings.slice(pos));
+  const text = segments.join('').trim();
   const part = { index: row.index, title: contextExcerpt(row.title, Math.floor(room / 4)),
     findings: '', truncated: true, sourceReferences: [] };
-  for (const link of new Set(row.findings.match(links) ?? [])) {
-    if (link.length > 280 || jsonBytes(part) + jsonBytes(link) + 1 > room * .7) continue;
+  for (const link of links) {
+    if (jsonBytes(part) + jsonBytes(link) + 1 > room * .7) continue;
     part.sourceReferences.push(link);
     if (part.sourceReferences.length === 3) break;
   }
