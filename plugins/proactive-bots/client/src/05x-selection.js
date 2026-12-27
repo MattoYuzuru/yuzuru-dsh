@@ -1,0 +1,300 @@
+    // A one-use preview belongs to this chat surface. Never put its rows,
+    // filter, checked IDs or ticket in the store, a draft, or a chat prompt.
+    const DOTS_SELECTION_CSS = `
+.dots-excerpts {
+  position: absolute; inset: 0; z-index: 22; visibility: visible;
+  display: flex; padding: 12px; background: var(--dots-surface);
+  color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.45;
+  overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+}
+.dots-excerpts .dots-card {
+  width: 100%; max-width: 610px; margin: auto; height: min(760px, 100%);
+  box-sizing: border-box; overflow: auto; overscroll-behavior: contain;
+}
+.dots-excerpts :focus-visible { outline: 2px solid var(--dots-accent); outline-offset: -2px; }
+.dots-excerpts .dots-btn { height: auto; min-height: 34px; padding: 5px 10px; white-space: normal; }
+.dots-excerpts .dots-input { box-sizing: border-box; min-width: 0; font: inherit; }
+.dots-excerpts textarea { resize: vertical; min-height: 58px; max-height: 150px; }
+.dots-excerpts-head, .dots-excerpts-tools, .dots-excerpts-actions {
+  display: flex; justify-content: space-between; align-items: center; gap: 5px 10px;
+}
+.dots-excerpts-head > div { min-width: 0; }
+.dots-excerpts-head strong { font-size: 15px; }
+.dots-excerpts-head .dots-icon-btn { flex: none; width: 36px; height: 36px; }
+.dots-excerpts-head .dots-hint { white-space: normal; }
+.dots-excerpts-head .dots-hint bdi { display: inline-block; vertical-align: bottom; overflow: hidden;
+  white-space: nowrap; max-width: 13ch; text-overflow: ellipsis; }
+.dots-excerpts-tools, .dots-excerpts-actions { flex-wrap: wrap; }
+.dots-excerpts-tools > .dots-input { flex: 1 1 118px; }
+.dots-excerpts-tools button { margin-inline-start: auto; }
+.dots-excerpts small, .dots-excerpts label, .dots-excerpts p { margin: 0; }
+.dots-excerpts small, .dots-excerpts p {
+  font-size: 12px; line-height: 1.4; color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.dots-excerpts-list {
+  list-style: none; margin: 0; padding: 0; min-height: 110px; flex: 1 1 0;
+  overflow: auto; overscroll-behavior: contain; scroll-padding: 5px;
+  border-block: 1px solid var(--dsw-alias-border-l1);
+}
+.dots-excerpts-list li + li { border-top: 1px solid var(--dsw-alias-border-l1); }
+.dots-excerpts-list label { display: flex; align-items: flex-start; gap: 9px; padding: 10px 6px; cursor: pointer; }
+.dots-excerpts-list input { flex: none; margin: 1px 0 0; width: 17px; height: 17px; accent-color: var(--dots-accent); }
+.dots-excerpts-list bdi { display: block; white-space: pre-wrap; unicode-bidi: plaintext; margin-top: 3px; }
+.dots-excerpts-list label > span { min-width: 0; }
+.dots-excerpts-list label:has(:disabled) { cursor: default; }
+.dots-excerpts-list li:has(:checked) { background: color-mix(in srgb, var(--dots-accent) 9%, transparent); }
+.dots-excerpts-list li:focus-within { outline: 2px solid var(--dots-accent); outline-offset: -2px; }
+.dots-excerpts-list .dots-btn { margin: -5px 12px 5px 25px; color: var(--dots-accent-text); }
+.dots-excerpts-empty { margin: auto; text-align: center; max-width: 36ch; }
+.dots-excerpts-empty button { margin-top: 10px; }
+.dots-excerpts [role=alert], .dots-excerpts [aria-invalid=true] { color: var(--dsw-alias-state-error-primary); }
+.dots-excerpts .dots-card > :not(.dots-excerpts-list) { flex-shrink: 0; }
+@media (pointer: coarse) {
+  .dots-excerpts .dots-input { font-size: 16px; }
+  .dots-excerpts .dots-btn { min-height: 40px; }
+}
+@container dots-main (max-width: 440px) {
+  .dots-excerpts { padding: 0; }
+  .dots-excerpts .dots-card { padding: 10px; gap: 7px; border: 0; }
+  .dots-excerpts-actions .dots-btn { flex: 1 1 auto; }
+}
+`;
+
+    function dotsSelectionCommand(text) {
+      return /^\s*\/(?:excerpts|выдержки)(?:\s+|$)([\s\S]*)$/iu.exec(text)?.[1] ?? null;
+    }
+
+    function dotsSelectionPage(data, now) {
+      const key = value => typeof value === 'string' && value.length <= 512 && value.trim() !== '';
+      const timestamp = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|\+00:00)$/u.test(value)
+        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value.slice(0, 10);
+      if (data?.ok !== true || !Array.isArray(data.items) || data.items.length > 20) throw new Error();
+      if (!data.items.length) return { phase: 'empty' };
+      const { ticket, limitBytes, expiresAt } = data;
+      if (!key(ticket) || !timestamp(expiresAt) || !Number.isInteger(limitBytes) || limitBytes < 1 || limitBytes > 9000) throw new Error();
+      const until = Math.min(now + 600_000, Date.parse(expiresAt));
+      if (until <= now) return { phase: 'expired' };
+      const ids = new Set();
+      const items = data.items.map(({ id, date, bytes, shortened, text }) => {
+        if (!key(id) || ids.has(id) || !timestamp(date) || typeof shortened !== 'boolean' ||
+            !Number.isInteger(bytes) || bytes < 1 || bytes > limitBytes ||
+            typeof text !== 'string' || !text.trim() || text.length > limitBytes) throw new Error();
+        ids.add(id);
+        return { id, date, bytes, shortened, text };
+      });
+      return { phase: 'ready', ticket, until, limitBytes, items, picked: new Set(), filter: '' };
+    }
+
+    function dotsSelectionPlan({ items, picked, filter, limitBytes }) {
+      // Filtering cannot conceal a checked message. Filling the remaining
+      // space never drops earlier choices or selects a hidden result.
+      const normalize = s => s.toLowerCase().replace(/ё/gu, 'е');
+      const words = normalize(filter.trim()).split(/\s+/u);
+      const visible = items.filter(row => picked.has(row.id) || words.every(word => normalize(row.text).includes(word)));
+      const selected = items.filter(row => picked.has(row.id));
+      const bytes = selected.reduce((total, row) => total + row.bytes, 0);
+      let free = limitBytes - bytes;
+      const add = [];
+      for (const row of visible) {
+        if (picked.has(row.id) || row.bytes > free) continue;
+        add.push(row.id);
+        free -= row.bytes;
+      }
+      return { visible, selected, bytes, add };
+    }
+
+    function DotsExcerptRow({ row, checked, blocked, onChange, t, zone }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [full, setFull] = useState(false);
+      const short = sliceUtf16Safe(row.text.split('\n', 4).join('\n'), 180);
+      const stamp = formatDateTime(row.date, t, zone);
+      return h('li', null,
+        h('label', null,
+          h('input', { type: 'checkbox', checked, onChange, disabled: blocked }),
+          h('span', null,
+            h('small', null, h('time', { dateTime: row.date }, stamp),
+              ' · ', row.bytes + tr(' B', ' Б'),
+              row.shortened && tr(' · shortened excerpt', ' · сокращённая выдержка'),
+              blocked && tr(' · exceeds remaining space', ' · не помещается в лимит')),
+            h('bdi', { dir: 'auto' }, full || short === row.text ? row.text : short + '…'))),
+        short !== row.text && h('button', { type: 'button', className: 'dots-btn dots-btn-ghost',
+          'aria-expanded': full, onClick: () => setFull(v => !v) },
+          full ? tr('Show less', 'Свернуть') : tr('Read full excerpt', 'Показать всю выдержку')));
+    }
+
+    function DotsSelection({ store, botId, name, generation, t, zone, initial, busy, onClose }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [question, setQuestion] = useState(initial);
+      const [page, setPage] = useState({ phase: 'loading' });
+      const pane = useRef(null);
+      const list = useRef(null);
+      const pending = useRef(null);
+      const active = useRef(false);
+      const timer = useRef(null);
+      const current = () => {
+        const s = store.state;
+        return active.current && !store.disposed && store.generation === generation &&
+          s.activeView === 'bot' && s.selectedBotId === botId && s.bots.some(b => b.id === botId && b.status === 'active') &&
+          !s.globalPaused && !s.settings?.globalPaused && s.settings?.dotsEnabled !== false && !s.pausedBots?.includes(botId);
+      };
+      const clear = () => {
+        clearTimeout(timer.current);
+        const request = pending.current;
+        pending.current = null;
+        request?.abort();
+      };
+      const close = (sent = false, focus = true) => {
+        active.current = false;
+        clear();
+        onClose(sent, focus);
+      };
+      const expire = () => {
+        clear();
+        setPage({ phase: 'expired' });
+      };
+      // Only a click on Ask can consume a ticket. A lost acknowledgement
+      // drops the ticket too. Never queue another send or retry automatically.
+      const post = async fields => {
+        if (!current() || pending.current || document.hidden) return;
+        const ask = fields.action === 'ask';
+        clear();
+        const request = new AbortController();
+        pending.current = request;
+        setPage({ phase: ask ? 'sending' : 'loading' });
+        const failed = () => {
+          if (pending.current !== request) return;
+          clear();
+          if (current()) setPage({ phase: ask ? 'unknown' : 'error' });
+        };
+        timer.current = setTimeout(failed, ask ? 30_000 : 12_000);
+        try {
+          const data = await store.api('/api/proactive-bots/autonomy', {
+            method: 'POST', signal: request.signal, body: { area: 'selection', botId, ...fields },
+          });
+          if (pending.current !== request || !current()) return;
+          if (ask) {
+            if (data?.ok !== true || data.accepted !== true || typeof data.runId !== 'string' || !data.runId.trim()) throw new Error();
+            close(true);
+            return;
+          }
+          const next = dotsSelectionPage(data, Date.now());
+          clear();
+          if (next.phase === 'ready') timer.current = setTimeout(expire, Math.max(0, next.until - Date.now()));
+          setPage(next);
+        } catch { failed(); }
+      };
+      const refresh = () => post({ action: 'list' });
+      const usePreviewEffect = React.useLayoutEffect ?? useEffect;
+      usePreviewEffect(() => {
+        active.current = true;
+        if (!current()) { close(false, false); return; }
+        pane.current?.focus();
+        const stop = store.subscribe(() => { if (active.current && !current()) close(false, false); });
+        const leave = () => close(false, false);
+        const hide = () => { if (document.hidden) leave(); };
+        document.addEventListener('visibilitychange', hide);
+        window.addEventListener('pagehide', leave);
+        // Strict Mode can mount and immediately remove a first instance.
+        let mounted = true;
+        queueMicrotask(() => { if (mounted) void refresh(); });
+        return () => {
+          mounted = active.current = false;
+          clear();
+          stop();
+          document.removeEventListener('visibilitychange', hide);
+          window.removeEventListener('pagehide', leave);
+        };
+      }, [store, botId, generation]);
+
+      const ready = page.phase === 'ready';
+      const sending = page.phase === 'sending';
+      const plan = ready && dotsSelectionPlan(page);
+      const count = ready ? plan.selected.length : 0;
+      const valid = question.length <= 1800 && !!question.trim();
+      const ask = () => {
+        if (!current() || !ready || !count || busy || store.state.runningBotIds?.[botId] ||
+            !valid || plan.bytes > page.limitBytes || pending.current) return;
+        if (Date.now() >= page.until) return expire();
+        void post({ action: 'ask', ticket: page.ticket, ids: plan.selected.map(row => row.id), question: question.trim() });
+      };
+      const filter = ready && !!page.filter.trim();
+      const fill = ready && plan.add.length < plan.visible.length - count;
+      const change = patch => setPage(prev => prev === page ? { ...page, ...patch } : prev);
+      const status = {
+        loading: tr('Loading saved messages…', 'Загружаю сохранённые сообщения…'),
+        sending: tr('Sending…', 'Отправляю…'),
+        error: tr('Could not load messages. Try refreshing.', 'Не удалось загрузить сообщения. Обновите список.'),
+        unknown: tr('Could not confirm sending. Check the chat before selecting again.',
+          'Не удалось подтвердить отправку. Проверьте чат, прежде чем выбрать сообщения заново.'),
+        expired: tr('Preview expired. Refresh and select again.', 'Срок просмотра истёк. Обновите список и выберите сообщения заново.'),
+        empty: tr('No saved messages from you here yet.', 'В этом чате пока нет ваших сохранённых сообщений.'),
+      };
+      const title = tr('Ask about messages', 'Спросить по сообщениям');
+      const closeLabel = tr('Close', 'Закрыть');
+      const search = tr('Filter messages', 'Фильтр по тексту');
+      const label = tr('Your question', 'Ваш вопрос');
+      const noDrop = e => { e.preventDefault(); e.stopPropagation(); };
+      return h('section', { className: 'dots-excerpts', role: 'dialog', 'aria-label': title + ' · ' + name,
+        ref: pane, tabIndex: -1, onDragEnter: noDrop, onDragOver: noDrop, onDrop: noDrop,
+        onKeyDown: e => {
+          if (e.key !== 'Escape' || e.nativeEvent?.isComposing) return;
+          e.preventDefault(); e.stopPropagation(); close();
+        } },
+        h('style', null, DOTS_SELECTION_CSS),
+        h('div', { className: 'dots-card' },
+          h('div', { className: 'dots-excerpts-head' },
+            h('div', null, h('strong', null, title),
+              h('div', { className: 'dots-hint' }, h('bdi', { dir: 'auto' }, name),
+                tr(' · Up to 20 of your latest saved messages', ' · До 20 ваших последних сохранённых реплик'))),
+            h('button', { type: 'button', className: 'dots-icon-btn', 'aria-label': closeLabel,
+              title: closeLabel, onClick: () => close() }, h(SmallIcon, { kind: 'close', size: 16 }))),
+          ready ? h(Fragment, null,
+            h('div', { className: 'dots-excerpts-tools' },
+              h('input', { type: 'search', className: 'dots-input', value: page.filter, 'aria-label': search,
+                maxLength: 100, autoComplete: 'off', spellCheck: false, placeholder: search,
+                onChange: e => { change({ filter: e.target.value }); if (list.current) list.current.scrollTop = 0; },
+                onKeyDown: e => {
+                  if (e.key !== 'ArrowDown' || e.nativeEvent?.isComposing) return;
+                  e.preventDefault(); list.current?.querySelector('input:enabled')?.focus();
+                } }),
+              h('button', { type: 'button', className: 'dots-btn', disabled: !plan.add.length,
+                onClick: () => change({ picked: new Set([...page.picked, ...plan.add]) }) },
+                fill && plan.add.length ? tr('Add ', 'Добавить ') + plan.add.length + tr(' that fit', ' по лимиту')
+                  : filter ? tr('Select matches', 'Выбрать найденные') : tr('Select all', 'Выбрать все'))),
+            filter && h('small', { role: 'status' },
+              !plan.visible.length ? tr('No matches', 'Совпадений нет')
+                : tr('Shown · ', 'Показано · ') + plan.visible.length + (count ? tr(' including all checked messages', ', включая все отмеченные') : '')),
+            h('ol', { className: 'dots-excerpts-list', ref: list, 'aria-label': tr('Your messages', 'Ваши сообщения'),
+              onKeyDown: e => dotsMoveBetweenButtons(e, 'input[type=checkbox]') },
+              ...plan.visible.map(row => {
+                const checked = page.picked.has(row.id);
+                return h(DotsExcerptRow, { key: row.id, row, t, zone, checked,
+                  blocked: !checked && row.bytes + plan.bytes > page.limitBytes,
+                  onChange: () => {
+                    const picked = new Set(page.picked);
+                    if (checked) picked.delete(row.id); else picked.add(row.id);
+                    change({ picked });
+                  },
+                });
+              })),
+            h('div', { className: 'dots-excerpts-actions' },
+              h('small', { role: 'status' }, tr('Selected ', 'Выбрано ') + count + '/' + page.items.length +
+                ' · ' + plan.bytes + '/' + page.limitBytes + tr(' B', ' Б')),
+              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost', disabled: !count,
+                onClick: () => change({ picked: new Set() }) }, tr('Clear all', 'Снять все'))))
+            : h('div', { className: 'dots-excerpts-empty' },
+                h('div', { role: ['error', 'unknown', 'expired'].includes(page.phase) ? 'alert' : 'status' }, status[page.phase]),
+                !sending && page.phase !== 'loading' && h('button', { type: 'button', className: 'dots-btn',
+                  onClick: refresh }, tr('Refresh', 'Обновить'))),
+          h('textarea', { className: 'dots-input', value: question, rows: 2, readOnly: sending,
+            'aria-label': label, placeholder: label, autoComplete: 'off', spellCheck: false,
+            'aria-invalid': question.length > 1800, onChange: e => setQuestion(e.target.value) }),
+          h('p', null, tr('The model may run in the cloud. It sees only your question and checked excerpts, with no other messages or tools. The question and answer stay in this chat.',
+            'Модель может быть облачной. Она увидит только вопрос и отмеченные выдержки, без других сообщений и инструментов. Вопрос и ответ останутся в этом чате.')),
+          h('div', { className: 'dots-excerpts-actions' },
+            h('small', { role: question.length > 1800 ? 'alert' : undefined }, question.length + '/1800'),
+            busy && !sending && h('small', { role: 'status' }, tr('Wait for the current reply', 'Дождитесь ответа бота')),
+            h('button', { type: 'button', className: 'dots-btn dots-btn-primary', disabled: !count || !valid || busy,
+              onClick: ask }, h(SmallIcon, { kind: 'send', size: 14 }), tr('Ask', 'Спросить')))));
+    }

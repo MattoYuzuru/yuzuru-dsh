@@ -404,6 +404,7 @@
         const method = options.method ?? 'GET';
         const res = await this.fetchImpl(path, {
           method,
+          ...(options.signal ? { signal: options.signal } : {}),
           headers: options.body !== undefined ? { 'content-type': 'application/json' } : undefined,
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
         });
@@ -858,6 +859,7 @@
         this.setState((prev) => {
           const next = { ...(prev.replyTargetByBot ?? {}) };
           const messageId = String(target?.messageId ?? '').trim();
+          if (messageId && prev.chatMessagesByBot?.[botId]?.some(m => m.id === messageId && m.metadata?.source === 'selection')) return prev;
           if (!target || !messageId) {
             if (!(botId in next)) return prev;
             delete next[botId];
@@ -914,7 +916,7 @@
         const cleanBotId = botId.trim();
         const cleanMsgId = messageId.trim();
         const existingMsg = (this.state.chatMessagesByBot?.[cleanBotId] ?? []).find(m => m?.id === cleanMsgId);
-        if (existingMsg?.optimistic) return false;
+        if (existingMsg?.optimistic || existingMsg?.metadata?.source === 'selection') return false;
         if (this.state.pinnedMessageIdByBot?.[cleanBotId] === cleanMsgId) return true;
         let nextPinned = null;
         this.setState((prev) => {
@@ -1314,7 +1316,9 @@
           if (msg?.id && msg?.botId) {
             this.setState((prev) => {
               const cur = prev.chatMessagesByBot[msg.botId] ?? [];
-              const nextList = msg.role === 'user'
+              // Excerpt questions have no optimistic counterpart. A normal
+              // draft with the same wording can be in flight independently.
+              const nextList = msg.role === 'user' && msg.metadata?.source !== 'selection'
                 ? this._reconcileIncomingUserMessage(cur, msg.botId, msg)
                 : this._sortMessagesChrono(upsertById(cur, msg, false));
               return {
@@ -2147,7 +2151,7 @@
               const consumedIncomingIds = new Set();
               const stillPending = [];
               if (pendingMap && pendingMap.size > 0) {
-                const incomingUsers = incomingMsgs.filter(m => m?.role === 'user' && m?.id);
+                const incomingUsers = incomingMsgs.filter(m => m?.role === 'user' && m?.id && m.metadata?.source !== 'selection');
                 const findMatch = (m, optMeta, optReplyKey, optAttCount, strict) => incomingUsers.find((inc) => {
                   if (consumedIncomingIds.has(inc.id)) return false;
                   const incRunId = inc.runId || inc.metadata?.runId || null;
@@ -2501,6 +2505,10 @@
         const userText = promptOverride ? String(promptOverride).trim() : '';
         const cleanAtts = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
         const wireReplyTo = normalizeReplyToPayload(replyTo);
+        if (wireReplyTo && this.state.chatMessagesByBot?.[botId]?.some(m =>
+            m.id === wireReplyTo.messageId && m.metadata?.source === 'selection')) {
+          throw new Error(dotsText(this.t, 'This message cannot be quoted.', 'Это сообщение нельзя цитировать.'));
+        }
         const optimisticReplyTo = wireReplyTo
           ? {
               messageId: wireReplyTo.messageId,

@@ -247,7 +247,8 @@
       const msg = typeof messagesById?.get === 'function'
         ? messagesById.get(messageId)
         : (messagesById && Object.prototype.hasOwnProperty.call(messagesById, messageId) ? messagesById[messageId] : null);
-      if (!msg || msg.optimistic || !msg.id || (msg.role !== 'user' && msg.role !== 'assistant') || !String(msg.text ?? '').trim()) {
+      if (!msg || msg.optimistic || !msg.id || msg.metadata?.source === 'selection' ||
+          (msg.role !== 'user' && msg.role !== 'assistant') || !String(msg.text ?? '').trim()) {
         return null;
       }
 
@@ -309,7 +310,7 @@
     function isPinnableChatMessage(msg) {
       if (!msg || msg.optimistic || !msg.id) return false;
       if (msg.role !== 'user' && msg.role !== 'assistant') return false;
-      if (msg.metadata?.factory) return false;
+      if (msg.metadata?.factory || msg.metadata?.source === 'selection') return false;
       const hasText = String(msg.text ?? '').trim().length > 0;
       const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
       return hasText || hasAttachments;
@@ -535,6 +536,8 @@
         /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
       const [assignments, setAssignments] = useState(null);
       const [practice, setPractice] = useState(null);
+      const [excerpts, setExcerpts] = useState(null);
+      const excerptsReturn = useRef(null);
       const practiceQuery = typeof divePracticeQuery === 'function' ? divePracticeQuery(promptText.trim()) : null;
       const openAssignments = (command = null, focusMissionId = null) => {
         if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
@@ -600,6 +603,8 @@
         setTransfer(null);
         setAssignments(null);
         setPractice(null);
+        setExcerpts(null);
+        excerptsReturn.current = null;
         setMoreOpen(false);
         setSwitcherOpen(false);
         setSelectionReply(null);
@@ -1080,6 +1085,45 @@
       ];
       const memoryStart = memoryStarts.find(item => promptText.startsWith(item.code.trimEnd()));
       const missingQuestion = memoryStart && promptText.trim() === memoryStart.code.trimEnd() && !stagedAttachments.length;
+      const excerptsOpen = excerpts?.botId === bot.id && snap.selectedBotId === bot.id && store.generation === excerpts.generation;
+      useDraftEffect(() => {
+        const target = excerptsReturn.current;
+        excerptsReturn.current = null;
+        if (!excerptsOpen && target?.isConnected && !target.closest('[inert]')) target.focus({ preventScroll: true });
+      }, [excerptsOpen]);
+      const excerptsTitle = dotsText(t, 'Ask about messages', 'Спросить по сообщениям');
+      const openExcerpts = (command = null, initial = '') => {
+        if (excerpts || assignments || practice || transfer || dictState.phase !== 'idle' ||
+            activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id ||
+            (command !== null && promptTextRef.current !== command)) return;
+        if (isPaused || bot.status !== 'active' || snap.settings?.dotsEnabled === false) {
+          store.showToast(dotsText(t, 'Resume this bot first.', 'Сначала снимите паузу с бота.'), 'info');
+          return;
+        }
+        historyReader.current?.close();
+        setMoreOpen(false);
+        setSwitcherOpen(false);
+        setSelectionReply(null);
+        setExcerpts({ botId: bot.id, generation: store.generation, command, initial });
+      };
+      const closeExcerpts = (sent, focus) => {
+        setExcerpts(prev => prev === excerpts ? null : prev);
+        const sameChat = () => !store.disposed && store.generation === excerpts.generation &&
+          store.state.activeView === 'bot' && activeBotIdRef.current === bot.id && store.state.selectedBotId === bot.id;
+        if (!sameChat()) return;
+        // The menu never consumes a draft. Only clear a submitted command
+        // if its exact original is still there, even after a slow response.
+        if ((sent || excerpts.command === '/') && excerpts.command === promptTextRef.current) {
+          promptTextRef.current = '';
+          setPromptText('');
+        }
+        if (sent) {
+          followsLatest.current = true;
+          setShowLatest(false);
+          if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+        if (focus) excerptsReturn.current = excerpts.command === null ? moreRef.current?.querySelector('button') : inputRef.current;
+      };
       const practiceOpen = practice?.botId === bot.id && snap.selectedBotId === bot.id;
       const openPractice = (origin, query = '') => {
         if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || assignments || transfer) return;
@@ -1095,9 +1139,15 @@
         setPractice({ botId:bot.id, origin, query });
       };
       const sendPrompt = async (overrideText = null, dryRun = false) => {
+        if (excerptsOpen) return;
         if (overrideText === null && (missingQuestion || store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
+        const excerptQuery = overrideText === null && typeof dotsSelectionCommand === 'function' ? dotsSelectionCommand(promptText) : null;
+        if (excerptQuery !== null) {
+          openExcerpts(promptText, excerptQuery);
+          return;
+        }
         if (overrideText === null && practiceQuery !== null) {
           if (practiceQuery.length > 120 || /[\r\n]/.test(text)) {
             store.showToast(dotsText(t, 'Search with one short skill name.', 'Укажите одно короткое название навыка.'), 'info');
@@ -1196,7 +1246,7 @@
           if (showDay) lastDayKey = dayLabel;
 
           let bodyEl = null;
-          if (item.kind === 'chat' && item.data.metadata?.factory) {
+          if (item.kind === 'chat' && item.data.metadata?.factory && item.data.metadata.source !== 'selection') {
             bodyEl = h('div', { className:'dots-msg-row is-left', 'data-message-id':item.data.id },
               h('div', { className:'dots-msg-bubble is-bot' }, h(FactoryProposal, {message:item.data,store,t})));
           } else if (item.kind === 'call_summary') {
@@ -1226,15 +1276,16 @@
           } else if (item.kind === 'chat') {
             const m = item.data;
             const isUser = m.role === 'user';
+            const fromSelection = m.metadata?.source === 'selection';
             const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
             const history = m.metadata?.historyRead && typeof dotsHistorySummary === 'function'
               ? dotsHistorySummary(m, bot.id) : null;
-            const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
+            const surface = !fromSelection && m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
               !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
               m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
-            const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
-            const storedReply = normalizeStoredReplyTo(m);
-            const canReply = !m.optimistic
+            const msgAtts = !fromSelection && Array.isArray(m.attachments) ? m.attachments : [];
+            const storedReply = !fromSelection && normalizeStoredReplyTo(m);
+            const canReply = !fromSelection && !m.optimistic
               && Boolean(m.id)
               && (m.role === 'user' || m.role === 'assistant')
               && String(m.text ?? '').trim().length > 0;
@@ -1299,8 +1350,9 @@
                     }))
                 : null,
               m.text && !surface?.summaryOnly
-                ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                    ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': fromSelection ? undefined : 'true' },
+                    fromSelection ? h('bdi', { dir: 'auto', style: { whiteSpace: 'pre-wrap' } }, m.text)
+                      : ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
                       : isUser ? h(ChatQuestion, { text: m.text, t }) : h(ChatAnswer, { text: m.text, store, t, botId: bot.id }))
                 : null,
               surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
@@ -1349,13 +1401,15 @@
       return h('div', {
         ref: canvasRef,
         className: 'dots-chat-canvas',
-        style: practiceOpen ? { visibility:'hidden' } : undefined,
+        style: practiceOpen || excerptsOpen ? { visibility:'hidden' } : undefined,
         onDragEnter: handleDragEnter,
         onDragOver: handleDragOver,
         onDragLeave: handleDragLeave,
         onDrop: handleDrop,
       },
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
+        excerptsOpen && h(DotsSelection, { key: 'excerpts-' + bot.id, store, botId: bot.id, name: displayName,
+          generation: excerpts.generation, t, zone, initial: excerpts.initial, busy: isRunning, onClose: closeExcerpts }),
         practiceOpen && h(DotsDiveEntry, { key:bot.id, botId:bot.id, store, snap, t, initial:practice.query,
           onClose:() => { setPractice(null); queueMicrotask(() => practice.origin?.focus?.()); },
           onLearn:!promptText && !stagedAttachments.length && !replyTarget && !uploadingCount && !snap.call?.active
@@ -1476,6 +1530,10 @@
                       'data-dots-open': 'panel',
                       onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
                     }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
+                    typeof DotsSelection === 'function' && h('button', {
+                      type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
+                      disabled: dictState.phase !== 'idle', onClick: () => openExcerpts(),
+                    }, h(SmallIcon, { kind: 'search', size: 14 }), excerptsTitle),
                     !transfer && !isTransfer(promptText) && h('button', {
                       type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
                       disabled: uploadingCount > 0 || dictState.phase !== 'idle',
@@ -1670,6 +1728,10 @@
                     inputRef.current?.focus?.();
                   },
                 }, hint ? null : h('code', null, code.split(' ')[0]), hint ? '' : ' ', title)),
+                typeof DotsSelection === 'function' && h('button', {
+                  type: 'button', className: 'dots-suggestion-chip dots-card-example', 'aria-haspopup': 'dialog',
+                  onClick: () => openExcerpts('/'),
+                }, h('code', null, dotsText(t, '/excerpts', '/выдержки')), ' ', excerptsTitle),
                 typeof DotsDiveEntry === 'function' && h('button', {
                   type:'button', className:'dots-suggestion-chip dots-card-example', 'aria-haspopup':'dialog',
                   onClick:() => openPractice(inputRef.current),

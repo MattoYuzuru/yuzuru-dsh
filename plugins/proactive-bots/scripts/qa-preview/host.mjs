@@ -63,6 +63,14 @@ const ctx = {
       async *stream({ system } = {}) {
         providerCalls++;
         await delay(800);
+        if (process.argv.includes('--selection') && typeof system === 'string' && system.includes('Only the selected excerpts')) {
+          yield { type: 'text-delta', text: process.argv.includes('--english')
+            ? 'Demo reply. Open “What the bot saw” below to check which messages you selected.'
+            : 'Демоответ. Откройте «Что видел бот» под ответом, чтобы сверить выбранные сообщения.' };
+          yield { type: 'usage', usage: { inputTokens: 140, outputTokens: 24 } };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+          return;
+        }
         if (typeof system === 'string' && system.includes('owner_question')) {
           yield { type: 'text-delta', text: 'Тестовый ответ. Временный диалог работает.' };
           yield { type: 'usage', usage: { inputTokens: 72, outputTokens: 13 } };

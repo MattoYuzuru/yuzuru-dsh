@@ -47,26 +47,29 @@
 
     function dotsHistorySummary(m, botId) {
       const summary = m?.metadata?.historyRead;
+      const selected = m?.metadata?.source === 'selection';
       if (m?.role !== 'assistant' || !m.id || m.botId !== botId || m.optimistic || m.pending ||
           m.streaming || m.partial || m.dryRun || m.metadata?.source === 'telegram' || m.metadata?.channelId ||
           ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat) || summary?.v !== 1 ||
-          !Number.isInteger(summary.excerpts) || summary.excerpts < 0 || summary.excerpts > 8 ||
+          !Number.isInteger(summary.excerpts) || summary.excerpts < 0 ||
+          (selected ? summary.selection !== true || summary.excerpts < 1 || summary.excerpts > 20 ||
+            summary.recent !== 0 || summary.unavailable !== false : summary.excerpts > 8 || summary.selection === true) ||
           !Number.isInteger(summary.recent) || summary.recent < 0 || summary.recent > 14 ||
           typeof summary.clipped !== 'boolean' || typeof summary.unavailable !== 'boolean') return null;
       return summary;
     }
 
-    function dotsHistoryResult(data, count) {
+    function dotsHistoryResult(data, count, selected = false) {
       if (data?.expired === true) return { phase: 'expired' };
       if (data?.expired !== false || !Array.isArray(data.excerpts) || data.excerpts.length > count ||
           !Number.isInteger(data.omitted) || data.omitted < 0 || data.omitted + data.excerpts.length > count) throw new Error();
       const text = value => typeof value === 'string' && value.trim() ? value : '';
       const excerpts = [];
       for (const row of data.excerpts) {
-        if (!['chat', 'fact', 'note'].includes(row?.kind)) continue;
+        if (!['chat', 'fact', 'note'].includes(row?.kind) || (selected && row.kind !== 'chat')) continue;
         const chat = row.kind === 'chat';
         const user = chat && text(row.user);
-        const assistant = chat && text(row.assistant);
+        const assistant = chat && !selected && text(row.assistant);
         const body = !chat && text(row.text);
         if (!user && !assistant && !body) continue;
         const date = typeof row.date === 'string' && /^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|\+00:00))?$/u.test(row.date)
@@ -81,6 +84,7 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       const { id: messageId, botId } = message;
       const { excerpts, recent, clipped, unavailable } = summary;
+      const selectedOnly = summary.selection === true;
       const [view, setView] = useState(null);
       const trigger = useRef(null);
       const session = useRef(null);
@@ -115,7 +119,8 @@
           const row = store.state.chatMessagesByBot?.[botId]?.find(m => m.id === messageId);
           const info = dotsHistorySummary(row, botId);
           return info && row.createdAt === message.createdAt && row.text === message.text &&
-            info.excerpts === excerpts && info.recent === recent && info.clipped === clipped && info.unavailable === unavailable;
+            info.excerpts === excerpts && info.recent === recent && info.clipped === clipped && info.unavailable === unavailable &&
+            (info.selection === true) === selectedOnly;
         };
         if (!current()) { close(); return; }
         ticket.unsubscribe = store.subscribe(() => { if (!current()) close(); });
@@ -144,7 +149,7 @@
           const data = await store.api('/api/proactive-bots/autonomy', {
             method: 'POST', body: { area: 'history', botId, messageId },
           });
-          if (session.current === ticket && ticket.pending) complete(dotsHistoryResult(data, excerpts));
+          if (session.current === ticket && ticket.pending) complete(dotsHistoryResult(data, excerpts, selectedOnly));
         } catch { complete({ phase: 'error' }); }
       };
 
@@ -193,8 +198,9 @@
         view && h('div', { id: panelId, className: 'dots-history-panel', role: 'region', 'aria-label': title, tabIndex: 0,
           onCopy: e => e.preventDefault(), onDragStart: e => e.preventDefault() },
           h('div', { className: 'dots-history-counts' },
-            h('span', null, tr('Search excerpts · ', 'Выдержки из поиска · ') + excerpts),
-            h('span', null, tr('Recent messages · ', 'Недавние реплики · ') + recent)),
+            h('span', null, (selectedOnly ? tr('Your selection · ', 'Вы выбрали · ')
+              : tr('Search excerpts · ', 'Выдержки из поиска · ')) + excerpts),
+            !selectedOnly && h('span', null, tr('Recent messages · ', 'Недавние реплики · ') + recent)),
           recent > 0 && h('p', null, excerpts ? tr('Recent messages may overlap with excerpts and are not listed separately.',
             'Недавние реплики могут совпадать с выдержками и отдельно не показаны.')
             : tr('Only the recent message count is shown here.', 'Здесь показано только число недавних реплик.')),

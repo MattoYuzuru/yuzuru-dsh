@@ -13,6 +13,8 @@
  * disposable store. It simulates engine availability, never calls TTS.
  * Add --questions for a questionnaire, --english for English fixture data.
  * --history-proof seeds a picnic chat and simulates its local excerpt lookup.
+ * --selection seeds saved messages for /excerpts or /выдержки. Both the
+ * picker and What the bot saw use real routes, with the offline QA model.
  * --alert-preview seeds one scheduling conflict at a frozen time. Open the
  * chat, then switch Dots to check the anonymous Today indicator. Restart
  * the preview to replay a warning after dismissing it.
@@ -54,6 +56,38 @@ async function seedHistory() {
   return { botId, messageId: answer.id, excerpts, expires: now + 20 * 60_000 };
 }
 const history = process.argv.includes('--history-proof') ? await seedHistory() : null;
+
+const selectionPreview = process.argv.includes('--selection');
+if (selectionPreview) {
+  const botId = 'bot_prime';
+  const bot = await runtime.repository.getBot(botId);
+  if (!bot) throw Error('Use --selection without --empty');
+  const tr = (en, ru) => process.argv.includes('--english') ? en : ru;
+  const messages = [
+    tr('For the lighthouse exhibition I have two tickets for Saturday at noon.',
+      'У меня два билета на выставку маяков в субботу в полдень.'),
+    tr('I want to take a camera and a spare memory card to the park.',
+      'В парк хочу взять фотоаппарат и запасную карту памяти.'),
+    tr('For the picnic I can bake a cherry pie and bring a blanket.',
+      'На пикник могу испечь вишнёвый пирог и захватить плед.'),
+    tr('My notes for the book club are ready. I will print three copies on Friday.',
+      'Заметки для книжного клуба готовы. В пятницу распечатаю три экземпляра.'),
+    tr('I moved the lighthouse exhibition to Sunday. The new entry time is 14:30.',
+      'Я перенёс выставку маяков на воскресенье. Новое время входа — 14:30.'),
+    tr('I plan to walk from the museum to the park along the river. It takes half an hour.',
+      'От музея до парка планирую пройти пешком вдоль реки. Дорога займёт полчаса.'),
+    tr('I can bring tea to the picnic too. We meet on Sunday at four by the pond.',
+      'На пикник ещё могу взять чай. Встречаемся в воскресенье в четыре у пруда.'),
+  ];
+  for (const [i, userText] of messages.entries()) {
+    const now = new Date(+runtime.clock() - (messages.length - i) * 7 * 3_600_000);
+    const runId = 'preview_selection_' + i;
+    await runtime.repository.appendChatMessage({ botId, role: 'user', text: userText, runId, createdAt: now.toISOString() });
+    const result = await runtime.memoryIngestor.ingestTurn({ bot, source: 'user_chat', trustedUserText: true,
+      tainted: false, userText, runId, now });
+    if (!result?.episodicId) throw Error('Could not seed selection preview');
+  }
+}
 
 const alertPreview = process.argv.includes('--alert-preview');
 const initiativePosts = new Set(['set_style', 'set_alerts', 'claim_alert', 'snooze_alert', 'hide_alert', 'hide', 'restore']);
@@ -160,7 +194,10 @@ const server = createServer(async (req, res) => {
             ok: true, excerpts: expired ? [] : history.excerpts, omitted: 0, expired,
           }));
         }
-        if (alertPreview && area === 'initiative') {
+        if (selectionPreview && (area === 'selection' || area === 'history')) {
+          if (input.botId !== 'bot_prime' || (area === 'selection' ? !['list', 'ask'].includes(action)
+            : typeof input.messageId !== 'string' || Object.keys(input).length !== 3)) return error(403);
+        } else if (alertPreview && area === 'initiative') {
           if (input.botId !== 'bot_prime' || !initiativePosts.has(action)) return error(403);
         } else if (area !== 'assignments' || !(action === 'excerpt' ||
           (action === 'create' && chatDraft === true))) return error(403);
