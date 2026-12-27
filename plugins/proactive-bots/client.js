@@ -18466,8 +18466,22 @@ function DotsPerformanceSettings({ store, t }) {
         return () => observer.disconnect();
       }, [bot.id]);
 
+      // These are normal, visible one-turn requests. No hidden persistent
+      // switch in the composer. The server independently checks the text.
+      const memoryStarts = [
+        { title: dotsText(t, 'Search chat history', 'Найти в переписке'),
+          code: dotsText(t, 'Search our chat history. ', 'Поищи в нашей переписке. '),
+          hint: dotsText(t, 'Ask about a past discussion. The selected model may receive relevant excerpts.',
+            'Допишите вопрос о прошлом обсуждении. Подходящие фрагменты могут попасть к выбранной модели.') },
+        { title: dotsText(t, 'Without memory', 'Без памяти'),
+          code: dotsText(t, 'Without memory. ', 'Без памяти. '),
+          hint: dotsText(t, 'Skip memory for this turn. Your message stays in the chat and goes to the selected model.',
+            'Этот вопрос не использует и не пополняет память. Сообщение останется в чате и уйдёт выбранной модели.') },
+      ];
+      const memoryStart = memoryStarts.find(item => promptText.startsWith(item.code.trimEnd()));
+      const missingQuestion = memoryStart && promptText.trim() === memoryStart.code.trimEnd() && !stagedAttachments.length;
       const sendPrompt = async (overrideText = null, dryRun = false) => {
-        if (overrideText === null && (store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
+        if (overrideText === null && (missingQuestion || store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
         if (isTransfer(text)) {
@@ -18548,7 +18562,7 @@ function DotsPerformanceSettings({ store, t }) {
 
       const examplesOpen = !isRunning && !isPaused && !replyTarget && !stagedAttachments.length && !uploadingCount &&
         dictState.phase === 'idle' && promptText === '/' && typeof dotsSurfaceExamples === 'function';
-      const canSend = !examplesOpen && Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
+      const canSend = !examplesOpen && !missingQuestion && Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
 
       // Composer input, dictation and worker heartbeats don't change the transcript.
       // Keep mounted controls and their drafts live while reusing unchanged elements.
@@ -18987,21 +19001,22 @@ function DotsPerformanceSettings({ store, t }) {
             examplesOpen
               ? h('div', {
                   className: 'dots-starters-pop', ref: examplesRef, role: 'group',
-                  'aria-label': dotsText(t, 'Interactive cards', 'Интерактивные карточки'),
+                  'aria-label': dotsText(t, 'Chat shortcuts', 'Быстрые действия в чате'),
                   onKeyDown: e => {
                     if (e.key !== 'Escape') return dotsMoveBetweenButtons(e, 'button');
                     e.preventDefault();
                     setPromptText('');
                     inputRef.current?.focus();
                   },
-                }, ...dotsSurfaceExamples(t).map(({ title, code }) => h('button', {
+                }, ...dotsSurfaceExamples(t).concat(memoryStarts).map(({ title, code, hint }) => h('button', {
                   type: 'button', key: code, className: 'dots-suggestion-chip dots-card-example',
-                  title: code, onClick: () => {
+                  title: hint || code, onClick: () => {
                     setPromptText(previous => previous === '/' ? code : previous);
                     inputRef.current?.focus?.();
                   },
-                }, h('code', null, code.split(' ')[0]), ' ', title)))
+                }, hint ? null : h('code', null, code.split(' ')[0]), hint ? '' : ' ', title)))
               : null,
+            memoryStart && h('div', { className: 'dots-hint dots-memory-turn', role: 'status' }, memoryStart.hint),
 
             (stagedAttachments.length > 0 || uploadingCount > 0)
               ? h('div', { className: 'dots-attach-strip' },

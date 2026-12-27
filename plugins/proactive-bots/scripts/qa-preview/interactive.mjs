@@ -35,6 +35,22 @@ async function exerciseCommands({ stats, mount, until, countProviderCalls, comma
     assert.equal(composer.value, '');
     assert.equal(posts(), previousPosts);
     stats.commandKeyboard = true;
+    for (const [label, prefix] of [['Найти в переписке', 'Поищи в нашей переписке. '], ['Без памяти', 'Без памяти. ']]) {
+      enter(page, composer, '/');
+      const use = await until(() => [...page.d.querySelectorAll('.dots-card-example')]
+        .find(node => node.textContent === label), 'memory draft ' + label);
+      use.click();
+      await until(() => composer.value === prefix && page.find('.dots-memory-turn'), 'visible memory prefix');
+      assert.equal(page.find('.dots-send-dsh:not(.is-stop)').disabled, true);
+      key(composer, 'Enter');
+      assert.equal(posts(), previousPosts);
+      enter(page, composer, prefix + 'Назови три маршрута.');
+      await until(() => page.find('.dots-send-dsh:not(.is-stop):enabled'), 'question ready');
+      enter(page, composer, '');
+      await until(() => !page.find('.dots-memory-turn'), 'memory hint removed');
+    }
+    assert.equal(posts(), previousPosts);
+    stats.memoryShortcuts = { prefixes: 2, posts: 0 };
     for (const [command, label] of [['/опрос', 'Как ответить?'], ['/места', 'Северный ветер']]) {
       const before = posts();
       enter(page, composer, '/');
