@@ -153,6 +153,30 @@ function positive(value, fallback = 0) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+// A rejected result and a thrown activation can both represent paid work.
+// Prefer the final receipt, never add it to the same worker's partial one.
+function workerUsage(route, prompt, result, attempt) {
+  const out = result?.simulated ? null : result;
+  const reported = out?.usageIncomplete || positive(out?.costUsd) || positive(out?.tokensIn) || positive(out?.tokensOut);
+  const receipt = reported ? out : attempt;
+  const denied = out?.policyDenied || out?.policyDecision?.allowed === false || out?.awaitingApproval || out?.status === 'awaiting_approval';
+  const raw = !denied && [out?.bodyMarkdown, out?.text, out?.summary].find(t => typeof t === 'string' && t.trim());
+  const incomplete = Boolean(receipt.usageIncomplete);
+  const estimate = !incomplete && raw;
+  const input = positive(receipt.tokensIn, estimate ? estimateTokensFromText(prompt) : 0);
+  const output = positive(receipt.tokensOut, estimate ? estimateTokensFromText(raw) : 0);
+  const usd = positive(receipt.costUsd, incomplete ? 0 : estimateStepUsd(route, input, output));
+  return { input, output, usd, incomplete, tools: positive(out?.toolCallCount ?? attempt.toolCallCount) };
+}
+
+function recordUsage(group, { input, output, usd, incomplete, tools }) {
+  group.metrics.totalTokensIn += input;
+  group.metrics.totalTokensOut += output;
+  group.metrics.totalUsd += usd;
+  group.metrics.toolCallCount += tools;
+  if (incomplete) group.metrics.usageIncomplete = true;
+}
+
 function researchEstimate(model, prompt, attachments) {
   // Isolated research omits the desktop runtime inventory, recall and chat.
   // The actual SOUL and the assembled message are still checked before I/O.
@@ -504,6 +528,12 @@ export class LaneManager {
     const nowIso = this.clock().toISOString();
     const nowMs = this.clock().getTime();
     group.status = 'cancelled';
+    // Cancellation publishes immediately. Include receipts already observed,
+    // leaving settlement to the worker's single finally block.
+    for (const [attempt, route] of group.attempts) {
+      recordUsage(group, workerUsage(route, '', null, attempt));
+    }
+    group.attempts.clear();
     group.finishedAt = group.finishedAt || nowIso;
     if (Array.isArray(group.pendingQueue)) {
       group.pendingQueue.length = 0;
@@ -621,7 +651,7 @@ export class LaneManager {
       return result;
     } finally {
       const elapsed = Math.max(0, Date.now() - start);
-      if (lane) lane.elapsedMs = elapsed;
+      if (lane && group.status === 'running') lane.elapsedMs = elapsed;
       if ((this.servicesRef?.resetEpoch ?? 0) === group.startEpoch) {
         telemetry?.elapsed?.(lane ? 'lane' : 'synthesis', elapsed, ok);
       }
@@ -681,16 +711,18 @@ export class LaneManager {
       inputTokens: estimate.input, outputTokens: estimate.output,
     });
     if (!resv.allowed) deniedStep(lane, 'budget', `CashGuard blocked: ${resv.reason}`);
+    const reservedUsd = resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
+    const attempt = { reservedUsd };
+    group.attempts.set(attempt, route);
     group.reservedTokens += admittedTokens;
-    group.reservedUsd += resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
-    let usd = 0;
-    let releaseOnly = true;
+    group.reservedUsd += reservedUsd;
+    let out;
     try {
       const runFn = async ({ parent, signal: childSignal }) => {
         childSignal.throwIfAborted();
         if (!this._isGroupLive(group)) throw new Error('Group invalidated');
         const options = {
-          bot, runId, parent, prompt, route, signal: childSignal, attachments,
+          bot, runId, parent, prompt, route, signal: childSignal, attachments, attempt,
           purpose: lane ? 'lane' : 'synthesis',
           dryRun: group.dryRun, readOnly: true, webRequired: needsSearch(), webDisabled, tainted: group.tainted,
         };
@@ -700,44 +732,13 @@ export class LaneManager {
           context: { ...options, readOnly: true, groupId: group.groupId, laneId: lane.laneId, objective: lane.objective },
         });
       };
-      const out = isolated && typeof this.jobsAnchor?.admit === 'function'
+      out = isolated && typeof this.jobsAnchor?.admit === 'function'
         ? await this.jobsAnchor.admit(runId, {
             botId: bot.id, label: lane ? `Lane ${lane.index} (${lane.title.slice(0, 40)})` : `Synthesize lanes (${group.groupId})`,
             signal, runFn, maxWallClockMs: bot.governance?.budgets?.maxWallClockMs,
           })
         : await runFn({ parent: null, signal });
       if (out?.simulated) throw new Error('No research provider available for simulation');
-      const raw = [out?.bodyMarkdown, out?.text, out?.summary].find(t => typeof t === 'string' && t.trim());
-      const denied = out?.policyDenied || out?.awaitingApproval || out?.status === 'awaiting_approval';
-      releaseOnly = !positive(out?.costUsd) && !positive(out?.tokensIn) && !positive(out?.tokensOut) && (denied || !raw);
-      if (!releaseOnly) {
-        const input = positive(out?.tokensIn, estimateTokensFromText(prompt));
-        const output = positive(out?.tokensOut, estimateTokensFromText(raw));
-        usd = positive(out?.costUsd, estimateStepUsd(route, input, output));
-        // Late receipts still settle the reservation but cannot mutate an already returned snapshot.
-        if (group.status === 'running') {
-          group.metrics.totalTokensIn += input;
-          group.metrics.totalTokensOut += output;
-          group.metrics.totalUsd += usd;
-          group.metrics.toolCallCount += positive(out?.toolCallCount);
-          // A reservation is an estimate. Charge real receipts (including
-          // planning) before accepting any content or launching more work.
-          const limits = bot.governance?.budgets;
-          if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity) ||
-              group.metrics.totalUsd + group.spentBeforeLaunch > (limits?.maxUsdPerRun ?? Infinity)) {
-            group.budgetExceeded = true;
-            group.sealed = true;
-            group.pendingQueue.length = 0;
-            for (const other of group.lanes) {
-              if (other.status === 'queued') other.status = 'cancelled';
-              if (other !== lane && other.status === 'running') {
-                this._laneControllers.get(`${group.groupId}:${other.laneId}`)?.abort();
-              }
-            }
-            deniedStep(lane, 'budget', 'Research budget exceeded');
-          }
-        }
-      }
       signal.throwIfAborted();
       if (!this._isGroupLive(group)) throw new Error('Group invalidated');
       if (needsSearch() && (!out?.webRequested || out.webVerified === false)) {
@@ -751,10 +752,32 @@ export class LaneManager {
       return text;
     } finally {
       group.reservedTokens -= admittedTokens;
-      group.reservedUsd -= resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
+      group.reservedUsd -= reservedUsd;
+      group.attempts.delete(attempt);
+      const usage = workerUsage(route, prompt, out, attempt);
       settleCashGuard(this.cashGuard, {
-        reservationId: resv.reservationId, provider: route.provider, usd, botId: bot.id, releaseOnly, now: this.clock(),
+        reservationId: resv.reservationId, provider: route.provider, usd: usage.usd, botId: bot.id,
+        releaseOnly: !usage.input && !usage.output && !usage.usd, now: this.clock(),
       });
+      // Late receipts still settle the reservation but cannot mutate an already returned snapshot.
+      if (group.status === 'running') {
+        recordUsage(group, usage);
+        // Charge even failed attempts before accepting content or admitting another worker.
+        const limits = bot.governance?.budgets;
+        if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity) ||
+            group.metrics.totalUsd + group.spentBeforeLaunch > (limits?.maxUsdPerRun ?? Infinity)) {
+          group.budgetExceeded = true;
+          group.sealed = true;
+          group.pendingQueue.length = 0;
+          for (const other of group.lanes) {
+            if (other.status === 'queued') other.status = 'cancelled';
+            if (other !== lane && other.status === 'running') {
+              this._laneControllers.get(`${group.groupId}:${other.laneId}`)?.abort();
+            }
+          }
+          deniedStep(lane, 'budget', 'Research budget exceeded');
+        }
+      }
     }
   }
 
@@ -945,7 +968,7 @@ export class LaneManager {
       ready: false,
       initialLaneCount: groupLanes.length,
       planningTokens: positive(spentTokens), spentBeforeLaunch: positive(spentUsd),
-      reservedUsd: 0, reservedTokens: positive(spentTokens),
+      attempts: new Map(), reservedUsd: 0, reservedTokens: positive(spentTokens),
       dryRun: Boolean(dryRun || bot.governance?.defaultMode === 'dry_run'),
       tainted: Boolean(tainted || attachments.length),
       steeringAttachments: [],
