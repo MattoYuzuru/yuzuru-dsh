@@ -260,7 +260,10 @@ async function main() {
   console.log(JSON.stringify(output));
 }
 
-main().catch(error => {
+// The paired semantic replay reuses exactly the same data and evidence checks.
+export { bot, route, DATA_SHA, prepare, measure, summarize, compare };
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main().catch(error => {
   // A product exception might quote the original text. Never print it.
   console.error(error instanceof ProtocolError ? error.message : 'RUMBA replay failed (input or product API)');
   process.exitCode = 1;
