@@ -103,7 +103,9 @@ export function createAlertLedger(db, governor) {
     const details = {
       botId: bot.id, missionId: card.missionId, revision: card.revision, reason: card.reason,
       key: card.key, version: pref.version,
-      canSnooze: !card.deadlineAt || +now + SNOOZE < Date.parse(card.reason === 'tight' ? card.startBeforeAt : card.deadlineAt),
+      // Both tight and already conflicting schedules have a last feasible
+      // start. The final deadline can be hours too late to warn again.
+      canSnooze: !card.deadlineAt || +now + SNOOZE < Date.parse(card.startBeforeAt ?? card.deadlineAt),
     };
     if (ongoing) return { details: { ...details, receipt, expiresAt: until } };
 

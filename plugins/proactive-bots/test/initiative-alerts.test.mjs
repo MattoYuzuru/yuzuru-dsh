@@ -429,3 +429,37 @@ test('disabling and re-enabling does not revive a snoozed retry or re-open a rec
   f.advance(2 * HOUR);
   assert.equal(await f.peek(), null);
 });
+
+test('cadence warning uses the last feasible start to decide if two hours is safe', async t => {
+  const f = await fixture(t);
+  const twoHours = 2 * HOUR;
+  const task = f.put('trip', {
+    assignment: { version: 1, activatedAt: f.iso(-HOUR), cadenceMinutes: 120 },
+    steps: Array.from({ length: 3 }, (_, n) => ({ status: 'pending', title: 'step ' + n })),
+    nextCheckAt: f.iso(3 * HOUR), deadlineAt: f.iso(6 * HOUR + MIN),
+  });
+  await f.enable();
+  const offer = await f.peek();
+  assert.equal(offer.reason, 'cadence');
+  assert.equal(offer.canSnooze, true);
+  const alert = await f.claim(offer);
+  f.advance(MIN);
+  assert.equal(Date.parse(task.deadlineAt) - +f.clock(), twoHours * 3);
+  assert.equal((await f.peek(alert.receipt)).canSnooze, false);
+  await assert.rejects(f.post({ action: 'snooze_alert', ...alert }), { status: 409 });
+  assert.equal((await f.peek(alert.receipt)).receipt, alert.receipt);
+});
+
+test('preview trip cannot be snoozed through the last possible start', async t => {
+  const f = await fixture(t);
+  f.put('trip', {
+    assignment: { version: 1, activatedAt: f.iso(-HOUR), cadenceMinutes: 120 },
+    steps: Array.from({ length: 3 }, (_, n) => ({ status: 'pending', title: 'step ' + n })),
+    deadlineAt: f.iso(4.5 * HOUR),
+  });
+  await f.enable();
+  const alert = await f.claim(await f.peek());
+  assert.equal(alert.reason, 'cadence');
+  assert.equal(alert.canSnooze, false);
+  await assert.rejects(f.post({ action: 'snooze_alert', ...alert }), { status: 409 });
+});

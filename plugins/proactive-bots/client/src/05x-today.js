@@ -173,6 +173,8 @@
       const brief = pending.length
         ? say('Waiting for your decision', 'Нужно ваше решение')
         : review ? say('Check the assignment', 'Проверьте поручение')
+        : next && typeof dotsAssignmentConflict === 'function' && dotsAssignmentConflict(next.mission)
+          ? say('Check the schedule', 'Проверьте срок') + ' · ' + time(next.mission.deadlineAt)
         : next ? next.label + ' · ' + time(next.stamp)
         : running.length ? say('Work in progress', 'Работа идёт')
         : active.length ? say('Your assignments', 'Ваши поручения')
