@@ -12366,6 +12366,7 @@ window.__ModuleLoader__.load({
       const [form, set] = useState(() => ({
         botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
         title: original?.title ?? '', objective: original?.objective ?? initial?.objective ?? '',
+        excerpt: initial?.excerpt,
         criteria: original?.successCriteria?.join('\n') ?? initial?.criteria ?? '',
         start: dotsCivilMinute(original?.assignment.startAt, zone), deadline: dotsCivilMinute(original?.deadlineAt, zone),
         cadence: String(original?.assignment.cadenceMinutes ?? 1440),
@@ -12382,11 +12383,13 @@ window.__ModuleLoader__.load({
       const frozen = Boolean(original?.runIds.length);
       const fromChat = chat && !original;
       const deadlineInput = useRef(null);
-      const offer = fromChat && dotsAssignmentDeadline(form, zone);
+      const commitment = initial?.commitment;
+      const preview = () => commitment ? dotsCommitmentDeadline(initial, form, zone) : dotsAssignmentDeadline(form, zone);
+      const offer = fromChat && preview();
       const fillDeadline = () => {
         if (!offer || busy || conflict) return;
         // Never apply a stale button after an edit, expiry or midnight.
-        const fresh = dotsAssignmentDeadline(form, zone);
+        const fresh = preview();
         set(prev => {
           if (prev !== form) return prev;
           if (fresh?.value !== offer.value) return { ...prev }; // Refresh the preview without writing a date.
@@ -12407,7 +12410,7 @@ window.__ModuleLoader__.load({
         && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
       const suspended = bot?.status !== 'active' || snap?.globalPaused || snap?.pausedBots?.includes(form.botId) || snap?.settings?.dotsEnabled === false;
       const submit = activate => {
-        if (!valid || (activate && (suspended || (fromChat && review !== zone)))) return;
+        if (!valid || (activate && (commitment || suspended || (fromChat && review !== zone)))) return;
         if (deadlineAt && Date.parse(deadlineAt) <= Date.now()) {
           set(prev => ({ ...prev })); // A review can stay open past the deadline.
           return;
@@ -12433,18 +12436,23 @@ window.__ModuleLoader__.load({
           dotsAssignmentZoneNotice(t, zone, currentZone),
           h(DotsAssignmentReview, { t, bot, title, objective: form.objective.trim(), criteria,
             guidance: form.guidance.trim(), startAt, deadlineAt, cadence: +form.cadence, zone }),
-          suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
+          commitment ? h('span', { className: 'dots-hint' }, tr('Saving this draft does not start work.',
+            'Сохранение черновика не запустит работу.'))
+            : suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
           dateError && h('span', { role: 'alert' }, tr('Change the deadline before scheduling.', 'Перед запуском измените срок.')),
           h('div', { className: 'da-row' },
-            dotsAssignmentButton(tr('Confirm schedule', 'Подтвердить запуск'), () => submit(true), !valid || suspended, 'dots-btn-primary'),
-            dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid),
+            !commitment && dotsAssignmentButton(tr('Confirm schedule', 'Подтвердить запуск'), () => submit(true), !valid || suspended, 'dots-btn-primary'),
+            dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid, commitment ? 'dots-btn-primary' : ''),
             dotsAssignmentButton(tr('Back', 'Назад'), () => setReview(null), busy)));
       }
       return h('section', { className: 'dots-card da-stack' },
         h('strong', null, original ? tr('Edit assignment', 'Изменить поручение') : tr('New assignment', 'Новое поручение')),
         field(tr('Dot', 'Исполнитель'), 'botId', { disabled: Boolean(busy || original || botId) }, 'select', bots.map(b => [b.id, b.name])),
         fromChat && !form.objective && h(DotsAssignmentPicker, { store, snap, botId, t, set, disabled: busy }),
-        fromChat && form.excerpt && h('div', { className: 'dots-hint', role: 'status' },
+        commitment && h('div', { className: 'dots-hint', role: 'status' }, tr(
+          'Check the goal and deadline. This saves a draft. You can schedule it later from Details.',
+          'Проверьте цель и срок. Сохранится черновик. Запуск можно будет подтвердить в разделе «Подробнее».')),
+        fromChat && form.excerpt && !commitment && h('div', { className: 'dots-hint', role: 'status' },
           tr('Edit the copied text to state the goal. Clear the field to choose another message.',
             'Уточните цель в скопированном тексте. Чтобы выбрать другую реплику, очистите поле.')),
         !fromChat && field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true }),
@@ -12467,6 +12475,10 @@ window.__ModuleLoader__.load({
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
         dotsAssignmentZoneNotice(t, zone, currentZone),
+        commitment && !commitment.instant && form.objective === initial.objective && form.excerpt === initial.excerpt &&
+          !form.deadline && h('div', { className: 'dots-hint' },
+            tr('Check the day · ', 'Сверьте день · ') + dotsCommitmentDate(commitment, t) + '. ' +
+            tr('No time was given. Enter the deadline yourself.', 'Время не указано. Введите срок вручную.')),
         h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
           fromChat && (offer
             ? tr(' · The suggestion only fills the deadline field.', ' · Подсказка заполнит только поле срока.')
@@ -12497,7 +12509,7 @@ window.__ModuleLoader__.load({
           fromChat ? dotsAssignmentButton(tr('Review', 'Проверить условия'), () => setReview(zone), !valid, 'dots-btn-primary')
             : dotsAssignmentButton(original ? tr('Save changes', 'Сохранить') : tr('Schedule', 'Запланировать'),
               () => submit(!original), !valid || (!original && suspended), 'dots-btn-primary'),
-          !original ? dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid) : null,
+          !original && !commitment ? dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid) : null,
           dotsAssignmentButton(chat ? tr('Discard changes', 'Отменить изменения') : tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')),
         conflict && h('div', { role: 'alert' }, tr(
           'This assignment changed elsewhere. Keep a copy of your edits before reopening the latest version.',
@@ -12773,6 +12785,19 @@ window.__ModuleLoader__.load({
       return row;
     }
 
+    async function dotsAssignmentCopy(store, row) {
+      const { botId, role, id: messageId } = row;
+      const result = await store.api('/api/proactive-bots/autonomy', {
+        method: 'POST', body: { area: 'assignments', action: 'excerpt', botId, role, messageId },
+      });
+      const current = dotsAssignmentCandidate(store.state, botId, role);
+      const text = result?.excerpt?.text;
+      if (!text || !result.excerpt.stamp || store.state.selectedBotId !== botId ||
+          current?.id !== messageId || current.runId !== row.runId || row.text !== current.text ||
+          row.text.replace(/\r\n/g, '\n').trim() !== text) throw new Error();
+      return { role, messageId, stamp: result.excerpt.stamp };
+    }
+
     function DotsAssignmentPicker({ store, snap, botId, t, set, disabled }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [loading, setLoading] = useState(false);
@@ -12781,21 +12806,13 @@ window.__ModuleLoader__.load({
       useEffect(() => () => { sequence.current++; }, []);
       const take = async row => {
         const id = ++sequence.current;
-        const { role, id: messageId } = row;
         setLoading(true);
         setError(false);
         try {
-          const result = await store.api('/api/proactive-bots/autonomy', {
-            method: 'POST', body: { area: 'assignments', action: 'excerpt', botId, role, messageId },
-          });
+          const excerpt = await dotsAssignmentCopy(store, row);
           if (id !== sequence.current) return;
-          const current = dotsAssignmentCandidate(store.state, botId, role);
-          const text = result?.excerpt?.text;
-          if (!text || !result.excerpt.stamp || store.state.selectedBotId !== botId ||
-              current?.id !== messageId || current.runId !== row.runId || row.text !== current.text ||
-              row.text.replace(/\r\n/g, '\n').trim() !== text) throw new Error();
-          set(prev => prev.objective ? prev : { ...prev, objective: text,
-            excerpt: { role, messageId, stamp: result.excerpt.stamp } });
+          const text = row.text.replace(/\r\n/g, '\n').trim();
+          set(prev => prev.objective ? prev : { ...prev, objective: text, excerpt });
         } catch { if (id === sequence.current) setError(true); }
         finally { if (id === sequence.current) setLoading(false); }
       };
@@ -12884,11 +12901,12 @@ window.__ModuleLoader__.load({
     // "tomorrow at 5" might be an event or a start, so require a due marker.
     const assignmentMonthsRu = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
     const assignmentMonthsEn = 'january february march april may june july august september october november december'.split(' ');
+    const assignmentDayPattern = /сегодня|завтра|послезавтра|завтрашнему дню|today|tomorrow|the day after tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2} [а-яёa-z]+ \d{4}(?: года)?|[a-z]+ \d{1,2},? \d{4}/u;
+    const assignmentTimePattern = /(?:(?<at>в|к|до|at|by) )?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?: ?(?<period>am|pm))?/u;
     const assignmentDueClause = new RegExp([
       /(?:^| )(?:(?<label>срок|дедлайн|deadline|due): *)?(?:(?<by>к|до|by) )?/,
-      /(?<day>сегодня|завтра|послезавтра|завтрашнему дню|today|tomorrow|the day after tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2} [а-яёa-z]+ \d{4}(?: года)?|[a-z]+ \d{1,2},? \d{4}),? /,
-      /(?:(?<at>в|к|до|at|by) )?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?: ?(?<period>am|pm))?(?=$|,? )/,
-    ].map(part => part.source).join(''), 'u');
+      '(?<day>' + assignmentDayPattern.source + '),? ', assignmentTimePattern, /(?=$|,? )/,
+    ].map(part => part.source ?? part).join(''), 'u');
     const assignmentActions = new Set((
       'подготовь подготовьте подготовить составь составьте составить собери соберите собрать сделай сделайте сделать ' +
       'напиши напишите написать сравни сравните сравнить проверь проверьте проверить сверить сверь разберись разбери разобрать ' +
@@ -12937,6 +12955,13 @@ window.__ModuleLoader__.load({
         /^(?:deadline|due|cancel|start|begin|remind|arriv|flight|train|meeting|deliver)/u.test(word));
     }
 
+    function dotsAssignmentTime({ hour, minute, period }, ru) {
+      if (period ? ru || +hour < 1 || +hour > 12 : !minute || +hour > 23) return null;
+      if (!ru && !period && hour.length !== 2) return null;
+      const hours = period ? +hour % 12 + (period === 'pm' ? 12 : 0) : +hour;
+      return String(hours).padStart(2, '0') + ':' + (minute || '00');
+    }
+
     function dotsAssignmentDeadline(form, zone, now = Date.now()) {
       // A copied message may be days old or written by someone else.
       if (form.deadline || form.excerpt || !form.objective || form.objective.length > 4000) return null;
@@ -12946,18 +12971,16 @@ window.__ModuleLoader__.load({
       const before = text.slice(0, match.index).replace(/[,.]$/, '');
       const after = text.slice(match.index + match[0].length).replace(/^,? /, '');
       if ((before && after) || !dotsAssignmentDueContext(before || after, form)) return null;
-      const { label, by, day, at, hour, minute, period } = match.groups;
+      const { label, by, day, at } = match.groups;
       if (!label && !by && !['к', 'до', 'by'].includes(at)) return null;
       const markers = [label, by, at].join('');
       const ru = /[а-я]/u.test(markers);
-      if (ru && (/[a-z]/.test(markers) || period)) return null;
+      if (ru && /[a-z]/.test(markers)) return null;
       if (day === 'завтрашнему дню' && by !== 'к') return null;
-      if (period ? +hour < 1 || +hour > 12 : !minute || +hour > 23) return null;
-      if (!ru && !period && hour.length !== 2) return null;
-      const hours = period ? +hour % 12 + (period === 'pm' ? 12 : 0) : +hour;
+      const time = dotsAssignmentTime(match.groups, ru);
       const date = dotsAssignmentDueDay(day, ru ? 'ru' : 'en', dotsCivilMinute(now, zone).slice(0, 10));
-      if (!date) return null;
-      const value = date + 'T' + String(hours).padStart(2, '0') + ':' + (minute || '00');
+      if (!date || !time) return null;
+      const value = date + 'T' + time;
       const instant = dotsAssignmentInstant(value, zone);
       const start = dotsAssignmentInstant(form.start, zone);
       if (!instant || start === undefined || Date.parse(instant) <= Math.max(now, Date.parse(start) || 0)) return null;
@@ -13246,8 +13269,8 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'dots-initiative' }, h('style', null, dotsInitiativeCss),
         h('strong', null, tr('Assignment suggestions', 'Подсказки по поручениям')),
         h('div', { className: 'dots-hint' }, tr(
-          'Choose how far ahead each Dot looks. Suggestions stay in Today and Assignments unless you also turn on alerts. No model calls or new permissions.',
-          'Выберите, за сколько до срока дать подсказку в «Сегодня» и «Поручениях». Предупреждения в чате включаются отдельно. Для подсказок и предупреждений не нужны модель и новые права.')),
+          'Choose how far ahead each Dot looks in Today and Assignments. Chat alerts and draft suggestions are separate options. No model calls or new permissions.',
+          'Выберите, за сколько до срока дать подсказку в «Сегодня» и «Поручениях». Предупреждения в чате и предложения черновиков включаются отдельно. Для них не нужны модель и новые права.')),
         status,
         ...(data?.profiles || []).map(p => {
           const name = snap.bots?.find(b => b.id === p.botId)?.name || p.botId;
@@ -13264,6 +13287,14 @@ window.__ModuleLoader__.load({
               : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
                 ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
                 : tr('Also flags a tight schedule, coinciding deadlines and competing starts.', 'Также показывает малый запас времени, совпадающие сроки и близкие запуски.')) : null,
+            (p.commitmentsAvailable || p.commitments) && h('label', { className: 'di-row' },
+              h('input', { type: 'checkbox', checked: p.commitments, disabled: busy,
+                'aria-label': tr('Offer a draft for my promises · ', 'Предлагать черновик по моим обещаниям · ') + name,
+                onChange: ev => void save(p, { action: 'set_commitments', enabled: ev.target.checked }) }),
+              tr('Offer a draft for my promises', 'Предлагать черновик по моим обещаниям')),
+            p.commitmentsAvailable && h('div', { className: 'dots-hint' }, tr(
+              'For example, “I promised to prepare a report by Friday.” A button can appear on your new message. Check the date and save a draft yourself. No extra model call.',
+              'Например, «Я обещал подготовить отчёт к пятнице». У нового сообщения может появиться кнопка. Вы сами проверите дату и сохраните черновик. Дополнительного запроса к модели нет.')),
             p.style !== 'off' && (p.alertsAvailable || p.alerts) && h('label', { className: 'di-row' },
               h('input', { type: 'checkbox', checked: p.alerts, disabled: busy,
                 'aria-label': tr('Assignment alerts in Dots · ', 'Предупреждения в Dots · ') + name,
@@ -13356,6 +13387,201 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'dots-initiative dots-card' }, h('style', null, dotsInitiativeCss),
         h('strong', { className: 'di-title' }, h(SmallIcon, { kind: 'sparkles' }), tr('Looking ahead', 'На что обратить внимание')),
         status, ...cards);
+    }
+
+    // Only the directly submitted, single-sentence text may qualify. An
+    // imperative, a reminder, or a reply about a past promise isn't a signal.
+    const commitmentLead = /^(?:(?<ru>я (?:(?:по)?обещала?|обещаю|обязуюсь|обязал(?:ся|ась))(?: (?:команде|коллегам|ребятам|руководителю))?)|i(?: have|['’]ve)? promised to|i promise to) /iu;
+    // A verb alone is too broad: "make a payment", "prepare dinner" and
+    // "prepare a report as a joke" do not describe work to offer here.
+    // Accept one named output, not arbitrary text between verb and date.
+    const commitmentOutputs = {
+      ru: new Set((
+        'отчёт отчет обзор сводку список заметку заметки статью план материалы таблицу презентацию слайды текст ' +
+        'варианты смету итоги цены журнал данные выводы результаты расчёт расчет расчёты расчеты анализ конспект ' +
+        'резюме черновик тезисы документ документы справку предложение проект инструкцию задачи требования код'
+      ).split(' ')),
+      en: new Set((
+        'report brief summary outline notes note plan list options prices findings feedback totals slides presentation ' +
+        'article proposal draft data results figures document documents paper agenda requirements analysis review ' +
+        'budget spreadsheet table estimates estimate comparison checklist research code tasks costs recommendations'
+      ).split(' ')),
+    };
+
+    function dotsCommitmentTask(task, ru) {
+      if (!dotsAssignmentDueContext(task, {})) return false;
+      const verb = task.split(' ', 1)[0];
+      if (ru ? !/^[а-яё]+ть$/u.test(verb) : !/^[a-z]+$/u.test(verb)) return false;
+      const rest = task.slice(verb.length + 1);
+      if (ru) {
+        const output = rest.replace(/^(?:краткий|краткую|краткие|итоговый|итоговую|итоговые|новый|новую|новые) /u, '')
+          .replace(/ (?:проекта|по проекту|за (?:день|неделю|месяц|квартал|год))$/u, '');
+        return commitmentOutputs.ru.has(output);
+      }
+      const output = rest.replace(/^(?:a|an|the|my|our) /u, '')
+        .replace(/^(?:short|new|final|project|weekly|monthly|quarterly|annual|team|research) /u, '')
+        .replace(/ (?:for the project|for the team|for the week)$/u, '');
+      return commitmentOutputs.en.has(output);
+    }
+    const commitmentWeekdays = {
+      'к': 'воскресенью понедельнику вторнику среде четвергу пятнице субботе'.split(' '),
+      'до': 'воскресенья понедельника вторника среды четверга пятницы субботы'.split(' '),
+      by: 'sunday monday tuesday wednesday thursday friday saturday'.split(' '),
+    };
+    const commitmentClause = new RegExp(
+      '^(?<task>.+?) (?:(?<by>к|до|by) )?(?<day>' + assignmentDayPattern.source + '|' +
+      Object.values(commitmentWeekdays).flat().join('|') + ')(?:,? ' + assignmentTimePattern.source + ')?$', 'u');
+
+    function dotsCommitmentDay({ by, day }, ru, today) {
+      const weekday = commitmentWeekdays[by]?.indexOf(day) ?? -1;
+      if (weekday < 0) return dotsAssignmentDueDay(day, ru ? 'ru' : 'en', today);
+      const date = new Date(today + 'T00:00Z');
+      const days = (weekday - date.getUTCDay() + 7) % 7;
+      if (!days) return null; // Could mean today or next week.
+      date.setUTCDate(date.getUTCDate() + days);
+      return date.toISOString().slice(0, 10);
+    }
+
+    function dotsCommitment(value, sent, zone, now = Date.now()) {
+      if (typeof value !== 'string' || value.length > 260 || /[\r\n]/u.test(value) ||
+          !Number.isFinite(sent) || sent > now || !zone) return null;
+      const text = value.trim().replace(/ +/g, ' ').replace(/[.!]$/, '');
+      const lead = commitmentLead.exec(text);
+      if (!lead) return null;
+      const ru = Boolean(lead.groups.ru);
+      const objective = text.slice(lead[0].length);
+      const clause = commitmentClause.exec(objective.toLowerCase());
+      if (!clause) return null;
+      const { task, by, at, day, hour } = clause.groups;
+      if (!by && !['к', 'до', 'by'].includes(at)) return null;
+      if (day === 'завтрашнему дню' && by !== 'к') return null;
+      if ([by, at].some(word => word && ru !== /[а-я]/u.test(word))) return null;
+      if (!dotsCommitmentTask(task, ru)) return null;
+      const today = dotsCivilMinute(sent, zone).slice(0, 10);
+      const date = dotsCommitmentDay(clause.groups, ru, today);
+      const dayMs = Date.parse(date + 'T00:00Z');
+      if (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== date ||
+          date < dotsCivilMinute(now, zone).slice(0, 10) || dayMs - Date.parse(today + 'T00:00Z') > 7 * 86400000) return null;
+      const goal = objective[0].toUpperCase() + objective.slice(1);
+      const result = { objective: goal, task, date };
+      if (!hour) return result; // Never invent a time for a date.
+      const time = dotsAssignmentTime(clause.groups, ru);
+      const minute = date + 'T' + time;
+      const instant = time && dotsAssignmentInstant(minute, zone);
+      return instant && Date.parse(instant) > now && Date.parse(instant) - sent <= 7 * 86400000
+        ? { ...result, value: minute, instant } : null;
+    }
+
+    function dotsCommitmentDate(offer, t) {
+      // Render a civil date as such. A day without a time has no instant.
+      return new Intl.DateTimeFormat(detectLocaleLang(t), { weekday: 'long', month: 'long', day: 'numeric',
+        year: 'numeric', timeZone: 'UTC' }).format(Date.parse(offer.date + 'T00:00Z'));
+    }
+
+    function dotsCommitmentDeadline(initial, form, zone) {
+      const offer = initial?.commitment;
+      if (!offer?.instant || form.objective !== initial.objective || form.excerpt !== initial.excerpt ||
+          form.deadline || !dotsAssignmentDueContext(offer.task, form)) return null;
+      const start = dotsAssignmentInstant(form.start, zone);
+      return start !== undefined && Date.parse(offer.instant) > Math.max(Date.now(), Date.parse(start) || 0) ? offer : null;
+    }
+
+    function dotsCommitmentCurrent(snap, source) {
+      const row = dotsAssignmentCandidate(snap, source.botId, 'user');
+      if (row?.id !== source.id || row.runId !== source.runId || row.text !== source.text ||
+          row.createdAt !== source.createdAt || snap.selectedBotId !== source.botId ||
+          snap.initiativeRevision !== source.revision || snap.settings?.defaultTimezone !== source.zone) return false;
+      const normalize = value => String(value || '').trim().toLowerCase().replaceAll('ё', 'е')
+        .replace(/[.!]$/, '').replace(/\s+/g, ' ');
+      const known = [source.text, source.offer.objective, source.offer.task].map(normalize);
+      return !snap.missions?.some(m => m.botId === row.botId && m.assignment &&
+        (Date.parse(m.createdAt) >= Date.parse(row.createdAt) || known.includes(normalize(m.objective)) ||
+          known.includes(normalize(m.title))));
+    }
+
+    // A reference to the *response to this composer's own send*, never a
+    // search through the transcript. Switching chats or correcting ends it.
+    function useDotsCommitment({ store, snap, bot, blocked }) {
+      const [source, setSource] = useState(null);
+      const zone = snap.settings?.defaultTimezone;
+      const generation = store.generation;
+      const dismiss = () => setSource(null);
+      const stale = source && (source.botId !== bot.id || generation !== source.generation ||
+        bot.status !== 'active' || bot.revision !== source.botRevision || snap.settings?.revision !== source.settingsRevision ||
+        blocked || !dotsCommitmentCurrent(snap, source));
+      useEffect(() => { if (stale) dismiss(); }, [stale]);
+      const sent = (turn, text) => {
+        const row = turn?.userMessage;
+        if (turn?.steered || row?.role !== 'user' || row.botId !== bot.id || !row.runId || !row.id ||
+            row.text !== text || row.metadata?.source || row.metadata?.tainted || row.attachments?.length ||
+            row.dryRun || store.disposed || generation !== store.generation) return;
+        const offer = dotsCommitment(text, Date.parse(row.createdAt), zone);
+        if (!offer) return;
+        const candidate = { ...row, zone, generation, offer, revision: snap.initiativeRevision,
+          botRevision: bot.revision, settingsRevision: snap.settings?.revision };
+        if (dotsCommitmentCurrent(store.state, candidate)) setSource(candidate);
+      };
+      return { source: stale || snap.runningBotIds?.[bot.id] ? null : source, sent, dismiss };
+    }
+
+    function DotsCommitmentOffer({ source, store, t, dismiss, open }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [permission, setPermission] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const live = useRef(false);
+      const { id: messageId, botId, zone, offer } = source;
+      const check = () => store.api('/api/proactive-bots/autonomy', {
+        method: 'POST', body: { area: 'initiative', action: 'check_commitment', botId, messageId },
+      });
+      const current = () => live.current && !store.disposed && source.generation === store.generation &&
+        !document.hidden && dotsCommitmentCurrent(store.state, source);
+      const expires = result => Math.min(result?.expiresAt, Date.parse(offer.instant) || Infinity);
+      const valid = result => result?.stamp && result.version && result.zone === zone && expires(result) > Date.now()
+        && offer.date >= dotsCivilMinute(Date.now(), zone).slice(0, 10);
+      useEffect(() => {
+        let stopped = false, timer;
+        live.current = true;
+        const forget = () => { live.current = false; dismiss(); };
+        if (!current()) forget();
+        else check().then(result => {
+          if (stopped) return;
+          if (!current() || !valid(result)) { forget(); return; }
+          setPermission(result);
+          timer = setTimeout(forget, expires(result) - Date.now());
+        }).catch(() => { if (!stopped) forget(); });
+        document.addEventListener('visibilitychange', forget);
+        return () => {
+          stopped = true;
+          live.current = false;
+          clearTimeout(timer);
+          document.removeEventListener('visibilitychange', forget);
+        };
+      }, [source]);
+      if (!permission) return null;
+      const start = async () => {
+        if (busy || !current()) return;
+        setBusy(true);
+        try {
+          const fresh = await check();
+          if (!current()) return;
+          if (!valid(fresh) || permission.stamp !== fresh.stamp || permission.version !== fresh.version) throw new Error();
+          const excerpt = await dotsAssignmentCopy(store, source);
+          if (!current()) return;
+          if (!valid(fresh) || excerpt.stamp !== permission.stamp) throw new Error();
+          open({ objective: offer.objective, commitment: offer, excerpt });
+        } catch {
+          if (current()) store.showToast(tr('Suggestion unavailable. You can still open Assignments from More.',
+            'Подсказка недоступна. Поручение можно создать через «Ещё».'), 'info');
+        } finally { if (live.current) dismiss(); }
+      };
+      const label = tr('Draft an assignment', 'Черновик поручения');
+      const hide = tr('Hide this suggestion', 'Скрыть подсказку');
+      return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', minWidth: 0 } },
+        h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy, onClick: start,
+          style: { whiteSpace: 'normal', minWidth: 0, minHeight: 26, height: 'auto', overflowWrap: 'anywhere' }, 'aria-haspopup': 'dialog',
+          title: label + ' · ' + dotsCommitmentDate(offer, t) }, label),
+        h('button', { type: 'button', className: 'dots-icon-btn dots-icon-btn-xs', title: hide, 'aria-label': hide,
+          onClick: dismiss }, h(SmallIcon, { kind: 'close', size: 14 })));
     }
 
     function DotsSources({ store, snap, t }) {
@@ -20638,6 +20864,9 @@ function DotsPerformanceSettings({ store, t }) {
         setSwitcherOpen(false);
         setPractice({ botId:bot.id, origin, query });
       };
+      const commitment = useDotsCommitment({ store, snap, bot, blocked: isPaused || alert || assignments || practice ||
+        transfer || excerpts || snap.call?.active || snap.settings?.dotsEnabled === false ||
+        bot.initiative?.enabled === false || bot.channels?.desktopUi === false });
       const sendPrompt = async (overrideText = null, dryRun = false) => {
         if (excerptsOpen) return;
         if (overrideText === null && (missingQuestion || store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
@@ -20685,8 +20914,10 @@ function DotsPerformanceSettings({ store, t }) {
         followsLatest.current = true;
         setShowLatest(false);
         setSelectionReply(null);
+        commitment.dismiss();
+        let turn;
         try {
-          await store.triggerBot(sendBotId, {
+          turn = await store.triggerBot(sendBotId, {
             promptOverride: text,
             dryRun,
             attachments: atts,
@@ -20720,7 +20951,9 @@ function DotsPerformanceSettings({ store, t }) {
             }
           }
           store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          return;
         }
+        if (overrideText === null && !dryRun && !atts.length && !sendReply) commitment.sent(turn, text);
       };
 
       const startCall = () => {
@@ -20864,6 +21097,9 @@ function DotsPerformanceSettings({ store, t }) {
                 key: bot.id + ':' + m.id, message: m, summary: history, store, t,
                 reader: historyReader, messagesById, zone, onJump: id => jumpToMessage(id, undefined, true),
               }) : null,
+              isUser && commitment.source && commitment.source.id === m.id && h(DotsCommitmentOffer, {
+                key: m.id, source: commitment.source, store, t, dismiss: commitment.dismiss, open: openAssignments,
+              }),
               h('div', { className: 'dots-msg-foot' },
                 m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                 isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
@@ -20896,7 +21132,7 @@ function DotsPerformanceSettings({ store, t }) {
             bodyEl);
         });
       }, [timelineItems, submittedSurfaces, bot.id, displayName, pinnedMessageId, highlightedMsgId,
-        isPrime, guideAvailable, store, t, zone, todayKey]);
+        isPrime, guideAvailable, store, t, zone, todayKey, commitment.source]);
 
       return h('div', {
         ref: canvasRef,
@@ -20920,7 +21156,7 @@ function DotsPerformanceSettings({ store, t }) {
           focusMissionId: assignments.focusMissionId, chat: {
           command: assignments.command,
           onCreated: () => {
-            if (assignments.command && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
+            if (assignments.command && !assignments.command.commitment && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
               promptTextRef.current = '';
               setPromptText('');
             }
