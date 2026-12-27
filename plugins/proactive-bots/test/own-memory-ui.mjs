@@ -31,7 +31,7 @@ for (const [language, width] of [['ru', 320], ['en', 1440]]) {
     return React;
   }); } };
   script.runInContext(dom.getInternalVMContext());
-  const { runtime, calls, time } = await fixture({ after() {} });
+  const { runtime, calls, time, bot: prime } = await fixture({ after() {} });
   const routes = new Map();
   const stop = runtime.http.register({ connection: { fetch: { register(route) {
     routes.set(route.path, route.fetch);
@@ -39,8 +39,10 @@ for (const [language, width] of [['ru', 320], ['en', 1440]]) {
   } } } });
   const t = key => plugin.LOCALES[language][key] || key;
   const outcomes = [];
+  let posts = 0;
   const store = new plugin.DotsClientStore({ t, fetchImpl: async (path, opts) => {
     const request = new Request(new URL(path, w.location.href), opts);
+    if (request.method === 'POST') posts++;
     const url = new URL(request.url);
     const result = await routes.get(url.pathname)(request);
     if (opts.method === 'POST' || !result.ok) outcomes.push([url.pathname, JSON.parse(opts.body || '{}').action, result.status]);
@@ -75,7 +77,7 @@ for (const [language, width] of [['ru', 320], ['en', 1440]]) {
     const before = calls.length;
     w.Date.now = () => Date.parse(time.value);
     store.setState({ loaded: true, loading: false, interfaceLanguage: language, compactStudio: width < 740,
-      selectedBotId: botId, bots: [bot], botDetailsById: { [botId]: data }, rightPanelOpen: false });
+      selectedBotId: botId, bots: [bot, prime], botDetailsById: { [botId]: data }, rightPanelOpen: false });
     flushSync(() => root.render(React.createElement(plugin.DotsStudioPage, { store, t })));
     flushSync(() => one('.dots-chat-topbar-right .dots-popover-anchor > button').click());
     await click(tr('Ask about messages', 'Спросить по сообщениям'));
@@ -118,12 +120,53 @@ for (const [language, width] of [['ru', 320], ['en', 1440]]) {
     assert.equal(one('.dots-excerpts textarea').value, 'Question draft');
     assert.ok(one('.dots-excerpts').contains(d.activeElement), 'Keyboard focus returns to the picker');
     flushSync(() => store.openBotProfile(botId, 'memory'));
+    const help = () => [...d.querySelectorAll('.dots-profile-stack details')].find(el =>
+      el.querySelector('summary')?.textContent.includes(tr('Topic reminders', 'Напоминания по теме')));
+    const limited = tr(/Access to notes alone/, /Одного доступа к заметкам/);
+    assert.match(help().textContent, limited, 'Permission for notes does not grant access to chat facts');
     await click(tr('Revoke access', 'Отозвать доступ'));
     await wait('restricted again', () => button(open));
     assert.ok(!one('.dots-excerpts-list'));
     assert.equal((await runtime.repository.getBot(botId)).ownMemoryGrant, null);
     assert.equal(calls.length, before);
     console.log(language, width, 'saved, pinned, declined, approved, previewed, revoked');
+
+    flushSync(() => { store.setRightPanelOpen(false); store.selectBot(prime.id); });
+    const composer = await wait('chat draft', () => one('.dots-composer-input'));
+    type(composer, 'Keep this draft');
+    flushSync(() => store.openBotProfile(prime.id, 'memory'));
+    const panel = await wait('memory examples', help);
+    const summary = panel.querySelector('summary');
+    assert.match(summary.textContent, tr(/Facts in chat/, /Факты в чате/));
+    assert.equal(panel.open, false);
+    const prior = posts;
+    summary.focus();
+    summary.click();
+    assert.ok(panel.open && d.activeElement === summary);
+    assert.doesNotMatch(panel.textContent, limited);
+    assert.match(panel.textContent, tr(/30 days/, /30 дней/));
+    assert.match(panel.textContent, tr(/Correction:/, /Поправка/));
+    const examples = [...panel.querySelectorAll('blockquote')];
+    assert.equal(examples.length, 2);
+    for (const example of examples) example.click();
+    summary.click();
+    await sleep(0);
+    assert.equal(panel.open, false);
+    assert.equal(one('.dots-composer-input').value, 'Keep this draft');
+    assert.equal(posts, prior, 'No writes while reading the examples');
+
+    // Send the displayed text explicitly through the offline host, including the suggested correction.
+    const [reminder, fact] = examples.map(el => el.textContent);
+    const correction = fact.replace(tr('Remember that', 'Запомни'), tr('Correction:', 'Поправка'))
+      .replace(tr('Silver', 'утренний'), tr('Gold', 'вечерний'));
+    for (const promptOverride of [reminder, fact, correction]) {
+      time.value = new Date(Date.parse(time.value) + 1000).toISOString();
+      const { chatMessage } = await store.triggerBot(prime.id, { promptOverride });
+      assert.equal(chatMessage.metadata.localOnly, true);
+      assert.match(chatMessage.text, promptOverride === reminder ? tr(/30 days/, /30 дней/) : tr(/Saved and verified/, /Сохранил и проверил/));
+    }
+    assert.equal(calls.length, before, 'All examples work without a model');
+    console.log(language, width, 'memory examples, draft preserved, local reminder, save and correction');
   } finally {
     root.unmount();
     store.dispose();

@@ -16050,6 +16050,31 @@ window.__ModuleLoader__.load({
           view.excerpts?.length ? h('ol', null, ...view.excerpts.map(entry)) : null));
     }
 
+    // Plain text only. Selecting an example never changes the draft or sends a message.
+    function DotsMemoryExamples({ t, scope }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const example = text => h('blockquote', { className: 'dots-md-quote',
+        style: { userSelect: 'all', WebkitUserSelect: 'all', overflowWrap: 'anywhere' } }, text);
+      const hint = (en, ru) => h('div', { className: 'dots-hint' }, tr(en, ru));
+      return h('div', { className: 'dots-details-body' },
+        !scope?.allowedCompartments?.includes('PERSONAL_PRIVATE') || scope.lifeGraphWritePolicy === 'disabled' ||
+          scope.lifeGraphReadSlices?.length === 0
+          ? hint('These examples need a bot that can save personal facts. Access to notes alone is not enough.',
+              'Для этих примеров нужен бот, которому разрешено сохранять личные факты. Одного доступа к заметкам недостаточно.')
+          : null,
+        hint('Send one sentence in a private chat without quotes or attachments. Wait for confirmation.',
+          'Отправьте в личный чат одну фразу без кавычек и вложений. Дождитесь подтверждения.'),
+        h('div', null,
+          example(tr('When we discuss the trip, remind me to check my passport.',
+            'Когда снова заговорим о поездке, напомни проверить паспорт.')),
+          hint('If you return to the topic within 30 days, the bot can remind you in a reply. There’s no separate notification.',
+            'Если вы вернётесь к теме в течение 30 дней, бот может напомнить в ответе. Отдельного уведомления не будет.')),
+        h('div', null,
+          example(tr('Remember that my gym membership is Silver.', 'Запомни: мой абонемент в бассейн — утренний.')),
+          hint('To update the fact, send a new message. Replace “Remember that” with “Correction:” and “Silver” with “Gold”.',
+            'Чтобы обновить факт, напишите ещё раз. Замените «Запомни» на «Поправка», а «утренний» на «вечерний».')));
+    }
+
     // Keep approval out of bot_update, memory writes and chat commands. The
     // owner reviews the server's proposal for this exact profile revision.
     function DotsOwnMemory({ store, manifest, t, paused }) {
@@ -22503,7 +22528,7 @@ function DotsPerformanceSettings({ store, t }) {
             }))));
     }
 
-    function DotsReminderList({ store, botId, items, t }) {
+    function DotsReminderList({ store, botId, items, scope, t }) {
       const [busy, setBusy] = useState(null);
       const tr = (en, ru) => dotsText(t, en, ru);
       const cancel = async item => {
@@ -22517,11 +22542,9 @@ function DotsPerformanceSettings({ store, t }) {
         } finally { setBusy(null); }
       };
       return h('details', { className: 'dots-profile-block' },
-        h('summary', { style: { cursor: 'pointer' } },
-          tr('Topic reminders', 'Напоминания по теме'), items.length ? ' · ' + items.length : ''),
-        h('p', { className: 'dots-hint' }, tr(
-          'Shown in a reply when you return to the topic. For example, “When we discuss Japan, remind me to check my passport.”',
-          'Появятся в ответе, когда вы вернётесь к теме. Например, «Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт».')),
+        h('summary', { style: { cursor: 'pointer', minHeight: 24 } },
+          tr('Topic reminders', 'Напоминания по теме'), items.length ? ' · ' + items.length : '',
+          tr(' · Facts in chat', ' · Факты в чате')),
         ...items.map(item => h('div', { key: item.id, style: { marginTop: 10, overflowWrap: 'anywhere' } },
           h('div', null, item.text),
           h('div', { className: 'dots-card-head', style: { flexWrap: 'wrap', marginTop: 5 } },
@@ -22530,7 +22553,8 @@ function DotsPerformanceSettings({ store, t }) {
               tr(' · until ', ' · до '), formatDateTime(item.expiresAt, t, store.state?.settings?.defaultTimezone)),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: Boolean(busy),
               'aria-label': tr('Cancel reminder · ', 'Отменить напоминание · ') + item.text,
-              onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
+              onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))),
+        h(DotsMemoryExamples, { t, scope }));
     }
 
     function dotsMemoryPresentation(rec, t) {
@@ -22632,7 +22656,8 @@ function DotsPerformanceSettings({ store, t }) {
           paused: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes(bot.id) })
           : h('button', { className: 'dots-btn dots-btn-sm', type: 'button', onClick: () => void store.loadBotDetail(bot.id) },
               dotsText(t, 'Load memory permissions', 'Загрузить права на чтение памяти')),
-        h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [], t }),
+        h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [],
+          scope: accessKnown ? manifest.memoryScope : null, t }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('config.soulTitle')),

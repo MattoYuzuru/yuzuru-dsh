@@ -1,3 +1,28 @@
+    // Plain text only. Selecting an example never changes the draft or sends a message.
+    function DotsMemoryExamples({ t, scope }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const example = text => h('blockquote', { className: 'dots-md-quote',
+        style: { userSelect: 'all', WebkitUserSelect: 'all', overflowWrap: 'anywhere' } }, text);
+      const hint = (en, ru) => h('div', { className: 'dots-hint' }, tr(en, ru));
+      return h('div', { className: 'dots-details-body' },
+        !scope?.allowedCompartments?.includes('PERSONAL_PRIVATE') || scope.lifeGraphWritePolicy === 'disabled' ||
+          scope.lifeGraphReadSlices?.length === 0
+          ? hint('These examples need a bot that can save personal facts. Access to notes alone is not enough.',
+              'Для этих примеров нужен бот, которому разрешено сохранять личные факты. Одного доступа к заметкам недостаточно.')
+          : null,
+        hint('Send one sentence in a private chat without quotes or attachments. Wait for confirmation.',
+          'Отправьте в личный чат одну фразу без кавычек и вложений. Дождитесь подтверждения.'),
+        h('div', null,
+          example(tr('When we discuss the trip, remind me to check my passport.',
+            'Когда снова заговорим о поездке, напомни проверить паспорт.')),
+          hint('If you return to the topic within 30 days, the bot can remind you in a reply. There’s no separate notification.',
+            'Если вы вернётесь к теме в течение 30 дней, бот может напомнить в ответе. Отдельного уведомления не будет.')),
+        h('div', null,
+          example(tr('Remember that my gym membership is Silver.', 'Запомни: мой абонемент в бассейн — утренний.')),
+          hint('To update the fact, send a new message. Replace “Remember that” with “Correction:” and “Silver” with “Gold”.',
+            'Чтобы обновить факт, напишите ещё раз. Замените «Запомни» на «Поправка», а «утренний» на «вечерний».')));
+    }
+
     // Keep approval out of bot_update, memory writes and chat commands. The
     // owner reviews the server's proposal for this exact profile revision.
     function DotsOwnMemory({ store, manifest, t, paused }) {

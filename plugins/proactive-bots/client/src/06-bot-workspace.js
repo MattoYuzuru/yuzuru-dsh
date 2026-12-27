@@ -2077,7 +2077,7 @@
             }))));
     }
 
-    function DotsReminderList({ store, botId, items, t }) {
+    function DotsReminderList({ store, botId, items, scope, t }) {
       const [busy, setBusy] = useState(null);
       const tr = (en, ru) => dotsText(t, en, ru);
       const cancel = async item => {
@@ -2091,11 +2091,9 @@
         } finally { setBusy(null); }
       };
       return h('details', { className: 'dots-profile-block' },
-        h('summary', { style: { cursor: 'pointer' } },
-          tr('Topic reminders', 'Напоминания по теме'), items.length ? ' · ' + items.length : ''),
-        h('p', { className: 'dots-hint' }, tr(
-          'Shown in a reply when you return to the topic. For example, “When we discuss Japan, remind me to check my passport.”',
-          'Появятся в ответе, когда вы вернётесь к теме. Например, «Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт».')),
+        h('summary', { style: { cursor: 'pointer', minHeight: 24 } },
+          tr('Topic reminders', 'Напоминания по теме'), items.length ? ' · ' + items.length : '',
+          tr(' · Facts in chat', ' · Факты в чате')),
         ...items.map(item => h('div', { key: item.id, style: { marginTop: 10, overflowWrap: 'anywhere' } },
           h('div', null, item.text),
           h('div', { className: 'dots-card-head', style: { flexWrap: 'wrap', marginTop: 5 } },
@@ -2104,7 +2102,8 @@
               tr(' · until ', ' · до '), formatDateTime(item.expiresAt, t, store.state?.settings?.defaultTimezone)),
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: Boolean(busy),
               'aria-label': tr('Cancel reminder · ', 'Отменить напоминание · ') + item.text,
-              onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))));
+              onClick: () => void cancel(item) }, tr('Cancel', 'Отменить'))))),
+        h(DotsMemoryExamples, { t, scope }));
     }
 
     function dotsMemoryPresentation(rec, t) {
@@ -2206,7 +2205,8 @@
           paused: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes(bot.id) })
           : h('button', { className: 'dots-btn dots-btn-sm', type: 'button', onClick: () => void store.loadBotDetail(bot.id) },
               dotsText(t, 'Load memory permissions', 'Загрузить права на чтение памяти')),
-        h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [], t }),
+        h(DotsReminderList, { key: bot.id, store, botId: bot.id, items: snap.memory.remindersByBotId?.[bot.id] ?? [],
+          scope: accessKnown ? manifest.memoryScope : null, t }),
         h('div', { className: 'dots-profile-block' },
           h('div', { className: 'dots-card-head' },
             h('span', { className: 'dots-label' }, t('config.soulTitle')),
