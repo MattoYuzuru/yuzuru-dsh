@@ -35,6 +35,7 @@ function DotsPerformanceSettings({ store, t }) {
         [tr('Work on one subtask', 'Выполнение подзадачи'), data?.timings?.lane],
         [tr('Combining findings', 'Сборка ответа'), data?.timings?.synthesis],
         [tr('Parallel job, end to end', 'Вся задача целиком'), data?.timings?.research],
+        [tr('Of these, short calculations', 'Из них короткие расчёты'), data?.timings?.parallelCalculation],
       ];
       const titles = {
         reflex: tr('Quick reply', 'Быстрый ответ'), worker: tr('Main request', 'Основной запрос'),

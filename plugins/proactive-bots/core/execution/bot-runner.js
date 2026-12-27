@@ -2629,7 +2629,12 @@ export class BotRunner {
                 : final?.status === 'completed' ? 'completed' : 'failed';
             const metrics = final?.metrics ?? {};
             if (!effectiveDryRun) {
-              telemetry?.elapsed('research', Date.now() - startMs, status === 'completed');
+              const duration = Date.now() - startMs;
+              telemetry?.elapsed('research', duration, status === 'completed');
+              if ((final ?? group)?.parallelCalculation) {
+                telemetry?.elapsed('parallelCalculation', duration, status === 'completed' &&
+                  final?.combinedAll === true);
+              }
               this.responsiveness.record(status === 'completed' ? 'worker' : 'failed', Date.now() - startMs, progress?.firstFeedbackMs, reflexTimedOut);
             }
             const saved = await this.repository.saveRun({

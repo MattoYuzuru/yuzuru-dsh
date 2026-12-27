@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LaneManager } from '../core/execution/lane-manager.js';
+import { explicitParallelPlan, simpleParallelCalculation } from '../core/execution/parallel-plan.js';
 import { ModelRouter } from '../core/execution/model-router.js';
 import { KillSwitch } from '../core/security/kill-switch.js';
 import { MAX_PARALLEL_WORKERS_HARD_CAP } from '../core/domain/defaults.js';
@@ -264,4 +265,88 @@ test('explicit parallel online checks require an observed web request in each la
   assert.equal(partial.chat.at(-1).metadata.tainted, true);
   assert.equal(partial.chat.at(-1).metadata.lanesCompleted, 1);
   assert.match(partial.chat.at(-1).text, /One source/);
+});
+
+const shortBill = 'Посчитай в два потока. Три рулона по 120 ₽ и скидка 20%. Сколько платить?';
+const simpleTask = { originalPrompt: shortBill, ownerInput: true, ownerLanes: true, lanes: explicitParallelPlan(shortBill).lanes };
+
+test('only an explicit local arithmetic plan gets the short parallel goal', async () => {
+  const size = text => simpleParallelCalculation(text, explicitParallelPlan(text)?.lanes);
+  assert.equal(size(shortBill), true);
+  assert.equal(size('Посчитай в два потока, когда оба закончат. Задачи на 30 минут и 45 минут.'), true);
+  assert.equal(size('Use three agents. What do 5 packs at $4 cost with a 10% discount?'), true);
+  for (const suffix of ['Исследуй риски.', 'Проверь в интернете.', 'По новым законам.', 'Ставка налога?',
+    'Выполни максимально тщательно.', 'Сохрани в файл.', 'Включи High.', 'Речь о здоровье.',
+    'Research the sources.', 'Also check online.', 'Double-check the prescription.', '@user', 'https://example.org',
+    '\n1. Compute this\n2. Check it', 'x'.repeat(500)]) {
+    assert.equal(size(shortBill + ' ' + suffix), false, suffix);
+  }
+  assert.equal(size('За 3 билета по 240 ₽ сколько?'), false);
+  assert.equal(size('Запусти два агента. Сравни цену работ.'), false);
+  const modelRouter = new ModelRouter();
+  for (const delta of [
+    { ownerInput: false }, { ownerLanes: false }, { tainted: true }, { attachments: [{ id: 'one' }] },
+    { lanes: [{ title: 'Cost', objective: 'Look up the cost' }, { title: 'Check', objective: 'Check it' }] },
+    { originalPrompt: 'Original request\nCurrent user message:\n' + shortBill },
+    { lanes: simpleTask.lanes.map(lane => ({ ...lane, focus: 'Research news' })) },
+  ]) {
+    const { manager } = setup(() => ({ text: 'result' }), { modelRouter });
+    const { group, donePromise } = await manager.launchGroup({ bot, ...simpleTask, ...delta });
+    assert.equal(group.parallelCalculation, false);
+    assert.equal(group.targets.research, 90000);
+    await donePromise;
+  }
+});
+
+test('short plans observe model and effort pins even at synthesis', async () => {
+  for (const effort of ['auto','off','high']) {
+    const pinnedRoute = { provider: 'qwen-token-plan-individual', model: 'qwen3.8-flash', reasoningEffort: effort };
+    const { manager, calls } = setup(() => ({ text: 'result' }), { modelRouter: new ModelRouter() });
+    const { group, donePromise } = await manager.launchGroup({ ...simpleTask, bot: { ...bot, modelRouting: { pinnedRoute } } });
+    assert.equal(group.parallelCalculation, true);
+    assert.equal(group.targets.research, 15000);
+    assert.equal((await donePromise).status, 'completed');
+    assert.equal(calls.length, 3);
+    for (const { route } of calls) {
+      assert.equal(route.provider, pinnedRoute.provider);
+      assert.equal(route.model, pinnedRoute.model);
+      assert.equal(route.reasoningEffort, effort === 'auto' ? 'low' : effort);
+    }
+  }
+});
+
+test('an edit, addition, cancellation or partial result keeps synthesis on the research plan', async () => {
+  for (const action of ['steer','add','cancel','fail']) {
+    const gate = Promise.withResolvers(), entered = Promise.withResolvers(), choices = [];
+    const modelRouter = new ModelRouter(), pick = modelRouter.resolveRoute.bind(modelRouter);
+    modelRouter.resolveRoute = data => {
+      if (data.prompt?.startsWith('Synthesize') && data.userPinned === undefined) {
+        choices.push(data.taskDomain);
+      }
+      return pick(data);
+    };
+    const { manager, calls } = setup(async args => {
+      if (args.runId.includes('_L1_')) {
+        entered.resolve();
+        await gate.promise;
+        if (action === 'fail') throw new Error('partial result');
+      }
+      return { text: 'ready' };
+    }, { modelRouter });
+    const { group, donePromise } = await manager.launchGroup({ ...simpleTask, bot: { ...bot, modelRouting: {
+      maxParallelWorkers: 1, pinnedRoute: { provider: 'qwen-token-plan-individual', model: 'qwen3.8-flash', reasoningEffort: 'auto' },
+    } } });
+    await entered.promise;
+    const target = { groupId: group.groupId, botId: bot.id };
+    if (action === 'steer') await manager.steer({ ...target, instruction: 'Проверь изменения подробно.' });
+    if (action === 'add') await manager.addLane({ ...target, objective: 'Найди ограничения' });
+    if (action === 'cancel') await manager.cancelLane({ ...target, laneId: '2' });
+    gate.resolve();
+    const done = await donePromise;
+    assert.equal(done.parallelCalculation, action === 'fail');
+    assert.equal(calls[0].route.reasoningEffort, 'low');
+    assert.ok(choices.length, action);
+    assert.ok(choices.every(domain => domain === 'research'), action);
+    assert.equal(isSynthesis(calls.at(-1)), true);
+  }
 });

@@ -47,3 +47,22 @@ export function explicitParallelPlan(text) {
     : review.slice(0, size).map(([title, objective]) => ({ title, objective }));
   return { mode:'multi_lane', text:'', tokensIn:0, tokensOut:0, costUsd:0, lanes };
 }
+
+// For a direct, self-contained calculation the built-in synthesis prompt
+// contains the word 'synthesize' even when the owner only wants a total.
+// Keep lookups, longer analyses, and requests for deeper reasoning on the
+// normal plan. This signal never authorizes a worker or changes its tools.
+export function simpleParallelCalculation(text, lanes) {
+  if (typeof text !== 'string' || text.length > 500 || (text.match(/\d+(?:[.,]\d+)?/gu) ?? []).length < 2 ||
+      /[\r\n<>@#\x60]|https?:|www\./iu.test(text) ||
+      /глубок|подробн|тщательн|исслед|анализ|аудит|архитектур|оптимиз|стратег|риск|прогноз|максимальн\p{L}* (?:усили|вниман)|усиленн|с максимальным|сильн\p{L}* модел|максимум усилий/iu.test(text) ||
+      /источник|новост|проверь в|расписани|программ|код(?!\p{L})|сайт|интернет|веб-поиск|поиск в|поищи|в файл|из файл|помнишь|сохрани|напомни|браузер|отправь/iu.test(text) ||
+      /инвест|трейд|налог|курс\p{L}* валют|закон(?!ч)|юридич|кредит|банков|страхов|здоров|лекарств|диагноз|медицин|дозиров|рецепт/iu.test(text) ||
+      /\b(?:high|max|xhigh|advanced|deep|thorough|detailed|research|analys[ie]|audit|architect|optimi[sz]|strategy|forecast|risk|invest|banking|loan|tax(?:es)?\b|legal|lawyer|medic|treatment|sources?|website|online|code\b|prescription|dose|browse|search|send\b|calendar|file\b)/iu.test(text)) return false;
+  // A direct API launch can also include arbitrary owner-authored lane
+  // descriptions. Keep the shortcut scoped to our own dispatch plan.
+  const plan = explicitParallelPlan(text);
+  if (!plan || plan.lanes.length !== lanes?.length || !plan.lanes.every((item, i) =>
+      item.title === lanes[i]?.title && item.objective === lanes[i]?.objective && !lanes[i]?.focus)) return false;
+  return /(?:%|₽|\$|руб|минут|час(?:а|ов)?(?!\p{L})|стоимост|смет[ауы]|расч[её]т|прибыл|скидк|\b(?:budget|costs?|prices?|minutes?|hours?|calculate|discount)\b)/iu.test(text);
+}

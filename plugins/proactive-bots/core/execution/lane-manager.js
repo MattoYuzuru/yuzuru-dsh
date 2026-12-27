@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { TARGETS } from '../domain/performance-targets.js';
 import { searchMode } from './owner-search.js';
+import { simpleParallelCalculation } from './parallel-plan.js';
 import { boundedFindings, contextLimit, estimatedText, responseLimit } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
@@ -224,11 +225,14 @@ export class LaneManager {
       tainted: group.tainted,
       privateHistory: Boolean(group.privateHistory),
       metrics: { ...group.metrics },
-      targets: { queue: TARGETS.queue, lane: TARGETS.lane, synthesis: TARGETS.synthesis, research: TARGETS.research },
+      parallelCalculation: group.parallelCalculation === true && !group.steeringSeq,
+      targets: { queue: TARGETS.queue, lane: TARGETS.lane, synthesis: TARGETS.synthesis,
+        research: group.parallelCalculation && !group.steeringSeq ? TARGETS.parallelCalculation : TARGETS.research },
       createdAt: group.createdAt,
       finishedAt: group.finishedAt ?? null,
       steeringNotes: (group.steeringNotes ?? []).map(n => ({ ...n })),
       synthesisSummary: group.synthesisSummary ?? null,
+      combinedAll: group.combinedAll === true,
       lanes: (group.lanes ?? []).map(l => ({
         laneId: l.laneId,
         index: l.index,
@@ -384,7 +388,7 @@ export class LaneManager {
     return { groupId: group.groupId };
   }
 
-  _pickLaneRoute(bot, index, promptText = '') {
+  _pickLaneRoute(bot, index, promptText = '', calculation = false) {
     const policy = bot?.modelRouting ?? {};
     const pool = (Array.isArray(policy.swarmWorkers) && policy.swarmWorkers.length > 0
       ? policy.swarmWorkers
@@ -392,7 +396,7 @@ export class LaneManager {
       .filter(r => isRoutePermittedByBillingPolicy(r, policy));
     const candidate = policy.pinnedRoute ?? pool[index % pool.length];
     if (this.modelRouter?.resolveRoute) {
-      const options = { policy, tier: 'T2_DEEP_REASONER', taskDomain: 'research', prompt: promptText,
+      const options = { policy, tier: 'T2_DEEP_REASONER', taskDomain: calculation ? 'calculation' : 'research', prompt: promptText,
         estimatedContextTokens: estimatedText(promptText) + 1280 };
       if (candidate && !policy.pinnedRoute) {
         const preferred = this.modelRouter.resolveRoute({
@@ -604,7 +608,15 @@ export class LaneManager {
     const request = group.originalPrompt.split('\nCurrent user message:\n').at(-1);
     // A worker can first wait in the per-group FIFO, then in the shared
     // per-bot pool. Read steering only after both waits, before estimation.
-    if (lane) prompt = lanePrompt(group, lane);
+    if (lane) {
+      prompt = lanePrompt(group, lane);
+      // A late owner edit, added lane or external evidence can change the
+      // task while waiting for a slot. Recheck the automatic route then.
+      if (group.parallelCalculation && (group.steeringSeq || group.tainted || lane.webMode === 'online') &&
+          lane.index <= group.initialLaneCount) {
+        route = this._pickLaneRoute(bot, lane.index - 1, prompt);
+      }
+    }
     const needsSearch = () => !group.dryRun && lane?.webMode === 'online';
     const webDisabled = () => lane ? lane.webMode === 'offline'
       : group.webMode === 'offline' || group.lanes.some(item => item.webMode === 'offline');
@@ -752,6 +764,7 @@ export class LaneManager {
   }
 
   async _synthesizeGroup(group, bot, signal, localOnly = false) {
+    group.combinedAll = false;
     const completed = group.lanes.filter(l => l.status === 'completed');
     const isRu = /[А-Яа-яЁё]/u.test(group.originalPrompt);
     if (!completed.length) {
@@ -775,8 +788,10 @@ export class LaneManager {
     const policy = bot.modelRouting ?? {};
     if (!localOnly && this.botRunner?.invokeIsolatedWorker) {
       try {
+        const calculation = group.parallelCalculation && !group.steeringSeq && completed.length === group.lanes.length &&
+          !notes.length && !group.steeringAttachments.length && !group.tainted && !completed.some(l => l.webMode === 'online');
         const route = this.modelRouter?.resolveRoute
-          ? this.modelRouter.resolveRoute({ policy, tier: 'T2_DEEP_REASONER', taskDomain: 'research', prompt: instructions,
+          ? this.modelRouter.resolveRoute({ policy, tier: 'T2_DEEP_REASONER', taskDomain: calculation ? 'calculation' : 'research', prompt: instructions,
             estimatedContextTokens: estimatedText(instructions) + 1280 })?.selected
           : policy.pinnedRoute ?? completed[0].route;
         const model = route && this.modelRouter?.findModel?.(route.provider, route.model);
@@ -789,6 +804,7 @@ export class LaneManager {
         const text = await this._invoke(group, bot, {
           prompt, route, signal, attachments: group.steeringAttachments.slice(),
         });
+        group.combinedAll = completed.length === group.lanes.length && Boolean(text?.trim());
         return completed.length === group.lanes.length ? text : `${header}\n\n${text}`;
       } catch (error) {
         if (signal.aborted || error?.name === 'AbortError' || error?.code === 'ABORTED') {
@@ -845,6 +861,8 @@ export class LaneManager {
       line.replace(/^\s*(?:\d+[.)]|[-*])\s+/, '').trim() === normalized[i].objective);
     const common = listed ? request.split(/\r?\n/).filter(line => !numbered.includes(line)).join('\n') : request;
     const webMode = ownerInput ? searchMode(common) : null;
+    const calculation = perLane && !listed && !tainted && !attachments.length && request === originalPrompt &&
+      webMode !== 'online' && simpleParallelCalculation(request, normalized);
     const groupLanes = normalized.map((item, idx) => ({
       laneId: `lane_${idx + 1}`,
       index: idx + 1,
@@ -854,7 +872,7 @@ export class LaneManager {
       webMode: perLane ? searchMode(typeof supplied[idx] === 'string' ? supplied[idx]
         : [supplied[idx]?.objective ?? supplied[idx]?.task, supplied[idx]?.focus].join('\n')) ?? webMode : webMode,
       status: 'queued',
-      route: this._pickLaneRoute(bot, idx, item.objective),
+      route: this._pickLaneRoute(bot, idx, item.objective, calculation),
       startedAtMs: null,
       finishedAtMs: null,
       summary: '',
@@ -876,6 +894,7 @@ export class LaneManager {
       startEpoch: capturedEpoch,
       maxParallel: concurrency,
       activeCount: 0,
+      parallelCalculation: calculation,
       pendingQueue: groupLanes.map(lane => ({ lane, bot, attachments })),
       queueIdleResolvers: new Set(),
       originalPrompt: String(originalPrompt ?? ''),
@@ -887,6 +906,7 @@ export class LaneManager {
       steeringSeq: 0,
       bot,
       ready: false,
+      initialLaneCount: groupLanes.length,
       planningTokens: positive(spentTokens), spentBeforeLaunch: positive(spentUsd),
       reservedUsd: 0, reservedTokens: positive(spentTokens),
       dryRun: Boolean(dryRun || bot.governance?.defaultMode === 'dry_run'),

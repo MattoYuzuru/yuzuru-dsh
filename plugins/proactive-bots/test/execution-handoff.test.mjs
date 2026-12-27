@@ -4,6 +4,7 @@ import { setImmediate as tick } from 'node:timers/promises';
 import { BotRunner, parseDotChatBeatOutput } from '../core/execution/bot-runner.js';
 import { ModelRouter } from '../core/execution/model-router.js';
 import { explicitParallelPlan } from '../core/execution/parallel-plan.js';
+import { createFeature as createPerformance } from '../core/features/performance.js';
 import { LaneManager } from '../core/execution/lane-manager.js';
 import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
 import { CashGuard } from '../core/execution/cash-guard.js';
@@ -372,4 +373,33 @@ test('non-cooperative activation is disposed on cancellation, without retrying a
   assert.ok(disposed);
   assert.equal(f.jobsAnchor.active.size, 0);
   assert.equal(f.cashGuard._reservations.size, 0);
+});
+
+test('short parallel calculations count once on a separate end-to-end clock and never pass on fallback', async t => {
+  for (const failed of ['none', 'subtask', 'synthesis']) {
+    const f = setup({ fastChatInvoker() { throw Error('A direct launch needs no extra planner'); } });
+    f.bot.modelRouting.maxParallelWorkers = 2;
+    const performance = createPerformance({});
+    f.services.features = { performance };
+    f.services.laneManager = new LaneManager({
+      ...f.services, botRunner: { async invokeIsolatedWorker({ runId }) {
+        if (failed === 'subtask' && runId.includes('_L2_')) throw Error('missing');
+        if (failed === 'synthesis' && runId.includes('_synth_')) throw Error('incomplete');
+        return { summary: '540' };
+      } },
+    });
+    t.after(() => f.services.laneManager.dispose());
+    const result = await f.chat('Посчитай в два потока. Три заказа по 190 ₽, общая скидка 30 рублей. Какой итог?',
+      { directUserRequest: true, trustedUserText: true });
+    assert.equal(result.beatMode, 'multi_lane');
+    await tick();
+    const { research, parallelCalculation, calculation } = performance.snapshot().timings;
+    assert.equal(research.count, 1);
+    assert.equal(calculation.count, 0);
+    assert.equal(parallelCalculation.targetMs, 15000);
+    assert.equal(parallelCalculation.count, failed === 'none' ? 1 : 0);
+    assert.equal(parallelCalculation.failed, failed === 'none' ? 0 : 1);
+    assert.equal(parallelCalculation.withinTarget, failed === 'none' ? 1 : 0);
+    assert.equal(f.cashGuard._reservations.size, 0);
+  }
 });
