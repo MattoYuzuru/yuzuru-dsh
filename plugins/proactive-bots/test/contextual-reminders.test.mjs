@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteDendremStore } from '../core/storage/sqlite-dendrem-store.js';
 import { DendremService } from '../core/memory/dendrem-service.js';
 import { ProspectiveMatcher } from '../core/governor/prospective-matcher.js';
-import { extractReminderFacts, recallCommitments, trackCommitments } from '../core/governor/contextual-reminders.js';
+import { confirmReminderReply, extractReminderFacts, planReminderReply, recallCommitments, trackCommitments } from '../core/governor/contextual-reminders.js';
 
 const start = new Date('2026-12-10T12:00:00Z');
 const nextDay = new Date('2026-12-11T12:00:00Z');
@@ -62,23 +62,83 @@ test('explicit RU and EN topics persist across reopen, require whole words and k
   assert.equal(armed().length, 2);
 });
 
-test('retry-safe prompt preparation consumes only the delivered subset after ingestion', t => {
-  const { put, recall, ingest, store, armed } = setup(t);
+test('only the persisted, visible subset of the final prompt can fire', t => {
+  const { put, recall, ingest, store, armed, bot, dendrem } = setup(t);
   const a = put(atlas);
   const b = put('Remind me to book flights when we discuss Atlas.');
   const q = 'Plan Atlas milestones';
   const before = recall(q);
   assert.equal(before.length, 2);
   assert.deepEqual(recall(q), before);
-  ingest(q, { deliveredEdgeIds: [] });
+  ingest(q);
   assert.deepEqual(recall(q), before);
   const firstTrigger = armed().find(x => x.linkedEdgeIds.includes(a.id));
-  ingest(q, { deliveredEdgeIds: [a.id] });
+  const options = { store, bot, dendrem, userText: q, assistantText: 'How about Monday?', now: nextDay };
+  const plan = planReminderReply({ ...options, preparedEdgeIds: [a.id] });
+  assert.equal(plan.text, 'How about Monday?\n\nReminder: send the deck.');
+  const message = { id: 'm', botId: bot.id, runId: 'r', role: 'assistant', text: plan.text, metadata: { beat: 'single' } };
+  const confirm = saved => confirmReminderReply({ store, botId: bot.id, runId: 'r', message: saved, plan, now: nextDay });
+  for (const invalid of [null, {}, { ...message, runId: 'other' }, { ...message, botId: 'other' },
+    { ...message, role: 'user' }, { ...message, text: options.assistantText }, { ...message, dryRun: true },
+    { ...message, metadata: { beat: 'ack' } }, { ...message, metadata: { beat: 'single', source: 'telegram' } }]) {
+    confirm(invalid);
+    assert.deepEqual(recall(q), before);
+  }
+  confirm(message);
   assert.equal(store.getProspectiveTrigger(firstTrigger.id).status, 'fired');
   assert.equal(store.getProspectiveTrigger(firstTrigger.id).firedAt, nextDay.toISOString());
   assert.deepEqual(recall(q).map(c => c.edgeId), [b.id]);
   ingest(q);
-  assert.deepEqual(recall(q), []);
+  assert.deepEqual(recall(q).map(c => c.edgeId), [b.id]);
+});
+
+test('a topic or object alone cannot acknowledge a task, existing RU and EN actions are not repeated', t => {
+  const { put, store, dendrem, bot } = setup(t);
+  const a = put('Напомни, когда снова заговорим о поездке, проверить паспорт.');
+  const b = put('Remind me, when we discuss Atlas, to check my passport.');
+  const c = put('I need to buy milk.');
+  const show = (edge, userText, assistantText) => planReminderReply({
+    store, dendrem, bot, now: nextDay, userText, assistantText, preparedEdgeIds: [edge.id],
+  });
+  for (const answer of ['Проверьте паспорт.', 'Не забудь проверить паспорт!', 'И проверь **паспорт**.']) {
+    assert.equal(show(a, 'Что насчёт поездки?', answer).text, answer);
+  }
+  for (const answer of ['Возьми паспорт.', 'Не нужно проверить паспорт.', 'Проверить паспортный стол.',
+    'Документы. <!-- проверить паспорт -->']) {
+    assert.equal(show(a, 'Что насчёт поездки?', answer).text, answer + '\n\nНапоминание: проверить паспорт.');
+  }
+  assert.equal(show(b, 'Atlas?', 'Check your passport.').text, 'Check your passport.');
+  assert.equal(show(b, 'Atlas?', 'Ready.').text, 'Ready.\n\nReminder: check my passport.');
+  assert.equal(show(b, 'Atlas?', 'Renew your passport.').text, 'Renew your passport.\n\nReminder: check my passport.');
+  assert.equal(show(c, 'Milk?', 'No milk.'), undefined);
+  assert.equal(show(c, 'Milk?', 'Buy milk.').text, 'Buy milk.');
+  const d = put('When we discuss Paris, remind me to stretch.');
+  assert.equal(show(d, 'Paris?', 'The long stretch.').text, 'The long stretch.\n\nReminder: stretch.');
+  assert.equal(show(d, 'Paris?', 'Reminder: Stretch!').text, 'Reminder: Stretch!');
+  const e = put('When we discuss Lyon, remind me to check ![pic](https://example.invalid/x).');
+  assert.equal(show(e, 'Lyon?', 'Ready.').text, 'Ready.\n\nReminder: check !\\[pic\\](https://example.invalid/x).');
+});
+
+test('expired, cancelled, inaccessible, unprepared and format-constrained reminders stay out of chat', t => {
+  const { put, store, dendrem, bot, armed, matcher } = setup(t);
+  const edge = put(atlas, { syncPolicy: 'mac_only' });
+  const options = { store, dendrem, bot, now: nextDay, route: local, userText: 'Atlas?',
+    assistantText: 'Ready.', preparedEdgeIds: [edge.id] };
+  assert.ok(planReminderReply(options));
+  for (const change of [{ route: external }, { preparedEdgeIds: [] }, { assistantText: '' },
+    { bot: { ...bot, memoryScope: { allowedCompartments: [] } } }, { bot: { ...bot, id: 'foreign' } },
+    { userText: 'Atlas? One word please.' }, { userText: 'Atlas? Ответь одним словом.' },
+    { userText: 'Atlas? Return only JSON.' }, { assistantText: '{"ready":true}' },
+    { assistantText: 'Ready. <!-- open comment' },
+    { assistantText: '\x60\x60\x60js\ntrue\n\x60\x60\x60' }, { userText: 'Cancel the Atlas reminder' },
+    { userText: 'Send the deck for Atlas. I sent the deck.' }]) {
+    assert.equal(planReminderReply({ ...options, ...change }), undefined, JSON.stringify(change));
+  }
+  matcher.cancel(armed()[0].id);
+  assert.equal(planReminderReply(options), undefined);
+  const second = put('Remind me to book flights when we discuss Atlas.');
+  assert.equal(planReminderReply({ ...options, preparedEdgeIds: [second.id],
+    now: new Date('2027-01-09T12:00:00Z') }), undefined);
 });
 
 test('inferred obligations are brief, scoped to an object and expire before explicit reminders', t => {

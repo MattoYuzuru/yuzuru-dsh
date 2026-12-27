@@ -292,6 +292,7 @@ test('contextual reminders survive an advancing clock, reach the right turn once
   const match = await ask('Что положить в чемодан для поездки в Японию?');
   assert.match(match.prompt, /\[Reminder \| I1 \| [^\]]+\] проверить паспорт/);
   assert.match(match.system, /pending reminder for this topic/i);
+  assert.equal((await f.history()).at(-1).text, 'Возьми одежду по погоде. И проверь паспорт.');
   assert.equal(f.armed().length, 0);
   const later = await ask('А обувь для поездки в Японию?');
   assert.doesNotMatch(later.prompt, /\[Reminder \|/);
@@ -302,6 +303,34 @@ test('contextual reminders survive an advancing clock, reach the right turn once
   const after = await ask('Что из одежды положить в чемодан для поездки в Японию?');
   assert.doesNotMatch(after.prompt, /\[Reminder \|/);
   assert.doesNotMatch(after.system, /pending reminder for this topic/i);
+});
+
+test('a topic reminder appears once in the saved web answer, never in the progress message', async t => {
+  const f = await setup(t, { tickMs: 1, reflex: () => direct('Хорошо.') });
+  const request = await f.send('Напомни, когда снова заговорим о поездке, проверить паспорт.');
+  // The request itself may require a worker.
+  const arm = await f.worker();
+  arm.finish({ status: 'completed', text: 'Хорошо.' });
+  assert.equal((await f.run(request)).status, 'completed');
+  assert.equal(f.armed().length, 1);
+  const turn = await f.send('Найди в интернете цены на билеты для поездки.');
+  const worker = await f.worker(1);
+  assert.equal(f.guard(worker, 'web_search', { query: 'билеты' }), undefined);
+  const inFlight = (await f.history()).at(-1);
+  assert.equal(inFlight.metadata.beat, 'ack');
+  assert.doesNotMatch(inFlight.text, /паспорт/);
+  assert.equal(f.armed().length, 1);
+  worker.finish({ status: 'completed', text: 'Билеты стоят 500 рублей.' });
+  const run = await f.run(turn);
+  assert.equal(run.status, 'completed');
+  assert.equal(run.taintedByExternalInput, true);
+  assert.doesNotMatch(run.summary, /паспорт/);
+  const message = (await f.history()).at(-1);
+  assert.equal(message.metadata.beat, 'deep');
+  assert.equal(message.metadata.tainted, true);
+  assert.equal(message.metadata.localOnly, true);
+  assert.equal(message.text, 'Билеты стоят 500 рублей.\n\nНапоминание: проверить паспорт.');
+  assert.equal(f.armed().length, 0);
 });
 
 test('timeout after a tool call stays failed until an explicit retry and never publishes partial output', async t => {

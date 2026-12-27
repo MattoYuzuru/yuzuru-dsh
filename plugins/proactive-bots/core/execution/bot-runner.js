@@ -2547,9 +2547,26 @@ export class BotRunner {
         uiTurn = interactiveRequest(promptOverride, trustedAttachments);
         if (uiTurn) noTools = true;
       }
-      const ownerPrompt = !historyRead && !uiTurn && isDirectUser && directUserRequest && trustedUserText && !origin
+      const ownerChat = !historyRead && !uiTurn && isDirectUser && directUserRequest && trustedUserText && !origin
         && !restricted && !source && !externalTaint && !sourceTaint && !effectiveDryRun && !trustedAttachments.length
-        && !assignmentStep && !missionId && !wantsRawJson(prompt) && !requiresLiveSearch(prompt);
+        && !assignmentStep && !missionId && !wantsRawJson(prompt);
+      const ownerPrompt = ownerChat && !requiresLiveSearch(prompt);
+      // Only a final answer to the owner can show a local reminder. Keep
+      // added text out of envelopes, run summaries, history reuse and digests.
+      // An external search still taints the answer, not the owner's question.
+      const appendAnswer = (row, route, completed) => {
+        const append = async (text = row.text) => {
+          if (!live()) return null;
+          const message = text === row.text ? row : { ...row, text, metadata: { ...row.metadata, localOnly: true } };
+          return this.repository.appendChatMessage(message).catch(() => null);
+        };
+        const memory = this.servicesRef?.memoryIngestor;
+        if (!completed || !ownerChat || triggerKind !== 'user_chat' || replyTo || noTools || row.metadata.source
+          || !memory?.withReminderReply || compactSurfaceText(row.text) !== row.text) return append();
+        return memory.withReminderReply({
+          repository: this.repository, bot, runId, route, userText: prompt, assistantText: row.text,
+        }, append);
+      };
       const ownerText = ownerPrompt && !isExternalCliProvider(pin?.provider);
       // This separate grant is for a typed owner question in this chat only.
       const ownerNotes = Boolean(bot.ownMemoryGrant && triggerKind === 'user_chat' && !selection && !replyTo &&
@@ -2781,7 +2798,7 @@ export class BotRunner {
           this.chatProgress.delete(runId);
           let directMsg = null;
           if (live() && typeof this.repository?.appendChatMessage === 'function') {
-            directMsg = await this.repository.appendChatMessage({
+            directMsg = await appendAnswer({
               botId: bot.id,
               role: 'assistant',
               text: scrubbedDirect,
@@ -2790,7 +2807,7 @@ export class BotRunner {
                 durationMs: Date.now() - startMs, ...(directTainted ? { tainted: true } : {}),
                 ...noteTurnMetadata(beat1.noteScope, bot.id, runId, scrubbedDirect) },
               createdAt: this.clock().toISOString(),
-            }).catch(() => null);
+            }, beat1.route, true);
             if (!directMsg) throw new Error('Unable to persist the chat reply');
             if (directMsg && live()) this.eventBus?.publish?.('chat/message', directMsg);
             measure('direct');
@@ -3241,7 +3258,7 @@ export class BotRunner {
       // Persist assistant chat reply for direct user chats so conversation stays chronological & durable
       let assistantChatMsg = null;
       if (isDirectUser && live() && typeof this.repository?.appendChatMessage === 'function') {
-        assistantChatMsg = await this.repository.appendChatMessage({
+        assistantChatMsg = await appendAnswer({
           botId: bot.id,
           role: 'assistant',
           text: scrubbedBody || scrubbedSummary,
@@ -3260,7 +3277,7 @@ export class BotRunner {
             ...(tainted ? { tainted: true } : {}),
           },
           createdAt: this.clock().toISOString(),
-        }).catch(() => null);
+        }, executionRoute, finalStatus === 'completed');
         if (assistantChatMsg && live()) {
           if (historyRead && execResult.historyReceipt) this.servicesRef?.features?.autonomy?.history?.remember?.(assistantChatMsg, execResult.historyReceipt);
           this.eventBus?.publish?.('chat/message', assistantChatMsg);

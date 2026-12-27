@@ -78,13 +78,43 @@ test('an omitted reminder remains armed until the same conversation can include 
   const prompt = 'Что положить в чемодан для поездки в Японию? ';
   const small = await ask(prompt + 'Описание. '.repeat(27));
   assert.equal(small.run.status, 'completed');
+  assert.equal(small.chatMessage.text, 'Хорошо.');
   assert.doesNotMatch(read(inputs.at(-1)), /\[Reminder \|/);
   assert.doesNotMatch(inputs.at(-1).system, /pending reminder for this topic/i);
   assert.equal(armed(), 1);
   model.contextWindow = 8192;
-  await ask(prompt);
+  const result = await ask(prompt);
   assert.match(read(inputs.at(-1)), /\[Reminder \| I1 \| [^\]]+\] проверить паспорт/);
+  assert.equal(result.chatMessage.text, 'Хорошо.\n\nНапоминание: проверить паспорт.');
+  assert.equal((await runtime.repository.listChatMessages(botId)).at(-1).text, result.chatMessage.text);
   assert.equal(armed(), 0);
+  assert.equal((await ask(prompt)).chatMessage.text, 'Хорошо.');
+  assert.doesNotMatch(read(inputs.at(-1)), /Напоминание: проверить паспорт/);
+});
+
+test('a failed final chat write cannot consume the prepared reminder, a later turn can deliver it', async t => {
+  const { ask, runtime } = await fixture(t);
+  const armed = () => runtime.sqliteStore.listArmedProspectiveTriggers({ botId });
+  await ask('Напомни, когда снова заговорим о поездке, проверить паспорт.');
+  assert.equal(armed().length, 1);
+  const append = runtime.repository.appendChatMessage.bind(runtime.repository);
+  let attempted;
+  const reject = t.mock.method(runtime.repository, 'appendChatMessage', async message => {
+    if (message.role === 'assistant' && message.text.includes('Напоминание')) {
+      attempted = message;
+      throw new Error('test write failed');
+    }
+    return append(message);
+  });
+  const question = 'Что насчёт поездки?';
+  await ask(question);
+  assert.equal(attempted.metadata.beat, 'direct');
+  assert.equal(armed().length, 1);
+  assert.equal((await runtime.repository.listChatMessages(botId)).some(m => m.text.includes('Напоминание')), false);
+  reject.mock.restore();
+  const result = await ask(question);
+  assert.equal(result.chatMessage.text, 'Хорошо.\n\nНапоминание: проверить паспорт.');
+  assert.equal(armed().length, 0);
 });
 
 for (const contextWindow of [2048, 4096, 32768, 1000000]) {

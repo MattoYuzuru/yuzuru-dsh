@@ -52,6 +52,11 @@ function anchors(source, inferObject = false) {
   return [...new Set(specific.map(stem))];
 }
 
+function reminderTopic(clause) {
+  const normalized = clause.toLowerCase().replaceAll('ё', 'е');
+  return (TOPIC_RU.exec(normalized) ?? TOPIC_EN.exec(normalized))?.[1];
+}
+
 function parseReminder(text) {
   const summary = clean(text).replace(/[.!]+$/u, '').replace(/^(?:запомни(?:,? что)?|remember(?: that)?|исправление|поправка|correction)[,: ]+/iu, '');
   if (!summary || summary.length > 260 || /[?<>]/u.test(summary)) return null;
@@ -61,15 +66,19 @@ function parseReminder(text) {
   if (marker) {
     let clause = summary.slice(0, marker.index);
     task = summary.slice(marker.index + marker[0].length);
-    if (!clause) {
+    if (!clause && reminderTopic(task)) {
+      // "Напомни, когда снова заговорим о поездке, проверить паспорт."
+      const embedded = /^([^,]+),\s*(?:to\s+)?(.+)$/iu.exec(task);
+      if (!embedded) return null;
+      [, clause, task] = embedded;
+    } else if (!clause) {
       // "Remind me to check the visa when we talk about Tokyo."
       const split = /[, ]+(?=(?:when(?:ever)?|if|next time|когда|если|как только)\s)/iu.exec(task);
       if (!split) return null; // No calendar or time-based reminder promises.
       clause = task.slice(split.index + split[0].length);
       task = task.slice(0, split.index);
     }
-    const normalized = clause.toLowerCase().replaceAll('ё', 'е');
-    topic = (TOPIC_RU.exec(normalized) ?? TOPIC_EN.exec(normalized))?.[1];
+    topic = reminderTopic(clause);
     if (!topic) return null;
   } else {
     task = COMMITMENT.exec(summary)?.[1];
@@ -239,15 +248,82 @@ export function recallCommitments({ store, dendrem, bot, queryText, route, now =
   }));
 }
 
-/** Called after a successful, untainted user_chat turn, even if it wrote no facts. */
-export function trackCommitments({ store, dendrem, bot, edges = [], userText, route, deliveredEdgeIds, now = new Date() }) {
-  if (!store?.listArmedProspectiveTriggers || !dendrem?.canRead || !bot?.id || !userText?.trim()) return;
-  const previous = candidates({ store, dendrem, bot, route, now }, userText, true);
-  for (const { trigger, edge } of previous) {
-    if (deliveredEdgeIds === undefined || deliveredEdgeIds.includes(edge.id)) {
+// Compare the entire action in one visible clause. A topic hit or even the
+// right object with a different verb is not evidence that the task was shown.
+function mentionsTask(text, task) {
+  const normalize = value => words(value).filter(t => !['my', 'your', 'the'].includes(t));
+  const [verb, ...rest] = normalize(task);
+  const visible = text.replace(/<!--[\s\S]*?(?:-->|$)|\]\([^)\n]*\)/gu, ' ');
+  if (!verb || !rest.length) {
+    // A one-word task needs an explicit reminder label on its own line.
+    return visible.split('\n').some(line => {
+      const body = /^(?:напоминание|напоминаю|reminder)\s*:\s*(.+)$/iu.exec(line.trim())?.[1];
+      return body && words(body).join(' ') === words(task).join(' ');
+    });
+  }
+  const verbs = new Set([verb]);
+  // Common Russian infinitive -> imperative pairs, including polite forms.
+  const base = verb.match(/^(.+)[ие]ть$/u)?.[1];
+  if (base) for (const suffix of ['ь', 'ьте', 'и', 'ите']) verbs.add(base + suffix);
+  if (/[ая]ть$/u.test(verb)) {
+    verbs.add(verb.slice(0, -2) + 'й');
+    verbs.add(verb.slice(0, -2) + 'йте');
+  }
+  if (verb === 'взять') { verbs.add('возьми'); verbs.add('возьмите'); }
+  return visible.split(/[\n.!?;]/u).some(clause => {
+    const tokens = normalize(clause);
+    return tokens.some((t, i) => verbs.has(t) && rest.every((word, j) => tokens[i + j + 1] === word)
+      && !/(?:^| )(?:не|не нужно|не надо|не стоит|not|don t|never)$/u.test(tokens.slice(Math.max(0, i - 2), i).join(' ')));
+  });
+}
+
+// Keep machine-readable replies and exact-output requests intact. A future
+// ordinary turn can still deliver these cues.
+const STRICT = /\b(?:json|yaml|csv|xml|(?:reply|respond|return|output|answer|give|provide)(?: with)? only|(?:code|number|word|text) only|exactly|strictly|one word|one sentence|no explanation)\b|(?:^|\s)(?:только|ровно|строго|одним словом|одним предложением|без пояснений|без комментариев)(?!\p{L})/iu;
+
+/** Re-read only cues admitted to the final prompt. Never manufacture a
+ * reminder from an inferred obligation, a quote or a generated answer. */
+export function planReminderReply({
+  store, dendrem, bot, route, now = new Date(), userText, assistantText, preparedEdgeIds = [], signatures,
+}) {
+  if (!assistantText?.trim() || STRICT.test(clean(userText)) || /^\s*[[{<]|[\x60~]{3}|<!--(?![\s\S]*-->)/u.test(assistantText)) return;
+  const label = /[а-яё]/iu.test(userText) ? 'Напоминание' : 'Reminder';
+  const shown = [];
+  let text = assistantText;
+  for (const { edge, reminder, trigger } of candidates({ store, dendrem, bot, route, now }, userText)) {
+    if (!preparedEdgeIds.includes(edge.id) || (signatures && signatures.get(edge.id) !== sha256Hex(reminder.summary))) continue;
+    if (!mentionsTask(text, reminder.task)) {
+      if (!reminder.explicit) continue;
+      // The owner's task is literal text, never an image, link or control.
+      const literal = reminder.task.replace(/[\\[\]_*~|\x60]/gu, '\\$&');
+      text += '\n\n' + label + ': ' + literal + '.';
+    }
+    shown.push(trigger);
+  }
+  if (shown.length) return { text, shown };
+}
+
+/** Only the final, persisted owner chat reply acknowledges a delivery. */
+export function confirmReminderReply({ store, botId, runId, message, plan, now }) {
+  if (!message?.id || message.botId !== botId || !runId || message.runId !== runId
+    || message.role !== 'assistant' || message.text !== plan.text || message.dryRun
+    || message.partial || message.streaming || message.metadata?.error || message.metadata?.partial
+    || message.metadata?.streaming || message.metadata?.source || message.metadata?.channelId
+    || !['direct', 'deep', 'single'].includes(message.metadata?.beat)) return;
+  const matcher = new ProspectiveMatcher(store);
+  for (const trigger of plan.shown) {
+    if (trigger.botId === botId && store.getProspectiveTrigger(trigger.id)?.status === 'armed'
+      && !matcher.checkCancellation(trigger, {}, now).cancelled) {
       store.updateProspectiveTriggerStatus(trigger.id, 'fired', now.toISOString());
     }
   }
+}
+
+/** Ingestion can arm a request or record the owner's cancellation/completion.
+ * A prompt selection or an assistant draft alone cannot consume a reminder. */
+export function trackCommitments({ store, dendrem, bot, edges = [], userText, route, now = new Date() }) {
+  if (!store?.listArmedProspectiveTriggers || !dendrem?.canRead || !bot?.id || !userText?.trim()) return;
+  candidates({ store, dendrem, bot, route, now }, userText, true);
 
   if (!edges.length) return;
   const requester = memoryRequester(bot);

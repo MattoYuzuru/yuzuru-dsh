@@ -403,7 +403,7 @@ test('private voice utterance beyond clipping and shortened retry leave no trans
   assert.equal(f.edges().length, 0);
 });
 
-test('reminders survive restart, are retained on budget miss and retries, and retire only after a response', async t => {
+test('reminders survive restart, budget misses, retries and ingestion without a saved answer', async t => {
   const f = setup(t, true);
   await f.say('create', 'Когда будем обсуждать поездку в Японию, напомни мне проверить паспорт.');
   f.reopen();
@@ -417,8 +417,65 @@ test('reminders survive restart, are retained on budget miss and retries, and re
   assert.equal(one.prospectiveCount, 1);
   assert.equal((await f.recall('next', question)).markdown, one.markdown);
   await f.say('next', question, { assistantText: 'Проверьте паспорт.' });
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 1);
+  await f.recall('retry', question);
+  const bot = { ...f.bot, status: 'active' };
+  await f.ingestor.withReminderReply({
+    repository: { getBot: async () => bot }, bot, runId: 'retry', route: { provider: 'remote', model: 'mock' },
+    userText: question, assistantText: 'Проверьте паспорт.',
+  }, async text => {
+    assert.equal(text, 'Проверьте паспорт.');
+    return { id: 'saved', botId: bot.id, runId: 'retry', role: 'assistant', text, metadata: { beat: 'direct' } };
+  });
   assert.equal(f.store.listArmedProspectiveTriggers().length, 0);
   assert.equal((await f.recall('later', question)).prospectiveCount, 0);
+});
+
+test('a concurrent final write cannot repeat the same local reminder', async t => {
+  const f = setup(t);
+  const bot = { ...f.bot, status: 'active' };
+  await f.say('request', 'When we discuss Rome, remind me to confirm flights.');
+  const ctx = { repository: { getBot: async () => bot }, bot, route: { provider: 'remote', model: 'mock' },
+    userText: 'Rome?', assistantText: 'Ready.' };
+  for (const id of ['one', 'two']) await f.recall(id, ctx.userText);
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  const first = f.ingestor.withReminderReply({ ...ctx, runId: 'one' }, async text => {
+    started.resolve(text);
+    await pending.promise;
+    return { id: 'm', botId: bot.id, runId: 'one', role: 'assistant', text, metadata: { beat: 'single' } };
+  });
+  assert.equal(await started.promise, 'Ready.\n\nReminder: confirm flights.');
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 1);
+  const second = await f.ingestor.withReminderReply({ ...ctx, runId: 'two' }, async (text = ctx.assistantText) => text);
+  assert.equal(second, 'Ready.');
+  pending.resolve();
+  assert.equal((await first).text, 'Ready.\n\nReminder: confirm flights.');
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 0);
+});
+
+test('a prepared reminder does not bypass revocation, provider, privacy or redaction at chat write', async t => {
+  const f = setup(t);
+  const bot = { ...f.bot, status: 'active' };
+  await f.say('request', 'When we discuss Rome, remind me to confirm flights.');
+  const ctx = { repository: { getBot: async () => bot }, bot, route: { provider: 'remote', model: 'mock' },
+    runId: 'one', userText: 'Rome?', assistantText: 'Ready.' };
+  const block = await f.recall(ctx.runId, ctx.userText);
+  assert.equal(block.prospectiveCount, 1);
+  const send = options => f.ingestor.withReminderReply({ ...ctx, ...options }, async (text = ctx.assistantText) => text);
+  for (const change of [{ runId: 'two' }, { route: { provider: 'other', model: 'mock' } },
+    { userText: 'Rome? Without memory.' }, { userText: 'Rome? Не сохраняй.' }, { assistantText: '[REDACTED]' },
+    { repository: { getBot: async () => ({ ...bot, memoryScope: { allowedCompartments: [] } }) } },
+    { repository: { getBot: async () => undefined } }]) assert.equal(await send(change), ctx.assistantText);
+  f.ingestor.redactor = { scrubString: text => text.replace('flights', '[REDACTED]') };
+  assert.equal(await send(), ctx.assistantText);
+  f.ingestor.redactor = null;
+  const edge = f.store.getEdgeRaw(block.stats.prospectiveEdgeIds[0]);
+  f.store.upsertEdge({ ...edge, summaryText: 'When we discuss Rome, remind me to change flights' });
+  assert.equal(await send(), ctx.assistantText);
+  f.store.upsertEdge(edge);
+  assert.equal(f.store.listArmedProspectiveTriggers().length, 1);
+  f.dendrem.hardForget(block.stats.prospectiveEdgeIds[0], { botId: bot.id });
+  assert.equal(await send(), ctx.assistantText);
 });
 
 test('hard forget cascades through episodes, compacted notes, FTS, triggers and snapshots without erasing unrelated evidence', async t => {

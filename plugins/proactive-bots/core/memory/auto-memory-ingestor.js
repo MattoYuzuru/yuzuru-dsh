@@ -9,6 +9,7 @@
  */
 
 import { ValidationError } from '../shared/errors.js';
+import { sha256Hex } from '../shared/hash.js';
 import { propagateTaint } from './dendrem-service.js';
 import { observeDreamTurn } from './dream-patterns.js';
 import { hasBorrowedSpeech, disownedRevision } from './attribution.js';
@@ -17,7 +18,7 @@ import { buildRecallBlock, unavailableRecall } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { pastTurn, recordEvidence, retireMemory } from './memory-lineage.js';
 import { withdrawSavedStatement } from './saved-withdrawal.js';
-import { recallCommitments, trackCommitments } from '../governor/contextual-reminders.js';
+import { confirmReminderReply, planReminderReply, recallCommitments, trackCommitments } from '../governor/contextual-reminders.js';
 
 const USER_SELF_ENTITY_ID = 'ent_user_self';
 
@@ -68,9 +69,9 @@ export class AutoMemoryIngestor {
     this.redactor = redactor;
     this.services = services;
     this.semanticRanker = localSemanticRanker(semanticModelDir);
-    // Prompt assembly may retry or switch provider. Only a completed turn
-    // consumes the cues actually rendered for that route. Never keep chat text.
+    // Prompt assembly may retry or switch provider. Never cache chat text.
     this._preparedCues = new Map();
+    this._pendingReminderWrites = new Set();
     this.clock = clock;
   }
 
@@ -109,19 +110,66 @@ export class AutoMemoryIngestor {
   retainPreparedCues({ botId, runId, route, stats, positions }) {
     if (!runId || !stats?.prospectiveEdgeIds?.length) return;
     const key = this._cueKey(botId, runId, route);
-    if (this._preparedCues.get(key) !== stats) return;
+    const prepared = this._preparedCues.get(key);
+    if (prepared?.stats !== stats) return;
     const ids = stats.prospectiveEdgeIds.filter((_, i) => positions.includes(i));
-    this._preparedCues.set(key, { ...stats, prospectiveCount: ids.length, prospectiveEdgeIds: ids });
+    this._preparedCues.set(key, { ...prepared, stats: { ...stats, prospectiveCount: ids.length, prospectiveEdgeIds: ids } });
+  }
+
+  // The runner supplies only a completed, direct owner answer. Recheck the
+  // current profile and source immediately before writing the chat row.
+  async withReminderReply({ repository, bot, runId, route, userText, assistantText }, append) {
+    const key = this._cueKey(bot.id, runId, route);
+    const prepared = this._preparedCues.get(key);
+    if (!runId || !prepared?.stats.prospectiveEdgeIds?.length) return append();
+    let plan;
+    try {
+      const current = await repository.getBot(bot.id);
+      if (current?.id === bot.id && current.createdAt === bot.createdAt && current.status === 'active'
+        && current.governance?.defaultMode !== 'dry_run' && this._preparedCues.get(key) === prepared
+        && !this.isHistorySuppressed(bot.id, runId) && !shouldBypassMemory(userText) && !shouldSkipMemory(userText)
+        && !shouldSkipMemory(assistantText) && !hasBorrowedSpeech(userText) && !disownedRevision(userText)) {
+        plan = planReminderReply({
+          store: this.sqliteStore, dendrem: this.dendrem, bot: current, route, now: this.clock(), userText, assistantText,
+          preparedEdgeIds: prepared.stats.prospectiveEdgeIds.filter(id => !this._pendingReminderWrites.has(id)),
+          signatures: prepared.signatures,
+        });
+        if (plan && (this._scrub(plan.text) !== plan.text || shouldSkipMemory(plan.text))) plan = null;
+      }
+    } catch {
+      plan = null;
+    }
+    if (!plan) return append();
+
+    // Concurrent replies cannot both add the same local line. A failed
+    // append releases the reservation without changing the persistent state.
+    const ids = plan.shown.map(trigger => trigger.linkedEdgeIds[0]);
+    for (const id of ids) this._pendingReminderWrites.add(id);
+    try {
+      const message = await append(plan.text);
+      try {
+        confirmReminderReply({ store: this.sqliteStore, botId: bot.id, runId, message, plan, now: this.clock() });
+      } catch {
+        // Optional memory must never discard or retry an already saved reply.
+      }
+      return message;
+    } finally {
+      for (const id of ids) this._pendingReminderWrites.delete(id);
+    }
   }
 
   async buildPromptMemoryBlock(options = {}) {
     const { bot, route, runId, queryText = '' } = options;
     let result;
+    let signatures;
     try {
       if (!bot?.id || typeof bot.id !== 'string' || !bot.id.trim()) return unavailableRecall();
       const prospectiveCues = options.historyOnly || shouldBypassMemory(queryText) ? [] : recallCommitments({
         store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(),
       });
+      // An edited task can keep its ID. Never append a replacement which
+      // was not in this run's admitted cue.
+      if (prospectiveCues.length) signatures = new Map(prospectiveCues.map(c => [c.edgeId, sha256Hex(c.summaryText)]));
       result = await buildRecallBlock(this, { ...options, prospectiveCues });
     } catch {
       // Memory is optional. Do not retry with weaker scope or raw content.
@@ -130,7 +178,7 @@ export class AutoMemoryIngestor {
     }
     // A read-only chat search does not ingest the turn or deliver cues.
     if (runId && !options.historyOnly) {
-      this._preparedCues.set(this._cueKey(bot?.id, runId, route), result.stats);
+      this._preparedCues.set(this._cueKey(bot?.id, runId, route), { stats: result.stats, signatures });
       while (this._preparedCues.size > 256) this._preparedCues.delete(this._preparedCues.keys().next().value);
     }
     return result;
@@ -284,8 +332,7 @@ export class AutoMemoryIngestor {
       && (trustedUserText ?? !tainted) === true && Boolean(userClean);
     const learnFromUser = isUserOrigin && !disownedRevision(userClean);
     const cueKey = this._cueKey(botId, runId, route);
-    const prepared = this._preparedCues.get(cueKey);
-    const deliveredEdgeIds = runId ? prepared?.prospectiveEdgeIds ?? [] : undefined;
+    const prepared = this._preparedCues.get(cueKey)?.stats;
     this._preparedCues.delete(cueKey);
     const previous = this.sqliteStore?.findTurn?.(botId, runId);
     if (previous || this.isHistorySuppressed(botId, runId)) {
@@ -299,7 +346,7 @@ export class AutoMemoryIngestor {
     const autoFacts = learnFromUser && graphEnabled ? this.extractFacts(userClean) : [];
     const commitment = autoFacts.some(f => f.relation === 'commitment');
 
-    if (!hasExplicitFacts && !deliveredEdgeIds?.length && this._isTrivialTurn(userClean, assistantClean)) {
+    if (!hasExplicitFacts && !prepared?.prospectiveEdgeIds?.length && this._isTrivialTurn(userClean, assistantClean)) {
       return { skipped: true, episodicId: null, extractedCount: 0, digestUpdated: false };
     }
 
@@ -387,7 +434,7 @@ export class AutoMemoryIngestor {
     if (learnFromUser) {
       trackCommitments({
         store: this.sqliteStore, dendrem: this.dendrem, bot, edges,
-        userText: userClean, route, deliveredEdgeIds, now: nowDate,
+        userText: userClean, route, now: nowDate,
       });
     }
 
