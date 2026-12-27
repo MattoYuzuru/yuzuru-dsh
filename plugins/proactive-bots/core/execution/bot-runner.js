@@ -28,7 +28,7 @@ import { isPublicLookup, nativeResearchAvailable, restrictResearch } from './nat
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
-import { topicReminderCommand } from '../governor/reminder-command.js';
+import { reminderRunLookup, topicReminderCommand } from '../governor/reminder-command.js';
 import { savedStatementCommand } from '../memory/saved-command.js';
 import { conversationFact, factInstruction, previousFactQuestion } from './chat-facts.js';
 import { answerLocalMemory } from './local-memory-reply.js';
@@ -1231,6 +1231,7 @@ export class BotRunner {
     const buildPromptForRoute = async (destRoute) => {
       const memBlockRes = bypassMemory ? null : await chatRecall(this, {
         bot, runId, ownerReminders: ownerReminders && !mustEscalate && !allowMultiLane,
+        reminderRuns: reminderRunLookup(this.repository, this.servicesRef?.memoryIngestor, bot.id, runId),
         ownerNotes: ownerNotes && !mustEscalate && !allowMultiLane && typeof this.fastChatInvoker !== 'function'
           && await currentOwnMemoryGrant(this.repository, bot),
         queryText: String(prompt ?? ''),
@@ -1543,6 +1544,7 @@ export class BotRunner {
     const memBlockRes = selection ? await selection.resolve(route) : bypassMemory || blind || (noTools && !historyRead) || remoteChannel ? null : await chatRecall(this, {
       bot, runId, historyOnly: Boolean(historyRead),
       ownerReminders: ownerReminders && !webRequired && !isExternalCliProvider(route.provider),
+      reminderRuns: reminderRunLookup(this.repository, this.servicesRef?.memoryIngestor, bot.id, runId),
       ownerNotes: ownerNotes && !effectiveDryRun && !webRequired && !isExternalCliProvider(route.provider)
         && (Boolean(historyRead) || !requiresChatWorker(prompt, trustedAttachments.length > 0))
         && await currentOwnMemoryGrant(this.repository, bot),

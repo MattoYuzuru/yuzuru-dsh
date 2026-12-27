@@ -259,10 +259,10 @@ export function localReminderEdge(store, botId, edgeId) {
 }
 
 /** Prompt preparation may be retried. Never consume a match here. */
-export function recallCommitments({ store, dendrem, bot, queryText, route, now = new Date() }) {
+export function recallCommitments({ store, dendrem, bot, queryText, route, now = new Date(), reminderRuns }) {
   return candidates({ store, dendrem, bot, route, now }, queryText).map(({ edge, reminder, trigger }) => ({
     cueSignature: reminder.task, ceilingLevel: 'I1', summaryText: reminder.summary, edgeId: edge.id,
-    ...(trigger.payload.localOnly && { localOnly: true }),
+    ...((trigger.payload.localOnly || reminderRuns?.has(edge.provenance.runId)) && { localOnly: true }),
   }));
 }
 
@@ -302,7 +302,7 @@ const STRICT = /\b(?:json|yaml|csv|xml|(?:reply|respond|return|output|answer|giv
 /** Re-read only cues prepared for local delivery or admitted to the final
  * prompt. Never manufacture an action from a quote or a generated answer. */
 export function planReminderReply({
-  store, dendrem, bot, route, now = new Date(), userText, assistantText, preparedEdgeIds = [], signatures,
+  store, dendrem, bot, route, now = new Date(), userText, assistantText, preparedEdgeIds = [], signatures, localIds = [],
 }) {
   if (!assistantText?.trim() || STRICT.test(clean(userText)) || /^\s*[[{<]|[\x60~]{3}|<!--(?![\s\S]*-->)/u.test(assistantText)) return;
   const label = /[а-яё]/iu.test(userText) ? 'Напоминание' : 'Reminder';
@@ -316,7 +316,7 @@ export function planReminderReply({
       // The owner's task is literal text, never an image, link or control.
       const literal = reminder.task.replace(/[\\[\]_*~|\x60]/gu, '\\$&');
       text += '\n\n' + label + ': ' + literal + '.';
-    } else if (trigger.payload.localOnly) mentioned.push(edge.id);
+    } else if (trigger.payload.localOnly || localIds.includes(edge.id)) mentioned.push(edge.id);
     shown.push(trigger);
   }
   if (shown.length) return { text, shown, mentioned };

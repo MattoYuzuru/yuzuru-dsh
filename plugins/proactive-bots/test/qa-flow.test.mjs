@@ -314,6 +314,33 @@ test('contextual reminders survive an advancing clock, reach the right turn once
   assert.doesNotMatch(after.system, /pending reminder for this topic/i);
 });
 
+test('a reflex escalation on the same reminder topic still answers the question without tools', async t => {
+  const f = await setup(t, {
+    tickMs: 1,
+    reflex: request => /Dot Two-Beat Mode/u.test(request.system) ? ack : 'Where should we start?',
+  });
+  const saved = await f.send('When we discuss the festival, remind me to pack a compass.');
+  assert.equal((await f.run(saved)).metrics.totalTokensIn, 0);
+  for (const [index, prompt] of ['Can we discuss the festival?', 'What about the festival?'].entries()) {
+    const request = await f.send(prompt);
+    const run = await f.run(request);
+    assert.equal(run.status, 'completed');
+    assert.equal(run.metrics.toolCallCount, 0);
+    assert.equal(f.workers.length, 0);
+    assert.equal(f.armed().length, 0);
+    assert.equal(f.streams.length, 2 * (index + 1));
+    const messages = (await f.history()).filter(row => row.role === 'assistant' && row.runId === request.runId);
+    assert.equal(messages.at(-1).text, 'Where should we start?' + (index ? '' : '\n\nReminder: pack a compass.'));
+  }
+  for (const input of f.streams) assert.doesNotMatch(input.system + input.prompt, /compass/iu);
+  const search = await f.send('Search the web for the festival dates.');
+  const worker = await f.worker();
+  assert.equal(f.guard(worker, 'web_search', { query: 'festival dates' }), undefined);
+  assert.doesNotMatch(worker.prompt[0].text, /compass/iu);
+  worker.finish({ status: 'completed', text: 'It starts on Friday.' });
+  assert.equal((await f.run(search)).status, 'completed');
+});
+
 test('a topic reminder appears once in the saved web answer, never in the progress message', async t => {
   const f = await setup(t, { tickMs: 1, reflex: () => direct('Хорошо.') });
   const request = await f.send('Напомни, когда снова заговорим о поездке, проверить паспорт.');

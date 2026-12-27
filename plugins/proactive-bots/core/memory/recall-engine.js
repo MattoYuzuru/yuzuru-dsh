@@ -437,7 +437,7 @@ function evidence(item, intent, summaryDay = null) {
     : undefined;
   return {
     layer, score, at, tainted, id: item.id, relation: item.relation,
-    localReminder: tags.includes('local_reminder') || item.localReminder === true,
+    localReminder: tags.includes('local_reminder') || item.localReminder === true || intent.reminderRuns?.has(item.sourceRunId),
     mixedQuestion, matches, titleOnly, pin,
     ...(intent.explicitSearch && { header, observed, sourceRunId: item.sourceRunId ?? item.provenance?.runId }),
     speaker, firstPerson, question: Boolean(speaker && content.includes('?')), reply: Boolean(assistant),
@@ -464,7 +464,7 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
       if (record.botId !== botId || !permitted(record, notes, local, now)) continue;
       // "Can we discuss travel?" also matches the broad history heuristic.
       // Only a deliberate owner history read can retrieve a local command.
-      if (!reading && record.tags?.includes('local_reminder')) continue;
+      if (!reading && (record.tags?.includes('local_reminder') || intent.reminderRuns?.has(record.sourceRunId))) continue;
       if (personalNotesOnly && record.compartment === 'PERSONAL_PRIVATE' &&
         (record.trustTier !== 'T0_USER_EXPLICIT' || record.sourceRunId || propagateTaint([record]))) continue;
       if (record.sourceRunId && (reading || savedStatement(record) || record.tags?.includes('superseded_observation')) &&
@@ -531,7 +531,8 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
           && (!source?.sourceKind || ['user_chat', 'voice_call_user', 'model_proposal'].includes(source.sourceKind))
           && (!source?.botId || source.botId !== botId)) continue;
       if (edge.relation === 'commitment' && activeCommitments && !activeCommitments.has(edge.id)) continue;
-      const localReminder = edge.relation === 'commitment' && localReminderEdge(ingestor.sqliteStore, botId, edge.id);
+      const localReminder = edge.relation === 'commitment' && (localReminderEdge(ingestor.sqliteStore, botId, edge.id)
+        || intent.reminderRuns?.has(source?.runId));
       if (localReminder && !reading && !(intent.ownerReminders && activeCommitments?.has(edge.id))) continue;
       if (!permitted(edge, requester, local, now) || !ingestor.dendrem.canRead(requester, edge)) continue;
       if (requester.lifeGraphReadSlices?.length === 0 && edge.compartment !== 'PUBLIC') continue;
@@ -615,7 +616,7 @@ function prospectiveRows(cues, ingestor) {
 
 export async function buildRecallBlock(ingestor, {
   bot, queryText = '', route = null, maxTokens = 1400, botSoul = null, activePlan = '', prospectiveCues = [], historyOnly = false,
-  ownerNotes = false, ownerReminders = false,
+  ownerNotes = false, ownerReminders = false, reminderRuns,
 } = {}) {
   const requester = memoryRequester(bot);
   const notes = ownerNotes === true ? ownMemoryRequester(bot, requester) : requester;
@@ -632,6 +633,7 @@ export async function buildRecallBlock(ingestor, {
         String(queryText).slice(0, 4096).trim(), historyOnly);
       intent.narrow = budget <= 300;
       intent.ownerReminders = ownerReminders === true;
+      if (reminderRuns && (intent.history || intent.attributes.has('commitment'))) intent.reminderRuns = await reminderRuns();
       if (ingestor.semanticRanker?.enabled && semanticEligible(intent) && String(queryText).length <= 512) {
         intent.semanticQuery = scrub(ingestor, intent.historyTopic ?? String(queryText));
       }

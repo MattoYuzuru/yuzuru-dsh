@@ -19,6 +19,7 @@ import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } 
 import { pastTurn, recordEvidence, retireMemory } from './memory-lineage.js';
 import { withdrawSavedStatement } from './saved-withdrawal.js';
 import { confirmReminderReply, planReminderReply, recallCommitments, trackCommitments } from '../governor/contextual-reminders.js';
+import { topicReminderCommand } from '../governor/reminder-command.js';
 
 const USER_SELF_ENTITY_ID = 'ent_user_self';
 
@@ -134,6 +135,7 @@ export class AutoMemoryIngestor {
         plan = planReminderReply({
           store: this.sqliteStore, dendrem: this.dendrem, bot: current, route, now: this.clock(), userText, assistantText,
           preparedEdgeIds: idsForReply.filter(id => !this._pendingReminderWrites.has(id)),
+          localIds: prepared.localIds,
           signatures: prepared.signatures,
         });
         if (plan && (this._scrub(plan.text) !== plan.text || shouldSkipMemory(plan.text))) plan = null;
@@ -170,9 +172,14 @@ export class AutoMemoryIngestor {
     let localIds = [];
     try {
       if (!bot?.id || typeof bot.id !== 'string' || !bot.id.trim()) return unavailableRecall();
-      const prospectiveCues = options.historyOnly || shouldBypassMemory(queryText) ? [] : recallCommitments({
-        store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(),
+      const select = reminderRuns => recallCommitments({
+        store: this.sqliteStore, dendrem: this.dendrem, bot, route, queryText, now: this.clock(), reminderRuns,
       });
+      let prospectiveCues = options.historyOnly || shouldBypassMemory(queryText) ? [] : select();
+      if (options.reminderRuns && prospectiveCues.some(cue => !cue.localOnly && topicReminderCommand(cue.summaryText))) {
+        // The source may have been withdrawn while the receipt lookup ran.
+        prospectiveCues = select(await options.reminderRuns());
+      }
       // An edited task can keep its ID. Never append a replacement which
       // was not in this run's admitted cue.
       if (prospectiveCues.length) signatures = new Map(prospectiveCues.map(c => [c.edgeId, sha256Hex(c.summaryText)]));

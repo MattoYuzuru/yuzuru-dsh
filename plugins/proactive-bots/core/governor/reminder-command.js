@@ -1,4 +1,5 @@
 import { listContextualReminders, parseReminder, reminderPhrase } from './contextual-reminders.js';
+import { canReuseChatMessage } from '../shared/chat-reply.js';
 
 // Accept one standalone request. Leave dates, recipient/format qualifiers,
 // quoted examples, follow-up actions and compound tasks to ordinary chat.
@@ -12,6 +13,35 @@ const OPT_OUT = /^(?:без памяти|не сохраняй|не запоми
 
 function active({ memory, bot, now }) {
   return listContextualReminders({ store: memory.sqliteStore, dendrem: memory.dendrem, bot, now });
+}
+
+// Older commands have no local-reminder flag. Require both the original
+// owner request and its successful local receipt, never just matching words.
+export async function recentReminderCommands(repository, memory, botId, runId) {
+  const rows = await repository.listChatMessages(botId, { limit: 64 });
+  const valid = row => row.botId === botId && row.runId && row.runId !== runId && !row.dryRun
+    && !row.tainted && !row.partial && !row.streaming && !row.metadata?.error && !row.metadata?.tainted
+    && !row.metadata?.source && !row.metadata?.channelId && !row.metadata?.partial && !row.metadata?.streaming;
+  const receipts = new Set(rows.filter(row => row.role === 'assistant' && valid(row)
+    && row.metadata?.beat === 'direct' && row.metadata.route === 'local' && row.metadata.localOnly).map(row => row.runId));
+  const topics = new Map();
+  for (const row of rows) {
+    if (row.role !== 'user' || !receipts.has(row.runId) || !valid(row) || row.metadata?.replyTo
+      || row.attachments?.length || row.metadata?.attachments?.length || !topicReminderCommand(row.text)
+      || !canReuseChatMessage(row, botId, memory)) continue;
+    const request = parseReminder(row.text);
+    if (request?.explicit) topics.set(row.runId, request.topic);
+  }
+  return topics;
+}
+
+// Fetch the legacy proof only for a possible unmarked cue or history hit.
+// Share one lookup across cue, graph and episode recall for this prompt.
+export function reminderRunLookup(repository, memory, botId, runId) {
+  if (!repository?.listChatMessages) return;
+  let lookup;
+  return () => lookup ??= recentReminderCommands(repository, memory, botId, runId)
+    .then(topics => new Set(topics.keys()));
 }
 
 // Use the same scoped, read-only projection as the owner's Memory panel.
