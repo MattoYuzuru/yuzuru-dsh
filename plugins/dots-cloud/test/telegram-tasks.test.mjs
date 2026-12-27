@@ -58,7 +58,7 @@ function fixture(t) {
       config, store, token, channelId, nowFn: () => stub.now,
       runner: { atc: { isStopped: () => stub.paused } },
       adapter: { taskAccess: () => stub.allowed },
-      online: () => true,
+      online: () => !stub.offline,
       send: async (text, signal) => {
         signal.throwIfAborted()
         sent.push(text)
@@ -529,4 +529,49 @@ test('Explicit rejections stay bounded. Late reminders and uncertain retries can
   assert.equal(f.sent.length, 6)
   assert.match(f.act('tasks').text, /Доставка не подтверждена/)
   assert.match(f.act('tasks', 'отменить 987').text, /уже завершена/)
+})
+
+test('A Telegram polling gap preserves an in-flight paid observation and its change notice until reconnection', async t => {
+  const f = fixture(t)
+  f.create('watch', url)
+  f.stub.now += 5000
+  await f.tick()
+  f.stub.now += 6 * hour
+  f.stub.lookup = request => {
+    request.authorize()
+    request.beforeSend?.()
+    f.stub.offline = true
+    request.authorize()
+    return [{ url, excerpt: 'Updated article.' }]
+  }
+  await f.tick()
+  assert.equal(f.lookups.length, 2)
+  assert.equal(f.sent.length, 0)
+  f.reopen()
+  await f.tick()
+  assert.equal(f.sent.length, 0)
+  f.stub.offline = false
+  await f.tick()
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.lookups.length, 2)
+  f.reopen()
+  f.stub.now += 10_000
+  await f.tick()
+  assert.equal(f.sent.length, 1)
+})
+
+test('A confirmed reminder stays delivered if polling drops before the receipt arrives', async t => {
+  const f = fixture(t)
+  f.create('remind', '1м Поезд')
+  f.stub.now += 60_000
+  f.stub.send = () => {
+    f.stub.offline = true
+    return { message_id: 99 }
+  }
+  await f.tick()
+  f.reopen()
+  assert.match(f.act('tasks').text, /Доставлено/)
+  f.stub.offline = false
+  await f.tick()
+  assert.equal(f.sent.length, 1)
 })

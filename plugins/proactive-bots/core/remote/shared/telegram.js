@@ -315,8 +315,11 @@ export class TelegramRemote {
         if (signal.aborted) return;
         this.#connected = false;
         this.#taskReady = false;
-        this.tasks?.suspend();
         this.#error = safeCode(error);
+        // A temporary getUpdates failure cannot authorize another stage.
+        // Let already-issued work save its reply. The online gate remains
+        // closed until polling resumes and queued cancellations are drained.
+        if (!['network', 'timeout', 'rate'].includes(this.#error)) this.tasks?.suspend();
         if (fatal.has(this.#error)) {
           this.#delivery.poll('stopped', error);
           this.#abortJob();

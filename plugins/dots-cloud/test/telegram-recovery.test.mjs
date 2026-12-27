@@ -41,6 +41,7 @@ async function fixture(t) {
     if (req.url === '/model') {
       requests.push(body)
       if (peer.blockModel) return
+      if (peer.holdModel) await new Promise(resolve => { peer.releaseModel = resolve })
       let input
       try { input = JSON.parse(body.messages.at(-1).content) } catch { input = {} }
       const content = input.owner_question ? peer.answer || 'Ответ без сохранения.' :
@@ -52,11 +53,18 @@ async function fixture(t) {
       }))
     }
     switch (req.url) {
-      case '/getMe': return reply(me)
+      case '/getMe':
+        if (peer.pollDropped) await new Promise(resolve => { peer.reconnect = resolve })
+        return reply(me)
       case '/getWebhookInfo': return reply({ url: '' })
       case '/getMyCommands': return reply(menu)
       case '/setMyCommands': menu = body.commands; return reply(true)
-      case '/getUpdates': return reply(updates.filter(u => u.update_id >= body.offset).slice(0, 25))
+      case '/getUpdates':
+        if (peer.dropPoll && !peer.pollDropped) {
+          peer.pollDropped = true
+          return res.writeHead(503).end()
+        }
+        return reply(updates.filter(u => u.update_id >= body.offset).slice(0, 25))
       case '/sendChatAction': return reply(true)
       case '/editMessageReplyMarkup': peer.repaired = body; return reply(true)
       case '/answerCallbackQuery':
@@ -562,4 +570,34 @@ test('A delayed cancellation from a refreshed task list still protects that remi
   await f.advance()
   assert.match(card.text, /Отменено/)
   assert.ok(!f.records.some(m => m.text.startsWith('<b>Напоминание</b>')))
+})
+
+test('A transient polling outage keeps the paid draft. A queued Pause still blocks the next stage', timeout, async t => {
+  const f = await fixture(t)
+  const plan = await f.begin()
+  f.peer.holdModel = true
+  const running = f.advance()
+  await waitFor(() => f.peer.releaseModel, 'in-flight model')
+  f.peer.dropPoll = true
+  await waitFor(() => f.peer.pollDropped, 'temporarily failed Telegram poll')
+  f.push(f.click(plan, 'Пауза'))
+  await waitFor(() => f.peer.reconnect, 'Telegram reconnect')
+  f.peer.holdModel = false
+  f.peer.releaseModel()
+  await running
+  f.peer.pollDropped = false
+  f.peer.dropPoll = false
+  f.peer.reconnect()
+  const card = await f.next('/project', /На паузе|Нужен ручной повтор/)
+  assert.match(card.text, /На паузе/)
+  assert.match(card.text, /✓  Подготовить черновик/)
+  await f.kill('SIGTERM')
+  await f.launch()
+  await f.advance()
+  assert.equal(f.requests.length, 1)
+  const paused = await f.next('/project', /На паузе/)
+  await f.next(f.click(paused, 'Продолжить'), /Этап 2 из 3/)
+  await f.advance()
+  assert.equal(f.requests.length, 2)
+  assert.match(f.requests.at(-1).messages[0].content, /рецензию/)
 })

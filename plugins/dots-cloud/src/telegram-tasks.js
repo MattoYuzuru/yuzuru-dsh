@@ -17,7 +17,7 @@ const labels = {
   sent: 'Доставлено', changed: 'Страница изменилась', cancelled: 'Отменено', missed: 'Срок прошёл',
   uncertain: 'Доставка не подтверждена', interrupted: 'Проверка прервана', failed: 'Проверка не удалась',
   limited: 'Достигнут лимит', halted: 'Остановлено после ошибок', expired: 'Срок наблюдения истёк',
-  deferred: 'Доставка отложена Telegram', rejected: 'Telegram отклонил отправку',
+  deferred: 'Доставка отложена Telegram', rejected: 'Telegram отклонил отправку', offline: 'Жду связи с Telegram',
 }
 const draftMs = 3 * 60_000
 const denied = 'Не сохраняю ключи, пароли и сообщения с просьбой ничего не запоминать.'
@@ -239,9 +239,13 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
   async function run(current) {
     const { task, controller } = current
     const signal = AbortSignal.any([controller.signal, runner.atc.stopSignal].filter(Boolean))
-    const authorize = () => {
+    const active = () => {
       signal.throwIfAborted()
-      if (!online() || !allowed(task) || task.status === 'cancelled') throw new Error('stopped')
+      if (!allowed(task) || task.status === 'cancelled') throw new Error('stopped')
+    }
+    const authorize = () => {
+      active()
+      if (!online()) throw new Error('offline')
     }
     const now = nowFn()
     const due = task.due
@@ -281,9 +285,10 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       if (!persist()) return
       try {
         const [result] = await llmClient.lookupRemote({
-          routeId: task.modelId, web: { kind: 'read', value: task.url }, signal, authorize, summarize: false,
+          routeId: task.modelId, web: { kind: 'read', value: task.url }, signal, summarize: false,
+          authorize: active, beforeSend: authorize,
         })
-        authorize()
+        active()
         if (!result?.excerpt || result.url !== task.url) throw new Error('web')
         const digest = createHash('sha256').update(result.excerpt).digest('hex')
         const previous = task.digest
@@ -291,6 +296,14 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
         task.failures = 0
         if (!previous || previous === digest) {
           task.status = previous ? 'stable' : 'baseline'
+          persist()
+          return
+        }
+        if (!online()) {
+          // A paid lookup already completed. Save the new digest and wait
+          // for queued cancellations before attempting the first send.
+          task.status = 'offline'
+          task.deferred = { at: nowFn(), retries: 0 }
           persist()
           return
         }
@@ -329,7 +342,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       authorize()
       const receipt = await send(content + '\n\n№' + task.id + ' · /tasks', signal)
       if (!Number.isSafeInteger(receipt?.message_id) || receipt.message_id <= 0) throw new Error('receipt')
-      authorize()
+      active()
       task.status = watch ? 'changed' : 'sent'
     } catch (error) {
       if (closed || task.status === 'cancelled') return
