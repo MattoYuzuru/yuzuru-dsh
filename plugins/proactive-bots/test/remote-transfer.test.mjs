@@ -212,6 +212,10 @@ async function loopback(t, f, mode, controls = false) {
       case '/editMessageText': {
         const card = { ...body, message_id: body.message_id ?? ++mid };
         api.cards.push(card);
+        if (api.dropCopyReceipt && card.protect_content === false) {
+          api.dropCopyReceipt = false;
+          return res.destroy();
+        }
         return reply(card);
       }
       case '/model': {
@@ -651,6 +655,7 @@ test('A reviewed excerpt runs as a cloud project only after approval. One final 
     const second = await next(click(again, 'Дальше'), /Шесть игр/);
     const preview = await next(click(second, 'На компьютер'), /только выбранный итог/);
     const confirm = click(preview, 'Готово для копирования');
+    api.dropCopyReceipt = true;
     const copied = await next(confirm, /<pre>/);
     assert.equal(copied.protect_content, false);
     assert.ok(preview.text.includes(copied.text));
@@ -660,7 +665,10 @@ test('A reviewed excerpt runs as a cloud project only after approval. One final 
       await assert.rejects(f.api('review', { text: invalid }), /packet/);
     }
     api.updates.push(confirm, click(preview, 'Готово для копирования'));
+    const refreshed = await next(make('/project'), /Жду приёмки/);
+    const outdated = await next(click(refreshed, 'На компьютер'), /только выбранный итог/);
     await next(click(second, 'Принять и завершить'), /Проект принят/);
+    await next(click(outdated, 'Готово для копирования'), /Срок или доступ изменились/);
     await next(make('/history'), /Здесь появятся/);
     assert.equal(api.cards.filter(c => c.protect_content === false).length, 1);
     assert.equal(api.model.length, 3);
