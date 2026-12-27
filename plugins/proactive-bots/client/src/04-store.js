@@ -1949,7 +1949,7 @@
       async loadAll() {
         const gen = this.generation;
         const initialMissions = this.state.missions;
-        const initialBots = this.state.bots;
+        const startedEmpty = !this.state.bots.some(bot => bot.status !== 'archived');
         if (!this.state.loaded && !this.state.loading) this.setState({ loading: true });
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
@@ -1964,11 +1964,13 @@
           ]);
           if (this.disposed || gen !== this.generation) return;
 
-          // A failed request is not an empty account. A newer follow event
-          // (including a just-created assistant) also wins over a late GET.
+          // A failed request is not an empty account. During setup the first
+          // assistant may arrive over follow before the initial empty GET.
           const receivedBots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots);
           this.setState((prev) => {
-            const bots = receivedBots && prev.bots === initialBots
+            const staleSetup = startedEmpty && prev.bots.some(bot => bot.status !== 'archived')
+              && !(receivedBots && botsRes.value.bots.some(bot => bot.status !== 'archived'));
+            const bots = receivedBots && !staleSetup
               ? sortBotsPrimeFirst(botsRes.value.bots)
               : prev.bots;
             const templates = templatesRes.status === 'fulfilled' && Array.isArray(templatesRes.value?.templates)
@@ -1992,7 +1994,7 @@
                   routes: Array.isArray(routingRes.value.routes) ? routingRes.value.routes : prev.routing.routes,
                 }
               : prev.routing;
-            const settings = settingsRes.status === 'fulfilled' && settingsRes.value?.settings
+            const settings = !staleSetup && settingsRes.status === 'fulfilled' && settingsRes.value?.settings
               ? { ...prev.settings, ...settingsRes.value.settings }
               : prev.settings;
 
@@ -2002,7 +2004,7 @@
               : (liveBots.find(b => b.role === 'chief_meta')?.id ?? liveBots[0]?.id ?? null);
 
             let nextPinned = prev.pinnedMessageIdByBot ?? {};
-            if (receivedBots && prev.bots === initialBots) {
+            if (receivedBots && !staleSetup) {
               const liveBotIds = new Set(liveBots.map(b => b.id));
               let pruned = false;
               const filtered = {};

@@ -125,7 +125,9 @@ test('First run waits for a verified assistant list and ignores a stale empty re
   const { plugin } = await instantiateClient();
   let list = () => Promise.reject(new Error('offline'));
   const store = new plugin.DotsClientStore({
-    fetchImpl: async path => path.endsWith('/bots') ? list() : Response.json({ ok: true }),
+    fetchImpl: async path => path.endsWith('/bots') ? list()
+      : path.endsWith('/settings') ? Response.json({ settings: { onboardingCompleted: false } })
+      : Response.json({ ok: true }),
   });
   const render = () => flattenTreeText(plugin.DotsStudioPage({ store, t: store.t }));
   try {
@@ -148,6 +150,12 @@ test('First run waits for a verified assistant list and ignores a stale empty re
     await stale;
     assert.equal(store.state.selectedBotId, 'b');
     assert.equal(store.state.bots.length, 1);
+    assert.equal(store.state.settings.onboardingCompleted, true);
+    list = () => Response.json({ bots: [{ id: 'b' }, { id: 'c' }] });
+    const refresh = store.loadAll();
+    store.setState({ bots: store.state.bots.map(bot => ({ ...bot, description: 'Updated' })) });
+    await refresh;
+    assert.equal(store.state.bots.length, 2, 'a concurrent profile update must not hide another assistant');
     store.applyFrame({ type: 'baseline', payload: { bots: [] } });
     list = () => Response.json({}, { status: 503 });
     await store.loadAll();
