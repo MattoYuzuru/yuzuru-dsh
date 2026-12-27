@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { TARGETS } from '../domain/performance-targets.js';
-import { requiresLiveSearch } from './chat-intent.js';
+import { searchMode } from './owner-search.js';
 import { boundedFindings, contextLimit, estimatedText, responseLimit } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
@@ -34,16 +34,7 @@ const CANCEL_SINGLE_LANE_RE = /^(?:(?:эй|пожалуйста|слушай|о�
 const STEER_RE = /(?:добав\p{L}*\s+(?:в|во|к)\s+(?:\d+[\s-]*(?:й|ой|ий|ый)?\s*)?(?:лейн|поток|рисерч|исследован)|(?:в|во)\s+(?:\d+[\s-]*(?:й|ой|ий|ый)?\s*)?(?:лейн|поток|рисерч|исследован)\p{L}*\s+(?:учти|добавь|проверь|сфокусир|посмотр|измен|замени|уточн)|(?:учти|ещё\s+проверь|еще\s+проверь|дополнительно\s+проверь|поправь\s+направлен|смени\s+фокус|сфокусируйся\s+на|в\s+рамках\s+(?:исследован|рисерч)|по\s+(?:этому|текущему)\s+(?:рисерч|исследован))|\b(?:add\s+to\s+lane|steer|in\s+the\s+(?:active\s+)?research|also\s+check\s+in\s+(?:the\s+)?research|focus\s+lane)\b)/iu;
 const INDEPENDENT_TASK_RE = /(?:какая\s+(?:сейчас\s+)?погода|погода\s+в|напомни\s+(?:мне\s+)?(?:через|в\s+\d)|поставь\s+таймер|таймер\s+на|о\s+ч[её]м\s+мы\s+вчера|вчера\s+говорили|новости\s+на\s+бирж|что\s+на\s+бирж|курс\s+(?:доллара|евро|рубля|акций)|оценк\p{L}*\s+(?:в|по)\s+(?:вуз|lms|универ)|мои\s+дедлайны|привет|как\s+дела|что\s+ты\s+умеешь|who\s+are\s+you|what['’]?s\s+the\s+weather|remind\s+me|stock\s+news|what\s+did\s+we\s+talk\s+about\s+yesterday)/iu;
 
-// Interpret explicit instructions only. Lane titles, suggested decompositions,
-// quoted messages and earlier findings never establish a search requirement.
-const STOP_WEB_RU = /(?:без\s+(?:интернет|веб[- ]?поиск|поиска\s+в\s+(?:сети|интернет))|не\s+(?:гугли|(?:ищи|проверяй|смотри|используй|открывай)\s+(?:в\s+)?(?:интернет|сети|сеть|веб|браузер|онлайн|сайт))|(?:останови|отмени|прекрати|выключи)\s+(?:веб[- ]?поиск|поиск\s+(?:в\s+(?:интернете|сети)|онлайн))|веб[- ]?поиск\s+не\s+нужен)/iu;
-const STOP_WEB_EN = /\b(?:offline only|(?:stay|work) offline|no web|without (?:the )?internet|(?:stop|cancel|disable) (?:the )?(?:web search|online (?:lookup|search)|browsing)|(?:do not|don['’]t) (?:browse|search (?:online|the web)|use (?:the )?(?:internet|web)))\b/iu;
-const GROUP_WEB_STOP = /^(?:(?:пожалуйста|please)[, ]+)?(?:останови|отмени|прекрати|выключи|не (?:ищи|гугли|используй)|без (?:интернета|веб[- ]?поиска)|веб[- ]?поиск не нужен|stop|cancel|disable|do not|don['’]t|no web|stay offline)/iu;
-function searchMode(text) {
-  const request = String(text ?? '').split('\nCurrent user message:\n').at(-1);
-  if (STOP_WEB_RU.test(request) || STOP_WEB_EN.test(request)) return 'offline';
-  return requiresLiveSearch(request) ? 'online' : null;
-}
+const GROUP_WEB_STOP = /^(?:(?:пожалуйста|please)[, ]+)?(?:останови|отмени|прекрати|выключи|не (?:ищи|гугли|используй|проверяй|смотри|открывай)|без (?:интернета|веб[- ]?поиска)|веб[- ]?поиск не нужен|stop|cancel|disable|do not|don['’]t|no web|stay offline)/iu;
 
 function lanePrompt(group, lane) {
   const notes = group.steeringNotes.filter(n => !n.laneId || n.laneId === lane.laneId);
@@ -764,7 +755,7 @@ export class LaneManager {
     const completed = group.lanes.filter(l => l.status === 'completed');
     const isRu = /[А-Яа-яЁё]/u.test(group.originalPrompt);
     if (!completed.length) {
-      if (requiresLiveSearch(group.originalPrompt)) return isRu
+      if (group.lanes.some(lane => lane.webMode === 'online')) return isRu
         ? 'Не удалось проверить источники. Проверьте доступ модели к веб-поиску.'
         : 'No sources could be checked. Check the model’s web search access.';
       return isRu ? 'Ни один из потоков исследования не завершился успешно.'

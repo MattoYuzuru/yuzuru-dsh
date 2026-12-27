@@ -2657,6 +2657,7 @@ export class BotRunner {
           screenShare,
           localOnly,
           webRequired,
+          webDisabled: assignmentStep?.webDisabled === true ? () => true : null,
           riskTier: requestedRiskTier,
           tainted: Boolean(sourceTaint || triageSignal?.tainted || beat1?.tainted),
           priorAckText,

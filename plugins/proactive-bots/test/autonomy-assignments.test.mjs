@@ -501,3 +501,47 @@ test('two returned criteria keep independent revision requests, the original con
   assert.equal(done.assignment.lastOutcome, 'review');
   assert.equal((await next.control(done, 'accept')).status, 'completed');
 });
+
+test('a returned calculation can withdraw web lookup for one step without changing the selected bot or its next step', async t => {
+  const reads = [];
+  const f = await fixture(t, {
+    bot: { capabilities: { browser: { mode: 'hybrid' } } },
+    worker: ({ onToolCall }) => {
+      reads.push(onToolCall('web_search', { query: 'example price' }));
+      return sample;
+    },
+  });
+  const task = await f.post({ ...spec, objective: 'Проверь в интернете две цены', successCriteria: ['Бумага', 'Краска'] });
+  await f.run(task);
+  f.advance(60);
+  const review = await f.run(task);
+  assert.equal(review.assignment.lastOutcome, 'review');
+  const first = await f.control(review, 'return', { stepIndex: 0, guidance: 'Отмени веб-поиск. Возьми цену из моей сметы.' });
+  const both = await f.control(first, 'return', { stepIndex: 1, guidance: 'Укажи валюту поставщика.' });
+  await f.control(both, 'resume');
+  await f.run(task);
+  f.advance(60);
+  const updated = await f.run(task);
+  assert.deepEqual(reads.map(read => read.abort), [false, false, true, false]);
+  assert.equal(reads[2].reason, 'web_lookup_cancelled');
+  assert.equal(updated.assignment.lastOutcome, 'review');
+  assert.equal((await f.repository.getBot(spec.botId)).capabilities.browser.mode, 'hybrid');
+});
+
+test('editing conditions to use only an offline estimate blocks a previously permitted lookup on the next step', async t => {
+  const reads = [];
+  const f = await fixture(t, {
+    bot: { capabilities: { browser: { mode: 'hybrid' } } },
+    worker: ({ onToolCall }) => {
+      reads.push(onToolCall('web_fetch', { url: 'https://example.org/quote' }));
+      return sample;
+    },
+  });
+  const task = await f.post({ ...spec, objective: 'Проверь в интернете две цены', successCriteria: ['А', 'Б'] });
+  const first = await f.run(task);
+  await f.control(first, 'edit', { guidance: 'Не проверяй цены в интернете. Бери цену 500 ₽.' });
+  f.advance(60);
+  const review = await f.run(task);
+  assert.deepEqual(reads.map(read => read.abort), [false, true]);
+  assert.equal(review.assignment.lastOutcome, 'review');
+});
