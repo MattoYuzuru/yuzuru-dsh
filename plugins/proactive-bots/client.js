@@ -13577,7 +13577,7 @@ window.__ModuleLoader__.load({
           if (!Array.isArray(data?.skills) || !info) throw new Error();
           // Never substitute a different version, even if its title matches.
           // practice.start checks the same binding against storage again.
-          const skills = data.skills.filter(s => s.approved === true && !s.withheld && s.version && (!s.botId || s.botId === botId));
+          const skills = data.skills.filter(s => !s.botId || s.botId === botId).map(diveApprovedSkill).filter(Boolean);
           const selected = target && skills.find(s => s.id === target.id && s.revision === target.revision);
           if (target && !selected) setError(tr('This skill changed. Choose again.', 'Навык изменился. Выберите его заново.'));
           setPage({ skills, selected, native:info.supported, busy:!!info.session && !keepSetup });
@@ -13651,6 +13651,10 @@ window.__ModuleLoader__.load({
         : !skill ? choose() : h(Fragment, null,
           h(DotsDivePractice, {
             skill, guide:diveSkillGuide(skill, t), t, onClose:() => load(),
+            onCorrected:updated => {
+              const selected = diveApprovedSkill(updated);
+              setPage(prev => prev?.selected === skill ? { ...prev, selected } : prev);
+            },
             post:body => {
               if (body.action === 'practice.start' && (!enabled(store.state) ||
                   (body.voiceConsent && body.callId !== divePracticeCall(store.state.call, botId)))) throw new Error();
@@ -13747,6 +13751,15 @@ window.__ModuleLoader__.load({
         gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 172px), 1fr))' } }, ...fields);
     }
 
+    // Both entry points must practice exactly the approved template, even
+    // while the library is showing the newer, unapproved correction.
+    function diveApprovedSkill(skill) {
+      if (skill.approved === true && !skill.withheld && skill.version) return skill;
+      if (!skill.published?.version || skill.published.withheld) return null;
+      const { id, revision, source, updatedAt, published } = skill;
+      return { id, revision, source, updatedAt, version:published.version, pendingCorrection:true };
+    }
+
     // DeepDive drafts are local owner data. Do not copy them into the shared
     // snapshot, chat history or localStorage. Remount all inputs on bot change.
     function DotsDiveLearning({ store, t, botId, refreshKey, practice, editing, setEditing }) {
@@ -13807,7 +13820,8 @@ window.__ModuleLoader__.load({
       };
       const current = skills?.find(s => s.id === selected);
       const locked = !!editing || !!practice?.active;
-      const status = s => !s.approved ? tr('Draft', 'Черновик') : s.cloud
+      const status = s => s.published ? tr('Correction draft', 'Черновик с правками')
+        : !s.approved ? tr('Draft', 'Черновик') : s.cloud
         ? tr('Approved · cloud allowed', 'Одобрен · облако разрешено')
         : tr('Approved · local only', 'Одобрен · только локально');
       return h('section', { className: 'dots-card', style: { overflowWrap: 'anywhere' } },
@@ -13833,6 +13847,8 @@ window.__ModuleLoader__.load({
     function DotsDiveSkill({ skill, status, post, t, practice, setEditing }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const v = skill.version;
+      const approved = diveApprovedSkill(skill);
+      const canRevoke = !!(skill.approved || skill.published);
       const [mode, setMode] = useState('');
       const [edit, setEdit] = useState(v);
       const [params, setParams] = useState({});
@@ -13875,10 +13891,12 @@ window.__ModuleLoader__.load({
       const hint = text => h('div', { className: 'dots-hint' }, text);
       const row = (...items) => h('div', { className: 'dots-actions' }, ...items);
       if (skill.withheld) return h(Fragment, null,
-        hint(tr('Privacy checks blocked this skill. Its contents cannot be shown or recalled.',
-          'Проверка приватности заблокировала этот навык. Просмотр и использование недоступны.')),
+        hint(approved ? tr('Privacy checks blocked the draft. The approved version is still in use.',
+          'Проверка приватности заблокировала черновик. Одобренная версия по-прежнему действует.')
+          : tr('Privacy checks blocked this skill. Its contents cannot be shown or recalled.',
+            'Проверка приватности заблокировала этот навык. Просмотр и использование недоступны.')),
         mode === 'delete' ? row(btn(tr('Delete all versions permanently', 'Удалить все версии навсегда'), () => run('delete'), 'dots-btn-danger'), close)
-          : row(skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
+          : row(canRevoke ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
             btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')),
         error ? h('div', { role: 'alert' }, error) : null);
       const input = (label, value, maxLength, change, key) => h('label', { className: 'dots-label', key },
@@ -13910,6 +13928,10 @@ window.__ModuleLoader__.load({
       return h(Fragment, null,
         hint([status, 'v' + v.number, skill.source === 'demo' ? tr('Demonstration', 'Демонстрация') : tr('Window', 'Окно'),
           tr('Observations ', 'Наблюдений ') + skill.observations].join(' · ')),
+        skill.published && h('div', { role:'status', className:'dots-hint' },
+          skill.published.withheld ? tr('Privacy checks blocked the approved version.', 'Проверка приватности заблокировала одобренную версию.')
+            : tr('Until you approve the draft, practice and suggestions use v', 'До одобрения черновика для практики и подсказок действует v') +
+              skill.published.number + (skill.published.cloud ? tr(' · cloud allowed', ' · облако разрешено') : tr(' · local only', ' · только локально'))),
         mode === 'edit' ? h(Fragment, null,
           hint(tr('Use {{name}} for a variable, up to 12 names. Save before leaving DeepDive. The new draft needs approval again.',
             'Обозначайте переменные как {{имя}}, до 12 имён. Сохраните изменения перед выходом из DeepDive. Новый черновик нужно одобрить заново.')),
@@ -13938,8 +13960,8 @@ window.__ModuleLoader__.load({
               plan(prior, display), prior.number === v.number ? null : btn(tr('Restore as draft', 'Вернуть как черновик'), () => run('restore', { number: prior.number })));
           }),
           row(close))
-        : mode === 'practice' ? h(DotsDivePractice, {
-          key:skill.id + '-' + skill.revision, skill, guide, practice, post, t, onClose:() => setMode(''),
+        : mode === 'practice' && approved ? h(DotsDivePractice, {
+          key:skill.id + '-' + skill.revision, skill:approved, guide:diveSkillGuide(approved, t), practice, post, t, setEditing, onClose:() => setMode(''),
           onRevoke:() => run('revoke'), revoking:busy,
         })
         : mode === 'trial' ? h(Fragment, null,
@@ -13969,19 +13991,20 @@ window.__ModuleLoader__.load({
             row(btn(cloud ? tr('Approve for cloud too', 'Одобрить и для облака') : tr('Approve locally', 'Одобрить локально'),
               () => run('approve', { cloud }), 'dots-btn-primary'), close))
           : h(Fragment, null,
-            !skill.approved && hint(tr('Preview the steps with sample values. Approve the skill to practice it.',
+            !skill.approved && !skill.published && hint(tr('Preview the steps with sample values. Approve the skill to practice it.',
               'Проверьте подстановки в пробном прогоне. Чтобы пройти по шагам, одобрите навык.')),
             v.steps.some(s => s.origin === 'frame' || s.origin === 'mark') && hint(tr(
               'Inferred steps are guesses based on visible controls. A mark records a moment, not a click.',
               'Гипотезы основаны на видимых элементах. Отметка фиксирует момент и не подтверждает нажатие.')),
-            row(skill.approved && practice && typeof DotsDivePractice === 'function'
-              ? btn(tr('Practice step by step', 'Пройти по шагам'), () => setMode('practice'), 'dots-btn-primary') : null,
+            row(approved && practice && typeof DotsDivePractice === 'function'
+              ? btn(tr('Practice step by step', 'Пройти по шагам') + (skill.published ? ' · v' + approved.version.number : ''),
+                () => setMode('practice'), skill.published ? '' : 'dots-btn-primary') : null,
               btn(tr('Dry run', 'Пробный прогон'), () => { setParams(guide.sample || {}); setMode('trial'); },
                 skill.approved ? '' : 'dots-btn-primary'),
               !skill.approved ? btn(tr('Review approval', 'К одобрению'), () => setMode('approve')) : null,
               btn(tr('Edit', 'Изменить'), () => setMode('edit')),
               skill.versionCount > 1 ? btn(tr('History', 'История'), () => run('history')) : null,
-              skill.approved ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
+              canRevoke ? btn(tr('Revoke', 'Отозвать'), () => run('revoke')) : null,
               btn(tr('Delete', 'Удалить'), () => setMode('delete'), 'dots-btn-danger')))),
         error ? h('div', { role: 'alert', className: 'dots-hint' }, error) : null);
     }
@@ -14262,7 +14285,7 @@ window.__ModuleLoader__.load({
 
     // One component owns the entire run. No parameters or active steps in
     // the shared store. Switching skills, bots or views releases the panel.
-    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking }) {
+    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking, setEditing, onCorrected }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [surface, setSurface] = useState('list');
       const [params, setParams] = useState(guide.sample || {});
@@ -14271,6 +14294,19 @@ window.__ModuleLoader__.load({
       const [view, setView] = useState(null);
       const [message, setMessage] = useState('');
       const [busy, setBusy] = useState(false);
+      // Only ordinals survive the run, and only until this view is closed.
+      const [marked, setMarked] = useState([]);
+      const [canCorrect, setCanCorrect] = useState(false);
+      const [correcting, setCorrecting] = useState(false);
+      const correctButton = useRef(null);
+      const returnFocus = useRef(false);
+      useEffect(() => {
+        if (correcting) returnFocus.current = true;
+        else if (returnFocus.current) {
+          returnFocus.current = false;
+          correctButton.current?.focus();
+        }
+      }, [correcting]);
       const owner = useRef(null);
       const epoch = useRef(0);
       const windowMode = surface === 'window';
@@ -14287,6 +14323,9 @@ window.__ModuleLoader__.load({
       const end = reason => {
         clear();
         setView(null); setBusy(false); setParams(guide.sample || {}); setVoiceId(null); setConsent(false);
+        const review = !skill.pendingCorrection && (reason === 'finished' || reason === 'stopped');
+        setCanCorrect(review);
+        if (!review) setMarked([]);
         const reasons = {
           finished:tr('Practice complete. Check your result independently.', 'Практика завершена. Сверьте результат самостоятельно.'),
           stopped:tr('Practice stopped.', 'Практика остановлена.'),
@@ -14305,6 +14344,8 @@ window.__ModuleLoader__.load({
         const token = ++epoch.current;
         setBusy(true);
         setMessage('');
+        setCanCorrect(false);
+        setMarked([]);
         practice.setPracticing(true);
         try {
           const data = await post({ action:'practice.start', id:skill.id, revision:skill.revision,
@@ -14362,9 +14403,23 @@ window.__ModuleLoader__.load({
         h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), disabled:busy, 'aria-label':label }), label);
       const name = tr('Practice view', 'Где проходить шаги');
       const revoke = onRevoke && btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
+      if (correcting) return h(DotsDiveCorrection, { skill, post, marked, t, setEditing, onClose:() => setCorrecting(false),
+        onSaved:updated => {
+          setCorrecting(false);
+          setCanCorrect(false);
+          setMarked([]);
+          setMessage(tr('Draft saved locally. Review it in Dots settings → DeepDive.',
+            'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.'));
+          onCorrected?.(updated);
+        } });
       if (!view) return h('div', { style:diveStack },
         h('strong', null, guide.title),
         message && h('div', { role:'status', className:'dots-banner' }, message),
+        canCorrect && row(h('button', { type:'button', className:'dots-btn dots-btn-sm', disabled:busy || revoking,
+          ref:correctButton, onClick:() => { setVoiceId(null); setConsent(false); setCorrecting(true); } }, tr('Correct steps', 'Исправить шаги')),
+          marked.length > 0 && hint(tr('Marked · ', 'Отмечены · ') + marked.join(', '))),
+        skill.pendingCorrection && hint(tr('Practicing approved v', 'Практика по одобренной версии v') + skill.version.number +
+          tr('. A draft is waiting in DeepDive settings.', '. В настройках DeepDive есть черновик с правками.')),
         hint(practice.inCall ? tr('You perform each step. Practice ends in 10 minutes or when you close this view or minimize the call.',
           'Действия выполняете вы. Практика закончится через 10 минут или раньше, если вы закроете этот раздел или свернёте звонок.')
           : tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
@@ -14436,7 +14491,84 @@ window.__ModuleLoader__.load({
             btn(tr('Back', 'Назад'), () => update('back'), '', view.step === 1 && !view.result),
             btn(view.result ? tr('Finish', 'Готово') : tr('Next', 'Дальше'), () => update(view.result ? 'finish' : 'next'), 'dots-btn-primary'),
             btn(tr('Pause', 'Пауза'), () => update('pause')))),
-          diveButton(tr('Stop practice', 'Остановить практику'), () => end('stopped')), revoke));
+          diveButton(tr('Stop practice', 'Остановить практику'), () => end('stopped')), revoke),
+        !windowMode && !waiting && !paused && !view.result && !skill.pendingCorrection &&
+          check(tr('Mark for correction after practice', 'Отметить для правки после практики'), marked.includes(view.step),
+            flagged => setMarked(prev => flagged ? [...prev, view.step].sort((a,b) => a - b) : prev.filter(n => n !== view.step))));
+    }
+
+    // Work exclusively from unfilled skill steps. Displaying the original
+    // beside the edit makes it possible to spot a lost placeholder.
+    function DotsDiveCorrection({ skill, post, marked, t, setEditing, onSaved, onClose }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const steps = skill.version.steps;
+      const [step, setStep] = useState(marked[0] || 1);
+      const [edits, setEdits] = useState({});
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [confirm, setConfirm] = useState(false);
+      const picker = useRef(null);
+      useEffect(() => {
+        setEditing?.(true);
+        picker.current?.focus();
+        return () => setEditing?.(false);
+      }, [setEditing]);
+      const original = steps[step - 1].text;
+      const changed = n => edits[n] !== undefined && edits[n].normalize('NFKC').trim().replace(/ +/gu, ' ') !== steps[n - 1].text;
+      const corrections = steps.flatMap((_, i) => changed(i + 1) ? [{ step:i + 1, text:edits[i + 1] }] : []);
+      const empty = corrections.find(c => !c.text.trim());
+      const invalid = !corrections.length || !!empty;
+      const save = async () => {
+        if (busy || invalid) return;
+        setBusy(true);
+        setError('');
+        try {
+          const result = await post({ action:'skill.correct', id:skill.id, revision:skill.revision, corrections });
+          if (!result?.skill) throw new Error();
+          onSaved(result.skill);
+        } catch (e) {
+          setError(e?.message === 'DeepDive storage full' ? diveError(t, e) : [403,404,409].includes(e?.status)
+            ? tr('This skill changed or is unavailable. Close the editor and refresh the list.',
+              'Навык изменился или недоступен. Закройте редактор и обновите список.')
+            : tr('Could not save. Check the connection, changed steps and {{names}}. Remove private data.',
+              'Не удалось сохранить. Проверьте подключение, изменённые шаги и {{имена}}. Уберите личные данные.'));
+        } finally { setBusy(false); }
+      };
+      const label = tr('Step to correct', 'Какой шаг исправить');
+      const replacement = tr('New instruction for step ', 'Новая инструкция для шага ') + step;
+      const cancel = () => corrections.length ? setConfirm(true) : onClose();
+      return h('div', { style:diveStack, onKeyDown:e => {
+        if (e.key !== 'Escape' || e.nativeEvent?.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (busy) return;
+        if (confirm) setConfirm(false); else cancel();
+      } },
+        h('strong', null, tr('Correct steps', 'Исправить шаги')),
+        h('div', { className:'dots-hint' }, tr('Write what to do next time. Keep {{names}} instead of real values. The approved version stays in use until you approve the draft.',
+          'Напишите, что делать в следующий раз. Оставьте {{имена}} вместо реальных данных. Прежняя версия действует до одобрения черновика.')),
+        h('label', { className:'dots-label' }, label,
+          h('select', { ref:picker, className:'dots-select', style:{ maxWidth:'100%' }, 'aria-label':label, value:step, disabled:busy,
+            onChange:e => { setStep(Number(e.target.value)); setConfirm(false); } },
+            ...steps.map((s, i) => h('option', { key:i, value:i + 1 },
+              tr('Step ', 'Шаг ') + (i + 1) + (changed(i + 1) ? tr(' · changed', ' · изменён')
+                : marked.includes(i + 1) ? tr(' · marked', ' · отмечен') : '') + ' · ' + s.text)))),
+        h('div', { className:'dots-hint', style:{ overflowWrap:'anywhere' } }, tr('Original · ', 'Было · ') + original),
+        h('label', { className:'dots-label' }, replacement,
+          h('textarea', { className:'dots-input', 'aria-label':replacement, value:edits[step] ?? original, disabled:busy,
+            rows:3, maxLength:300, autoComplete:'off', spellCheck:false, style:{ height:'auto', width:'100%', boxSizing:'border-box', resize:'vertical' },
+            onChange:e => { setEdits({ ...edits, [step]:e.target.value }); setConfirm(false); setError(''); } })),
+        h('div', { role:'status', className:'dots-hint' }, empty ? tr('Fill in step ', 'Заполните шаг ') + empty.step : corrections.length
+          ? tr('Changed steps · ', 'Изменены шаги · ') + corrections.map(c => c.step).join(', ')
+          : tr('No changes yet.', 'Пока нет изменений.')),
+        error && h('div', { role:'alert', className:'dots-hint' }, error),
+        confirm ? h('div', { style:diveRow },
+          tr('Discard unsaved changes?', 'Отменить несохранённые правки?'),
+          diveButton(tr('Keep editing', 'Продолжить правку'), () => setConfirm(false)),
+          diveButton(tr('Discard changes', 'Отменить правки'), onClose, { css:'dots-btn-danger' }))
+          : h('div', { style:diveRow },
+            diveButton(tr('Save draft', 'Сохранить черновик'), save, { css:'dots-btn-primary', disabled:busy || invalid }),
+            diveButton(tr('Cancel', 'Отмена'), cancel, { disabled:busy })));
     }
 
     // DeepDive holds evidence in component state only. The shared store,
@@ -16577,6 +16709,174 @@ function DotsPerformanceSettings({ store, t }) {
               onClick: ask }, h(SmallIcon, { kind: 'send', size: 14 }), tr('Ask', 'Спросить')))));
     }
 
+    // Search only public UI copy. Never index a rendered form, its values, a bot,
+    // a provider catalogue or a conversation. Both languages work in either UI.
+    const dotsSettingsWords = text => text.toLowerCase().replace(/ё/g, 'е').match(/[\p{L}\p{N}]+/gu) || [];
+
+    function dotsSettingsIndex(t) {
+      const language = detectLocaleLang(t) === 'ru' ? 1 : 0;
+      const names = key => [en[key], ru[key]];
+      const index = [];
+      const sections = new Map();
+      for (const [pos, translator] of [DOTS_TRANSLATORS.en, DOTS_TRANSLATORS.ru].entries()) {
+        for (const [id, , name] of dotsSettingsCategories(translator)) {
+          if (!sections.has(id)) sections.set(id, []);
+          sections.get(id)[pos] = name;
+        }
+      }
+      const add = (section, anchor, titles, hint, aliases, context = []) => {
+        if (!sections.has(section)) return;
+        index.push({
+          section, anchor, title: titles[language], hint,
+          titles: dotsSettingsWords(titles.join(' ')),
+          aliases: dotsSettingsWords(aliases),
+          context: dotsSettingsWords(context.join(' ')),
+        });
+      };
+      const topic = (section, english, russian, aliases = '') => {
+        add(section, '', sections.get(section), dotsText(t, english, russian), [english, russian, aliases].join(' '));
+      };
+      const field = (section, key, aliases = '', titles = names(key), group) => {
+        if (!sections.has(section)) return;
+        const path = [sections.get(section)];
+        if (group) path.push(names(group.key));
+        add(section, key, titles, path.map(pair => pair[language]).join(' › '), aliases, [...path.flat(), group?.aliases]);
+      };
+      const group = (section, key, aliases, fields) => {
+        field(section, key, aliases);
+        for (const [label, words] of Object.entries(fields)) field(section, label, words, names(label), { key, aliases });
+      };
+
+      topic('general', 'Appearance and chat preferences', 'Оформление и общение с ботом');
+      field('general', 'settings.dotsEnabled', 'sidebar hide enable disable show боковая панель скрыть убрать вернуть значок расписание задачи отключить выключить включить');
+      field('general', 'language', 'ru en русский английский russian english перевод локализация', ['Interface language', 'Язык интерфейса']);
+      field('general', 'settings.ambientTheme', 'appearance dark light colours colors фон цвет цвета тёмная светлая тему оформление');
+      field('general', 'settings.fontSize', 'font larger zoom шрифт шрифта крупнее увеличить масштаб');
+      field('general', 'settings.defaultBrevity', 'brevity concise short detailed response короткие кратко подробнее подробно длину ответа');
+      field('general', 'settings.defaultTone', 'style warm direct playful calm стиль общения ответы ответа ответов характер настроение');
+
+      topic('autonomy', 'Deadline reminders, learning and semantic ranking',
+        'Сроки, подсказки, сны и поиск по смыслу',
+        'initiative assignments alerts suggestions dreams memory reminders инициатива предупреждения напоминания напоминать дедлайны память обучение сортировка смысловая');
+      topic('dive', 'Teach a skill by sharing a window or video', 'Обучение на примере окна или видео',
+        'deep dive recording practice demonstration skills screen дипдайв дип дайв научить запись экрана показ окна навыки практика пример обучение навыкам');
+      topic('trust', 'Bot permissions and API keys', 'Права бота и ключи API',
+        'permissions access vault tokens secrets files folders shell terminal browser apps mac mcp telegram безопасность разрешения секреты хранилище токены ключ файлы файлам папки папкам команды терминал браузер приложения компьютером');
+      topic('remote', 'Link Telegram or move a bot to the cloud', 'Подключить Telegram или перенести бота в облако',
+        'tg botfather token device transfer phone sync телеграм телеграмм тг телега токен телефона телефон облачный облака устройство перенос синхронизация');
+
+      topic('surfaces', 'Try a poll, a comparison or a choice in chat', 'Примеры опросов, сравнений и выбора в чате',
+        'poll compare prices options form buttons опрос голосование сравнить цены варианты кнопки форма');
+
+      topic('models', 'Choose a model and manage costs', 'Выбор модели и контроль затрат');
+      field('models', 'settings.defaultChatModel', 'chatbot pin routing provider default llm auto закрепить провайдер модель модели чата умолчанию автоматически');
+      field('models', 'effort', 'thinking levels think рассуждений мышление думать',
+        ['Reasoning effort for supported models', 'Глубина рассуждения у моделей с выбором уровня']);
+      field('models', 'config.billingPolicy', 'billing subscription free paid подписка подписке бесплатно платные оплата');
+      group('models', 'settings.billingSection', 'бюджет деньги траты расходы стоимость ограничить budget price cash guard', {
+        'settings.hardCapUsd': 'daily cap дневной суточный бюджет сутки',
+        'settings.monthlyCapUsd': 'monthly cap месячный ежемесячный бюджет',
+        'settings.softCapUsd': 'soft cap warning дневной мягкий уведомление',
+        'settings.perTurnConfirmUsd': 'confirmation approval price per turn подтверждение цена запрос лимит',
+      });
+      topic('performance', 'Response times and token usage', 'Скорость ответов и расход токенов',
+        'speed timings metrics latency slow статистика замеры задержка медленно тормозит производительность токены отклик');
+
+      topic('voice', 'Speech and call preferences', 'Настройки разговора с ботом');
+      field('voice', 'settings.defaultTts', 'tts synthesis engine silero qwen голосовой озвучка синтез речи движок');
+      field('voice', 'voice', 'voices listen preview samples compare звук голоса озвучить послушать сравнить пример бота', ['Voice', 'Голос']);
+      field('voice', 'microphone', 'mic input device звук запись микрофон микрофона устройство', ['Microphone', 'Микрофон']);
+      field('voice', 'settings.autoDeepDefault', 'auto deep автоподключение');
+      group('voice', 'settings.voiceModels', 'call models', {
+        'settings.defaultFastBrain': 'fast brain быстрая модель',
+        'settings.defaultDeepBrain': 'deep brain глубокая модель',
+      });
+
+      topic('alerts', 'When Dots can notify you', 'Когда бот может вам написать', 'оповещения');
+      field('alerts', 'config.quietHours',
+        'quiet hours mute silence do not disturb sleep night schedule time тихие часы тихий режим тишина тишины не беспокоить ночь ночью отключить уведомления расписание время начало конец',
+        ['Quiet hours · ' + en['config.quietHours'], 'Тихие часы · ' + ru['config.quietHours']]);
+      field('alerts', 'settings.allowUrgent', 'emergency urgent срочно важные исключения');
+      field('alerts', 'settings.timezone', 'timezone utc iana clock время региона таймзона часового пояса');
+
+      topic('integrations', 'Sites, tools and local services', 'Сайты, инструменты и локальные сервисы', 'integrations интеграции');
+      field('integrations', 'auth.vaultTitle', 'sites sign login password credentials vault пароли пароль вход логин сайтов сайт авторизация');
+      group('integrations', 'settings.integrationBrowser', 'chrome profile хром профиль', {
+        'settings.cdpUrl': 'cdp url',
+        'settings.agentChromeBin': 'chrome binary путь хром',
+      });
+      group('integrations', 'settings.integrationIdentity', 'instance computer компьютер', {
+        'settings.instanceName': 'name имя',
+        'settings.nodeId': 'node id',
+        'settings.cloudBridgeUrl': 'cloud bridge',
+        'settings.cloudEndpoint': 'endpoint',
+        'settings.workspaceRoots': 'workspace roots directories projects каталоги папка папки проектов директории',
+        'settings.shellAllowlist': 'terminal shell allowlist терминал список команд',
+      });
+      group('integrations', 'settings.integrationLms', 'университет учеба лмс university', {
+        'settings.lmsEnabled': 'enabled подключение',
+        'settings.lmsDomain': '', 'settings.lmsLabel': '', 'settings.lmsLoginUrl': 'login',
+        'settings.lmsScriptPath': '', 'settings.lmsPythonBin': '', 'settings.lmsStorageStatePath': 'storage state',
+        'settings.lmsCdpUrl': '', 'settings.lmsSsoHosts': '',
+      });
+      group('integrations', 'settings.integrationMcp', 'мсп', {
+        'settings.mcpScopeServiceName': '', 'settings.mcpRouterConfigPath': 'router роутер',
+        'settings.mcpDefaultServers': 'default умолчанию', 'settings.mcpExcludedServers': 'blocked запретить исключения',
+      });
+      group('integrations', 'settings.integrationModels', 'local runtime', {
+        'settings.ollamaBaseUrl': 'оллама', 'settings.sessionsCliPath': 'agent sessions cli',
+        'settings.ttsPythonPath': 'tts', 'settings.modelCatalog': 'catalogue routes список модели',
+      });
+      topic('reset', 'Start over and review what will be deleted', 'Начать заново и узнать, что будет удалено',
+        'reset onboarding delete clear data удалить очистить сбросить данные');
+      return index;
+    }
+
+    function dotsFindSettings(index, query) {
+      const words = dotsSettingsWords(query).filter(word =>
+        !/^(?:в|и|к|с|на|по|для|у|где|как|мне|настроить|поменять|сменить|изменить|выбрать|the|to|a|for|how|where|change|choose|select|set|my)$/u.test(word));
+      if (!words.length) return [];
+      // Match all words in any order. Prefer the actual label to a synonym.
+      // A section name may qualify a field but should not list every child.
+      const score = item => {
+        let rank = 0;
+        for (const word of words) {
+          const prefix = candidate => candidate.startsWith(word);
+          if (item.titles.includes(word)) rank += 6;
+          else if (item.titles.some(prefix)) rank += 4;
+          else if (item.aliases.some(prefix)) rank += 2;
+          else if (!item.context.some(prefix)) return 0;
+        }
+        return rank;
+      };
+      return index.map(item => ({ item, rank: score(item) })).filter(hit => hit.rank)
+        .sort((a, b) => b.rank - a.rank).map(hit => hit.item);
+    }
+
+    function dotsFocusSetting(panel, { section, anchor }) {
+      // Only resolve allowlisted anchors in this instance after navigation. A
+      // conditional field may be absent. Focus its prerequisite without changing it.
+      const pane = panel.querySelector('[data-dots-pane="' + section + '"]');
+      if (!pane || pane.hidden) return;
+      const field = key => pane.querySelector('[data-dots-setting="' + key + '"]');
+      let target = anchor && field(anchor);
+      if (anchor === 'language') target = pane.querySelector('.dots-language');
+      if (anchor === 'voice') target = pane.querySelector('.dots-voice-row') || field('settings.defaultTts');
+      if (anchor === 'effort') target = pane.querySelector('.dots-effort-field') || field('settings.defaultChatModel');
+      if (anchor === 'settings.allowUrgent' && !target) target = field('config.quietHours');
+
+      // Never mount the site credentials panel, move focus to a destructive
+      // action or click a control as a side effect of search.
+      const details = target && target.closest('details');
+      if (details && anchor !== 'auth.vaultTitle') details.open = true;
+      const control = target && (target.querySelector(':scope > summary')
+        || target.querySelector('[aria-selected=true], [role=radio][aria-checked=true]')
+        || target.querySelector('input, select, textarea, [role=switch]'));
+      const destination = control && !control.matches(':disabled') ? control : pane;
+      destination.focus({ preventScroll: true });
+      destination.scrollIntoView?.({ block: destination === pane ? 'start' : 'center' });
+    }
+
     const DOTS_SETTINGS_CSS = `
 .dots-root .dots-preferences-scroll { padding: clamp(12px, 3cqw, 28px); padding-bottom: 0; }
 .dots-settings:has(.dots-settings-layout) {
@@ -16585,6 +16885,62 @@ function DotsPerformanceSettings({ store, t }) {
   gap: 12px;
   flex: none;
   align-self: stretch;
+}
+.dots-settings .dots-settings-search {
+  position: relative;
+  min-width: 0;
+  z-index: 4;
+}
+.dots-settings .dots-settings-search > svg {
+  position: absolute;
+  inset-inline-start: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--dsw-alias-label-secondary);
+  pointer-events: none;
+}
+.dots-settings .dots-settings-search input { padding-inline-start: 34px; min-height: 36px; }
+.dots-settings .dots-search-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.dots-settings :is(.dots-search-results, .dots-search-empty) {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline: 0;
+  padding: 4px;
+  max-height: min(42vh, 300px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 8px 25px rgb(0 0 0 / 12%);
+  overflow-wrap: anywhere;
+}
+.dots-settings .dots-search-empty { padding: 12px; }
+.dots-settings .dots-search-results [role=option] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 8px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dots-settings .dots-search-results strong { font-weight: 550; }
+.dots-settings .dots-search-results [role=option]:hover {
+  background: var(--dsw-alias-interactive-bg-hover, var(--dots-surface-layer));
+}
+.dots-settings .dots-search-results [aria-selected=true] {
+  color: var(--dots-accent-text);
+  background: color-mix(in srgb, var(--dots-accent) 10%, transparent);
+  box-shadow: inset 3px 0 var(--dots-accent-text);
 }
 .dots-settings .dots-settings-layout {
   display: grid;
@@ -16672,6 +17028,7 @@ function DotsPerformanceSettings({ store, t }) {
 @container dots-settings (max-width: 710px) {
   .dots-settings .dots-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .dots-settings .dots-settings-nav button { display: none; }
+  .dots-settings [data-dots-pane] { scroll-margin-block-start: 54px; }
   .dots-settings .dots-settings-nav {
     z-index: 2;
     padding-block: 4px;
@@ -22719,9 +23076,8 @@ function DotsPerformanceSettings({ store, t }) {
     /**
      * Adaptive noise-floor + state-aware speech onset & barge-in detector.
      * Operates on 512-sample (32 ms @ 16 kHz) frames:
-     *  - Normal listening threshold: max(noiseFloor + 10 dB, -42 dBFS)
-     *  - Elevated barge-in threshold when `isBotSpeaking === true`: max(noiseFloor + 16 dB, -32 dBFS)
-     *  - Confirms speech / triggers `<150 ms` barge-in after `confirmFrames = 2` (64 ms) consecutive voiced frames!
+     *  - Higher threshold during playback, smaller margin over a loud floor.
+     *  - Confirms speech after two consecutive voiced frames (64 ms).
      */
     class BargeInVadDetector {
       constructor({
@@ -22742,6 +23098,8 @@ function DotsPerformanceSettings({ store, t }) {
         this.speakingMinDb = speakingMinDb;
 
         this.noiseFloorDb = -58;
+        this.noiseCandidateDb = -Infinity;
+        this.noiseStreak = 0;
         this.calibrated = false;
         this.calibCount = 0;
         this.voicedStreak = 0;
@@ -22753,6 +23111,36 @@ function DotsPerformanceSettings({ store, t }) {
         this.bargeInFiredForTurn = false;
         this.speechActive = false;
         this.voicedStreak = 0;
+        this.noiseStreak = 0;
+        this.noiseCandidateDb = -Infinity;
+      }
+
+      _trackBackground(samples, db) {
+        // A fan or hiss can be above the initial speech threshold. Learn a
+        // step up only from steady, non-periodic frames. Don't calibrate away
+        // a sustained vowel (or the opening words of a quiet speaker).
+        if (db > -29 || db < this.normalMinDb || db < this.noiseFloorDb + 4) {
+          this.noiseStreak = 0;
+          return false;
+        }
+        // Look for a recurring waveform at about 73–400 Hz at 16 kHz.
+        for (let lag = 40; lag <= 220; lag += 3) {
+          let dot = 0, power = 0;
+          for (let i = lag; i < samples.length; i++) {
+            const x = samples[i], y = samples[i - lag];
+            dot += x * y;
+            power += x * x + y * y;
+          }
+          if (2 * dot > 0.55 * power) {
+            this.noiseStreak = 0;
+            return false;
+          }
+        }
+        if (Math.abs(db - this.noiseCandidateDb) > 2.5) this.noiseStreak = 0;
+        this.noiseCandidateDb = this.noiseStreak ? 0.75 * this.noiseCandidateDb + 0.25 * db : db;
+        this.noiseStreak++;
+        if (this.noiseStreak >= 8) this.noiseFloorDb = this.noiseCandidateDb;
+        return this.noiseStreak >= 2 && !this.speechActive;
       }
 
       processFrame(samples, { isBotSpeaking = false } = {}) {
@@ -22761,6 +23149,7 @@ function DotsPerformanceSettings({ store, t }) {
         const level = levelFromRms(rms);
 
         if (db < -90) {
+          this.noiseStreak = 0;
           this.voicedStreak = 0;
           this.speechActive = false;
           if (!isBotSpeaking) this.bargeInFiredForTurn = false;
@@ -22781,8 +23170,9 @@ function DotsPerformanceSettings({ store, t }) {
           }
         }
 
+        const background = !isBotSpeaking && this._trackBackground(samples, db);
         const thresholdDb = this.getThreshold(isBotSpeaking);
-        const voiced = db >= thresholdDb;
+        const voiced = db >= thresholdDb && !background;
 
         if (!voiced && !isBotSpeaking) {
           // Gentle floor adaptation on quiet frames
@@ -22815,10 +23205,11 @@ function DotsPerformanceSettings({ store, t }) {
       }
 
       getThreshold(isBotSpeaking = false) {
-        if (isBotSpeaking) {
-          return Math.max(this.noiseFloorDb + this.speakingMarginDb, this.speakingMinDb);
-        }
-        return Math.max(this.noiseFloorDb + this.normalMarginDb, this.normalMinDb);
+        const margin = isBotSpeaking ? this.speakingMarginDb : this.normalMarginDb;
+        const minimum = isBotSpeaking ? this.speakingMinDb : this.normalMinDb;
+        // Compress the margin in a loud room. Do not require a quiet
+        // interruption to beat an already loud floor by another 12 dB.
+        return Math.max(minimum, Math.min(this.noiseFloorDb + margin, Math.max(-36, this.noiseFloorDb + 4)));
       }
     }
 
@@ -22904,7 +23295,7 @@ function DotsPerformanceSettings({ store, t }) {
         return this.currentTurnId;
       }
 
-      pushFrame(samples16k, voiced, confirmedPair = false) {
+      pushFrame(samples16k, voiced, confirmedPair = false, softLeadRms = Infinity) {
         const events = [];
         const copy = new Float32Array(samples16k);
 
@@ -22919,11 +23310,17 @@ function DotsPerformanceSettings({ store, t }) {
             this.silentFrames = 0;
             this.peakFrameRms = computeRms(copy);
             this.framesSinceLastPartial = 1;
+            this.extraLeadFrames = Math.max(0, this.preRoll.length - this.preRollFrames);
             this.activeFrames = [...this.preRoll, copy];
             this.preRoll = [];
           } else {
             this.preRoll.push(copy);
-            if (this.preRoll.length > this.preRollFrames) this.preRoll.shift();
+            // A weak onset above the room floor can precede a loud vowel.
+            // Only keep the extra lead while that onset is in the buffer.
+            while (this.preRoll.length > this.preRollFrames &&
+              (this.preRoll.length > 2 * this.preRollFrames || computeRms(this.preRoll[0]) < softLeadRms)) {
+              this.preRoll.shift();
+            }
           }
           return events;
         }
@@ -22964,7 +23361,7 @@ function DotsPerformanceSettings({ store, t }) {
         // pauses. Request a fresh tail while the endpoint timer is running,
         // once per pause and only if enough new audio has accumulated.
         const checkPause = this.probePauses && !this.manualEndpoint && !this.longPauses
-          && this.silentFrames === 5 && this.activeFrames.length >= 32 && this.framesSinceLastPartial >= 12;
+          && this.silentFrames === 5 && this.activeFrames.length - this.extraLeadFrames >= 32 && this.framesSinceLastPartial >= 12;
         if (
           (checkPause || (this.framesSinceLastPartial >= this.partialHorizonFrames && this.silentFrames < 3))
           && this.voicedFrames >= this.minVoicedFrames
@@ -22989,7 +23386,7 @@ function DotsPerformanceSettings({ store, t }) {
         // PTT release is the endpoint in manual mode (the hard cap still applies).
         const recentPause = this.lastVoicedFrame && this.activeFrames.length - this.lastVoicedFrame < 65;
         const requiredSilence = Math.max(
-          this.activeFrames.length - this.silentFrames <= this.shortPhraseLimitFrames
+          this.activeFrames.length - this.extraLeadFrames - this.silentFrames <= this.shortPhraseLimitFrames
             ? this.shortEouFrames : this.eouFrames,
           this.framesSinceLastPartial < Math.ceil(1800 / this.frameMs) ? this.extraPauseFrames : 0,
           recentPause ? Math.ceil(850 / this.frameMs) : 0,
@@ -23258,6 +23655,8 @@ function DotsPerformanceSettings({ store, t }) {
         // 16 kHz copy, independent of packet count and native output rate.
         this.pages = new Map();
         this.history = new Float32Array(5120); // 320 ms at 16 kHz
+        this.path = null;
+        this.echoUntil = -Infinity;
       }
 
       _trim(now) {
@@ -23289,9 +23688,11 @@ function DotsPerformanceSettings({ store, t }) {
       clear() {
         this.pages.clear();
         this.history.fill(0);
+        this.path = null;
+        this.echoUntil = -Infinity;
       }
 
-      matches(frame, now) {
+      matches(frame, now, noiseFloorDb = -Infinity) {
         if (!this.pages.size || !Number.isFinite(now)) return false;
         this._trim(now);
         if (!this.pages.size || computeRms(frame) < 0.009) return false;
@@ -23317,6 +23718,27 @@ function DotsPerformanceSettings({ store, t }) {
           if (i % 16 === 0) sparse += e;
         }
         if (!sparse) return false;
+        let bestLag = -1, bestDot = 0, bestRef = 0, explained = 0;
+        const noise = frame.length * 10 ** (Math.min(-34, noiseFloorDb) / 10);
+        const tolerance = frame.length * 0.016 ** 2 + noise;
+        const signal = Math.max(0.7 * energy, energy - noise);
+        // Similar vowels from two voices can coincide for a single frame.
+        // Require stronger evidence until playback leakage is established.
+        const onsetFit = now > this.echoUntil ? 0.85 * signal : 0;
+        // Recheck the previous reflection against every sample. Reusing the
+        // two delays helps when a vowel has several similar pitch peaks.
+        if (this.path) {
+          const { bestLag, lag, direct, reflection } = this.path;
+          let residual = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const x = frame[i] - direct * window[bestLag + i] - reflection * window[lag + i];
+            residual += x * x;
+          }
+          if (energy - residual > Math.max(onsetFit, 0.75 * signal) && residual < tolerance) {
+            this.echoUntil = now + 0.32;
+            return true;
+          }
+        }
         for (let lag = window.length - frame.length; lag >= 0; lag--) {
           let dot = 0, ref = 0;
           for (let i = 0; i < frame.length; i += 16) {
@@ -23324,7 +23746,7 @@ function DotsPerformanceSettings({ store, t }) {
             dot += frame[i] * y;
             ref += y * y;
           }
-          if (dot * dot <= 0.55 * ref * sparse) continue;
+          if (dot * dot <= 0.36 * ref * sparse) continue;
           dot = 0;
           ref = 0;
           for (let i = 0; i < frame.length; i++) {
@@ -23332,8 +23754,47 @@ function DotsPerformanceSettings({ store, t }) {
             dot += frame[i] * y;
             ref += y * y;
           }
-          if (ref > 0 && dot * dot > 0.65 * ref * energy &&
-            energy - dot * dot / ref < frame.length * 0.016 ** 2) return true;
+          if (!ref) continue;
+          const fit = dot * dot / ref;
+          if (fit > Math.max(onsetFit, 0.65 * signal) && energy - fit < tolerance) {
+            this.echoUntil = now + 0.32;
+            return true;
+          }
+          if (fit > explained) {
+            bestLag = lag;
+            bestDot = dot;
+            bestRef = ref;
+            explained = fit;
+          }
+        }
+        // A loudspeaker can reach the microphone directly and via a nearby
+        // wall. Only try a second path when the first already explains most
+        // of this frame. Fit both gains together: the two delayed copies of
+        // voiced audio are often correlated, so their energies don't add.
+        if (explained < 0.5 * signal) return false;
+        const first = Math.max(0, bestLag - 512);
+        // A fractional delay may put the closest adjacent sample on either side.
+        for (let lag = Math.min(window.length - frame.length, bestLag + 1); lag >= first; lag--) {
+          if (lag === bestLag) continue;
+          let dot = 0, ref = 0, cross = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const y = window[lag + i];
+            dot += frame[i] * y;
+            ref += y * y;
+            cross += window[bestLag + i] * y;
+          }
+          const det = ref * bestRef - cross * cross;
+          if (det <= 0.01 * ref * bestRef) continue;
+          const direct = (bestDot * ref - dot * cross) / det;
+          const reflection = (dot * bestRef - bestDot * cross) / det;
+          const adjacent = Math.abs(lag - bestLag) === 1;
+          if (Math.abs(reflection) > (adjacent ? 1 : 0.8) * Math.abs(direct)) continue;
+          const fit = direct * bestDot + reflection * dot;
+          if (fit > Math.max(onsetFit, 0.75 * signal) && energy - fit < tolerance) {
+            this.echoUntil = now + 0.32;
+            this.path = { bestLag, lag, direct, reflection };
+            return true;
+          }
         }
         return false;
       }
@@ -24451,7 +24912,7 @@ function DotsPerformanceSettings({ store, t }) {
           let frame = combined.subarray(offset, offset + 512);
           offset += 512;
           if ((this.isBotSpeaking || inEchoTail) && this.playbackEngine?.echo?.matches(
-            frame, this.playbackEngine.audioContext?.currentTime,
+            frame, this.playbackEngine.audioContext?.currentTime, this.vad.noiseFloorDb,
           )) frame = new Float32Array(512);
           // NEVER pass isBotSpeaking=true during echo tail so bargeIn only fires during actual live playback!
           const res = this.vad.processFrame(frame, { isBotSpeaking: this.isBotSpeaking });
@@ -24470,10 +24931,12 @@ function DotsPerformanceSettings({ store, t }) {
                 ? (res.voiced && res.confirmed && res.rms >= 0.025)
                 : (this.segmenter.inUtterance ? res.voiced : res.confirmed));
 
-          // Preserve up to 256 ms of weak consonants before onset. Matched
-          // playback is already replaced with silence above.
+          // With a playback reference we can keep a soft start up to 512 ms
+          // before confirmation. Matched playback was silenced above.
           if (this.isBotSpeaking && !this.bargeInActive && !this.segmenter.inUtterance) {
-            this.segmenter.pushFrame(frame, false);
+            const softLeadRms = this.playbackEngine?.echo?.pages?.size
+              ? 10 ** (Math.max(-48, this.vad.noiseFloorDb + 4) / 20) : Infinity;
+            this.segmenter.pushFrame(frame, false, false, softLeadRms);
             continue;
           }
 
@@ -26435,6 +26898,81 @@ function DotsPerformanceSettings({ store, t }) {
           h(SmallIcon, { kind: 'chevron-right' }))));
     }
 
+    let dotsSettingsSearchId = 0;
+    function DotsSettingsSearch({ t, active, choose, quiet }) {
+      const [id] = useState(() => 'dots-setting-results-' + ++dotsSettingsSearchId);
+      const [query, setQuery] = useState('');
+      const [focused, setFocused] = useState(false);
+      const [cursor, setCursor] = useState(0);
+      const list = useRef(null);
+      const pending = useRef(null);
+      const index = useMemo(() => dotsSettingsIndex(t), [t]);
+      const results = useMemo(() => focused ? dotsFindSettings(index, query) : [], [index, query, focused]);
+      const selected = results[cursor] ? cursor : 0;
+      const open = results.length > 0;
+      const say = (a, b) => dotsText(t, a, b);
+      const label = say('Search settings', 'Поиск по настройкам');
+      const empty = focused && query.trim() && !open;
+      const hint = item => item.anchor === 'settings.allowUrgent' && !quiet
+        ? item.hint + say(' › Enable the schedule first', ' › Сначала включите расписание')
+        : item.hint;
+      const edit = value => { setCursor(0); setQuery(value); };
+      const go = (item, event) => {
+        pending.current = item;
+        edit('');
+        choose(item.section, event);
+      };
+      // The settings pane may already be open. Consume the request once, even
+      // for a jump within that pane. Store updates must never steal focus.
+      const useSearchLayout = React.useLayoutEffect ?? useEffect;
+      useSearchLayout(() => {
+        const item = pending.current;
+        if (item && item.section === active) {
+          pending.current = null;
+          dotsFocusSetting(list.current.closest('.dots-settings'), item);
+        }
+      }, [active, query]);
+      useSearchLayout(() => {
+        if (open) list.current.children[selected]?.scrollIntoView?.({ block: 'nearest' });
+      }, [open, selected, query]);
+      const onKeyDown = event => {
+        if (event.nativeEvent?.isComposing || event.altKey || event.ctrlKey || event.metaKey || !query) return;
+        const key = event.key;
+        if (key === 'Escape') edit('');
+        else if (key === 'Enter') {
+          if (open) go(results[selected], event);
+        } else if (open && (key === 'ArrowDown' || key === 'ArrowUp')) {
+          const step = key === 'ArrowDown' ? 1 : -1;
+          setCursor((selected + step + results.length) % results.length);
+        } else return;
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      return h('div', { className: 'dots-settings-search' },
+        h(SmallIcon, { kind: 'search', size: 15 }),
+        h('input', {
+          className: 'dots-input', type: 'search', role: 'combobox', value: query, maxLength: 120,
+          autoComplete: 'off', autoCorrect: 'off', spellCheck: false, enterKeyHint: 'go',
+          placeholder: say('Find a setting, e.g. voice or budget', 'Поиск настроек · голос, лимит…'),
+          'aria-label': label, 'aria-autocomplete': 'list', 'aria-controls': id, 'aria-expanded': open,
+          'aria-describedby': id + '-help', 'aria-activedescendant': open ? id + '-' + selected : undefined,
+          onFocus: () => setFocused(true), onBlur: () => setFocused(false),
+          onChange: event => edit(event.target.value), onKeyDown,
+        }),
+        h('span', { className: 'dots-search-sr', id: id + '-help' }, say(
+          'Use up and down arrows to choose, Enter to open and Escape to clear.',
+          'Выберите стрелками вверх и вниз, нажмите Enter для перехода или Escape для очистки.')),
+        h('div', { className: empty ? 'dots-search-empty dots-hint' : 'dots-search-sr', role: 'status' },
+          empty ? say('No matches. Try “voice”, “budget” or “folders”.', 'Ничего не найдено. Попробуйте «голос», «лимит» или «папки».')
+            : open ? say('Matches · ', 'Совпадений · ') + results.length : ''),
+        h('div', { className: 'dots-search-results', role: 'listbox', ref: list, id, hidden: !open, 'aria-label': label,
+          onMouseDown: event => event.preventDefault() },
+          ...results.map((item, i) => h('div', {
+            key: item.section + item.anchor, id: id + '-' + i, role: 'option', 'aria-selected': i === selected,
+            onClick: event => go(item, event),
+          }, h('strong', null, item.title), h('span', { className: 'dots-hint' }, hint(item))))));
+    }
+
     // Native plugin preferences. Keep edits separate from live settings. A refresh
     // (including a background spending update) must not overwrite unfinished input.
     function DotsSettingsPage({ store, t, view }) {
@@ -26581,14 +27119,14 @@ function DotsPerformanceSettings({ store, t }) {
       }));
       const hint = key => h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: t(key), t }));
       const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
-      const field = (label, ...children) => h('div', { className: 'dots-field' },
+      const field = (label, ...children) => h('div', { className: 'dots-field', 'data-dots-setting': label },
         h('span', { className: 'dots-label' }, t(label)), ...children);
       const section = (id, title, ...children) => h('section', {
-        key: id, className: 'dots-card', hidden: id !== active, 'data-dots-pane': id,
+        key: id, className: 'dots-card', hidden: id !== active, 'data-dots-pane': id, tabIndex: -1, 'aria-label': t(title),
       }, h('h3', { className: 'dots-card-title' }, t(title)), ...children);
-      const details = (title, ...children) => h('details', { className: 'dots-details' },
+      const details = (title, ...children) => h('details', { className: 'dots-details', 'data-dots-setting': title },
         h('summary', null, t(title)), h('div', { className: 'dots-details-body' }, ...children));
-      const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row' },
+      const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row', 'data-dots-setting': label },
         h('div', null, t(label), description && hint(description)),
         h(Switch, { checked, label: t(label), onChange, disabled: disabled || saving }));
       const input = (label, value, onChange, props = {}) => field(label, h('input', {
@@ -26614,6 +27152,7 @@ function DotsPerformanceSettings({ store, t }) {
       const tts = draft.defaultTtsEngineId || 'browser-webspeech';
 
       return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
+        h(DotsSettingsSearch, { t, active, choose, quiet }),
         h('div', { className: 'dots-settings-layout' },
           h('nav', { className: 'dots-settings-nav', 'aria-label': t('settings.title') },
             ...categories.map(([id, icon, name]) => h('button', {
@@ -26630,7 +27169,7 @@ function DotsPerformanceSettings({ store, t }) {
           // Only the active integration owns live controls. Never retain hidden
           // credential inputs, permission prompts or feature polling loops.
           Extension && h('section', {
-            key: active, 'aria-label': sectionName,
+            key: active, 'aria-label': sectionName, tabIndex: -1,
             className: 'dots-settings-extension', 'data-dots-pane': active,
           }, h(Extension, { store, snap, t, active: true })),
           section('general', 'settings.appearanceSection',
@@ -26691,7 +27230,8 @@ function DotsPerformanceSettings({ store, t }) {
               chooseExample: (defaultTtsEngineId, defaultTtsVoice) => change({ defaultTtsEngineId, defaultTtsVoice }) }),
             h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
               'Если в профиле бота выбран свой голос, он останется прежним.')),
-            typeof CallMicrophonePreference === 'function' ? h(CallMicrophonePreference, { t }) : null,
+            typeof CallMicrophonePreference === 'function'
+              ? h('div', { 'data-dots-setting': 'microphone' }, h(CallMicrophonePreference, { t })) : null,
             toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
             details('settings.voiceModels',
               row(brain('settings.defaultFastBrain', 'defaultFastBrain'), brain('settings.defaultDeepBrain', 'defaultDeepBrain')),
@@ -26711,7 +27251,8 @@ function DotsPerformanceSettings({ store, t }) {
                   onClick: () => change({ defaultTimezone: systemTimezone }) }, t('settings.useSystemTimezone'), ' · ', systemTimezone)))),
           section('integrations', 'settings.integrationsSection',
             hint('settings.integrationsHint'),
-            h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
+            h('details', { className: 'dots-details', 'data-dots-setting': 'auth.vaultTitle',
+              onToggle: e => setSitesOpen(e.currentTarget.open) },
               h('summary', null, t('auth.vaultTitle')),
               active === 'integrations' && sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
             details('settings.integrationBrowser',
