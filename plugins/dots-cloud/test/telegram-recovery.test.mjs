@@ -45,7 +45,7 @@ async function fixture(t) {
       let input
       try { input = JSON.parse(body.messages.at(-1).content) } catch { input = {} }
       const content = input.owner_question ? peer.answer || 'Ответ без сохранения.' :
-        !input.assignment ? 'Ответ обычного чата.' : input.review ? result :
+        !input.assignment ? peer.chatAnswer || 'Ответ обычного чата.' : input.review ? result :
           input.draft ? 'Проверка итоговой суммы.' : 'Материалы черновика.'
       return res.setHeader('content-type', 'application/json').end(JSON.stringify({
         choices: [{ message: { content }, finish_reason: 'stop' }],
@@ -73,6 +73,10 @@ async function fixture(t) {
       case '/sendMessage':
       case '/editMessageText': {
         const card = { ...body, message_id: body.message_id ?? ++message }
+        if (peer.rejectPart && card.text.includes(peer.rejectPart)) {
+          peer.rejected = (peer.rejected || 0) + 1
+          return res.writeHead(400).end(JSON.stringify({ error_code: 400 }))
+        }
         if (req.url === '/editMessageText' && /·  В работе/.test(card.text)) {
           peer.edits = (peer.edits || 0) + 1
           if (peer.deleted) { res.writeHead(400).end(JSON.stringify({ error_code: 400 })); return }
@@ -556,6 +560,25 @@ for (const cancel of [false, true]) test('A /status update overlapping queued di
     assert.equal(f.requests.length, 4)
     assert.equal(f.records.filter(m => m.text.includes(result)).length, 1)
   }
+})
+
+test('A rejected second part leaves the first visible and explains that history cannot restore the rest', timeout, async t => {
+  const f = await fixture(t)
+  f.peer.rejectPart = 'Последняя фраза.'
+  f.peer.chatAnswer = 'Начало ответа. ' + 'Подтверждена сумма. '.repeat(165) + f.peer.rejectPart
+  const notice = await f.next('Подробный расчёт', /Не удалось доставить весь ответ/)
+  const first = f.records.find(card => card.text.includes('Начало ответа.'))
+  assert.ok(first)
+  assert.notEqual(first.message_id, notice.message_id)
+  assert.equal(f.peer.rejected, 1)
+  assert.equal(f.requests.length, 1)
+  assert.match(notice.text, /восстановить продолжение нельзя/)
+  assert.doesNotMatch(notice.text, /Проверьте \/history/)
+  const status = await f.next('/status', /Доставка предыдущего ответа/)
+  assert.match(status.text, /фрагмент|начал/)
+  const history = await f.next('/history', /Начало ответа/)
+  assert.doesNotMatch(history.text, /Последняя фраза/)
+  assert.equal(f.requests.length, 1)
 })
 
 test('SIGKILL with a saved answer and no Telegram receipt repairs only that exact existing message once', timeout, async t => {

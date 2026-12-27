@@ -17,6 +17,7 @@ const safeCode = error => safeErrors.has(error?.code) ? error.code : 'unavailabl
 const errCode = error => typeof error?.code === 'string' ? error.code : 'failed';
 const now = () => Date.now();
 const emptyView = { bots: [], models: [], paused: true };
+const historyHint = 'В /history видно только начало длинного ответа. Временные ответы не сохраняются.';
 const selection = view => ({ botId: view.botId, modelId: view.modelId, effort: view.effort });
 const sameChoice = (a, b) => a.botId === b.botId && a.modelId === b.modelId && a.effort === b.effort && a.revision === b.revision;
 // Permit only explicit cancellation of earlier work while a transfer is open.
@@ -736,7 +737,7 @@ export class TelegramRemote {
           // old Stop control. No duplicate messages or paid calls.
           if (eligible()) {
             const button = this.#button('Доставка не подтверждена · Проверить', { action: 'status', preserve: true,
-              notice: 'Повтора запроса не было. Ответы обычного чата можно проверить через /history. Временные ответы не сохраняются.' });
+              notice: 'Повтора запроса не было. ' + historyHint });
             await this.#call('editMessageReplyMarkup', {
               chat_id: this.ownerId, message_id: entry.id,
               reply_markup: { inline_keyboard: [[{ text: button.text, callback_data: button.id }]] },
@@ -1144,7 +1145,7 @@ export class TelegramRemote {
       ? 'После перезапуска не повторяю прерванные запросы (' + (1 + (this.#record.waiting || 0)) + '). Перед новой отправкой проверьте /history.'
       : this.#restore.length ? 'Проверяю доставку. Повторного запроса к модели нет.'
       : delivery.last?.stage === 'delivery' && delivery.last.outcome === 'failed'
-        ? 'Доставка предыдущего ответа не подтверждена. Проверьте /history. Временные ответы не сохраняются.' : '';
+        ? 'Доставка предыдущего ответа не подтверждена. ' + historyHint : '';
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
       tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
@@ -1432,7 +1433,9 @@ export class TelegramRemote {
         description = browse && code === 'browser_denied' ? 'Доступ к странице изменился. Пересказ скрыт. Запрос мог быть оплачен.'
           : completed.saved === false
           ? 'Не удалось доставить весь ответ. Он не сохранён в Dots.'
-          : 'Не удалось доставить весь ответ. Проверьте /history.';
+          : delivered
+          ? 'Не удалось доставить весь ответ. Через /history восстановить продолжение нельзя. Если его нет в чате, пришлите последнюю строку и попросите продолжить. Это новый запрос к модели.'
+          : 'Не удалось доставить весь ответ. ' + historyHint;
       } else if (item.carry) {
         if (code === 'private') description = 'Нельзя передавать ссылки, секреты и служебные данные. Вопрос — до 1 800 знаков.';
         if (code === 'expired') description = 'Временный диалог закрыт. Откройте /carry.';
