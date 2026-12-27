@@ -192,7 +192,8 @@ async function until(predicate, description) {
 // Only the test peer below is reachable. No credentials in its URLs or logs.
 async function loopback(t, f, mode, controls = false) {
   const dataDir = await mkdtemp(join(tmpdir(), 'dots-transfer-peer-'));
-  const api = { cards: [], updates: [], model: [], menu: commands(mode, { carry: false }), methods: [], signals: [], replies: [] };
+  const api = { cards: [], updates: [], model: [], menu: commands(mode, { carry: false }), methods: [], signals: [], replies: [],
+    widgets: [], widgetAnswers: [] };
   let uid = 0, mid = 5000, app;
   const server = createServer(async (req, res) => {
     let source = '';
@@ -205,7 +206,23 @@ async function loopback(t, f, mode, controls = false) {
       case '/getWebhookInfo': return reply({ url: '' });
       case '/getMyCommands': return reply(api.menu);
       case '/setMyCommands': api.menu = body.commands; return reply(true);
-      case '/getUpdates': return reply(api.updates.filter(u => u.update_id >= body.offset));
+      case '/getUpdates':
+        api.allowed = body.allowed_updates;
+        return reply(api.updates.filter(u => u.update_id >= body.offset));
+      case '/answerWidgetQuery':
+        api.widgetAnswers.push(body);
+        return reply(true);
+      case '/sendWidget': {
+        if (api.rejectWidget) {
+          const error_code = api.rejectWidget;
+          api.rejectWidget = 0;
+          return res.writeHead(error_code).end(JSON.stringify({ ok: false, error_code }));
+        }
+        const message = { chat: { id: owner.id, type: 'private' }, message_id: ++mid };
+        api.widgets.push({ ...body, ...message });
+        if (api.loseWidget) { api.loseWidget = false; return res.destroy(); }
+        return reply({ ...message, widget: { html: body.html, chat_data: body.chat_data } });
+      }
       case '/sendChatAction':
       case '/answerCallbackQuery': return reply(true);
       case '/sendMessage':
@@ -378,7 +395,7 @@ for (const mode of ['local', 'cloud']) test('Mac → Telegram ' + mode + ' → M
   });
 
 test('Cloud and desktop share an identical Telegram transfer protocol', { skip: !cloudInstalled }, async () => {
-  for (const name of ['carry', 'carry-telegram', 'telegram', 'panels', 'choices', 'desktop-transfer', 'bot-api']) {
+  for (const name of ['carry', 'carry-telegram', 'telegram', 'panels', 'choices', 'widgets', 'desktop-transfer', 'bot-api']) {
     const a = await readFile(new URL('../core/remote/shared/' + name + '.js', import.meta.url));
     const b = await readFile(new URL('../../dots-cloud/src/remote-shared/' + name + '.js', import.meta.url));
     assert.ok(a.equals(b), name);
@@ -957,4 +974,111 @@ for (const mode of ['local', 'cloud']) test('Telegram ' + mode + ' cards stay fr
     api.updates.push(click(check, 'Обсудить с моделью'));
     await next(make('/history'), /Здесь появятся/);
     assert.equal(calls.length, 2);
+  });
+
+for (const mode of ['local', 'cloud']) test('Telegram ' + mode + ' widgets bind one owner review to one private message, independent of inference',
+  { timeout: 25_000, skip: mode === 'cloud' && !cloudInstalled }, async t => {
+    const f = await fixture(t);
+    const { api, click, make, next, calls, restart, status } = await loopback(t, f, mode);
+    const open = async command => {
+      const index = api.widgets.length;
+      api.updates.push(make(command));
+      return until(() => api.widgets[index], command);
+    };
+    const query = (w, data, extra = {}) => {
+      const { update_id } = make('');
+      return { update_id, widget_query: {
+        id: String(update_id), from: owner, chat: w.chat, message_id: w.message_id, chat_instance: '12345',
+        type: { type: 'data' }, data, ...extra,
+      } };
+    };
+    const rejected = async update => {
+      api.updates.push(update);
+      const ack = await until(() => api.widgetAnswers.find(a => a.widget_query_id === update.widget_query.id), 'widget rejection');
+      assert.equal(ack.data, 'expired');
+    };
+
+    const help = await next(make('/help'), /\/hall/);
+    assert.match(help.text, /\/widget/);
+    assert.ok(api.allowed.includes('widget_query'));
+    assert.ok(!api.menu.some(c => ['widget', 'hall'].includes(c.command)));
+    await next(make(undefined, { caption: '/hall', photo: [{ file_id: 'photo' }] }), /без вложений/);
+    await next(make('/widget Q | ok | <script>'), /без ссылок/);
+    assert.equal(api.widgets.length, 0);
+    assert.ok(!api.methods.includes('/getFile'));
+    const hall = await open('/hall');
+    assert.equal(hall.allow_queries, true);
+    assert.equal(hall.protect_content, true);
+    assert.equal(hall.chat_id, String(owner.id));
+    assert.equal(hall.is_shared, undefined);
+    assert.match(hall.caption, /\/seats/);
+    const before = api.cards.length;
+    const outsider = { id: owner.id + 1, is_bot: false };
+    const shared = query(hall, 's:0');
+    api.updates.push({ update_id: shared.update_id, shared_widget_query: shared.widget_query },
+      query(hall, 's:0', { from: outsider }),
+      query(hall, 's:0', { chat: { id: outsider.id, type: 'private' } }),
+      query(hall, 's:0', { chat: { id: owner.id, type: 'group' } }),
+      query(hall, 's:0', { from: me }),
+      query(hall, 's:0', { inline_message_id: 'other' }),
+      query(hall, 's:0', { widget_id: 'other' }));
+    await rejected(query(hall, 's:0', { message_id: hall.message_id + 1 }));
+    assert.equal(api.widgetAnswers.length, 1);
+    await rejected(query(hall, 's:0', { type: { type: 'sign_data' } }));
+    await rejected(query(hall, 's:0', { type: { type: 'data', wallet_card: {} } }));
+    await rejected(query(hall, 's:5'));
+    await rejected(query(hall, 'send'));
+    assert.equal(api.cards.length, before);
+
+    const receipt = query(hall, 's:0,29');
+    const card = await next(receipt, /Ваш выбор/);
+    assert.deepEqual(api.widgetAnswers.at(-1), { widget_query_id: receipt.widget_query.id, data: 'received' });
+    assert.match(card.text, /ряд 1, место 1.*500 ₽[\s\S]*ряд 5, место 6.*980 ₽[\s\S]*Итого 1480 ₽/);
+    assert.match(card.text, /Ничего не бронируй/);
+    await rejected(query(hall, 's:1'));
+    const edit = await next(click(card, 'Изменить'), /ЭКРАН/);
+    assert.match(edit.text, /2 из 2 · 1480 ₽/);
+    assert.equal(api.widgets.length, 1);
+    const poll = await open('/widget Когда? | Сегодня | Завтра | Приватный резерв');
+    assert.match(poll.caption, /\/choose/);
+    assert.doesNotMatch(poll.html + poll.caption, /Приватный резерв|Когда/);
+    await rejected(query(hall, 's:0'));
+    await rejected(query(poll, 's:0'));
+    const review = await next(query(poll, 'p:1'), /Когда\? — Завтра/);
+    assert.doesNotMatch(review.text, /Сегодня|Приватный резерв/);
+    assert.equal(calls.length, 0);
+    api.updates.push(click(review, 'Обсудить с моделью', outsider));
+    await rejected(query(poll, 'p:2'));
+    assert.equal(calls.length, 0);
+    await next(click(review, 'Обсудить с моделью'), /Четыре команды/);
+    await until(async () => !(await status()).running, 'widget follow-up');
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(calls), /Сегодня|Приватный резерв|Северный ветер|<script>/);
+    assert.match(JSON.stringify(calls), /Когда\? — Завтра/);
+    await next(make('/hall'), /Временный диалог остаётся/);
+    await next(make('/carry стоп'), /удалён из Dots/);
+
+    const fresh = await open('/зал');
+    await restart();
+    await rejected(query(fresh, 's:0'));
+    const expired = await open('/widget');
+    f.stub.now += 600_000;
+    await rejected(query(expired, 's:29'));
+    for (const code of [400, 404]) {
+      api.rejectWidget = code;
+      const fallback = await next(make('/hall'), /ЭКРАН/);
+      assert.match(fallback.text, /Выберите кнопками/);
+      await next(click(fallback, '№1 ♿'), /1 из 2 · 500 ₽/);
+    }
+    const prior = api.cards.length;
+    const count = api.widgets.length;
+    api.loseWidget = true;
+    const uncertain = await open('/hall');
+    await rejected(query(uncertain, 's:1'));
+    assert.equal(api.cards.length, prior);
+    assert.equal(api.widgets.length, count + 1);
+    assert.equal(calls.length, 1);
+    assert.ok(!api.methods.includes('/setMySettings'));
+    assert.ok(!api.methods.includes('/sendSharedWidget'));
+    assert.ok((await status()).connected);
   });

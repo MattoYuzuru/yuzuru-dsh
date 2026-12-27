@@ -91,6 +91,7 @@ export class BotApi {
       if (status === 429) throw failure('rate', Math.min(3600, Math.max(1, Number(json?.parameters?.retry_after) || 5)));
       if (status === 409) throw failure('conflict');
       if (status === 404 && params === null) throw failure('media');
+      if (status === 404 && path.endsWith('/sendWidget')) throw failure('request');
       if (status === 401 || status === 404) throw failure('token');
       if (status === 403) throw failure('blocked');
       if (status === 400 && /\bmessage is not modified\b/i.test(json?.description)) throw failure('unchanged');

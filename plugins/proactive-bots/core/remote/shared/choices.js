@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { carryText } from './carry.js';
 import { html, titleFor } from './panels.js';
+import { choiceWidget } from './widgets.js';
 
 const example = '<code>/choose Когда встретимся? | Сегодня | Завтра</code>';
 const invalid = 'Введите вопрос и от 2 до 24 разных ответов через |. До 96 знаков в каждом поле.\n\n' + example;
@@ -18,19 +19,30 @@ const safe = (field, scrub) => carryText(field, scrub, 96) === field &&
 export function choiceCommand(raw, username, direct, scrub) {
   if (typeof raw !== 'string') return;
   const text = raw.trim();
-  const match = /^\/(choose|poll|опрос|seats|места)(?:@(\w+))?(?:\s+([\s\S]*))?$/iu.exec(text);
-  if (!match) return;
+  const match = /^\/(choose|poll|опрос|seats|места|hall|зал|widget)(?:@(\w+))?(?:\s+([\s\S]*))?$/iu.exec(text);
+  if (!match) {
+    if (/^\/(?:widget|hall|зал)(?![\p{L}\d_])/iu.test(text)) {
+      return { error: 'Пришлите /hall или вопрос с вариантами отдельным сообщением.\n\n' + example.replace('/choose', '/widget') };
+    }
+    return;
+  }
   if (match[2] && match[2].toLowerCase() !== username.toLowerCase()) return { ignore: true };
   if (!direct) return { error: 'Пришлите команду отдельно, без вложений.' };
+  const widget = /^widget$/i.test(match[1]);
+  if (/^(hall|зал)$/iu.test(match[1]) || (widget && !match[3])) {
+    return match[3] ? { error: 'Отправьте /hall без дополнительных слов.' }
+      : { seats: true, row: 0, selected: [], widget: true };
+  }
   if (/^(seats|места)$/iu.test(match[1])) return match[3] ? { error: 'Отправьте /seats без дополнительных слов.' }
     : { seats: true, row: 0, selected: [] };
-  if (text.length > 4096 || /[\r\n]/.test(text)) return { error: invalid };
+  const error = widget ? invalid.replace('/choose', '/widget') : invalid;
+  if (text.length > 4096 || /[\r\n]/.test(text)) return { error };
   const [label, ...options] = (match[3] || '').split('|').map(v => v.trim());
   if (!label || options.length < 2 || options.length > 24 ||
       [label, ...options].some(v => !v || v.length > 96) ||
-      new Set(options.map(v => v.normalize('NFKC').toLowerCase())).size !== options.length) return { error: invalid };
+      new Set(options.map(v => v.normalize('NFKC').toLowerCase())).size !== options.length) return { error };
   if (scrub(text) !== text || ![label, ...options].every(v => safe(v, scrub))) return { error: privateField };
-  return { label, options, page: 0 };
+  return { label, options, page: 0, ...(widget && { widget }) };
 }
 
 // Matches the fictional Dots hall. Empty aisle after seat 3, no ticket API.
@@ -46,7 +58,7 @@ const total = d => selected(d).reduce((sum, s) => sum + s.price, 0) + ' ₽';
 const position = s => 'ряд ' + s.row + ', место ' + s.seat + ' · ' + s.type + ' (' + s.price + ' ₽)';
 const summary = d => d.seats ? 'Демо · ' + movie + '\n' + selected(d).map(position).join('\n') + '\nИтого ' + total(d)
   : d.label + ' — ' + d.options[d.index];
-const question = d => d.seats ? 'Кратко оцени выбор мест в примере. Ничего не бронируй.'
+const question = d => d.seats ? 'Кратко оцени выбор мест в примере. Между местами 3 и 4 — проход. Ничего не бронируй.'
   : 'Кратко прокомментируй мой выбор и предложи следующий шаг.';
 const identity = view => JSON.stringify([view.botId, view.modelId, view.effort, view.revision]);
 const price = route => JSON.stringify([route.key, route.label, route.paid, route.rates]);
@@ -95,6 +107,33 @@ export function telegramChoices({ adapter, scrub, now, button }) {
   }
   function sending(cmd) {
     return cmd?.action === 'choice' && cmd.op === 'send' && valid(cmd) && draft.reviewUntil > now();
+  }
+  function bindWidget(id, messageId) {
+    if (valid({ id }) && draft.widget && Number.isSafeInteger(messageId) && messageId > 0) {
+      draft.widgetMessage = messageId;
+    }
+  }
+  // Only an acknowledged, live message can propose an answer. Prices,
+  // questions and all actions come from this draft, never from the client.
+  function fromWidget(messageId, data) {
+    const d = draft;
+    if (!d?.widgetMessage || d.widgetMessage !== messageId || !valid(d) ||
+        typeof data !== 'string' || data.length > 7) return;
+    if (d.seats) {
+      if (!/^s:(0|[1-9]\d?)(?:,(0|[1-9]\d?))?$/.test(data)) return;
+      const ids = data.slice(2).split(',').map(Number);
+      if (new Set(ids).size !== ids.length || !ids.every(i => hall[Math.floor(i / 6)]?.[i % 6])) return;
+      d.selected = ids;
+      d.row = Math.floor(ids[0] / 6);
+    } else {
+      if (!/^p:(0|[1-9]\d?)$/.test(data)) return;
+      const index = Number(data.slice(2));
+      if (!d.options[index]) return;
+      d.index = index;
+      d.page = Math.floor(index / pageSize);
+    }
+    delete d.widgetMessage;
+    return { action: 'choice', id: d.id, op: 'review' };
   }
   async function handle(cmd, view, signal) {
     if (cmd.input) {
@@ -163,7 +202,13 @@ export function telegramChoices({ adapter, scrub, now, button }) {
       rows.push([go('Закрыть', 'close'), ...((d.seats ? d.selected.length : d.index != null)
         ? [go('Проверить выбор', 'review', null, 'primary')] : [])]);
     }
-    return { text: lines.join('\n'), rows };
+    const card = { text: lines.join('\n'), rows };
+    if (cmd.input?.widget) {
+      const params = choiceWidget(d, movie, hall);
+      if (params && scrub(params.chat_data) === params.chat_data) card.widget = { id: d.id, params };
+      else card.text = 'Список не помещается в виджет. Показываю кнопки.\n\n' + card.text;
+    }
+    return card;
   }
-  return { handle, sending, clear };
+  return { handle, sending, clear, bindWidget, fromWidget };
 }

@@ -258,7 +258,7 @@ export class TelegramRemote {
           ? Math.max(this.#delivery.wait(), this.#retryRepairAt - Date.now()) : 24_000;
         const updates = await this.#call('getUpdates', {
           offset, timeout: this.tasks && !this.#taskReady ? 0 : Math.min(24, Math.ceil(repairDelay / 1000)),
-          limit: 25, allowed_updates: ['message', 'callback_query'],
+          limit: 25, allowed_updates: ['message', 'callback_query', 'widget_query'],
         });
         if (!Array.isArray(updates)) throw failure('network');
         this.#delivery.poll('received');
@@ -276,7 +276,8 @@ export class TelegramRemote {
           if (!Number.isSafeInteger(id) || id < cursor) continue;
           cursor = id + 1;
           // Commit first: replay after a crash must never spend twice.
-          const entry = this.#admit(update);
+          const widget = update.widget_query;
+          const entry = widget || update.shared_widget_query ? undefined : this.#admit(update);
           // Record transfer mode atomically with Telegram's offset. Even a
           // crash during the very first preview cannot open the next message
           // as an ordinary chat turn.
@@ -296,10 +297,12 @@ export class TelegramRemote {
           const direct = entry && this.#desktop && this.#desktopUpdate(entry);
           this.#save({ offset: cursor, lastUpdate: this.now(), ...(direct?.desktop && { desktop: direct.desktop }),
             ...((lock || entry?.enterProject || entry?.enterChoice || direct?.kind === 'c') && { carry: true }) });
-          if (entry) {
+          if (entry || widget) {
             this.#delivery.poll('dispatch');
-            try { await this.#dispatch(entry, direct); }
-            catch (error) {
+            try {
+              if (widget) await this.#widgetQuery(widget);
+              else await this.#dispatch(entry, direct);
+            } catch (error) {
               // An outgoing edit failure must not stop receiving owner
               // cancellations or cause a second polling loop to start.
               if (!error?.outgoing || fatal.has(safeCode(error))) throw error;
@@ -518,7 +521,8 @@ export class TelegramRemote {
       }
       return this.#command({ action: 'project_from', choice: raw });
     }
-    const input = choiceCommand(msg.text ?? msg.caption, this.username, direct, this.scrub);
+    const input = choiceCommand(msg.text ?? msg.caption, this.username,
+      direct && !msg.document && !msg.audio && !msg.video && !msg.animation && !msg.caption, this.scrub);
     if (input?.ignore) return;
     if (input) return this.#choose({ input });
     if (!direct && /^\/carry(?:@\w+)?(?:\s|$)/i.test(text)) {
@@ -729,6 +733,34 @@ export class TelegramRemote {
     catch { outer.throwIfAborted(); return emptyView; }
   }
 
+  async #widgetQuery(q) {
+    // WidgetQuery has a chat and message_id, not a CallbackQuery.message.
+    // Only the owner's original, non-shared private message is eligible.
+    if (!this.ownerId || typeof q.id !== 'string' || !q.id || q.id.length > 128 ||
+        q.from?.is_bot !== false || !Number.isSafeInteger(q.from.id) || String(q.from.id) !== this.ownerId ||
+        q.chat?.type !== 'private' || !Number.isSafeInteger(q.chat.id) || String(q.chat.id) !== this.ownerId ||
+        !Number.isSafeInteger(q.message_id) || q.message_id < 1 ||
+        q.inline_message_id != null || q.widget_id != null) return;
+    const limited = this.#delivery.wait() > 0;
+    const cmd = !limited && !this.#record.carry && q.type?.type === 'data' && q.type.wallet_card == null &&
+      this.#choices.fromWidget(q.message_id, q.data);
+    // Acknowledge receipt before the route lookup. No model is called and
+    // this acknowledgement does not claim that a review was delivered.
+    try {
+      await this.#call('answerWidgetQuery', {
+        widget_query_id: q.id, data: cmd ? 'received' : limited ? 'RATE_LIMITED' : 'expired',
+      }, AbortSignal.any([this.#life.signal, AbortSignal.timeout(1800)]));
+    } catch (error) {
+      this.#life.signal.throwIfAborted();
+      this.#delivery.event('callback', 'error', error);
+    }
+    if (!cmd) return;
+    this.#pendingReset = undefined;
+    this.#lastContact = this.now();
+    this.#save({ contact: this.#lastContact });
+    return this.#choose(cmd);
+  }
+
   async #choose(cmd, messageId, enterChoice) {
     if (this.#record.carry && !enterChoice) {
       return this.#deliver('Временный диалог остаётся открытым. Чтобы перейти к карточкам, выйдите через /carry стоп.', [], messageId);
@@ -747,6 +779,25 @@ export class TelegramRemote {
       this.#life.signal.throwIfAborted();
       this.#choices.clear();
       card = { text: 'Не удалось проверить выбор. Модели ничего не отправлено.', rows: [] };
+    }
+    if (card.widget) {
+      const { id, params } = card.widget;
+      const signal = this.#life.signal;
+      try {
+        const sent = await this.#delivery.send(async () => {
+          const result = await this.#call('sendWidget', { ...params, chat_id: this.ownerId, protect_content: true }, signal);
+          if (result?.chat?.type !== 'private' || String(result.chat.id) !== this.ownerId) throw failure('network');
+          return result;
+        }, { signal, mode: 'message' });
+        signal.throwIfAborted();
+        this.#choices.bindWidget(id, sent.message_id);
+        return;
+      } catch (error) {
+        // A transport failure may conceal a successful send. Only a
+        // definite rejection may be replaced with a keyboard automatically.
+        if (error?.code !== 'request') throw Object.assign(error, { outgoing: true });
+        card.text = 'Не удалось отправить виджет. Выберите кнопками.\n\n' + card.text;
+      }
     }
     if (!enterChoice || !card.send) {
       const notice = enterChoice ? '\nВременный диалог закрыт. Выйдите через /carry стоп.' : '';
