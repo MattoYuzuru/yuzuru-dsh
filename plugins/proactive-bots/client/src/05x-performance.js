@@ -59,7 +59,7 @@ function DotsPerformanceSettings({ store, t }) {
               h('i', { style: { width: ratio + '%', background: ratio < 90 ? 'var(--dsw-alias-label-secondary)' : 'var(--dots-accent-text)' } })),
             h('small', null, tr('Within target ', 'В срок ') + entry.withinTarget + '/' + total))
             : h('small', null, tr('No samples', 'Нет замеров')),
-          h('div', { className: 'dp-end' }, stamp(entry.p50Ms), entry.p95Ms != null && h('small', null, 'P95 ' + stamp(entry.p95Ms))));
+          h('div', { className: 'dp-end' }, stamp(entry.p50Ms), entry.count >= 20 && entry.p95Ms != null && h('small', null, 'P95 ' + stamp(entry.p95Ms))));
       };
       const observed = row => row[1]?.count || row[1]?.failed;
       const feedback = data?.chat?.feedback;
@@ -160,8 +160,8 @@ function DotsPerformanceSettings({ store, t }) {
           h('small', null, tr('Shortened optional context · ', 'Запросы с сокращённым контекстом · ') + sum('clipped')),
         ]),
         data && (current || hasCalls) && h('div', { className: 'dp-copy' }, tr(
-          'Local goals cover the last 128 samples per track until restart. The median is the typical successful time. P95 covers 95% of successes. Small samples vary. The first update can be a status, the first model text is measured separately. No message content is recorded here.',
-          'Цели заданы в Dots. Храним до 128 замеров на группу до перезапуска, без текста сообщений. Справа указаны медиана и время, за которое завершились 95% успешных запросов. При малом числе замеров значения нестабильны. Первым откликом может быть статус. Текст от модели замеряется отдельно.')));
+          'Local goals cover the last 128 samples per track until restart. The median is the typical successful time. After 20 successes, P95 shows the time that covers 95% of them. The first update can be a status, the first model text is measured separately. No message content is recorded here.',
+          'Цели заданы в Dots. Храним до 128 замеров на группу до перезапуска, без текста сообщений. Справа указана медиана. После 20 успешных запросов появится P95 — время, за которое завершились 95% из них. Первым откликом может быть статус. Текст от модели замеряется отдельно.')));
     }
 
     function DotsVoicePerformance({ voice, tr, fmt, stage, headline }) {

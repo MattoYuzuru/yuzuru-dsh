@@ -2035,7 +2035,11 @@ export class BotRunner {
           botId: bot.id, card, prompt: promptOverride, ownerRequested: trustedUserText === true, attached: trustedAttachments.length > 0, userMessage: userChatMsg,
           runId, dryRun: effectiveDryRun, live, now,
         });
-        if (progress && !effectiveDryRun && !local.invalidated) telemetry?.elapsed('local', Date.now() - startMs);
+        if (progress && !effectiveDryRun && !local.invalidated) {
+          // A usage hint is a valid reply, but not a successfully shown card.
+          measure('local');
+          telemetry?.elapsed('local', Date.now() - startMs, Boolean(local.chatMessage?.metadata?.surface));
+        }
         return local;
       }
 

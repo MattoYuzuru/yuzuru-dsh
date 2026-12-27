@@ -98,6 +98,11 @@ test('the owner route compiles literal cards locally, uses one model call otherw
   await ask('/места');
   await ask('Сделай опрос. Вопрос «Который час?» Варианты утро, вечер.');
   assert.equal(calls.length, 0);
+  const before = runtime.features.performance.snapshot();
+  assert.equal(before.chat.feedback.count, 2);
+  assert.equal(before.timings.local.count, 2);
+  assert.equal(before.chat.direct.count, 0, 'local replies do not inflate the short model response track');
+  await ask('/опрос Только вопрос');
   const result = await ask('Предложи интерактивный опрос с кнопками про удобное время встречи');
   assert.equal(result.chatMessage.metadata.surface.blocks[0].kind, 'choice');
   assert.equal(calls.length, 1);
@@ -106,6 +111,7 @@ test('the owner route compiles literal cards locally, uses one model call otherw
   assert.doesNotMatch(JSON.stringify(calls[0]), /createSurface|catalogId|sourceMessageId|r1s2|recalled_memory/);
   const { timings, byRole } = runtime.features.performance.snapshot();
   assert.equal(timings.local.count, 2);
+  assert.equal(timings.local.failed, 1, 'a command hint is not a rendered card');
   assert.equal(timings.form.withinTarget, 1);
   assert.equal(byRole[0].cacheInput, 164);
   assert.equal(byRole[0].cached, 64);
