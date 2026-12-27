@@ -1,9 +1,9 @@
     // One component owns the entire run. No parameters or active steps in
     // the shared store. Switching skills, bots or views releases the panel.
-    function DotsDivePractice({ skill, practice, post, t, onClose, onRevoke, revoking }) {
+    function DotsDivePractice({ skill, guide, practice, post, t, onClose, onRevoke, revoking }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [surface, setSurface] = useState('list');
-      const [params, setParams] = useState({});
+      const [params, setParams] = useState(guide.sample || {});
       const [consent, setConsent] = useState(false);
       const [voiceId, setVoiceId] = useState(null);
       const [view, setView] = useState(null);
@@ -24,7 +24,7 @@
       useEffect(() => clear, []);
       const end = reason => {
         clear();
-        setView(null); setBusy(false); setParams({}); setVoiceId(null); setConsent(false);
+        setView(null); setBusy(false); setParams(guide.sample || {}); setVoiceId(null); setConsent(false);
         const reasons = {
           finished:tr('Practice complete. Check your result independently.', 'Практика завершена. Сверьте результат самостоятельно.'),
           stopped:tr('Practice stopped.', 'Практика остановлена.'),
@@ -98,13 +98,16 @@
       const name = tr('Practice view', 'Где проходить шаги');
       const revoke = btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
       if (!view) return h('div', { style:diveStack },
-        h('strong', null, skill.version.title),
+        h('strong', null, guide.title),
         message && h('div', { role:'status', className:'dots-banner' }, message),
-        hint(tr('Up to 10 minutes, on this device. You perform each step. Use fictional values or leave fields empty. Closing this view clears progress.',
-          'До 10 минут на этом устройстве. Действия выполняете вы. Укажите вымышленные значения или оставьте поля пустыми. При выходе прогресс сбросится.')),
-        ...skill.version.params.map(key => h('label', { key, className:'dots-label' }, key,
-          h('input', { className:'dots-input', value:Object.hasOwn(params, key) ? params[key] : '', maxLength:100, autoComplete:'off', disabled:busy,
-            'aria-label':key, onChange:e => setParams({ ...params, [key]:e.target.value }) }))),
+        hint(tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
+          'До 10 минут на этом устройстве. Действия выполняете вы. При выходе прогресс сбросится.')),
+        skill.version.params.length > 0 && hint(guide.sample ? tr('We filled in the demo values. You can change them for this run.',
+          'В полях уже стоят значения из примера. Их можно заменить на время практики.')
+          : tr('Use fictional values or leave fields empty. The gaps show where the values go.',
+            'Укажите вымышленные значения или оставьте поля пустыми. Пропуски в подсказках показывают место подстановки.')),
+        h(DotsDiveFields, { version:skill.version, guide, t, params, change:setParams, disabled:busy }),
+        hint(tr('Expected result · ', 'Ожидаемый результат · ') + guide.readable(skill.version.outcome)),
         practice.native && h('label', { className:'dots-label' }, name,
           h('select', { className:'dots-select', 'aria-label':name, value:surface, disabled:busy,
             onChange:e => { setSurface(e.target.value); setConsent(false); } },
@@ -135,7 +138,10 @@
           !waiting && !paused && h(Fragment, null,
             h('progress', { style:{ width:'100%', height:6, accentColor:'var(--dots-accent)' },
               max:view.total, value:view.step, 'aria-label':step }),
-            h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, view.text),
+            h('div', { style:{ fontSize:15, overflowWrap:'anywhere' } }, guide.readable(view.text)),
+            !view.result && h('details', null,
+              h('summary', { className:'dots-label', style:{ cursor:'pointer' } }, tr('Expected result', 'Ожидаемый результат')),
+              hint(guide.readable(skill.version.outcome))),
             view.hint && hint(view.hint))),
         windowMode && hint(tr('Use the panel without leaving the selected window. Hint reads it once.',
           'Управляйте шагами на панели, оставаясь в выбранном окне. «Где?» прочитает его один раз.')),

@@ -57,7 +57,7 @@ export function library(engine, botId, api = null, call = null) {
   const render = (t = 'ru') => walk(api ? ui.h(ui.DotsDiveSettings, { store, snap, t }) : ui.DotsDiveLearning({ store, t, botId }));
   const find = (type, label) => {
     const hit = render().find(node => node.type === type && !node.props?.disabled
-      && (label == null || node.children.includes(label) || node.props?.['aria-label'] === label));
+      && (label == null || node.children.includes(label) || node.props?.['aria-label'] === label || node.props?.['data-dive-param'] === label));
     assert.ok(hit, 'missing ' + (label ?? type));
     assert.ok(!hit.props?.disabled);
     return hit;

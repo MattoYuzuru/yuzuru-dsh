@@ -58,8 +58,11 @@ async function setup(t, opts = {}) {
   return { ...ui, dive, calls, helpers, call, visible, settle };
 }
 
-test('approved owner card practices the demo, pauses, goes back, checks the outcome and clears all values', async t => {
+test('approved owner card practices a prefilled demo, pauses, goes back, checks the outcome and clears owner edits', async t => {
   const { visible, input, find, click, calls, helpers, dive } = await setup(t, { native:false });
+  assert.equal(find('input','Название отчёта · Шаг 1').props.value, 'Поставки');
+  assert.equal(find('input','Период · Шаг 2').props.value, 'май');
+  assert.equal(find('input','Формат экспорта · Шаг 4').props.value, 'PDF');
   input('value1', 'Ананас');
   await click('Начать практику');
   assert.ok(visible('Открыть отчёт Ананас'));
@@ -69,16 +72,16 @@ test('approved owner card practices the demo, pauses, goes back, checks the outc
   await click('Дальше');
   await click('Пауза');
   assert.ok(visible('Практика на паузе'));
-  assert.equal(visible('Выбрать период {{value2}}'), false);
+  assert.equal(visible('Выбрать период май'), false);
   await click('Продолжить');
-  assert.ok(visible('Выбрать период {{value2}}'));
+  assert.ok(visible('Выбрать период май'));
   await click('Назад');
   assert.ok(visible('Открыть отчёт Ананас'));
   for (let i=0; i<4; i++) await click('Дальше');
   assert.ok(visible('Сверьте ожидаемый результат'));
   await click('Готово');
   assert.ok(visible('Практика завершена. Сверьте результат самостоятельно.'));
-  assert.equal(find('input','value1').props.value, '');
+  assert.equal(find('input','value1').props.value, 'Поставки');
   assert.equal(helpers.length, 0);
   assert.equal(calls.filter(c => JSON.stringify(c).includes('Ананас')).length, 1);
 });
