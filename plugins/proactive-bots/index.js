@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import { createFactoryBridge } from './core/transport/factory-handoff.js';
 import { createRunId } from './core/shared/ids.js';
+import { computeStateHash } from './core/shared/hash.js';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveIntegrationsConfig, validateTimeZone } from './core/domain/integrations-config.js';
@@ -504,6 +505,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   const disposers = [];
   let disposed = false;
   let schedulerTimer = null;
+  let schedulerWrite = null;
 
   const dispose = async () => {
     if (disposed) return;
@@ -533,6 +535,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     await jobsAnchor.dispose().catch(e => errors.push(e));
     await actuationGateway.dispose().catch(e => errors.push(e));
     await botRunner.drain?.().catch(e => errors.push(e));
+    // The timer is stopped. Finish any already submitted trigger update
+    // before closing storage, without waiting on a stalled worker.
+    if (schedulerWrite) await schedulerWrite;
     try { sqliteStore.close(); } catch (e) { errors.push(e); }
     await repository.close().catch(e => errors.push(e));
     eventBus.clear();
@@ -594,17 +599,20 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
       schedulerTimer = setInterval(async () => {
         if (disposed || ticking || killSwitch.isGlobalPaused()) return;
         ticking = true;
+        const epoch = services.resetEpoch;
+        const live = () => !disposed && services.resetEpoch === epoch;
         try {
           const now = clock();
           const nowMs = now.getTime();
           const liveSettings = applyEffectiveTz(await repository.getSettings().catch(() => settings));
-          if (liveSettings?.dotsEnabled === false) return;
+          if (!live() || liveSettings?.dotsEnabled === false) return;
 
           scheduler.sweepInactivityWatchdog(now);
           if (typeof policyGate.sweepExpiredApprovals === 'function') {
             await policyGate.sweepExpiredApprovals(now).catch(() => {});
           }
 
+          if (!live()) return;
           const bots = await repository.listBots({ status: 'active' });
 
           // The reversible, reviewed dream service owns automatic learning by default.
@@ -612,7 +620,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           if (rawConfig.legacyAutoDreamer === true && nextDreamAtMs > 0 && nowMs >= nextDreamAtMs && lastDreamDay !== todayKey) {
             lastDreamDay = todayKey;
             for (const bot of bots) {
-              if (disposed || killSwitch.isBotPaused(bot.id)) continue;
+              if (!live() || killSwitch.isBotPaused(bot.id)) continue;
               await dreamer.runCycle({ botId: bot.id }).catch(() => {});
             }
             try {
@@ -625,13 +633,25 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           }
 
           for (const bot of bots) {
-            if (disposed || killSwitch.isBotPaused(bot.id)) continue;
+            if (!live() || killSwitch.isBotPaused(bot.id)) continue;
             const triggers = await repository.getTriggers(bot.id);
-            let mutated = false;
-            const runtimeStateMap = {};
             const nextTriggers = [...triggers];
-            for (let i = 0; i < nextTriggers.length; i += 1) {
-              const trig = nextTriggers[i];
+            const saveState = async (index, updated) => {
+              if (!live()) return;
+              nextTriggers[index] = updated;
+              const patch = {
+                ...updated.runtimeState,
+                ...(updated.enabled !== triggers[index].enabled ? { enabled: updated.enabled } : {}),
+              };
+              schedulerWrite = (typeof repository.updateTriggerRuntimeStates === 'function'
+                ? repository.updateTriggerRuntimeStates(bot.id, { [updated.id]: patch })
+                : repository.saveTriggers(bot.id, nextTriggers)).catch(() => {});
+              await schedulerWrite;
+              schedulerWrite = null;
+            };
+            for (let i = 0; i < triggers.length; i += 1) {
+              if (!live() || killSwitch.isBotPaused(bot.id)) break;
+              const trig = triggers[i];
               if (!trig || trig.enabled === false) continue;
               // H11: Isolate each trigger inside its own try/catch so 1 malformed/failing trigger NEVER stalls the fleet!
               try {
@@ -639,15 +659,11 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                 if (!trig.runtimeState?.nextFireAt) {
                   const nextAt = scheduler.computeNextFire(trig, { now });
                   if (nextAt) {
-                    const nextState = { ...trig.runtimeState, nextFireAt: nextAt };
-                    nextTriggers[i] = { ...trig, runtimeState: nextState };
-                    runtimeStateMap[trig.id] = nextState;
-                    mutated = true;
+                    await saveState(i, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } });
                   }
                   continue;
                 }
                 if (Date.parse(trig.runtimeState.nextFireAt) <= nowMs) {
-                  if (disposed || killSwitch.isBotPaused(bot.id)) break;
                   const misfire = typeof scheduler.resolveMisfires === 'function'
                     ? scheduler.resolveMisfires([trig], { scheduledFireAt: trig.runtimeState.nextFireAt, lastTickAt, now })
                     : resolveMisfires(trig, { scheduledFireAt: trig.runtimeState.nextFireAt, now });
@@ -656,24 +672,25 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                     : (Number.isFinite(misfire?.fireCount) ? misfire.fireCount : 1);
                   if (fireCount <= 0) {
                     const nextAt = scheduler.computeNextFire(trig, { now });
-                    const nextState = { ...trig.runtimeState, nextFireAt: nextAt };
-                    nextTriggers[i] = { ...trig, runtimeState: nextState };
-                    runtimeStateMap[trig.id] = nextState;
-                    mutated = true;
+                    await saveState(i, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } });
                     continue;
                   }
                   let updatedTrig = trig;
                   for (let f = 0; f < Math.min(3, fireCount); f += 1) {
-                    if (disposed || killSwitch.isBotPaused(bot.id)) break;
+                    if (!live() || killSwitch.isBotPaused(bot.id)) break;
                     let outcome = 'no_action';
                     try {
-                      const res = await botRunner.executeTick({ bot, trigger: updatedTrig, now: clock() });
+                      // If the run survived but the schedule write did not,
+                      // BotRunner can recover the same occurrence on restart.
+                      const runId = 'run_tick_' + computeStateHash([bot.id, trig.id, trig.runtimeState.nextFireAt, f]).slice(0, 32);
+                      const res = await botRunner.executeTick({ bot, trigger: updatedTrig, runId, now: clock() });
                       if (res?.envelope) outcome = 'delivered';
                       else if (res?.run?.status === 'completed') outcome = 'acted';
                       else if (res?.run?.status === 'failed' || res?.run?.status === 'error') outcome = 'error';
                     } catch {
                       outcome = 'error';
                     }
+                    if (!live()) return;
                     try {
                       updatedTrig = scheduler.recordTickOutcome(updatedTrig, { outcome, now: clock() });
                     } catch (schedErr) {
@@ -687,13 +704,9 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                         },
                       };
                     }
+                    // Commit this occurrence before another worker can block.
+                    await saveState(i, updatedTrig);
                   }
-                  nextTriggers[i] = updatedTrig;
-                  runtimeStateMap[trig.id] = {
-                    ...updatedTrig.runtimeState,
-                    ...(updatedTrig.enabled !== trig.enabled ? { enabled: updatedTrig.enabled } : {}),
-                  };
-                  mutated = true;
                 }
               } catch (trigErr) {
                 let backedOff;
@@ -709,19 +722,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                     },
                   };
                 }
-                nextTriggers[i] = backedOff;
-                runtimeStateMap[trig.id] = {
-                  ...backedOff.runtimeState,
-                  ...(backedOff.enabled !== trig.enabled ? { enabled: backedOff.enabled } : {}),
-                };
-                mutated = true;
-              }
-            }
-            if (mutated && !disposed) {
-              if (typeof repository.updateTriggerRuntimeStates === 'function') {
-                await repository.updateTriggerRuntimeStates(bot.id, runtimeStateMap).catch(() => {});
-              } else {
-                await repository.saveTriggers(bot.id, nextTriggers).catch(() => {});
+                await saveState(i, backedOff);
               }
             }
           }
