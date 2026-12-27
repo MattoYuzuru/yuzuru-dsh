@@ -354,3 +354,66 @@ test('voice picker offers installed speakers for the current language and separa
   provider.props.onChange({ target: { value: 'two' } });
   assert.deepEqual(saved, [['browser-webspeech', 'system-default'], ['test-tts', 'two']]);
 });
+
+test('unplug while opening an explicit input rejects a late track before any processor can hear it', async () => {
+  const { make, media, requests, states, contexts } = microphoneFixture();
+  const first = Promise.withResolvers();
+  const original = media.getUserMedia.bind(media);
+  media.getUserMedia = () => first.promise;
+  const pipe = make({ deviceId: 'headset' });
+  const pending = pipe.start();
+  await tick();
+  media.inventory = [input('built-in')];
+  media.dispatchEvent(new Event('devicechange'));
+  await tick();
+  const late = streamFor('headset');
+  first.resolve(late);
+  assert.equal(await pending, false);
+  assert.equal(late.track.stopped, 1);
+  assert.equal(contexts.length, 0);
+  assert.equal(states.at(-1).status, 'missing');
+  media.getUserMedia = original;
+  media.inventory.push(input('headset'));
+  media.dispatchEvent(new Event('devicechange'));
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].audio.deviceId.exact, 'headset');
+  assert.equal(pipe.active, true);
+  await pipe.dispose();
+});
+
+test('default route changes during opening coalesce without a second pending permission request', async () => {
+  for (const denied of [false, true]) {
+    const { make, media, states } = microphoneFixture();
+    const first = Promise.withResolvers();
+    const old = streamFor('display');
+    const next = streamFor('headset');
+    let attempts = 0;
+    media.getUserMedia = () => ++attempts === 1 ? first.promise : next;
+    media.inventory[0] = input('default', 'Monitor');
+    const pipe = make();
+    const pending = pipe.start();
+    await tick();
+    for (const label of ['Internal', 'USB headset']) {
+      media.inventory[0] = input('default', label);
+      media.dispatchEvent(new Event('devicechange'));
+      await tick();
+    }
+    assert.equal(attempts, 1);
+    if (denied) {
+      first.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' }));
+      await assert.rejects(pending);
+      assert.equal(attempts, 1);
+      assert.equal(states.at(-1).status, 'denied');
+    } else {
+      first.resolve(old);
+      await pending;
+      await tick();
+      assert.equal(old.track.stopped, 1);
+      assert.equal(attempts, 2);
+      assert.equal(pipe.track, next.track);
+      assert.ok(!states.some(s => s.activeLabel === old.track.label && s.status === 'ready'));
+    }
+    await pipe.dispose();
+  }
+});

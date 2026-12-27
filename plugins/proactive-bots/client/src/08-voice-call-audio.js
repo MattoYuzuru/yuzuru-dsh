@@ -1379,9 +1379,14 @@
       }
 
       async refreshDevices(changed = false) {
+        // A post-permission refresh can supersede an in-flight devicechange.
+        // Transfer the event to the newest scan instead of silently losing it.
+        this._deviceChangePending ||= changed;
         const scan = ++this._scan;
         const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
         if (scan !== this._scan || this._disposed || !devices) return;
+        changed = this._deviceChangePending;
+        this._deviceChangePending = false;
         const { inputs, systemDefault } = devices;
         const previousDefault = this._systemDefault;
         this._systemDefault = systemDefault;
@@ -1390,13 +1395,18 @@
         const found = inputs.some(input => input.id === this.deviceId);
         // A newly selected system headset does not always end the old track.
         // Follow that change only when the user chose the system route.
-        if (changed && this.active && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
-          void this.start({ restart: true }).catch(() => {});
-          return;
+        if (changed && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
+          if (this.stream) {
+            void this.start({ restart: true }).catch(() => {});
+            return;
+          }
+          // No parallel permission prompts. Retry the newest system route
+          // only if the outstanding request is granted, never after denial.
+          if (this.status === 'pending') this._reopenDefault = true;
         }
         // Only trust removal when the device was previously visible. Several
         // browsers omit IDs and labels until permission has been granted.
-        if (changed && this.active && this.deviceId && previouslyListed && !found) {
+        if (changed && (this.stream || this.status === 'pending') && this.deviceId && previouslyListed && !found) {
           this._releaseInput();
           this._notify('missing');
           return;
@@ -1445,6 +1455,7 @@
             return false;
           }
           this.stream = stream;
+          if (this._reopenDefault) return this.start({ restart: true });
           this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
           const track = this.track;
           const actualId = track?.getSettings?.().deviceId;
@@ -1580,6 +1591,7 @@
 
       _releaseInput() {
         this._startToken++;
+        this._reopenDefault = false;
         this.active = false;
         this.track?.removeEventListener?.('ended', this._ended);
         this.track?.removeEventListener?.('mute', this._trackState);

@@ -657,6 +657,11 @@
           minimized: true, changingChannel: true, pttActive: false } }));
         setHasFloor(false);
         setSharing(false);
+        // A spoken handoff parks the call before the segment finally handler.
+        // Never keep a pending STT flag across an audio epoch (including
+        // when delivery of the final transcript event was interrupted).
+        setAwaitingStt([]);
+        setPlaybackMs(null);
         if (toChat) {
           void pipelineRef.current?.dispose();
           playbackRef.current?.stopImmediate();

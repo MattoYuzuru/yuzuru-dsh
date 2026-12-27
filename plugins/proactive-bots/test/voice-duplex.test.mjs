@@ -635,3 +635,20 @@ test('a failed follow-up cannot save either the cutoff or a stale previous answe
   assert.equal((await post('Сохрани последний ответ в чат', 'save')).noteSaved, true);
   assert.doesNotMatch(JSON.stringify(inputs.at(-1).messages), /Неоконченная|прервался/);
 });
+
+test('spoken handoff with delayed transcript delivery does not lock the next handoff after resume', async t => {
+  const ui = renderer();
+  t.after(ui.close);
+  ui.store.sendCallAudioChunk = async () => ({ ok:true, uiRequest:'chat_handoff' });
+  ui.render();
+  await tick();
+  ui.speak(10, 0.2);
+  ui.speak(20, 0);
+  await tick();
+  assert.equal(ui.store.state.call.voiceInChat, true);
+  assert.equal(ui.streams[0].stopped, true);
+  ui.click('Resume call');
+  await tick();
+  const link = ui.render().find(el => el.props?.title?.startsWith('Send recent turns'));
+  assert.equal(link.props.disabled, false);
+});
