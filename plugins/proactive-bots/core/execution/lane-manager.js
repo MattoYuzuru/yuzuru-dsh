@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { TARGETS } from '../domain/performance-targets.js';
 import { requiresLiveSearch } from './chat-intent.js';
 import { boundedFindings, estimatedText } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
@@ -193,6 +194,7 @@ export class LaneManager {
       tainted: group.tainted,
       privateHistory: Boolean(group.privateHistory),
       metrics: { ...group.metrics },
+      targets: { queue: TARGETS.queue, lane: TARGETS.lane, synthesis: TARGETS.synthesis, research: TARGETS.research },
       createdAt: group.createdAt,
       finishedAt: group.finishedAt ?? null,
       steeringNotes: (group.steeringNotes ?? []).map(n => ({ ...n })),

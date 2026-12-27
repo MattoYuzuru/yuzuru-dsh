@@ -1,0 +1,6 @@
+// Local service objectives in ms. Measure user-visible delivery separately
+// from internal model streaming and job admission. Nothing is persisted.
+export const TARGETS = Object.freeze({
+  local: 150, form: 5000, firstText: 3500, silence: 15000,
+  handoff: 5500, queue: 2500, lane: 45000, synthesis: 20000, research: 90000,
+});

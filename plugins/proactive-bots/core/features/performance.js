@@ -2,12 +2,8 @@ import { ValidationError } from '../shared/errors.js';
 import { VoicePerformance } from '../voice-call/voice-performance.js';
 import { summary } from '../execution/chat-latency.js';
 
-// Local service objectives in ms. Measure user-visible delivery separately
-// from internal model streaming and job admission. Nothing is persisted.
-export const TARGETS = Object.freeze({
-  local: 150, form: 5000, firstText: 3500, silence: 15000,
-  handoff: 5500, queue: 2500, lane: 45000, synthesis: 20000, research: 90000,
-});
+import { TARGETS } from '../domain/performance-targets.js';
+export { TARGETS };
 const WINDOW = 128;
 const ROLES = new Set(['reflex', 'worker', 'calculation', 'carry', 'form', 'cardReply', 'triage', 'review', 'lane', 'synthesis', 'verification']);
 const isCount = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e9;

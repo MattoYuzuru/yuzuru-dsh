@@ -91,6 +91,7 @@ test('single queue respects policy, scopes queued instructions and attachments, 
   const { group, donePromise } = await manager.launchGroup({ ...task, maxParallel: 5, lanes: ['A','B','C'] });
   const target = { groupId: group.groupId, botId: bot.id };
   assert.equal(calls.length, 1);
+  assert.deepEqual(group.targets, { queue: 2500, lane: 45000, synthesis: 20000, research: 90000 });
   assert.ok(group.lanes.every(lane => Number.isSafeInteger(lane.queuedAtMs)));
   assert.ok(group.lanes[0].admittedAtMs >= group.lanes[0].queuedAtMs);
   assert.equal(group.lanes[1].admittedAtMs, null);
