@@ -186,9 +186,44 @@
       return [row, col];
     }
 
+    // Keep occupied columns aligned across uneven rows. Only an aisle shared
+    // by the entire plan can give up space without shrinking a seat target.
+    function dotsSeatTracks(rows) {
+      return Array.from({ length: Math.max(...rows.map(row => row.seats.length)) }, (_, col) =>
+        rows.some(row => row.seats[col]) ? 'var(--seat-width)' : 'var(--aisle-width)');
+    }
+
+    // Work in physical coordinates, before filtering out gaps or taken seats.
+    // Keep a manually chosen seat, never auto-pick an accessible or VIP seat.
+    function dotsSeatPair(block, answer, width) {
+      if (block.max < 2 || answer.length > 1) return null;
+      let best = null;
+      for (const [i, row] of block.rows.entries()) {
+        for (let j = 0; j + 1 < row.seats.length; j++) {
+          const a = row.seats[j], b = row.seats[j + 1];
+          if (!a || !b || a.taken || b.taken || (answer.length && a.value !== answer[0] && b.value !== answer[0])) continue;
+          if (a.type !== b.type || ![undefined, null, 'standard', 'comfort'].includes(a.type)) continue;
+          if (/^\d+$/.test(a.label) && /^\d+$/.test(b.label) && Math.abs(Number(a.label) - Number(b.label)) !== 1) continue;
+          const price = block.currency ? a.price + b.price : null;
+          const distance = (2 * j + 2 - width) ** 2 + (2 * i + 1 - block.rows.length) ** 2;
+          if (!best || price < best.price || (price === best.price && distance < best.distance)) {
+            best = { row, a, b, price, distance };
+          }
+        }
+      }
+      return best;
+    }
+
     function DotsSurfaceSeats({ block, answer, change, t }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const first = dotsSurfaceValues(block)[0];
+      const tracks = dotsSeatTracks(block.rows);
+      const pair = dotsSeatPair(block, answer, tracks.length);
+      const pairAction = answer.length ? tr('Add adjacent seat', 'Добавить рядом') : tr('Two together', 'Два рядом');
+      const pairLocation = pair && tr('Row ', 'Ряд ') + pair.row.label + tr(' · Seats ', ' · Места ') +
+        pair.a.label + tr(' and ', ' и ') + pair.b.label + (pair.a.type ? ' · ' + dotsSurfaceType(pair.a.type, t) : '');
+      const pairTotal = pair?.price == null ? tr('Price not listed', 'Цена не указана')
+        : tr('Total ', 'Итого ') + dotsSurfaceMoney(pair.price, block.currency, t);
       const groups = new Map();
       for (const row of block.rows) {
         for (const seat of row.seats) {
@@ -200,6 +235,16 @@
       const [cursor, setCursor] = useState(answer[0] || first?.value);
       const buttons = useRef(new Map());
       const atLimit = answer.length >= block.max;
+      const choosePair = () => {
+        if (!pair) return;
+        const values = [pair.a.value, pair.b.value];
+        const next = values.find(value => value !== answer[0]);
+        change(values);
+        setCursor(next);
+        const target = buttons.current.get(next);
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+      };
       const move = (event, i, j) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
           || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -213,9 +258,11 @@
       return h('div', { className: 'dots-surface-seats' },
         h('div', { className: 'dots-surface-theatre', 'data-screen': block.screen },
           h('div', { className: 'dots-surface-screen', 'aria-hidden': true }, tr('Screen', 'Экран')),
-          h('div', { className: 'dots-surface-viewport', role: 'group', 'aria-label': screen[block.screen] },
+          h('div', { className: 'dots-surface-viewport', role: 'group', 'aria-label': screen[block.screen],
+            'aria-description': tr('Move with arrow keys. Press Space to choose a seat.',
+              'Перемещайтесь стрелками. Пробел выбирает место.') },
             h('div', { className: 'dots-surface-plan', dir: 'ltr',
-              style: { '--seat-cols': Math.max(...block.rows.map(row => row.seats.length)) } },
+              style: { '--seat-tracks': tracks.join(' ') } },
               ...block.rows.map((row, i) => h('div', { key: i, className: 'dots-surface-row' },
                 h('span', { className: 'dots-surface-axis', 'aria-hidden': true }, row.label),
                 ...row.seats.map((seat, j) => {
@@ -240,6 +287,9 @@
                   seat.taken ? h(SmallIcon, { kind: 'close', size: 12 }) : seat.label,
                   selected ? h('span', { className: 'dots-surface-tick' }, h(SmallIcon, { kind: 'check', size: 10 })) : null);
                 })))))),
+        pair ? h('button', { type: 'button', className: 'dots-surface-pair', onClick: choosePair,
+          'aria-label': [pairAction, pairLocation, pairTotal].join(' · ') },
+          h('strong', null, pairAction), h('span', null, pairTotal), h('small', null, pairLocation)) : null,
         h('div', { className: 'dots-surface-legend' },
           h('span', null, tr('Available', 'Свободно')),
           h('span', null, tr('Selected', 'Выбрано')),
@@ -251,7 +301,7 @@
             return h('span', { key: type }, h(DotsSeatMark, { type }), dotsSurfaceType(type, t),
               price ? ' · ' + price : null);
           })) : null,
-        h('div', { role: 'status' },
+        h('div', { role: 'status', 'aria-atomic': true },
           answer.length ? h(DotsSurfaceSelection, { block, answer, t }) : null,
           !first ? tr('No seats available', 'Свободных мест нет')
             : atLimit && block.max > 1 ? tr('Deselect a seat to choose another.', 'Чтобы выбрать другое место, снимите одно из выделений.') : null));

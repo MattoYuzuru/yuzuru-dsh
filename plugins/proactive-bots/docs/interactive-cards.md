@@ -4,6 +4,10 @@
 
 Type `/` in an empty, idle Dots chat to insert an editable example. Send `/poll Day? | Friday | Saturday` for a single choice or `/seats` for a fictional cinema. Review lets you go back and change the answer. Only **Send to chat** submits the selection. This never buys a ticket or grants permission. The reply may go to the configured model provider. Use the dedicated access settings for credentials.
 
+**Two together** shows the row, seat numbers and total when prices are available. Choose it to select the suggested pair locally. If you have picked one seat, **Add adjacent seat** keeps your choice and offers a neighbor when possible. The suggestion favors the lowest total price, then proximity to the center. Only adjacent standard or comfort seats of the same type qualify. Aisles and unavailable seats break up a row. Accessible and VIP seats remain available for manual selection.
+
+Scroll inside a large map or use the arrow keys to move between available seats. Space toggles a seat. Home and End go to the first and last available seats in a row. Switching between chat and Today keeps the draft in this tab for up to 20 minutes after the last edit. Reloading the tab clears it.
+
 ## Interoperability
 
 Dots runs inside its own React chat, with a different message repository from DSH's general conversation UI. It shares a subset of the wire format with [DSH Chat UI](../../chat-ui/src/a2ui.js) and needs no additional renderer plugin. The [community DSH renderer](https://github.com/deepseek-ai/deepseek-harness/discussions/4402) is another integration for the main chat.

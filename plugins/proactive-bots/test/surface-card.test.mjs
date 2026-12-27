@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { buildSurfaceFence, localSurface, prepareSurfaceMessage, resolveSurfaceAction } from '../core/surfaces/protocol.js';
 
 const component = readFileSync(new URL('../client/src/05x-surface-card.js', import.meta.url), 'utf8');
 
@@ -138,6 +139,86 @@ test('roving seat focus skips taken seats, gaps and fully occupied rows in each 
     move('Row C · Seat 2', 'Home', 'Row C · Seat 1');
     move('Row C · Seat 1', 'ArrowUp', 'Row A · Seat 1');
     move('Row C · Seat 1', 'End', 'Row C · Seat 2');
+  }
+});
+
+const seating = input => prepareSurfaceMessage({ role: 'assistant',
+  text: typeof input === 'string' ? localSurface(input) : buildSurfaceFence({
+    label: 'Preview', max: 2, screen: 'top', ...input,
+  }) }).metadata.surface;
+
+test('cinema pair is an explicit editable suggestion, with a quoted total before selection and one ordinary chat reply', async () => {
+  const surface = seating('/места');
+  const calls = [];
+  const { render, props } = harness(surface, async body => calls.push(structuredClone(body)));
+  props.t = 'ru';
+  let card = render();
+  assert.equal(card.get('review').disabled, true);
+  assert.match(card.get('pair')['aria-label'], /Два рядом · Ряд 1 · Места 2 и 3 · Стандарт · Итого 1\s000\s₽/);
+  assert.equal(card.nodes.filter(n => n.props['aria-pressed']).length, 0);
+  card.get('pair').onClick();
+  assert.match(card.focused()['aria-label'], /Место 2/);
+  card = render();
+  assert.equal(card.get('pair'), undefined);
+  assert.equal(card.seat('Ряд 1 · Место 2')['aria-pressed'], true);
+  assert.equal(card.seat('Ряд 1 · Место 3')['aria-pressed'], true);
+  assert.equal(card.nodes.filter(n => n.props['aria-atomic'] && n.props.role === 'status').length, 1);
+  card.get('review').onClick();
+  assert.match(render().text, /Итого\s+1\s000\s₽/);
+  render().get('edit').onClick();
+  render().seat('Ряд 1 · Место 2').onClick();
+  assert.match(render().get('pair')['aria-label'], /Добавить рядом · Ряд 1 · Места 2 и 3/);
+  render().seat('Ряд 1 · Место 3').onClick();
+  props.t = 'en';
+  render().seat('Row 3 · Seat 4').onClick();
+  assert.match(render().get('pair')['aria-label'], /Add adjacent seat · Row 3 · Seats 4 and 5 · Comfort · Total/);
+  render().get('pair').onClick();
+  render().get('review').onClick();
+  assert.equal(calls.length, 0);
+  await render().get('submit').onClick();
+  assert.deepEqual(calls.map(c => c.answers), [{ root: ['r3s4', 'r3s5'] }]);
+  assert.deepEqual(resolveSurfaceAction(surface, calls[0].answers, new Date().toISOString()).event.action.context, calls[0].answers);
+});
+
+test('pairing cannot jump an aisle, gap, occupied seat or class boundary or replace an existing choice', () => {
+  const blocked = seating({ rows: ['._.', '.x.', '.__.', ...['vip', 'accessible'].map(type => ({ label: type[0], type, layout: '..' })),
+    { label: 'Mix', layout: '..', types: ['standard', 'comfort'] }] });
+  assert.equal(harness(blocked, () => {}).render().get('pair'), undefined);
+  const single = seating({ rows: ['...'], max: 1 });
+  assert.equal(harness(single, () => {}).render().get('pair'), undefined);
+  const legacy = seating({ rows: ['..'] });
+  legacy.blocks[0].rows[0].seats[1].label = '3';
+  assert.equal(harness(legacy, () => {}).render().get('pair'), undefined);
+  const { render } = harness(seating('/seats'), () => assert.fail());
+  for (const label of ['Row 1 · Seat 1', 'Row 2 · Seat 3', 'Row 5 · Seat 2']) {
+    render().seat(label).onClick();
+    assert.equal(render().get('pair'), undefined);
+    assert.equal(render().seat(label)['aria-pressed'], true);
+    render().seat(label).onClick();
+  }
+  render().seat('Row 3 · Seat 3').onClick();
+  assert.match(render().get('pair')['aria-label'], /Seats 2 and 3/);
+  render().seat('Row 3 · Seat 4').onClick();
+  assert.equal(render().seat('Row 3 · Seat 3')['aria-pressed'], true);
+  assert.equal(render().seat('Row 3 · Seat 4')['aria-pressed'], true);
+});
+
+test('ties favor the center and only wholly empty columns narrow on large or uneven plans', () => {
+  const compact = harness(seating('/seats'), () => {}).render();
+  const tracks = card => card.get('plan').style['--seat-tracks'].split(' ');
+  assert.equal(tracks(compact).filter(v => v === 'var(--seat-width)').length, 6);
+  assert.equal(tracks(compact)[3], 'var(--aisle-width)');
+  const uneven = harness(seating({ rows: ['.._..', '..x..', '..'] }), () => {}).render();
+  assert.equal(tracks(uneven)[2], 'var(--seat-width)');
+  for (const screen of ['top', 'left', 'right', 'bottom']) {
+    const large = seating({ rows: Array(7).fill('.'.repeat(24)), max: 8, screen });
+    const { render } = harness(large, () => assert.fail());
+    assert.equal(tracks(render()).length, 24);
+    assert.match(render().get('pair')['aria-label'], /Two together · Row 4 · Seats 12 and 13 · Standard · Price not listed/);
+    render().get('pair').onClick();
+    assert.equal(render().seat('Row 4 · Seat 12')['aria-pressed'], true);
+    assert.equal(render().seat('Row 4 · Seat 13')['aria-pressed'], true);
+    assert.equal(render().get('pair'), undefined);
   }
 });
 
