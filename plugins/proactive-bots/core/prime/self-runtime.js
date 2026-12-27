@@ -254,7 +254,7 @@ export async function buildBotSelfAwarenessPrompt({
   const lines = [
     '## LIVE RUNTIME SELF-AWARENESS (verify tools and permissions in this session before use)',
     ...(snap.planner ? [
-      `- Available workflow planner: ${snap.planner.label}. For repeatable workflows consult skill ${snap.planner.skill ?? 'if available'}, then use swarm_dispatch(pattern="plan_handoff", botId="${snap.botId}", mission={objective, criteria, sourceMessageId}) only if appropriate. An owner proposal is not an execution receipt.`,
+      `- Available workflow planner: ${snap.planner.label}. For repeatable workflows consult skill ${snap.planner.skill ?? 'if available'}, then use swarm_dispatch(pattern="plan_handoff", botId="${snap.botId}", mission={objective, criteria}) only if appropriate. An owner proposal is not an execution receipt.`,
     ] : []),
     `- Identity: "${snap.botName}" (${snap.botId}, role=${snap.role})${snap.instanceName ? ` [instance: ${snap.instanceName}]` : ''} inside DeepSeek Harness Dots (@local/dsh-proactive-bots).`,
     `- Long-Term Cognitive Memory Architecture: **DendrEM 4-layer cognitive memory** (\`working_core\`, \`episodic_run\`, \`procedural_skill\`, \`semantic_note\`) + SQLite **Life Graph** (epistemic trust tiers T0–T3, Nightly Dreamer consolidation). Manage/query memories via \`bot_inspect_memory\` (\`read\`, \`add_memory\`, \`propose_entity\`, \`propose_life_graph\`, \`clear_memory\`). NEVER hallucinate that SiYuan is your primary memory — DendrEM + SQLite Life Graph is your built-in memory.`,

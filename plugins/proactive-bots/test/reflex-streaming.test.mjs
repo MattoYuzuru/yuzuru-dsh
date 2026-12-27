@@ -50,7 +50,7 @@ async function setup(t, respond, timeout = 500) {
       config: tune(config, { reasoning: { efforts: ['off', 'low', 'high'] } }),
       async *stream(body) {
         const reflex = body.system.includes('Dot Two-Beat Mode');
-        calls.push({ reflex, signal, maxTokens: body.maxTokens });
+        calls.push({ reflex, signal, maxTokens: body.maxTokens, request: JSON.stringify(body.messages) });
         if (reflex) yield* respond(body);
         else yield delta('Готовый ответ');
         yield { type: 'usage', usage };
@@ -82,6 +82,7 @@ test('known worker tasks receive a local acknowledgement without a paid routing 
     const response = await f.ask(prompt);
     assert.equal(response.chatMessage.text, 'Готовый ответ');
     assert.deepEqual(f.calls.slice(start).map(c => c.reflex), [false], prompt);
+    assert.doesNotMatch(f.calls[start].request, /sourceMessageId|msg_[a-z0-9]+_[a-z0-9]+/u);
     const ack = (await f.messages()).find(m => m.runId === response.run.id && m.metadata?.beat === 'ack');
     assert.equal(ack?.metadata.route, 'local');
     assert.doesNotMatch(ack.text, /Discarded/);
