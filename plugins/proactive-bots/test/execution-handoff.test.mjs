@@ -414,3 +414,15 @@ test('short parallel calculations count once on a separate end-to-end clock and 
     assert.equal(f.cashGuard._reservations.size, 0);
   }
 });
+
+test('web tool restriction is scoped to an owner-numbered part without dropping delegation opt-outs', () => {
+  const title='Запусти два потока\n1. Найди в интернете автора PEP 20.\n2. Открой в интернете https://www.iana.org/domains/reserved через web_fetch. ';
+  const constraint='Не используй другие инструменты.';
+  const plan=explicitParallelPlan(title+constraint);
+  assert.equal(plan.lanes.length,2);
+  assert.ok(plan.lanes[1].objective.endsWith(constraint));
+  assert.equal(explicitParallelPlan(title+constraint+' Не используй субагентов.'),null);
+  assert.equal(explicitParallelPlan(title+'Не используй другие инструменты или помощников.'),null);
+  assert.equal(explicitParallelPlan(title.replace(' через web_fetch','')+constraint),null);
+  assert.equal(explicitParallelPlan('Запусти 2 потока. Через web_fetch. '+constraint),null);
+});

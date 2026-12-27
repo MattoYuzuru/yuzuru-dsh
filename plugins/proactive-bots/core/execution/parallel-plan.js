@@ -1,3 +1,4 @@
+import { forParallelClassification } from './web-intent.js';
 import { withoutWebOptOut } from './owner-search.js';
 
 // Turn a direct request for a specific number of workers into a dispatch
@@ -26,7 +27,7 @@ const declined = /(?:без\s+(?:параллел|агент|субагент|с
 const exceptWeb = String.raw`(?:web_search(?:[ \t]+и|,)[ \t]+web_fetch|web_fetch(?:[ \t]+и|,)[ \t]+web_search)`;
 const unrelatedLimit = new RegExp(String.raw`(?<!\p{L})не\s+используй[ \t]+(?:интернет|поиск[ \t]+в[ \t]+интернете|(?:другие[ \t]+)?инструменты,[ \t]+кроме[ \t]+${exceptWeb})[ \t]*(?=$|[.!?;\n])`, 'giu');
 export function declinesParallel(text) {
-  return declined.test(String(text ?? '').replace(unrelatedLimit, ' '));
+  return declined.test(forParallelClassification(String(text ?? '')).replace(unrelatedLimit, ' '));
 }
 export function explicitParallelPlan(text) {
   const input = String(text ?? '').trim().toLowerCase();

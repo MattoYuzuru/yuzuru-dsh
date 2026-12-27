@@ -65,7 +65,7 @@ export async function restrictResearch({ ctx, childId, signal, disabled, authori
     // and teardown, including a late handle after the caller has gone away.
     const guard = scoped.guard(exec => {
       if (closed || signal.aborted || disabled?.() || exec?.agent?.id !== childId || !allowed.includes(exec.name)
-        || !authorize(exec.name, exec.arguments ?? exec.args ?? exec.input ?? {})) return deny();
+        || !sources.permits(exec.name) || !authorize(exec.name, exec.arguments ?? exec.args ?? exec.input ?? {})) return deny();
       if (!admitted.has(exec)) {
         const requestedUrl = (exec.arguments ?? exec.args ?? exec.input)?.url;
         admitted.set(exec, { name: exec.name, at: performance.now(), requestedUrl });

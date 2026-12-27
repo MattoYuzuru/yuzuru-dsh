@@ -3,6 +3,7 @@
 // An internal weak key carries only opaque fingerprints while composing
 // the reply. Never save a search query, URL or unquoted source in metadata.
 import { createHash } from 'node:crypto';
+import { exclusiveWebTool } from './web-intent.js';
 
 const provenance = new WeakMap();
 const fingerprint = key => createHash('sha256').update(key).digest('hex');
@@ -56,17 +57,20 @@ function requirement(input) {
   const links = [...webReferences(request)];
   const target = links.length === 1 && (needsRead || /^(?:открой|прочитай|open|read|fetch)(?!\p{L})/iu.test(request)
       && !/[.!?\n]/.test(request.slice(0, links[0].start))) ? links[0].key : null;
-  return { needsSearch, needsRead, target };
+  const sole = exclusiveWebTool(request);
+  return { needsSearch: needsSearch || sole === 'web_search', needsRead: needsRead || sole === 'web_fetch', target, sole };
 }
 
 export function researchSources(ownerRequest) {
-  const { needsRead, needsSearch, target } = requirement(ownerRequest);
+  const { needsRead, needsSearch, target, sole } = requirement(ownerRequest);
   const opened = new Map(), found = new Set(), pages = new Set();
   function addPage(key, partial) {
     if (key && opened.size < MAX_SOURCES * 2) opened.set(key, partial && opened.get(key) !== false);
   }
   return {
+    permits(name) { return !sole || name === sole; },
     add(name, value, requestedUrl) {
+      if (sole && name !== sole) return false;
       const meta = value?.meta;
       if (value?.isError !== false || typeof meta?.truncated !== 'boolean') return false;
       if (name === 'web_search' && Array.isArray(meta.sources)) {
