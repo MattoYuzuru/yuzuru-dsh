@@ -104,6 +104,9 @@ test('single queue respects policy, scopes queued instructions and attachments, 
   gate.resolve();
   const done = await donePromise;
   assert.equal(done.lanes.length, 3);
+  assert.ok(events.some(([topic, data]) => topic === 'lanes/updated' &&
+    data.group.synthesizing && Number.isSafeInteger(data.group.synthesisStartedAtMs)));
+  assert.equal(done.synthesisStartedAtMs, null);
   for (const lane of done.lanes) {
     assert.equal(lane.queueMs, lane.admittedAtMs - lane.queuedAtMs);
     assert.ok(events.some(([topic, data]) => topic === 'lanes/updated' &&

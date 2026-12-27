@@ -189,6 +189,7 @@ export class LaneManager {
       originalPrompt: group.originalPrompt,
       status: group.status,
       synthesizing: group.synthesizing === true,
+      synthesisStartedAtMs: group.synthesizing ? group.synthesisStartedAtMs ?? null : null,
       dryRun: group.dryRun,
       error: group.error ?? null,
       tainted: group.tainted,
@@ -549,6 +550,9 @@ export class LaneManager {
         lane.queueMs = Math.max(0, start - (lane.queuedAt ?? start));
         if (this._isGroupLive(group)) this._emitUpdated(group);
         telemetry?.elapsed?.('queue', lane.queueMs);
+      } else if (group.synthesizing) {
+        group.synthesisStartedAtMs = start;
+        if (this._isGroupLive(group)) this._emitUpdated(group);
       }
       const result = await this._runAdmitted(group, bot, options);
       ok = true;
@@ -921,6 +925,7 @@ export class LaneManager {
           if (group.budgetExceeded) break;
           if (group.lanes.every(l => l.status === 'cancelled')) return cancelled();
           const revision = group.steeringSeq;
+          group.synthesisStartedAtMs = null;
           group.synthesizing = true;
           this._emitUpdated(group);
           if (group.lanes.some(l => l.status === 'completed')) group.progress.update('synthesis');
