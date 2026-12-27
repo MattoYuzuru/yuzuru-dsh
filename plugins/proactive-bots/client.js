@@ -12376,9 +12376,13 @@ window.__ModuleLoader__.load({
         const value = ev.target.value;
         set(prev => ({ ...prev, [key]: value, ...(key === 'objective' && !value ? { excerpt: null } : {}) }));
       };
+      // Keep references inside this editor. An assignment can also be open in a
+      // second host surface, with the same translated field labels.
+      const fields = useRef({});
       const field = (label, key, props = {}, type = 'input', options = []) =>
         h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, label),
-          h(type, { className: 'dots-' + type, 'aria-label': label, disabled: busy, value: form[key], onChange: change(key), ...props },
+          h(type, { className: 'dots-' + type, 'aria-label': label, disabled: busy, value: form[key], onChange: change(key),
+            ref: el => { fields.current[key] = el; }, ...props },
             ...options.map(([value, name]) => h('option', { key: value, value }, name))));
       const frozen = Boolean(original?.runIds.length);
       const fromChat = chat && !original;
@@ -12416,8 +12420,26 @@ window.__ModuleLoader__.load({
       const invalidTime = startAt === undefined || deadlineAt === undefined;
       const dateError = invalidTime || (deadlineAt && Date.parse(deadlineAt) <= Math.max(Date.now(), Date.parse(startAt) || 0));
       const criteriaError = criteria.length > 20 || new Set(criteria).size !== criteria.length || criteria.some(s => s.length > 240);
-      const valid = !busy && !conflict && bot && title && form.objective.trim() && form.objective.trim().length <= 4000 && criteria.length
-        && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
+      const invalid = !bot ? ['botId', tr('Choose an available Dot', 'Выберите доступного бота')]
+        : !title && !fromChat ? ['title', tr('Add a title', 'Введите название')]
+        : !form.objective.trim() ? ['objective', tr('Add a goal', 'Укажите цель')]
+        : form.objective.trim().length > 4000 ? ['objective', tr('Shorten the goal', 'Сократите цель')]
+        : !criteria.length ? ['criteria', tr('Add at least one acceptance criterion', 'Добавьте хотя бы один критерий готовности')]
+        : criteriaError ? ['criteria', tr('Review the acceptance criteria', 'Проверьте критерии готовности')]
+        : dateError ? startAt === undefined ? ['start', tr('Check the start time', 'Проверьте время начала')]
+            : ['deadline', tr('Check the deadline', 'Проверьте срок')]
+        : !Number.isInteger(+form.cadence) || +form.cadence < 15 || +form.cadence > 43200
+          ? ['cadence', tr('Enter 15 to 43,200 whole minutes', 'Введите целое число минут от 15 до 43 200')]
+          : null;
+      const valid = !busy && !conflict && !invalid && Boolean(title);
+      const focusInvalid = () => {
+        if (!invalid) return;
+        const el = invalid[0] === 'deadline' ? deadlineInput.current : fields.current[invalid[0]];
+        if (el && !el.disabled) {
+          el.focus();
+          el.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+        }
+      };
       const suspended = bot?.status !== 'active' || snap?.globalPaused || snap?.pausedBots?.includes(form.botId) || snap?.settings?.dotsEnabled === false;
       const submit = activate => {
         if (!valid || (activate && (commitment || suspended || (fromChat && review !== zone)))) return;
@@ -12465,14 +12487,16 @@ window.__ModuleLoader__.load({
         fromChat && form.excerpt && !commitment && h('div', { className: 'dots-hint', role: 'status' },
           tr('Edit the copied text to state the goal. Clear the field to choose another message.',
             'Уточните цель в скопированном тексте. Чтобы выбрать другую реплику, очистите поле.')),
-        !fromChat && field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true }),
-        field(tr('Goal and constraints', 'Цель и ограничения'), 'objective', { rows: 3, maxLength: 4000, disabled: busy || frozen,
+        !fromChat && field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true, required: true }),
+        field(tr('Goal and constraints', 'Цель и ограничения'), 'objective', { rows: 3, maxLength: 4000, required: true, disabled: busy || frozen,
           autoFocus: Boolean(fromChat),
           placeholder: tr('What should be ready by the end?', 'Какой результат нужен в конце?') }, 'textarea'),
         form.objective.trim().length > 4000 && h('span', { role: 'alert' }, tr('Shorten the goal to 4,000 characters.', 'Сократите цель до 4 000 знаков.')),
         fromChat && field(tr('Title (optional)', 'Название (необязательно)'), 'title', { maxLength: 200, placeholder: suggested }),
         field(tr('Acceptance criteria · one per line', 'Критерии готовности · каждый с новой строки'), 'criteria',
-          { rows: 3, maxLength: 4820, disabled: busy || frozen, placeholder: tr('What can you check for each step?', 'Что можно проверить на каждом шаге?') }, 'textarea'),
+          { rows: 3, maxLength: 4820, required: true, disabled: busy || frozen, placeholder: tr(
+            'Give at least one. For example, “The report lists sources and conclusions.”',
+            'Нужен хотя бы один. Например, «В отчёте указаны источники и выводы»') }, 'textarea'),
         criteriaError ? h('span', { role: 'alert' }, tr('Use up to 20 distinct criteria of up to 240 characters each.', 'До 20 разных критериев, не больше 240 знаков на каждый.')) : null,
         frozen ? h('div', { className: 'dots-hint' }, tr('Original criteria are preserved once work starts. Use guidance to clarify.', 'После первого запуска исходные критерии сохранятся. Добавьте уточнение ниже.')) : null,
         field(tr('Guidance for the next steps (optional)', 'Уточнение для следующих шагов (необязательно)'), 'guidance',
@@ -12512,7 +12536,7 @@ window.__ModuleLoader__.load({
             className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
             'aria-pressed': Number(form.cadence) === n, onClick: () => set(prev => ({ ...prev, cadence: String(n) })) }, label))),
         field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
-          'cadence', { type: 'number', min: 15, max: 43200, step: 1 }),
+          'cadence', { type: 'number', min: 15, max: 43200, step: 1, required: true }),
         !dateError && !criteriaError && dotsAssignmentTimingWarning(t, startAt, deadlineAt,
           frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence,
           !busy && !conflict && !frozen && !original?.assignment.history?.some(e => ['deferred', 'progress', 'submitted'].includes(e.outcome))
@@ -12523,6 +12547,10 @@ window.__ModuleLoader__.load({
           'Один критерий — один шаг. До подтверждения запуска модель не вызывается. Нужен текст без ссылок, контактов и секретов.') : tr(
           'While Dots is running, each check works on one criterion using allowed read access and the Dot’s budget. Review the evidence here. Keep passwords out of this form.',
           'Пока Dots запущен, бот проверяет по одному критерию за раз в пределах бюджета и прав на чтение. Результаты появятся здесь. Не вводите пароли.')),
+        invalid && !busy && !conflict && h('div', { className: 'da-row' },
+          invalid[0] === 'botId' && (original || botId)
+            ? h('span', { className: 'dots-hint', role: 'status' }, tr('This Dot is unavailable.', 'Этот бот недоступен.'))
+            : dotsAssignmentButton(invalid[1], focusInvalid, false)),
         h('div', { className: 'dots-actions' },
           fromChat ? dotsAssignmentButton(tr('Review', 'Проверить условия'), () => setReview(zone), !valid, 'dots-btn-primary')
             : dotsAssignmentButton(original ? tr('Save changes', 'Сохранить') : tr('Schedule', 'Запланировать'),
