@@ -68,3 +68,28 @@ test('the number of suggestions is independent from the number of picks, multipl
   assert.match(interactiveRequest('Сделай опрос с кнопками. Какие три или четыре темы мне интересны? Дай выбрать несколько.').directive, /exactly 4 different entries/);
   assert.doesNotMatch(interactiveRequest('Покажи сравнение цен с кнопками, четыре варианта.').directive, /different entries/);
 });
+
+test('a survey mentioned as evidence is not a request for a new poll', () => {
+  for (const prompt of [
+    'A shop poll of forty recent buyers says the fan is quiet. How strong is this evidence?',
+    'An online poll is the only source. Show why the sample could be biased.',
+    'Show me our poll results in two sentences.',
+    'Give the results of the questionnaire as a short table.',
+    'What does this poll show? Can we generalise?',
+    'Please do not make a poll. Give me plain text.',
+    'Don’t show buttons. Explain how interactive forms work.',
+    'Покажи результаты опроса покупателей в таблице.',
+    'Предложи выводы по нашему опросу. Было только 20 ответов.',
+    'Сделай вывод из опроса в классе.',
+    'Покажи вопрос, который лучше всего отражает проблему.',
+  ]) assert.equal(interactiveRequest(prompt), null, prompt);
+});
+test('explicit natural-language poll controls still use the compact route', () => {
+  for (const prompt of [
+    'Make a poll with three lunch options.', 'Could you create a short poll?',
+    'Show me a quick questionnaire.', 'Please poll me on weekend trips.',
+    'Poll: Which tea? Black, oolong, green.', 'Опрос: выбери из А и Б',
+    'Сделай опрос, один вариант.', 'Создай мне короткий опрос про выходные.',
+    'Дай выбрать способ доставки из трёх вариантов.',
+  ]) assert.ok(interactiveRequest(prompt), prompt);
+});

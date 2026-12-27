@@ -161,6 +161,20 @@ export function boundedFindings(rows, maxBytes = 24000) {
   return result;
 }
 
+// An existing poll, a quote about buttons or a survey result must keep the
+// ordinary conversation route. In the compact form route no profile is sent.
+function asksForChoice(text) {
+  const request = text.trim().replace(/\s+/gu, ' ');
+  if (/(?:\b(?:do not|don['’]t|never)\s+(?:make|build|create|show|give|draw|ask|poll)\b|\b(?:results?|data|statistics|responses?|findings|analysis)\s+(?:of|from|for)\s+(?:(?:the|our|a|an|this)\s+)?(?:poll|questionnaire)\b|\b(?:poll|questionnaire)\s+(?:results?|data|statistics|responses?|findings|analysis)\b|(?:результат|ответ|итог|данн|сводк|вывод)\p{L}*\s+(?:(?:по|из|на|для|этого|нашему|нового)\s+){0,2}опрос\p{L}*)/iu.test(request)) return false;
+  const directPoll = /^(?:(?:please|пожалуйста)[ ,]+)?(?:poll me\b|(?:poll|опрос)\s*:)/iu.test(request);
+  if (directPoll) return true;
+  const invite = /(?:покажи|выведи|нарисуй|сделай|составь|предложи|спроси|дай выбра|создай|давай выбер|хочу выбра|помоги выбра|\b(?:create|show|give|let me|ask me|make|draw|offer)\b)/iu;
+  if (!invite.test(request)) return false;
+  if (/(?:кнопк|интерактив|варианты ответа|выбор дат|выбрать дат|календар[ья] (?:с выбором|для выбора)|форм[ау] (?:для|с )|a2ui|дай выбра|\b(?:interactive|buttons|multiple choice|picker)\b)/iu.test(request)) return true;
+  // “A shop poll of 40 customers” is quoted evidence, not an instruction.
+  return /(?:^|[^\p{L}])(?:сделай|составь|предложи|создай|покажи|выведи|нарисуй)\s+(?:(?:мне|нам|короткий|новый|простой|быстрый|небольшой)\s+){0,3}опрос(?!\p{L})|\b(?:create|make|show|give|offer|draw)\s+(?:(?:me|us|a|an|the|new|short|brief|quick|simple)\s+){0,4}(?:poll|questionnaire)\b/iu.test(request);
+}
+
 // A form is an explicit request for a UI, never an implicit booking,
 // purchase, reservation or a replacement for a request about live listings.
 export function interactiveRequest(text, attachments = []) {
@@ -170,7 +184,6 @@ export function interactiveRequest(text, attachments = []) {
   if (!directive || /(?:без (?:форм|кнопок|интерактив)|не (?:показывай|делай|добавляй|рисуй)|\b(?:no|without) (?:interactive|buttons|forms?)|объясни|расскажи|напиши код|реализуй|протокол|документаци|настрой|файл|отправь|поищи|найди|проверь|забронируй|купи|оплати|свободн(?!\p{L}*\s+(?:текст|ответ|ввод))|наличи|регистраци|актуальн|сегодня|завтра в кино|утвержд|сайт|https?:\/\/|\b(?:api|implementation|register|docs|documentation|buy|book|pay|availability|available|reserve|today|search|live)\b)/iu.test(text)) return null;
   const seating = /схем[ауые] (?:зала|мест)|выб[а-яё]+ мест|кинотеатр|\b(?:seat(?:s|ing)?|tickets?)\b/iu.test(text);
   if (seating && !/(?:^|[^\p{L}])(?:демо(?:нстрационн\p{L}*)?|пример(?:а|ом|ы)?|воображаем\p{L}*|вымышлен\p{L}*|макет(?:а|ом)?|образец|sample|demo|mock|fictional)(?!\p{L})/iu.test(text)) return null;
-  if (!seating && !/(?:покажи|выведи|нарисуй|сделай|составь|предложи|спроси|дай выбра|создай|давай выбер|хочу выбра|помоги выбра|\b(?:create|show|give|poll|let me|ask me|make|draw|offer)\b)/iu.test(text)) return null;
-  if (!seating && !/(?:кнопк|опрос|интерактив|варианты ответа|выбор дат|выбрать дат|календар[ья] (?:с выбором|для выбора)|форм[ау] (?:для|с )|a2ui|дай выбра|\b(?:poll|questionnaire|interactive|buttons|multiple choice|picker)\b)/iu.test(text)) return null;
+  if (!seating && !asksForChoice(text)) return null;
   return { seating, directive };
 }
