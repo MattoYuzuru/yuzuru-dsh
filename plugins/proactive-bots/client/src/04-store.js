@@ -760,12 +760,16 @@
 
         if (rawLanes) {
           const nowMs = Date.now();
+          const current = nextLanes[botId];
+          const previous = current?.groupId === resolvedGroupId ? current : null;
+          const created = Date.parse(grpObj?.createdAt);
           const normalized = rawLanes.map((l, idx) => ({
             ...l,
             id: l.id || l.laneId || `lane_${idx + 1}`,
             label: l.label || l.title || l.objective || l.query || `Lane ${idx + 1}`,
             status: l.status || l.state || 'running',
-            startedAtMs: l.startedAtMs ?? (l.status === 'queued' ? null : grpObj?.startedAtMs ?? nowMs),
+            startedAtMs: l.startedAtMs ?? previous?.lanes?.find(row => row.id === (l.id || l.laneId))?.startedAtMs ??
+              (['running', 'steered'].includes(l.status || l.state) ? nowMs : null),
           }));
           const hasActive = normalized.some(l => this._isActiveLaneStatus(l.status));
           // A lane can finish one frame before the group begins synthesis.
@@ -787,7 +791,9 @@
             groupId: resolvedGroupId || `lg_${nowMs}`,
             status: grpObj?.status,
             synthesizing: grpObj?.synthesizing === true,
-            startedAtMs: grpObj?.startedAtMs ?? nowMs,
+            synthesisStartedAtMs: grpObj?.synthesisStartedAtMs,
+            targets: grpObj?.targets ?? previous?.targets,
+            startedAtMs: grpObj?.startedAtMs ?? (Number.isFinite(created) ? created : previous?.startedAtMs ?? nowMs),
             lanes: normalized,
           };
           return { activeLanesByBot: nextLanes, syncRunning: false };
@@ -806,11 +812,14 @@
           if (existing.groupId && this._completedLaneGroupIds.has(existing.groupId) && !resolvedGroupId) {
             return null;
           }
+          const previous = existing.lanes.find(l => l.id === lid);
           const updated = upsertById(existing.lanes, {
+            ...previous,
+            ...singleLane,
             id: lid,
-            label: singleLane.label || singleLane.title || lid,
-            status: singleLane.status || singleLane.state || 'running',
-            startedAtMs: singleLane.startedAtMs ?? Date.now(),
+            label: singleLane.label || singleLane.title || previous?.label || lid,
+            status: singleLane.status || singleLane.state || previous?.status || 'running',
+            startedAtMs: singleLane.startedAtMs ?? previous?.startedAtMs ?? null,
           });
           if (!updated.some(l => this._isActiveLaneStatus(l.status))) {
             const doneGroupId = existing.groupId || resolvedGroupId;
@@ -935,7 +944,7 @@
         const group = this.state.activeLanesByBot?.[botId];
         const lanes = group?.lanes;
         if (!Array.isArray(lanes)) return false;
-        return group.synthesizing || lanes.some(l => this._isActiveLaneStatus(l?.status));
+        return group.synthesizing || (group.status === 'running' && lanes.length > 0) || lanes.some(l => this._isActiveLaneStatus(l?.status));
       }
 
       // -----------------------------------------------------------------------

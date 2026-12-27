@@ -423,73 +423,95 @@
     // Main Laconic Chat Canvas (Inspired by Codex "Akira" + Native DSH Tokens)
     // -------------------------------------------------------------------------
 
+    function dotsLiveGroup(group) {
+      return Array.isArray(group?.lanes) && group.lanes.length > 0 &&
+        !['completed', 'failed', 'cancelled'].includes(group.status) &&
+        (group.status === 'running' || group.synthesizing || group.lanes.some(l => ['running', 'steered', 'queued'].includes(l.status)));
+    }
+
+    // A worker can report "running" while it is still waiting for a shared slot.
+    // Older servers only supply startedAtMs. Never charge queue time to work time.
+    function dotsLaneTiming(lane, now) {
+      const terminal = ['completed', 'cancelled', 'failed'].includes(lane.status);
+      const waiting = lane.status === 'queued' || (Number.isFinite(lane.queuedAtMs) &&
+        lane.admittedAtMs === null && !Number.isFinite(lane.queueMs));
+      const end = terminal ? lane.finishedAtMs : now;
+      const since = start => Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : null;
+      const queue = Number.isFinite(lane.queueMs) ? lane.queueMs : waiting ? since(lane.queuedAtMs) : null;
+      const work = waiting ? null : Number.isFinite(lane.elapsedMs) ? lane.elapsedMs
+        : Number.isFinite(lane.elapsedSec) ? lane.elapsedSec * 1000 : since(lane.admittedAtMs ?? lane.startedAtMs);
+      return { terminal, waiting, queue, work };
+    }
+
     function ActiveResearchLanesBar({ group, botId, store, t, onSteer }) {
       const [collapsed, setCollapsed] = useState(false);
       const [nowMs, setNowMs] = useState(() => Date.now());
-      const lanes = Array.isArray(group?.lanes) ? group.lanes : [];
-      const isTerminal = !group || ['completed', 'cancelled', 'failed'].includes(group.status);
-      const synthesizing = !isTerminal && group.synthesizing === true;
-      const hasRunning = !isTerminal && (synthesizing || lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued'));
-
+      const live = dotsLiveGroup(group);
       useEffect(() => {
-        if (!hasRunning) return;
+        if (!live) return;
         setNowMs(Date.now());
         const id = setInterval(() => setNowMs(Date.now()), 1000);
         return () => clearInterval(id);
-      }, [hasRunning]);
+      }, [live, group?.groupId]);
+      if (!live) return null;
 
-      if (isTerminal || !hasRunning) return null;
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const { lanes, targets, synthesizing } = group;
+      const count = status => lanes.filter(l => l.status === status).length;
+      const done = count('completed'), failed = count('failed'), cancelled = count('cancelled');
+      const status = [
+        synthesizing ? group.synthesisStartedAtMs === null ? tr('Waiting to combine results', 'Жду очереди на общий ответ')
+          : tr('Combining findings', 'Собираю общий ответ') : tr('Subtasks', 'Подзадачи'),
+        tr('Done ', 'Готово ') + done + '/' + lanes.length,
+        failed && tr('Failed ', 'Ошибок ') + failed,
+        cancelled && tr('Cancelled ', 'Отменено ') + cancelled,
+      ].filter(Boolean).join(' · ');
+      const duration = ms => formatDurationSec(Math.max(0, Math.floor(ms / 1000)));
+      // The visible timers show whole seconds. Don't flag 00:02 as above a 2.5 s goal.
+      const over = (ms, target) => Number.isFinite(ms) && Number.isFinite(target) && target > 0 && Math.floor(ms / 1000) * 1000 > target;
+      const goal = target => tr('Goal ', 'Цель ') + String(target / 1000).replace('.', tr('.', ',')) + tr(' s', ' с');
+      const total = nowMs - group.startedAtMs;
+      const synthesis = synthesizing && Number.isFinite(group.synthesisStartedAtMs) ? nowMs - group.synthesisStartedAtMs : null;
+      const delayed = over(total, targets?.research) ? tr('Total', 'Всего') + ' · ' + goal(targets.research)
+        : over(synthesis, targets?.synthesis) ? tr('Combining', 'Сводка') + ' ' + duration(synthesis) + ' · ' + goal(targets.synthesis) : '';
       return h('div', { className: 'dots-lanes-bar', role: 'region', 'aria-label': tpl(t('lanes.title'), { count: lanes.length }) },
-        h('div', { className: 'dots-card-head' },
-          h('button', {
-            type: 'button',
-            style: { border: 0, background: 'transparent', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12, color: 'var(--dsw-alias-label-primary)' },
-            'aria-expanded': !collapsed, onClick: () => setCollapsed(v => !v),
-          },
-            h('span', { className: 'dots-dot is-active' }),
-            h('span', { role: 'status' }, synthesizing
-              ? dotsText(t, 'Combining findings', 'Собираю общий ответ')
-              : tpl(t('lanes.title'), { count: lanes.length }) + ' · ' + lanes.filter(l => ['completed', 'failed', 'cancelled'].includes(l.status)).length + '/' + lanes.length),
-            h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 }))),
-        !collapsed
-          ? lanes.map((lane, idx) => {
-              const isTerminalLane = lane.status === 'completed' || lane.status === 'failed' || lane.status === 'cancelled';
-              const isQueuedLane = lane.status === 'queued';
-              const endMs = isTerminalLane ? Number(lane.finishedAtMs || nowMs) : nowMs;
-              const elapsed = Number.isFinite(lane.elapsedMs) ? Math.max(0, Math.floor(lane.elapsedMs / 1000)) : isQueuedLane && !lane.startedAtMs
-                ? 0
-                : Math.max(0, Number(lane.elapsedSec) || Math.floor((endMs - Number(lane.startedAtMs || endMs)) / 1000));
-              const timing = Number.isFinite(lane.queueMs)
-                ? dotsText(t, 'In queue', 'В очереди') + ' ' + formatDurationSec(Math.floor(lane.queueMs / 1000)) +
-                  ' · ' + dotsText(t, 'Working', 'В работе') + ' ' + formatDurationSec(elapsed)
-                : undefined;
-              const statusKey = lane.status === 'completed'
-                ? 'completed'
-                : (lane.status === 'steered' ? 'steered' : (lane.status === 'failed' || lane.status === 'cancelled' ? 'failed' : 'running'));
-              const tone = statusKey === 'completed' ? 'success' : (statusKey === 'failed' ? 'error' : (statusKey === 'steered' ? 'accent' : (isQueuedLane ? 'neutral' : 'warn')));
-              return h('div', { key: lane.id || idx, className: 'dots-lane-row', title: timing },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 } },
-                  h('span', { style: { fontWeight: 600, fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' } }, `${lane.index ?? idx + 1}.`),
-                  h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, lane.label || lane.title || lane.id),
-                  h(Badge, { tone }, (isQueuedLane || lane.status === 'cancelled' ? dotsActivityName(t, lane.status) : t(`lanes.${statusKey}`)) + ' · ' + formatDurationSec(elapsed))),
-                !isTerminalLane
-                  ? h('div', { className: 'dots-lane-actions' },
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-btn dots-btn-sm',
-                        style: { height: 22, padding: '0 7px', fontSize: 11 },
-                        onClick: () => onSteer?.(lane, lane.index ?? idx + 1),
-                      }, t('lanes.steer')),
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-icon-btn dots-icon-btn-xs is-danger',
-                        title: t('lanes.cancel'),
-                        'aria-label': t('lanes.cancel'),
-                        onClick: () => void store.cancelLane(botId, lane.id),
-                      }, h(SmallIcon, { kind: 'close', size: 12 })))
-                  : null);
-            })
-          : null);
+        h('button', {
+          type: 'button', className: 'dots-lanes-summary', 'aria-expanded': !collapsed,
+          onClick: () => setCollapsed(v => !v),
+        },
+          h('span', { className: 'dots-dot is-active' }),
+          h('span', { role: 'status' }, status),
+          Number.isFinite(total) && h('span', { role: 'timer', 'aria-live': 'off', title: tr('Total time', 'Общее время') }, duration(total)),
+          h(SmallIcon, { kind: collapsed ? 'chevron-right' : 'chevron', size: 12 })),
+        delayed && h('span', { className: 'dots-lane-delay' }, tr('Taking longer than planned', 'Дольше плана') + ' · ' + delayed),
+        !collapsed && h('div', { className: 'dots-lanes-list' }, ...lanes.map((lane, idx) => {
+          const { terminal, waiting, queue, work } = dotsLaneTiming(lane, nowMs);
+          const title = (lane.index ?? idx + 1) + '. ' + (lane.label || lane.title || lane.id);
+          const key = !terminal && waiting ? 'queued' : lane.status;
+          const tone = { completed: 'success', failed: 'error', steered: 'accent', running: 'warn' }[key] || 'neutral';
+          const state = key === 'steered' ? t('lanes.steered') : dotsActivityName(t, key);
+          const time = waiting && !terminal ? queue : work;
+          const target = waiting ? targets?.queue : targets?.lane;
+          const waitLabel = queue === null ? '' : tr('In queue', 'В очереди') + ' ' + duration(queue);
+          const timing = [waitLabel, work !== null && tr('Working', 'В работе') + ' ' + duration(work)].filter(Boolean).join(' · ');
+          return h('div', { key: lane.id || idx, className: 'dots-lane-row', title: timing || undefined },
+            h('div', { className: 'dots-lane-body' },
+              h('span', { className: 'dots-lane-name', title }, title),
+              h(Badge, { tone }, state + (time !== null ? ' · ' + duration(time) : '')),
+              (!waiting || terminal) && queue >= 1000 && h('span', { className: 'dots-hint' }, waitLabel),
+              over(time, target) && h('span', { className: 'dots-lane-delay' }, goal(target))),
+            !terminal && h('div', { className: 'dots-lane-actions' },
+              h('button', {
+                type: 'button', className: 'dots-btn dots-btn-sm',
+                'aria-label': t('lanes.steer') + ' · ' + title,
+                onClick: () => onSteer?.(lane, lane.index ?? idx + 1),
+              }, t('lanes.steer')),
+              h('button', {
+                type: 'button', className: 'dots-icon-btn is-danger', title: t('lanes.cancel'),
+                'aria-label': t('lanes.cancel') + ' · ' + title,
+                onClick: () => void store.cancelLane(botId, lane.id),
+              }, h(SmallIcon, { kind: 'close', size: 14 }))));
+        })));
     }
 
     function BotChatCanvas({ bot, store, snap, t }) {
@@ -589,12 +611,7 @@
       const isRunning = Boolean(snap.runningBotIds[bot.id]);
       const activity = snap.botActivityByBot[bot.id] ?? null;
       const activeLaneGroup = snap.activeLanesByBot?.[bot.id] ?? null;
-      const hasActiveLanes = Boolean(
-        activeLaneGroup
-        && !['completed', 'cancelled', 'failed'].includes(activeLaneGroup.status)
-        && Array.isArray(activeLaneGroup.lanes)
-        && (activeLaneGroup.synthesizing || activeLaneGroup.lanes.some(l => l.status === 'running' || l.status === 'steered' || l.status === 'queued')),
-      );
+      const hasActiveLanes = dotsLiveGroup(activeLaneGroup);
       const replyTarget = snap.replyTargetByBot?.[bot.id] ?? null;
       const pinnedMessageId = snap.pinnedMessageIdByBot?.[bot.id] ?? null;
 
