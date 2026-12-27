@@ -355,6 +355,14 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
 
   return {
     handle, tick, watches, projects: Boolean(projects), suspend,
+    discussion: projects && projects.discussion,
+    stop(args) {
+      const card = handle(args)
+      if (closed || fault || (args.cmd.action.startsWith('project') && projects?.failed())) {
+        throw Object.assign(new Error('storage'), { code: 'storage' })
+      }
+      return { ...card, projectEnded: args.cmd.action.startsWith('project') && !projects.active() }
+    },
     start() {
       if (!closed && !fault && !timer) {
         timer = setInterval(() => { void tick().catch(() => {}) }, 2000)

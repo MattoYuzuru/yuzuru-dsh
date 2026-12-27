@@ -23,6 +23,20 @@ function taskStop(tasks, action, choice) {
     (tasks.projects && (action === 'project_stop' || action === 'project_pause' ||
       (action === 'project' && /^(?:стоп|stop|отмена)$/iu.test(choice))))));
 }
+// Only cancellations survive a restart. No text, draft, approval, launch,
+// billing choice, continuation or general-purpose callback is reusable.
+function savedStop(tasks, key, entry, now) {
+  const { action, id, rev, preserve } = entry?.command ?? {};
+  if (!tasks || typeof key !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(key) ||
+      !Number.isSafeInteger(entry?.messageId) || entry.messageId < 1 ||
+      !Number.isSafeInteger(entry.expires) || entry.expires <= now || entry.expires > now + 900_000) return;
+  const task = action === 'task_cancel' && Number.isSafeInteger(id) && id > 0;
+  const project = tasks.projects && ['project_stop', 'project_pause'].includes(action) &&
+    typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id) && Number.isSafeInteger(rev) && rev > 0;
+  if (!task && !project) return;
+  return { messageId: entry.messageId, expires: entry.expires,
+    command: { action, id, ...(project && { rev }), ...(preserve === true && { preserve: true, once: true }) } };
+}
 const mediaRef = value => value && ({
   file_id: value.file_id, file_size: value.file_size, width: value.width, height: value.height, duration: value.duration,
 });
@@ -112,6 +126,10 @@ export class TelegramRemote {
           link_preview_options: { is_disabled: true }, protect_content: true,
         }, AbortSignal.any([signal, this.#life.signal])),
       });
+      for (const [key, value] of Object.entries(this.#record.stops || {}).slice(-64)) {
+        const restored = savedStop(this.tasks, key, value, this.now());
+        if (restored) this.#buttons.set(key, restored);
+      }
     }
   }
 
@@ -217,7 +235,14 @@ export class TelegramRemote {
           const startCarry = entry && this.ownerId && !entry.cb && typeof entry.msg.text === 'string' &&
             /^\s*\/carry(?:@(\w+))?\s+\S/i.exec(entry.msg.text);
           const lock = startCarry && (!startCarry[1] || startCarry[1].toLowerCase() === this.username.toLowerCase());
-          this.#save({ offset: cursor, lastUpdate: this.now(), ...(lock && { carry: true }) });
+          const button = entry?.cb && this.#buttons.get(entry.cb.data);
+          if (!this.#record.carry && !this.#job && button?.command.action === 'project_discuss' &&
+              button.messageId === entry.msg.message_id && button.expires > this.now()) entry.enterProject = true;
+          // A paid background stage can survive a process kill. Commit an
+          // explicit stop before acknowledging its offset, even before an
+          // answerCallbackQuery. Repeating the same stop is harmless.
+          if (entry && this.tasks?.stop) entry.stop = this.#recordStop(entry);
+          this.#save({ offset: cursor, lastUpdate: this.now(), ...((lock || entry?.enterProject) && { carry: true }) });
           if (entry) await this.#dispatch(entry);
         }
         if (this.tasks && updates.length < 25 && !signal.aborted) {
@@ -291,7 +316,25 @@ export class TelegramRemote {
     return { cb, msg, sender, seen };
   }
 
-  async #dispatch({ cb, msg, sender, seen }) {
+  #recordStop({ cb, msg }) {
+    let cmd;
+    if (cb) {
+      const control = savedStop(this.tasks, cb.data, this.#buttons.get(cb.data), this.now());
+      if (control?.messageId !== msg.message_id) return;
+      cmd = control.command;
+    } else {
+      if (typeof msg.text !== 'string' || msg.photo || msg.voice || msg.video_note) return;
+      const command = /^\/(tasks|project)(?:@(\w+))?\s+([\s\S]+)$/i.exec(msg.text.trim());
+      if (!command || (command[2] && command[2].toLowerCase() !== this.username.toLowerCase())) return;
+      cmd = { action: command[1].toLowerCase(), choice: command[3].trim() };
+      if (!taskStop(this.tasks, cmd.action, cmd.choice)) return;
+    }
+    const result = this.tasks.stop({ cmd, view: emptyView, button: this.#button.bind(this) });
+    if (result.projectEnded) this.#carry.endProject();
+    return result;
+  }
+
+  async #dispatch({ cb, msg, sender, seen, stop, enterProject }) {
     if (!this.ownerId) {
       if (!cb && typeof msg.text === 'string') this.onPair?.({ ownerId: String(sender.id), text: msg.text });
       return;
@@ -306,7 +349,7 @@ export class TelegramRemote {
       }).catch(() => {});
       if (!fresh) return;
       if (!entry.command.preserve || entry.command.once) this.#buttons.delete(cb.data);
-      return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id);
+      return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id, stop, enterProject);
     }
     const text = this.scrub(msg.text ?? msg.caption).trim();
     const direct = typeof msg.text === 'string' && !msg.photo && !msg.voice && !msg.video_note;
@@ -317,7 +360,7 @@ export class TelegramRemote {
     if (command?.[2] && command[2].toLowerCase() !== this.username.toLowerCase()) return;
     const action = command?.[1]?.toLowerCase();
     const argument = command?.[3]?.trim();
-    if (action === 'carry' || taskStop(this.tasks, action, argument)) return this.#command({ action, choice: argument });
+    if (action === 'carry' || taskStop(this.tasks, action, argument)) return this.#command({ action, choice: argument }, undefined, stop);
     if (action === 'stop') {
       if (!argument) return this.#command({ action: 'cancel' });
       return this.#deliver(['/stop без номера останавливает ответ и очищает очередь.',
@@ -407,9 +450,9 @@ export class TelegramRemote {
     catch { outer.throwIfAborted(); return emptyView; }
   }
 
-  async #command(cmd, messageId) {
+  async #command(cmd, messageId, stop, enterProject) {
     const { action, choice } = cmd;
-    if (action === 'carry' || action.startsWith('carry_') ||
+    if (action === 'carry' || action.startsWith('carry_') || action === 'project_discuss' ||
       (this.#record.carry && !['cancel', 'disconnect', 'unlink'].includes(action) && !taskStop(this.tasks, action, choice))) {
       if (this.#job && !this.#job.carry) {
         return this.#show({ action: 'status', notice: problem('busy') + (this.#record.carry
@@ -419,6 +462,15 @@ export class TelegramRemote {
       let card;
       try {
         const view = await this.#view(undefined, signal);
+        if (action === 'project_discuss') {
+          if (this.#record.carry && !enterProject) {
+            return this.#deliver('Сначала завершите текущий перенос через /carry стоп. Затем откройте /project.', []);
+          }
+          const part = this.tasks?.discussion?.(cmd, view, this.scrub);
+          if (!part?.text) return this.#deliver(html(part?.error || problem('unavailable')) +
+            '\n\nТекст не передан. Сначала выйдите через /carry стоп.', []);
+          cmd = { action: 'carry', choice: part.text, projectUntil: part.until };
+        }
         card = await cancellable(signal, () => this.#carry.handle(cmd, view, signal));
       } catch (error) {
         if (error?.code === 'storage') throw error;
@@ -434,9 +486,9 @@ export class TelegramRemote {
       return this.#deliver(card.text, card.rows, messageId);
     }
     if (this.tasks && (['tasks', 'remind', 'watch', 'project'].includes(action) || action.startsWith('task_') || action.startsWith('project_'))) {
-      const view = await this.#view();
+      const view = stop ? emptyView : await this.#view();
       this.#life.signal.throwIfAborted();
-      const card = this.tasks.handle({ cmd, view, button: this.#button.bind(this) });
+      const card = stop || this.tasks.handle({ cmd, view, button: this.#button.bind(this) });
       if (this.#record.carry) {
         const rows = card.rows.map(row => row.filter(b => taskStop(this.tasks, b.command.action, b.command.choice)))
           .filter(row => row.length);
@@ -595,6 +647,11 @@ export class TelegramRemote {
       this.#buttons.set(id, { command, messageId: target, expires: this.now() + 15 * 60_000 });
     }
     while (this.#buttons.size > 200) this.#buttons.delete(this.#buttons.keys().next().value);
+    if (this.tasks && !this.#record.revoked && !this.#life.signal.aborted) {
+      const stops = Object.fromEntries([...this.#buttons].map(([key, entry]) => [key, savedStop(this.tasks, key, entry, this.now())])
+        .filter(([, entry]) => entry).slice(-64));
+      if (JSON.stringify(this.#record.stops || {}) !== JSON.stringify(stops)) this.#save({ stops });
+    }
     return target;
   }
 

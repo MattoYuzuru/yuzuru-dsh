@@ -2,7 +2,7 @@
 // by an encrypted write. Unknown results require a fresh owner decision.
 import { randomUUID } from 'node:crypto'
 import { beforeAbort } from './http-utils.js'
-import { intro, preview, progress, summary, unavailable } from './project-cards.js'
+import { discussionText, intro, preview, progress, summary, unavailable } from './project-cards.js'
 import { parseAssignment, messagesFor, quote, orderFor, preparePart, readFee, maxCalls } from './project-plan.js'
 
 const day = 86_400_000
@@ -10,6 +10,7 @@ const windowMs = 10 * 60_000
 const invalid = 'Проверьте выбранную модель и бюджет. Нужен персональный API DeepSeek Flash или Pro.'
 const expired = 'Карточка устарела. Используйте текущие кнопки.'
 const failed = 'Не удалось прочитать или сохранить проект. Работа остановлена. Проверьте хранилище Dots Cloud.'
+const elapsed = 'Срок проекта истёк. Материалы удалены. Сообщения, которые успели прийти, остались в Telegram.'
 const remaining = p => orderFor(p).filter(step => step !== 'source' && !p.parts[step]).length
 const hasRoom = p => p.calls + remaining(p) <= maxCalls
 
@@ -46,7 +47,13 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     const now = nowFn()
     if (draft && (draft.expires <= now || draft.created > now)) draft = null
     const p = data.active
-    if (p && (p.until <= now || p.created > now + 5000)) finish()
+    if (p && (p.until <= now || p.created > now + 5000)) {
+      data.expired = true
+      finish()
+    } else if (p?.status === 'notice' && p.window <= now) {
+      Object.assign(p, { status: 'uncertain', deliveryDeferred: true })
+      save()
+    }
   }
   try {
     data = storage.read() ?? { active: null, starts: [] }
@@ -77,7 +84,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   function show(note, extra) {
     if (closed || fault) return intro(button, false, failed)
     if (data.active && !allowed(data.active)) return unavailable(data.active, button)
-    return data.active ? progress(data.active, button, { note, ...extra }) : intro(button, canRead(), note)
+    return data.active ? progress(data.active, button, { note, ...extra }) : intro(button, canRead(), note || (data.expired ? elapsed : ''))
   }
   function nextCost(p) { return p.step === 'source' ? readFee : p.quote.perCall }
 
@@ -142,6 +149,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       data.starts = data.starts.filter(time => time > now - day)
       if (data.starts.length >= 3) return show('Уже запущено три проекта за 24 часа. Повторите позже.')
       data.starts.push(now)
+      delete data.expired
       data.active = Object.assign(next, {
         step: orderFor(next)[0], created: now, until: now + day, checkpoint: cmd.checkpoint === true,
       })
@@ -169,6 +177,7 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     }
     if (action === 'project_reveal' && p.status === 'uncertain') {
       p.status = p.target
+      delete p.deliveryDeferred
       p.rev++
       save()
       return show()
@@ -307,9 +316,23 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
   const suspend = () => job?.controller.abort()
   return {
     handle, tick, suspend,
+    failed: () => closed || fault,
+    active: () => Boolean(data?.active),
+    discussion(cmd, view, scrub) {
+      clean()
+      const p = data?.active
+      if (!p || p.id !== cmd.id || p.rev !== cmd.rev || p.status !== 'result' || !allowed(p)) {
+        return { error: 'Срок или доступ изменились. Откройте /project заново.' }
+      }
+      if (!selected(view, p)) return { error: 'Сначала верните исходного собеседника и модель проекта через /bots и /model.' }
+      const text = discussionText(p, cmd.page, scrub)
+      if (!text) return { error: 'Не удалось перенести итог. Проверьте размер, ссылки, контакты и закрытые данные.' }
+      return { text, until: p.until }
+    },
     summary() {
       clean()
       if (closed || fault) return failed
+      if (!data.active && data.expired) return 'Срок истёк · материалы удалены'
       return data.active && !allowed(data.active) ? 'На паузе' : summary(data.active)
     },
     close(revoke) {

@@ -54,10 +54,11 @@ export function carryFailure(code) {
 
 // Each destination owns only its RAM copy. An expired or deleted conversation
 // cannot be restored by a delayed model response. No sessions in snapshots.
-export function temporaryThread({ adapter, scrub, now = Date.now, route, context, selection }) {
-  const id = randomUUID(), deadline = now() + carryTime;
+export function temporaryThread({ adapter, scrub, now = Date.now, route, context, selection, until = Infinity }) {
+  const id = randomUUID(), deadline = Math.min(now() + carryTime, until);
+  if (!Number.isFinite(deadline) || deadline <= now()) throw carryFailure('expired');
   const controller = new AbortController();
-  const timer = setTimeout(clear, carryTime);
+  const timer = setTimeout(clear, Math.max(1, deadline - now()));
   timer.unref?.();
   let turns = [], version = 0, pending;
   function clear() {

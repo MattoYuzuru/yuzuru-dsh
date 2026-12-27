@@ -1,0 +1,295 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const owner = { id: 91505019, is_bot: false }
+const me = { id: 91006009, is_bot: true, username: 'test_restart_dot' }
+const day = 86_400_000
+const timeout = { timeout: 36_000, skip: process.platform === 'win32' }
+const result = 'Итого 8 690, остаток 310.'
+const goal = 'Пересчитай наборы с доставкой и резервом для группы «Сфера».'
+
+async function waitFor(predicate, message) {
+  for (let i = 0; i < 400; i++) {
+    const value = await predicate()
+    if (value) return value
+    await sleep(12)
+  }
+  assert.fail('Deadline waiting for ' + message)
+}
+
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'dots-restart-'))
+  const token = me.id + ':' + randomUUID(), key = randomUUID()
+  const records = [], requests = [], updates = [], pending = new Map(), peer = {}
+  let sequence = 0, message = 2000, menu = [], rpc = 0, child
+  let now = Date.UTC(2026, 11, 26, 10)
+  const server = createServer(async (req, res) => {
+    const reply = result => res.setHeader('content-type', 'application/json').end(JSON.stringify({ ok: true, result }))
+    let data = ''
+    for await (const chunk of req) data += chunk
+    const body = JSON.parse(data)
+    if (req.url === '/model') {
+      requests.push(body)
+      if (peer.blockModel) return
+      const input = JSON.parse(body.messages.at(-1).content)
+      const content = input.owner_question ? 'Ответ без сохранения.' :
+        input.review ? result : input.draft ? 'Проверка итоговой суммы.' : 'Материалы черновика.'
+      return res.setHeader('content-type', 'application/json').end(JSON.stringify({
+        choices: [{ message: { content }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 120, completion_tokens: 15 },
+      }))
+    }
+    switch (req.url) {
+      case '/getMe': return reply(me)
+      case '/getWebhookInfo': return reply({ url: '' })
+      case '/getMyCommands': return reply(menu)
+      case '/setMyCommands': menu = body.commands; return reply(true)
+      case '/getUpdates': return reply(updates.filter(u => u.update_id >= body.offset).slice(0, 25))
+      case '/sendChatAction': return reply(true)
+      case '/answerCallbackQuery':
+        if (peer.holdButton) { peer.stalled = 'button'; return }
+        return reply(true)
+      case '/sendMessage':
+      case '/editMessageText': {
+        const card = { ...body, message_id: body.message_id ?? ++message }
+        records.push(card)
+        if (peer.holdResult && card.text.includes(result)) { peer.stalled = 'result'; return }
+        return reply(card)
+      }
+      default: res.writeHead(400).end()
+    }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  function call(op, options) {
+    const id = ++rpc
+    const work = Promise.withResolvers()
+    pending.set(id, work)
+    child.send({ op, id, now, ...options })
+    return work.promise
+  }
+  async function launch(delay = 0) {
+    now += delay
+    child = fork(new URL('./fixtures/telegram-process.mjs', import.meta.url), [], {
+      execArgv: [], env: { HOME: dir, TMPDIR: dir }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    })
+    child.on('message', data => {
+      const job = pending.get(data.id)
+      pending.delete(data.id)
+      if (data.failed) job?.reject(new Error('worker request failed'))
+      else job?.resolve(data)
+    })
+    child.on('exit', () => {
+      for (const work of pending.values()) work.resolve(null)
+      pending.clear()
+    })
+    const ready = await call('start', { dbPath: join(dir, 'cloud.sqlite'), token, key, port: server.address().port, ownerId: owner.id })
+    assert.ok(ready, 'cloud child online')
+    return ready
+  }
+  async function kill(signal = 'SIGKILL') {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return
+    const exited = once(child, 'exit')
+    child.kill(signal)
+    const [exit, killed] = await exited
+    child = null
+    if (signal === 'SIGTERM') assert.equal(exit, 0)
+    else assert.equal(killed, signal)
+  }
+  t.after(async () => {
+    await kill()
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  })
+  const send = text => ({ update_id: ++sequence, message: { message_id: sequence, chat: { id: owner.id, type: 'private' },
+    from: owner, text, date: Math.floor(now / 1000) } })
+  const click = (card, label) => {
+    const button = card.reply_markup.inline_keyboard.flat().find(b => b.text === label)
+    assert.ok(button, 'button ' + label)
+    return { update_id: ++sequence, callback_query: {
+      id: String(sequence), data: button.callback_data, from: owner,
+      message: { message_id: card.message_id, from: me, chat: { type: 'private', id: owner.id } },
+    } }
+  }
+  const push = value => updates.push(typeof value === 'string' ? send(value) : value)
+  function next(action, expected) {
+    const before = records.length
+    push(action)
+    return waitFor(() => records.slice(before).find(card => expected.test(card.text)), expected.source)
+  }
+  async function begin() {
+    const draft = await next('/project ' + goal, /План проекта/)
+    const armed = await next(click(draft, 'Запустить до приёмки'), /План принят/)
+    await next('/tasks', /В работе/)
+    return armed
+  }
+  const advance = (delta = 5000) => { now += delta; return call('advance') }
+  await launch()
+  return { launch, kill, next, click, push, advance, begin, records, requests, peer, state: () => call('state') }
+}
+
+test('SIGKILL during model work, restart with the same SQLite WAL, delayed result, explicit owner-only discussion and TTL', timeout, async t => {
+  const f = await fixture(t)
+  await f.begin()
+  f.peer.blockModel = true
+  const unfinished = f.advance()
+  await waitFor(() => f.requests.length === 1, 'provider dispatch')
+  await f.kill()
+  assert.equal(await unfinished, null)
+  f.peer.blockModel = false
+  const restored = await f.launch()
+  assert.ok(restored.spent > 0)
+  await f.advance()
+  assert.equal(f.requests.length, 1)
+  const paused = await f.next('/project', /Нужен ручной повтор/)
+  await f.next(f.click(paused, 'Повторить этап'), /План принят/)
+  await f.advance()
+  assert.equal(f.requests.length, 2)
+  await f.kill()
+  await f.launch()
+  await f.advance()
+  await f.advance()
+  assert.equal(f.requests.length, 4)
+  await f.kill()
+  await f.launch(12 * 60_000)
+  await f.advance()
+  assert.ok(!f.records.some(m => m.text.includes(result)))
+  const waiting = await f.next('/project', /Результат сохранён/)
+  const ready = await f.next(f.click(waiting, 'Показать без повторной оплаты'), /Жду приёмки/)
+  const preview = await f.next(f.click(ready, 'Обсудить итог'), /Продолжить здесь/)
+  assert.match(preview.text, /отдельно от проекта/)
+  assert.ok(preview.text.includes(result))
+  assert.doesNotMatch(preview.text, /Сфера|черновика|Проверка итоговой/)
+  await f.next(f.click(preview, 'Продолжить здесь'), /Следующие сообщения/)
+  assert.equal(f.requests.length, 4)
+  await f.next('Какой остаток?', /Ответ без сохранения/)
+  await waitFor(async () => !(await f.state()).running, 'first reply')
+  await f.next('А если удвоить?', /Ответ без сохранения/)
+  const body = JSON.parse(f.requests[5].messages.at(-1).content)
+  assert.equal(body.excerpt, result)
+  assert.deepEqual(body.prior_turns.map(row => row.text), ['Какой остаток?', 'Ответ без сохранения.'])
+  assert.equal(f.requests[4].tools, undefined)
+  assert.doesNotMatch(JSON.stringify(f.requests.slice(4)), /Сфера|Проверка итоговой|Материалы черновика/)
+  assert.equal((await f.state()).rows, 0)
+  const home = await f.next('/carry', /Временный диалог/)
+  const pick = await f.next(f.click(home, 'Перенести на компьютер'), /Выбрано 0/)
+  const label = pick.reply_markup.inline_keyboard.flat().find(b => b.text.includes('Контекст')).text
+  const selected = await f.next(f.click(pick, label), /Выбрано 1/)
+  const output = await f.next(f.click(selected, 'Готово для копирования'), /<pre>/)
+  assert.equal(output.text, '<pre>/carry\n' + result + '</pre>')
+  await f.kill()
+  await f.launch(day + 1000)
+  await f.next('Ещё вопрос', /Временный диалог закрыт/)
+  await f.next('/carry стоп', /удалён из Dots/)
+  const expired = await f.next('/project', /Срок проекта истёк/)
+  assert.doesNotMatch(expired.text, /Сфера|остаток/)
+  assert.equal(f.requests.length, 6)
+  assert.equal((await f.state()).rows, 0)
+})
+
+test('Process killed after Telegram received the result cannot repeat it, including after graceful SIGTERM', timeout, async t => {
+  const f = await fixture(t)
+  await f.begin()
+  for (let i = 0; i < 3; i++) await f.advance()
+  f.peer.holdResult = true
+  const delivering = f.advance()
+  await waitFor(() => f.peer.stalled === 'result', 'Telegram receipt')
+  await f.kill()
+  await delivering
+  f.peer.holdResult = false
+  f.push(f.click(f.records.find(m => m.text.includes(result)), 'Принять и завершить'))
+  await f.launch()
+  await f.advance()
+  await f.kill('SIGTERM')
+  await f.launch()
+  await f.advance()
+  assert.equal(f.records.filter(m => m.text.includes(result)).length, 1)
+  const pending = await f.next('/project', /Доставка не подтверждена/)
+  const shown = await f.next(f.click(pending, 'Показать без повторной оплаты'), /Жду приёмки/)
+  await f.next(f.click(shown, 'Принять и завершить'), /Проект принят/)
+  await f.kill('SIGTERM')
+  await f.launch()
+  const idle = await f.next('/project', /Пришлите задачу/)
+  assert.ok(!idle.text.includes(result))
+  assert.equal(f.requests.length, 3)
+})
+
+test('Restored private stop is durable even when killed before Telegram callback acknowledgement, while start buttons expire', timeout, async t => {
+  const f = await fixture(t)
+  const armed = await f.begin()
+  await f.kill()
+  f.peer.holdButton = true
+  f.push(f.click(armed, 'Остановить'))
+  await f.launch(5000)
+  await waitFor(() => f.peer.stalled === 'button', 'stop acknowledgement')
+  await f.kill()
+  f.peer.holdButton = false
+  await f.launch()
+  await f.advance()
+  await f.advance()
+  const idle = await f.next('/project', /Пришлите задачу/)
+  assert.doesNotMatch(idle.text, /Сфера/)
+  assert.equal(f.requests.length, 0)
+})
+
+test('The project deadline shortens a transferred conversation, with no silent return to memory or history', timeout, async t => {
+  const f = await fixture(t)
+  await f.begin()
+  for (let i = 0; i < 4; i++) await f.advance()
+  await f.kill('SIGTERM')
+  await f.launch(day - 35_000)
+  const ready = await f.next('/project', /Жду приёмки/)
+  const preview = await f.next(f.click(ready, 'Обсудить итог'), /Продолжить здесь/)
+  await f.next(f.click(preview, 'Продолжить здесь'), /Следующие сообщения/)
+  await f.advance(16_000)
+  await f.next('Итог?', /Временный диалог закрыт/)
+  assert.equal(f.requests.length, 3)
+  assert.equal((await f.state()).rows, 0)
+  await f.next('/carry стоп', /удалён из Dots/)
+  await f.next('/project', /Срок проекта истёк/)
+})
+
+test('A process killed while acknowledging the discussion button cannot send the next question to normal chat', timeout, async t => {
+  const f = await fixture(t)
+  await f.begin()
+  for (let i = 0; i < 4; i++) await f.advance()
+  const ready = await f.next('/project', /Жду приёмки/)
+  f.peer.holdButton = true
+  f.push(f.click(ready, 'Обсудить итог'))
+  await waitFor(() => f.peer.stalled === 'button', 'discussion callback')
+  await f.kill()
+  f.peer.holdButton = false
+  await f.launch()
+  await f.next('Итог?', /Временный диалог закрыт/)
+  assert.equal(f.requests.length, 3)
+  assert.equal((await f.state()).rows, 0)
+  await f.next('/carry стоп', /удалён из Dots/)
+  await f.next('/project', /Жду приёмки/)
+})
+
+test('Only stops survive. Cold start cannot approve an old project but honors a pending pause', timeout, async t => {
+  const f = await fixture(t)
+  const draft = await f.next('/project ' + goal, /План проекта/)
+  await f.kill()
+  f.push(f.click(draft, 'Запустить до приёмки'))
+  await f.launch()
+  await f.advance()
+  const idle = await f.next('/project', /Пришлите задачу/)
+  assert.doesNotMatch(idle.text, /Сфера/)
+  assert.equal(f.requests.length, 0)
+  const armed = await f.begin()
+  await f.kill()
+  f.push(f.click(armed, 'Пауза'))
+  await f.launch(5500)
+  await f.advance()
+  await f.next('/project', /На паузе/)
+  assert.equal(f.requests.length, 0)
+})

@@ -13,7 +13,7 @@ function excerptLabel(value) {
 // or callback commands. The single non-sensitive flag prevents an accidental
 // fallback to regular chat after restarting, loss of a draft or expiry.
 export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, button }) {
-  let thread, accepted = false, picker;
+  let thread, accepted = false, picker, fromProject = false;
   const go = (text, action, attrs = {}, style) => button(text, { action: 'carry_' + action, ...attrs }, style);
   const own = (text, action, style) => go(text, action, { id: thread?.id }, style);
   const live = () => {
@@ -24,6 +24,7 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
     thread?.clear();
     thread = picker = undefined;
     accepted = false;
+    fromProject = false;
   }
   function card(note) {
     const active = live();
@@ -49,7 +50,9 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
         '', '<blockquote expandable>' + html(thread.rows()[0].text) + '</blockquote>', '',
         active ? 'Пришлите вопрос текстом. Следующие сообщения продолжат этот диалог.'
           : 'Проверьте текст. Модель получит его только с первым вопросом после подтверждения.',
-        '', 'До 20 минут · без инструментов и памяти Dots. Сообщения останутся в Telegram.',
+        ...(fromProject ? ['', 'Только показанная часть итога. Вопросы расходуют дневной бюджет отдельно от проекта.',
+          'До 20 минут или до истечения срока проекта. Для приёмки вернитесь через /carry стоп и /project.'] : ['', 'До 20 минут.']),
+        'Без инструментов и памяти Dots. Сообщения останутся в Telegram.',
         'Остановить ответ — /stop. Выйти и выбрать другую модель — /carry стоп.');
       if (active) rows.push([own('Перенести на компьютер', 'pick')]);
       else rows.push([own('Продолжить здесь', 'accept', 'success')]);
@@ -111,7 +114,7 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
   }
   async function handle(cmd, view, signal) {
     live();
-    if (cmd.action === 'carry_end' || (cmd.action === 'carry' && /^(?:стоп|stop|конец|удалить)$/iu.test(cmd.choice))) {
+    if (cmd.action === 'carry_end' || (cmd.action === 'carry' && !cmd.projectUntil && /^(?:стоп|stop|конец|удалить)$/iu.test(cmd.choice))) {
       if (cmd.action === 'carry_end' && thread?.id !== cmd.id) return card('Кнопка устарела.');
       clear();
       lock(false);
@@ -130,7 +133,8 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
       catch { return card('Выберите текстовую модель через /model. Внешние агенты здесь недоступны.'); }
       signal.throwIfAborted();
       picker = null;
-      thread = temporaryThread({ adapter, scrub, now, route, context, selection });
+      thread = temporaryThread({ adapter, scrub, now, route, context, selection, until: cmd.projectUntil });
+      fromProject = Boolean(cmd.projectUntil);
       return card();
     }
     if (cmd.action === 'carry_accept' && thread && thread.id === cmd.id && !accepted) {
@@ -146,5 +150,5 @@ export function telegramCarry({ adapter, scrub, now, channelId, locked, lock, bu
     if (!live()) throw carryFailure('expired');
     return thread.ask(text, signal);
   }
-  return { live, clear, handle, ask, card };
+  return { live, clear, handle, ask, card, endProject() { if (fromProject) clear(); } };
 }

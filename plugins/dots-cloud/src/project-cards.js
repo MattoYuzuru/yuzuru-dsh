@@ -1,4 +1,5 @@
 import { html, clip } from './remote-shared/panels.js'
+import { carryText } from './remote-shared/carry.js'
 import { wallLabel } from './reminder-time.js'
 import { stages, orderFor, maxCalls, readFee } from './project-plan.js'
 
@@ -92,6 +93,15 @@ function pages(value) {
   return out
 }
 
+// Do not split credentials or URLs across a page boundary. Only the exact
+// visible final page qualifies, never the assignment, sources or other steps.
+export function discussionText(p, page, scrub) {
+  if (p.status !== 'result' || !Number.isSafeInteger(page) || page < 0) return ''
+  const body = p.parts.revise || p.parts.final
+  if (!carryText(body, scrub, 12_000)) return ''
+  return carryText(pages(body)[page], scrub)
+}
+
 export function progress(p, button, { note, part, page = 0, publishing = false } = {}) {
   const ready = p.status === 'result' || p.status === 'question'
   const result = p.parts.revise ? 'revise' : 'final'
@@ -118,9 +128,20 @@ export function progress(p, button, { note, part, page = 0, publishing = false }
       ...(page + 1 < chunks.length ? [open('Дальше ›', 'part', { part: focus, page: page + 1 })] : []),
     ])
     if (focus === 'source') lines.push('', html(p.url))
+    if (keep) {
+      if (chunks.length > 1) lines.push('', 'Откройте нужные страницы до окончания срока. Автоматически приходит только первая.')
+      if (discussionText(p, page)) {
+        rows.push([open(chunks.length > 1 ? 'Обсудить страницу ' + (page + 1) : 'Обсудить итог', 'discuss', { page })])
+        lines.push('', 'Временное обсуждение требует подтверждения. Вопросы оплачиваются отдельно в пределах дневного лимита.')
+      } else {
+        lines.push('', 'Обсуждение недоступно. Для переноса нужен обычный текст без ссылок, контактов и закрытых данных.')
+      }
+    }
   } else {
     lines.push(...steps(p))
-    if (p.status === 'uncertain') lines.push('', 'Сообщение уже могло прийти. Откройте сохранённый результат без нового запроса к модели.')
+    if (p.status === 'uncertain') lines.push('', p.deliveryDeferred
+      ? 'Результат сохранён. После долгой паузы я не отправляю его автоматически. Откройте без нового запроса к модели.'
+      : 'Сообщение уже могло прийти. Откройте сохранённый результат без нового запроса к модели.')
     if (p.reason) lines.push('', reason[p.reason])
   }
   if (p.status === 'question') {
