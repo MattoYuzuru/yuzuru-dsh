@@ -94,11 +94,11 @@ export function observeDreamTurn(store, bot, record, userText) {
     db.prepare(`INSERT INTO dream_inputs(bot_id,record_id,fingerprint,signals,counters,local_only)
       VALUES(?,?,?,?,?,?)`).run(bot.id, record.id, keyedFingerprint(plan.salt, key, 'dots-dream-v1'),
         JSON.stringify(signals), JSON.stringify(counters), Number(local));
-    db.prepare('INSERT INTO dream_observations(record_id,mode,created_at,expires_at) VALUES(?,?,?,?)')
-      .run(record.id, plan.mode, record.createdAt, record.expiresAt);
+    db.prepare('INSERT INTO dream_observations(record_id,mode,created_at,expires_at,bot_id) VALUES(?,?,?,?,?)')
+      .run(record.id, plan.mode, record.createdAt, record.expiresAt, bot.id);
     for (const code of counters) {
       db.prepare(`UPDATE dream_reviews SET status='corrected'
-        WHERE bot_id=? AND rule=? AND status='applied'`).run(bot.id, code);
+        WHERE bot_id=? AND rule=? AND status='applied' AND expires_at>?`).run(bot.id, code, record.createdAt);
     }
   });
 }
@@ -106,12 +106,19 @@ export function observeDreamTurn(store, bot, record, userText) {
 // Bounded cohort. One request replayed on another day is still one example.
 // Fresh contradictory observations reset support rather than averaging it away.
 export function dreamCohort(store, botId, now) {
-  const rows = store.db.prepare(`SELECT i.*, o.created_at, o.expires_at, o.mode
-    FROM dream_inputs i JOIN dream_observations o USING(record_id)
-    JOIN dream_modes d ON d.bot_id=i.bot_id AND d.mode=o.mode
-    WHERE i.bot_id=? AND o.created_at>? AND o.created_at<=? AND o.expires_at>?
-    ORDER BY i.ordinal DESC LIMIT 500`).all(botId, new Date(+now - 30 * DAY).toISOString(),
-      now.toISOString(), now.toISOString());
+  // Any 500 eligible rows give a safe lower bound on the 500 newest
+  // ordinals. Probe by date, then keep ingestion order even on clock rollback.
+  const rows = store.db.prepare(`WITH recent AS (
+      SELECT i.ordinal FROM dream_observations o CROSS JOIN dream_inputs i USING(bot_id,record_id)
+      WHERE o.bot_id=$bot AND o.mode=(SELECT mode FROM dream_modes WHERE bot_id=$bot)
+        AND o.created_at>$since AND o.created_at<=$now AND o.expires_at>$now
+      ORDER BY o.created_at DESC, o.rowid DESC LIMIT 500
+    ) SELECT i.*, o.created_at, o.expires_at, o.mode
+    FROM dream_inputs i CROSS JOIN dream_observations o USING(bot_id,record_id)
+    WHERE i.bot_id=$bot AND i.ordinal>=(SELECT min(ordinal) FROM recent)
+      AND o.mode=(SELECT mode FROM dream_modes WHERE bot_id=$bot)
+      AND o.created_at>$since AND o.created_at<=$now AND o.expires_at>$now
+    ORDER BY i.ordinal DESC LIMIT 500`).all({ bot: botId, since: new Date(+now - 30 * DAY).toISOString(), now: now.toISOString() });
   const blocked = new Set(), groups = new Map(), seen = new Set();
   let duplicates = 0;
   for (const row of rows) {
@@ -123,7 +130,11 @@ export function dreamCohort(store, botId, now) {
         || (row.mode === 'format' && !FORMAT_RULES.has(code))) continue;
       if (!groups.has(code)) groups.set(code, new Map());
       const group = groups.get(code);
-      if (group.size < 32 && !group.has(row.fingerprint)) group.set(row.fingerprint, row);
+      // Link the newest instance, but only the first occurrence of a distinct
+      // signal in this window can reopen a rejection. Counters reset each rule.
+      const previous = group.get(row.fingerprint);
+      if (previous) previous.firstOrdinal = row.ordinal;
+      else if (group.size < 32) group.set(row.fingerprint, { ...row, firstOrdinal: row.ordinal });
     }
   }
   const candidates = [];
@@ -131,16 +142,19 @@ export function dreamCohort(store, botId, now) {
     const support = [...group.values()];
     const days = new Set(support.map(r => r.created_at.slice(0, 10))).size;
     if (group.size < 3 || days < 2) continue;
-    const last = support[0].ordinal;
-    const prior = store.db.prepare(`SELECT 1 FROM dream_reviews WHERE bot_id=? AND rule=?
-      AND (status='undone' OR (((status='applied' AND expires_at>?) OR (status='rejected' AND last_input>=?))
-        AND EXISTS (SELECT 1 FROM dream_links l JOIN dream_observations o USING(record_id)
-          WHERE l.review_id=dream_reviews.id AND o.mode=?)))`)
-      .get(botId, code, now.toISOString(), last, support[0].mode);
+    const newestDistinct = Math.max(...support.map(r => r.firstOrdinal));
+    const prior = store.db.prepare(`SELECT 1 FROM dream_reviews WHERE bot_id=$bot AND rule=$rule AND status='undone'
+      UNION ALL SELECT 1 FROM (
+        SELECT id FROM dream_reviews WHERE bot_id=$bot AND rule=$rule AND status='applied' AND expires_at>$now
+        UNION ALL
+        SELECT id FROM dream_reviews WHERE bot_id=$bot AND rule=$rule AND status='rejected' AND last_input>=$newestDistinct
+      ) r WHERE EXISTS (SELECT 1 FROM dream_links l JOIN dream_observations o USING(record_id)
+        WHERE l.review_id=r.id AND o.mode=$mode)`)
+      .get({ bot: botId, rule: code, now: now.toISOString(), newestDistinct, mode: support[0].mode });
     if (prior) continue;
     const spec = DREAM_RULES[code];
     candidates.push({
-      code, last, local: support.some(r => r.local_only),
+      code, last: support[0].ordinal, local: support.some(r => r.local_only),
       ids: support.map(r => r.record_id),
       expiresAt: new Date(Math.min(...support.flatMap(r =>
         [Date.parse(r.expires_at), Date.parse(r.created_at) + 30 * DAY]))).toISOString(),
@@ -162,6 +176,8 @@ export function dreamHints(store, bot, route, query, now) {
   const rows = db.prepare(`SELECT r.id,r.rule,d.mode FROM dream_reviews r JOIN dream_schedules s ON s.bot_id=r.bot_id
     JOIN dream_modes d ON d.bot_id=s.bot_id
     WHERE s.enabled=1 AND r.bot_id=? AND r.status='applied' AND r.reviewed_at<=? AND r.expires_at>?
+    AND NOT EXISTS (SELECT 1 FROM dream_reviews veto
+      WHERE veto.bot_id=r.bot_id AND veto.rule=r.rule AND veto.status='undone')
     AND EXISTS (SELECT 1 FROM dream_links l JOIN dream_observations o USING(record_id)
       WHERE l.review_id=r.id AND o.mode=d.mode)
     AND ((s.local_only=0 AND r.local_only=0) OR ?=1) ORDER BY r.reviewed_at DESC, r.id`).all(bot.id, now.toISOString(), now.toISOString(), Number(local));

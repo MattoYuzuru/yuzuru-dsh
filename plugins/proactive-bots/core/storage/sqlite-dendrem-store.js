@@ -414,7 +414,8 @@ export class SqliteDendremStore {
         -- never queries the underlying private episode, even for metadata.
         CREATE TABLE IF NOT EXISTS dream_observations (
           record_id TEXT PRIMARY KEY REFERENCES dream_inputs(record_id) ON DELETE CASCADE,
-          mode TEXT NOT NULL CHECK(mode IN ('full','format')), created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+          mode TEXT NOT NULL CHECK(mode IN ('full','format')), created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+          bot_id TEXT
         );
         CREATE TABLE IF NOT EXISTS dream_reviews (
           id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, rule TEXT, status TEXT NOT NULL,
@@ -422,6 +423,9 @@ export class SqliteDendremStore {
           last_input INTEGER NOT NULL, local_only INTEGER NOT NULL, undone_at TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_dream_reviews ON dream_reviews(bot_id, status, rule);
+        CREATE INDEX IF NOT EXISTS idx_dream_history ON dream_reviews(bot_id);
+        CREATE INDEX IF NOT EXISTS idx_dream_applied ON dream_reviews(bot_id, expires_at) WHERE status='applied';
+        CREATE INDEX IF NOT EXISTS idx_dream_rejected ON dream_reviews(bot_id, rule, last_input) WHERE status='rejected';
         CREATE TABLE IF NOT EXISTS dream_links (
           review_id TEXT NOT NULL REFERENCES dream_reviews(id) ON DELETE CASCADE,
           record_id TEXT NOT NULL REFERENCES dream_inputs(record_id) ON DELETE CASCADE,
@@ -448,6 +452,22 @@ export class SqliteDendremStore {
         CREATE INDEX IF NOT EXISTS idx_mem_evidence_bot ON memory_evidence(bot_id,run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_run ON bot_memory_records(bot_id,source_run_id);
         CREATE INDEX IF NOT EXISTS idx_botmem_date ON bot_memory_records(bot_id,created_at);
+      `);
+      // Index the consented time window per bot, without reading any private
+      // episodes. Older writers omit bot_id; keep their inserts discoverable.
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('dream_observations') WHERE name='bot_id'").get()) {
+        this.db.exec(`
+          ALTER TABLE dream_observations ADD COLUMN bot_id TEXT;
+          UPDATE dream_observations SET bot_id=(SELECT bot_id FROM dream_inputs i WHERE i.record_id=dream_observations.record_id);
+        `);
+      }
+      this.db.exec(`
+        CREATE TRIGGER IF NOT EXISTS dream_observation_owner AFTER INSERT ON dream_observations
+          WHEN new.bot_id IS NULL BEGIN
+          UPDATE dream_observations SET bot_id=(SELECT bot_id FROM dream_inputs WHERE record_id=new.record_id)
+            WHERE rowid=new.rowid;
+        END;
+        CREATE INDEX IF NOT EXISTS idx_dream_window ON dream_observations(bot_id, mode, created_at);
       `);
       if (firstUse) this.db.exec("INSERT INTO bot_memory_fts(bot_memory_fts) VALUES('rebuild')");
     });

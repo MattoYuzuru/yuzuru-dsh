@@ -74,10 +74,15 @@ export function createDreams(services, overrides = {}) {
     const plan = schedule(bot.id);
     const now = clock().toISOString();
     const mode = scope(bot, plan);
-    const history = db.prepare(`SELECT r.*,
+    // The top 40 can only contain active decisions or one of the newest 40.
+    const history = db.prepare(`WITH recent AS (
+        SELECT rowid FROM dream_reviews WHERE bot_id=? ORDER BY rowid DESC LIMIT 40
+      ) SELECT r.*,
         (SELECT o.mode FROM dream_links l JOIN dream_observations o USING(record_id)
-         WHERE l.review_id=r.id LIMIT 1) AS review_mode FROM dream_reviews r WHERE bot_id=?
-      ORDER BY (status='applied' AND expires_at>?) DESC, rowid DESC LIMIT 40`).all(bot.id, now).map(row => ({
+         WHERE l.review_id=r.id LIMIT 1) AS review_mode FROM dream_reviews r
+      WHERE r.rowid IN (SELECT rowid FROM recent UNION ALL
+        SELECT rowid FROM dream_reviews WHERE bot_id=? AND status='applied' AND expires_at>?)
+      ORDER BY (status='applied' AND expires_at>?) DESC, rowid DESC LIMIT 40`).all(bot.id, bot.id, now, now).map(row => ({
       id: row.id, code: row.rule, kind: DREAM_RULES[row.rule]?.kind, reviewedAt: row.reviewed_at,
       state: row.status === 'applied' && row.expires_at <= now ? 'expired' : row.status,
       expiresAt: row.expires_at, undoneAt: row.undone_at, localOnly: Boolean(row.local_only),
@@ -257,11 +262,12 @@ export function createDreams(services, overrides = {}) {
       case 'undo': {
         if (typeof body.reviewId !== 'string') throw new ValidationError('Review ID required');
         store._runInTransaction(() => {
+          const now = clock().toISOString();
           const result = db.prepare(`UPDATE dream_reviews SET status='undone', undone_at=?
-            WHERE id=? AND bot_id=? AND status='applied' AND expires_at>?`).run(clock().toISOString(), body.reviewId, id, clock().toISOString());
+            WHERE id=? AND bot_id=? AND status='applied' AND expires_at>?`).run(now, body.reviewId, id, now);
           if (!result.changes) throw new ConflictError('No matching active review');
           db.prepare(`UPDATE dream_reviews SET status='undone', undone_at=? WHERE bot_id=? AND status='applied'
-            AND rule=(SELECT rule FROM dream_reviews WHERE id=?)`).run(clock().toISOString(), id, body.reviewId);
+            AND expires_at>? AND rule=(SELECT rule FROM dream_reviews WHERE id=?)`).run(now, id, now, body.reviewId);
           log(id, 'dreams.undo', { id: body.reviewId }, 'user');
         });
         services.eventBus?.publish?.('memory/updated', { botId: id });
