@@ -2345,7 +2345,8 @@ export class BotRunner {
           void Promise.resolve(donePromise).catch(() => null).then(async final => {
             if ((this.servicesRef?.resetEpoch ?? 0) !== startEpoch) return;
             const status = runController.signal.aborted || final?.status === 'cancelled'
-              ? 'aborted' : final?.status === 'completed' ? 'completed' : 'failed';
+              ? 'aborted' : final?.error === 'budget_capped' ? 'budget_capped'
+                : final?.status === 'completed' ? 'completed' : 'failed';
             const metrics = final?.metrics ?? {};
             if (!effectiveDryRun) {
               telemetry?.elapsed('research', Date.now() - startMs, status === 'completed');
@@ -2353,7 +2354,8 @@ export class BotRunner {
             }
             const saved = await this.repository.saveRun({
               ...mlRun, status, taintedByExternalInput: Boolean(final?.tainted || launchTainted),
-              summary: status === 'completed' ? final.synthesisSummary || 'Research complete' : `Research ${status}`,
+              summary: status === 'completed' ? final.synthesisSummary || 'Research complete'
+                : status === 'budget_capped' ? final.synthesisSummary : `Research ${status}`,
               error: status === 'failed' ? 'multi_lane_failed' : null,
               finishedAt: this.clock().toISOString(),
               metrics: {

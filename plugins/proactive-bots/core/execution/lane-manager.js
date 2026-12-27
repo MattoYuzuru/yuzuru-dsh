@@ -109,6 +109,26 @@ function positive(value, fallback = 0) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+function deniedStep(lane, reason, message) {
+  if (lane) lane.blockedBy = reason;
+  throw new Error(message);
+}
+
+function blockedResearch(group) {
+  const ru = /[А-Яа-яЁё]/u.test(group.originalPrompt);
+  if (group.budgetExceeded || group.lanes.some(l => l.blockedBy === 'budget')) {
+    return { error: 'budget_capped', text: ru
+      ? 'Исследование остановлено из-за лимита расходов или токенов. Уменьши число потоков или проверь лимиты бота.'
+      : 'The research hit a cost or token limit. Use fewer lanes or check the bot’s limits.' };
+  }
+  if (group.lanes.some(l => l.blockedBy === 'route')) {
+    return { error: 'route_unavailable', text: ru
+      ? 'Нет доступной модели для исследования. Проверь подключение, квоту и настройки выбранной модели.'
+      : 'No eligible model is available for this research. Check the connection, quota and selected model.' };
+  }
+  return null;
+}
+
 export class LaneManager {
   /**
    * @param {{
@@ -553,7 +573,7 @@ export class LaneManager {
       if (lane) lane.route = route;
     }
     if (!route || !isRoutePermittedByBillingPolicy(route, bot.modelRouting, { userPinned })) {
-      throw new Error('No route permitted under current billingPolicy');
+      deniedStep(lane, 'route', 'No route permitted under current billingPolicy');
     }
     const isolated = typeof this.botRunner?.invokeIsolatedWorker === 'function';
     if (!isolated && (!lane || typeof this.swarmOrchestrator?.workerRunner !== 'function')) {
@@ -565,7 +585,7 @@ export class LaneManager {
     const estimatedInput = estimatedText(prompt) + 1552 + 1536 * attachments.filter(a => a.kind === 'image').length;
     const admittedTokens = estimatedInput + 2048;
     if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.reservedTokens + admittedTokens
-      > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)) throw new Error('Research token budget exhausted');
+      > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)) deniedStep(lane, 'budget', 'Research token budget exhausted');
     const resv = reserveCashGuard(this.cashGuard, {
       route, policy: bot.modelRouting, userPinned, botId: bot.id, now: this.clock(),
       maxUsdPerRun: Math.max(0, (bot.governance?.budgets?.maxUsdPerRun ?? Infinity)
@@ -573,7 +593,7 @@ export class LaneManager {
       botHardCapDailyUsd: bot.governance?.budgets?.maxUsdPerDay,
       inputTokens: estimatedInput, outputTokens: 2048,
     });
-    if (!resv.allowed) throw new Error(`CashGuard blocked: ${resv.reason}`);
+    if (!resv.allowed) deniedStep(lane, 'budget', `CashGuard blocked: ${resv.reason}`);
     group.reservedTokens += admittedTokens;
     group.reservedUsd += resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
     let usd = 0;
@@ -613,6 +633,22 @@ export class LaneManager {
           group.metrics.totalTokensOut += output;
           group.metrics.totalUsd += usd;
           group.metrics.toolCallCount += positive(out?.toolCallCount);
+          // A reservation is an estimate. Charge real receipts (including
+          // planning) before accepting any content or launching more work.
+          const limits = bot.governance?.budgets;
+          if (group.metrics.totalTokensIn + group.metrics.totalTokensOut + group.planningTokens > (limits?.maxTokensPerRun ?? Infinity) ||
+              group.metrics.totalUsd + group.spentBeforeLaunch > (limits?.maxUsdPerRun ?? Infinity)) {
+            group.budgetExceeded = true;
+            group.sealed = true;
+            group.pendingQueue.length = 0;
+            for (const other of group.lanes) {
+              if (other.status === 'queued') other.status = 'cancelled';
+              if (other !== lane && other.status === 'running') {
+                this._laneControllers.get(`${group.groupId}:${other.laneId}`)?.abort();
+              }
+            }
+            deniedStep(lane, 'budget', 'Research budget exceeded');
+          }
         }
       }
       signal.throwIfAborted();
@@ -792,7 +828,8 @@ export class LaneManager {
       steeringSeq: 0,
       bot,
       ready: false,
-      reservedUsd: 0, reservedTokens: positive(spentTokens), spentBeforeLaunch: positive(spentUsd),
+      planningTokens: positive(spentTokens), spentBeforeLaunch: positive(spentUsd),
+      reservedUsd: 0, reservedTokens: positive(spentTokens),
       dryRun: Boolean(dryRun || bot.governance?.defaultMode === 'dry_run'),
       tainted: Boolean(tainted || attachments.length),
       steeringAttachments: [],
@@ -875,6 +912,7 @@ export class LaneManager {
           await this._waitForGroupQueueIdle(group);
           if (!this._isGroupLive(group)) return cancelled();
           if (group.activeCount || group.pendingQueue.length) continue;
+          if (group.budgetExceeded) break;
           if (group.lanes.every(l => l.status === 'cancelled')) return cancelled();
           const revision = group.steeringSeq;
           group.synthesizing = true;
@@ -893,12 +931,15 @@ export class LaneManager {
         } while (true);
 
         group.sealed = true;
-        const completed = group.lanes.filter(l => l.status === 'completed').length;
+        const completed = group.budgetExceeded ? 0 : group.lanes.filter(l => l.status === 'completed').length;
+        const blocked = completed ? null : blockedResearch(group);
+        if (blocked) synthesis = blocked.text;
         if (typeof this.repository?.appendChatMessage === 'function') {
           const finalMsg = await this.repository.appendChatMessage({
             botId: bot.id, role: 'assistant', text: synthesis, runId: group.parentRunId, dryRun: group.dryRun,
             metadata: {
               beat: 'multi_lane_synthesis', groupId, lanesCompleted: completed, tainted: Boolean(group.tainted),
+              ...(!completed ? { error: true, status: blocked?.error === 'budget_capped' ? 'budget_capped' : 'failed' } : {}),
               lanesTotal: group.lanes.length, steeringCount: group.steeringNotes.length,
             },
             createdAt: this.clock().toISOString(),
@@ -920,7 +961,7 @@ export class LaneManager {
         if (!this._isGroupLive(group)) return cancelled();
         group.synthesisSummary = synthesis.slice(0, 500);
         group.status = completed ? 'completed' : 'failed';
-        if (!completed) group.error = 'No research lane completed successfully';
+        if (!completed) group.error = blocked?.error ?? 'No research lane completed successfully';
       } catch (error) {
         if (!this._isGroupLive(group)) return cancelled();
         group.status = 'failed';
