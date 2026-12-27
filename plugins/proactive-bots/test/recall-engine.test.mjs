@@ -69,6 +69,24 @@ test('general knowledge and missing personal evidence abstain, including vector 
   }
 });
 
+test('full-text candidates enforce visibility checks before LIMIT even when hidden rows rank higher', t => {
+  const { save, sqliteStore } = setup(t);
+  const term = 'archipelago';
+  const current = save('Evidence for archipelago', { id: 'real', compartment: 'PERSONAL_PRIVATE' });
+  for (const [i, attrs] of [
+    { botId: 'other' }, { createdAt: '2026-03-10T12:00:01Z' }, { syncPolicy: 'mac_only' },
+    { compartment: 'PUBLIC' }, { expiresAt: '2026-03-10T11:59:59Z' }, { trustTier: 'T2_PROPOSED' },
+  ].entries()) save(term.repeat(2) + ' ' + term, { id: 'blocked' + i, title: term,
+    compartment: 'PERSONAL_PRIVATE', ...attrs });
+  const search = options => sqliteStore.listBotMemoriesRaw('dot', { recallTerms: [term], promptOnly: true,
+    isLocalRoute: false, allowedCompartments: ['PERSONAL_PRIVATE'], ...options });
+  assert.deepEqual(search({ limit: 1 }).map(row => row.id), [current.id]);
+  assert.deepEqual(search({ limit: 50 }).map(row => row.id), [current.id]);
+  assert.deepEqual(search({ createdBefore: current.createdAt }), []);
+  assert.deepEqual(search({ allowedCompartments: [] }), []);
+  assert.deepEqual(search({ recallTerms: ['absent'] }), []);
+});
+
 test('relation cues work across languages and retain provenance without other facts', async t => {
   const { edge, recall } = setup(t);
   edge('school', 'studies_at', 'North Campus');

@@ -1311,8 +1311,12 @@ export class SqliteDendremStore {
     promptOnly = false, pinnedOnly = false, createdFrom = null, createdBefore = null, includeSuppressed = false,
   } = {}) {
     const match = Array.isArray(recallTerms) ? escapeFtsQuery(recallTerms.join(' ')) : '';
-    let sql = 'SELECT m.* FROM bot_memory_records m';
-    if (match) sql += ' JOIN bot_memory_fts ON bot_memory_fts.rowid = m.rowid';
+    // The creation-time guard can lead SQLite to scan the entire bot/date
+    // index and restart MATCH for each record. Use the FTS hit list as the
+    // outer loop. All access and date filters still run before ranking/LIMIT.
+    let sql = match
+      ? 'SELECT m.* FROM bot_memory_fts CROSS JOIN bot_memory_records m ON m.rowid = bot_memory_fts.rowid'
+      : 'SELECT m.* FROM bot_memory_records m';
     sql += ' WHERE 1=1';
     const params = [];
     if (match) {
