@@ -12307,6 +12307,19 @@ window.__ModuleLoader__.load({
             ...options.map(([value, name]) => h('option', { key: value, value }, name))));
       const frozen = Boolean(original?.runIds.length);
       const fromChat = chat && !original;
+      const deadlineInput = useRef(null);
+      const offer = fromChat && dotsAssignmentDeadline(form, zone);
+      const fillDeadline = () => {
+        if (!offer || busy || conflict) return;
+        // Never apply a stale button after an edit, expiry or midnight.
+        const fresh = dotsAssignmentDeadline(form, zone);
+        set(prev => {
+          if (prev !== form) return prev;
+          if (fresh?.value !== offer.value) return { ...prev }; // Refresh the preview without writing a date.
+          return { ...prev, deadline: offer.value };
+        });
+        deadlineInput.current?.focus();
+      };
       const bot = bots.find(b => b.id === form.botId);
       const suggested = fromChat ? dotsAssignmentTitle(form.objective) : '';
       const title = form.title.trim() || suggested;
@@ -12321,6 +12334,10 @@ window.__ModuleLoader__.load({
       const suspended = bot?.status !== 'active' || snap?.globalPaused || snap?.pausedBots?.includes(form.botId) || snap?.settings?.dotsEnabled === false;
       const submit = activate => {
         if (!valid || (activate && (suspended || (fromChat && review !== zone)))) return;
+        if (deadlineAt && Date.parse(deadlineAt) <= Date.now()) {
+          set(prev => ({ ...prev })); // A review can stay open past the deadline.
+          return;
+        }
         if (!original) {
           const key = JSON.stringify([form, activate, zone]);
           if (request.current?.key !== key) request.current = {
@@ -12370,14 +12387,22 @@ window.__ModuleLoader__.load({
           { rows: 2, maxLength: 1000 }, 'textarea'),
         h('div', { className: 'da-fields' },
           field(tr('Start · blank for now', 'Начало · можно сразу'), 'start', { type: 'datetime-local' }),
-          field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local' })),
+          field(tr('Deadline (optional)', 'Срок (необязательно)'), 'deadline', { type: 'datetime-local', ref: deadlineInput })),
         dateError ? h('div', { role: 'alert' }, invalidTime
           ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
         dotsAssignmentZoneNotice(t, zone, currentZone),
         h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
-          fromChat && tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.')),
+          fromChat && (offer
+            ? tr(' · The suggestion only fills the deadline field.', ' · Подсказка заполнит только поле срока.')
+            : !form.deadline && !form.excerpt && /(?:к завтрашнему дню|до завтра|by tomorrow)[.!]?\s*$/iu.test(form.objective)
+            ? tr(' · Set dates here. For a suggestion, include a time in the goal, e.g. “by tomorrow 5pm”.',
+              ' · Укажите даты здесь. Для подсказки добавьте в цель время, например «завтра к 18:30».')
+            : tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.'))),
+        offer && h('div', { className: 'da-row' },
+          dotsAssignmentButton(tr('Use deadline from goal · ', 'Подставить срок из цели · ') + dotsAssignmentFullTime(offer.instant, t, zone),
+            fillDeadline, busy || conflict)),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
             className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
@@ -12650,8 +12675,8 @@ window.__ModuleLoader__.load({
       const match = /^(?:\/(?:поручение|assignment)(?:\s+|$)|(?:поставь поручение|создай поручение|create an assignment)\s*:\s*)([\s\S]*)$/iu.exec(text);
       if (!match) return null;
       const objective = match[1].trim();
-      // Split only an explicit checklist, never infer a criterion or resolve
-      // relative dates from prose. The whole proposed form remains editable.
+      // Only an explicit checklist separates criteria. No schedule is set
+      // by the command. The editor may offer a date for the owner to apply.
       const split = /^([\s\S]+?)\n[ \t]*(?:критерии(?: готовности)?|(?:acceptance )?criteria):\s*([\s\S]+)$/iu.exec(objective);
       return split ? { objective: split[1].trim(), criteria: split[2].trim() } : { objective };
     }
@@ -12721,7 +12746,7 @@ window.__ModuleLoader__.load({
     function DotsAssignmentReview({ t, bot, title, objective, criteria, guidance, startAt, deadlineAt, cadence, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const now = Date.now();
-      const when = iso => formatDateTime(iso, t, zone);
+      const when = iso => dotsAssignmentFullTime(iso, t, zone);
       const heading = useRef(null);
       useEffect(() => { heading.current?.focus(); }, []);
       return h('div', { className: 'da-stack' },
@@ -12778,6 +12803,97 @@ window.__ModuleLoader__.load({
             h('strong', { className: 'dots-card-title' }, label),
             dotsAssignmentButton(tr('Close', 'Закрыть'), close, busy, 'dots-btn-ghost')),
           h('div', { className: 'da-body' }, children)));
+    }
+
+    // Only the visible goal of a new chat assignment can supply a date.
+    // One deadline clause at either edge of a short instruction. A bare
+    // "tomorrow at 5" might be an event or a start, so require a due marker.
+    const assignmentMonthsRu = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+    const assignmentMonthsEn = 'january february march april may june july august september october november december'.split(' ');
+    const assignmentDueClause = new RegExp([
+      /(?:^| )(?:(?<label>срок|дедлайн|deadline|due): *)?(?:(?<by>к|до|by) )?/,
+      /(?<day>сегодня|завтра|послезавтра|завтрашнему дню|today|tomorrow|the day after tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2} [а-яёa-z]+ \d{4}(?: года)?|[a-z]+ \d{1,2},? \d{4}),? /,
+      /(?:(?<at>в|к|до|at|by) )?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?: ?(?<period>am|pm))?(?=$|,? )/,
+    ].map(part => part.source).join(''), 'u');
+    const assignmentActions = new Set((
+      'подготовь подготовьте подготовить составь составьте составить собери соберите собрать сделай сделайте сделать ' +
+      'напиши напишите написать сравни сравните сравнить проверь проверьте проверить сверить сверь разберись разбери разобрать ' +
+      'проанализируй проанализировать оформи оформить посчитай посчитать обнови обновить закончи закончить ' +
+      'prepare draft write compile gather collect make create build finish complete compare review check analyze analyse update summarize summarise'
+    ).split(' '));
+    const assignmentDueExclusions = new Set([
+      ...assignmentMonthsRu, ...assignmentMonthsEn,
+      ...('к до или либо если ли не нет ни никогда кроме пример например якобы вчера сегодня завтра послезавтра утром вечером полдень полночь ' +
+        'пн вт ср чт пт сб вс среду среда среды среде мск москве москвы времени словами ' +
+        'by or if not no never except unless example from until before after about today tomorrow yesterday tonight morning evening noon midnight ' +
+        'saying phrase quote wording timezone ' +
+        'utc gmt msk et ct pt mt cet cest pst est cst mst pdt edt cdt mdt ' +
+        'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun').split(' '),
+    ]);
+
+    function dotsAssignmentDueDay(day, lang, today) {
+      if (/^\d{4}-/.test(day)) return day;
+      const ru = lang === 'ru';
+      const relative = ru ? ['сегодня', 'завтра', 'послезавтра'] : ['today', 'tomorrow', 'the day after tomorrow'];
+      const days = relative.indexOf(day === 'завтрашнему дню' ? 'завтра' : day);
+      if (days >= 0) {
+        // Add calendar days to a civil date, never 24 hours to the current instant.
+        return new Date(Date.parse(today + 'T00:00Z') + days * 86400000).toISOString().slice(0, 10);
+      }
+      let [d, month, year, extra] = day.replace(',', '').split(' ');
+      if (!ru && extra) return null;
+      if (!ru && /^\D/.test(d)) [month, d] = [d, month];
+      const m = (ru ? assignmentMonthsRu : assignmentMonthsEn).indexOf(month) + 1;
+      return m ? year + '-' + String(m).padStart(2, '0') + '-' + d.padStart(2, '0') : null;
+    }
+
+    // Abstain on alternatives, references to another time, requests about
+    // events or examples, and constraints that might change the intent.
+    function dotsAssignmentDueContext(task, form) {
+      if (task) {
+        const request = task.replace(/^(?:пожалуйста|прошу|please),? /u, '');
+        const words = request.split(' ');
+        if (!assignmentActions.has(words[0]) || words.length < 2 || !/^[а-яёa-z0-9 -]+$/u.test(request)) return false;
+      }
+      const rest = [task, form.title, form.criteria, form.guidance].join(' ').toLowerCase();
+      if (/\d[.:/-]\d|\d *(?:am|pm|час)|\d{4}|\d *(?:–|—|to) *\d|(?:^| )(?:с|в|at|after|после) \d/u.test(rest)) return false;
+      const words = rest.match(/[а-яёa-z]+/gu) || [];
+      return !words.some(word => assignmentDueExclusions.has(word) ||
+        /^(?:срок|дедлайн|отмен|начн|начат|старт|понедельник|вторник|четверг|пятниц|суббот|воскресен|часов|московск|напом|рейс|поезд|встреч|доставк|просьб|фраз|цитат)/u.test(word) ||
+        /^(?:deadline|due|cancel|start|begin|remind|arriv|flight|train|meeting|deliver)/u.test(word));
+    }
+
+    function dotsAssignmentDeadline(form, zone, now = Date.now()) {
+      // A copied message may be days old or written by someone else.
+      if (form.deadline || form.excerpt || !form.objective || form.objective.length > 4000) return null;
+      const text = form.objective.trim().toLowerCase().replace(/\s+/gu, ' ').replace(/[.!]$/, '');
+      const match = assignmentDueClause.exec(text);
+      if (!match) return null;
+      const before = text.slice(0, match.index).replace(/[,.]$/, '');
+      const after = text.slice(match.index + match[0].length).replace(/^,? /, '');
+      if ((before && after) || !dotsAssignmentDueContext(before || after, form)) return null;
+      const { label, by, day, at, hour, minute, period } = match.groups;
+      if (!label && !by && !['к', 'до', 'by'].includes(at)) return null;
+      const markers = [label, by, at].join('');
+      const ru = /[а-я]/u.test(markers);
+      if (ru && (/[a-z]/.test(markers) || period)) return null;
+      if (day === 'завтрашнему дню' && by !== 'к') return null;
+      if (period ? +hour < 1 || +hour > 12 : !minute || +hour > 23) return null;
+      if (!ru && !period && hour.length !== 2) return null;
+      const hours = period ? +hour % 12 + (period === 'pm' ? 12 : 0) : +hour;
+      const date = dotsAssignmentDueDay(day, ru ? 'ru' : 'en', dotsCivilMinute(now, zone).slice(0, 10));
+      if (!date) return null;
+      const value = date + 'T' + String(hours).padStart(2, '0') + ':' + (minute || '00');
+      const instant = dotsAssignmentInstant(value, zone);
+      const start = dotsAssignmentInstant(form.start, zone);
+      if (!instant || start === undefined || Date.parse(instant) <= Math.max(now, Date.parse(start) || 0)) return null;
+      return { value, instant };
+    }
+
+    function dotsAssignmentFullTime(instant, t, zone) {
+      if (!Number.isFinite(Date.parse(instant))) return formatDateTime(instant, t, zone);
+      return new Intl.DateTimeFormat(detectLocaleLang(t), { timeZone: zone, year: 'numeric', month: 'short',
+        day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(Date.parse(instant));
     }
 
     function DotsDreams({ store, snap, t, profileBotId = null }) {
@@ -13347,6 +13463,140 @@ window.__ModuleLoader__.load({
         }) : null,
         view?.enabled && !view.rows.length ? h('div', { className:'dots-hint' },
           dotsText(t, 'Your recent phrases will appear here. Character limit: ', 'Здесь появятся ваши недавние реплики. Лимит знаков — ') + view.limit) : null);
+    }
+
+    // Search only on an explicit composer action. The term, titles, and
+    // selected guide never become a prompt, history row, or shared snapshot.
+    function divePracticeQuery(text) {
+      return /^\/(?:practice|практика)(?:\s+|$)([\s\S]*)$/iu.exec(text)?.[1] ?? null;
+    }
+
+    function DotsDiveEntry({ store, snap, t, botId, initial = '', callId, onClose, onLearn }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const bot = snap.bots.find(b => b.id === botId);
+      const enabled = state => (callId ? state.call?.active && state.call.callId === callId && state.call.botId === botId
+          : state.selectedBotId === botId && state.activeView === 'bot')
+        && state.bots.some(b => b.id === botId && b.status === 'active') && !state.globalPaused
+        && !state.pausedBots?.includes(botId) && !state.settings?.globalPaused && state.settings?.dotsEnabled !== false;
+      const available = enabled(snap);
+      const [query, setQuery] = useState(initial);
+      const [page, setPage] = useState(null);
+      const [running, setRunning] = useState(false);
+      const [error, setError] = useState('');
+      const seq = useRef(0);
+      const pane = useRef(null);
+      const search = useRef(null);
+      const focused = useRef(false);
+      const load = async (target, keepSetup = false) => {
+        const n = ++seq.current;
+        if (!keepSetup) setPage(null);
+        setError('');
+        if (!enabled(store.state)) return;
+        try {
+          const [data, info] = await Promise.all([
+            store.api(DIVE_API + '?skills=1&botId=' + encodeURIComponent(botId)),
+            store.api(DIVE_API),
+          ]);
+          if (n !== seq.current || !enabled(store.state)) return;
+          if (!Array.isArray(data?.skills) || !info) throw new Error();
+          // Never substitute a different version, even if its title matches.
+          // practice.start checks the same binding against storage again.
+          const skills = data.skills.filter(s => s.approved === true && !s.withheld && s.version && (!s.botId || s.botId === botId));
+          const selected = target && skills.find(s => s.id === target.id && s.revision === target.revision);
+          if (target && !selected) setError(tr('This skill changed. Choose again.', 'Навык изменился. Выберите его заново.'));
+          setPage({ skills, selected, native:info.supported, busy:!!info.session && !keepSetup });
+        } catch (e) {
+          if (n !== seq.current) return;
+          setPage(null);
+          setError(diveError(t, e));
+        }
+      };
+      useEffect(() => { void load(); return () => { seq.current++; }; }, [store, available]);
+      useEffect(() => {
+        const panel = pane.current;
+        if (!panel) return;
+        panel.scrollTop = 0;
+        // A delayed response must not pull the cursor out of an ongoing call.
+        if (focused.current && document.activeElement !== document.body && !panel.contains(document.activeElement)) return;
+        focused.current = true;
+        (search.current || panel).focus();
+      }, [page, running, available]);
+      const cancel = e => {
+        if (e.key !== 'Escape' || e.nativeEvent?.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      };
+      const noDrop = e => { e.preventDefault(); e.stopPropagation(); };
+      const hint = text => h('div', { className:'dots-hint' }, text);
+      const skill = page?.selected;
+      const normalize = value => value.trim().toLowerCase().replace(/ё/gu, 'е');
+      const words = normalize(query).split(/\s+/);
+      const choices = useMemo(() => !skill && page
+        ? page.skills.map(item => ({ item, title:diveSkillGuide(item, t).title })) : [], [page, t]);
+      const matches = choices.filter(row => words.every(word => normalize(row.title).includes(word)));
+      const heading = tr('Practice', 'Практика') + ' · ' + (bot?.name || 'DeepDive');
+      const retry = () => diveButton(tr('Refresh', 'Обновить'), () => load());
+      const choose = () => h(Fragment, null,
+        page.skills.length ? h(Fragment, null,
+          hint(tr('Choose an approved skill. Search terms and instructions stay out of chat and model requests.',
+            'Выберите одобренный навык. Поиск и шаги не попадут в чат или к модели.')),
+          h('input', { ref:search, type:'text', className:'dots-input', value:query, maxLength:120,
+            autoComplete:'off', spellCheck:false, placeholder:tr('Find by name', 'Поиск по названию'),
+            'aria-label':tr('Find by name', 'Поиск по названию'), onChange:e => setQuery(e.target.value),
+            onKeyDown:e => {
+              if (e.nativeEvent?.isComposing) return;
+              if (e.key === 'Enter' && matches.length === 1) { e.preventDefault(); void load(matches[0].item); }
+              else if (e.key === 'ArrowDown' && matches.length) {
+                e.preventDefault();
+                pane.current.querySelector('.dots-dive-match')?.focus();
+              }
+            } }),
+          matches.length ? h('div', { style:diveStack, onKeyDown:e => dotsMoveBetweenButtons(e, 'button') },
+            ...matches.map(({ item, title }) => h('button', { type:'button', key:item.id, className:'dots-btn dots-dive-match',
+              style:{ height:'auto', padding:10, textAlign:'start', whiteSpace:'normal', justifyContent:'space-between' },
+              onClick:() => load(item) },
+              h('span', { style:{ ...diveStack, gap:3 } }, h('strong', null, title),
+                h('span', { className:'dots-hint' }, item.source === 'demo' && tr('Sample · ', 'Пример · '),
+                  tr('Steps · ', 'Шагов · ') + item.version.steps.length, ' · ', new Date(item.updatedAt).toLocaleString(tr('en','ru')))),
+              h(SmallIcon, { kind:'chevron-right', size:14 }))))
+            : h('div', { role:'status' }, tr('No matches. Try a shorter name.', 'Совпадений нет. Введите часть названия.')))
+          : h(Fragment, null,
+            h('strong', null, tr('No approved skills yet', 'Пока нет одобренных навыков')),
+            hint(tr('In Dots settings, open DeepDive. Review a draft or try the sample report without sharing your screen.',
+              'В настройках Dots откройте DeepDive. Проверьте черновик или попробуйте учебный отчёт без доступа к экрану.'))),
+        h('div', { style:diveRow },
+          onLearn && !page.skills.length && diveButton(tr('Open DeepDive', 'Открыть DeepDive'), onLearn, { css:'dots-btn-primary' }),
+          retry()));
+      const content = !available ? hint(tr('Resume this Dot to practice.', 'Снимите паузу с бота для практики.'))
+        : !page ? (error ? retry() : h('div', { role:'status' }, tr('Checking skills…', 'Проверяю навыки…')))
+        : page.busy ? h(Fragment, null, hint(tr('Finish the current session in DeepDive settings and refresh.',
+          'Завершите текущий сеанс в настройках DeepDive и обновите список.')), retry())
+        : !skill ? choose() : h(Fragment, null,
+          h(DotsDivePractice, {
+            skill, guide:diveSkillGuide(skill, t), t, onClose:() => load(),
+            post:body => {
+              if (body.action === 'practice.start' && (!enabled(store.state) ||
+                  (body.voiceConsent && body.callId !== divePracticeCall(store.state.call, botId)))) throw new Error();
+              return divePost(store, { ...body, botId });
+            },
+            practice:{ enabled:available, native:page.native, setPracticing:setRunning, recheck:() => load(skill, true),
+              inCall:!!callId,
+              options:diveOptions(bot, t), callId:divePracticeCall(snap.call, botId) },
+          }));
+      // Keep call controls reachable. The chat stays mounted underneath, so
+      // its scroll position, pending uploads and unsent reply survive Escape.
+      return h('section', { className:'dots-dive-entry', role:callId ? 'region' : 'dialog', 'aria-label':heading,
+        onKeyDown:cancel, onDragEnter:noDrop, onDragOver:noDrop, onDrop:noDrop,
+        style:callId ? diveStack : { display:'flex', position:'absolute', inset:0, visibility:'visible',
+          padding:12, paddingBottom:snap.call?.active ? 76 : 12, zIndex:22, overflow:'auto' } },
+        h('div', { className:callId ? '' : 'dots-card', style:{ ...diveStack, margin:'auto', width:'100%',
+          maxWidth:520, maxHeight:'100%', overflowWrap:'anywhere' } },
+          h('div', { className:'dots-card-head' }, h('strong', null, heading),
+            diveButton(running ? tr('Stop and close', 'Остановить и закрыть') : tr('Close', 'Закрыть'), onClose)),
+          h('div', { ref:pane, tabIndex:-1, style:{ ...diveStack, display:'grid', gridTemplateColumns:'minmax(0, 1fr)',
+            overflow:'auto', overscrollBehavior:'contain', padding:3 } },
+            error && h('div', { role:'alert', className:'dots-hint' }, error), content)));
     }
 
     // The sample shares its storage format with edited skills and with
@@ -13972,6 +14222,7 @@ window.__ModuleLoader__.load({
         };
         setMessage(reasons[reason] || tr('Practice ended. Check your connection and start again.',
           'Практика прервалась. Проверьте подключение и начните заново.'));
+        if (reason === 'revoked') practice.recheck?.();
       };
       const start = async () => {
         if (busy || !practice.enabled || (windowMode && !consent)) return;
@@ -13997,6 +14248,7 @@ window.__ModuleLoader__.load({
           setMessage(e?.status === 400 ? diveError(t, 'dive_input') : e?.status === 409
             ? tr('Close other DeepDive sessions and refresh this skill.', 'Закройте другие сеансы DeepDive и обновите список навыков.')
             : diveError(t, e));
+          if (e?.status === 409 || e?.status === 403) practice.recheck?.();
         } finally { if (epoch.current === token) setBusy(false); }
       };
       const update = async action => {
@@ -14033,12 +14285,14 @@ window.__ModuleLoader__.load({
       const check = (label, checked, onChange) => h('label', { style:{ ...diveRow, flexWrap:'nowrap', alignItems:'start' }, className:'dots-label' },
         h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), disabled:busy, 'aria-label':label }), label);
       const name = tr('Practice view', 'Где проходить шаги');
-      const revoke = btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
+      const revoke = onRevoke && btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
       if (!view) return h('div', { style:diveStack },
         h('strong', null, guide.title),
         message && h('div', { role:'status', className:'dots-banner' }, message),
-        hint(tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
-          'До 10 минут на этом устройстве. Действия выполняете вы. При выходе прогресс сбросится.')),
+        hint(practice.inCall ? tr('You perform each step. Practice ends in 10 minutes or when you close this view or minimize the call.',
+          'Действия выполняете вы. Практика закончится через 10 минут или раньше, если вы закроете этот раздел или свернёте звонок.')
+          : tr('Up to 10 minutes on this device. You perform each step. Closing this view clears progress.',
+            'До 10 минут на этом устройстве. Действия выполняете вы. При выходе прогресс сбросится.')),
         skill.version.params.length > 0 && hint(guide.sample ? tr('We filled in the demo values. You can change them for this run.',
           'В полях уже стоят значения из примера. Их можно заменить на время практики.')
           : tr('Use fictional values or leave fields empty. The gaps show where the values go.',
@@ -14051,6 +14305,8 @@ window.__ModuleLoader__.load({
             h('option', { value:'list' }, tr('Here, no screen access', 'Здесь, без доступа к экрану')),
             h('option', { value:'island' }, tr('Mac panel, no screen access', 'Панель Mac без доступа к экрану')),
             h('option', { value:'window' }, tr('Mac panel with window hints', 'Панель Mac с подсказками по окну')))),
+        practice.native && !windowMode && hint(tr('For “Where?” choose the Mac panel with window hints.',
+          'Для кнопки «Где?» выберите панель Mac с подсказками по окну.')),
         windowMode && h(Fragment, null,
           hint(tr('Stay in the selected window. Switching away stops practice. A label cannot verify the result.',
             'Оставайтесь в выбранном окне. При переходе в другое окно практика остановится. Надпись не подтверждает результат.')),
@@ -14115,6 +14371,10 @@ window.__ModuleLoader__.load({
     function diveOptions(bot, t) {
       const cfg = resolveMascotConfig(bot);
       return { language: dotsText(t, 'en', 'ru'), style: cfg.style, palette: cfg.palette.id };
+    }
+    function divePracticeCall(call, botId) {
+      return call?.active && call.botId === botId && !call.muted && !call.onHold &&
+        !call.voiceInChat && !call.changingChannel ? call.callId : null;
     }
     function diveButton(label, fn, options = {}) {
       return h('button', { type: 'button', className: 'dots-btn dots-btn-sm ' + (options.css || ''),
@@ -14351,8 +14611,7 @@ window.__ModuleLoader__.load({
           practice: { enabled:!!state && canStart && (!s || idle) && !badFilter, native:state?.supported, setPracticing,
             active:practicing, idleId:idle ? s.id : undefined, badFilter,
             options:{ ...diveOptions(bot, t), exclusions },
-            callId:snap.call?.active && snap.call.botId === id && !snap.call.muted && !snap.call.onHold &&
-              !snap.call.voiceInChat && !snap.call.changingChannel ? snap.call.callId : null } }));
+            callId:divePracticeCall(snap.call, id) } }));
     }
 
     function DotsDiveReview({ store, t, session, busy, unfinished = '', editing, onSave }) {
@@ -14495,7 +14754,7 @@ window.__ModuleLoader__.load({
             { disabled: busy || analyzing || !!issue || !total, icon: 'check', css: 'dots-btn-primary' })));
     }
 
-    function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare }) {
+    function DotsDiveShare({ store, snap, t, botId, destination = 'chat', onShare, onPractice }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const voice = destination === 'voice';
       const [open, setOpen] = useState(voice);
@@ -14504,9 +14763,13 @@ window.__ModuleLoader__.load({
       const [cloud, setCloud] = useState(false);
       const [error, setError] = useState('');
       const dialog = useRef(null);
+      const icon = useRef(null);
+      const shortcut = useRef(null);
+      const [practiceCall, setPracticeCall] = useState(null);
       const active = useRef(null);
       const epoch = useRef(0);
       const title = tr('Share one window', 'Показать одно окно');
+      const launcher = onPractice ? tr('Share a window or practice a skill', 'Показать окно или пройти по шагам') : title;
       const discard = () => {
         epoch.current++;
         const session = active.current;
@@ -14591,14 +14854,25 @@ window.__ModuleLoader__.load({
           setError(active.current ? diveError(t, e) : tr('Delivery failed. Check the selected model and retry.', 'Не удалось отправить. Проверьте модель и повторите.'));
         }
       };
+      const callId = voice && snap.call?.active && snap.call.botId === botId ? snap.call.callId : null;
+      if (practiceCall && callId === practiceCall) return h(DotsDiveEntry, {
+        key:botId + '/' + callId, botId, store, snap, t, callId,
+        onClose:() => { setPracticeCall(null); queueMicrotask(() => shortcut.current?.focus()); },
+      });
       const content = h('div', { style: diveStack },
         h('div', { className: 'dots-card-head' },
           h('strong', { className: 'dots-card-title' }, title),
           (!voice || step !== 'idle') && diveButton(tr('Cancel', 'Отмена'), reset, { disabled: step === 'sending' })),
-        h('div', { className: 'dots-hint' }, tr('One frame is read on this Mac. Review the text before sending. No image is shared.',
-          'Один кадр распознаётся на Mac. Проверьте текст перед отправкой. Картинка не отправляется.')),
+        h('div', { className: 'dots-hint' }, tr('Choose a window to read one frame on this Mac. Check the text before sending. No image is shared.',
+          'Выберите окно, чтобы распознать один кадр на Mac. Проверьте текст перед отправкой. Картинка не отправляется.')),
         error && h('div', { role:'alert', className:'dots-banner dots-banner-error' }, error),
-        step === 'idle' ? diveButton(tr('Choose window', 'Выбрать окно'), start, { css:'dots-btn-primary', disabled: !botId }) :
+        step === 'idle' ? h('div', { style:diveRow },
+          diveButton(tr('Choose window', 'Выбрать окно'), start, { css:'dots-btn-primary', disabled: !botId }),
+          typeof DotsDiveEntry === 'function' && (onPractice || callId) && h('button', { type:'button',
+            ref:shortcut, className:'dots-btn dots-btn-sm', title:tr('Use approved skills without sharing a window', 'Одобренные навыки без показа окна'), onClick:() => {
+              if (voice) setPracticeCall(callId);
+              else { reset(); onPractice(icon.current); }
+            } }, tr('Practice a skill', 'Пройти по шагам'))) :
         step === 'waiting' || step === 'sending' ? h('div', { role:'status' }, step === 'waiting'
           ? tr('Choose the window on your Mac and wait for recognition…', 'Выберите окно на Mac и дождитесь распознавания…')
           : tr('Sending…', 'Отправляю…')) : h(Fragment, null,
@@ -14613,7 +14887,7 @@ window.__ModuleLoader__.load({
             { css:'dots-btn-primary', disabled: !excerpt.trim() || (voice && !cloud) })));
       if (voice) return content;
       return h(Fragment, null,
-        h('button', { type:'button', className:'dots-bare-icon', title, 'aria-label':title, 'aria-haspopup':'dialog', onClick:() => setOpen(true) },
+        h('button', { type:'button', ref:icon, className:'dots-bare-icon', title:launcher, 'aria-label':launcher, 'aria-haspopup':'dialog', onClick:() => setOpen(true) },
           h('svg', { width:17, height:17, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:1.75, strokeLinecap:'round', strokeLinejoin:'round', 'aria-hidden':true },
             h('rect', { x:2, y:3, width:20, height:15, rx:3 }), h('path', { d:'M7 21h10M12 18v3M12 14V7m-3 3 3-3 3 3' }))),
         open && h('dialog', { ref:dialog, className:'dots-card', 'aria-label':title, onCancel:e => { e.preventDefault(); reset(); },
@@ -18918,6 +19192,8 @@ function DotsPerformanceSettings({ store, t }) {
       const isTransfer = text => typeof text === 'string' &&
         /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
       const [assignments, setAssignments] = useState(null);
+      const [practice, setPractice] = useState(null);
+      const practiceQuery = typeof divePracticeQuery === 'function' ? divePracticeQuery(promptText.trim()) : null;
       const openAssignments = (command = null, focusMissionId = null) => {
         if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
         setMoreOpen(false);
@@ -18981,6 +19257,7 @@ function DotsPerformanceSettings({ store, t }) {
         setPromptText(nextText);
         setTransfer(null);
         setAssignments(null);
+        setPractice(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
         setSelectionReply(null);
@@ -19097,11 +19374,12 @@ function DotsPerformanceSettings({ store, t }) {
       const toggleDictation = async () => {
         const epoch = dictState.phase === 'idle' ? ++dictEpoch.current : dictEpoch.current;
         const isCurrent = () => epoch === dictEpoch.current && activeBotIdRef.current === bot.id;
+        const contextText = practiceQuery === null ? promptText : '';
         // Optional external pluggable dictation callback
         if (customDictationHook) {
           try {
             setDictState({ phase: 'transcribing', seconds: 0, level: 0 });
-            const text = await customDictationHook({ botId: bot.id, currentText: promptText });
+            const text = await customDictationHook({ botId: bot.id, currentText: contextText });
             if (isCurrent()) appendDictatedText(text);
           } catch (err) {
             store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
@@ -19134,7 +19412,7 @@ function DotsPerformanceSettings({ store, t }) {
               const res = await store.transcribeDictation({
                 audioBase64,
                 language: snap.dictation?.language || detectLocaleLang(t),
-                previousText: promptText.slice(-300),
+                previousText: contextText.slice(-300),
               });
               if (isCurrent() && res?.text) appendDictatedText(res.text);
             }
@@ -19460,10 +19738,30 @@ function DotsPerformanceSettings({ store, t }) {
       ];
       const memoryStart = memoryStarts.find(item => promptText.startsWith(item.code.trimEnd()));
       const missingQuestion = memoryStart && promptText.trim() === memoryStart.code.trimEnd() && !stagedAttachments.length;
+      const practiceOpen = practice?.botId === bot.id && snap.selectedBotId === bot.id;
+      const openPractice = (origin, query = '') => {
+        if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || assignments || transfer) return;
+        if (origin === inputRef.current) {
+          // Consume only an explicitly submitted command. Opening via the
+          // window icon leaves the draft, reply and attachments in place.
+          if (promptTextRef.current !== promptText) return;
+          promptTextRef.current = '';
+          setPromptText('');
+        }
+        setMoreOpen(false);
+        setSwitcherOpen(false);
+        setPractice({ botId:bot.id, origin, query });
+      };
       const sendPrompt = async (overrideText = null, dryRun = false) => {
         if (overrideText === null && (missingQuestion || store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
+        if (overrideText === null && practiceQuery !== null) {
+          if (practiceQuery.length > 120 || /[\r\n]/.test(text)) {
+            store.showToast(dotsText(t, 'Search with one short skill name.', 'Укажите одно короткое название навыка.'), 'info');
+          } else openPractice(inputRef.current, practiceQuery);
+          return;
+        }
         if (isTransfer(text)) {
           if (overrideText === null) { promptTextRef.current = ''; setPromptText(''); }
           openTransfer(text);
@@ -19709,12 +20007,17 @@ function DotsPerformanceSettings({ store, t }) {
       return h('div', {
         ref: canvasRef,
         className: 'dots-chat-canvas',
+        style: practiceOpen ? { visibility:'hidden' } : undefined,
         onDragEnter: handleDragEnter,
         onDragOver: handleDragOver,
         onDragLeave: handleDragLeave,
         onDrop: handleDrop,
       },
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
+        practiceOpen && h(DotsDiveEntry, { key:bot.id, botId:bot.id, store, snap, t, initial:practice.query,
+          onClose:() => { setPractice(null); queueMicrotask(() => practice.origin?.focus?.()); },
+          onLearn:!promptText && !stagedAttachments.length && !replyTarget && !uploadingCount && !snap.call?.active
+            && !(snap.rightPanelOpen && snap.rightPanelMode === 'profile') ? () => store.openDotsSettings('dive') : null }),
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
         assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id,
@@ -20024,7 +20327,11 @@ function DotsPerformanceSettings({ store, t }) {
                     setPromptText(previous => previous === '/' ? code : previous);
                     inputRef.current?.focus?.();
                   },
-                }, hint ? null : h('code', null, code.split(' ')[0]), hint ? '' : ' ', title)))
+                }, hint ? null : h('code', null, code.split(' ')[0]), hint ? '' : ' ', title)),
+                typeof DotsDiveEntry === 'function' && h('button', {
+                  type:'button', className:'dots-suggestion-chip dots-card-example', 'aria-haspopup':'dialog',
+                  onClick:() => openPractice(inputRef.current),
+                }, h('code', null, dotsText(t, '/practice', '/практика')), ' ', dotsText(t, 'Practice a skill', 'Пройти по шагам')))
               : null,
             memoryStart && h('div', { className: 'dots-hint dots-memory-turn', role: 'status' }, memoryStart.hint),
 
@@ -20073,6 +20380,7 @@ function DotsPerformanceSettings({ store, t }) {
 
               typeof DotsDiveShare === 'function' && h(DotsDiveShare, {
                 key: bot.id, store, snap, t, botId: bot.id,
+                onPractice:dictState.phase === 'idle' ? openPractice : null,
                 onShare: (text, { shareId } = {}) => {
                   if (!shareId || isPaused || activeBotIdRef.current !== bot.id || !String(text || '').trim()) {
                     throw new Error(dotsText(t, 'Return to the active chat to share.', 'Вернитесь в активный чат, чтобы отправить фрагмент.'));
