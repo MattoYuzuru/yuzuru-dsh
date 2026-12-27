@@ -300,7 +300,7 @@
     "settings.hardCapUsd": "Daily limit ($)",
     "settings.monthlyCapUsd": "Monthly limit ($)",
     "settings.perTurnConfirmUsd": "Ask before a request costs more than ($)",
-    "settings.defaultTts": "Voice",
+    "settings.defaultTts": "Speech engine",
     "settings.defaultFastBrain": "Quick replies",
     "settings.defaultDeepBrain": "Detailed analysis",
     "settings.autoDeepDefault": "Use deeper analysis when needed",

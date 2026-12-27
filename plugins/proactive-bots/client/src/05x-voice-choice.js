@@ -1,4 +1,4 @@
-// Pre-recorded AI samples are served by the plugin. No private utterance
+    // Pre-recorded AI samples are served by the plugin. No private utterance
     // or API key is needed to compare speakers, even on a new installation.
     let stopDotsVoiceExample = null;
 
@@ -106,7 +106,7 @@
       const playButton = (item, compact = false) => {
         const isPlaying = playing === item.id;
         const action = isPlaying ? say('Stop', 'Стоп') : say('Listen', 'Послушать');
-        const title = action + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
+        const title = action + (compact ? say(' sample', ' образец') : '') + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
         return h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-example-play',
           onClick: () => void play(item), 'aria-label': title, title, 'aria-pressed': isPlaying, disabled: !!inCall },
           h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'currentColor' },

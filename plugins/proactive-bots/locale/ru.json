@@ -300,7 +300,7 @@
     "settings.hardCapUsd": "Лимит в день ($)",
     "settings.monthlyCapUsd": "Лимит в месяц ($)",
     "settings.perTurnConfirmUsd": "Запрашивать согласие при цене запроса выше ($)",
-    "settings.defaultTts": "Голос",
+    "settings.defaultTts": "Модель озвучки",
     "settings.defaultFastBrain": "Быстрые ответы",
     "settings.defaultDeepBrain": "Подробный анализ",
     "settings.autoDeepDefault": "При необходимости подключать подробный анализ",

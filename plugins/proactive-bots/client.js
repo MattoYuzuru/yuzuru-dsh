@@ -650,7 +650,7 @@ window.__ModuleLoader__.load({
       "settings.hardCapUsd": "Daily limit ($)",
       "settings.monthlyCapUsd": "Monthly limit ($)",
       "settings.perTurnConfirmUsd": "Ask before a request costs more than ($)",
-      "settings.defaultTts": "Voice",
+      "settings.defaultTts": "Speech engine",
       "settings.defaultFastBrain": "Quick replies",
       "settings.defaultDeepBrain": "Detailed analysis",
       "settings.autoDeepDefault": "Use deeper analysis when needed",
@@ -1351,7 +1351,7 @@ window.__ModuleLoader__.load({
       "settings.hardCapUsd": "Лимит в день ($)",
       "settings.monthlyCapUsd": "Лимит в месяц ($)",
       "settings.perTurnConfirmUsd": "Запрашивать согласие при цене запроса выше ($)",
-      "settings.defaultTts": "Голос",
+      "settings.defaultTts": "Модель озвучки",
       "settings.defaultFastBrain": "Быстрые ответы",
       "settings.defaultDeepBrain": "Подробный анализ",
       "settings.autoDeepDefault": "При необходимости подключать подробный анализ",
@@ -16651,7 +16651,7 @@ function DotsPerformanceSettings({ store, t }) {
         }) : null);
     }
 
-// Pre-recorded AI samples are served by the plugin. No private utterance
+    // Pre-recorded AI samples are served by the plugin. No private utterance
     // or API key is needed to compare speakers, even on a new installation.
     let stopDotsVoiceExample = null;
 
@@ -16759,7 +16759,7 @@ function DotsPerformanceSettings({ store, t }) {
       const playButton = (item, compact = false) => {
         const isPlaying = playing === item.id;
         const action = isPlaying ? say('Stop', 'Стоп') : say('Listen', 'Послушать');
-        const title = action + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
+        const title = action + (compact ? say(' sample', ' образец') : '') + ' · ' + label(item.voice) + ' · ' + (engines.find(e => e.id === item.engineId)?.label || item.engineId);
         return h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-example-play',
           onClick: () => void play(item), 'aria-label': title, title, 'aria-pressed': isPlaying, disabled: !!inCall },
           h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'currentColor' },
@@ -22101,6 +22101,9 @@ function DotsPerformanceSettings({ store, t }) {
           setSelected(id);
           saveCallMicrophone(id);
         } }),
+        h('span', { className: 'dots-hint' }, dotsText(t,
+          'The microphone choice is saved immediately on this device.',
+          'Выбор микрофона сразу сохраняется на этом устройстве.')),
         media?.getUserMedia && media?.enumerateDevices && !inputs.some(input => input.label)
           ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: request === 'pending', onClick: reveal },
               dotsText(t, 'Allow microphone access to show devices', 'Разрешить доступ к микрофону и показать устройства'))

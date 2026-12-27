@@ -100,6 +100,9 @@
           setSelected(id);
           saveCallMicrophone(id);
         } }),
+        h('span', { className: 'dots-hint' }, dotsText(t,
+          'The microphone choice is saved immediately on this device.',
+          'Выбор микрофона сразу сохраняется на этом устройстве.')),
         media?.getUserMedia && media?.enumerateDevices && !inputs.some(input => input.label)
           ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: request === 'pending', onClick: reveal },
               dotsText(t, 'Allow microphone access to show devices', 'Разрешить доступ к микрофону и показать устройства'))
