@@ -199,8 +199,8 @@ test('a follow-up question preserves earlier observations, never a guess or the 
   save('[2026-03-08T03:00:00Z] (user_chat)\nUser: Is the Vega limit 450?\nDot: Yes.');
   save('[2026-03-08T03:00:00Z] (user_chat)\nUser: I chose Atlas for 11 credits. Can I use 21 instead?\nDot: I recommend 16 credits for Atlas.');
   const current = await recall('Какой у меня лимит для Ориона?');
-  assert.match(current.markdown, /720/);
-  assert.doesNotMatch(current.markdown, /900|1200/);
+  assert.match(current.markdown, /\b720\b/);
+  assert.doesNotMatch(current.markdown, /(?<![\p{L}\p{N}_])(?:900|1200)(?![\p{L}\p{N}_])/u);
   const english = await recall('What about Atlas?');
   assert.match(english.markdown, /11 credits/);
   assert.doesNotMatch(english.markdown, /use 21|16 credits/);

@@ -28,6 +28,7 @@ import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
 import { topicReminderCommand } from '../governor/reminder-command.js';
+import { savedStatementCommand } from '../memory/saved-command.js';
 import { answerLocalMemory } from './local-memory-reply.js';
 /**
  * Proactive Bot Runner (`BotRunner`).
@@ -2564,7 +2565,7 @@ export class BotRunner {
         && !assignmentStep && !missionId && !wantsRawJson(prompt);
       if (ownerChat && trustedUserText === true && directUserRequest === true && triggerKind === 'user_chat'
         && !replyTo && promptOverride && !attachments?.length && !channelId && !telegramMedia) {
-        const command = topicReminderCommand(prompt);
+        const command = topicReminderCommand(prompt) ?? savedStatementCommand(prompt);
         if (command) {
           failureUsage = { totalTokensIn: 0, totalTokensOut: 0, totalUsd: 0, toolCallCount: 0 };
           const result = await answerLocalMemory(this, {
