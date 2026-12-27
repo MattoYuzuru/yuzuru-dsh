@@ -46,9 +46,14 @@ const ctx = {
     listProviders: () => Object.keys(models),
     listModels: name => models[name].map(id => ({ id, supportsImages: true })),
     prepareCall: async () => ({
-      async *stream() {
+      async *stream({ system } = {}) {
         providerCalls++;
         await delay(800);
+        if (typeof system === 'string' && system.includes('owner_question')) {
+          yield { type: 'text-delta', text: 'Тестовый ответ. Временный диалог работает.' };
+          yield { type: 'usage', usage: { inputTokens: 72, outputTokens: 13 } };
+          return;
+        }
         yield { type: 'text-delta', text: '{"mode":"direct"}\n**Проверка связи** прошла успешно.\n\n' };
         await delay(250);
         yield { type: 'text-delta', text: '1. Сообщение получено.\n2. Ответ сохранён в тестовом чате.' };
