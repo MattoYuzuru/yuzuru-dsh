@@ -6483,6 +6483,63 @@ window.__ModuleLoader__.load({
       return prepend ? [item, ...list] : [...list, item];
     }
 
+    // In-memory only. Dots can unmount the entire chat on a visit to Today.
+    // Key by message, and compare the exact card including labels, prices and availability.
+    class DotsSurfaceDrafts {
+      constructor() {
+        this.items = new Map();
+        this.timer = null;
+      }
+
+      read(botId, messageId, shape) {
+        const item = this.items.get(JSON.stringify([botId, messageId]));
+        if (item?.shape === shape && item.until > Date.now()) return item;
+        return null;
+      }
+
+      save(botId, messageId, shape, state) {
+        const key = JSON.stringify([botId, messageId]);
+        const item = { ...state, botId, shape, until: Date.now() + 20 * 60 * 1000 };
+        this.items.delete(key);
+        this.items.set(key, item);
+        while (this.items.size > 20) this.items.delete(this.items.keys().next().value);
+        // Keep only a single timer across the whole panel.
+        if (this.timer == null) this.prune();
+        if (state.pending) {
+          state.pending.then(result => {
+            if (this.items.get(key) !== item) return;
+            if (result.sent || [403, 404, 409].includes(result.status)) {
+              this.clear(botId, messageId);
+            } else {
+              this.save(botId, messageId, shape, { draft: item.draft, phase: 'failed', status: result.status });
+            }
+          });
+        }
+      }
+
+      clear(botId, messageId) {
+        if (messageId != null) this.items.delete(JSON.stringify([botId, messageId]));
+        else for (const [key, item] of this.items) {
+          if (botId == null || item.botId === botId) this.items.delete(key);
+        }
+        if (!this.items.size && this.timer != null) {
+          clearTimeout(this.timer);
+          this.timer = null;
+        }
+      }
+
+      prune() {
+        const now = Date.now();
+        let next = Infinity;
+        for (const [key, item] of this.items) {
+          if (item.until <= now) this.items.delete(key);
+          else next = Math.min(next, item.until);
+        }
+        this.timer = next === Infinity ? null : setTimeout(() => this.prune(), next - now);
+        this.timer?.unref?.();
+      }
+    }
+
     class DotsClientStore {
       constructor({ fetchImpl, t } = {}) {
         this.fetchImpl = fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
@@ -6495,6 +6552,7 @@ window.__ModuleLoader__.load({
         this.toastTimer = null;
         this._dictationRetryTimers = [];
         this._attachmentQueues = new Map();
+        this.surfaceDrafts = new DotsSurfaceDrafts();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
         this._completedLaneGroupIds = new Set();
@@ -6706,6 +6764,7 @@ window.__ModuleLoader__.load({
 
       dispose() {
         this.disposed = true;
+        this.surfaceDrafts.clear();
         clearTimeout(this.toastTimer);
         for (const tid of this._dictationRetryTimers ?? []) clearTimeout(tid);
         this._dictationRetryTimers = [];
@@ -7301,6 +7360,7 @@ window.__ModuleLoader__.load({
         }
 
         if (type === 'onboarding.reset') {
+          this.surfaceDrafts.clear();
           this._activeRunsByBot.clear();
           this._pendingOptimisticByBot.clear();
           this._completedRunIds.clear();
@@ -7391,6 +7451,7 @@ window.__ModuleLoader__.load({
         if (type === 'bot.archived' || type === 'bot.deleted') {
           const botId = payload.botId ?? payload.id;
           if (botId) {
+            this.surfaceDrafts.clear(botId);
             this._bumpBotCancelEpoch(botId);
             this._clearBotActiveRuns(botId, { preservePending: false, markCompleted: true });
             this._pendingOptimisticByBot.delete(botId);
@@ -7457,6 +7518,7 @@ window.__ModuleLoader__.load({
               || (type.includes('triggered') && !payload.botId)
             );
             if (clearGlobal) {
+              this.surfaceDrafts.clear();
               this._globalCancelEpoch += 1;
               for (const bid of [...this._activeRunsByBot.keys()]) {
                 this._clearBotActiveRuns(bid, { preservePending: false, markCompleted: true });
@@ -8575,6 +8637,7 @@ window.__ModuleLoader__.load({
           return data;
         }
         if (data?.archived) {
+          this.surfaceDrafts.clear(botId);
           const name = this.state.bots.find(b => b.id === botId)?.name || botId;
           this._bumpBotCancelEpoch(botId);
           this._clearBotActiveRuns(botId, { preservePending: false, markCompleted: true });
@@ -9019,6 +9082,7 @@ window.__ModuleLoader__.load({
             return b;
           });
           if (action === 'pause_all') {
+            this.surfaceDrafts.clear();
             this._globalCancelEpoch += 1;
             for (const bid of [...this._activeRunsByBot.keys()]) {
               this._clearBotActiveRuns(bid, { preservePending: false, markCompleted: true });
@@ -9341,6 +9405,7 @@ window.__ModuleLoader__.load({
 
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
+        this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();
         this._completedRunIds.clear();
@@ -12683,6 +12748,7 @@ window.__ModuleLoader__.load({
       const tr = (en, ru) => dotsText(t, en, ru);
       switch (reason) {
         case 'private': return tr('Private data or an exclusion matched.', 'Обнаружены личные данные или исключение.');
+        case 'display': return tr('Display disconnected. Select a window again.', 'Монитор отключён. Выберите окно заново.');
         case 'changed': return tr('The window changed. Select it again.', 'Окно изменилось. Выберите его заново.');
         case 'hidden': return tr('Keep the chosen app in front.', 'Оставьте выбранное приложение на переднем плане.');
         case 'limit': return tr('Reached 60 reads.', 'Достигнут предел в 60 просмотров.');
@@ -12848,6 +12914,7 @@ window.__ModuleLoader__.load({
         case 'private': return tr('Private information or an excluded app was detected. Recording discarded.', 'Найдены личные данные или исключённое приложение. Запись удалена.');
         case 'capture': case 'picker': return tr('Could not read the selected window. Check sharing permissions and choose it again.',
           'Не удалось прочитать окно. Проверьте разрешение на показ и выберите окно ещё раз.');
+        case 'display': return tr('Display disconnected. Check the window before continuing.', 'Монитор отключён. Проверьте окно перед продолжением.');
         case 'cancelled': return tr('Selection cancelled.', 'Выбор отменён.');
         case 'timeout': return tr('Session time limit reached.', 'Время сеанса истекло.');
         case 'video': return tr('Choose a local MP4, M4V or MOV up to 15 minutes long.', 'Выберите локальный MP4, M4V или MOV длительностью до 15 минут.');
@@ -14785,13 +14852,16 @@ function DotsPerformanceSettings({ store, t }) {
           ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
     }
 
-    function DotsSurfaceForm({ surface, store, t, botId, messageId }) {
+    function DotsSurfaceForm({ surface, store, t, botId, messageId, shape }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const fields = surface.blocks.filter(block => ['choice', 'question', 'seats', 'offers', 'datetime'].includes(block.kind));
-      const [draft, setDraft] = useState(() => Object.fromEntries(fields.map(block => [block.id, block.initial])));
-      const [phase, setPhase] = useState('edit');
-      const [failureStatus, setFailureStatus] = useState(null);
-      const sending = useRef(false);
+      const drafts = store?.surfaceDrafts;
+      const [saved] = useState(() => !surface.submitted && drafts?.read(botId, messageId, shape));
+      const [draft, setDraft] = useState(() => saved?.draft ?? Object.fromEntries(fields.map(block => [block.id, block.initial])));
+      const [phase, setPhase] = useState(saved?.phase ?? 'edit');
+      const [failureStatus, setFailureStatus] = useState(saved?.status ?? null);
+      const sending = useRef(Boolean(saved?.pending));
+      const touched = useRef(false);
       const heading = useRef(null);
       const focusAfterTransition = useRef(false);
       const sent = Boolean(surface.submitted) || phase === 'sent';
@@ -14809,20 +14879,44 @@ function DotsPerformanceSettings({ store, t }) {
         if (focusAfterTransition.current) heading.current?.focus();
         focusAfterTransition.current = false;
       }, [phase]);
+      // Do not write to the store from a React state updater. An untouched card never gets cached.
+      useEffect(() => {
+        if (sent) drafts?.clear(botId, messageId);
+        else if (touched.current && (phase === 'edit' || phase === 'review') && !store?.disposed) {
+          drafts?.save(botId, messageId, shape, { draft, phase });
+        }
+      }, [draft, phase, sent, drafts, shape, botId, messageId]);
+      const settle = result => {
+        if (result.sent) transition('sent');
+        else {
+          sending.current = false;
+          setFailureStatus(result.status);
+          transition('failed');
+        }
+      };
+      // A reopened card follows the original request. Never resend on navigation.
+      useEffect(() => {
+        if (!saved?.pending) return;
+        let watching = true;
+        saved.pending.then(result => { if (watching) settle(result); });
+        return () => { watching = false; };
+      }, [saved]);
       const submit = async () => {
         if (sent || sending.current || !ready || !['review', 'failed'].includes(phase)) return;
         sending.current = true;
         setPhase('sending');
-        try {
-          const clean = Object.fromEntries(fields.map(({ id, kind }) => [id, kind === 'question' ? draft[id].trim() : draft[id]]));
-          await store.submitSurface({ botId, messageId, surfaceId: surface.surfaceId, answers: clean });
-          transition('sent');
-        } catch (error) {
-          sending.current = false;
-          setFailureStatus(error?.status ?? null);
-          transition('failed');
-          if (error?.status === 409) void store.loadBotDetail?.(botId);
-        }
+        const pending = (async () => {
+          try {
+            const clean = Object.fromEntries(fields.map(({ id, kind }) => [id, kind === 'question' ? draft[id].trim() : draft[id]]));
+            await store.submitSurface({ botId, messageId, surfaceId: surface.surfaceId, answers: clean });
+            return { sent: true };
+          } catch (error) {
+            if (error?.status === 409) void store.loadBotDetail?.(botId);
+            return { sent: false, status: Number.isInteger(error?.status) ? error.status : null };
+          }
+        })();
+        if (!store?.disposed) drafts?.save(botId, messageId, shape, { draft, pending, phase: 'sending' });
+        settle(await pending);
       };
       const title = sent ? tr('Sent to chat', 'Ответ отправлен в чат') : editing
         ? (hasSeats ? tr('Seat selection', 'Выбор мест') : tr('Your reply', 'Ваш ответ'))
@@ -14843,7 +14937,10 @@ function DotsPerformanceSettings({ store, t }) {
             return editing ? h(editor, { key, block, answer, t,
               ...(block.kind === 'offers' ? { store, botId, messageId } : {}),
               ...(block.kind === 'datetime' ? { answers, fields } : {}),
-              change: value => setDraft(prev => ({ ...prev, [block.id]: value })) })
+              change: value => {
+                touched.current = true;
+                setDraft(prev => ({ ...prev, [block.id]: value }));
+              } })
               : h('div', { key, className: 'dots-surface-summary' },
                 h('small', null, block.label), h(DotsSurfaceSelection, { block, answer, t }));
           })),
@@ -14866,11 +14963,11 @@ function DotsPerformanceSettings({ store, t }) {
           h('div', { className: 'dots-surface-actions' },
             editing ? h('button', {
               type: 'button', className: 'dots-btn dots-btn-primary dots-surface-review', disabled: !ready,
-              onClick: () => { if (ready) transition('review'); },
+              onClick: () => { if (ready) { touched.current = true; transition('review'); } },
             }, tr('Review reply', 'Проверить ответ'), h(SmallIcon, { kind: 'chevron-right' }))
               : h(Fragment, null,
                 h('button', { type: 'button', className: 'dots-btn dots-surface-edit', disabled: busy,
-                  onClick: () => { if (!sending.current) transition('edit'); } }, tr('Edit', 'Изменить')),
+                  onClick: () => { if (!sending.current) { touched.current = true; transition('edit'); } } }, tr('Edit', 'Изменить')),
                 h('button', {
                   type: 'button', className: 'dots-btn dots-btn-primary dots-surface-submit',
                   disabled: busy || !ready, onClick: submit,
@@ -14887,7 +14984,7 @@ function DotsPerformanceSettings({ store, t }) {
       }
       // Never reuse a previous message's draft, or submit it against updated choices.
       const key = JSON.stringify([botId, messageId, surface.surfaceId, surface.version, surface.blocks]);
-      return h(DotsSurfaceForm, { key, surface, store, t, botId, messageId });
+      return h(DotsSurfaceForm, { key, shape: key, surface, store, t, botId, messageId });
     }
 
     // Keep the command parser and the link target in agreement. Check the raw
@@ -20815,9 +20912,14 @@ function DotsPerformanceSettings({ store, t }) {
       }
 
       async refreshDevices(changed = false) {
+        // A post-permission refresh can supersede an in-flight devicechange.
+        // Transfer the event to the newest scan instead of silently losing it.
+        this._deviceChangePending ||= changed;
         const scan = ++this._scan;
         const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
         if (scan !== this._scan || this._disposed || !devices) return;
+        changed = this._deviceChangePending;
+        this._deviceChangePending = false;
         const { inputs, systemDefault } = devices;
         const previousDefault = this._systemDefault;
         this._systemDefault = systemDefault;
@@ -20826,13 +20928,18 @@ function DotsPerformanceSettings({ store, t }) {
         const found = inputs.some(input => input.id === this.deviceId);
         // A newly selected system headset does not always end the old track.
         // Follow that change only when the user chose the system route.
-        if (changed && this.active && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
-          void this.start({ restart: true }).catch(() => {});
-          return;
+        if (changed && !this.deviceId && previousDefault && previousDefault !== systemDefault) {
+          if (this.stream) {
+            void this.start({ restart: true }).catch(() => {});
+            return;
+          }
+          // No parallel permission prompts. Retry the newest system route
+          // only if the outstanding request is granted, never after denial.
+          if (this.status === 'pending') this._reopenDefault = true;
         }
         // Only trust removal when the device was previously visible. Several
         // browsers omit IDs and labels until permission has been granted.
-        if (changed && this.active && this.deviceId && previouslyListed && !found) {
+        if (changed && (this.stream || this.status === 'pending') && this.deviceId && previouslyListed && !found) {
           this._releaseInput();
           this._notify('missing');
           return;
@@ -20881,6 +20988,7 @@ function DotsPerformanceSettings({ store, t }) {
             return false;
           }
           this.stream = stream;
+          if (this._reopenDefault) return this.start({ restart: true });
           this.track = stream.getAudioTracks?.()[0] ?? stream.getTracks()[0];
           const track = this.track;
           const actualId = track?.getSettings?.().deviceId;
@@ -21016,6 +21124,7 @@ function DotsPerformanceSettings({ store, t }) {
 
       _releaseInput() {
         this._startToken++;
+        this._reopenDefault = false;
         this.active = false;
         this.track?.removeEventListener?.('ended', this._ended);
         this.track?.removeEventListener?.('mute', this._trackState);
@@ -22104,6 +22213,11 @@ function DotsPerformanceSettings({ store, t }) {
           minimized: true, changingChannel: true, pttActive: false } }));
         setHasFloor(false);
         setSharing(false);
+        // A spoken handoff parks the call before the segment finally handler.
+        // Never keep a pending STT flag across an audio epoch (including
+        // when delivery of the final transcript event was interrupted).
+        setAwaitingStt([]);
+        setPlaybackMs(null);
         if (toChat) {
           void pipelineRef.current?.dispose();
           playbackRef.current?.stopImmediate();

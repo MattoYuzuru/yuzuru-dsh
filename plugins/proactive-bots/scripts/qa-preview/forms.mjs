@@ -8,7 +8,7 @@ export async function exerciseForms({ stats, mount, until, countProviderCalls, r
   const sent = () => requests.filter(req => req.method === 'POST' && req.path.endsWith('/surfaces')).length;
   const chat = () => runtime.repository.listChatMessages('bot_prime');
   try {
-    const composer = await until(() => page.find('.dots-composer-input'), 'the composer');
+    let composer = await until(() => page.find('.dots-composer-input'), 'the composer');
     const command = async (slug, selector, text) => {
       const calls = countProviderCalls();
       const before = sent();
@@ -77,7 +77,28 @@ export async function exerciseForms({ stats, mount, until, countProviderCalls, r
     await until(() => !offers.querySelector('a') && offers.querySelector('.dots-surface-review').disabled, 'clear choice');
     list[1].click();
     await until(() => offers.querySelector('.dots-offer-link'), 'restore source from same-run command');
-    assert.equal(await reply(offers), 'Тарифы — Плюс · 500.5 RUB · 20 ГБ');
+    // Opening Today unmounts the chat, both while editing and at review.
+    const before = sent();
+    const beforeCalls = countProviderCalls();
+    const returnToOffers = async () => {
+      page.find('.dots-today-link').click();
+      (await until(() => page.find('.dots-global-bar .dots-rpanel-back'), 'Today')).click();
+      composer = await until(() => page.find('.dots-composer-input'), 'the composer after Today');
+      return until(() => [...d.querySelectorAll('.dots-surface-card')].find(card => card.textContent.includes('Тарифы')), 'reopened comparison');
+    };
+    const restored = await returnToOffers();
+    await until(() => restored.querySelector('.dots-offer-option[aria-checked=true]'), 'retained comparison');
+    assert.match(restored.querySelector('.dots-offer-option[aria-checked=true]').textContent, /Плюс/);
+    restored.querySelector('.dots-surface-review').click();
+    await until(() => restored.querySelector('.dots-surface-submit'), 'retained comparison to review');
+    const reviewAgain = await returnToOffers();
+    await until(() => reviewAgain.querySelector('.dots-surface-submit'), 'retained review');
+    assert.equal(countProviderCalls(), beforeCalls);
+    assert.equal(sent(), before);
+    reviewAgain.querySelector('.dots-surface-edit').click();
+    await until(() => reviewAgain.querySelector('.dots-offer-option[aria-checked=true]'), 'edit restored answer');
+    assert.equal(await reply(reviewAgain), 'Тарифы — Плюс · 500.5 RUB · 20 ГБ');
+    stats.surfaceDrafts = { edit: true, review: true, sideEffects: 0 };
     stats.comparison = { keyboard: true, ownerSource: true, edited: true, compactAnswer: true };
   } finally { page.close(); }
 }

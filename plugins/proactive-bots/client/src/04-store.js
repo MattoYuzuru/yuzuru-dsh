@@ -142,6 +142,63 @@
       return prepend ? [item, ...list] : [...list, item];
     }
 
+    // In-memory only. Dots can unmount the entire chat on a visit to Today.
+    // Key by message, and compare the exact card including labels, prices and availability.
+    class DotsSurfaceDrafts {
+      constructor() {
+        this.items = new Map();
+        this.timer = null;
+      }
+
+      read(botId, messageId, shape) {
+        const item = this.items.get(JSON.stringify([botId, messageId]));
+        if (item?.shape === shape && item.until > Date.now()) return item;
+        return null;
+      }
+
+      save(botId, messageId, shape, state) {
+        const key = JSON.stringify([botId, messageId]);
+        const item = { ...state, botId, shape, until: Date.now() + 20 * 60 * 1000 };
+        this.items.delete(key);
+        this.items.set(key, item);
+        while (this.items.size > 20) this.items.delete(this.items.keys().next().value);
+        // Keep only a single timer across the whole panel.
+        if (this.timer == null) this.prune();
+        if (state.pending) {
+          state.pending.then(result => {
+            if (this.items.get(key) !== item) return;
+            if (result.sent || [403, 404, 409].includes(result.status)) {
+              this.clear(botId, messageId);
+            } else {
+              this.save(botId, messageId, shape, { draft: item.draft, phase: 'failed', status: result.status });
+            }
+          });
+        }
+      }
+
+      clear(botId, messageId) {
+        if (messageId != null) this.items.delete(JSON.stringify([botId, messageId]));
+        else for (const [key, item] of this.items) {
+          if (botId == null || item.botId === botId) this.items.delete(key);
+        }
+        if (!this.items.size && this.timer != null) {
+          clearTimeout(this.timer);
+          this.timer = null;
+        }
+      }
+
+      prune() {
+        const now = Date.now();
+        let next = Infinity;
+        for (const [key, item] of this.items) {
+          if (item.until <= now) this.items.delete(key);
+          else next = Math.min(next, item.until);
+        }
+        this.timer = next === Infinity ? null : setTimeout(() => this.prune(), next - now);
+        this.timer?.unref?.();
+      }
+    }
+
     class DotsClientStore {
       constructor({ fetchImpl, t } = {}) {
         this.fetchImpl = fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
@@ -154,6 +211,7 @@
         this.toastTimer = null;
         this._dictationRetryTimers = [];
         this._attachmentQueues = new Map();
+        this.surfaceDrafts = new DotsSurfaceDrafts();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
         this._completedLaneGroupIds = new Set();
@@ -365,6 +423,7 @@
 
       dispose() {
         this.disposed = true;
+        this.surfaceDrafts.clear();
         clearTimeout(this.toastTimer);
         for (const tid of this._dictationRetryTimers ?? []) clearTimeout(tid);
         this._dictationRetryTimers = [];
@@ -960,6 +1019,7 @@
         }
 
         if (type === 'onboarding.reset') {
+          this.surfaceDrafts.clear();
           this._activeRunsByBot.clear();
           this._pendingOptimisticByBot.clear();
           this._completedRunIds.clear();
@@ -1050,6 +1110,7 @@
         if (type === 'bot.archived' || type === 'bot.deleted') {
           const botId = payload.botId ?? payload.id;
           if (botId) {
+            this.surfaceDrafts.clear(botId);
             this._bumpBotCancelEpoch(botId);
             this._clearBotActiveRuns(botId, { preservePending: false, markCompleted: true });
             this._pendingOptimisticByBot.delete(botId);
@@ -1116,6 +1177,7 @@
               || (type.includes('triggered') && !payload.botId)
             );
             if (clearGlobal) {
+              this.surfaceDrafts.clear();
               this._globalCancelEpoch += 1;
               for (const bid of [...this._activeRunsByBot.keys()]) {
                 this._clearBotActiveRuns(bid, { preservePending: false, markCompleted: true });
@@ -2234,6 +2296,7 @@
           return data;
         }
         if (data?.archived) {
+          this.surfaceDrafts.clear(botId);
           const name = this.state.bots.find(b => b.id === botId)?.name || botId;
           this._bumpBotCancelEpoch(botId);
           this._clearBotActiveRuns(botId, { preservePending: false, markCompleted: true });
@@ -2678,6 +2741,7 @@
             return b;
           });
           if (action === 'pause_all') {
+            this.surfaceDrafts.clear();
             this._globalCancelEpoch += 1;
             for (const bid of [...this._activeRunsByBot.keys()]) {
               this._clearBotActiveRuns(bid, { preservePending: false, markCompleted: true });
@@ -3000,6 +3064,7 @@
 
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
+        this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();
         this._completedRunIds.clear();

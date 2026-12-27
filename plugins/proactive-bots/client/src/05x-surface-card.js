@@ -426,13 +426,16 @@
           ? h('small', { role: 'alert' }, tr('Remove unsupported characters.', 'Удалите неподдерживаемые символы.')) : null);
     }
 
-    function DotsSurfaceForm({ surface, store, t, botId, messageId }) {
+    function DotsSurfaceForm({ surface, store, t, botId, messageId, shape }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const fields = surface.blocks.filter(block => ['choice', 'question', 'seats', 'offers', 'datetime'].includes(block.kind));
-      const [draft, setDraft] = useState(() => Object.fromEntries(fields.map(block => [block.id, block.initial])));
-      const [phase, setPhase] = useState('edit');
-      const [failureStatus, setFailureStatus] = useState(null);
-      const sending = useRef(false);
+      const drafts = store?.surfaceDrafts;
+      const [saved] = useState(() => !surface.submitted && drafts?.read(botId, messageId, shape));
+      const [draft, setDraft] = useState(() => saved?.draft ?? Object.fromEntries(fields.map(block => [block.id, block.initial])));
+      const [phase, setPhase] = useState(saved?.phase ?? 'edit');
+      const [failureStatus, setFailureStatus] = useState(saved?.status ?? null);
+      const sending = useRef(Boolean(saved?.pending));
+      const touched = useRef(false);
       const heading = useRef(null);
       const focusAfterTransition = useRef(false);
       const sent = Boolean(surface.submitted) || phase === 'sent';
@@ -450,20 +453,44 @@
         if (focusAfterTransition.current) heading.current?.focus();
         focusAfterTransition.current = false;
       }, [phase]);
+      // Do not write to the store from a React state updater. An untouched card never gets cached.
+      useEffect(() => {
+        if (sent) drafts?.clear(botId, messageId);
+        else if (touched.current && (phase === 'edit' || phase === 'review') && !store?.disposed) {
+          drafts?.save(botId, messageId, shape, { draft, phase });
+        }
+      }, [draft, phase, sent, drafts, shape, botId, messageId]);
+      const settle = result => {
+        if (result.sent) transition('sent');
+        else {
+          sending.current = false;
+          setFailureStatus(result.status);
+          transition('failed');
+        }
+      };
+      // A reopened card follows the original request. Never resend on navigation.
+      useEffect(() => {
+        if (!saved?.pending) return;
+        let watching = true;
+        saved.pending.then(result => { if (watching) settle(result); });
+        return () => { watching = false; };
+      }, [saved]);
       const submit = async () => {
         if (sent || sending.current || !ready || !['review', 'failed'].includes(phase)) return;
         sending.current = true;
         setPhase('sending');
-        try {
-          const clean = Object.fromEntries(fields.map(({ id, kind }) => [id, kind === 'question' ? draft[id].trim() : draft[id]]));
-          await store.submitSurface({ botId, messageId, surfaceId: surface.surfaceId, answers: clean });
-          transition('sent');
-        } catch (error) {
-          sending.current = false;
-          setFailureStatus(error?.status ?? null);
-          transition('failed');
-          if (error?.status === 409) void store.loadBotDetail?.(botId);
-        }
+        const pending = (async () => {
+          try {
+            const clean = Object.fromEntries(fields.map(({ id, kind }) => [id, kind === 'question' ? draft[id].trim() : draft[id]]));
+            await store.submitSurface({ botId, messageId, surfaceId: surface.surfaceId, answers: clean });
+            return { sent: true };
+          } catch (error) {
+            if (error?.status === 409) void store.loadBotDetail?.(botId);
+            return { sent: false, status: Number.isInteger(error?.status) ? error.status : null };
+          }
+        })();
+        if (!store?.disposed) drafts?.save(botId, messageId, shape, { draft, pending, phase: 'sending' });
+        settle(await pending);
       };
       const title = sent ? tr('Sent to chat', 'Ответ отправлен в чат') : editing
         ? (hasSeats ? tr('Seat selection', 'Выбор мест') : tr('Your reply', 'Ваш ответ'))
@@ -484,7 +511,10 @@
             return editing ? h(editor, { key, block, answer, t,
               ...(block.kind === 'offers' ? { store, botId, messageId } : {}),
               ...(block.kind === 'datetime' ? { answers, fields } : {}),
-              change: value => setDraft(prev => ({ ...prev, [block.id]: value })) })
+              change: value => {
+                touched.current = true;
+                setDraft(prev => ({ ...prev, [block.id]: value }));
+              } })
               : h('div', { key, className: 'dots-surface-summary' },
                 h('small', null, block.label), h(DotsSurfaceSelection, { block, answer, t }));
           })),
@@ -507,11 +537,11 @@
           h('div', { className: 'dots-surface-actions' },
             editing ? h('button', {
               type: 'button', className: 'dots-btn dots-btn-primary dots-surface-review', disabled: !ready,
-              onClick: () => { if (ready) transition('review'); },
+              onClick: () => { if (ready) { touched.current = true; transition('review'); } },
             }, tr('Review reply', 'Проверить ответ'), h(SmallIcon, { kind: 'chevron-right' }))
               : h(Fragment, null,
                 h('button', { type: 'button', className: 'dots-btn dots-surface-edit', disabled: busy,
-                  onClick: () => { if (!sending.current) transition('edit'); } }, tr('Edit', 'Изменить')),
+                  onClick: () => { if (!sending.current) { touched.current = true; transition('edit'); } } }, tr('Edit', 'Изменить')),
                 h('button', {
                   type: 'button', className: 'dots-btn dots-btn-primary dots-surface-submit',
                   disabled: busy || !ready, onClick: submit,
@@ -528,5 +558,5 @@
       }
       // Never reuse a previous message's draft, or submit it against updated choices.
       const key = JSON.stringify([botId, messageId, surface.surfaceId, surface.version, surface.blocks]);
-      return h(DotsSurfaceForm, { key, surface, store, t, botId, messageId });
+      return h(DotsSurfaceForm, { key, shape: key, surface, store, t, botId, messageId });
     }
