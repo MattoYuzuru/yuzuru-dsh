@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
 import { webIntent } from './public-web.js';
+import { telegramCarry } from './carry-telegram.js';
 import { answers, clip, commands, html, panel, privateScope, problem, titleFor } from './panels.js';
 
 const fatal = new Set(['conflict', 'webhook', 'menu', 'token', 'storage', 'revoked']);
@@ -39,6 +40,7 @@ export class TelegramRemote {
   #life = new AbortController();
   #running;
   #job;
+  #carry;
   #waiting = [];
   #retries = new Map();
   #buttons = new Map();
@@ -76,6 +78,15 @@ export class TelegramRemote {
     };
     if (this.#record.revoked) this.#error = 'revoked';
     this.username = this.#record.username || null;
+    this.#carry = telegramCarry({
+      adapter, scrub: this.scrub, now: this.now, channelId: this.#record.channelId,
+      locked: () => Boolean(this.#record.carry),
+      lock: value => {
+        this.#abortJob();
+        this.#save({ carry: value, waiting: 0 });
+      },
+      button: this.#button.bind(this),
+    });
     if (mode === 'cloud' && !this.#record.revoked) {
       this.tasks = options.createTasks?.({
         channelId: this.#record.channelId,
@@ -127,7 +138,7 @@ export class TelegramRemote {
     // Upgrade only the exact old menu of this mode, never a custom menu.
     const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true },
       { tasks: true, projects: true }, { tasks: true, watches: true, projects: true }]
-      .some(options => sameCommands(list, commands(mode, options)));
+      .some(options => sameCommands(list, commands(mode, options)) || sameCommands(list, commands(mode, { ...options, carry: false })));
     if (recognized(this.mode)) return !upgrade;
     const other = this.mode === 'local' ? 'cloud' : 'local';
     if (recognized(other)) throw failure('conflict');
@@ -190,8 +201,15 @@ export class TelegramRemote {
           if (!Number.isSafeInteger(id) || id < cursor) continue;
           cursor = id + 1;
           // Commit first: replay after a crash must never spend twice.
-          this.#save({ offset: cursor, lastUpdate: this.now() });
-          await this.#dispatch(update);
+          const entry = this.#admit(update);
+          // Record transfer mode atomically with Telegram's offset. Even a
+          // crash during the very first preview cannot open the next message
+          // as an ordinary chat turn.
+          const startCarry = entry && this.ownerId && !entry.cb && typeof entry.msg.text === 'string' &&
+            /^\s*\/carry(?:@(\w+))?\s+\S/i.exec(entry.msg.text);
+          const lock = startCarry && (!startCarry[1] || startCarry[1].toLowerCase() === this.username.toLowerCase());
+          this.#save({ offset: cursor, lastUpdate: this.now(), ...(lock && { carry: true }) });
+          if (entry) await this.#dispatch(entry);
         }
         if (this.tasks && updates.length < 25 && !signal.aborted) {
           // Drain queued cancellations before resuming the durable scheduler.
@@ -228,6 +246,7 @@ export class TelegramRemote {
 
   async dispose() {
     this.#life.abort();
+    this.#carry.clear();
     this.tasks?.close();
     this.#abortJob();
     this.#connected = false;
@@ -247,7 +266,7 @@ export class TelegramRemote {
     } catch { return false; }
   }
 
-  async #dispatch(update) {
+  #admit(update) {
     const cb = update.callback_query;
     const msg = cb ? cb.message : update.message;
     const sender = cb ? cb.from : msg?.from;
@@ -256,14 +275,18 @@ export class TelegramRemote {
       || msg.sender_chat || msg.business_connection_id || msg.via_bot || msg.forward_origin || msg.is_automatic_forward
       || !Number.isSafeInteger(msg.message_id) || msg.message_id <= 0) return;
     if (!cb && (!Number.isSafeInteger(msg.date) || msg.date < this.#record.after)) return;
+    if (this.ownerId && String(sender.id) !== this.ownerId) return;
+    if (cb && (typeof cb.id !== 'string' || String(msg.from?.id) !== this.#api.id || !msg.from.is_bot)) return;
+    const seen = this.#record.received || [];
+    if (!cb && seen.includes(msg.message_id)) return;
+    return { cb, msg, sender, seen };
+  }
+
+  async #dispatch({ cb, msg, sender, seen }) {
     if (!this.ownerId) {
       if (!cb && typeof msg.text === 'string') this.onPair?.({ ownerId: String(sender.id), text: msg.text });
       return;
     }
-    if (String(sender.id) !== this.ownerId) return;
-    if (cb && (typeof cb.id !== 'string' || String(msg.from?.id) !== this.#api.id || !msg.from.is_bot)) return;
-    const seen = this.#record.received || [];
-    if (!cb && seen.includes(msg.message_id)) return;
     this.#lastContact = this.now();
     this.#save({ contact: this.#lastContact, ...(!cb && { received: [...seen.slice(-63), msg.message_id] }) });
     if (cb) {
@@ -278,8 +301,25 @@ export class TelegramRemote {
     }
     const text = this.scrub(msg.text ?? msg.caption).trim();
     const direct = typeof msg.text === 'string' && !msg.photo && !msg.voice && !msg.video_note;
+    if (!direct && /^\/carry(?:@\w+)?(?:\s|$)/i.test(text)) {
+      return this.#command({ action: 'carry', notice: 'Пришлите команду отдельно, без вложений.' });
+    }
     const command = direct && /^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i.exec(text);
     if (command?.[2] && command[2].toLowerCase() !== this.username.toLowerCase()) return;
+    if (command?.[1]?.toLowerCase() === 'carry') {
+      return this.#command({ action: 'carry', choice: command[3]?.trim() });
+    }
+    if (this.#record.carry) {
+      const action = command?.[1]?.toLowerCase();
+      if (['cancel', 'disconnect'].includes(action)) return this.#command({ action });
+      if (!this.#carry.live() || !direct || text.startsWith('/') || this.#job) {
+        return this.#command({ action: 'carry', notice: this.#job ? problem('busy')
+          : this.#carry.live() ? 'Временный диалог принимает только текст. Обычные команды доступны после выхода.' : '' });
+      }
+      const view = await this.#view();
+      if (view.paused || !view.botId || !view.modelId) return this.#command({ action: 'carry', notice: problem('paused') });
+      return this.#run({ view, msg: receipt(msg), text, carry: true, videoFrames: this.videoFrames });
+    }
     const web = direct ? webIntent(text, command) : null;
     if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
     if (!web && direct && text.startsWith('/')) {
@@ -330,7 +370,7 @@ export class TelegramRemote {
 
   #run(item) {
     if (this.#life.signal.aborted || this.#record.revoked || fatal.has(this.#error)) return;
-    const job = { id: randomUUID(), botId: item.view.botId, controller: new AbortController() };
+    const job = { id: randomUUID(), botId: item.view.botId, controller: new AbortController(), carry: item.carry };
     this.#save({ inFlight: true, waiting: this.#waiting.length, selection: selection(item.view) });
     this.#job = job;
     void this.#answer(job, item).catch(error => {
@@ -355,6 +395,30 @@ export class TelegramRemote {
 
   async #command(cmd, messageId) {
     const { action, choice } = cmd;
+    if (action === 'carry' || action.startsWith('carry_') ||
+      (this.#record.carry && !['cancel', 'disconnect', 'unlink'].includes(action))) {
+      if (this.#job && !this.#job.carry) {
+        return this.#show({ action: 'status', notice: problem('busy') + (this.#record.carry
+          ? ' Повторите /carry с текстом после ответа или выйдите через /carry стоп.' : '') });
+      }
+      const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+      let card;
+      try {
+        const view = await this.#view(undefined, signal);
+        card = await cancellable(signal, () => this.#carry.handle(cmd, view, signal));
+      } catch (error) {
+        if (error?.code === 'storage') throw error;
+        this.#life.signal.throwIfAborted();
+        card = this.#carry.card(problem('unavailable'));
+      }
+      // Only a freshly confirmed export is copyable. Editing a protected
+      // preview would retain Telegram's copy restriction.
+      if (card.copyable) return this.#call('sendMessage', {
+        chat_id: this.ownerId, text: this.scrub(card.text), parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true }, protect_content: false,
+      }, signal);
+      return this.#deliver(card.text, card.rows, messageId);
+    }
     if (this.tasks && (['tasks', 'remind', 'watch', 'project'].includes(action) || action.startsWith('task_') || action.startsWith('project_'))) {
       const view = await this.#view();
       this.#life.signal.throwIfAborted();
@@ -385,6 +449,7 @@ export class TelegramRemote {
     }
     if (action === 'unlink' && messageId) {
       this.#abortJob();
+      this.#carry.clear();
       this.#save({ revoked: true, inFlight: false });
       this.tasks?.close(true);
       this.#connected = false;
@@ -409,6 +474,7 @@ export class TelegramRemote {
         return;
       }
       if (!cmd.job && !job) this.#abortJob();
+      if (this.#record.carry) return this.#command({ action: 'carry', notice: 'Нет активного ответа.' });
       return this.#show({ action: 'status', notice: 'Нет активного ответа.' });
     }
     if (choice) {
@@ -553,7 +619,7 @@ export class TelegramRemote {
       pulse.unref?.();
       const media = await this.#api.media(msg, signal);
       if (msg.voice || msg.video_note) onStage('speech');
-      const result = await cancellable(signal, () => this.adapter.ask({
+      const result = await cancellable(signal, () => item.carry ? this.#carry.ask(text, signal) : this.adapter.ask({
         ...selection(view), revision: view.revision, text, media, signal, requestId: job.id, channelId: this.#record.channelId,
         onProgress: progress, onStage, web: item.web, videoFrames: item.videoFrames,
       }));
@@ -561,12 +627,14 @@ export class TelegramRemote {
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw failure('failed');
       completed = result;
-      const output = answers({ ...result, title });
+      const output = answers({ ...result, title: item.carry ? title + ' · временный диалог' : title });
       for (let i = 0; i < output.length; i++) {
         if (i > 0) await sleep(1050, undefined, { signal });
         const current = await this.#view(undefined, signal);
         if (current.paused || current.botId !== view.botId) throw failure('paused');
-        const footer = i === output.length - 1 ? [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]] : [];
+        const footer = i !== output.length - 1 ? [] : item.carry
+          ? [[this.#button('Перенести или выйти', { action: 'carry', preserve: true })]]
+          : [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]];
         await this.#deliver(output[i], footer, i ? undefined : messageId, signal, msg.messageId);
       }
     } catch (error) {
@@ -581,6 +649,9 @@ export class TelegramRemote {
         description = completed.saved === false
           ? 'Не удалось доставить весь ответ. Он не сохранён в Dots.'
           : 'Не удалось доставить весь ответ. Проверьте /history.';
+      } else if (item.carry) {
+        if (code === 'private') description = 'Нельзя передавать ссылки, секреты и служебные данные. Вопрос — до 1 800 знаков.';
+        if (code === 'expired') description = 'Временный диалог закрыт. Откройте /carry.';
       } else if (['speech_timeout', 'timeout', 'transcription', 'network', 'unavailable', 'failed'].includes(code)) {
         buttons.unshift(this.#retryButton(item));
         description += '\nПовтор может снова израсходовать квоту.';

@@ -15,12 +15,13 @@ export function clip(text, max = 72) {
 
 export const privateScope = { type: 'all_private_chats' };
 
-export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false } = {}) {
+export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true } = {}) {
   return [
     ['start', 'Главное меню'],
     ['bots', 'Выбрать собеседника'],
     ['model', 'Модель ответа'],
     ['effort', 'Глубина рассуждения'],
+    ...(!legacy && carry ? [['carry', 'Перенести диалог']] : []),
     ...(legacy ? [] : [['search', 'Найти в интернете'], ['read', 'Прочитать открытую страницу']]),
     ...(mode === 'cloud' && tasks ? [['tasks', 'Личные задачи'], ['remind', 'Напомнить в нужное время'],
       ...(watches ? [['watch', 'Следить за открытой страницей']] : []),
@@ -129,6 +130,7 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
         'Команда /cancel останавливает ответы. Для отмены напоминаний откройте /tasks.'] : []),
       '', '<b>Выбор</b>   /bots · /model · /effort',
       '<b>Диалог</b>   /history · /cancel',
+      'Продолжить на другом устройстве — /carry. Вы сами выбираете текст. Завершить временный диалог — /carry стоп.',
       'Можно отправить ещё три сообщения подряд. Команда /cancel остановит ответ и очистит очередь.',
       ...(mode === 'cloud' ? ['', '<b>Приватность</b>',
         '«Без памяти» исключит прошлые сообщения и не сохранит текущие в Dots. «Не запоминай» разрешает учитывать историю. В Telegram сообщения останутся.'] : []),
@@ -152,7 +154,7 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
     stop();
     rows.push([go('Собеседник', 'bots', 'primary'), go('Модель', 'model')]);
     if (current?.efforts?.length > 1) rows.push([go('Глубина рассуждения', 'effort')]);
-    rows.push([go('История', 'history'), go('Помощь', 'help')]);
+    rows.push([go('История', 'history'), go('Помощь', 'help')], [go('Перенести диалог', 'carry')]);
     if (tasks) rows.push([go('Личные задачи', 'tasks'), ...(projects ? [go('Проект', 'project')] : [])]);
   }
   return { text: lines.join('\n'), rows };

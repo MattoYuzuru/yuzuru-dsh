@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { localCarry } from './carry-local.js';
 import { isConversationTurn } from '../execution/chat-progress.js';
 import { applyFleetLimits } from '../execution/model-router.js';
 import { canReuseChatMessage, normalizeChatPrompt } from '../shared/chat-reply.js';
@@ -307,5 +308,5 @@ export function createLocalAdapter(services, overrides = {}) {
     if (job && (!botId || job.botId === botId)) job.controller.abort();
   }
 
-  return { describe, ask, cancel, history };
+  return { describe, ask, cancel, history, ...localCarry(services, selection, selectBot) };
 }

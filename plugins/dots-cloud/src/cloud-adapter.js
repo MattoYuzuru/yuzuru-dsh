@@ -7,6 +7,8 @@ import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
 import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
 import { createPlan, isPlanId } from './siwc/plan.js'
+import { createHash } from 'node:crypto'
+import { carryText } from './remote-shared/carry.js'
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -78,14 +80,66 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
     if (!bot) fail('unavailable')
     if (bot.paused) fail('paused')
   }
-  function turns(botId, channelId) {
+  function turns(botId, channelId, preserveRestrictions = false) {
     const data = store.getKv(historyKey(botId, channelId), [])
     return Array.isArray(data) ? data.slice(-16)
       .filter(m => ['user', 'assistant'].includes(m?.role) && typeof m.text === 'string')
-      .map(m => ({ role: m.role, text: limit(clean(m.text), 2048) })) : []
+      .map(m => ({ role: m.role, text: limit(clean(m.text), 2048),
+        ...(preserveRestrictions && Object.keys(m).some(k => !['role', 'text'].includes(k)) && { noCarry: true }),
+      })) : []
+  }
+
+  function carryTarget({ botId, modelId, effort }) {
+    assertActive(botId)
+    const route = routes().find(r => r.id === modelId)
+    if (!route || (effort && !efforts(route).includes(effort))) fail('unavailable')
+    return {
+      label: limit(clean(route.title || route.model), 80), paid: route.tier === 'cash',
+      ...(route.tier === 'cash' && { rates: [route.costPer1kIn * 1000, route.costPer1kOut * 1000] }),
+      key: createHash('sha256').update(JSON.stringify([botId, modelId, effort, route.protocol,
+        route.baseUrl, route.model, route.tier, route.account, route.maxTokens,
+        route.costPer1kIn, route.costPer1kOut])).digest('base64url'),
+    }
   }
 
   return {
+    carryRoute: carryTarget,
+    async carryHistory({ botId, channelId, modelId }) {
+      assertActive(botId)
+      const selected = routes().find(route => route.id === modelId)
+      if (!selected) fail('unavailable')
+      const saved = store.getKv(historyKey(botId, channelFor(channelId, selected)), [])
+      if (!Array.isArray(saved)) return []
+      const rows = []
+      for (let i = 1; i < saved.length; i++) {
+        const pair = [saved[i - 1], saved[i]]
+        if (pair[0]?.role !== 'user' || pair[1]?.role !== 'assistant' ||
+          pair.some(m => Object.keys(m).some(k => !['text', 'role'].includes(k)) ||
+            !carryText(m.text, clean) || shouldSkipMemory(m.text)) || /^\//.test(pair[0].text)) continue
+        rows.push(...pair.map(({ role, text }) => ({ role, text })))
+      }
+      return rows.slice(-10)
+    },
+    async carryAsk(options) {
+      const { modelId, effort, system, userText, signal } = options
+      const combined = AbortSignal.any([signal, runner.atc.stopSignal].filter(Boolean))
+      const authorize = () => {
+        combined.throwIfAborted()
+        if (options.route?.key !== carryTarget(options).key) fail('unavailable')
+      }
+      authorize()
+      // Input is constructed exclusively by the temporary thread. No chat
+      // history, agent prompt, memory, attachments, web or scheduled actions.
+      const request = { authorize, signal: combined, messages: [
+        { role: 'system', content: system }, { role: 'user', content: userText },
+      ] }
+      const text = isPlanId(modelId)
+        ? await plan.ask({ ...request, id: modelId })
+        : await llmClient.completeRemote({ ...request, routeId: modelId, effort })
+      assertActive(options.botId)
+      combined.throwIfAborted()
+      return clean(text)
+    },
     ...(plan && { refreshModels: signal => !stopped() && plan.refreshCatalog(signal) }),
     taskAccess(botId, modelId) {
       try {
@@ -206,7 +260,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
         const prompt = [clean(text).trim(), transcript].filter(Boolean).join('\n\n')
           || (photo ? 'Опиши фотографию.' : '')
         if (!prompt) fail('unavailable')
-        const recent = bypass || (skip && web) ? [] : turns(botId, channelId)
+        const recent = bypass || (skip && web) ? [] : turns(botId, channelId, true)
         const bot = definitions.find(b => b.id === botId)
         let sources
         if (web) {
@@ -245,7 +299,9 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
             : 'Dots не сохранил этот вопрос и ответ в истории.'
           mediaNote = [note, mediaNote].filter(Boolean).join(' ')
         } else {
-          recent.push({ role: 'user', text: limit(question, 2048) }, { role: 'assistant', text: limit(answer, 2048) })
+          const restriction = media || web ? { noCarry: true } : {}
+          recent.push({ role: 'user', text: limit(question, 2048), ...restriction },
+            { role: 'assistant', text: limit(answer, 2048), ...restriction })
           store.setKv(key, recent.slice(-16))
         }
         return {

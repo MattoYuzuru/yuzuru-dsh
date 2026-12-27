@@ -495,6 +495,12 @@
 
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
+      const [transfer, setTransfer] = useState(null);
+      const isTransfer = text => typeof text === 'string' && /^\s*\/carry(?:\s|$)/i.test(text);
+      const openTransfer = (text = '') => {
+        setMoreOpen(false);
+        setTransfer({ botId: bot.id, text });
+      };
       const stagedAttachments = snap.draftByBot?.[bot.id]?.attachments ?? [];
       const uploadingCount = snap.uploadsByBot?.[bot.id] ?? 0;
       const [dragActive, setDragActive] = useState(false);
@@ -537,6 +543,7 @@
           : [];
         promptTextRef.current = nextText;
         setPromptText(nextText);
+        setTransfer(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
         setStartersOpen(false);
@@ -549,7 +556,7 @@
         if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
-          if (promptTextRef.current.trim() && store.state.bots.some(b => b.id === currentBotId)) {
+          if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && store.state.bots.some(b => b.id === currentBotId)) {
             store.setBotDraft(currentBotId, {
               text: promptTextRef.current,
               attachments: store.state.draftByBot?.[currentBotId]?.attachments ?? [],
@@ -784,6 +791,12 @@
       const handleFilesSelected = files => store.queueAttachments(bot.id, files);
 
       const handlePaste = (e) => {
+        const text = e.clipboardData?.getData?.('text/plain');
+        if (isTransfer(text)) {
+          e.preventDefault();
+          openTransfer(text);
+          return;
+        }
         const files = Array.from(e.clipboardData?.files || []).filter(Boolean);
         if (!files.length) {
           for (const item of Array.from(e.clipboardData?.items || [])) {
@@ -989,6 +1002,11 @@
         if (overrideText === null && (store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
         const sendBotId = bot.id;
         const text = String(overrideText ?? promptText).trim();
+        if (isTransfer(text)) {
+          if (overrideText === null) { promptTextRef.current = ''; setPromptText(''); }
+          openTransfer(text);
+          return;
+        }
         const atts = overrideText === null
           ? stagedAttachments.filter(a => !a?.botId || a.botId === sendBotId)
           : [];
@@ -1064,6 +1082,8 @@
         onDragLeave: handleDragLeave,
         onDrop: handleDrop,
       },
+        transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
+          initial: transfer.text, onClose: () => setTransfer(null) }) : null,
         dragActive
           ? h('div', { className: 'dots-drop-overlay' },
               h(SmallIcon, { kind: 'image', size: 28 }),
@@ -1147,6 +1167,10 @@
               }, h(SmallIcon, { kind: 'more', size: 16 })),
               moreOpen
                 ? h('div', { className: 'dots-popover dots-menu-pop' },
+                    h('button', {
+                      type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
+                      onClick: () => openTransfer(),
+                    }, h(SmallIcon, { kind: 'send', size: 14 }), dotsText(t, 'Transfer discussion', 'Перенести диалог')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openDotsSettings(); },

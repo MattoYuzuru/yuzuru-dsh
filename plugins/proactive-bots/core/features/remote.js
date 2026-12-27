@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ConflictError, DisposedError, ValidationError } from '../shared/errors.js';
 import { createLocalAdapter } from '../remote/local.js';
+import { createOwnerCarry } from '../remote/carry-owner.js';
 import { RemoteStore } from '../remote/remote-store.js';
 import { TelegramRemote } from '../remote/shared/telegram.js';
 import { validUserId } from '../remote/shared/bot-api.js';
@@ -15,6 +16,7 @@ export function createFeature(services, overrides = {}) {
   const adapter = overrides.adapter || createLocalAdapter(services, overrides);
   const now = overrides.nowFn || Date.now;
   const life = new AbortController();
+  const transfer = createOwnerCarry({ adapter, now, life, scrub: value => services.redactor?.scrubString?.(value) ?? value });
   let config, remote, error, timer, started = false, disposed = false;
   let queue = Promise.resolve();
   const serialize = task => {
@@ -186,16 +188,18 @@ export function createFeature(services, overrides = {}) {
       if (disposed) throw new DisposedError();
       if (request.method === 'GET') return result();
       if (request.method !== 'POST') throw new ValidationError('telegram_request');
+      if (request.body?.action === 'transfer') return transfer.handle(request);
       try { return await serialize(() => mutate(request)); }
       catch (err) {
         if (err instanceof ValidationError || err instanceof ConflictError || err instanceof DisposedError) throw err;
         throw new ValidationError('telegram_' + (allowedErrors.has(err?.code) ? err.code : 'network'));
       }
     },
-    reset: () => serialize(revoke),
+    reset() { transfer.reset(); return serialize(revoke); },
     async dispose() {
       disposed = true;
       life.abort();
+      transfer.reset();
       clearTimeout(timer);
       await serialize(async () => {
         await remote?.dispose();
