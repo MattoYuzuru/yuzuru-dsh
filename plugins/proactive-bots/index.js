@@ -183,6 +183,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     cdpUrl: integrations.lms.cdpUrl || integrations.browser.cdpUrl,
   });
   const memoryIngestor = overrides.memoryIngestor ?? new AutoMemoryIngestor({
+    semanticModelDir: env.DSH_DOTS_MEMORY_BLINK_DIR,
     sqliteStore,
     dendrem,
     botMemory,
