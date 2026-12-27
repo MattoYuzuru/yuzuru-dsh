@@ -113,9 +113,8 @@
     /**
      * Adaptive noise-floor + state-aware speech onset & barge-in detector.
      * Operates on 512-sample (32 ms @ 16 kHz) frames:
-     *  - Normal listening threshold: max(noiseFloor + 10 dB, -42 dBFS)
-     *  - Elevated barge-in threshold when `isBotSpeaking === true`: max(noiseFloor + 16 dB, -32 dBFS)
-     *  - Confirms speech / triggers `<150 ms` barge-in after `confirmFrames = 2` (64 ms) consecutive voiced frames!
+     *  - Higher threshold during playback, smaller margin over a loud floor.
+     *  - Confirms speech after two consecutive voiced frames (64 ms).
      */
     class BargeInVadDetector {
       constructor({
@@ -136,6 +135,8 @@
         this.speakingMinDb = speakingMinDb;
 
         this.noiseFloorDb = -58;
+        this.noiseCandidateDb = -Infinity;
+        this.noiseStreak = 0;
         this.calibrated = false;
         this.calibCount = 0;
         this.voicedStreak = 0;
@@ -147,6 +148,36 @@
         this.bargeInFiredForTurn = false;
         this.speechActive = false;
         this.voicedStreak = 0;
+        this.noiseStreak = 0;
+        this.noiseCandidateDb = -Infinity;
+      }
+
+      _trackBackground(samples, db) {
+        // A fan or hiss can be above the initial speech threshold. Learn a
+        // step up only from steady, non-periodic frames. Don't calibrate away
+        // a sustained vowel (or the opening words of a quiet speaker).
+        if (db > -29 || db < this.normalMinDb || db < this.noiseFloorDb + 4) {
+          this.noiseStreak = 0;
+          return false;
+        }
+        // Look for a recurring waveform at about 73–400 Hz at 16 kHz.
+        for (let lag = 40; lag <= 220; lag += 3) {
+          let dot = 0, power = 0;
+          for (let i = lag; i < samples.length; i++) {
+            const x = samples[i], y = samples[i - lag];
+            dot += x * y;
+            power += x * x + y * y;
+          }
+          if (2 * dot > 0.55 * power) {
+            this.noiseStreak = 0;
+            return false;
+          }
+        }
+        if (Math.abs(db - this.noiseCandidateDb) > 2.5) this.noiseStreak = 0;
+        this.noiseCandidateDb = this.noiseStreak ? 0.75 * this.noiseCandidateDb + 0.25 * db : db;
+        this.noiseStreak++;
+        if (this.noiseStreak >= 8) this.noiseFloorDb = this.noiseCandidateDb;
+        return this.noiseStreak >= 2 && !this.speechActive;
       }
 
       processFrame(samples, { isBotSpeaking = false } = {}) {
@@ -155,6 +186,7 @@
         const level = levelFromRms(rms);
 
         if (db < -90) {
+          this.noiseStreak = 0;
           this.voicedStreak = 0;
           this.speechActive = false;
           if (!isBotSpeaking) this.bargeInFiredForTurn = false;
@@ -175,8 +207,9 @@
           }
         }
 
+        const background = !isBotSpeaking && this._trackBackground(samples, db);
         const thresholdDb = this.getThreshold(isBotSpeaking);
-        const voiced = db >= thresholdDb;
+        const voiced = db >= thresholdDb && !background;
 
         if (!voiced && !isBotSpeaking) {
           // Gentle floor adaptation on quiet frames
@@ -209,10 +242,11 @@
       }
 
       getThreshold(isBotSpeaking = false) {
-        if (isBotSpeaking) {
-          return Math.max(this.noiseFloorDb + this.speakingMarginDb, this.speakingMinDb);
-        }
-        return Math.max(this.noiseFloorDb + this.normalMarginDb, this.normalMinDb);
+        const margin = isBotSpeaking ? this.speakingMarginDb : this.normalMarginDb;
+        const minimum = isBotSpeaking ? this.speakingMinDb : this.normalMinDb;
+        // Compress the margin in a loud room. Do not require a quiet
+        // interruption to beat an already loud floor by another 12 dB.
+        return Math.max(minimum, Math.min(this.noiseFloorDb + margin, Math.max(-36, this.noiseFloorDb + 4)));
       }
     }
 
@@ -298,7 +332,7 @@
         return this.currentTurnId;
       }
 
-      pushFrame(samples16k, voiced, confirmedPair = false) {
+      pushFrame(samples16k, voiced, confirmedPair = false, softLeadRms = Infinity) {
         const events = [];
         const copy = new Float32Array(samples16k);
 
@@ -313,11 +347,17 @@
             this.silentFrames = 0;
             this.peakFrameRms = computeRms(copy);
             this.framesSinceLastPartial = 1;
+            this.extraLeadFrames = Math.max(0, this.preRoll.length - this.preRollFrames);
             this.activeFrames = [...this.preRoll, copy];
             this.preRoll = [];
           } else {
             this.preRoll.push(copy);
-            if (this.preRoll.length > this.preRollFrames) this.preRoll.shift();
+            // A weak onset above the room floor can precede a loud vowel.
+            // Only keep the extra lead while that onset is in the buffer.
+            while (this.preRoll.length > this.preRollFrames &&
+              (this.preRoll.length > 2 * this.preRollFrames || computeRms(this.preRoll[0]) < softLeadRms)) {
+              this.preRoll.shift();
+            }
           }
           return events;
         }
@@ -358,7 +398,7 @@
         // pauses. Request a fresh tail while the endpoint timer is running,
         // once per pause and only if enough new audio has accumulated.
         const checkPause = this.probePauses && !this.manualEndpoint && !this.longPauses
-          && this.silentFrames === 5 && this.activeFrames.length >= 32 && this.framesSinceLastPartial >= 12;
+          && this.silentFrames === 5 && this.activeFrames.length - this.extraLeadFrames >= 32 && this.framesSinceLastPartial >= 12;
         if (
           (checkPause || (this.framesSinceLastPartial >= this.partialHorizonFrames && this.silentFrames < 3))
           && this.voicedFrames >= this.minVoicedFrames
@@ -383,7 +423,7 @@
         // PTT release is the endpoint in manual mode (the hard cap still applies).
         const recentPause = this.lastVoicedFrame && this.activeFrames.length - this.lastVoicedFrame < 65;
         const requiredSilence = Math.max(
-          this.activeFrames.length - this.silentFrames <= this.shortPhraseLimitFrames
+          this.activeFrames.length - this.extraLeadFrames - this.silentFrames <= this.shortPhraseLimitFrames
             ? this.shortEouFrames : this.eouFrames,
           this.framesSinceLastPartial < Math.ceil(1800 / this.frameMs) ? this.extraPauseFrames : 0,
           recentPause ? Math.ceil(850 / this.frameMs) : 0,
@@ -652,6 +692,8 @@
         // 16 kHz copy, independent of packet count and native output rate.
         this.pages = new Map();
         this.history = new Float32Array(5120); // 320 ms at 16 kHz
+        this.path = null;
+        this.echoUntil = -Infinity;
       }
 
       _trim(now) {
@@ -683,9 +725,11 @@
       clear() {
         this.pages.clear();
         this.history.fill(0);
+        this.path = null;
+        this.echoUntil = -Infinity;
       }
 
-      matches(frame, now) {
+      matches(frame, now, noiseFloorDb = -Infinity) {
         if (!this.pages.size || !Number.isFinite(now)) return false;
         this._trim(now);
         if (!this.pages.size || computeRms(frame) < 0.009) return false;
@@ -711,6 +755,27 @@
           if (i % 16 === 0) sparse += e;
         }
         if (!sparse) return false;
+        let bestLag = -1, bestDot = 0, bestRef = 0, explained = 0;
+        const noise = frame.length * 10 ** (Math.min(-34, noiseFloorDb) / 10);
+        const tolerance = frame.length * 0.016 ** 2 + noise;
+        const signal = Math.max(0.7 * energy, energy - noise);
+        // Similar vowels from two voices can coincide for a single frame.
+        // Require stronger evidence until playback leakage is established.
+        const onsetFit = now > this.echoUntil ? 0.85 * signal : 0;
+        // Recheck the previous reflection against every sample. Reusing the
+        // two delays helps when a vowel has several similar pitch peaks.
+        if (this.path) {
+          const { bestLag, lag, direct, reflection } = this.path;
+          let residual = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const x = frame[i] - direct * window[bestLag + i] - reflection * window[lag + i];
+            residual += x * x;
+          }
+          if (energy - residual > Math.max(onsetFit, 0.75 * signal) && residual < tolerance) {
+            this.echoUntil = now + 0.32;
+            return true;
+          }
+        }
         for (let lag = window.length - frame.length; lag >= 0; lag--) {
           let dot = 0, ref = 0;
           for (let i = 0; i < frame.length; i += 16) {
@@ -718,7 +783,7 @@
             dot += frame[i] * y;
             ref += y * y;
           }
-          if (dot * dot <= 0.55 * ref * sparse) continue;
+          if (dot * dot <= 0.36 * ref * sparse) continue;
           dot = 0;
           ref = 0;
           for (let i = 0; i < frame.length; i++) {
@@ -726,8 +791,47 @@
             dot += frame[i] * y;
             ref += y * y;
           }
-          if (ref > 0 && dot * dot > 0.65 * ref * energy &&
-            energy - dot * dot / ref < frame.length * 0.016 ** 2) return true;
+          if (!ref) continue;
+          const fit = dot * dot / ref;
+          if (fit > Math.max(onsetFit, 0.65 * signal) && energy - fit < tolerance) {
+            this.echoUntil = now + 0.32;
+            return true;
+          }
+          if (fit > explained) {
+            bestLag = lag;
+            bestDot = dot;
+            bestRef = ref;
+            explained = fit;
+          }
+        }
+        // A loudspeaker can reach the microphone directly and via a nearby
+        // wall. Only try a second path when the first already explains most
+        // of this frame. Fit both gains together: the two delayed copies of
+        // voiced audio are often correlated, so their energies don't add.
+        if (explained < 0.5 * signal) return false;
+        const first = Math.max(0, bestLag - 512);
+        // A fractional delay may put the closest adjacent sample on either side.
+        for (let lag = Math.min(window.length - frame.length, bestLag + 1); lag >= first; lag--) {
+          if (lag === bestLag) continue;
+          let dot = 0, ref = 0, cross = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const y = window[lag + i];
+            dot += frame[i] * y;
+            ref += y * y;
+            cross += window[bestLag + i] * y;
+          }
+          const det = ref * bestRef - cross * cross;
+          if (det <= 0.01 * ref * bestRef) continue;
+          const direct = (bestDot * ref - dot * cross) / det;
+          const reflection = (dot * bestRef - bestDot * cross) / det;
+          const adjacent = Math.abs(lag - bestLag) === 1;
+          if (Math.abs(reflection) > (adjacent ? 1 : 0.8) * Math.abs(direct)) continue;
+          const fit = direct * bestDot + reflection * dot;
+          if (fit > Math.max(onsetFit, 0.75 * signal) && energy - fit < tolerance) {
+            this.echoUntil = now + 0.32;
+            this.path = { bestLag, lag, direct, reflection };
+            return true;
+          }
         }
         return false;
       }
@@ -1845,7 +1949,7 @@
           let frame = combined.subarray(offset, offset + 512);
           offset += 512;
           if ((this.isBotSpeaking || inEchoTail) && this.playbackEngine?.echo?.matches(
-            frame, this.playbackEngine.audioContext?.currentTime,
+            frame, this.playbackEngine.audioContext?.currentTime, this.vad.noiseFloorDb,
           )) frame = new Float32Array(512);
           // NEVER pass isBotSpeaking=true during echo tail so bargeIn only fires during actual live playback!
           const res = this.vad.processFrame(frame, { isBotSpeaking: this.isBotSpeaking });
@@ -1864,10 +1968,12 @@
                 ? (res.voiced && res.confirmed && res.rms >= 0.025)
                 : (this.segmenter.inUtterance ? res.voiced : res.confirmed));
 
-          // Preserve up to 256 ms of weak consonants before onset. Matched
-          // playback is already replaced with silence above.
+          // With a playback reference we can keep a soft start up to 512 ms
+          // before confirmation. Matched playback was silenced above.
           if (this.isBotSpeaking && !this.bargeInActive && !this.segmenter.inUtterance) {
-            this.segmenter.pushFrame(frame, false);
+            const softLeadRms = this.playbackEngine?.echo?.pages?.size
+              ? 10 ** (Math.max(-48, this.vad.noiseFloorDb + 4) / 20) : Infinity;
+            this.segmenter.pushFrame(frame, false, false, softLeadRms);
             continue;
           }
 
