@@ -8,7 +8,23 @@ sealed website login, and optional live voice calls. Everything that is specific
 machine is configured by you — no VPN endpoints, local usernames, university portals, browser
 binaries, model aliases, or timezones are baked into the source.
 
-## Try Dots 0.3.0
+## Try Dots 0.4.0
+
+| Goal | First step |
+|---|---|
+| Create a specialist | Pick one of [ten presets](docs/presets-and-progress.ru.md), choose the reply language and format, and try the editable example. |
+| Choose with a click | Send `/poll Which format? \| Short \| Step by step` or `/seats`. [A2UI cards](docs/interactive-cards.md) include a review before submitting. The theater uses simulated inventory. |
+| Set a goal for several days | Open **More → Assignments** and define [what counts as done](docs/assignments.ru.md). Check Today for deadline risk, progress and acceptance. |
+| Find an earlier message | Start with “Search our chat history.” Open “What the bot saw” below the answer. Use “Don’t search our chat history” to opt out for a turn. See [recall results](docs/memory-chat-results.ru.md). |
+| Teach by showing | Open **Settings → DeepDive** on macOS and try the example before sharing a window. Review a proposed skill, then type `/practice` or [walk through it by voice](docs/deepdive-practice.ru.md). |
+| Call a bot | Preview and pin a voice, interrupt it or ask it to save a note. Review [voice measurements](docs/voice-comparison.ru.md) and [Silero setup](docs/silero-setup.md). |
+| Grant access | Review [Mac and MCP](docs/access.ru.md), [a separate browser](docs/browser-access.md) and [API credentials](docs/api-vault.ru.md). Enter secrets only through the dedicated controls. |
+| Continue on your phone | Set up a private [Telegram bot](docs/telegram-remote.ru.md) and [send selected messages](docs/telegram-transfer.md). The optional Dots Cloud service can run while the Mac is asleep. |
+| Review changes over time | Enable [Dreams](docs/dreams.ru.md) for a bot to see evidence, review outcomes and undo an adjustment. |
+
+See the [research notes](docs/research.ru.md) for the reasoning behind these choices and [context budgeting](docs/context-budget.ru.md) for a breakdown of space reserved before each model call. Several detailed guides are in Russian.
+
+## Everyday use
 
 - Pick English or Russian in Settings. Each bot has a silhouette, palette, tone and reply length. Help text and instruction previews support Markdown.
 - Paste a photo or drop up to four images into chat. Choose a vision-capable model for analysis.

@@ -96,7 +96,7 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 
 ### Delegated public browser reads
 
-Enable Steel as described below. Keep its browser-level CDP WebSocket on the same host as `steel.baseUrl`, on the API port or 9223, using WSS for HTTPS. The server requires an enabled cloud bot with locality `CloudAutonomous` or `HybridPreferLocal`. Set `config.capabilities.browser` on that bot using the existing authenticated `POST /api/bots`. Preserve the rest of the bot when updating it. For a **new** bot the body can be as small as
+Enable Steel as described below. Keep its browser-level CDP WebSocket on the same host as `steel.baseUrl`, on the API port or 9223, using WSS for HTTPS. The built-in Docker endpoint `http://steel-browser:3000` may also return its own RFC 1918 IPv4 address. Dots verifies that address against the current DNS answers for `steel-browser` and rejects a mismatch. Public page access uses the same restrictions in either case. The server requires an enabled cloud bot with locality `CloudAutonomous` or `HybridPreferLocal`. Set `config.capabilities.browser` on that bot using the existing authenticated `POST /api/bots`. Preserve the rest of the bot when updating it. For a **new** bot the body can be as small as
 
 ```json
 {"id":"bot_news","enabled":true,"config":{"capabilities":{"browser":{"mode":"cloud_browser","allowedDomains":["news.example"],"maxConcurrentTabs":1}}}}

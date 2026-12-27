@@ -96,7 +96,7 @@
 
 ### Чтение публичных страниц по запросу Dots
 
-Включите Steel по инструкции ниже. Адрес WebSocket для CDP браузера должен вести на тот же хост, что и `steel.baseUrl`, на порт API или 9223. Для HTTPS нужен WSS. На сервере должен быть включён бот с `locality`, равным `CloudAutonomous` или `HybridPreferLocal`. В его настройках задайте `config.capabilities.browser` через защищённый `POST /api/bots`. При обновлении сохраните остальные поля бота. Для **нового** бота достаточно такого тела запроса
+Включите Steel по инструкции ниже. Адрес WebSocket для CDP браузера должен вести на тот же хост, что и `steel.baseUrl`, на порт API или 9223. Для HTTPS нужен WSS. Есть одно исключение для внутреннего адреса `http://steel-browser:3000`. Если Steel вернул IPv4 своей контейнерной сети из частного диапазона RFC 1918, Dots сверяет его с текущими DNS-адресами `steel-browser`. При несовпадении соединение отклоняется. Правила доступа к публичным страницам при этом сохраняются. На сервере должен быть включён бот с `locality`, равным `CloudAutonomous` или `HybridPreferLocal`. В его настройках задайте `config.capabilities.browser` через защищённый `POST /api/bots`. При обновлении сохраните остальные поля бота. Для **нового** бота достаточно такого тела запроса
 
 ```json
 {"id":"bot_news","enabled":true,"config":{"capabilities":{"browser":{"mode":"cloud_browser","allowedDomains":["news.example"],"maxConcurrentTabs":1}}}}
