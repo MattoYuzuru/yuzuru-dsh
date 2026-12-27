@@ -238,8 +238,9 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       save()
       return show()
     }
-    if ((p.step || revise) && (!selected(view, p) || !payable(p, nextCost(p)))) {
-      return show('Верните исходную модель и проверьте дневной бюджет.')
+    if (p.step || revise) {
+      if (!payable(p, nextCost(p))) return show('Проверьте доступ к модели и остаток дневного бюджета.')
+      if (!selected(view, p)) return show('Сначала верните исходного собеседника и модель проекта через /bots и /model.')
     }
     if (format) {
       p.format = cmd.format
@@ -305,17 +306,18 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       const reading = p.step === 'source'
       const messages = reading ? null : messagesFor(p)
       let estimate
-      p.used += cost
-      if (!reading) p.calls++
-      p.status = 'working'
-      if (!save()) return
-      board.sync()
       const value = await beforeAbort(signal, async () => {
         authorize()
-        // A foreground request may hold the shared LLM queue for a while.
-        // Require fresh Telegram polling again when this request reaches it.
+        // A foreground turn can drain the budget while this step waits.
+        // Fence the attempt inside the shared queue, before any reservation
+        // or network access. A queued step has not yet spent an attempt.
         const request = { routeId: p.modelId, signal, authorize, beforeSend() {
-          if (!online()) throw new Error('offline')
+          if (!online() || !payable(p, cost)) throw new Error('access')
+          p.used += cost
+          if (!reading) p.calls++
+          p.status = 'working'
+          if (!save()) throw new Error('storage')
+          board.sync()
         } }
         if (reading) {
           const [source] = await llmClient.lookupRemote({

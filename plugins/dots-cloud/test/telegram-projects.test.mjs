@@ -507,21 +507,23 @@ test('A queued project checks owner connectivity again before touching the API. 
   f.app.llmClient._serialize(() => gate.promise)
   f.create()
   const pending = f.advance()
-  await until(() => f.act('project').text.includes('1 из 4'), 'queued stage')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(f.act('project').text, /Попыток · 0 из 4/)
   f.stub.offline = true
   gate.resolve()
   await pending
   assert.equal(f.app.llmClient.spentCashTodayUsd, 0)
   assert.equal(f.requests.length, 0)
   f.stub.offline = false
-  f.publish(control(f.act('project'), 'Повторить этап'))
+  f.publish(control(f.act('project'), 'Продолжить'))
   f.stub.reply = () => {
     const json = response('Incomplete response')
     delete json.choices[0].finish_reason
     return Response.json(json)
   }
   await f.advance()
-  assert.match(f.act('project').text, /Не осталось запросов/)
+  assert.match(f.act('project').text, /Нужен ручной повтор/)
+  assert.match(f.act('project').text, /Попыток · 1 из 4/)
   assert.equal(f.requests.length, 1)
   assert.ok(!f.act('project').rows.flat().some(b => b.text === 'Черновик'))
 })
@@ -853,4 +855,58 @@ test('A rate-limited checkpoint and result deliver once after restart without re
     }
   }
   assert.match(f.act('project').text, /Жду приёмки/)
+})
+
+for (const source of [false, true]) test('A queued ' + (source ? 'page read' : 'draft') +
+  ' keeps its attempt when a foreground turn drains the daily budget', timeout, async t => {
+  const f = await fixture(t)
+  f.config.llm.dailyCashBudgetUsd = 0.04
+  await f.reopen()
+  f.create((source ? url + ' ' : '') + goal)
+  // Block behind a real metered turn, then settle it above its estimate.
+  const gate = Promise.withResolvers()
+  f.stub.reply = () => gate.promise
+  const foreground = f.app.llmClient.completeRemote({ routeId: 'flash',
+    signal: new AbortController().signal, authorize() {}, messages: [{ role: 'user', content: 'chat' }] })
+  await until(() => f.requests.length === 1, 'foreground')
+  const stage = f.advance()
+  await new Promise(resolve => setImmediate(resolve))
+  gate.resolve(Response.json(response('chat answer', 132000, 100)))
+  await foreground
+  await stage
+  await f.reopen()
+  const card = f.act('project')
+  assert.match(card.text, /На паузе/)
+  assert.match(card.text, /Попыток · 0 из 4/)
+  assert.doesNotMatch(card.text, /оплата запроса|Повторное чтение/)
+  assert.equal(f.requests.length, 1)
+  assert.ok(Math.abs(f.app.llmClient.spentCashTodayUsd - 0.03972) < 1e-10)
+  // The next UTC budget is available while the project is still alive.
+  await f.advance(day / 2)
+  f.stub.reply = null
+  f.publish(control(f.act('project'), 'Продолжить'))
+  for (let i = 0; i < (source ? 5 : 4); i++) await f.advance()
+  assert.equal(f.requests.length, source ? 5 : 4)
+  assert.match(f.act('project').text, /Жду приёмки/)
+  assert.match(f.act('project').text, /Попыток · 3 из 4/)
+})
+
+test('Restart in the unpaid queue keeps the original launch quota and dispatches the step once', timeout, async t => {
+  const f = await fixture(t)
+  const gate = Promise.withResolvers()
+  f.app.llmClient._serialize(() => gate.promise)
+  f.create()
+  const queued = f.advance()
+  await new Promise(resolve => setImmediate(resolve))
+  await f.reopen()
+  gate.resolve()
+  await queued
+  assert.match(f.act('project').text, /Попыток · 0 из 4/)
+  assert.match(f.act('project').text, /Осталось запусков за 24 часа · 2 из 3/)
+  assert.equal(f.app.llmClient.spentCashTodayUsd, 0)
+  await Promise.all([f.tasks.tick(), f.tasks.tick()])
+  await f.reopen()
+  assert.equal(f.requests.length, 1)
+  assert.match(f.act('project').text, /Попыток · 1 из 4/)
+  assert.match(f.act('project').text, /✓  Подготовить черновик/)
 })

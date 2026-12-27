@@ -12,7 +12,8 @@ import { createProjects } from './telegram-projects.js'
 
 const hour = 3600_000
 const day = 24 * hour
-const scheduled = task => task.deferred?.at ?? task.due
+const maxSends = 24
+const scheduled = task => Math.min(task.deferred?.at ?? task.due, task.until ?? Infinity)
 const labels = {
   pending: 'Ждёт срока', checking: 'Проверяю страницу', baseline: 'Есть образец', stable: 'Без изменений',
   sent: 'Доставлено', changed: 'Страница изменилась', cancelled: 'Отменено', missed: 'Срок прошёл',
@@ -123,13 +124,20 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     else {
       const active = state.items.filter(t => t.due).sort((a, b) => scheduled(a) - scheduled(b))
       lines.push(html(zone) + '  ·  ' + active.length + ' из 8')
+      const now = nowFn()
+      const nextSlot = state.sends.length >= maxSends ? Math.min(...state.sends) + day : 0
+      if (nextSlot > now) {
+        const when = precise(zone, Math.ceil(nextSlot / 1000) * 1000)
+        lines.push('', 'Лимит оповещений исчерпан. Отправки и проверки страниц возобновятся не раньше ' + when + '.')
+      }
       if (projects) {
         lines.push('', '<b>Проект</b>  ·  ' + html(projects.summary()))
         rows.push([button('Открыть проект', { action: 'project' }, 'primary')])
       }
       if (!active.length) lines.push('', projects ? 'Напоминаний и наблюдений нет.' : 'Активных задач нет.')
       for (const task of active) {
-        const status = !allowed(task) ? 'На паузе' : labels[task.status]
+        const limited = nextSlot > now && scheduled(task) <= now
+        const status = !allowed(task) ? 'На паузе' : limited ? labels.limited : labels[task.status]
         const when = wallLabel(task.zone, scheduled(task)) + (task.zone === zone ? '' : ' ' + task.zone)
         const extras = task.kind === 'watch' ? ' · проверок ' + task.count : ''
         lines.push('', '<b>№' + task.id + '</b>  ' + html(summary(task)), html(status + extras + ' · ' + when))
@@ -285,6 +293,25 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       : task.kind === 'watch' ? now + 6 * hour : null
   }
 
+  function stillDue(task, now) {
+    if (task.kind === 'watch') {
+      if (now < task.until && (task.count < 120 || task.deferred)) return true
+      finish(task, 'expired')
+    } else {
+      const grace = task.kind === 'daily' ? 15 * 60_000 : hour
+      if (now - task.due <= grace) return true
+      delete task.deferred
+      if (task.kind === 'daily') {
+        // Skip old days, but keep the latest occurrence if it is still
+        // within grace. Resolve in the original zone, including DST gaps.
+        task.due = nextDaily(task.zone, task.at, now - grace - 1)
+        task.attempt = now
+        task.status = 'missed'
+      } else finish(task, 'missed')
+    }
+    return persist() && Boolean(task.due) && task.due <= now
+  }
+
   async function run(current) {
     const { task, controller } = current
     const signal = AbortSignal.any([controller.signal, runner.atc.stopSignal].filter(Boolean))
@@ -296,28 +323,18 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       active()
       if (!online()) throw new Error('offline')
     }
-    const now = nowFn()
-    const due = task.due
+    let now = nowFn()
+    if (!stillDue(task, now)) return
     state.sends = state.sends.filter(time => time > now - day)
     state.checks = state.checks.filter(time => time > now - day)
     const watch = task.kind === 'watch'
-    if (watch && (task.until <= now || (task.count >= 120 && !task.deferred))) {
-      finish(task, 'expired')
-      persist()
-      return
-    }
-    if (!watch && now - due > (task.kind === 'daily' ? 15 * 60_000 : hour)) {
-      delete task.deferred
-      advance(task, now)
-      task.status = 'missed'
-      if (!task.due) finish(task, 'missed')
-      persist()
-      return
-    }
     // Leave room between notifications even when several were due during downtime.
-    if (now < state.cooldown || state.sends.length >= 24) return
+    if (now < state.cooldown || state.sends.length >= maxSends) return
     await probe(signal)
     authorize()
+    now = nowFn()
+    if (!stillDue(task, now)) return
+    const due = task.due
     let content
     if (watch && !task.deferred) {
       if (state.checks.length >= 8) {
@@ -335,9 +352,13 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
       try {
         const [result] = await llmClient.lookupRemote({
           routeId: task.modelId, web: { kind: 'read', value: task.url }, signal, summarize: false,
-          authorize: active, beforeSend: authorize,
+          authorize: active, beforeSend() {
+            authorize()
+            if (nowFn() >= task.until) throw new Error('expired')
+          },
         })
         active()
+        if (nowFn() >= task.until) throw new Error('expired')
         if (!result?.excerpt || result.url !== task.url) throw new Error('web')
         const digest = createHash('sha256').update(result.excerpt).digest('hex')
         const previous = task.digest
@@ -358,7 +379,8 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
         }
       } catch (error) {
         if (closed || task.status === 'cancelled') return
-        if (signal.aborted || !online() || !allowed(task)) task.status = 'interrupted'
+        if (nowFn() >= task.until) finish(task, 'expired')
+        else if (signal.aborted || !online() || !allowed(task)) task.status = 'interrupted'
         else if (error?.code === 'budget') task.status = 'limited'
         else if (++task.failures >= 3) finish(task, 'halted')
         else task.status = 'failed'

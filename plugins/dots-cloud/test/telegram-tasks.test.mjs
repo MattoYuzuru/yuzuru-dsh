@@ -181,7 +181,7 @@ test('Daily delivery has a durable quiet gap and no downtime replay storm or sta
   await f.tick()
   assert.equal(f.sent.length, 2)
   f.create('remind', '1м Пропущен')
-  f.stub.now += 5 * day
+  f.stub.now += 5 * day + 15 * 60_000
   for (let i = 0; i < 10; i++) await f.tick()
   assert.equal(f.sent.length, 2)
   assert.match(f.act('tasks').text, /Срок прошёл/)
@@ -574,4 +574,89 @@ test('A confirmed reminder stays delivered if polling drops before the receipt a
   f.stub.offline = false
   await f.tick()
   assert.equal(f.sent.length, 1)
+})
+
+test('After days offline only the fresh local daily occurrence can still be delivered', async t => {
+  const f = fixture(t)
+  f.create('remind', 'ежедневно 15:01 Daily')
+  f.stub.now += 3 * day + 16 * 60_000
+  f.reopen()
+  await f.tick()
+  f.reopen()
+  await f.tick()
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0], /31\.12\.2026 · 15:01/)
+  f.stub.now += 4 * day + 1
+  await f.tick()
+  assert.equal(f.sent.length, 1)
+  assert.match(f.act('tasks').text, /Срок прошёл · 05\.01\.2027 · 15:01/)
+})
+
+test('A slow preflight cannot send an expired reminder or pay for an expired watch', async t => {
+  const f = fixture(t)
+  f.create('remind', '1м Train')
+  f.stub.now += hour + 60_000
+  f.stub.probe = () => { f.stub.now++ }
+  await f.tick()
+  assert.equal(f.sent.length, 0)
+  assert.match(f.act('tasks').text, /Срок прошёл/)
+  f.create('watch', url)
+  f.stub.now += 30 * day - 1
+  await f.tick()
+  assert.equal(f.lookups.length, 0)
+  assert.match(f.act('tasks').text, /Срок наблюдения истёк/)
+})
+
+test('A delayed first watch cannot extend retention beyond its 30-day deadline', async t => {
+  const f = fixture(t)
+  f.create('watch', url)
+  f.stub.now += 30 * day - hour
+  await f.tick()
+  f.stub.now += hour
+  f.reopen()
+  await f.tick()
+  assert.equal(f.lookups.length, 1)
+  assert.match(f.act('tasks').text, /Срок наблюдения истёк/)
+  assert.doesNotMatch(f.act('tasks').text, /Страница · example.org/)
+})
+
+test('A queued watch expires before paid dispatch and never sends an older change', async t => {
+  const f = fixture(t)
+  f.create('watch', url)
+  f.stub.now += 5000
+  await f.tick()
+  f.stub.now = start + 30 * day - 1
+  let dispatched = false
+  f.stub.lookup = request => {
+    f.stub.now++
+    request.beforeSend()
+    dispatched = true
+    return [{ url, excerpt: 'A new version' }]
+  }
+  await f.tick()
+  f.reopen()
+  assert.equal(dispatched, false)
+  assert.equal(f.sent.length, 0)
+  assert.match(f.act('tasks').text, /Срок наблюдения истёк/)
+})
+
+test('The notification limit shows the next slot across restart, including unconfirmed sends', async t => {
+  const f = fixture(t)
+  for (let i = 0; i < 24; i++) {
+    f.create('remind', '1м Entry ' + i)
+    f.stub.now += 60_000
+    if (i === 23) f.stub.send = () => ({})
+    await f.tick()
+  }
+  f.reopen()
+  f.stub.send = null
+  f.create('remind', '1м Next')
+  f.stub.now += 60_000
+  await f.tick()
+  assert.equal(f.sent.length, 24)
+  assert.match(f.act('tasks').text, /Лимит оповещений.*29\.12\.2026 · 15:01:00/)
+  f.stub.now = start + day + 60_000
+  await f.tick()
+  assert.equal(f.sent.length, 24, 'A stale reminder is never sent after the quota clears')
+  assert.doesNotMatch(f.act('tasks').text, /Лимит оповещений/)
 })
