@@ -1156,9 +1156,10 @@ test('browser voice acknowledgment follows end, reports failure and ignores stop
   const env={SpeechSynthesisUtterance:class{constructor(text){this.text=text}},
     speechSynthesis:{speak(u){queue.push(u)},cancel(){},getVoices(){return [{lang:'ru-RU',name:'Milena',localService:true}]}}};
   const p=new plugin.CallPlaybackEngine({env,onVoiceResult:r=>reports.push(r)});
-  const play=()=>p.enqueueChunk({engineId:'browser-webspeech',turnId:'a',voiceEpoch:1,text:'Тест.'});
+  const play=(turnId='a')=>p.enqueueChunk({engineId:'browser-webspeech',turnId,voiceEpoch:1,text:'Тест.'});
   play(); assert.equal(reports.length,0);
   queue[0].onend();assert.equal(reports[0].voice,'Milena');assert.equal(reports[0].ok,true);
   play(); queue[1].onerror();assert.equal(reports[1].ok,false);
-  play(); const late=queue[2].onend;p.stopImmediately?.();p.dispose();late();assert.equal(reports.length,2);
+  play(); assert.equal(queue.length,2,'a late clause cannot resume a failed turn');
+  play('b'); const late=queue[2].onend;p.stopImmediate();p.dispose();late();assert.equal(reports.length,2);
 });

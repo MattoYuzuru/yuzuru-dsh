@@ -1367,9 +1367,14 @@
           if (this.track.muted) {
             this._clearAudio();
             this._notify('interrupted');
+          } else if (this._graphPaused()) {
+            // External audio interruptions can stop graph callbacks while
+            // leaving the microphone track live and unmuted.
+            this.onMicLevel(0);
+            this._notify('interrupted');
           } else if (this.active && !this.processor && !this.muted && !this.onHold) {
             this._syncInput();
-          } else {
+          } else if (this.active) {
             this._notify('ready');
           }
         };
@@ -1512,6 +1517,21 @@
         return this.start({ restart: true });
       }
 
+      _graphPaused() {
+        return this.context?.state === 'suspended' || this.context?.state === 'interrupted';
+      }
+
+      async retryInput() {
+        if (!this.track || !this._graphPaused()) return this.start({ restart:true });
+        // Resume directly on the user gesture, without a new permission
+        // request or replacing the track shared by the current utterance.
+        const token = this._startToken;
+        try { await this.context.resume(); } catch {}
+        if (token !== this._startToken || this._disposed) return false;
+        this._trackState();
+        return this.active && this.status === 'ready';
+      }
+
       async start({ restart = false } = {}) {
         if (this._disposed) return false;
         if (this.active && !restart) return true;
@@ -1561,6 +1581,7 @@
             const shared = this.playbackEngine?.ensureContext?.();
             this.context = shared || new AudioCtx();
             this._ownsContext = !shared;
+            this.context.addEventListener?.('statechange', this._trackState);
           }
           const ctx = this.context;
           this.rate = ctx.sampleRate || 16000;
@@ -1572,7 +1593,7 @@
           this._workletReady ??= this._loadWorklet(ctx);
           this._useWorklet = await this._workletReady;
           if (!current()) return false;
-          if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          if (this._graphPaused()) {
             this._notify('interrupted');
             await ctx.resume();
           }
@@ -1722,7 +1743,7 @@
       }
 
       ingestSamples(rawSamples) {
-        if (!this.active || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
+        if (!this.active || this._graphPaused() || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
         if (this.muted || this.onHold) {
           this.onMicLevel(0);
           return;
@@ -1792,6 +1813,7 @@
         this._releaseInput();
         this.inputs = [];
         const ctx = this.context;
+        ctx?.removeEventListener?.('statechange', this._trackState);
         this.context = null;
         if (this._ownsContext && ctx && ctx.state !== 'closed') {
           await ctx.close?.().catch(() => {});

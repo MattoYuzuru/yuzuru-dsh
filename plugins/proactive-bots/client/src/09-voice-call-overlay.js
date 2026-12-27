@@ -660,7 +660,7 @@
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
       const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
-      const stateLabel = hasFloor && !call.muted ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
+      const stateLabel = hasFloor && !call.muted && !inputOff ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
         ? dotsText(t, 'Text only', 'Только текст')
         : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
@@ -964,7 +964,7 @@
           h(CallMicrophoneControl, {
             t, mic,
             onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
-            onRetry: () => void pipelineRef.current?.start({ restart: true }).catch(() => {}),
+            onRetry: () => void pipelineRef.current?.retryInput().catch(() => {}),
           }),
           call.onHold && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
 

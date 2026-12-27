@@ -48,8 +48,8 @@ async function setup(t) {
   w.URL.createObjectURL = blob => { module = blob; return 'blob:fixture'; };
   w.URL.revokeObjectURL = () => {};
   const node = () => ({ connect() {}, disconnect() {} });
-  w.AudioContext = class {
-    constructor() { contexts.push(this); }
+  w.AudioContext = class extends w.EventTarget {
+    constructor() { super(); contexts.push(this); }
     state = 'running';
     sampleRate = 48000;
     currentTime = 0;
@@ -63,7 +63,12 @@ async function setup(t) {
     createMediaStreamSource = node;
     createBuffer(_, length, rate) { return { duration:length / rate, getChannelData:() => new w.Float32Array(length) }; }
     createBufferSource() { return { ...node(), start(at) { this.at = at; sources.push(this); }, stop() { this.stopped = true; } }; }
-    async close() { this.state = 'closed'; }
+    change(state) {
+      this.state = state;
+      this.dispatchEvent(new w.Event('statechange'));
+    }
+    async resume() { this.change('running'); }
+    async close() { this.change('closed'); }
   };
   w.AudioWorkletNode = class {
     constructor() {
@@ -192,6 +197,7 @@ test('late TTS after interruption, chat, return and a new call cannot revive sou
   f.click('To chat');
   assert.equal(f.tracks[0].readyState,'ended');
   await until('handoff', () => f.button('Resume call')?.disabled === false);
+  f.w.speechSynthesis.voices.unshift({ voiceURI:'two', name:'Premium', lang:'en-US', localService:true });
   f.chunk('delayed', pcm);
   assert.equal(f.store.state.call.state, 'listening');
   f.click('Resume call');
@@ -205,6 +211,7 @@ test('late TTS after interruption, chat, return and a new call cannot revive sou
   f.chunk('voice_turn_2', speech);
   late();
   assert.equal(f.utterances.length, 2);
+  assert.equal(f.utterances[1].voice.voiceURI, 'one');
   assert.ok(!f.utterances[1].canceled);
   f.click(f.tr('call.hangup'));
   assert.ok(f.utterances[1].canceled);
@@ -274,4 +281,52 @@ test('a typed turn interrupts Web Speech waiting for the OS voice list', async t
   assert.equal(f.utterances.length, 0);
   assert.equal(f.requests.filter(r => r.action === 'barge_in' && r.turnId === 'old').length, 1);
   assert.ok(f.requests.some(r => r.text === 'Typed turn'));
+});
+
+test('interrupted input graph gives feedback before any playback and recovers without reacquiring a track', async t => {
+  const f = await setup(t);
+  const ctx = f.contexts[0];
+  f.speak(10, 0.125);
+  ctx.change('interrupted');
+  await until('paused input indication', () => f.button('Retry'));
+  assert.match(f.w.document.body.textContent, /Microphone paused by system/);
+  assert.doesNotMatch(f.w.document.body.textContent, /Listening to you/);
+  f.click('Retry');
+  await until('user-initiated graph resume', () => ctx.state === 'running' && !f.button('Retry'));
+  assert.equal(f.tracks.length, 1);
+  f.speak(10, 0.25);
+  f.speak(20, 0);
+  assert.equal(f.finals().length, 1);
+  const wav = Buffer.from(f.finals()[0].audioBase64, 'base64');
+  assert.equal(wav.readInt16LE(44), 4096);
+  assert.equal(wav.readInt16LE(44 + 10 * 1024), 8192);
+  ctx.change('suspended');
+  await until('paused input indication', () => f.button('Retry'));
+  ctx.change('running');
+  await until('automatic graph resume', () => !f.button('Retry'));
+  assert.equal(f.tracks.length, 1);
+});
+
+test('a late permission grant from before chat cannot replace the resumed call or open a second graph', async t => {
+  const f = await setup(t);
+  const grant = Promise.withResolvers();
+  const acquire = f.media.getUserMedia.bind(f.media);
+  f.media.getUserMedia = () => grant.promise;
+  f.select('bt-one');
+  assert.equal(f.tracks[0].readyState, 'ended');
+  f.click('To chat');
+  await until('parked', () => f.button('Resume call')?.disabled === false);
+  assert.equal(f.contexts[0].state, 'closed');
+  f.media.getUserMedia = acquire;
+  f.click('Resume call');
+  await until('replacement call graph', () => f.nodes.length === 2);
+  assert.equal(f.tracks[1].label, 'bt-one');
+  const late = await acquire({ audio:{ deviceId:{ exact:'bt-one' } } });
+  grant.resolve(late);
+  await until('late track release', () => f.tracks[2].readyState === 'ended');
+  assert.equal(f.contexts.length, 2);
+  assert.equal(f.tracks[1].readyState, 'live');
+  f.speak(10, 0.125);
+  f.speak(20, 0);
+  assert.equal(f.finals().length, 1);
 });
