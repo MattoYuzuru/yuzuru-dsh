@@ -3,7 +3,7 @@
     // Layout: Main Chat Canvas (left) + Resizable, Collapsible Right Panel
     // -------------------------------------------------------------------------
 
-    function RightChatsListPane({ store, snap, t }) {
+    function RightChatsListPane({ store, snap, t, alert = null }) {
       const [query, setQuery] = useState('');
 
       const allBots = useMemo(
@@ -80,7 +80,9 @@
         h('nav', { className: 'dots-quick-nav', 'aria-label': t('panel.chatsTitle') },
           h('button', {
             type: 'button', 'aria-current': snap.activeView === 'today' ? 'page' : undefined,
-            onClick: () => store.setActiveView('today'),
+            className: alert ? 'dots-alert-link' : undefined,
+            'aria-label': alert ? dotsText(t, 'Today · open flagged assignment', 'Сегодня · открыть поручение с предупреждением') : undefined,
+            onClick: alert?.target || (() => store.setActiveView('today')),
           }, h(SmallIcon, { kind: 'compass', size: 15 }), t('panel.activityToday'),
             pendingApprovalsCount > 0 && h('span', { className: 'dots-folder-badge' }, String(pendingApprovalsCount))),
           h('button', {
@@ -228,6 +230,7 @@
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
       const rootRef = useRef(null);
+      const alert = typeof useDotsAssignmentAlert === 'function' ? useDotsAssignmentAlert(store, snap, rootRef) : null;
       const stopDragging = useRef(null);
       // The DSH workspace can be narrow even on a wide monitor. Let the
       // conversation keep the full width and open navigation as a drawer.
@@ -355,14 +358,15 @@
               h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
           !activeBot && h(FirstMeetOnboarding, { key: store.generation, store, snap, t }),
 
-          view === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          view === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t, alert }) : null,
           view === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
           view === 'settings' ? h(Fragment, null,
             h(GlobalViewTopbar, {
               store, snap, t, title: t('settings.title'),
               actions: activeBot && h('button', {
-                type: 'button', className: 'dots-bare-icon', title: t('panel.activityToday'),
-                'aria-label': t('panel.activityToday'), onClick: () => store.setActiveView('today'),
+                type: 'button', className: 'dots-bare-icon' + (alert ? ' dots-alert-link' : ''), title: t('panel.activityToday'),
+                'aria-label': alert ? dotsText(t, 'Today · open flagged assignment', 'Сегодня · открыть поручение с предупреждением') : t('panel.activityToday'),
+                onClick: alert?.target || (() => store.setActiveView('today')),
               }, h(SmallIcon, { kind: 'compass', size: 17 })),
             }),
             h('div', { className: 'dots-main-scroll dots-preferences-scroll' },
@@ -373,6 +377,7 @@
           view === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
           view === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
+        alert && h('style', null, dotsAssignmentAlertCss),
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
         drawer
           ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'), tabIndex: -1,
@@ -400,7 +405,7 @@
                 ? h(RightCallDetailPane, { callId: snap.activeCallDetailId, store, snap, t })
                 : (snap.rightPanelMode === 'profile' && activeBot
                     ? h(RightBotProfilePane, { bot: activeBot, store, snap, t })
-                    : h(RightChatsListPane, { store, snap, t })))
+                    : h(RightChatsListPane, { store, snap, t, alert })))
           : null,
 
         snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null,

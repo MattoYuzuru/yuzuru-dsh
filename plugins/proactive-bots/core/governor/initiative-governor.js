@@ -258,10 +258,22 @@ export class FleetAttentionState {
     this._syncCurrentDaySpend(day);
   }
 
-  recordPing(botId, { level = 'I3', costPts = 1, now = this.clock() } = {}) {
+  recordPing(botId, { level = 'I3', costPts = 1, now = this.clock(), receipt = null } = {}) {
     const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+    if (receipt && this.pingLog.some(p => p.receipt === receipt)) return;
     this.prune(nowMs);
-    this.pingLog.push({ botId, level, costPts, timestampMs: nowMs });
+    this.pingLog.push({ botId, level, costPts, timestampMs: nowMs, ...(receipt ? { receipt } : {}) });
+    // Restoring persisted pings may interleave with other in-memory events.
+    if (receipt) this.pingLog.sort((a, b) => a.timestampMs - b.timestampMs);
+  }
+
+  forgetReceipts(rows) {
+    const receipts = new Set(rows.map(r => r.receipt));
+    const topics = new Set(rows.map(r => r.topic));
+    this.pingLog = this.pingLog.filter(p => !receipts.has(p.receipt));
+    for (const map of [this.dedupeCache, this.dismissedTopics, this.recentTopics]) {
+      for (const key of map.keys()) if (topics.has(key.slice(key.lastIndexOf(':') + 1))) map.delete(key);
+    }
   }
 
   recordDeliveryState(botId, dedupeKey, stateHash, topicKey = null, now = this.clock()) {

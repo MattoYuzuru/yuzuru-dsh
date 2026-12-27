@@ -2,9 +2,12 @@ import { PROACTIVITY_STYLES } from '../domain/defaults.js';
 import { assignmentLookahead, compareSuggestions, LOOKAHEAD_HOURS, prepareAssignment } from '../governor/assignment-lookahead.js';
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { computeStateHash } from '../shared/hash.js';
+import { alertsAwake, allowsAssignmentAlert, createAlertLedger } from './initiative-alerts.js';
 
 const MAX_HIDDEN = 128;
 const MAX_VISIBLE = 3;
+const botKey = bot => computeStateHash([bot.id, bot.createdAt]);
+const alertActions = new Set(['claim_alert', 'snooze_alert']);
 
 function validStyle(style) {
   return typeof style === 'string' && Object.hasOwn(LOOKAHEAD_HOURS, style);
@@ -16,7 +19,14 @@ function preferences(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS dots_initiative_v1 (
     bot_key TEXT PRIMARY KEY, style TEXT NOT NULL, revision INTEGER NOT NULL, hidden TEXT NOT NULL
   )`);
-  const select = db.prepare('SELECT style, revision, hidden FROM dots_initiative_v1 WHERE bot_key = ?');
+  // Keep the original table readable by older versions. A missing row in
+  // the extra table always means passive, including on an upgrade.
+  db.exec('CREATE TABLE IF NOT EXISTS dots_initiative_enabled_v1 (bot_key TEXT PRIMARY KEY)');
+  const enabled = db.prepare('SELECT 1 FROM dots_initiative_enabled_v1 LIMIT 1');
+  const enable = db.prepare('INSERT OR IGNORE INTO dots_initiative_enabled_v1 VALUES (?)');
+  const disable = db.prepare('DELETE FROM dots_initiative_enabled_v1 WHERE bot_key = ?');
+  const select = db.prepare(`SELECT p.style, p.revision, p.hidden, e.bot_key AS alerts FROM dots_initiative_v1 p
+    LEFT JOIN dots_initiative_enabled_v1 e ON p.bot_key = e.bot_key WHERE p.bot_key = ?`);
   const preparing = db.prepare("SELECT 1 FROM dots_initiative_v1 WHERE style = 'prepare' LIMIT 1");
   const insert = db.prepare(`INSERT OR IGNORE INTO dots_initiative_v1 (bot_key, style, revision, hidden)
     VALUES (?, ?, 1, ?)`);
@@ -24,23 +34,34 @@ function preferences(db) {
     WHERE bot_key = ? AND revision = ?`);
   return {
     preparing() { return Boolean(preparing.get()); },
+    enabled() { return Boolean(enabled.get()); },
     read(bot, epoch) {
-      const key = computeStateHash([bot.id, bot.createdAt]);
+      const key = botKey(bot);
       const row = select.get(key);
       const revision = row?.revision ?? 0;
       const hidden = JSON.parse(row?.hidden ?? '[]');
       return {
         key, revision, version: computeStateHash([key, revision, epoch]),
         style: validStyle(row?.style) ? row.style : 'off',
+        alerts: Boolean(row?.alerts && validStyle(row.style) && row.style !== 'off'),
         hidden: Array.isArray(hidden) ? hidden.slice(-MAX_HIDDEN) : [],
       };
     },
-    write({ key, style, revision, hidden }) {
+    write({ key, style, revision, hidden, alerts }, after) {
       const json = JSON.stringify(hidden.slice(-MAX_HIDDEN));
-      const change = revision ? update.run(style, json, key, revision) : insert.run(key, style, json);
-      if (!change.changes) throw new ConflictError('Initiative settings have changed');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const change = revision ? update.run(style, json, key, revision) : insert.run(key, style, json);
+        if (!change.changes) throw new ConflictError('Initiative settings have changed');
+        (alerts && style !== 'off' ? enable : disable).run(key);
+        after?.();
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
-    reset() { db.exec('DELETE FROM dots_initiative_v1'); },
+    reset() { db.exec('DELETE FROM dots_initiative_v1; DELETE FROM dots_initiative_enabled_v1'); },
   };
 }
 
@@ -48,12 +69,16 @@ export function createInitiative(services = {}, overrides = {}) {
   const { repository, killSwitch } = services;
   const clock = overrides.clock ?? services.clock ?? services.governor?.clock ?? (() => new Date());
   let prefs;
+  let ledger;
+  let restoring;
   let disposed = false;
   let epoch = 0;
   let unsubscribe;
   const drafts = new Map();
   const paused = (bot, settings) => Boolean(settings?.globalPaused || settings?.dotsEnabled === false
     || killSwitch?.isGlobalPaused?.() || killSwitch?.isBotPaused?.(bot.id)
+    || killSwitch?.isGlobalKilled?.() || killSwitch?.isPaused?.(bot.id)
+    || services.governor?.attentionState?.globalPaused
     || bot.status !== 'active' || bot.initiative?.enabled === false || bot.channels?.desktopUi === false);
 
   // The preparation style works even when Today is closed. Cache only the
@@ -77,10 +102,19 @@ export function createInitiative(services = {}, overrides = {}) {
     if (disposed) throw new DisposedError();
     if (!prefs && services.sqliteStore?.db) {
       prefs = preferences(services.sqliteStore.db);
+      ledger = createAlertLedger(services.sqliteStore.db, services.governor);
+      const generation = epoch;
+      if (ledger.available && ledger.hasRecent(clock()) && repository?.listBots) {
+        restoring = repository.listBots().then(bots => {
+          if (disposed || generation !== epoch) return;
+          ledger.restore(clock(), new Map(bots.map(b => [botKey(b), b.id])));
+        });
+      }
       unsubscribe = services.eventBus?.subscribeTopic?.('mission/updated', frame => {
         void onUpdate(frame).catch(() => { /* Today rechecks the authoritative state on read. */ });
       });
     }
+    return restoring;
   }
 
   async function handle({ method, body, query, signal }) {
@@ -95,20 +129,30 @@ export function createInitiative(services = {}, overrides = {}) {
     const botId = writing ? body?.botId : query?.get('botId');
     if ((writing || botId != null) && (typeof botId !== 'string' || !botId.trim())) throw new ValidationError('Select a Dot');
     const today = !writing && query?.get('view') === 'today';
+    const preview = !writing && query?.get('view') === 'alerts';
     const action = writing ? body.action : null;
-    if (writing && (!['set_style', 'hide', 'restore'].includes(action)
-        || (action === 'set_style' && !validStyle(body.style)))) throw new ValidationError('Invalid initiative action');
-    start();
+    const alertRequest = preview || alertActions.has(action);
+    if (writing && ((!['set_style', 'set_alerts', 'hide', 'restore'].includes(action) && !alertRequest)
+        || (action === 'set_style' && !validStyle(body.style))
+        || (action === 'set_alerts' && typeof body.enabled !== 'boolean'))) throw new ValidationError('Invalid initiative action');
+    await start();
+    live();
     if (!prefs || !repository?.listBots) {
       if (writing) throw new PolicyDeniedError('Local initiative storage unavailable');
       return { available: false, profiles: [], items: [] };
     }
 
-    const [bots, settings] = await Promise.all([repository.listBots(), repository.getSettings?.()]);
+    if (alertRequest && (!ledger.available || !prefs.enabled())) {
+      if (writing) throw new ConflictError('Assignment alerts unavailable');
+      return { enabled: false };
+    }
+    const [bots, settings] = await Promise.all([botId && alertRequest && repository.getBot
+      ? repository.getBot(botId).then(b => b ? [b] : []) : repository.listBots(), repository.getSettings?.()]);
     live();
     const selected = bots.filter(b => b.status !== 'archived' && (!botId || b.id === botId));
     if (botId && selected.length !== 1) throw new ValidationError('Unknown Dot');
-    const needsCards = (today || action === 'hide') && selected.some(b => !paused(b, settings) && prefs.read(b, epoch).style !== 'off');
+    const needsCards = (today || action === 'hide' || alertRequest) && selected.some(b => !paused(b, settings)
+      && (alertRequest ? prefs.read(b, epoch).alerts && alertsAwake(b, settings, clock()) : prefs.read(b, epoch).style !== 'off'));
     const missions = needsCards ? await repository.listMissions({ botId: botId ?? undefined }) : [];
     live();
     const byBot = new Map();
@@ -117,8 +161,21 @@ export function createInitiative(services = {}, overrides = {}) {
       if (!byBot.has(mission.botId)) byBot.set(mission.botId, []);
       byBot.get(mission.botId).push(mission);
     }
+    // Re-read exactly the affected objects after the potentially slow list
+    // scan. An opt-out, pause or completed step must win a racing claim.
+    if (writing && alertRequest) {
+      const [current, config, latest] = await Promise.all([
+        repository.getBot(botId), repository.getSettings(), repository.getMission(body.missionId),
+      ]);
+      live();
+      if (!current || current.revision !== selected[0].revision || botKey(current) !== botKey(selected[0])
+        || config?.revision !== settings?.revision || paused(current, config) || !alertsAwake(current, config, clock())
+        || !latest || latest.botId !== botId || latest.revision !== body.revision || !allowsAssignmentAlert(latest)) {
+        throw new ConflictError('Assignment alert changed');
+      }
+    }
     const soulStyles = new Map();
-    if (!writing && !today && repository.getSoul) {
+    if (!writing && !today && !preview && repository.getSoul) {
       for (const bot of selected) {
         const soul = await repository.getSoul(bot.id);
         live();
@@ -128,31 +185,58 @@ export function createInitiative(services = {}, overrides = {}) {
 
     const profiles = [];
     const items = [];
+    const candidates = [];
     const now = clock();
     // Read after all async work to observe a concurrent opt-out, pause or reset.
     for (const bot of selected) {
       const pref = prefs.read(bot, epoch);
       const suspended = paused(bot, settings);
+      if (alertRequest && (!pref.alerts || suspended || !alertsAwake(bot, settings, now))) continue;
+      const rows = byBot.get(bot.id) ?? [];
+      const eligible = alertRequest ? rows.filter(allowsAssignmentAlert) : rows;
       const cards = byBot.has(bot.id) && !suspended
-        ? assignmentLookahead(byBot.get(bot.id), { botId: bot.id, style: pref.style, now })
+        ? assignmentLookahead(eligible, { botId: bot.id, style: pref.style, now })
           .filter(card => !pref.hidden.includes(card.key))
         : [];
+      if (alertRequest) {
+        if (preview) {
+          for (const card of cards) candidates.push({ bot, pref, card });
+          continue;
+        }
+        const card = cards.find(c => c.missionId === body.missionId && c.key === body.key && c.revision === body.revision);
+        if (!card || body.version !== pref.version) throw new ConflictError('Assignment alert changed');
+        if (action === 'snooze_alert') {
+          ledger.snooze(bot, pref, card, now, body.receipt);
+          return { saved: true };
+        }
+        return { alert: ledger.claim(bot, pref, card, now) };
+      }
       if (writing) {
         if (pref.version !== body.version) throw new ConflictError('Initiative settings have changed');
-        if (action === 'set_style') pref.style = body.style;
+        if (action === 'set_style') {
+          pref.style = body.style;
+          if (body.style === 'off') pref.alerts = false;
+        }
+        if (action === 'set_alerts') {
+          if (body.enabled && (pref.style === 'off' || !ledger.available)) throw new PolicyDeniedError('Assignment alerts unavailable');
+          pref.alerts = body.enabled;
+        }
         if (action === 'restore') pref.hidden = [];
         if (action === 'hide') {
           if (!cards.some(card => card.key === body.key)) throw new ConflictError('This suggestion has changed');
           pref.hidden.push(body.key);
         }
-        prefs.write(pref);
+        prefs.write(pref, () => {
+          if (!pref.alerts) ledger.cancel(pref);
+          if (action === 'hide' && pref.alerts) ledger.dismiss(bot, pref, cards.find(card => card.key === body.key), now);
+        });
         if (pref.style !== 'prepare') {
           for (const [id, entry] of drafts) if (entry.botId === botId) drafts.delete(id);
         }
         return { saved: true };
       }
       profiles.push({ botId: bot.id, style: pref.style, suggested: soulStyles.get(bot.id),
-        version: pref.version, suspended, hiddenCount: pref.hidden.length });
+        alerts: pref.alerts, alertsAvailable: ledger.available, version: pref.version, suspended, hiddenCount: pref.hidden.length });
       for (const card of cards.slice(0, MAX_VISIBLE)) {
         if (pref.style === 'prepare') {
           const cached = drafts.get(card.missionId);
@@ -163,12 +247,21 @@ export function createInitiative(services = {}, overrides = {}) {
         items.push(card);
       }
     }
+    if (preview) {
+      const receipt = query.get('receipt');
+      for (const { bot, pref, card } of candidates.sort((a, b) => compareSuggestions(a.card, b.card))) {
+        const candidate = ledger.decide(bot, pref, card, now, receipt);
+        if (candidate) return { enabled: true, alert: candidate.details };
+      }
+      return { enabled: true, alert: null };
+    }
+    if (alertRequest) throw new ConflictError('Assignment alert changed');
     return { available: true, profiles, items: items.sort(compareSuggestions).slice(0, MAX_VISIBLE) };
   }
 
   return {
     handle, start,
-    reset() { start(); epoch++; drafts.clear(); prefs?.reset(); },
+    reset() { start(); epoch++; drafts.clear(); prefs?.reset(); ledger?.reset(); restoring = null; },
     dispose() { disposed = true; epoch++; drafts.clear(); unsubscribe?.(); unsubscribe = null; prefs = null; },
   };
 }

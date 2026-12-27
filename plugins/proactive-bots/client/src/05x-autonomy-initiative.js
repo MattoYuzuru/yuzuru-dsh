@@ -84,8 +84,8 @@
       return h('section', { className: 'dots-initiative' }, h('style', null, dotsInitiativeCss),
         h('strong', null, tr('Assignment suggestions', 'Подсказки по поручениям')),
         h('div', { className: 'dots-hint' }, tr(
-          'Choose how far ahead each Dot looks in Today. All enabled levels flag blocked work and schedules that cannot fit. No new permissions, runs or notifications.',
-          'Выберите, за сколько до срока показать подсказку в «Сегодня». На любом включённом уровне бот также отмечает препятствия и нехватку времени по расписанию. Права, запуски и уведомления не меняются.')),
+          'Choose how far ahead each Dot looks. Suggestions stay in Today and Assignments unless you also turn on alerts. No model calls or new permissions.',
+          'Выберите, за сколько до срока дать подсказку в «Сегодня» и «Поручениях». Предупреждения в чате включаются отдельно. Для подсказок и предупреждений не нужны модель и новые права.')),
         status,
         ...(data?.profiles || []).map(p => {
           const name = snap.bots?.find(b => b.id === p.botId)?.name || p.botId;
@@ -102,6 +102,14 @@
               : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
                 ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
                 : tr('Also flags a tight schedule, coinciding deadlines and competing starts.', 'Также показывает малый запас времени, совпадающие сроки и близкие запуски.')) : null,
+            p.style !== 'off' && (p.alertsAvailable || p.alerts) && h('label', { className: 'di-row' },
+              h('input', { type: 'checkbox', checked: p.alerts, disabled: busy,
+                'aria-label': tr('Assignment alerts in Dots · ', 'Предупреждения в Dots · ') + name,
+                onChange: ev => void save(p, { action: 'set_alerts', enabled: ev.target.checked }) }),
+              tr('Warn me in Dots', 'Предупреждать в Dots')),
+            p.style !== 'off' && p.alertsAvailable && h('div', { className: 'dots-hint' }, tr(
+              'In this Dot’s chat or as a dot on Today. Only while Dots is visible, outside quiet hours. Up to two alerts per Dot and three in total per 24 h.',
+              'В чате бота или отметкой на «Сегодня», когда Dots открыт и виден. В тихие часы предупреждений нет. За сутки до двух от бота, до трёх от всех.')),
             p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
               type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
               onClick: () => void save(p, { action: 'restore' }) },

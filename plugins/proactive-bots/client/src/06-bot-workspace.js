@@ -528,17 +528,17 @@
       if (select) next.click();
     }
 
-    function BotChatCanvas({ bot, store, snap, t }) {
+    function BotChatCanvas({ bot, store, snap, t, alert = null }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
       const isTransfer = text => typeof text === 'string' &&
         /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
       const [assignments, setAssignments] = useState(null);
-      const openAssignments = (command = null) => {
+      const openAssignments = (command = null, focusMissionId = null) => {
         if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
         setMoreOpen(false);
         setSwitcherOpen(false);
-        setAssignments(prev => prev || { botId: bot.id, command });
+        setAssignments(prev => prev || { botId: bot.id, command, focusMissionId });
       };
       const openTransfer = (text = '') => {
         setMoreOpen(false);
@@ -637,6 +637,8 @@
       const displayName = bot.name || (isPrime ? 'Prime' : bot.id);
       const isPaused = snap.globalPaused || bot.status === 'paused' || snap.pausedBots.includes(bot.id);
       const isRunning = Boolean(snap.runningBotIds[bot.id]);
+      const todayLabel = alert ? dotsText(t, 'Today · open flagged assignment', 'Сегодня · открыть поручение с предупреждением')
+        : dotsText(t, 'Today', 'Сегодня');
       const activity = snap.botActivityByBot[bot.id] ?? null;
       const activeLaneGroup = snap.activeLanesByBot?.[bot.id] ?? null;
       const hasActiveLanes = dotsLiveGroup(activeLaneGroup);
@@ -1331,7 +1333,8 @@
         typeof DOTS_HISTORY_READ_CSS === 'string' && h('style', null, DOTS_HISTORY_READ_CSS),
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
-        assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id, chat: {
+        assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id,
+          focusMissionId: assignments.focusMissionId, chat: {
           command: assignments.command,
           onCreated: () => {
             if (assignments.command && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
@@ -1341,7 +1344,8 @@
           },
           onClose: () => {
             setAssignments(null);
-            const target = assignments.command ? inputRef.current : moreRef.current?.querySelector('button');
+            const target = assignments.focusMissionId ? canvasRef.current?.querySelector('.dots-today-link')
+              : assignments.command ? inputRef.current : moreRef.current?.querySelector('button');
             queueMicrotask(() => target?.focus?.());
           },
         } }) : null,
@@ -1368,9 +1372,9 @@
         // Slim Minimalist 52px Chat Top Bar
         h('header', { className: 'dots-chat-topbar' },
           h('div', { className: 'dots-chat-topbar-left' },
-            h('button', { type: 'button', className: 'dots-today-link',
-              title: dotsText(t, 'Today', 'Сегодня'), 'aria-label': dotsText(t, 'Today', 'Сегодня'),
-              onClick: () => store.setActiveView('today') },
+            h('button', { type: 'button', className: 'dots-today-link' + (alert ? ' dots-alert-link' : ''),
+              title: todayLabel, 'aria-label': todayLabel,
+              onClick: alert?.target || (() => store.setActiveView('today')) },
               h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
                 strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
                 h('rect', { x: 3, y: 5, width: 18, height: 16, rx: 4 }),
@@ -1487,6 +1491,13 @@
               'data-dots-open': 'panel',
               onClick: () => store.toggleRightPanel(),
             }, h(SmallIcon, { kind: 'sidebar-right', size: 16 })))),
+
+        alert?.item.botId === bot.id && !isPaused && !assignments && !transfer && !isRunning &&
+          !promptText.trim() && !stagedAttachments.length && !uploadingCount && dictState.phase === 'idle'
+          ? h(DotsAssignmentAlert, { alert, t, onOpen: () => {
+            openAssignments(null, alert.item.missionId);
+            alert.clear();
+          } }) : null,
 
         // Optional Telegram-style Pinned Message Strip (1 per bot, quick return)
         pinnedMessageId

@@ -140,7 +140,7 @@
       const { title, zone, time, bots, pending, running, active, review, next, changes } = dotsTodayData(snap, t, now);
       const [shown, setShown] = useState(4);
       const [createRequest, setCreateRequest] = useState(0);
-      const [focusRequest, setFocus] = useState(null);
+      const [focusRequest, setFocus] = useState(snap.dotsTodayFocus?.view === 'assignment' ? snap.dotsTodayFocus : null);
       const assignments = useRef(null);
       const fromChat = snap.dotsTodayFocus?.view === 'try';
       const [guide, setGuide] = useState(fromChat);
