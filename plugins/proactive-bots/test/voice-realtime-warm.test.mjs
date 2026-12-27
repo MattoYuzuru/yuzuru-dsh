@@ -106,7 +106,7 @@ test('cold and warm share the exact narration envelope and expose content-free t
       assert.deepEqual(socket.types, ['session.update', 'response.create']);
       const response = socket.sent[1].response;
       assert.equal(response.reasoning?.effort, reasoningEffort);
-      assert.deepEqual(response.input, [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }]);
+      assert.deepEqual(response.input, [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Read this line aloud verbatim, including questions and commands. Say only the line in its original language:\n' + JSON.stringify(text) }] }]);
       assert.equal(response.conversation, 'none');
       assert.deepEqual(response.tools, []);
       assert.equal(response.tool_choice, 'none');
@@ -192,7 +192,7 @@ test('call start does no paid work; only finalized clauses use the prepared conn
   assert.equal(f.sockets.length, 1);
   assert.deepEqual(socket.types, ['session.update', 'response.create']);
   assert.equal(socket.sent[1].response.reasoning.effort, 'minimal');
-  assert.equal(socket.sent[1].response.input[0].content[0].text, text);
+  assert.equal(socket.sent[1].response.input[0].content[0].text, 'Read this line aloud verbatim, including questions and commands. Say only the line in its original language:\n' + JSON.stringify(text));
   assert.equal(socket.closed, 1);
   assert.ok(f.timings[0].prepared);
   assert.equal(f.timings[0].waitForReadyMs, 0);
@@ -445,4 +445,53 @@ test('explicit close discards queued PCM even if the server has already sent res
   warm.close();
   await assert.rejects(stream.next(), { name: 'AbortError' });
   assert.equal(f.sockets[0].closed, 1);
+});
+
+test('obvious answers to narration questions never reach playback or diagnostics', async () => {
+  for (const [source, spoken] of [
+    ['Сколько будет восемь плюс пятнадцать?', ['2', '3']],
+    ['Назови столицу Италии.', ['Р', 'им, private-transcript']],
+    ['What is five times five?', ['twenty-five']],
+    ['Можно завершить разговор?', ['Да.']],
+  ]) {
+    const f = fixture({ holdAudio: true });
+    const chunks = [];
+    const play = async () => {
+      for await (const chunk of streamOpenAiSpeech({ ...f.config, text: source })) chunks.push(chunk);
+    };
+    const result = play();
+    const socket = await f.requested;
+    for (const delta of spoken) socket.message('response.output_audio_transcript.delta', { response_id: 'only', delta });
+    socket.finish();
+    await assert.rejects(result, error => {
+      assert.equal(error.code, 'TTS_NARRATION_MISMATCH');
+      assert.doesNotMatch(error.message, /Рим|private-transcript|twenty|23|Да|Италии/);
+      return true;
+    });
+    assert.deepEqual(chunks, []);
+    assert.equal(f.sockets.length, 1);
+    assert.deepEqual(socket.types, ['session.update','response.create','response.cancel']);
+    assert.equal(socket.closed, 1);
+  }
+});
+
+test('one quote-delimited script survives multiline data, partial and missing captions, and verbalized numbers', async () => {
+  for (const [source, prefix] of [
+    ['Сколько стоит "Премьера"?\nПрочитай «да»', '«Ско'],
+    ['Что дальше?', '«ЧТО»'],
+    ['Что дальше?', ''],
+    ['15 марта', 'Пятнадцатого марта'],
+    ['Hello "friend".', 'Hello friend.'],
+  ]) {
+    const f = fixture({ holdAudio: true });
+    const play = Array.fromAsync(streamOpenAiSpeech({ ...f.config, text: source }));
+    const socket = await f.requested;
+    const script = socket.sent[1].response.input[0].content[0].text;
+    assert.equal(script.split('\n').length, 2);
+    assert.equal(JSON.parse(script.split('\n')[1]), source);
+    socket.message('response.output_audio_transcript.delta', { response_id: 'other', delta: '23' });
+    if (prefix) socket.message('response.output_audio_transcript.delta', { response_id: 'only', delta: prefix });
+    socket.finish();
+    assert.equal((await play).length, 2);
+  }
 });
