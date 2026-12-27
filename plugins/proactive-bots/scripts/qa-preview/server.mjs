@@ -12,13 +12,45 @@
  * --voices copies the optional synthetic Russian MP3 samples into the
  * disposable store. It simulates engine availability, never calls TTS.
  * Add --questions for a questionnaire, --english for English fixture data.
+ * --history-proof seeds a picnic chat and simulates its local excerpt lookup.
  * ?view=today, ?view=presets and ?section=surfaces open the named screen.
  * ?compact=320&measure reports actual panel width and horizontal overflow
  * in a browser. Use any integer pane width from 280 to 740.
  * Stop with Ctrl+C.
  */
 import { createServer } from 'node:http';
-import { routes, readClient, shellBundle, style, follow, dispose } from './host.mjs';
+import { routes, readClient, shellBundle, style, follow, dispose, runtime } from './host.mjs';
+
+// Only this synthetic answer can use the preview lookup. No provider or
+// memory index is involved. All excerpts come from the disposable chat.
+async function seedHistory() {
+  const botId = 'bot_prime';
+  const english = process.argv.includes('--english');
+  const tr = (en, ru) => english ? en : ru;
+  const now = Date.now();
+  const append = (role, text, minutes, metadata) => runtime.repository.appendChatMessage({
+    botId, role, text, createdAt: new Date(now - minutes * 60_000).toISOString(), metadata,
+  });
+  if (!await runtime.repository.getBot(botId)) throw Error('Use --history-proof without --empty');
+  const pair = async (before, question, reply) => {
+    const user = await append('user', question, before);
+    const assistant = await append('assistant', reply, before - 1);
+    return { kind: 'chat', date: user.createdAt, messageId: user.id, user: user.text, assistant: assistant.text };
+  };
+  const excerpts = [
+    await pair(92, tr('I’ll bring a blanket and a thermos to the picnic.', 'Я возьму на пикник плед и термос.'),
+      tr('What about something to eat?', 'А что возьмём к чаю?')),
+    await pair(34, tr('I’ll bake a cherry pie. Anna will bring tea.', 'Испеку вишнёвый пирог. Чай привезёт Аня.'),
+      tr('Sounds good. The pie is yours, the tea is Anna’s.', 'Тогда с тебя пирог, с Ани чай.')),
+  ];
+  await append('user', tr('Search our chat history. What am I bringing to the picnic?',
+    'Поищи в нашей переписке. Что я беру на пикник?'), 1);
+  const answer = await append('assistant', tr('Bring **a blanket, a thermos and a cherry pie**. Anna is bringing tea.',
+    'Возьми **плед, термос и вишнёвый пирог**. Чай привезёт Аня.'), 0,
+    { beat: 'single', historyRead: { v: 1, excerpts: excerpts.length, recent: 4, clipped: false, unavailable: false } });
+  return { botId, messageId: answer.id, excerpts, expires: now + 20 * 60_000 };
+}
+const history = process.argv.includes('--history-proof') ? await seedHistory() : null;
 
 const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates', 'dive', 'remote', 'autonomy', 'settings']);
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dots · QA</title><link rel="stylesheet" href="/shell.css"><div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>';
@@ -92,7 +124,15 @@ const server = createServer(async (req, res) => {
           !(action === 'practice.start' && surface === 'list' && !consent && !voiceConsent)) return error(403);
       }
       if (endpoint === 'autonomy') {
-        const { area, action, chatDraft } = JSON.parse(body);
+        const input = JSON.parse(body);
+        const { area, action, chatDraft } = input;
+        if (area === 'history' && history && input.botId === history.botId && input.messageId === history.messageId &&
+            Object.keys(input).length === 3) {
+          const expired = Date.now() >= history.expires;
+          return end(200, 'application/json', JSON.stringify({
+            ok: true, excerpts: expired ? [] : history.excerpts, omitted: 0, expired,
+          }));
+        }
         if (area !== 'assignments' || !(action === 'excerpt' ||
           (action === 'create' && chatDraft === true))) return error(403);
       }
