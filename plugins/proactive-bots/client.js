@@ -6562,6 +6562,23 @@ window.__ModuleLoader__.load({
       return prepend ? [item, ...list] : [...list, item];
     }
 
+    // A follow frame can arrive before an earlier list/read response. Keep
+    // new and advanced assignments, but honor removals on a fresh snapshot.
+    function dotsMergeMissions(previous, incoming, botId = null, atRequest = previous) {
+      const byId = new Map(previous.map(m => [m.id, m]));
+      const seen = new Set();
+      const result = incoming.filter(m => !botId || m.botId === botId).map(m => {
+        seen.add(m.id);
+        const live = byId.get(m.id);
+        return live?.assignment && live.revision > m.revision ? live : m;
+      });
+      const initial = new Set(atRequest);
+      for (const m of previous) {
+        if ((botId && botId !== m.botId) || (m.assignment && !seen.has(m.id) && !initial.has(m))) result.push(m);
+      }
+      return result;
+    }
+
     // In-memory only. Dots can unmount the entire chat on a visit to Today.
     // Key by message, and compare the exact card including labels, prices and availability.
     class DotsSurfaceDrafts {
@@ -7414,7 +7431,7 @@ window.__ModuleLoader__.load({
               activeRunsByBot: nextActiveRuns,
               activeLanesByBot: {},
               approvals: Array.isArray(payload.approvals) ? payload.approvals : prev.approvals,
-              missions: Array.isArray(payload.missions) ? payload.missions : prev.missions,
+              missions: Array.isArray(payload.missions) ? dotsMergeMissions(prev.missions, payload.missions) : prev.missions,
               deliveries: Array.isArray(payload.deliveries) ? payload.deliveries : prev.deliveries,
               ...(payload.settings ? { settings: { ...prev.settings, ...payload.settings } } : {}),
             };
@@ -7448,6 +7465,7 @@ window.__ModuleLoader__.load({
         }
 
         if (type === 'onboarding.reset') {
+          this.generation++;
           this.surfaceDrafts.clear();
           this._activeRunsByBot.clear();
           this._pendingOptimisticByBot.clear();
@@ -7466,6 +7484,7 @@ window.__ModuleLoader__.load({
             chatHistoryLoadedByBot: {},
             pinnedMessageIdByBot: {},
             deliveries: [],
+            missions: [],
             selectedBotId: null,
             activeView: 'bot',
             dotsSettingsSection: null,
@@ -7670,7 +7689,11 @@ window.__ModuleLoader__.load({
         if (type.startsWith('mission.')) {
           const mission = payload.mission ?? payload;
           if (mission?.id) {
-            this.setState(prev => ({ ...prev, missions: upsertById(prev.missions, mission, true) }));
+            this.setState(prev => {
+              const live = prev.missions.find(m => m.id === mission.id);
+              return live?.assignment && live.revision >= mission.revision
+                ? prev : { ...prev, missions: upsertById(prev.missions, mission, true) };
+            });
           }
           return;
         }
@@ -8342,6 +8365,7 @@ window.__ModuleLoader__.load({
 
       async loadAll() {
         const gen = this.generation;
+        const initialMissions = this.state.missions;
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
             this.api(API.BOTS),
@@ -8367,7 +8391,7 @@ window.__ModuleLoader__.load({
               : prev.approvals;
             const ks = ksRes.status === 'fulfilled' ? ksRes.value : null;
             const missions = missionsRes.status === 'fulfilled' && Array.isArray(missionsRes.value?.missions)
-              ? missionsRes.value.missions
+              ? dotsMergeMissions(prev.missions, missionsRes.value.missions, null, initialMissions)
               : prev.missions;
             const deliveries = deliveriesRes.status === 'fulfilled' && Array.isArray(deliveriesRes.value?.deliveries)
               ? deliveriesRes.value.deliveries
@@ -9247,14 +9271,14 @@ window.__ModuleLoader__.load({
       }
 
       async loadMissions(botId = null) {
+        const gen = this.generation;
+        const initial = this.state.missions;
         const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
         const data = await this.api(`${API.MISSIONS}${qs}`);
-        if (data?.missions) {
+        if (!this.disposed && gen === this.generation && Array.isArray(data?.missions)) {
           this.setState(prev => ({
             ...prev,
-            missions: botId
-              ? [...data.missions, ...prev.missions.filter(m => m.botId !== botId)]
-              : data.missions,
+            missions: dotsMergeMissions(prev.missions, data.missions, botId, initial),
           }));
         }
         return data?.missions ?? [];
@@ -9493,6 +9517,7 @@ window.__ModuleLoader__.load({
 
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
+        this.generation++;
         this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();
@@ -9511,6 +9536,7 @@ window.__ModuleLoader__.load({
           chatHistoryLoadedByBot: {},
           pinnedMessageIdByBot: {},
           deliveries: [],
+          missions: [],
           selectedBotId: null,
           activeView: 'bot',
           dotsSettingsSection: null,
@@ -11865,13 +11891,29 @@ window.__ModuleLoader__.load({
       .dots-assignments details > summary { cursor:pointer; }
       .dots-assignments .da-history { padding:0; margin:8px 0 0; list-style:none; max-height:310px; overflow:auto; }
       .dots-assignments .da-history li { padding:6px 0; border-top:1px solid var(--dsw-alias-border-l1); }
+      .da-dialog { margin:auto; padding:14px; width:min(580px,94vw); max-height:88dvh; overflow-y:auto; overscroll-behavior:contain;
+        color:var(--dsw-alias-label-primary); background:var(--dots-surface); border:1px solid var(--dsw-alias-border-l1);
+        border-radius:14px; box-sizing:border-box; box-shadow:0 12px 64px #0004; overflow-wrap:anywhere; }
+      .da-dialog::backdrop { background:#10121a66; }
+      .da-dialog .dots-assignments { margin-top:10px; }
+      .da-dialog .dots-assignments .dots-actions { flex-wrap:wrap; }
+      .da-dialog .dots-assignments .dots-btn { height:auto; min-height:34px; max-width:100%; }
+      .da-dialog .dots-assignments :is(input,textarea,select) { min-width:0; max-width:100%; box-sizing:border-box; }
+      .da-dialog .dots-assignments ol.da-note { padding-inline-start:22px; margin:0; }
+      .da-dialog .da-stack { display:grid; gap:10px; min-width:0; }
+      .da-dialog .da-row { display:flex; flex-wrap:wrap; gap:8px; }
+      @media (max-width:520px) {
+        .da-dialog { padding:10px; }
+        .da-dialog .dots-assignments :is(input,textarea,select) { font-size:16px; }
+        .da-dialog .dots-assignments .dots-btn { min-height:40px; }
+      }
     `;
 
     function dotsAssignmentLabel(outcome, t) {
       const pairs = {
-        created: ['Scheduled', 'По расписанию'], proposed: ['Proposal for review', 'Проект поручения'],
+        created: ['Created', 'Поручение создано'], proposed: ['Proposal for review', 'Проект поручения'],
         started: ['Step in progress', 'Бот работает над шагом'], progress: ['Partial result', 'Промежуточный результат'],
-        submitted: ['Step submitted', 'Шаг на проверке'], review: ['Ready for review', 'Проверьте результат'],
+        submitted: ['Step submitted', 'Есть результат шага'], review: ['Ready for review', 'Проверьте результат'],
         blocked: ['Needs input', 'Нужны данные'], interrupted: ['Interrupted. Check the last run before resuming.', 'Работа прервалась. Проверьте последний запуск.'],
         deadline: ['Deadline reached. Edit the date to continue.', 'Срок истёк. Чтобы продолжить, измените дату.'],
         paused: ['Paused', 'На паузе'], resumed: ['Scheduled', 'По расписанию'], revised: ['Updated', 'Изменено'],
@@ -11886,6 +11928,16 @@ window.__ModuleLoader__.load({
         waiting_approval: ['Awaiting permission', 'Ждёт разрешения'], completed: ['Accepted', 'Принято'],
       };
       return dotsText(t, ...(pairs[outcome] ?? ['Review status', 'Проверить состояние']));
+    }
+
+    function dotsAssignmentStatus(m, t) {
+      const { lastOutcome } = m.assignment;
+      if (['draft', 'cancelled', 'completed'].includes(m.status)) return dotsAssignmentLabel(m.status, t);
+      if (m.status === 'waiting_external' && m.steps?.length && m.steps.every(s => s.status === 'done')) {
+        return dotsAssignmentLabel('review', t);
+      }
+      if (lastOutcome === 'created') return dotsAssignmentLabel('resumed', t);
+      return dotsAssignmentLabel(lastOutcome === 'revised' ? m.status : lastOutcome, t);
     }
 
     // datetime-local carries no offset. Try offsets on both sides of any
@@ -11912,36 +11964,42 @@ window.__ModuleLoader__.load({
         disabled: Boolean(disabled), onClick: fn }, label);
     }
 
-    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone }) {
+    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone, chat, initial, store, snap, conflict }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const request = useRef(null);
+      const [review, setReview] = useState(null);
       const [form, set] = useState(() => ({
         botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
-        title: original?.title ?? '', objective: original?.objective ?? '',
-        criteria: original?.successCriteria?.join('\n') ?? '',
+        title: original?.title ?? '', objective: original?.objective ?? initial?.objective ?? '',
+        criteria: original?.successCriteria?.join('\n') ?? initial?.criteria ?? '',
         start: dotsCivilMinute(original?.assignment.startAt, zone), deadline: dotsCivilMinute(original?.deadlineAt, zone),
         cadence: String(original?.assignment.cadenceMinutes ?? 1440),
         guidance: original?.assignment.guidance ?? '',
       }));
       const change = key => ev => {
         const value = ev.target.value;
-        set(prev => ({ ...prev, [key]: value }));
+        set(prev => ({ ...prev, [key]: value, ...(key === 'objective' && !value ? { excerpt: null } : {}) }));
       };
       const field = (label, key, props = {}, type = 'input', options = []) =>
         h('label', { className: 'dots-field' }, h('span', { className: 'dots-label' }, label),
           h(type, { className: 'dots-' + type, 'aria-label': label, disabled: busy, value: form[key], onChange: change(key), ...props },
             ...options.map(([value, name]) => h('option', { key: value, value }, name))));
       const frozen = Boolean(original?.runIds.length);
+      const fromChat = chat && !original;
+      const bot = bots.find(b => b.id === form.botId);
+      const suggested = fromChat ? dotsAssignmentTitle(form.objective) : '';
+      const title = form.title.trim() || suggested;
       const criteria = form.criteria.split('\n').map(s => s.trim()).filter(Boolean);
       const startAt = dotsAssignmentInstant(form.start, zone, original?.assignment.startAt);
       const deadlineAt = dotsAssignmentInstant(form.deadline, zone, original?.deadlineAt);
       const invalidTime = startAt === undefined || deadlineAt === undefined;
       const dateError = invalidTime || (deadlineAt && Date.parse(deadlineAt) <= Math.max(Date.now(), Date.parse(startAt) || 0));
       const criteriaError = criteria.length > 20 || new Set(criteria).size !== criteria.length || criteria.some(s => s.length > 240);
-      const valid = !busy && form.botId && form.title.trim() && form.objective.trim() && criteria.length
+      const valid = !busy && !conflict && bot && title && form.objective.trim() && form.objective.trim().length <= 4000 && criteria.length
         && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
+      const suspended = bot?.status !== 'active' || snap?.globalPaused || snap?.pausedBots?.includes(form.botId) || snap?.settings?.dotsEnabled === false;
       const submit = activate => {
-        if (!valid) return;
+        if (!valid || (activate && (suspended || (fromChat && review !== zone)))) return;
         if (!original) {
           const key = JSON.stringify([form, activate, zone]);
           if (request.current?.key !== key) request.current = {
@@ -11950,19 +12008,38 @@ window.__ModuleLoader__.load({
         }
         return save(original, original ? 'edit' : 'create', {
           ...(!original ? { requestKey: request.current.id } : {}),
-          botId: form.botId, title: form.title.trim(), objective: form.objective.trim(), successCriteria: criteria,
+          ...(form.excerpt ? { excerpt: form.excerpt } : {}),
+          botId: form.botId, title, objective: form.objective.trim(), successCriteria: criteria,
           cadenceMinutes: +form.cadence, activate, guidance: form.guidance.trim(),
           startAt, deadlineAt,
         });
       };
       const presets = [[60, tr('Hourly', 'Каждый час')], [360, tr('Every 6 h', 'Каждые 6 ч')],
         [1440, tr('Daily', 'Раз в сутки')], [10080, tr('Weekly', 'Раз в неделю')]];
+      if (fromChat && review === zone && bot) {
+        return h('section', { className: 'dots-card da-stack' },
+          h(DotsAssignmentReview, { t, bot, title, objective: form.objective.trim(), criteria,
+            guidance: form.guidance.trim(), startAt, deadlineAt, cadence: +form.cadence, zone }),
+          suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
+          dateError && h('span', { role: 'alert' }, tr('Change the deadline before scheduling.', 'Перед запуском измените срок.')),
+          h('div', { className: 'da-row' },
+            dotsAssignmentButton(tr('Confirm schedule', 'Подтвердить запуск'), () => submit(true), !valid || suspended, 'dots-btn-primary'),
+            dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid),
+            dotsAssignmentButton(tr('Back', 'Назад'), () => setReview(null), busy)));
+      }
       return h('section', { className: 'dots-card da-stack' },
         h('strong', null, original ? tr('Edit assignment', 'Изменить поручение') : tr('New assignment', 'Новое поручение')),
         field(tr('Dot', 'Исполнитель'), 'botId', { disabled: Boolean(busy || original || botId) }, 'select', bots.map(b => [b.id, b.name])),
-        field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true }),
+        fromChat && !form.objective && h(DotsAssignmentPicker, { store, snap, botId, t, set, disabled: busy }),
+        fromChat && form.excerpt && h('div', { className: 'dots-hint', role: 'status' },
+          tr('Edit the copied text to state the goal. Clear the field to choose another message.',
+            'Уточните цель в скопированном тексте. Чтобы выбрать другую реплику, очистите поле.')),
+        !fromChat && field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true }),
         field(tr('Goal and constraints', 'Цель и ограничения'), 'objective', { rows: 3, maxLength: 4000, disabled: busy || frozen,
+          autoFocus: Boolean(fromChat),
           placeholder: tr('What should be ready by the end?', 'Какой результат нужен в конце?') }, 'textarea'),
+        form.objective.trim().length > 4000 && h('span', { role: 'alert' }, tr('Shorten the goal to 4,000 characters.', 'Сократите цель до 4 000 знаков.')),
+        fromChat && field(tr('Title (optional)', 'Название (необязательно)'), 'title', { maxLength: 200, placeholder: suggested }),
         field(tr('Acceptance criteria · one per line', 'Критерии готовности · каждый с новой строки'), 'criteria',
           { rows: 3, maxLength: 4820, disabled: busy || frozen, placeholder: tr('What can you check for each step?', 'Что можно проверить на каждом шаге?') }, 'textarea'),
         criteriaError ? h('span', { role: 'alert' }, tr('Use up to 20 distinct criteria of up to 240 characters each.', 'До 20 разных критериев, не больше 240 знаков на каждый.')) : null,
@@ -11976,24 +12053,31 @@ window.__ModuleLoader__.load({
           ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
-        h('div', { className: 'dots-hint' }, tr('Dots time zone', 'Часовой пояс Dots') + ' · ' + zone),
+        h('div', { className: 'dots-hint' }, tr('Dots time zone', 'Часовой пояс Dots') + ' · ' + zone,
+          fromChat && tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.')),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
             className: 'dots-btn dots-btn-sm' + (Number(form.cadence) === n ? ' dots-btn-primary' : ''),
             'aria-pressed': Number(form.cadence) === n, onClick: () => set(prev => ({ ...prev, cadence: String(n) })) }, label))),
         field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
           'cadence', { type: 'number', min: 15, max: 43200, step: 1 }),
-        h('div', { className: 'dots-hint' }, tr(
+        h('div', { className: 'dots-hint' }, fromChat ? tr(
+          'One criterion per step. No model calls until you confirm scheduling. Use plain text without links, contacts or secrets.',
+          'Один критерий — один шаг. До подтверждения запуска модель не вызывается. Нужен текст без ссылок, контактов и секретов.') : tr(
           'While Dots is running, each check works on one criterion using allowed read access and the Dot’s budget. Review the evidence here. Keep passwords out of this form.',
           'Пока Dots запущен, бот проверяет по одному критерию за раз в пределах бюджета и прав на чтение. Результаты появятся здесь. Не вводите пароли.')),
         h('div', { className: 'dots-actions' },
-          dotsAssignmentButton(original ? tr('Save changes', 'Сохранить') : tr('Schedule', 'Запланировать'),
-            () => submit(!original), !valid || (!original && !bots.some(b => b.id === form.botId && b.status === 'active')), 'dots-btn-primary'),
+          fromChat ? dotsAssignmentButton(tr('Review', 'Проверить условия'), () => setReview(zone), !valid, 'dots-btn-primary')
+            : dotsAssignmentButton(original ? tr('Save changes', 'Сохранить') : tr('Schedule', 'Запланировать'),
+              () => submit(!original), !valid || (!original && suspended), 'dots-btn-primary'),
           !original ? dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid) : null,
-          dotsAssignmentButton(tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')));
+          dotsAssignmentButton(chat ? tr('Discard changes', 'Отменить изменения') : tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')),
+        conflict && h('div', { role: 'alert' }, tr(
+          'This assignment changed elsewhere. Keep a copy of your edits before reopening the latest version.',
+          'Поручение уже изменили. Скопируйте нужные правки и откройте последнюю версию.')));
     }
 
-    function DotsAssignmentRow({ mission: m, bot, t, open, onToggle, onEdit, save, busy, suspended, zone }) {
+    function DotsAssignmentRow({ mission: m, rowId, bot, t, open, onToggle, onEdit, save, busy, suspended, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [action, setAction] = useState('');
       const [until, setUntil] = useState('');
@@ -12014,8 +12098,6 @@ window.__ModuleLoader__.load({
         || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
       const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
       const btn = (name, fn, disabled, style) => dotsAssignmentButton(name, fn, busy || disabled, style);
-      const stateLabel = reviewing ? 'review' : m.status === 'draft' ? 'draft' : m.status === 'paused' && a.lastOutcome === 'revised'
-        ? 'paused' : a.lastOutcome === 'revised' ? m.status : a.lastOutcome;
       const number = finished + '/' + m.steps.length;
       const cadence = a.cadenceMinutes;
       const interval = cadence % 1440 === 0 ? (cadence / 1440) + tr(' d', ' дн.')
@@ -12023,13 +12105,13 @@ window.__ModuleLoader__.load({
       const actionLabel = action === 'cancel' ? tr('Cancel assignment and stop work?', 'Отменить поручение и остановить работу?')
         : action === 'pause' ? tr('Resume on this device at (optional)', 'Возобновить по местному времени (необязательно)')
         : tr('What needs revising?', 'Что нужно исправить?');
-      return h('article', { id: 'dots-assignment-' + m.id, tabIndex: -1, className: 'dots-card da-stack' },
+      return h('article', { id: rowId, tabIndex: -1, className: 'dots-card da-stack' },
         h('div', { className: 'da-row' },
           h('button', { type: 'button', className: 'da-open da-grow', 'aria-expanded': open, onClick: onToggle },
             h('span', { className: 'da-title' }, m.title),
             h('span', { className: 'dots-hint' }, [bot?.name || m.botId, number, a.source === 'proposal' && !a.activatedAt
               ? tr('Proposed by Dot', 'Предложено ботом') : ''].filter(Boolean).join(' · '))),
-          h('span', { className: 'da-status', role: 'status' }, label(stateLabel)),
+          h('span', { className: 'da-status', role: 'status' }, dotsAssignmentStatus(m, t)),
           btn(open ? tr('Collapse', 'Свернуть') : tr('Details', 'Подробнее'), onToggle, false, 'dots-btn-ghost')),
         h('div', { className: 'da-progress', role: 'progressbar', 'aria-label': tr('Submitted criteria', 'Критерии с результатом'),
           'aria-valuemin': 0, 'aria-valuemax': m.steps.length, 'aria-valuenow': finished },
@@ -12063,7 +12145,13 @@ window.__ModuleLoader__.load({
             !closed && !a.inFlight && s.status === 'done' ? btn(tr('Request revision', 'Вернуть на доработку'), () => {
               setStep(i); setAction('return'); setFeedback('');
             }, false, 'dots-btn-ghost') : null)),
-          !closed && action ? h('div', { className: 'da-stack' },
+          !closed && action === 'activate' && bot ? h('div', { className: 'da-stack' },
+            h(DotsAssignmentReview, { t, bot, title: m.title, objective: m.objective, criteria: m.successCriteria,
+              guidance: a.guidance, startAt: a.startAt, deadlineAt: m.deadlineAt, cadence, zone }),
+            h('div', { className: 'da-row' },
+              btn(tr('Confirm schedule', 'Подтвердить запуск'), () => confirm('activate'), paused || expired, 'dots-btn-primary'),
+              btn(tr('Back', 'Назад'), () => setAction(''))))
+          : !closed && action ? h('div', { className: 'da-stack' },
             h('label', { className: 'dots-field' }, actionLabel,
               action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
                 onChange: ev => setFeedback(ev.target.value) }) : null,
@@ -12083,8 +12171,8 @@ window.__ModuleLoader__.load({
             reviewing ? btn(tr('Accept result', 'Принять результат'), () => confirm('accept'), false, 'dots-btn-primary') : null,
             active && !a.inFlight ? btn(tr('Run one step', 'Выполнить шаг'), () => confirm('run'),
               paused || expired || Date.parse(a.startAt) > Date.now(), 'dots-btn-primary') : null,
-            incomplete ? btn(m.status === 'draft' ? tr('Schedule', 'Запланировать') : tr('Resume', 'Продолжить'),
-              () => confirm(m.status === 'draft' ? 'activate' : 'resume'), paused || expired, 'dots-btn-primary') : null,
+            incomplete ? btn(m.status === 'draft' ? tr('Review and schedule', 'Проверить и запланировать') : tr('Resume', 'Продолжить'),
+              () => m.status === 'draft' ? setAction('activate') : confirm('resume'), paused || expired, 'dots-btn-primary') : null,
             active ? btn(tr('Pause…', 'На паузу…'), () => setAction('pause')) : null,
             !a.inFlight ? btn(tr('Edit', 'Изменить'), onEdit) : null,
             btn(tr('Cancel assignment', 'Отменить поручение'), () => setAction('cancel'), false, 'dots-btn-danger')) : null,
@@ -12096,7 +12184,7 @@ window.__ModuleLoader__.load({
                 entry.runId ? h('div', { className: 'dots-hint' }, entry.runId) : null))))) : null);
     }
 
-    function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, createRequest = 0 }) {
+    function DotsAssignments({ store, snap, t, botId = null, focusMissionId = null, focusRequest, createRequest = 0, chat = null }) {
       const { zone } = dotsCalendar(snap.settings?.defaultTimezone);
       const tr = (en, ru) => dotsText(t, en, ru);
       const [editor, setEditor] = useState(null);
@@ -12105,27 +12193,38 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const pending = useRef(false);
+      const rowId = id => (chat ? 'dots-chat-assignment-' : 'dots-assignment-') + id;
       const bots = (snap.bots || []).filter(b => b.status !== 'archived' && (!botId || b.id === botId));
       const assignments = (snap.missions || []).filter(m => m.assignment && (!botId || m.botId === botId));
       const closed = m => ['cancelled', 'completed'].includes(m.status);
       const open = assignments.filter(m => !closed(m));
       const previous = assignments.filter(closed);
-      useEffect(() => { setSelected(null); setEditor(null); setError(''); setArchive(false); }, [botId]);
-      useEffect(() => { if (createRequest) { setEditor({}); setError(''); } }, [createRequest]);
+      useEffect(() => {
+        setSelected(null);
+        setEditor(chat?.command ? { initial: chat.command } : null);
+        setError('');
+        setArchive(false);
+        if (chat && store.loadMissions) void store.loadMissions(botId).catch(() => {
+          setError(tr('Could not refresh assignments.', 'Не удалось обновить поручения.'));
+        });
+      }, [botId]);
+      useEffect(() => { if (createRequest && !editor && !pending.current) { setEditor({}); setError(''); } }, [createRequest]);
       useEffect(() => {
         if (!focusMissionId) return;
         setSelected(focusMissionId);
         setArchive(previous.some(m => m.id === focusMissionId));
-      }, [focusMissionId]);
+      }, [focusMissionId, focusRequest]);
       useEffect(() => {
         if (!selected || typeof document === 'undefined') return;
-        const row = document.getElementById?.('dots-assignment-' + selected);
+        const row = document.getElementById?.(rowId(selected));
         row?.focus?.({ preventScroll: true });
         row?.scrollIntoView?.({ block: 'nearest' });
-      }, [selected]);
+      }, [selected, focusRequest]);
       const save = async (mission, action, changes = {}) => {
         if (pending.current) return false;
+        if (chat && ['create', 'edit', 'return'].includes(action)) changes = { ...changes, chatDraft: true };
         pending.current = true;
+        const generation = store.generation;
         setBusy(true);
         setError('');
         try {
@@ -12133,28 +12232,42 @@ window.__ModuleLoader__.load({
             method: 'POST', body: { area: 'assignments', action, missionId: mission?.id, expectedRevision: mission?.revision, ...changes },
           });
           const item = result?.mission;
+          if (store.disposed || generation !== store.generation) return false;
           if (!item?.assignment) throw new Error();
           store.setState(prev => {
             const latest = prev.missions.find(m => m.id === item.id);
             return latest?.revision > item.revision ? prev : { ...prev, missions: upsertById(prev.missions, item, true) };
           });
           setEditor(null);
-          setArchive(closed(item));
+          if (action === 'create' && editor?.initial) chat?.onCreated?.();
+          setArchive(closed(store.state.missions.find(m => m.id === item.id) || item));
           setSelected(item.id);
           return true;
         } catch (e) {
-          setError(e?.status === 409 ? tr('This assignment changed. Reopen it to see the latest version.', 'Поручение изменилось. Откройте его заново, чтобы увидеть новую версию.')
+          if (store.disposed || generation !== store.generation) return false;
+          setError(e?.status === 409 && changes.excerpt ? tr('The source changed or is protected. Clear the goal to choose again.',
+              'Сообщение изменилось или защищено. Очистите цель, чтобы выбрать заново.')
+            : e?.status === 409 ? tr('This assignment changed. Reopen it to see the latest version.', 'Поручение изменилось. Откройте его заново, чтобы увидеть новую версию.')
             : e?.status === 403 ? tr('Check the Dot’s status and permissions.', 'Проверьте статус бота и разрешения.')
+            : e?.status === 400 && changes.chatDraft ? tr('Check the dates and criteria. Remove links, contacts, private text and commands.',
+              'Проверьте сроки и критерии. Уберите ссылки, контакты, закрытые данные и команды.')
             : e?.status === 400 ? tr('Check the dates, criteria and text. Remove any credentials.', 'Проверьте даты, критерии и текст. Уберите данные для входа.')
             : tr('Could not confirm the change. Refresh before retrying.', 'Изменение не подтверждено. Обновите список перед повтором.'));
           if (store?.loadMissions) await store.loadMissions().catch(() => {});
           return false;
         } finally { pending.current = false; setBusy(false); }
       };
-      return h('section', { className: 'dots-assignments', 'aria-label': tr('Assignments', 'Поручения') },
-        h('style', null, assignmentCss),
+      const content = h('section', { className: 'dots-assignments', 'aria-label': tr('Assignments', 'Поручения') },
+        !chat && h('style', null, assignmentCss),
+        chat && !editor && typeof DotsAnticipation === 'function' && h(DotsAnticipation, {
+          store, snap, t, botId, onOpenAssignment: id => {
+            setSelected(id);
+            document.getElementById?.(rowId(id))?.focus();
+            return true;
+          },
+        }),
         h('div', { className: 'dots-card-head' },
-          h('strong', { className: 'dots-card-title' }, tr('Assignments', 'Поручения') + (open.length ? ' · ' + open.length : '')),
+          (!chat || !editor) && h('strong', { className: 'dots-card-title' }, (chat ? tr('Open', 'Открытые') : tr('Assignments', 'Поручения')) + (open.length ? ' · ' + open.length : '')),
           !editor && bots.length ? dotsAssignmentButton(tr('New assignment', 'Новое поручение'), () => {
             setEditor({}); setError('');
           }, busy, 'dots-btn-primary') : null),
@@ -12162,23 +12275,173 @@ window.__ModuleLoader__.load({
         !editor && !open.length && bots.length ? h('span', { className: 'dots-hint' }, tr(
           'Give a Dot a goal and criteria. It can work in stages and keep the results here between restarts.',
           'Укажите цель и критерии. Бот будет работать поэтапно, результаты сохранятся здесь даже после перезапуска.')) : null,
-        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId, zone,
+        chat && !editor && h('span', { className: 'dots-hint' }, tr(
+          'You can also type “make this an assignment” in chat to open a draft.',
+          'Можно написать в чате «в работу» или «поставь это поручением». Откроется черновик.')),
+        editor && bots.length ? h(DotsAssignmentEditor, { key: editor.id || 'new', t, bots, botId, zone, chat, initial: editor.initial, snap, store,
+          conflict: editor.id && !assignments.some(m => m.id === editor.id && m.revision === editor.revision),
           original: editor.id ? editor : null, save, busy, onClose: () => { setEditor(null); setError(''); } }) : null,
         error ? h('div', { className: 'dots-banner dots-banner-error', role: 'alert' }, error) : null,
-        ...[...open, ...(archive ? previous : [])].map(m => h(DotsAssignmentRow, {
-          key: m.id, mission: m, bot: bots.find(b => b.id === m.botId), t, zone, open: selected === m.id,
+        ...(chat && editor ? [] : [...open, ...(archive ? previous : [])]).map(m => h(DotsAssignmentRow, {
+          // A confirmation applies only to the exact version the owner saw.
+          key: m.id + ':' + m.revision, rowId: rowId(m.id), mission: m, bot: bots.find(b => b.id === m.botId), t, zone, open: selected === m.id,
           onToggle: () => setSelected(selected === m.id ? null : m.id),
           onEdit: () => { setError(''); setEditor(m); }, save, busy: busy || Boolean(editor),
           suspended: snap.globalPaused || snap.settings?.dotsEnabled === false || snap.pausedBots?.includes?.(m.botId),
         })),
-        previous.length ? dotsAssignmentButton((archive ? tr('Hide history', 'Скрыть историю') : tr('Past assignments', 'Прошлые поручения')) + ' · ' + previous.length,
+        previous.length && !(chat && editor) ? dotsAssignmentButton((archive ? tr('Hide history', 'Скрыть историю') : tr('Past assignments', 'Прошлые поручения')) + ' · ' + previous.length,
           () => setArchive(!archive), false, 'dots-btn-ghost') : null);
+      if (!chat) return content;
+      return bots[0] ? h(DotsAssignmentDialog, { bot: bots[0], t, busy, editing: Boolean(editor), onClose: chat.onClose }, content) : null;
     }
 
     function DotsAutonomySettings({ store, snap, t }) {
       return h(Fragment, null,
         h('section', { className: 'dots-card' }, h(DotsInitiative, { store, snap, t })),
         h(DotsDreams, { store, snap, t }));
+    }
+
+    // Only the owner's direct send can enter this path. No matching within
+    // sentences, quoted replies, message history, suggestions or bot output.
+    function dotsAssignmentCommand(value) {
+      const text = String(value || '').trim();
+      if (/^(?:в работу|поставь это поручением|сделай из этого поручение|make this an assignment)[.!]?$/iu.test(text)) {
+        return { objective: '' };
+      }
+      const match = /^(?:\/(?:поручение|assignment)(?:\s+|$)|(?:поставь поручение|создай поручение|create an assignment)\s*:\s*)([\s\S]*)$/iu.exec(text);
+      if (!match) return null;
+      const objective = match[1].trim();
+      // Split only an explicit checklist, never infer a criterion or resolve
+      // relative dates from prose. The whole proposed form remains editable.
+      const split = /^([\s\S]+?)\n[ \t]*(?:критерии(?: готовности)?|(?:acceptance )?criteria):\s*([\s\S]+)$/iu.exec(objective);
+      return split ? { objective: split[1].trim(), criteria: split[2].trim() } : { objective };
+    }
+
+    function dotsAssignmentTitle(value) {
+      const line = value.trim().split('\n', 1)[0].trim();
+      return line.length > 80 ? [...line].slice(0, 76).join('') + '…' : line;
+    }
+
+    function dotsAssignmentCandidate(snap, botId, role) {
+      const bot = snap.bots.find(b => b.id === botId);
+      if (!bot || bot.locality === 'LocalBound' || bot.channels?.desktopUi === false) return null;
+      const row = snap.chatMessagesByBot?.[botId]?.findLast(m => m.botId === botId && m.role === role);
+      const meta = row?.metadata ?? {};
+      if (!row?.id || !row.runId || !row.text || row.optimistic || row.pending || row.dryRun ||
+          row.attachments?.length || row.visualSpec || row.lanes || row.callId || row.localOnly ||
+          row.private || row.hidden || row.tainted || row.source || meta.tainted ||
+          Object.keys(meta).some(k => !['beat', 'route', 'reasoningEffort', 'durationMs', 'tainted'].includes(k)) ||
+          (meta.beat && !['single', 'direct', 'deep'].includes(meta.beat))) return null;
+      return row;
+    }
+
+    function DotsAssignmentPicker({ store, snap, botId, t, set, disabled }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState(false);
+      const sequence = useRef(0);
+      useEffect(() => () => { sequence.current++; }, []);
+      const take = async row => {
+        const id = ++sequence.current;
+        const { role, id: messageId } = row;
+        setLoading(true);
+        setError(false);
+        try {
+          const result = await store.api('/api/proactive-bots/autonomy', {
+            method: 'POST', body: { area: 'assignments', action: 'excerpt', botId, role, messageId },
+          });
+          if (id !== sequence.current) return;
+          const current = dotsAssignmentCandidate(store.state, botId, role);
+          const text = result?.excerpt?.text;
+          if (!text || !result.excerpt.stamp || store.state.selectedBotId !== botId ||
+              current?.id !== messageId || current.runId !== row.runId || row.text !== current.text ||
+              row.text.replace(/\r\n/g, '\n').trim() !== text) throw new Error();
+          set(prev => prev.objective ? prev : { ...prev, objective: text,
+            excerpt: { role, messageId, stamp: result.excerpt.stamp } });
+        } catch { if (id === sequence.current) setError(true); }
+        finally { if (id === sequence.current) setLoading(false); }
+      };
+      const user = dotsAssignmentCandidate(snap, botId, 'user');
+      const assistant = dotsAssignmentCandidate(snap, botId, 'assistant');
+      return h('div', { className: 'da-stack' },
+        h('div', { className: 'dots-hint', role: 'status' }, loading
+          ? tr('Checking the message…', 'Проверяю сообщение…')
+          : error
+            ? tr('This exchange could not be copied. Try a different message or write the goal below.',
+              'Не удалось скопировать реплику. Выберите другую или опишите цель своими словами.')
+            : !user && !assistant
+              ? tr('Write the goal in your own words. Only ordinary chat messages can be copied.',
+                'Опишите цель своими словами. Скопировать можно только обычное сообщение из чата.')
+              : tr('Write the goal below or copy one message. Only its text will be added.',
+                'Напишите цель ниже или выберите одну реплику. В форму попадёт только её текст.')),
+        (user || assistant) && h('div', { className: 'da-row' },
+          user && dotsAssignmentButton(tr('My last message', 'Мой последний вопрос'), () => take(user), disabled || loading),
+          assistant && dotsAssignmentButton(tr('Last answer', 'Последний ответ'), () => take(assistant), disabled || loading)));
+    }
+
+    function DotsAssignmentReview({ t, bot, title, objective, criteria, guidance, startAt, deadlineAt, cadence, zone }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const now = Date.now();
+      const earliest = Math.max(now, Date.parse(startAt) || 0) + (criteria.length - 1) * cadence * 60000;
+      const when = iso => formatDateTime(iso, t, zone);
+      const heading = useRef(null);
+      useEffect(() => { heading.current?.focus(); }, []);
+      return h('div', { className: 'da-stack' },
+        h('strong', { tabIndex: -1, ref: heading }, tr('Review the assignment', 'Проверьте поручение')),
+        h('span', { className: 'da-title' }, bot.name + ' · ' + title),
+        h('div', { className: 'da-note' }, objective),
+        guidance && h('div', { className: 'da-note' }, tr('Guidance · ', 'Уточнение · ') + guidance),
+        h('strong', null, tr('Results to check in order', 'Что проверить по шагам')),
+        h('ol', { className: 'da-note' }, ...criteria.map((criterion, index) => h('li', { key: index }, criterion))),
+        h('div', { className: 'da-note' }, [
+          Date.parse(startAt) > now ? tr('Start · ', 'Начало · ') + when(startAt)
+            : tr('Start at the next available check', 'Начало при ближайшей доступной проверке'),
+          tr('Interval · ', 'Интервал · ') + cadence + tr(' min', ' мин'),
+          deadlineAt ? tr('Deadline · ', 'Срок · ') + when(deadlineAt) : tr('No deadline', 'Без срока'),
+          zone,
+        ].join('   /   ')),
+        deadlineAt && Date.parse(deadlineAt) <= earliest && h('div', { className: 'dots-banner', role: 'alert' },
+          tr('At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
+            'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.')),
+        h('div', { className: 'dots-hint' }, tr(
+          'Scheduling lets the Dot work automatically while Dots is running. It can use allowed read tools and a paid model within its budget. Results need your review here or in Today.',
+          'После подтверждения бот будет работать автоматически, пока запущен Dots. Возможны запросы к платной модели в пределах бюджета и чтение разрешённых данных. Проверьте результаты здесь или в «Сегодня».')));
+    }
+
+    function DotsAssignmentDialog({ bot, t, busy, editing, onClose, children }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      const dialog = useRef(null);
+      const [discard, setDiscard] = useState(false);
+      const close = () => {
+        if (busy) return;
+        if (editing) setDiscard(!discard);
+        else onClose();
+      };
+      useEffect(() => {
+        const el = dialog.current;
+        if (!el.open) {
+          if (el.showModal) el.showModal();
+          else el.open = true;
+        }
+        return () => el.close?.();
+      }, []);
+      const label = tr('Assignments', 'Поручения') + ' · ' + bot.name;
+      return h('dialog', { className: 'da-dialog', ref: dialog, 'aria-label': label,
+        onCancel: e => { e.preventDefault(); close(); },
+        onDragEnter: e => e.stopPropagation(), onDragOver: e => { e.preventDefault(); e.stopPropagation(); },
+        onDrop: e => { e.preventDefault(); e.stopPropagation(); } },
+        h('style', null, assignmentCss),
+        discard && h('div', { className: 'da-stack' },
+          h('strong', null, tr('Discard unsaved changes?', 'Закрыть без сохранения изменений?')),
+          h('div', { className: 'da-row' },
+            h('button', { type: 'button', autoFocus: true, className: 'dots-btn', onClick: close },
+              tr('Keep editing', 'Продолжить редактирование')),
+            dotsAssignmentButton(tr('Discard and close', 'Закрыть без сохранения'), onClose, busy, 'dots-btn-danger'))),
+        h('div', { hidden: discard },
+          h('div', { className: 'dots-card-head' },
+            h('strong', { className: 'dots-card-title' }, label),
+            dotsAssignmentButton(tr('Close', 'Закрыть'), close, busy, 'dots-btn-ghost')),
+          children));
     }
 
     function DotsDreams({ store, snap, t }) {
@@ -12520,7 +12783,7 @@ window.__ModuleLoader__.load({
           dotsInitiativeDraft(card.draft, mission, tr, t, zone),
           h('div', { className: 'di-row' },
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
-              props.onOpenAssignment?.(card.missionId);
+              if (props.onOpenAssignment?.(card.missionId)) return;
               const row = document.getElementById('dots-assignment-' + card.missionId);
               row?.scrollIntoView?.({ block: 'center' });
               row?.focus?.({ preventScroll: true });
@@ -14033,6 +14296,7 @@ function DotsPerformanceSettings({ store, t }) {
       const [selected, setSelected] = useState([]);
       const [session, setSession] = useState(null);
       const [command, setCommand] = useState('');
+      const [project, setProject] = useState(null);
       const [notice, setNotice] = useState('');
       const [busy, setBusy] = useState(false);
       const dialog = useRef(null), output = useRef(null), bottom = useRef(null);
@@ -14083,6 +14347,10 @@ function DotsPerformanceSettings({ store, t }) {
             transfer_expired: tr('This discussion expired. Close and start again.', 'Срок истёк. Закройте окно и начните заново.'),
             transfer_private: tr('Use plain text without secrets, links or private data.', 'Нужен обычный текст без секретов, ссылок и закрытых данных.'),
             transfer_size: tr('Keep up to 2,800 characters.', 'Оставьте до 2 800 знаков.'),
+            transfer_project_size: tr('Shorten the goal or excerpt. Together they must fit in 2,800 characters and 6,000 bytes.',
+              'Сократите цель или фрагмент. Вместе они должны уместиться в 2 800 знаков и 6 000 байт.'),
+            transfer_packet: tr('Check the text and copy the complete result from Telegram again.',
+              'Проверьте текст и ещё раз скопируйте итог из Telegram целиком.'),
             transfer_selection: tr('The selection changed. Select again.', 'Реплики изменились. Выберите заново.'),
             transfer_busy: tr('Finish the current request first.', 'Сначала завершите текущий запрос.'),
             transfer_budget: tr('Check the model and spending limit.', 'Проверьте модель и лимит расходов.'),
@@ -14093,7 +14361,7 @@ function DotsPerformanceSettings({ store, t }) {
               'Проверьте собеседника и выберите текстовую модель. Внешние агенты здесь недоступны.'));
         } finally { if (id === sequence.current) setBusy(false); }
       };
-      const go = next => { setNotice(''); setSelected([]); setCommand(''); setStep(next); };
+      const go = next => { setNotice(''); setSelected([]); setCommand(''); setProject(null); setStep(next); };
       const fromChat = () => run('list', {}, result => { setItems(result.items); go('select'); });
       const review = () => run('review', { text: value }, result => {
         live.current = result.sessionId;
@@ -14112,14 +14380,20 @@ function DotsPerformanceSettings({ store, t }) {
         });
       };
       const cancel = () => { void api('cancel', { sessionId: live.current }).catch(() => {}); };
-      const checked = receive => run(session ? 'copy' : 'export', session
-        ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) }, receive);
+      const projectForm = () => { setNotice(''); setProject({ goal: '', note: '' }); setStep('project'); };
+      const checked = receive => {
+        if (project && !selected.length) return run('summary', project, receive);
+        const source = session ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) };
+        return run(session ? 'copy' : 'export', project ? { ...source, goal: project.goal } : source, receive);
+      };
       const prepare = () => checked(result => { setCommand(result.command); setStep('copy'); });
       const copy = () => checked(async result => {
         if (result.command !== command) throw new Error('transfer_selection');
         try {
           await navigator.clipboard.writeText(command);
-          setNotice(tr('Copied. Paste into your private Telegram bot chat.', 'Скопировано. Вставьте в личный чат своего бота в Telegram.'));
+          setNotice(project ? tr('Paste into your private Dots Cloud chat, review the cost and choose when to start.',
+            'Вставьте в личный чат Dots Cloud, проверьте смету и выберите запуск.') :
+            tr('Copied. Paste into your private Telegram bot chat.', 'Скопировано. Вставьте в личный чат своего бота в Telegram.'));
         } catch {
           output.current?.focus();
           output.current?.select();
@@ -14160,32 +14434,55 @@ function DotsPerformanceSettings({ store, t }) {
           h('strong', null, who(item.role)), '\n', item.text));
       };
       const list = h('div', { style: { ...stack, maxHeight: '40vh', overflowY: 'auto', gap: 6, overscrollBehavior: 'contain' } },
-        ...items.map(message), h('div', { ref: bottom }));
+        ...items.map((item, index) => step !== 'project' || selected.includes(index) ? message(item, index) : null), h('div', { ref: bottom }));
       const home = () => { erase(); setValue(''); setItems([]); setSession(null); go('home'); };
       const back = button(tr('Back', 'Назад'), () => session && step !== 'review' ? go('chat') : home());
       const duration = tr('Temporary · 20 min · no tools or Dots memory. Closing this window clears this copy.',
         'На 20 минут · без инструментов и памяти Dots. При закрытии окна эта копия удалится.');
+      const outbound = step === 'paste' && /\/project_from\b/i.test(value);
       const current = step === 'home' ? [
-        hint(tr('Choose visible messages or a call summary. Nothing is sent to Telegram automatically.',
-          'Выберите видимые реплики или итог звонка. Автоматической отправки в Telegram нет.')),
+        hint(tr('Choose messages for a discussion or cloud project. Nothing is sent automatically.',
+          'Выберите реплики для обсуждения или проекта в облаке. Автоматической отправки нет.')),
         row(button(tr('To Telegram', 'В Telegram'), fromChat, true), button(tr('From Telegram', 'Из Telegram'), () => go('paste'))),
+        row(button(tr('Start a project from a note', 'Свой итог для проекта'), projectForm)),
       ] : step === 'select' ? [
         hint(items.length ? tr('Select up to six messages and 2,800 characters. Review before copying.',
           'Отметьте до шести реплик, всего до 2 800 знаков. Дальше покажу точный текст.') : tr(
           'No eligible messages. Protected content, attachments and DeepDive are excluded.',
           'Подходящих реплик нет. Закрытые данные, вложения и DeepDive исключены.')),
-        list, row(back, button(tr('Preview', 'Предпросмотр') + ' · ' + selected.length, prepare, true, !selected.length)),
+        list, row(back, button(tr('Preview', 'Предпросмотр') + ' · ' + selected.length, prepare, true, !selected.length),
+          button(tr('Cloud project', 'Проект в облаке'), projectForm, false, !selected.length)),
+      ] : step === 'project' ? [
+        h('strong', null, tr('Continue in Dots Cloud', 'Продолжить в Dots Cloud')),
+        hint(tr('After you approve the paid plan in Telegram, the server can work with your computer off. It keeps materials until acceptance or up to 24 h.',
+          'После подтверждения платного плана в Telegram сервер работает и при выключенном компьютере. Материалы хранятся до приёмки, максимум сутки.')),
+        selected.length ? list : h('label', { style: stack }, tr('Your own summary without private or local-only details',
+          'Краткий итог своими словами, без личных и локальных данных'),
+          h('textarea', { className: 'dots-textarea', rows: 4, style: area, disabled: busy, spellCheck: false, autoComplete: 'off',
+            value: project.note, onChange: e => setProject({ ...project, note: e.target.value }) })),
+        h('label', { style: stack }, tr('What should the project produce?', 'Что нужно получить?'),
+          h('input', { className: 'dots-input', type: 'text', style: area, disabled: busy, spellCheck: false, autoComplete: 'off',
+            value: project.goal, onChange: e => setProject({ ...project, goal: e.target.value }) })),
+        hint(tr('One line for the goal. Up to 2,800 characters with the excerpt. No commands or links.',
+          'Цель в одну строку. Вместе с фрагментом до 2 800 знаков. Без команд и ссылок.')),
+        row(button(tr('Back', 'Назад'), () => { setNotice(''); setProject(null); setStep(selected.length ? 'select' : 'home'); }),
+          button(tr('Preview', 'Предпросмотр'), prepare, true, !project.goal.trim() || (!selected.length && !project.note.trim()))),
       ] : step === 'copy' ? [
-        hint(tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
-          'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
+        hint(project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
+          'Проверьте цель и фрагмент. Вставьте команду целиком в личный чат Dots Cloud с включёнными проектами. Копия останется в Telegram и в буфере обмена.')
+          : tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
+            'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
         h('textarea', { className: 'dots-textarea', value: command, ref: output, readOnly: true, rows: 7, style: area,
           'aria-label': tr('Command for Telegram', 'Команда для Telegram') }),
-        row(button(tr('Change selection', 'Изменить выбор'), () => { setStep('select'); setNotice(''); setCommand(''); }),
+        row(button(project ? tr('Edit project', 'Изменить проект') : tr('Change selection', 'Изменить выбор'),
+          () => { setStep(project ? 'project' : 'select'); setNotice(''); setCommand(''); }),
           button(tr('Copy command', 'Скопировать команду'), copy, true)),
       ] : step === 'paste' ? [
-        hint(tr('In your private Telegram chat, send /carry and select messages. Paste them here and review the model.',
-          'В личном Telegram отправьте /carry и выберите реплики. Вставьте их сюда и проверьте модель.')),
-        input(false), row(back, button(tr('Review', 'Проверить'), review, true, !value.trim())),
+        hint(outbound ? tr('This command goes to your private Dots Cloud bot in Telegram. To return a result, choose “На компьютер” in /project.',
+          'Эта команда для личного чата Dots Cloud в Telegram. Чтобы вернуть итог, выберите «На компьютер» в /project.')
+          : tr('In your private Telegram chat, send /carry and select messages. Paste them here and review the model.',
+            'В личном Telegram отправьте /carry и выберите реплики. Вставьте их сюда и проверьте модель.')),
+        input(false), row(back, button(tr('Review', 'Проверить'), review, true, outbound || !value.trim())),
       ] : step === 'review' ? [
         list, hint(tr('The selected model receives this text only with your first question.', 'Выбранная модель получит текст только с первым вопросом.')),
         row(back, button(tr('Continue here', 'Продолжить здесь'), () => run('accept', {}, () => go('chat')), true)),
@@ -15525,7 +15822,7 @@ function DotsPerformanceSettings({ store, t }) {
           ? [{ mission: m, stamp: m.nextCheckAt, label: say('Next check', 'Следующая проверка') }] : []),
       ]).filter(item => Number.isFinite(Date.parse(item.stamp)))
         .sort((a, b) => Date.parse(a.stamp) - Date.parse(b.stamp))[0];
-      const review = active.find(m => ['review', 'submitted', 'blocked', 'deadline'].includes(m.assignment.lastOutcome)
+      const review = active.find(m => ['review', 'blocked', 'deadline'].includes(m.assignment.lastOutcome)
         || ['stalled', 'waiting_external', 'waiting_local_bridge'].includes(m.status));
 
       const changes = [];
@@ -15545,22 +15842,9 @@ function DotsPerformanceSettings({ store, t }) {
           : dotsValueLabel(t, 'approvalStatus', ap.status);
         record('approvals', ap, ap.decidedAt, label, dotsDecisionTitle(ap, t));
       }
-      const outcomes = {
-        created: ['Assigned', 'Поручение создано'], proposed: ['Proposed', 'Предложение'],
-        started: ['Started', 'Начато'], progress: ['Progress', 'Есть прогресс'],
-        submitted: ['Ready for review', 'На проверке'], review: ['Review needed', 'Нужна проверка'],
-        blocked: ['Blocked', 'Есть препятствие'], interrupted: ['Interrupted', 'Прервано'],
-        deadline: ['Deadline reached', 'Срок истёк'], paused: ['Paused', 'На паузе'],
-        resumed: ['Resumed', 'Возобновлено'], revised: ['Revised', 'Обновлено'],
-        stalled: ['Stalled', 'Нет прогресса'], failed: ['Failed', 'Ошибка'],
-        accepted: ['Accepted', 'Принято'], cancelled: ['Cancelled', 'Отменено'],
-        budget: ['Budget reached', 'Лимит расходов'], denied: ['Denied', 'Отклонено'],
-        approval: ['Needs approval', 'Ждёт решения'], deferred: ['Deferred', 'Отложено'],
-      };
       for (const mission of missions) {
-        const outcome = mission.assignment.lastOutcome;
         record('assignment', mission, mission.updatedAt || mission.createdAt,
-          Object.hasOwn(outcomes, outcome) ? say(...outcomes[outcome]) : say('Assignment updated', 'Поручение обновлено'),
+          typeof dotsAssignmentStatus === 'function' ? dotsAssignmentStatus(mission, t) : say('Assignment updated', 'Поручение обновлено'),
           mission.title, mission.assignment.latestNote);
       }
       changes.sort((a, b) => b.ms - a.ms);
@@ -15640,7 +15924,7 @@ function DotsPerformanceSettings({ store, t }) {
       const { title, zone, time, bots, pending, running, active, review, next, changes } = dotsTodayData(snap, t, now);
       const [shown, setShown] = useState(4);
       const [createRequest, setCreateRequest] = useState(0);
-      const [focusMissionId, setFocus] = useState(null);
+      const [focusRequest, setFocus] = useState(null);
       const assignments = useRef(null);
       const fromChat = snap.dotsTodayFocus?.view === 'try';
       const [guide, setGuide] = useState(fromChat);
@@ -15660,7 +15944,7 @@ function DotsPerformanceSettings({ store, t }) {
           // A second entry point must not replace an assignment being edited.
           const editing = !id && assignments.current.querySelector?.('.dots-assignments > .da-stack input');
           if (editing) { editing.focus(); return; }
-          setFocus(id || null);
+          setFocus(id ? { id } : null);
           if (!id) setCreateRequest(n => n + 1);
           assignments.current.focus({ preventScroll: true });
           assignments.current.scrollIntoView?.({ block: 'start' });
@@ -15781,7 +16065,7 @@ function DotsPerformanceSettings({ store, t }) {
               store, snap, t, botId: null, onOpenAssignment: id => go('assignment', id),
             }),
             hasAssignments && h('div', { ref: assignments, tabIndex: -1, className: 'dots-today-assignments' },
-              h(DotsAssignments, { store, snap, t, botId: null, createRequest, focusMissionId })),
+              h(DotsAssignments, { store, snap, t, botId: null, createRequest, focusRequest, focusMissionId: focusRequest?.id })),
             h('nav', { className: 'dots-today-links', 'aria-label': t('panel.folderFleet') },
               shortcut('shield', t('workspace.approvals'), () => go('approvals')),
               shortcut('brain', t('workspace.lifeGraph'), () => go('life_graph')),
@@ -17335,7 +17619,15 @@ function DotsPerformanceSettings({ store, t }) {
     function BotChatCanvas({ bot, store, snap, t }) {
       const [promptText, setPromptText] = useState('');
       const [transfer, setTransfer] = useState(null);
-      const isTransfer = text => typeof text === 'string' && /^\s*\/carry(?:@\w+)?(?:\s|$)/im.test(text);
+      const isTransfer = text => typeof text === 'string' &&
+        /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
+      const [assignments, setAssignments] = useState(null);
+      const openAssignments = (command = null) => {
+        if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
+        setMoreOpen(false);
+        setSwitcherOpen(false);
+        setAssignments(prev => prev || { botId: bot.id, command });
+      };
       const openTransfer = (text = '') => {
         setMoreOpen(false);
         setTransfer({ botId: bot.id, text });
@@ -17368,7 +17660,7 @@ function DotsPerformanceSettings({ store, t }) {
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
-      const guideAvailable = !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle';
+      const guideAvailable = !transfer && !isTransfer(promptText) && !dotsAssignmentCommand(promptText) && !uploadingCount && dictState.phase === 'idle';
       const tryGuide = className => guideAvailable
         ? h('button', {
             type: 'button', className: className + ' dots-open-try',
@@ -17391,6 +17683,7 @@ function DotsPerformanceSettings({ store, t }) {
         promptTextRef.current = nextText;
         setPromptText(nextText);
         setTransfer(null);
+        setAssignments(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
         setSelectionReply(null);
@@ -17404,7 +17697,8 @@ function DotsPerformanceSettings({ store, t }) {
         if (nextText && target?.view === 'try-draft' && target.id === currentBotId) inputRef.current?.focus();
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
-          if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && store.state.bots.some(b => b.id === currentBotId)) {
+          if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && !dotsAssignmentCommand(promptTextRef.current)
+              && store.state.bots.some(b => b.id === currentBotId)) {
             store.setBotDraft(currentBotId, {
               text: promptTextRef.current,
               attachments: store.state.draftByBot?.[currentBotId]?.attachments ?? [],
@@ -17862,6 +18156,16 @@ function DotsPerformanceSettings({ store, t }) {
         const sendReply = overrideText === null
           ? (store.state.replyTargetByBot?.[sendBotId] ?? null)
           : null;
+        const command = overrideText === null && !dryRun && dotsAssignmentCommand(text);
+        if (command) {
+          if (atts.length || sendReply) {
+            store.showToast(dotsText(t, 'Remove the attachment or reply to open an assignment draft.',
+              'Чтобы открыть черновик поручения, уберите вложение или цитату.'), 'info');
+            return;
+          }
+          openAssignments(command);
+          return;
+        }
         if (overrideText === null) {
           promptTextRef.current = '';
           setPromptText('');
@@ -18086,6 +18390,20 @@ function DotsPerformanceSettings({ store, t }) {
       },
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
+        assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id, chat: {
+          command: assignments.command,
+          onCreated: () => {
+            if (assignments.command && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
+              promptTextRef.current = '';
+              setPromptText('');
+            }
+          },
+          onClose: () => {
+            setAssignments(null);
+            const target = assignments.command ? inputRef.current : moreRef.current?.querySelector('button');
+            queueMicrotask(() => target?.focus?.());
+          },
+        } }) : null,
         dragActive
           ? h('div', { className: 'dots-drop-overlay' },
               h(SmallIcon, { kind: 'image', size: 28 }),
@@ -18180,6 +18498,11 @@ function DotsPerformanceSettings({ store, t }) {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
                     }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
+                    !transfer && !isTransfer(promptText) && h('button', {
+                      type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
+                      disabled: uploadingCount > 0 || dictState.phase !== 'idle',
+                      onClick: () => openAssignments(),
+                    }, h(SmallIcon, { kind: 'clock', size: 14 }), dotsText(t, 'Assignments', 'Поручения')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
                       onClick: () => openTransfer(),
