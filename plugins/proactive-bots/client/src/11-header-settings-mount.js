@@ -50,6 +50,81 @@
           h(SmallIcon, { kind: 'chevron-right' }))));
     }
 
+    let dotsSettingsSearchId = 0;
+    function DotsSettingsSearch({ t, active, choose, quiet }) {
+      const [id] = useState(() => 'dots-setting-results-' + ++dotsSettingsSearchId);
+      const [query, setQuery] = useState('');
+      const [focused, setFocused] = useState(false);
+      const [cursor, setCursor] = useState(0);
+      const list = useRef(null);
+      const pending = useRef(null);
+      const index = useMemo(() => dotsSettingsIndex(t), [t]);
+      const results = useMemo(() => focused ? dotsFindSettings(index, query) : [], [index, query, focused]);
+      const selected = results[cursor] ? cursor : 0;
+      const open = results.length > 0;
+      const say = (a, b) => dotsText(t, a, b);
+      const label = say('Search settings', 'Поиск по настройкам');
+      const empty = focused && query.trim() && !open;
+      const hint = item => item.anchor === 'settings.allowUrgent' && !quiet
+        ? item.hint + say(' › Enable the schedule first', ' › Сначала включите расписание')
+        : item.hint;
+      const edit = value => { setCursor(0); setQuery(value); };
+      const go = (item, event) => {
+        pending.current = item;
+        edit('');
+        choose(item.section, event);
+      };
+      // The settings pane may already be open. Consume the request once, even
+      // for a jump within that pane. Store updates must never steal focus.
+      const useSearchLayout = React.useLayoutEffect ?? useEffect;
+      useSearchLayout(() => {
+        const item = pending.current;
+        if (item && item.section === active) {
+          pending.current = null;
+          dotsFocusSetting(list.current.closest('.dots-settings'), item);
+        }
+      }, [active, query]);
+      useSearchLayout(() => {
+        if (open) list.current.children[selected]?.scrollIntoView?.({ block: 'nearest' });
+      }, [open, selected, query]);
+      const onKeyDown = event => {
+        if (event.nativeEvent?.isComposing || event.altKey || event.ctrlKey || event.metaKey || !query) return;
+        const key = event.key;
+        if (key === 'Escape') edit('');
+        else if (key === 'Enter') {
+          if (open) go(results[selected], event);
+        } else if (open && (key === 'ArrowDown' || key === 'ArrowUp')) {
+          const step = key === 'ArrowDown' ? 1 : -1;
+          setCursor((selected + step + results.length) % results.length);
+        } else return;
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      return h('div', { className: 'dots-settings-search' },
+        h(SmallIcon, { kind: 'search', size: 15 }),
+        h('input', {
+          className: 'dots-input', type: 'search', role: 'combobox', value: query, maxLength: 120,
+          autoComplete: 'off', autoCorrect: 'off', spellCheck: false, enterKeyHint: 'go',
+          placeholder: say('Find a setting, e.g. voice or budget', 'Поиск настроек · голос, лимит…'),
+          'aria-label': label, 'aria-autocomplete': 'list', 'aria-controls': id, 'aria-expanded': open,
+          'aria-describedby': id + '-help', 'aria-activedescendant': open ? id + '-' + selected : undefined,
+          onFocus: () => setFocused(true), onBlur: () => setFocused(false),
+          onChange: event => edit(event.target.value), onKeyDown,
+        }),
+        h('span', { className: 'dots-search-sr', id: id + '-help' }, say(
+          'Use up and down arrows to choose, Enter to open and Escape to clear.',
+          'Выберите стрелками вверх и вниз, нажмите Enter для перехода или Escape для очистки.')),
+        h('div', { className: empty ? 'dots-search-empty dots-hint' : 'dots-search-sr', role: 'status' },
+          empty ? say('No matches. Try “voice”, “budget” or “folders”.', 'Ничего не найдено. Попробуйте «голос», «лимит» или «папки».')
+            : open ? say('Matches · ', 'Совпадений · ') + results.length : ''),
+        h('div', { className: 'dots-search-results', role: 'listbox', ref: list, id, hidden: !open, 'aria-label': label,
+          onMouseDown: event => event.preventDefault() },
+          ...results.map((item, i) => h('div', {
+            key: item.section + item.anchor, id: id + '-' + i, role: 'option', 'aria-selected': i === selected,
+            onClick: event => go(item, event),
+          }, h('strong', null, item.title), h('span', { className: 'dots-hint' }, hint(item))))));
+    }
+
     // Native plugin preferences. Keep edits separate from live settings. A refresh
     // (including a background spending update) must not overwrite unfinished input.
     function DotsSettingsPage({ store, t, view }) {
@@ -196,14 +271,14 @@
       }));
       const hint = key => h('div', { className: 'dots-hint' }, h(SettingsMarkdown, { text: t(key), t }));
       const row = (...children) => h('div', { className: 'dots-grid-2' }, ...children);
-      const field = (label, ...children) => h('div', { className: 'dots-field' },
+      const field = (label, ...children) => h('div', { className: 'dots-field', 'data-dots-setting': label },
         h('span', { className: 'dots-label' }, t(label)), ...children);
       const section = (id, title, ...children) => h('section', {
-        key: id, className: 'dots-card', hidden: id !== active, 'data-dots-pane': id,
+        key: id, className: 'dots-card', hidden: id !== active, 'data-dots-pane': id, tabIndex: -1, 'aria-label': t(title),
       }, h('h3', { className: 'dots-card-title' }, t(title)), ...children);
-      const details = (title, ...children) => h('details', { className: 'dots-details' },
+      const details = (title, ...children) => h('details', { className: 'dots-details', 'data-dots-setting': title },
         h('summary', null, t(title)), h('div', { className: 'dots-details-body' }, ...children));
-      const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row' },
+      const toggle = (label, checked, onChange, description, disabled = false) => h('div', { className: 'dots-toggle-row', 'data-dots-setting': label },
         h('div', null, t(label), description && hint(description)),
         h(Switch, { checked, label: t(label), onChange, disabled: disabled || saving }));
       const input = (label, value, onChange, props = {}) => field(label, h('input', {
@@ -229,6 +304,7 @@
       const tts = draft.defaultTtsEngineId || 'browser-webspeech';
 
       return h('div', { className: 'dots-settings', 'data-dots-theme': theme, lang: detectLocaleLang(t), style: fontStyle },
+        h(DotsSettingsSearch, { t, active, choose, quiet }),
         h('div', { className: 'dots-settings-layout' },
           h('nav', { className: 'dots-settings-nav', 'aria-label': t('settings.title') },
             ...categories.map(([id, icon, name]) => h('button', {
@@ -245,7 +321,7 @@
           // Only the active integration owns live controls. Never retain hidden
           // credential inputs, permission prompts or feature polling loops.
           Extension && h('section', {
-            key: active, 'aria-label': sectionName,
+            key: active, 'aria-label': sectionName, tabIndex: -1,
             className: 'dots-settings-extension', 'data-dots-pane': active,
           }, h(Extension, { store, snap, t, active: true })),
           section('general', 'settings.appearanceSection',
@@ -306,7 +382,8 @@
               chooseExample: (defaultTtsEngineId, defaultTtsVoice) => change({ defaultTtsEngineId, defaultTtsVoice }) }),
             h('div', { className: 'dots-hint' }, dotsText(t, 'A voice chosen in a Dot’s profile takes precedence.',
               'Если в профиле бота выбран свой голос, он останется прежним.')),
-            typeof CallMicrophonePreference === 'function' ? h(CallMicrophonePreference, { t }) : null,
+            typeof CallMicrophonePreference === 'function'
+              ? h('div', { 'data-dots-setting': 'microphone' }, h(CallMicrophonePreference, { t })) : null,
             toggle('settings.autoDeepDefault', draft.autoDeepDefault !== false, autoDeepDefault => change({ autoDeepDefault })),
             details('settings.voiceModels',
               row(brain('settings.defaultFastBrain', 'defaultFastBrain'), brain('settings.defaultDeepBrain', 'defaultDeepBrain')),
@@ -326,7 +403,8 @@
                   onClick: () => change({ defaultTimezone: systemTimezone }) }, t('settings.useSystemTimezone'), ' · ', systemTimezone)))),
           section('integrations', 'settings.integrationsSection',
             hint('settings.integrationsHint'),
-            h('details', { className: 'dots-details', onToggle: e => setSitesOpen(e.currentTarget.open) },
+            h('details', { className: 'dots-details', 'data-dots-setting': 'auth.vaultTitle',
+              onToggle: e => setSitesOpen(e.currentTarget.open) },
               h('summary', null, t('auth.vaultTitle')),
               active === 'integrations' && sitesOpen && h('div', { className: 'dots-details-body' }, h(AuthVaultPanel, { store, snap, t, hiddenHeading: true }))),
             details('settings.integrationBrowser',

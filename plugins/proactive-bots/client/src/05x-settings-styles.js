@@ -7,6 +7,62 @@
   flex: none;
   align-self: stretch;
 }
+.dots-settings .dots-settings-search {
+  position: relative;
+  min-width: 0;
+  z-index: 4;
+}
+.dots-settings .dots-settings-search > svg {
+  position: absolute;
+  inset-inline-start: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--dsw-alias-label-secondary);
+  pointer-events: none;
+}
+.dots-settings .dots-settings-search input { padding-inline-start: 34px; min-height: 36px; }
+.dots-settings .dots-search-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.dots-settings :is(.dots-search-results, .dots-search-empty) {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline: 0;
+  padding: 4px;
+  max-height: min(42vh, 300px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 8px 25px rgb(0 0 0 / 12%);
+  overflow-wrap: anywhere;
+}
+.dots-settings .dots-search-empty { padding: 12px; }
+.dots-settings .dots-search-results [role=option] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 8px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dots-settings .dots-search-results strong { font-weight: 550; }
+.dots-settings .dots-search-results [role=option]:hover {
+  background: var(--dsw-alias-interactive-bg-hover, var(--dots-surface-layer));
+}
+.dots-settings .dots-search-results [aria-selected=true] {
+  color: var(--dots-accent-text);
+  background: color-mix(in srgb, var(--dots-accent) 10%, transparent);
+  box-shadow: inset 3px 0 var(--dots-accent-text);
+}
 .dots-settings .dots-settings-layout {
   display: grid;
   align-items: start;
@@ -93,6 +149,7 @@
 @container dots-settings (max-width: 710px) {
   .dots-settings .dots-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .dots-settings .dots-settings-nav button { display: none; }
+  .dots-settings [data-dots-pane] { scroll-margin-block-start: 54px; }
   .dots-settings .dots-settings-nav {
     z-index: 2;
     padding-block: 4px;
