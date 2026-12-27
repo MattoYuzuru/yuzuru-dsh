@@ -2,9 +2,11 @@ import AppKit
 import ScreenCaptureKit
 
 func send(_ message: [String: Any]) {
-    guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
-    data.append(0x0a)
-    FileHandle.standardOutput.write(data)
+    autoreleasepool {
+        guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        data.append(0x0a)
+        FileHandle.standardOutput.write(data)
+    }
 }
 
 @MainActor final class Coordinator: NSObject, NSApplicationDelegate {
@@ -26,7 +28,7 @@ func send(_ message: [String: Any]) {
     private var screenWasActive = false
     private var multiple = false
     private var graceUntil = Date()
-    private var idleTicks = 0
+    private var nextMotion: TimeInterval = 0
     private var workingSince: Date?
     private var pendingMark = false
     private let standalone: Bool
@@ -69,8 +71,12 @@ func send(_ message: [String: Any]) {
         send(["kind":"ready", "protocol":1])
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             while let line = readLine() {
-                guard line.utf8.count <= 8192, let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String:Any] else { continue }
-                DispatchQueue.main.async { [weak self] in self?.command(value) }
+                // This background block runs for the lifetime of the app.
+                // Drain temporary Foundation objects after every message.
+                autoreleasepool {
+                    guard line.utf8.count <= 8192, let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String:Any] else { return }
+                    DispatchQueue.main.async { [weak self] in self?.command(value) }
+                }
             }
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
@@ -120,10 +126,15 @@ func send(_ message: [String: Any]) {
 
     private func tick() {
         guard configured else { return }
-        idleTicks = (idleTicks + 1) % 10
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && (state.live || idleTicks == 0) {
-            island.view.tick = (island.view.tick + 1) % 64
-            island.view.needsDisplay = true
+        // Animation is optional. Timeouts, privacy guards, and the shared
+        // window liveness checks below always run, even while occluded.
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if exercise == nil && uptime >= nextMotion {
+            nextMotion = uptime + (state.live ? (island.expanded ? 0.08 : 0.18) : 0.95)
+            if island.panel.isVisible && island.panel.occlusionState.contains(.visible) &&
+                !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                island.view.animate()
+            }
         }
         guard state.busy else { return }
         let elapsed = max(0, Int(Date().timeIntervalSince(started)))
@@ -139,7 +150,7 @@ func send(_ message: [String: Any]) {
                 state.message = state.t("Recognizing text on this Mac…", "Распознаю текст на Mac…")
             }
             lastTimer = elapsed
-            reflow()
+            if island.expanded && state.live { reflow() }
         }
         if voice && state.live {
             if exercise == nil && Date() >= focusCheck {
@@ -455,6 +466,10 @@ func send(_ message: [String: Any]) {
             event["jpeg"] = jpeg
             event["audit"] = audit
         }
+        if let exercise, let memory = exercise.memoryKiB {
+            event["memoryKiB"] = memory
+            event["retainedPriorImages"] = exercise.priorImages
+        }
         send(event)
         state.count += 1
         if state.count >= 120 { finish("review", "limit") } else { reflow() }
@@ -484,8 +499,9 @@ if arguments.contains("--self-test") {
     let privacy = privateTerms.allSatisfy { Guardrail.sensitive($0, exclusions: ["Confidential"]) }
     let artwork = species.count == 11 && swatches.count == 8 && species.keys.allSatisfy { avatarImage(style: $0, palette: "sapphire") != nil }
     let ocr = sample.labels.joined(separator: " ").lowercased().contains("export") && sample.jpeg == nil
-    send(["kind":"test","artwork":artwork,"ocr":ocr,"privacy":privacy])
-    exit(artwork && ocr && privacy ? 0 : 1)
+    let island = MainActor.assumeIsolated { Exercise.checkIsland() }
+    send(["kind":"test","artwork":artwork,"ocr":ocr,"privacy":privacy,"island":island])
+    exit(artwork && ocr && privacy && island ? 0 : 1)
 }
 let exercise: Exercise.Document?
 if arguments.contains("--exercise") {

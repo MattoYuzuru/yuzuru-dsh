@@ -18,6 +18,11 @@ private final class ExerciseSheet: NSView {
     private let decoy: NSWindow
     private let action: NSTextField
     private var step = 0
+    // Keep only weak probes, never image contents. Counts are taken before
+    // drawing the next document, when the previous scan has already finished.
+    private struct Probe { weak var image: CGImage? }
+    private var probes = [Probe]()
+    private(set) var priorImages = 0
 
     init(_ document: Document) {
         self.document = document
@@ -54,7 +59,59 @@ private final class ExerciseSheet: NSView {
         }
     }
 
+    // Verify compact updates and access to Stop without ordering a panel.
+    static func checkIsland() -> Bool {
+        let island = Island()
+        let panel = island.panel, view = island.view
+        guard !panel.isVisible, !panel.canBecomeKey, panel.level.rawValue > NSWindow.Level.mainMenu.rawValue else { return false }
+        var state = IslandState(phase: "recording", source: "window")
+        var geometry = IslandGeometry()
+        geometry.expanded = false
+        view.update(state, geometry)
+        guard let stop = view.subviews.compactMap({ $0 as? Pill }).first(where: { $0.event == "stop" }) else { return false }
+        view.needsDisplay = false
+        state.count = 1
+        state.seconds = 2
+        view.update(state, geometry)
+        guard !view.needsDisplay, stop.superview === view, view.state == state else { return false }
+        geometry.expanded = true
+        view.update(state, geometry)
+        guard stop.superview == nil, view.state == state else { return false }
+        view.needsDisplay = false
+        view.update(state, geometry)
+        guard !view.needsDisplay else { return false }
+        state.phase = "paused"
+        view.update(state, geometry)
+        let actions = view.subviews.compactMap { ($0 as? Pill)?.event }
+        return actions.contains("resume") && actions.contains("stop") && !actions.contains("mark") && !panel.isVisible
+    }
+
+    // Only the synthetic fixture has this property. Inspect our own task,
+    // never the desktop or other apps. Peak footprint includes transient
+    // allocations between frames, which an external RSS poll would miss.
+    var memoryKiB: [String: UInt64]? {
+        var info = task_vm_info_data_t()
+        let capacity = MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+        var count = mach_msg_type_number_t(capacity)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return ["resident": info.resident_size / 1024, "footprint": info.phys_footprint / 1024,
+                "peakFootprint": UInt64(max(0, info.ledger_phys_footprint_peak)) / 1024]
+    }
+
     func image() throws -> CGImage {
+        probes.removeAll { $0.image == nil }
+        priorImages = probes.count
+        let image = try autoreleasepool { try render() }
+        probes.append(Probe(image: image))
+        return image
+    }
+
+    private func render() throws -> CGImage {
         guard !report.isVisible, !decoy.isVisible, let root = report.contentView else { throw AnalysisError.sensitive }
         let actions = ["Find report", "Filter records", "Review result", "Export PDF",
                        "Найти отчёт", "Фильтр", "Проверить итог", "Экспорт PDF"]

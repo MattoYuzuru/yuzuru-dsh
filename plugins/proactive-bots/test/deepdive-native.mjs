@@ -20,7 +20,7 @@ try {
   const app = join(dir, 'DeepDive.app');
   await build(app);
   const checks = JSON.parse((await run(join(app, executable), ['--self-test'])).stdout);
-  assert.deepEqual(checks, { kind:'test', privacy:true, artwork:true, ocr:true });
+  assert.deepEqual(checks, { kind:'test', privacy:true, artwork:true, ocr:true, island:true });
   const test = join(dir, 'video-fixture');
   await run('/usr/bin/xcrun', [
     'swiftc', '-parse-as-library', '-O', '-swift-version', '5', '-target', (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx15.2',

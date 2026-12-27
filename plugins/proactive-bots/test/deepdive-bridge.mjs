@@ -19,7 +19,7 @@ const existing = process.argv.slice(2).find(arg => !arg.startsWith('--'));
 const app = existing || join(dir, 'DeepDive.app');
 const botId = 'bot_deepdive_qa';
 const children = new Set(), calls = [], timings = [], frames = [];
-let scene = 'workflow', peakKiB = 0, transport = 0, bridge;
+let scene = 'workflow', peakKiB = 0, transport = 0, bridge, measuring = false;
 const redactor = new RedactionEngine();
 const services = {
   dataDir: dir, redactor,
@@ -38,7 +38,13 @@ const feature = createFeature(services, {
     bridge = await connectNative(child, { signal, onClose, onMessage(message) {
       if (message.kind === 'frame') {
         transport += Buffer.byteLength(JSON.stringify(message));
-        frames.push(message);
+        // The stress harness must not keep an extra copy of every JPEG.
+        // Session retention is verified separately through the review API.
+        frames.push(measuring ? {
+          memoryKiB:message.memoryKiB, retainedPriorImages:message.retainedPriorImages,
+          hasPicture:'jpeg' in message || 'audit' in message,
+          decoy:/outside/i.test(message.audit || ''),
+        } : message);
       }
       onMessage(message);
     } });
@@ -63,20 +69,32 @@ async function start(mode, document = 'workflow', options = {}, action = 'window
   await phase(action === 'snapshot' ? 'review' : 'recording');
   return id;
 }
+// Inspect only this test's child. The process may exit after the final
+// delivery, so absence is a missing sample, never zero resident memory.
 const sampleMemory = () => {
+  let sampled = null;
   for (const child of children) {
     if (!child.killed && child.exitCode === null) {
-      const rss = execFileSync('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { env, encoding:'utf8' });
-      peakKiB = Math.max(peakKiB, Number(rss));
+      let rss;
+      try {
+        rss = Number(execFileSync('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { env, encoding:'utf8' }));
+      } catch (error) {
+        if (error.status === 1) continue;
+        throw error;
+      }
+      if (!Number.isSafeInteger(rss) || rss <= 0) continue;
+      sampled = Math.max(sampled ?? 0, rss);
+      peakKiB = Math.max(peakKiB, rss);
     }
   }
+  return sampled;
 };
 async function mark(id, count) {
   const start = performance.now();
   await post('mark', { id });
   await until('mark ' + count, async () => (await status())?.count === count);
   timings.push(Math.round(performance.now() - start));
-  sampleMemory();
+  return sampleMemory();
 }
 async function review(id) {
   await post('stop', { id });
@@ -222,18 +240,66 @@ try {
   assert.deepEqual(await library(), []);
   let stress;
   if (process.argv.includes('--stress')) {
-    const run = await start('cloud');
+    const mode = process.argv.includes('--local-stress') ? 'local' : 'cloud';
+    measuring = true;
+    const run = await start(mode);
+    const paced = process.argv.includes('--stress-paced');
     const before = performance.now(), offset = timings.length;
-    for (let n = 1; n <= 120; n++) await mark(run, n);
+    const rssKiB = [], idleKiB = [];
+    let waitMs = 0;
+    for (let n = 1; n <= 120; n++) {
+      rssKiB.push(await mark(run, n));
+      if (n === 100 && process.argv.includes('--stress-idle')) {
+        const idleAt = performance.now();
+        for (let i = 0; i < 5; i++) { await sleep(1000); idleKiB.push(sampleMemory()); }
+        waitMs += performance.now() - idleAt;
+      }
+      if (paced && n < 120) {
+        const idleAt = performance.now();
+        await sleep(1000);
+        waitMs += performance.now() - idleAt;
+      }
+    }
     await phase('review');
     const full = await post('review', { id:run });
     assert.equal(full.session.reason, 'limit');
     assert.equal(full.events.length, 120);
-    assert.equal(full.events.filter(row => row.jpeg).length, 6);
+    assert.equal(full.events.filter(row => row.jpeg).length, mode === 'cloud' ? 6 : 0);
+    // Compare every OCR result with the eight-step reference, not just
+    // overall counts. Recycled pixels must never bleed between frames.
+    const expected = localReview.events.map(row => row.labels);
+    for (const [i, event] of full.events.entries()) assert.deepEqual(event.labels, expected[i % expected.length]);
+    assert.ok(frames.every(row => !row.decoy && row.hasPicture === (mode === 'cloud')));
     await assert.rejects(post('mark', { id:run }), /changed/);
     const sorted = timings.slice(offset).sort((a,b) => a - b);
-    stress = { frames:full.events.length, previews:full.session.pictureCount, stop:full.session.reason,
-      elapsedMs:Math.round(performance.now()-before), medianMs:sorted[59], p95Ms:sorted[113], maxMs:sorted.at(-1) };
+    const trace = process.argv.includes('--rss');
+    const chart = (values, name, highWater) => {
+      const warm = values.slice(9, 19).filter(Number.isFinite).sort((a,b) => a - b);
+      const after = values.slice(19).filter(Number.isFinite);
+      assert.ok(warm.length >= 8 && after.length >= 90, 'Not enough helper samples for ' + name);
+      const warmKiB = warm[Math.floor(warm.length / 2)];
+      const sampledPeakKiB = Math.max(...values.filter(Number.isFinite));
+      const growthKiB = Math.max(0, Math.max(...after) - warmKiB);
+      return { warmKiB, sampledPeakKiB, peakKiB:highWater ?? sampledPeakKiB, peakGrowthKiB:growthKiB,
+        everyTenKiB:values.filter((_,i) => i % 10 === 9), ...(trace ? { [name]:values } : {}) };
+    };
+    assert.equal(frames.length, 120);
+    const retained = frames.map(row => row.retainedPriorImages);
+    const physical = frames.map(row => row.memoryKiB?.footprint);
+    const peaks = frames.map(row => row.memoryKiB?.peakFootprint);
+    assert.ok(retained.every(n => Number.isSafeInteger(n) && n >= 0));
+    assert.ok([...physical,...peaks].every(n => Number.isSafeInteger(n) && n > 0));
+    const maxRetainedPriorImages = Math.max(...retained);
+    // Allow overlap with the immediately preceding callback on another
+    // scheduler. A queue of full-size source images is never acceptable.
+    assert.ok(maxRetainedPriorImages <= 1, 'Prior CGImages accumulating');
+    const footprint = chart(physical, 'footprintKiB', Math.max(...peaks));
+    // Catch sustained growth equivalent to 24 uncompressed fixture images.
+    // Avoid a device-specific absolute cap on the Vision model or on RSS.
+    assert.ok(footprint.peakGrowthKiB < 24 * 1100 * 980 * 4 / 1024, 'Physical footprint growing after warm-up');
+    stress = { mode, paced, maxRetainedPriorImages, frames:full.events.length, previews:full.session.pictureCount, stop:full.session.reason,
+      elapsedMs:Math.round(performance.now()-before-waitMs), waitMs:Math.round(waitMs), medianMs:sorted[59], p95Ms:sorted[113], maxMs:sorted.at(-1),
+      rss:{ ...chart(rssKiB, 'rssKiB'), afterPauseKiB:idleKiB }, footprint };
     await post('discard', { id:run });
     await absence();
   }

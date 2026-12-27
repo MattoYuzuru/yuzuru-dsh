@@ -2,7 +2,7 @@ import AppKit
 
 // The top row is split around the physical camera. On an external display
 // the same controls form a small floating capsule below the menu bar.
-struct IslandGeometry {
+struct IslandGeometry: Equatable {
     var gap: CGFloat = 172
     var lip: CGFloat = 38
     var cutout = true
@@ -27,7 +27,7 @@ struct IslandGeometry {
     }
 }
 
-struct IslandState {
+struct IslandState: Equatable {
     var language = "ru"
     var style = "whale"
     var palette = "sapphire"
@@ -173,24 +173,48 @@ final class IslandView: NSView {
     var geometry = IslandGeometry()
     var action: ((String) -> Void)?
     private var avatar: NSImage?
-    private var identity = ""
+    private let gradient = NSGradient(starting: NSColor.black, ending: NSColor(srgbRed: 0.075, green: 0.08, blue: 0.10, alpha: 1))
     var tick = 0
     override var isFlipped: Bool { true }
 
     @objc func pressed(_ sender: Pill) { action?(sender.event) }
+    func animate() {
+        tick = (tick + 1) % 64
+        // In the compact strip the camera gap and Stop stay static.
+        setNeedsDisplay(NSRect(x: 6, y: 0, width: 46, height: geometry.lip + 1))
+        if !(geometry.expanded && state.live) && state.phase != "paused" {
+            let x = bounds.width - (geometry.expanded ? 72 : 63)
+            setNeedsDisplay(NSRect(x: x, y: (geometry.lip - 20)/2, width: 21, height: 20))
+        }
+    }
+
     func update(_ next: IslandState, _ place: IslandGeometry) {
-        let changed = next.style + next.palette != identity
+        guard next != state || geometry != place || subviews.isEmpty else { return }
+
+        let changed = avatar == nil || state.style != next.style || state.palette != next.palette
         if changed {
             avatar = avatarImage(style: next.style, palette: next.palette)
-            identity = next.style + next.palette
         }
         let refresh = changed || next.phase != state.phase || next.source != state.source || next.language != state.language ||
-            geometry.expanded != place.expanded || geometry.size != place.size || subviews.isEmpty
+            geometry != place || subviews.isEmpty
+        let previous = state
         geometry = place
         state = next
-        frame.size = place.size
+        guard refresh else {
+            // The compact strip never shows elapsed time, the count or prose.
+            // Keep the latest state for expansion without dirtying the strip.
+            guard place.expanded else { return }
+            if previous.seconds != next.seconds && next.live {
+                setNeedsDisplay(NSRect(x: place.width - 100, y: 0, width: 58, height: place.lip))
+            }
+            if previous.count != next.count || previous.message != next.message ||
+                previous.manual != next.manual || previous.mode != next.mode || previous.demo != next.demo {
+                setNeedsDisplay(NSRect(x: 0, y: place.lip, width: place.width, height: 40))
+            }
+            return
+        }
+        if frame.size != place.size { frame.size = place.size }
         needsDisplay = true
-        guard refresh else { return }
         subviews.forEach { $0.removeFromSuperview() }
         func add(_ id: String, _ title: String, _ glyph: String, _ rect: NSRect, _ color: NSColor = .white, solid: Bool = false, hint: String? = nil, clear: Bool = false) {
             let button = Pill(frame: rect)
@@ -257,7 +281,7 @@ final class IslandView: NSView {
         if geometry.expanded {
             NSGraphicsContext.saveGraphicsState()
             path.addClip()
-            NSGradient(starting: NSColor.black, ending: NSColor(srgbRed: 0.075, green: 0.08, blue: 0.10, alpha: 1))?.draw(in: bounds, angle: 90)
+            gradient?.draw(in: bounds, angle: 90)
             NSGraphicsContext.restoreGraphicsState()
         }
         let wave = CGFloat(tick % 64) / 64 * .pi * 2
@@ -280,7 +304,7 @@ final class IslandView: NSView {
             }
         }
         rounded(NSRect(x: geometry.expanded ? x-11 : 49, y: (top-7)/2, width: 7, height: 7), color, radius: 3.5)
-        guard geometry.expanded else { return }
+        guard geometry.expanded && dirtyRect.maxY > top + 1 else { return }
         let title = state.title
         let titleW = ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold)]).width) + 3
         label(title, rect: NSRect(x: 19, y: top + 4, width: titleW, height: 30), size: 14, weight: .semibold, color: color)
