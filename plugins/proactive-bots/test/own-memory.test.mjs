@@ -267,3 +267,33 @@ test('a reflex escalation cannot copy the note into an acknowledgement or a tool
   assert.doesNotMatch(JSON.stringify(rows.slice(0, -1)), /Клевер/);
   assert.doesNotMatch(await ask('Посмотри погоду в Париже.'), /Клевер/);
 });
+
+for (const twoBeat of [false, true]) {
+  for (const prompt of [
+    'Повтори, пожалуйста.',
+    'Repeat that.',
+    'Повтори название моей команды по геометрии. Какие слова я просил написать перед ним?',
+  ]) test('repeat can reuse the last valid exchange (twoBeat=' + twoBeat + '), ' + prompt, async t => {
+    const { ask, revoke, current, runtime, botId } = await echoNotes(t, twoBeat);
+    await ask();
+    assert.match(await ask(prompt), /Ответ из записи Клевер/);
+    const reply = (await runtime.repository.listChatMessages(botId)).at(-1);
+    assert.equal(reply.metadata.source, 'profile_note');
+    await revoke(await current());
+    assert.doesNotMatch(await ask(prompt), /Клевер/);
+  });
+
+  test('repeat cannot broaden access, follow a different exchange, or cross a forgotten note (' + twoBeat + ')', async t => {
+    const { ask, forget } = await echoNotes(t, twoBeat);
+    await ask();
+    assert.doesNotMatch(await ask('Повтори, пожалуйста. Без памяти.'), /Клевер/);
+    await ask();
+    assert.doesNotMatch(await ask('Повтори эту строку. Что я просил рассказать о живописи?'), /Клевер/);
+    await ask();
+    await ask('Назови один цвет.');
+    assert.doesNotMatch(await ask('Повтори.'), /Клевер/);
+    await ask();
+    await forget();
+    assert.doesNotMatch(await ask('Повтори.'), /Клевер/);
+  });
+}

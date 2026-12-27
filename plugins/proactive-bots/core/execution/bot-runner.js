@@ -1,6 +1,7 @@
 import { withoutGeneratedLinks } from '../remote/local-links.js';
 import { localWindowCandidate, localWindowReply, windowUnavailable } from '../dive/local-window-chat.js';
 import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
+import { chatRecall, guardNoteTurn } from '../memory/note-turn.js';
 import { currentOwnMemoryGrant } from '../memory/route-policy.js';
 import { ChatLatency } from './chat-latency.js';
 import { quantityQuestion } from './quantitative.js';
@@ -537,25 +538,12 @@ function confirmPromptCues(ingestor, botId, runId, route, block, packed) {
   return packed.system.replace(reminderDirective(block), reminderDirective(null));
 }
 
-function guardNoteTurn(runner, bot, route, prompt, scope, historyOnly = false) {
-  if (!scope) return undefined;
-  return async () => {
-    const allowed = await currentOwnMemoryGrant(runner.repository, bot);
-    const fresh = allowed && await runner.servicesRef.memoryIngestor.buildPromptMemoryBlock({
-      bot, route: { provider: route.provider, model: route.model },
-      ownerNotes: true, queryText: String(prompt ?? ''), historyOnly,
-    });
-    if (fresh?.noteScope !== scope || !await currentOwnMemoryGrant(runner.repository, bot)) {
-      throw new PolicyDeniedError('Personal notes changed');
-    }
-    runner.killSwitch?.assertCanRun?.(bot.id);
-  };
-}
-
-function priorTurns(rows, botId, runId, memory, channel, count, scope = null) {
+function priorTurns(rows, botId, runId, memory, channel, count, block) {
+  const scope = block?.noteScope;
   // Avoid orphan questions when the associated answer is now out of scope.
   const excluded = new Set(rows.filter(m => m?.metadata?.source === 'profile_note'
-    && !canReuseChatMessage(m, botId, memory, channel, scope)).map(m => m.runId));
+    && ((block?.previousNoteRun && m.runId !== block.previousNoteRun)
+      || !canReuseChatMessage(m, botId, memory, channel, scope))).map(m => m.runId));
   return rows.filter(m => m && (!runId || m.runId !== runId) && !m.dryRun && !m.partial && !m.streaming
     && !m.metadata?.partial && !m.metadata?.streaming && ['user', 'assistant', 'call_summary'].includes(m.role)
     && (m.text || m.callMeta?.summary) && isConversationTurn(m)
@@ -1225,7 +1213,7 @@ export class BotRunner {
       && CHAT_MULTI_LANE_RE.test(prompt) && !declinesParallel(prompt));
 
     const buildPromptForRoute = async (destRoute) => {
-      const memBlockRes = bypassMemory ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
+      const memBlockRes = bypassMemory ? null : await chatRecall(this, {
         bot, runId,
         ownerNotes: ownerNotes && !mustEscalate && !allowMultiLane && typeof this.fastChatInvoker !== 'function'
           && await currentOwnMemoryGrant(this.repository, bot),
@@ -1235,7 +1223,7 @@ export class BotRunner {
       let recent = recentHistory;
       if (memBlockRes?.noteScope) {
         const rows = priorTurns(await this.repository.listChatMessages(bot.id, { limit: 120 }), bot.id, runId,
-          this.servicesRef?.memoryIngestor, null, 10, memBlockRes.noteScope);
+          this.servicesRef?.memoryIngestor, null, 10, memBlockRes);
         recent = rows.map(row => historyLine(row, bot.name));
         fastTainted ||= rows.some(m => m.role === 'call_summary' || m.metadata?.tainted || m.tainted);
       }
@@ -1277,13 +1265,14 @@ export class BotRunner {
       });
       return {
         system: confirmPromptCues(this.servicesRef?.memoryIngestor, bot.id, runId, destRoute, memBlockRes, packed),
-        userMessage: packed.userText, clipped: packed.clipped, noteScope: memBlockRes?.noteScope,
+        userMessage: packed.userText, clipped: packed.clipped, memo: memBlockRes,
       };
     };
 
     if (!isRoutePermittedByBillingPolicy(fastRoute, bot.modelRouting, { userPinned: Boolean(directPin) })) return null;
-    const { system, userMessage, clipped, noteScope } = await buildPromptForRoute(fastRoute);
-    const checkNotes = guardNoteTurn(this, bot, fastRoute, prompt, noteScope);
+    const { system, userMessage, clipped, memo } = await buildPromptForRoute(fastRoute);
+    const noteScope = memo?.noteScope;
+    const checkNotes = guardNoteTurn(this, bot, fastRoute, prompt, memo, runId);
     signal?.throwIfAborted();
     const estimatedInput = estimatedText(system + '\n' + userMessage) + 96;
     const resv = reserveCashGuard(this.cashGuard, {
@@ -1513,7 +1502,7 @@ export class BotRunner {
     }) : '';
     const isolatedEvidence = Boolean(selection) || assignmentStep || purpose === 'lane' || purpose === 'synthesis' || Boolean(calculation) || blind;
     const bypassMemory = isolatedEvidence || shouldBypassMemory(prompt);
-    const memBlockRes = selection ? await selection.resolve(route) : bypassMemory || blind || (noTools && !historyRead) || remoteChannel ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
+    const memBlockRes = selection ? await selection.resolve(route) : bypassMemory || blind || (noTools && !historyRead) || remoteChannel ? null : await chatRecall(this, {
       bot, runId, historyOnly: Boolean(historyRead),
       ownerNotes: ownerNotes && !effectiveDryRun && !webRequired && !isExternalCliProvider(route.provider)
         && (Boolean(historyRead) || !requiresChatWorker(prompt, trustedAttachments.length > 0))
@@ -1523,7 +1512,7 @@ export class BotRunner {
     }).catch(() => null);
     const memoryBlock = wrapRecalledMemory(memBlockRes?.markdownBlock || '');
     const noteScope = memBlockRes?.noteScope;
-    const checkNotes = guardNoteTurn(this, bot, route, prompt, noteScope, Boolean(historyRead));
+    const checkNotes = guardNoteTurn(this, bot, route, prompt, memBlockRes, runId, Boolean(historyRead));
     if (noteScope) noTools = true;
     const lesson = !bypassMemory && !blind && !noTools && !remoteChannel && !tainted && !effectiveDryRun
       ? await this.servicesRef?.features?.dive?.recall?.({
@@ -1541,7 +1530,7 @@ export class BotRunner {
       ? await this.repository.listChatMessages(bot.id, { limit: noteScope ? 120 : 64, contextChannel: noteScope ? undefined : remoteChannel }).catch(() => [])
       : [];
     // Real conversation history only: exclude the current run's own ack/progress/status rows.
-    const conversationHistory = priorTurns(recentChat, bot.id, runId, this.servicesRef?.memoryIngestor, remoteChannel, 14, noteScope);
+    const conversationHistory = priorTurns(recentChat, bot.id, runId, this.servicesRef?.memoryIngestor, remoteChannel, 14, memBlockRes);
     const historyHasUntrustedSummary = conversationHistory.some(
       m => m?.role === 'call_summary' || m?.metadata?.tainted === true || m?.tainted === true,
     );
