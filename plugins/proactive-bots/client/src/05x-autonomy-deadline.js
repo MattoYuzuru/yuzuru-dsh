@@ -3,11 +3,12 @@
     // "tomorrow at 5" might be an event or a start, so require a due marker.
     const assignmentMonthsRu = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
     const assignmentMonthsEn = 'january february march april may june july august september october november december'.split(' ');
+    const assignmentDayPattern = /сегодня|завтра|послезавтра|завтрашнему дню|today|tomorrow|the day after tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2} [а-яёa-z]+ \d{4}(?: года)?|[a-z]+ \d{1,2},? \d{4}/u;
+    const assignmentTimePattern = /(?:(?<at>в|к|до|at|by) )?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?: ?(?<period>am|pm))?/u;
     const assignmentDueClause = new RegExp([
       /(?:^| )(?:(?<label>срок|дедлайн|deadline|due): *)?(?:(?<by>к|до|by) )?/,
-      /(?<day>сегодня|завтра|послезавтра|завтрашнему дню|today|tomorrow|the day after tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2} [а-яёa-z]+ \d{4}(?: года)?|[a-z]+ \d{1,2},? \d{4}),? /,
-      /(?:(?<at>в|к|до|at|by) )?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?: ?(?<period>am|pm))?(?=$|,? )/,
-    ].map(part => part.source).join(''), 'u');
+      '(?<day>' + assignmentDayPattern.source + '),? ', assignmentTimePattern, /(?=$|,? )/,
+    ].map(part => part.source ?? part).join(''), 'u');
     const assignmentActions = new Set((
       'подготовь подготовьте подготовить составь составьте составить собери соберите собрать сделай сделайте сделать ' +
       'напиши напишите написать сравни сравните сравнить проверь проверьте проверить сверить сверь разберись разбери разобрать ' +
@@ -56,6 +57,13 @@
         /^(?:deadline|due|cancel|start|begin|remind|arriv|flight|train|meeting|deliver)/u.test(word));
     }
 
+    function dotsAssignmentTime({ hour, minute, period }, ru) {
+      if (period ? ru || +hour < 1 || +hour > 12 : !minute || +hour > 23) return null;
+      if (!ru && !period && hour.length !== 2) return null;
+      const hours = period ? +hour % 12 + (period === 'pm' ? 12 : 0) : +hour;
+      return String(hours).padStart(2, '0') + ':' + (minute || '00');
+    }
+
     function dotsAssignmentDeadline(form, zone, now = Date.now()) {
       // A copied message may be days old or written by someone else.
       if (form.deadline || form.excerpt || !form.objective || form.objective.length > 4000) return null;
@@ -65,18 +73,16 @@
       const before = text.slice(0, match.index).replace(/[,.]$/, '');
       const after = text.slice(match.index + match[0].length).replace(/^,? /, '');
       if ((before && after) || !dotsAssignmentDueContext(before || after, form)) return null;
-      const { label, by, day, at, hour, minute, period } = match.groups;
+      const { label, by, day, at } = match.groups;
       if (!label && !by && !['к', 'до', 'by'].includes(at)) return null;
       const markers = [label, by, at].join('');
       const ru = /[а-я]/u.test(markers);
-      if (ru && (/[a-z]/.test(markers) || period)) return null;
+      if (ru && /[a-z]/.test(markers)) return null;
       if (day === 'завтрашнему дню' && by !== 'к') return null;
-      if (period ? +hour < 1 || +hour > 12 : !minute || +hour > 23) return null;
-      if (!ru && !period && hour.length !== 2) return null;
-      const hours = period ? +hour % 12 + (period === 'pm' ? 12 : 0) : +hour;
+      const time = dotsAssignmentTime(match.groups, ru);
       const date = dotsAssignmentDueDay(day, ru ? 'ru' : 'en', dotsCivilMinute(now, zone).slice(0, 10));
-      if (!date) return null;
-      const value = date + 'T' + String(hours).padStart(2, '0') + ':' + (minute || '00');
+      if (!date || !time) return null;
+      const value = date + 'T' + time;
       const instant = dotsAssignmentInstant(value, zone);
       const start = dotsAssignmentInstant(form.start, zone);
       if (!instant || start === undefined || Date.parse(instant) <= Math.max(now, Date.parse(start) || 0)) return null;

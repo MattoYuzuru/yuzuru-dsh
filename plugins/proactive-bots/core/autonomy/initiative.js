@@ -3,11 +3,14 @@ import { assignmentLookahead, compareSuggestions, LOOKAHEAD_HOURS, prepareAssign
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { computeStateHash } from '../shared/hash.js';
 import { alertsAwake, allowsAssignmentAlert, createAlertLedger, expireBeforeQuiet } from './initiative-alerts.js';
+import { assignmentExcerpt } from './chat-assignment.js';
 
 const MAX_HIDDEN = 128;
 const MAX_VISIBLE = 3;
 const botKey = bot => computeStateHash([bot.id, bot.createdAt]);
 const alertActions = new Set(['claim_alert', 'snooze_alert', 'hide_alert']);
+const canOfferDraft = style => style === 'assertive' || style === 'prepare';
+const OFFER_TTL = 15 * 60_000;
 
 function validStyle(style) {
   return typeof style === 'string' && Object.hasOwn(LOOKAHEAD_HOURS, style);
@@ -22,11 +25,15 @@ function preferences(db) {
   // Keep the original table readable by older versions. A missing row in
   // the extra table always means passive, including on an upgrade.
   db.exec('CREATE TABLE IF NOT EXISTS dots_initiative_enabled_v1 (bot_key TEXT PRIMARY KEY)');
+  db.exec('CREATE TABLE IF NOT EXISTS dots_commitment_opt_in_v1 (bot_key TEXT PRIMARY KEY, since INTEGER NOT NULL)');
+  const optIn = db.prepare('INSERT OR IGNORE INTO dots_commitment_opt_in_v1 VALUES (?, ?)');
+  const optOut = db.prepare('DELETE FROM dots_commitment_opt_in_v1 WHERE bot_key = ?');
   const enabled = db.prepare('SELECT 1 FROM dots_initiative_enabled_v1 LIMIT 1');
   const enable = db.prepare('INSERT OR IGNORE INTO dots_initiative_enabled_v1 VALUES (?)');
   const disable = db.prepare('DELETE FROM dots_initiative_enabled_v1 WHERE bot_key = ?');
-  const select = db.prepare(`SELECT p.style, p.revision, p.hidden, e.bot_key AS alerts FROM dots_initiative_v1 p
-    LEFT JOIN dots_initiative_enabled_v1 e ON p.bot_key = e.bot_key WHERE p.bot_key = ?`);
+  const select = db.prepare(`SELECT p.style, p.revision, p.hidden, e.bot_key AS alerts, c.since FROM dots_initiative_v1 p
+    LEFT JOIN dots_initiative_enabled_v1 e ON p.bot_key = e.bot_key
+    LEFT JOIN dots_commitment_opt_in_v1 c ON p.bot_key = c.bot_key WHERE p.bot_key = ?`);
   const preparing = db.prepare("SELECT 1 FROM dots_initiative_v1 WHERE style = 'prepare' LIMIT 1");
   const insert = db.prepare(`INSERT OR IGNORE INTO dots_initiative_v1 (bot_key, style, revision, hidden)
     VALUES (?, ?, 1, ?)`);
@@ -44,16 +51,19 @@ function preferences(db) {
         key, revision, version: computeStateHash([key, revision, epoch]),
         style: validStyle(row?.style) ? row.style : 'off',
         alerts: Boolean(row?.alerts && validStyle(row.style) && row.style !== 'off'),
+        commitmentsSince: canOfferDraft(row?.style) ? row.since : null,
         hidden: Array.isArray(hidden) ? hidden.slice(-MAX_HIDDEN) : [],
       };
     },
-    write({ key, style, revision, hidden, alerts }, after) {
+    write({ key, style, revision, hidden, alerts, commitmentsSince }, after) {
       const json = JSON.stringify(hidden.slice(-MAX_HIDDEN));
       db.exec('BEGIN IMMEDIATE');
       try {
         const change = revision ? update.run(style, json, key, revision) : insert.run(key, style, json);
         if (!change.changes) throw new ConflictError('Initiative settings have changed');
         (alerts && style !== 'off' ? enable : disable).run(key);
+        if (canOfferDraft(style) && commitmentsSince != null) optIn.run(key, commitmentsSince);
+        else optOut.run(key);
         after?.();
         db.exec('COMMIT');
       } catch (error) {
@@ -61,7 +71,7 @@ function preferences(db) {
         throw error;
       }
     },
-    reset() { db.exec('DELETE FROM dots_initiative_v1; DELETE FROM dots_initiative_enabled_v1'); },
+    reset() { db.exec('DELETE FROM dots_initiative_v1; DELETE FROM dots_initiative_enabled_v1; DELETE FROM dots_commitment_opt_in_v1'); },
   };
 }
 
@@ -75,6 +85,8 @@ export function createInitiative(services = {}, overrides = {}) {
   let epoch = 0;
   let unsubscribe;
   const drafts = new Map();
+  const commitmentAvailable = (bot, style) => Boolean(canOfferDraft(style) && bot.locality !== 'LocalBound'
+    && ledger.available && repository.listChatMessages && services.redactor?.scrubString);
   async function settingsForAlerts() {
     // Keep live pause and policy fields authoritative, but honour the
     // runtime's env/host timezone overlay without persisting it.
@@ -124,6 +136,48 @@ export function createInitiative(services = {}, overrides = {}) {
     return restoring;
   }
 
+  // Only a new, directly submitted chat turn can get a short-lived inline
+  // control. No message text, mission, notification or attention receipt.
+  async function checkCommitment({ botId, messageId }, live) {
+    const read = async () => {
+      const [bot, settings] = await Promise.all([repository.getBot(botId), settingsForAlerts()]);
+      live();
+      if (!bot || bot.locality === 'LocalBound' || paused(bot, settings)) return null;
+      const pref = prefs.read(bot, epoch);
+      const now = clock();
+      if (pref.commitmentsSince == null || !commitmentAvailable(bot, pref.style) ||
+          !alertsAwake(bot, settings, now) || ledger.budgetBlocked(now, pref.key) ||
+          !services.governor?.preDeliveryReCheck?.({ bot, now, envelope: { level: 'I3' } })?.allow) return null;
+      const { attentionState } = services.governor;
+      const limits = bot.initiative.attentionBudget;
+      if (!limits || !attentionState ||
+          attentionState.getBotPingsLastHour(botId, now) >= limits.maxActivePingsPerHour ||
+          attentionState.getGlobalPingsLastHour(now) >= attentionState.settings.globalMaxPingsPerHour ||
+          attentionState.msSinceLastBotPing(botId, now) < limits.minCooldownBetweenPingsMs ||
+          attentionState.msSinceLastGlobalPing(now) < attentionState.settings.globalMinPingSpacingMs) return null;
+      return { bot, settings, now, pref };
+    };
+    const first = await read();
+    if (!first) return {};
+    let source;
+    try {
+      source = await assignmentExcerpt(services, botId, { role: 'user', messageId }, {
+        since: Math.max(first.pref.commitmentsSince, +first.now - OFFER_TTL), now: first.now,
+      });
+    } catch (error) {
+      if (error instanceof ConflictError) return {};
+      throw error;
+    }
+    live();
+    const last = await read();
+    if (!last || first.pref.version !== last.pref.version || first.bot.revision !== last.bot.revision ||
+        first.settings.revision !== last.settings.revision || source.sent + OFFER_TTL <= +last.now) return {};
+    // The send time anchors relative dates only in this suggestion. Keep
+    // manual excerpt stamps independent of storage timestamp changes.
+    return expireBeforeQuiet({ stamp: source.stamp, version: computeStateHash([last.pref.version, source.sent]),
+      zone: last.settings.defaultTimezone, expiresAt: source.sent + OFFER_TTL }, last.bot, last.settings, last.now);
+  }
+
   async function handle({ method, body, query, signal }) {
     const generation = epoch;
     const live = () => {
@@ -139,11 +193,11 @@ export function createInitiative(services = {}, overrides = {}) {
     const preview = !writing && query?.get('view') === 'alerts';
     const action = writing ? body.action : null;
     const alertRequest = preview || alertActions.has(action);
-    if (writing && ((!['set_style', 'set_alerts', 'hide', 'restore'].includes(action) && !alertRequest)
+    if (writing && ((!['set_style', 'set_alerts', 'set_commitments', 'check_commitment', 'hide', 'restore'].includes(action) && !alertRequest)
         || (action === 'set_style' && !validStyle(body.style))
         || (alertRequest && (typeof body.missionId !== 'string' || !body.missionId.trim()
           || !Number.isSafeInteger(body.revision) || body.revision < 1))
-        || (action === 'set_alerts' && typeof body.enabled !== 'boolean'))) throw new ValidationError('Invalid initiative action');
+        || (['set_alerts', 'set_commitments'].includes(action) && typeof body.enabled !== 'boolean'))) throw new ValidationError('Invalid initiative action');
     await start();
     live();
     if (!prefs || !repository?.listBots) {
@@ -151,6 +205,7 @@ export function createInitiative(services = {}, overrides = {}) {
       return { available: false, profiles: [], items: [] };
     }
 
+    if (action === 'check_commitment') return checkCommitment(body, live);
     if (alertRequest && (!ledger.available || !prefs.enabled())) {
       if (writing) throw new ConflictError('Assignment alerts unavailable');
       return { enabled: false };
@@ -252,6 +307,10 @@ export function createInitiative(services = {}, overrides = {}) {
           if (body.enabled && (pref.style === 'off' || !ledger.available)) throw new PolicyDeniedError('Assignment alerts unavailable');
           pref.alerts = body.enabled;
         }
+        if (action === 'set_commitments') {
+          if (body.enabled && !commitmentAvailable(bot, pref.style)) throw new PolicyDeniedError('Assignment suggestions unavailable');
+          pref.commitmentsSince = body.enabled ? +now : null;
+        }
         if (action === 'restore') pref.hidden = [];
         if (action === 'hide') {
           if (!cards.some(card => card.key === body.key)) throw new ConflictError('This suggestion has changed');
@@ -267,6 +326,7 @@ export function createInitiative(services = {}, overrides = {}) {
         return { saved: true };
       }
       profiles.push({ botId: bot.id, style: pref.style, suggested: soulStyles.get(bot.id),
+        commitments: pref.commitmentsSince != null, commitmentsAvailable: commitmentAvailable(bot, pref.style),
         alerts: pref.alerts, alertsAvailable: ledger.available, version: pref.version, suspended, hiddenCount: pref.hidden.length });
       for (const card of cards.slice(0, MAX_VISIBLE)) {
         if (pref.style === 'prepare') {

@@ -152,6 +152,7 @@
       const [form, set] = useState(() => ({
         botId: original?.botId || botId || bots.find(b => b.status === 'active')?.id || bots[0]?.id || '',
         title: original?.title ?? '', objective: original?.objective ?? initial?.objective ?? '',
+        excerpt: initial?.excerpt,
         criteria: original?.successCriteria?.join('\n') ?? initial?.criteria ?? '',
         start: dotsCivilMinute(original?.assignment.startAt, zone), deadline: dotsCivilMinute(original?.deadlineAt, zone),
         cadence: String(original?.assignment.cadenceMinutes ?? 1440),
@@ -168,11 +169,13 @@
       const frozen = Boolean(original?.runIds.length);
       const fromChat = chat && !original;
       const deadlineInput = useRef(null);
-      const offer = fromChat && dotsAssignmentDeadline(form, zone);
+      const commitment = initial?.commitment;
+      const preview = () => commitment ? dotsCommitmentDeadline(initial, form, zone) : dotsAssignmentDeadline(form, zone);
+      const offer = fromChat && preview();
       const fillDeadline = () => {
         if (!offer || busy || conflict) return;
         // Never apply a stale button after an edit, expiry or midnight.
-        const fresh = dotsAssignmentDeadline(form, zone);
+        const fresh = preview();
         set(prev => {
           if (prev !== form) return prev;
           if (fresh?.value !== offer.value) return { ...prev }; // Refresh the preview without writing a date.
@@ -193,7 +196,7 @@
         && !dateError && !criteriaError && Number.isInteger(+form.cadence) && +form.cadence >= 15 && +form.cadence <= 43200;
       const suspended = bot?.status !== 'active' || snap?.globalPaused || snap?.pausedBots?.includes(form.botId) || snap?.settings?.dotsEnabled === false;
       const submit = activate => {
-        if (!valid || (activate && (suspended || (fromChat && review !== zone)))) return;
+        if (!valid || (activate && (commitment || suspended || (fromChat && review !== zone)))) return;
         if (deadlineAt && Date.parse(deadlineAt) <= Date.now()) {
           set(prev => ({ ...prev })); // A review can stay open past the deadline.
           return;
@@ -219,18 +222,23 @@
           dotsAssignmentZoneNotice(t, zone, currentZone),
           h(DotsAssignmentReview, { t, bot, title, objective: form.objective.trim(), criteria,
             guidance: form.guidance.trim(), startAt, deadlineAt, cadence: +form.cadence, zone }),
-          suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
+          commitment ? h('span', { className: 'dots-hint' }, tr('Saving this draft does not start work.',
+            'Сохранение черновика не запустит работу.'))
+            : suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
           dateError && h('span', { role: 'alert' }, tr('Change the deadline before scheduling.', 'Перед запуском измените срок.')),
           h('div', { className: 'da-row' },
-            dotsAssignmentButton(tr('Confirm schedule', 'Подтвердить запуск'), () => submit(true), !valid || suspended, 'dots-btn-primary'),
-            dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid),
+            !commitment && dotsAssignmentButton(tr('Confirm schedule', 'Подтвердить запуск'), () => submit(true), !valid || suspended, 'dots-btn-primary'),
+            dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid, commitment ? 'dots-btn-primary' : ''),
             dotsAssignmentButton(tr('Back', 'Назад'), () => setReview(null), busy)));
       }
       return h('section', { className: 'dots-card da-stack' },
         h('strong', null, original ? tr('Edit assignment', 'Изменить поручение') : tr('New assignment', 'Новое поручение')),
         field(tr('Dot', 'Исполнитель'), 'botId', { disabled: Boolean(busy || original || botId) }, 'select', bots.map(b => [b.id, b.name])),
         fromChat && !form.objective && h(DotsAssignmentPicker, { store, snap, botId, t, set, disabled: busy }),
-        fromChat && form.excerpt && h('div', { className: 'dots-hint', role: 'status' },
+        commitment && h('div', { className: 'dots-hint', role: 'status' }, tr(
+          'Check the goal and deadline. This saves a draft. You can schedule it later from Details.',
+          'Проверьте цель и срок. Сохранится черновик. Запуск можно будет подтвердить в разделе «Подробнее».')),
+        fromChat && form.excerpt && !commitment && h('div', { className: 'dots-hint', role: 'status' },
           tr('Edit the copied text to state the goal. Clear the field to choose another message.',
             'Уточните цель в скопированном тексте. Чтобы выбрать другую реплику, очистите поле.')),
         !fromChat && field(tr('Title', 'Название'), 'title', { maxLength: 200, autoFocus: true }),
@@ -253,6 +261,10 @@
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
         dotsAssignmentZoneNotice(t, zone, currentZone),
+        commitment && !commitment.instant && form.objective === initial.objective && form.excerpt === initial.excerpt &&
+          !form.deadline && h('div', { className: 'dots-hint' },
+            tr('Check the day · ', 'Сверьте день · ') + dotsCommitmentDate(commitment, t) + '. ' +
+            tr('No time was given. Enter the deadline yourself.', 'Время не указано. Введите срок вручную.')),
         h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
           fromChat && (offer
             ? tr(' · The suggestion only fills the deadline field.', ' · Подсказка заполнит только поле срока.')
@@ -283,7 +295,7 @@
           fromChat ? dotsAssignmentButton(tr('Review', 'Проверить условия'), () => setReview(zone), !valid, 'dots-btn-primary')
             : dotsAssignmentButton(original ? tr('Save changes', 'Сохранить') : tr('Schedule', 'Запланировать'),
               () => submit(!original), !valid || (!original && suspended), 'dots-btn-primary'),
-          !original ? dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid) : null,
+          !original && !commitment ? dotsAssignmentButton(tr('Save draft', 'В черновики'), () => submit(false), !valid) : null,
           dotsAssignmentButton(chat ? tr('Discard changes', 'Отменить изменения') : tr('Close', 'Закрыть'), onClose, busy, 'dots-btn-ghost')),
         conflict && h('div', { role: 'alert' }, tr(
           'This assignment changed elsewhere. Keep a copy of your edits before reopening the latest version.',

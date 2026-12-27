@@ -86,8 +86,8 @@
       return h('section', { className: 'dots-initiative' }, h('style', null, dotsInitiativeCss),
         h('strong', null, tr('Assignment suggestions', 'Подсказки по поручениям')),
         h('div', { className: 'dots-hint' }, tr(
-          'Choose how far ahead each Dot looks. Suggestions stay in Today and Assignments unless you also turn on alerts. No model calls or new permissions.',
-          'Выберите, за сколько до срока дать подсказку в «Сегодня» и «Поручениях». Предупреждения в чате включаются отдельно. Для подсказок и предупреждений не нужны модель и новые права.')),
+          'Choose how far ahead each Dot looks in Today and Assignments. Chat alerts and draft suggestions are separate options. No model calls or new permissions.',
+          'Выберите, за сколько до срока дать подсказку в «Сегодня» и «Поручениях». Предупреждения в чате и предложения черновиков включаются отдельно. Для них не нужны модель и новые права.')),
         status,
         ...(data?.profiles || []).map(p => {
           const name = snap.bots?.find(b => b.id === p.botId)?.name || p.botId;
@@ -104,6 +104,14 @@
               : p.style === 'balanced' || p.style === 'assertive' ? h('div', { className: 'dots-hint' }, p.style === 'balanced'
                 ? tr('Also flags a tight schedule.', 'Также показывает, когда почти не осталось запаса времени.')
                 : tr('Also flags a tight schedule, coinciding deadlines and competing starts.', 'Также показывает малый запас времени, совпадающие сроки и близкие запуски.')) : null,
+            (p.commitmentsAvailable || p.commitments) && h('label', { className: 'di-row' },
+              h('input', { type: 'checkbox', checked: p.commitments, disabled: busy,
+                'aria-label': tr('Offer a draft for my promises · ', 'Предлагать черновик по моим обещаниям · ') + name,
+                onChange: ev => void save(p, { action: 'set_commitments', enabled: ev.target.checked }) }),
+              tr('Offer a draft for my promises', 'Предлагать черновик по моим обещаниям')),
+            p.commitmentsAvailable && h('div', { className: 'dots-hint' }, tr(
+              'For example, “I promised to prepare a report by Friday.” A button can appear on your new message. Check the date and save a draft yourself. No extra model call.',
+              'Например, «Я обещал подготовить отчёт к пятнице». У нового сообщения может появиться кнопка. Вы сами проверите дату и сохраните черновик. Дополнительного запроса к модели нет.')),
             p.style !== 'off' && (p.alertsAvailable || p.alerts) && h('label', { className: 'di-row' },
               h('input', { type: 'checkbox', checked: p.alerts, disabled: busy,
                 'aria-label': tr('Assignment alerts in Dots · ', 'Предупреждения в Dots · ') + name,

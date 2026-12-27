@@ -32,6 +32,19 @@
       return row;
     }
 
+    async function dotsAssignmentCopy(store, row) {
+      const { botId, role, id: messageId } = row;
+      const result = await store.api('/api/proactive-bots/autonomy', {
+        method: 'POST', body: { area: 'assignments', action: 'excerpt', botId, role, messageId },
+      });
+      const current = dotsAssignmentCandidate(store.state, botId, role);
+      const text = result?.excerpt?.text;
+      if (!text || !result.excerpt.stamp || store.state.selectedBotId !== botId ||
+          current?.id !== messageId || current.runId !== row.runId || row.text !== current.text ||
+          row.text.replace(/\r\n/g, '\n').trim() !== text) throw new Error();
+      return { role, messageId, stamp: result.excerpt.stamp };
+    }
+
     function DotsAssignmentPicker({ store, snap, botId, t, set, disabled }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const [loading, setLoading] = useState(false);
@@ -40,21 +53,13 @@
       useEffect(() => () => { sequence.current++; }, []);
       const take = async row => {
         const id = ++sequence.current;
-        const { role, id: messageId } = row;
         setLoading(true);
         setError(false);
         try {
-          const result = await store.api('/api/proactive-bots/autonomy', {
-            method: 'POST', body: { area: 'assignments', action: 'excerpt', botId, role, messageId },
-          });
+          const excerpt = await dotsAssignmentCopy(store, row);
           if (id !== sequence.current) return;
-          const current = dotsAssignmentCandidate(store.state, botId, role);
-          const text = result?.excerpt?.text;
-          if (!text || !result.excerpt.stamp || store.state.selectedBotId !== botId ||
-              current?.id !== messageId || current.runId !== row.runId || row.text !== current.text ||
-              row.text.replace(/\r\n/g, '\n').trim() !== text) throw new Error();
-          set(prev => prev.objective ? prev : { ...prev, objective: text,
-            excerpt: { role, messageId, stamp: result.excerpt.stamp } });
+          const text = row.text.replace(/\r\n/g, '\n').trim();
+          set(prev => prev.objective ? prev : { ...prev, objective: text, excerpt });
         } catch { if (id === sequence.current) setError(true); }
         finally { if (id === sequence.current) setLoading(false); }
       };

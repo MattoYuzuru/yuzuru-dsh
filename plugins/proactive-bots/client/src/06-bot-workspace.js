@@ -1165,6 +1165,9 @@
         setSwitcherOpen(false);
         setPractice({ botId:bot.id, origin, query });
       };
+      const commitment = useDotsCommitment({ store, snap, bot, blocked: isPaused || alert || assignments || practice ||
+        transfer || excerpts || snap.call?.active || snap.settings?.dotsEnabled === false ||
+        bot.initiative?.enabled === false || bot.channels?.desktopUi === false });
       const sendPrompt = async (overrideText = null, dryRun = false) => {
         if (excerptsOpen) return;
         if (overrideText === null && (missingQuestion || store.state.uploadsByBot?.[bot.id] > 0 || dictState.phase !== 'idle')) return;
@@ -1212,8 +1215,10 @@
         followsLatest.current = true;
         setShowLatest(false);
         setSelectionReply(null);
+        commitment.dismiss();
+        let turn;
         try {
-          await store.triggerBot(sendBotId, {
+          turn = await store.triggerBot(sendBotId, {
             promptOverride: text,
             dryRun,
             attachments: atts,
@@ -1247,7 +1252,9 @@
             }
           }
           store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          return;
         }
+        if (overrideText === null && !dryRun && !atts.length && !sendReply) commitment.sent(turn, text);
       };
 
       const startCall = () => {
@@ -1391,6 +1398,9 @@
                 key: bot.id + ':' + m.id, message: m, summary: history, store, t,
                 reader: historyReader, messagesById, zone, onJump: id => jumpToMessage(id, undefined, true),
               }) : null,
+              isUser && commitment.source && commitment.source.id === m.id && h(DotsCommitmentOffer, {
+                key: m.id, source: commitment.source, store, t, dismiss: commitment.dismiss, open: openAssignments,
+              }),
               h('div', { className: 'dots-msg-foot' },
                 m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                 isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
@@ -1423,7 +1433,7 @@
             bodyEl);
         });
       }, [timelineItems, submittedSurfaces, bot.id, displayName, pinnedMessageId, highlightedMsgId,
-        isPrime, guideAvailable, store, t, zone, todayKey]);
+        isPrime, guideAvailable, store, t, zone, todayKey, commitment.source]);
 
       return h('div', {
         ref: canvasRef,
@@ -1447,7 +1457,7 @@
           focusMissionId: assignments.focusMissionId, chat: {
           command: assignments.command,
           onCreated: () => {
-            if (assignments.command && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
+            if (assignments.command && !assignments.command.commitment && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
               promptTextRef.current = '';
               setPromptText('');
             }

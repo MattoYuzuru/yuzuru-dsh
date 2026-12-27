@@ -1,7 +1,8 @@
 import { canReuseChatMessage } from '../shared/chat-reply.js';
 import { computeStateHash } from '../shared/hash.js';
 import { ConflictError, ValidationError } from '../shared/errors.js';
-import { shouldSkipMemory } from '../memory/fact-extractor.js';
+import { shouldBypassMemory, shouldSkipMemory } from '../memory/fact-extractor.js';
+import { hasBorrowedSpeech, disownedRevision } from '../memory/attribution.js';
 import { carryText } from '../remote/shared/carry.js';
 
 // Keep this boundary smaller than the chat renderer. A visible call summary,
@@ -31,7 +32,7 @@ function ordinary(row, botId, services, allowUpdates = false) {
 
 // The client provides only the identity of the last rendered row for a role.
 // Never find an older substitute for an ineligible or stale selection.
-export async function assignmentExcerpt(services, botId, source) {
+export async function assignmentExcerpt(services, botId, source, offer = null) {
   const { messageId, role } = source ?? {};
   const unavailable = () => { throw new ConflictError('Assignment message unavailable'); };
   if (typeof botId !== 'string' || !botId || botId.length > 128 ||
@@ -41,14 +42,22 @@ export async function assignmentExcerpt(services, botId, source) {
   const row = rows.findLast(m => m.botId === botId && m.role === role);
   const bot = await services.repository.getBot(botId);
   if (!bot || bot.id !== botId || bot.status === 'archived' || bot.locality === 'LocalBound' ||
-      bot.channels?.desktopUi === false || !row || row.id !== messageId || !ordinary(row, botId, services)) unavailable();
+      bot.channels?.desktopUi === false || !row || row.id !== messageId) unavailable();
+  const sent = Date.parse(row.createdAt);
+  if (offer && (role !== 'user' || !(sent > offer.since && sent <= +offer.now))) unavailable();
+  if (!ordinary(row, botId, services)) unavailable();
   // A clean-looking answer may belong to a protected question. A missing
   // question (e.g. after history trimming) is not evidence of permission.
   const turn = rows.filter(m => m.runId === row.runId && m.botId === botId);
   if (turn.filter(m => m.role === 'user').length !== 1 || turn.some(m => !ordinary(m, botId, services, true))) unavailable();
+  // A passive draft offer is narrower than a deliberate copy. It requires a
+  // newly submitted owner turn with a final reply, after explicit consent.
+  if (offer && (turn[0] !== row || turn.at(-1)?.role !== 'assistant' ||
+      !['direct', 'deep', 'single'].includes(turn.at(-1).metadata?.beat) ||
+      hasBorrowedSpeech(row.text) || disownedRevision(row.text) || shouldBypassMemory(row.text))) unavailable();
   const text = plain(row.text, services.redactor);
   const stamp = computeStateHash([botId, row.runId, row.id, role, text]);
-  return { text, stamp };
+  return offer ? { stamp, sent } : { text, stamp };
 }
 
 export function checkChatText(services, values) {
