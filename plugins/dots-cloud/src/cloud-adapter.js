@@ -104,6 +104,21 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
     }
   }
 
+  // Bind to the turn that just committed. No history lookup is needed or
+  // allowed for speech. A stop followed by resume still kills this capability.
+  function readbackGuard(botId, modelId, effort) {
+    const version = historyVersion
+    const updated = store.getBot(botId)?.updatedAtMs
+    const owner = options.ownerId
+    const voice = options.readback.voice
+    const stop = runner.atc.stopSignal
+    const choice = { botId, modelId, effort }
+    const key = carryTarget(choice).key
+    return { stop, check: ownerId => String(owner) === ownerId && !stop?.aborted && options.readback?.enabled === true &&
+      options.readback.voice === voice && options.ownerId === owner &&
+      historyVersion === version && store.getBot(botId)?.updatedAtMs === updated && carryTarget(choice).key === key }
+  }
+
   const browser = createTelegramBrowser({ config, store, runner, llmClient, redactor: vault.redactor, readBrowser, assertActive })
   return {
     get browseEnabled() { return browser?.enabled() === true },
@@ -343,7 +358,12 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
           store.setKv(key, recent.slice(-16))
           historyVersion++
         }
+        let readback
+        if (!skip && !web && options.readback?.enabled === true) {
+          try { readback = readbackGuard(botId, modelId, effort) } catch { /* still deliver the text */ }
+        }
         return {
+          ...(readback && { readback }),
           text: answer, ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}),
           ...(skip && { saved: false }),
           ...(sources && { sources: sources.map(({ title, url }) => ({ title, url })) }),

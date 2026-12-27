@@ -43,6 +43,8 @@
     "Dockerfile",
     "Dockerfile.cpu",
     "Dockerfile.cpu.dockerignore",
+    "Dockerfile.readback",
+    "Dockerfile.readback.dockerignore",
     "docker-compose.yml",
     "docker-compose.override.example.yml",
     ".env.example",

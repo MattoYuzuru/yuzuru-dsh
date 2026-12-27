@@ -44,7 +44,11 @@ function savedStop(tasks, key, entry, now) {
 const mediaRef = value => value && ({
   file_id: value.file_id, file_size: value.file_size, width: value.width, height: value.height, duration: value.duration,
 });
+const mainChat = msg => !msg.message_thread_id && !msg.is_topic_message && !msg.direct_messages_topic
+  && !msg.guest_query_id && !msg.sender_business_bot;
+const english = sender => /^en(?:-|$)/i.test(sender?.language_code);
 const receipt = msg => ({
+  mainChat: mainChat(msg), english: english(msg.from),
   messageId: msg.message_id, photo: msg.photo && (Array.isArray(msg.photo) ? msg.photo.map(mediaRef) : []),
   voice: mediaRef(msg.voice), video_note: mediaRef(msg.video_note),
 });
@@ -73,6 +77,7 @@ export class TelegramRemote {
   #job;
   #carry;
   #desktop;
+  #readback;
   #choices;
   #pendingReset;
   #waiting = [];
@@ -134,6 +139,21 @@ export class TelegramRemote {
     });
     if (mode === 'cloud' && !this.#record.revoked) {
       this.#desktop = desktopProtocol(token, this.ownerId);
+      this.#readback = options.createReadback?.({
+        ownerId: this.ownerId, now: this.now,
+        ready: () => this.#connected && !this.#life.signal.aborted && !this.#record.revoked
+          && !this.#record.carry && !this.#job && !this.#delivery.wait(),
+        notice: (text, signal) => this.#deliver(text, [], undefined, signal, undefined, true),
+        recording: signal => {
+          void this.#call('sendChatAction', { chat_id: this.ownerId, action: 'record_voice' },
+            AbortSignal.any([signal, AbortSignal.timeout(1800)])).catch(() => {});
+        },
+        send: (form, signal, check) => this.#delivery.send(async () => {
+          const result = await this.#call('sendVoice', form, signal);
+          if (!result?.voice || String(result.chat?.id) !== this.ownerId) throw failure('network');
+          return result;
+        }, { signal, mode: 'strict', check }),
+      });
       this.tasks = options.createTasks?.({
         scrub: this.scrub,
         channelId: this.#record.channelId,
@@ -172,6 +192,7 @@ export class TelegramRemote {
     return {
       enabled: !this.#record.revoked, connected: this.#connected, mode: this.mode,
       ownerId: this.ownerId || null, username: this.username, error: this.#error,
+      ...(this.#readback && { readback: true, reading: this.#readback.busy }),
       running: Boolean(this.#job), queued: this.#waiting.length, lastPollAt: this.#lastPoll || null,
       lastContactAt: this.#lastContact || this.#record.contact || null,
       interrupted: Boolean(this.#record.inFlight && !this.#job),
@@ -181,6 +202,7 @@ export class TelegramRemote {
   }
 
   #save(changes) {
+    if (changes.selection || changes.carry || changes.revoked) this.#readback?.clear();
     const next = { ...this.#record, ...changes };
     try { this.#state.write(next); } catch { throw failure('storage'); }
     this.#record = next;
@@ -192,7 +214,7 @@ export class TelegramRemote {
 
   #commands() {
     return commands(this.mode, { tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
-      browse: this.adapter?.browseEnabled === true });
+      browse: this.adapter?.browseEnabled === true, readback: Boolean(this.#readback) });
   }
 
   async #menu({ allowEmpty = false, signal, upgrade = false } = {}) {
@@ -203,6 +225,8 @@ export class TelegramRemote {
     const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true },
       { tasks: true, projects: true }, { tasks: true, watches: true, projects: true }]
       .some(options => sameCommands(list, commands(mode, options)) ||
+        sameCommands(list, commands(mode, { ...options, readback: true })) ||
+        sameCommands(list, commands(mode, { ...options, readback: true, browse: true })) ||
         sameCommands(list, commands(mode, { ...options, browse: true })) ||
         sameCommands(list, commands(mode, { ...options, newChat: false })) ||
         sameCommands(list, commands(mode, { ...options, carry: false })));
@@ -319,6 +343,7 @@ export class TelegramRemote {
       } catch (error) {
         if (signal.aborted) return;
         this.#connected = false;
+        this.#readback?.clear();
         this.#taskReady = false;
         this.#error = safeCode(error);
         // A temporary getUpdates failure cannot authorize another stage.
@@ -339,6 +364,7 @@ export class TelegramRemote {
   }
 
   #abortJob() {
+    this.#readback?.clear();
     this.#waiting = [];
     for (const entry of this.#retries.values()) clearTimeout(entry.timer);
     this.#retries.clear();
@@ -356,6 +382,7 @@ export class TelegramRemote {
     this.#abortJob();
     this.#connected = false;
     this.#buttons.clear();
+    await this.#readback?.dispose();
     await this.#running;
     await this.#repair;
   }
@@ -468,6 +495,19 @@ export class TelegramRemote {
       : { action: 'project_from', choice: command });
   }
 
+  #listen(msg, sender, button = false) {
+    const en = english(sender);
+    if (!this.#readback) return this.#deliver(en ? 'Voice replies are off.' : 'Озвучка выключена.', []);
+    if (!mainChat(msg) || (button && msg.date === 0) || (!button && (msg.reply_to_message || msg.external_reply || msg.quote ||
+        msg.photo || msg.document || msg.audio || msg.video || msg.animation || msg.voice || msg.video_note || msg.caption ||
+        !/^\/(?:listen|голос)(?:@\w+)?$/iu.test(msg.text?.trim())))) {
+      return this.#deliver(en ? 'Send /listen alone in the main chat.' : 'Отправьте /listen отдельно в основном чате, без ответа на сообщение.', []);
+    }
+    const notice = this.#readback.request({ en, messageId: msg.message_id, date: msg.date,
+      buttonId: button ? msg.message_id : undefined });
+    if (notice) return this.#deliver(notice, []);
+  }
+
   async #dispatch({ cb, msg, sender, seen, stop, enterProject, enterChoice }, directEvent) {
     if (!this.ownerId) {
       if (!cb && typeof msg.text === 'string') this.onPair?.({ ownerId: String(sender.id), text: msg.text });
@@ -498,6 +538,7 @@ export class TelegramRemote {
       if (fresh && entry.command.action !== 'cancel') await ack;
       if (!fresh || hint) return;
       if (!entry.command.preserve || entry.command.once) this.#buttons.delete(cb.data);
+      if (entry.command.action === 'listen') return this.#listen(msg, sender, true);
       if (entry.command.action === 'choice') return this.#choose(entry.command, msg.message_id, enterChoice);
       this.#choices.clear();
       return this.#command(entry.command, entry.command.preserve ? undefined : msg.message_id, stop, enterProject);
@@ -508,6 +549,11 @@ export class TelegramRemote {
     // Intercept malformed copies and captions before web, media, chat,
     // queues and the temporary conversation. Never downgrade to /project.
     const raw = String(msg.text ?? msg.caption ?? '').trim();
+    if (this.mode === 'cloud' && /^\/(?:listen|голос)(?![\p{L}\d_])/iu.test(raw)) {
+      const target = /^\/(?:listen|голос)@(\w+)/iu.exec(raw)?.[1];
+      if (target && target.toLowerCase() !== this.username.toLowerCase()) return;
+      return this.#listen(msg, sender);
+    }
     if (isProjectPacket(raw)) {
       const target = /^\/project_from@(\w+)/i.exec(raw)?.[1];
       if (target && target.toLowerCase() !== this.username.toLowerCase()) return;
@@ -822,6 +868,7 @@ export class TelegramRemote {
   }
 
   async #newChat(cmd, messageId) {
+    this.#readback?.clear();
     const pending = this.#pendingReset;
     this.#pendingReset = undefined;
     const notice = text => this.#show({ action: 'status', notice: text }, messageId);
@@ -995,7 +1042,9 @@ export class TelegramRemote {
         }
         return;
       }
+      const reading = this.#readback?.busy;
       if (!cmd.job && !job) this.#abortJob();
+      if (reading && !cmd.job && !job) return this.#deliver('Озвучка остановлена. Уже отправленное голосовое останется в чате.', []);
       const notice = job ? 'Эта кнопка для другого ответа. Для остановки текущего отправьте /stop.'
         : 'Нет активного ответа.' + (this.tasks ? ' Для отмены задачи — /tasks отменить 1, укажите её номер.' : '')
           + (this.tasks?.projects ? ' Остановить проект — /project стоп.' : '');
@@ -1054,7 +1103,7 @@ export class TelegramRemote {
     const card = panel({
       ...cmd, view, history, mode: this.mode, job: this.#job, queued: this.#waiting.length, button: this.#button.bind(this),
       tasks: Boolean(this.tasks), watches: this.tasks?.watches, projects: this.tasks?.projects,
-      notice: cmd.notice || hint,
+      readback: Boolean(this.#readback), notice: cmd.notice || hint,
     });
     return this.#deliver(card.text, card.rows, messageId);
   }
@@ -1243,15 +1292,20 @@ export class TelegramRemote {
         }
         if (item.carry && !this.#carry.live()) throw failure('expired');
       };
+      const listen = this.#readback && !item.carry && !item.web && msg.mainChat && !this.#waiting.length &&
+        this.scrub(result.text) === result.text && this.#readback.prepare(result, msg.english);
       for (let i = 0; i < output.length; i++) {
         if (i > 0) await sleep(1050, undefined, { signal: delivery });
         const footer = i !== output.length - 1 ? [] : item.carry
           ? [[this.#button('Перенести или выйти', { action: 'carry', preserve: true })]]
           : [[this.#button('Меню', { action: 'status', preserve: true }), this.#button('Модель', { action: 'model', preserve: true })]];
+        const offer = listen && i === output.length - 1 && !this.#waiting.length;
+        if (offer) footer.push([this.#button(listen.label, { action: 'listen', preserve: true, once: true })]);
         if (!i) issued = true;
-        await this.#deliver(output[i], footer, i ? undefined : messageId, delivery, msg.messageId, false, { mode: 'answer', check });
+        const target = await this.#deliver(output[i], footer, i ? undefined : messageId, delivery, msg.messageId, false, { mode: 'answer', check });
         delivered++;
         if (!i) this.#receipt(messageId);
+        if (offer && !delivery.aborted && !this.#waiting.length && !this.#record.carry) this.#readback.remember(listen, target);
       }
       mark('delivered');
     } catch (error) {

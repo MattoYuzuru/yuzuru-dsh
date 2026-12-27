@@ -17,6 +17,10 @@ telegramRemote:
     timeZone: ""
     watches: false
   videoFrames: false
+  # Optional Piper overlay and pinned voice. See docs/telegram-readback.ru.md.
+  readback:
+    enabled: false
+    voice: "natasha"
   localSpeech:
     enabled: false
     ffmpegPath: "/usr/bin/ffmpeg"

@@ -190,8 +190,18 @@ export function createDotsCloudServer(opts = {}) {
         readBrowser: steelClient?.readPublicText ? readBrowser : undefined })
       const tasks = config.telegramRemote.tasks?.enabled === true
         ? (await import('./telegram-tasks.js')).createTelegramTasks : null
+      let createReadback
+      if (config.telegramRemote.readback?.enabled === true) {
+        const { localReadback } = await import('./cloud-readback.js')
+        const synthesize = await localReadback(config.telegramRemote.readback)
+        if (synthesize) {
+          const { telegramReadback } = await import('./telegram-readback.js')
+          createReadback = controls => telegramReadback({ ...controls, synthesize })
+        }
+      }
       if (closed) return
       telegramRemote = new TelegramRemote({
+        createReadback,
         nowFn,
         createTasks: tasks && (controls => tasks({ config, store, runner, llmClient, adapter, token, nowFn, ...controls })),
         speechTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 125_000 : 50_000,

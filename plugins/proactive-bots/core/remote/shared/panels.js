@@ -15,7 +15,7 @@ export function clip(text, max = 72) {
 
 export const privateScope = { type: 'all_private_chats' };
 
-export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true, newChat = true, browse = false } = {}) {
+export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true, newChat = true, browse = false, readback = false } = {}) {
   return [
     ['start', 'Главное меню'],
     ['bots', 'Выбрать собеседника'],
@@ -27,6 +27,7 @@ export function commands(mode, { legacy = false, tasks = false, watches = false,
     ...(mode === 'cloud' && tasks ? [['tasks', 'Личные задачи'], ['remind', 'Напомнить в нужное время'],
       ...(watches ? [['watch', 'Следить за открытой страницей']] : []),
       ...(projects ? [['project', 'Проект с планом и проверкой']] : [])] : []),
+    ...(mode === 'cloud' && !legacy && readback ? [['listen', 'Озвучить последний ответ · Listen']] : []),
     ['status', mode === 'cloud' ? 'Состояние Dots Cloud' : 'Состояние Dots на компьютере'],
     ['history', 'Последние сообщения из Telegram'],
     ...(mode === 'cloud' && !legacy && carry && newChat ? [['new', 'Начать заново с этим собеседником']] : []),
@@ -84,7 +85,7 @@ export function titleFor(entries, id, fallback) {
   return clip(entries?.find(e => e.id === id)?.title || id || fallback);
 }
 
-export function panel({ action, page = 0, view, mode, job, queued, button, notice, history, tasks, watches, projects }) {
+export function panel({ action, page = 0, view, mode, job, queued, button, notice, history, tasks, watches, projects, readback }) {
   const { bots, botId, models, modelId, effort, paused } = view;
   const current = models.find(m => m.id === modelId);
   const name = html(titleFor(bots, botId, 'Собеседник не выбран'));
@@ -135,6 +136,10 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
   } else if (action === 'help') {
     lines.push('<b>Как написать в Dots</b>', '',
       'Отправьте вопрос или фото с подписью. Голосовые и кружки я сначала расшифрую.',
+      ...(readback ? [
+        '/listen или /голос · последний обычный ответ на русском, один раз за 5 минут. До 1 200 знаков. Остановить — /stop.',
+        'Use /listen once within 5 minutes for the latest Russian reply. Up to 1,200 characters. Cancel with /stop.',
+      ] : []),
       ...(tasks ? ['', '<b>Личные задачи</b>   /tasks',
         'Напишите <code>/remind 10м Перезвонить</code> или <code>/remind ежедневно 09:00 Почта</code> и подтвердите создание.',
         ...(watches ? ['<code>/watch https://example.org/</code> · проверка страницы каждые 6 часов.'] : []),
@@ -177,6 +182,7 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
       model + (effort && effort !== 'auto' ? '  ·  ' + html(level(effort)) : ''));
     if (view.detail) lines.push(html(clip(view.detail, 290)));
     if (mode === 'cloud' && view.web?.browse) lines.push('Облачный браузер · /browse со ссылкой HTTPS · условия в /help');
+    if (readback) lines.push('/listen · Озвучить последний ответ · Listen in Russian');
     if (queued) lines.push('В очереди · ' + queued + ' из 3');
     if (action === 'start') lines.push('', 'Напишите вопрос, пришлите фото, голосовое или кружок.');
     stop();
