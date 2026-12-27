@@ -36,7 +36,8 @@
             type: 'button',
             className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
             title: t('panel.toggleRight'),
-            'aria-label': t('panel.toggleRight'),
+            'aria-label': t('panel.toggleRight'), 'aria-expanded': snap.rightPanelOpen,
+            'data-dots-open': 'panel',
             onClick: () => store.toggleRightPanel(),
           }, h(SmallIcon, { kind: 'sidebar-right', size: 16 }))));
     }

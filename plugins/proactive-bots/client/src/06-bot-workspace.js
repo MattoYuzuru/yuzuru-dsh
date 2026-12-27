@@ -1386,6 +1386,9 @@
           h('button', {
             type: 'button',
             className: `dots-center-identity${snap.rightPanelOpen && snap.rightPanelMode === 'profile' ? ' is-open' : ''}`,
+            'aria-expanded': snap.rightPanelOpen && snap.rightPanelMode === 'profile',
+            'aria-label': dotsText(t, 'Open profile · ', 'Открыть профиль · ') + displayName,
+            'data-dots-open': 'panel',
             onClick: () => store.openBotProfile(bot.id),
             title: dotsText(t, 'Open profile · ', 'Открыть профиль · ') + displayName,
           },
@@ -1422,6 +1425,7 @@
                   },
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
+                      'data-dots-open': 'panel',
                       onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
                     }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
                     !transfer && !isTransfer(promptText) && h('button', {
@@ -1444,6 +1448,7 @@
                     h('div', { className: 'dots-menu-sep' }),
                     h('button', {
                       type: 'button', className: 'dots-menu-item',
+                      'aria-haspopup': 'dialog', 'data-dots-open': 'creator',
                       onClick: () => { setMoreOpen(false); store.setNewBotModalOpen(true); },
                     }, h(SmallIcon, { kind: 'plus', size: 14 }), t('sidebar.newBot')),
                     tryGuide('dots-menu-item'),
@@ -1463,7 +1468,8 @@
               type: 'button',
               className: `dots-bare-icon${snap.rightPanelOpen ? ' is-active' : ''}`,
               title: t('panel.toggleRight'),
-              'aria-label': t('panel.toggleRight'),
+              'aria-label': t('panel.toggleRight'), 'aria-expanded': snap.rightPanelOpen,
+              'data-dots-open': 'panel',
               onClick: () => store.toggleRightPanel(),
             }, h(SmallIcon, { kind: 'sidebar-right', size: 16 })))),
 
@@ -2518,7 +2524,10 @@
       useEffect(() => {
         if (typeof document === 'undefined') return;
         const onKey = (ev) => {
-          if (ev.key === 'Escape' && !ev.isComposing && !busy) store.setNewBotModalOpen(false);
+          if (ev.key !== 'Escape' || ev.isComposing || ev.defaultPrevented) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!busy) store.setNewBotModalOpen(false);
         };
         document.addEventListener('keydown', onKey, true);
         return () => document.removeEventListener('keydown', onKey, true);
@@ -2573,7 +2582,8 @@
         className: 'dots-backdrop',
         onClick: (e) => { if (!busy && e.target === e.currentTarget) store.setNewBotModalOpen(false); },
       },
-        h('div', { className: 'dots-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('creator.title') },
+        h('div', { className: 'dots-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('creator.title'),
+          onKeyDown: dotsContainTab },
           h('div', { className: 'dots-modal-head' },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
               h('h3', { className: 'dots-card-title' }, t('creator.title')),

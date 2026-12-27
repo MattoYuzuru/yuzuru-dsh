@@ -66,6 +66,7 @@
               className: 'dots-bare-icon',
               title: t('sidebar.newBot'),
               'aria-label': t('sidebar.newBot'),
+              'aria-haspopup': 'dialog', 'data-dots-open': 'creator',
               onClick: () => store.setNewBotModalOpen(true),
             }, h(SmallIcon, { kind: 'plus', size: 16 })),
             h('button', {
@@ -88,7 +89,8 @@
           }, h(SmallIcon, { kind: 'sliders', size: 14 }), t('panel.profileTabCustomize'))),
 
         // Telegram-style compact folder pills in native DSH tokens
-        h('div', { className: 'dots-folder-bar', role: 'tablist' },
+        h('div', { className: 'dots-folder-bar', role: 'tablist', 'aria-label': dotsText(t, 'Chat folders', 'Папки чатов'),
+          onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
           ...[
             { id: 'all', label: t('panel.folderAll') },
             { id: 'active', label: t('panel.folderActive') },
@@ -98,6 +100,7 @@
             type: 'button',
             role: 'tab',
             'aria-selected': snap.chatFolder === f.id,
+            tabIndex: snap.chatFolder === f.id ? 0 : -1,
             className: `dots-folder-pill${snap.chatFolder === f.id ? ' is-active' : ''}`,
             onClick: () => store.setChatFolder(f.id),
           },
@@ -170,6 +173,57 @@
       );
     }
 
+    // Let the browser handle ordinary tab order. Only wrap at the edges of
+    // the frontmost overlay, excluding folded content and inactive controls.
+    function dotsContainTab(e) {
+      if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('dialog[open]')) return;
+      const items = [...e.currentTarget.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+        .filter(el => el.tabIndex >= 0 && !el.matches(':disabled')
+          && !el.closest('[hidden], [inert], details:not([open]) > :not(summary)')
+          && el.checkVisibility?.({ checkVisibilityCSS: true }) !== false);
+      if (!items.length || e.target !== (e.shiftKey ? items[0] : items.at(-1))) return;
+      e.preventDefault();
+      (e.shiftKey ? items.at(-1) : items[0]).focus();
+    }
+
+    function useDotsPanelFocus(rootRef, snap, botId) {
+      const opener = useRef(null);
+      const creator = useRef(null);
+      const last = useRef(null);
+      const panel = botId && snap.rightPanelOpen ? snap.rightPanelMode : null;
+      const drawer = Boolean(panel && snap.compactStudio);
+      const modal = snap.newBotModalOpen;
+      const remember = event => {
+        const button = event.target.closest('[data-dots-open], [data-try=presets], .dots-call-summary-card');
+        if (!button || modal) return;
+        // A menu item disappears on activation. Its anchor remains available.
+        const target = button.matches('[data-dots-open=creator], [data-try=presets]') ? creator : opener;
+        target.current = button.closest('.dots-menu-pop')?.parentElement.querySelector('button') || button;
+      };
+      useEffect(() => {
+        const previous = last.current;
+        last.current = { panel, drawer, modal, botId };
+        const root = rootRef.current;
+        if (!root || !previous?.botId || !botId || modal) return;
+        const restore = target => {
+          const fallback = root.querySelector('.dots-center-identity, .dots-global-bar .dots-rpanel-back');
+          (target?.isConnected && !target.closest('[inert]') ? target : fallback)?.focus();
+        };
+        if (previous.modal) {
+          restore(botId === previous.botId ? creator.current : null);
+          creator.current = null;
+        } else if (panel && (panel !== previous.panel || (drawer && !previous.drawer))) {
+          const side = root.querySelector('.dots-rpanel');
+          const selected = side?.querySelector('[role=tab][aria-selected=true]');
+          (selected || side?.querySelector('.dots-rpanel-head button'))?.focus();
+        } else if (previous.panel && !panel && (previous.drawer || !snap.compactStudio)) {
+          restore(botId === previous.botId ? opener.current : null);
+          opener.current = null;
+        }
+      }, [botId, panel, drawer, modal, snap.compactStudio]);
+      return { remember, drawer };
+    }
+
     function DotsStudioPage({ store, t }) {
       const snap = useStore(store);
       t = resolveDotsTranslator(store, t);
@@ -192,8 +246,10 @@
       useEffect(() => {
         if (!snap.compactStudio || !snap.rightPanelOpen || typeof document === 'undefined') return;
         const dismiss = e => {
-          if (e.key === 'Escape' && !e.defaultPrevented && !store.state.newBotModalOpen
-              && !document.querySelector?.('dialog[open]')) store.setRightPanelOpen(false);
+          if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || store.state.newBotModalOpen
+              || document.querySelector?.('dialog[open]') || !rootRef.current?.contains(document.activeElement)) return;
+          e.preventDefault();
+          store.setRightPanelOpen(false);
         };
         document.addEventListener('keydown', dismiss);
         return () => document.removeEventListener('keydown', dismiss);
@@ -241,6 +297,7 @@
       };
 
       const view = activeBot || snap.activeView === 'settings' ? snap.activeView : 'setup';
+      const { remember, drawer } = useDotsPanelFocus(rootRef, snap, activeBot?.id);
       const lastView = useRef(null);
       useEffect(() => {
         const previous = lastView.current;
@@ -274,10 +331,10 @@
       return h('div', {
         ref: rootRef, className: `dots-root dots-studio-v2${snap.rightPanelOpen && activeBot ? ' has-rpanel' : ''}${snap.compactStudio ? ' is-compact' : ''}`,
         'data-dots-theme': theme, lang: detectLocaleLang(t),
-        style: rootStyle,
+        style: rootStyle, onClickCapture: remember,
       },
         // Main Left Workspace: Active Chat Canvas OR Selected Global View (SINGLE 52px topbar!)
-        h('main', { className: 'dots-main' },
+        h('main', { className: 'dots-main', inert: drawer || snap.newBotModalOpen },
           snap.globalPaused
             ? h('div', { className: 'dots-banner dots-banner-error', style: { borderRadius: 0, borderLeft: 0, borderRight: 0, borderTop: 0 } },
                 h('span', { style: { fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 } },
@@ -317,15 +374,18 @@
           view === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
-        activeBot && snap.rightPanelOpen && snap.compactStudio
-          ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'),
+        drawer
+          ? h('button', { type: 'button', className: 'dots-panel-scrim', 'aria-label': t('actions.close'), tabIndex: -1,
+              inert: snap.newBotModalOpen,
               onClick: () => store.setRightPanelOpen(false) }) : null,
         activeBot && snap.rightPanelOpen
-          ? h('aside', { className: 'dots-rpanel', 'aria-label': t('panel.chatsTitle') },
+          ? h('aside', { className: 'dots-rpanel', inert: snap.newBotModalOpen,
+              ...(drawer ? { role: 'dialog', 'aria-modal': true, onKeyDown: dotsContainTab } : {}),
+              'aria-label': snap.rightPanelMode === 'chats' ? dotsText(t, 'Chats', 'Чаты') : activeBot.name },
               h('div', {
                 className: 'dots-rpanel-resizer',
                 role: 'separator',
-                'aria-orientation': 'vertical', tabIndex: 0,
+                'aria-orientation': 'vertical', tabIndex: drawer ? -1 : 0,
                 'aria-label': dotsText(t, 'Panel width', 'Ширина панели'),
                 'aria-valuemin': 268, 'aria-valuemax': 560, 'aria-valuenow': snap.rightPanelWidth || 336,
                 onKeyDown: e => {

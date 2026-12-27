@@ -2263,6 +2263,7 @@
             selectedBotId: data.manifest.id,
             activeView: 'bot',
             newBotModalOpen: false,
+            ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
             approvals: data.pendingApproval ? upsertById(prev.approvals, data.pendingApproval, true) : prev.approvals,
           }));
           void this.loadBotDetail(data.manifest.id);
@@ -2280,6 +2281,7 @@
             selectedBotId: data.manifest.id,
             activeView: 'bot',
             newBotModalOpen: false,
+            ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
           }));
           void this.loadBotDetail(data.manifest.id);
           this.showToast(tpl(this.t('toast.created'), { name: data.manifest.name }), 'success');

@@ -51,6 +51,35 @@ export async function exerciseOnboardingGuide({ mount, until, countProviderCalls
     const input = await until(() => find('.dots-composer-input'), 'draft in first chat');
     assert.equal(input.value, seats.title);
     assert.equal(d.activeElement, input);
+    const key = (node, key, extra) => node.dispatchEvent(new w.KeyboardEvent('keydown', {
+      bubbles: true, cancelable: true, key, ...extra,
+    }));
+    const toggle = find('.dots-chat-topbar-right > button:last-child');
+    toggle.focus();
+    toggle.click();
+    const folder = await until(() => find('.dots-folder-pill[aria-selected=true]'), 'first folder');
+    await until(() => d.activeElement === folder, 'focus inside the drawer');
+    assert.ok(find('.dots-main[inert]'));
+    key(folder, 'ArrowRight');
+    await until(() => folder.getAttribute('aria-selected') === 'false', 'change chat folder');
+    assert.equal(d.activeElement, find('.dots-folder-pill[aria-selected=true]'));
+    const first = find('.dots-rpanel-head button');
+    const last = find('.dots-chat-row-item');
+    first.focus();
+    key(first, 'Tab', { shiftKey: true });
+    assert.equal(d.activeElement, last);
+    key(last, 'Tab');
+    assert.equal(d.activeElement, first);
+    first.click();
+    const filter = await until(() => find('.dots-modal .dots-presets input'), 'preset search');
+    assert.ok(find('.dots-rpanel[inert]'));
+    key(filter, 'Escape');
+    await until(() => !find('.dots-modal') && d.activeElement === first, 'return to drawer');
+    key(first, 'Escape');
+    await until(() => !find('.dots-panel-scrim') && d.activeElement === toggle, 'return to chat');
+    assert.equal(input.value, seats.title);
+    assert.ok(!find('.dots-main[inert]'));
+    stats.drawerNavigation = { lang, preservedDraft: true, nestedEscape: true };
     const posts = requests.filter(r => r.method !== 'GET');
     assert.equal(posts.length, 1);
     assert.ok(posts[0].path.endsWith('/onboarding'));
