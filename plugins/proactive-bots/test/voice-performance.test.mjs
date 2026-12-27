@@ -372,3 +372,27 @@ test('a short PCM packet can drain before its first output receipt reaches the s
     endpointMs:448, receivedMs:666, startedMs:687 })).ok);
   assert.equal((await f.read()).timing.started.p50Ms,687);
 });
+
+test('empty dashboard shows latency goals once, then only stages with actual samples', () => {
+  const perf = createFeature({});
+  const render = () => {
+    const states = [perf.snapshot(), 'ready', 0];
+    const h = (tag, props, ...children) => typeof tag === 'function' ? tag(props) : { tag, props, children };
+    return JSON.stringify(runInNewContext(client('05x-performance.js') + '\nDotsPerformanceSettings({})', {
+      h, useState: () => [states.shift(), () => {}], useEffect: () => {}, SmallIcon: () => null,
+      detectLocaleLang: () => 'ru', dotsText: (_t, en, ru) => ru,
+    }));
+  };
+  const blank = render();
+  assert.match(blank, /Что измеряем/);
+  assert.match(blank, /Карточка без модели/);
+  assert.match(blank, /От конца речи до звука/);
+  assert.doesNotMatch(blank, /Нет замеров|P95|медиана по замерам/);
+  perf.elapsed('local', 23);
+  const card = render();
+  assert.match(card, /Карточка без модели/);
+  assert.match(card, /23 мс/);
+  assert.doesNotMatch(card, /Нет замеров|Выполнение подзадачи|Что измеряем/);
+  perf.elapsed('lane', 120, false);
+  assert.match(render(), /Выполнение подзадачи/);
+});

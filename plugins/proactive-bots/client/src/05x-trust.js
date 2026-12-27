@@ -148,7 +148,7 @@
         dry_run: tr('Dry run limits actions to reads.', 'В режиме прогона доступны только чтения.'),
         mcp_scope_missing: tr('The MCP access service is unavailable.', 'Служба прав MCP недоступна.'),
         excluded_servers: tr('Some MCP servers are excluded by host settings.', 'Часть серверов MCP отключена на хосте.'),
-        command_list_missing: tr('Terminal access is off until you select commands in Terminal.', 'Терминал недоступен, пока в разделе «Терминал» не выбраны команды.'),
+        command_list_missing: tr('Add at least one command to enable this mode.', 'Добавьте хотя бы одну команду, чтобы включить этот режим.'),
         browser_cooling: tr('Automatic browser starts are paused for up to a minute.', 'Автозапуск Chrome приостановлен на минуту.'),
         cloud_missing: tr('The cloud browser is not configured.', 'Облачный браузер не настроен.'),
         cloud_domains_missing: tr('Specify exact cloud domains.', 'Укажите точные домены для облака.'),
@@ -189,8 +189,9 @@
         'vault.use': tr('API call', 'Обращение к API'), 'vault.revoke': tr('API revocation', 'Отзыв доступа к API'),
         'vault.check': tr('API check', 'Проверка API'),
       };
+      const globalIssues = effective.issues.filter(k => k !== 'command_list_missing').map(k => issue[k]).filter(Boolean);
       return h('div', { className: 'dots-trust-stack' },
-        effective.issues.length ? h('div', { className: 'dots-hint', role: 'status' }, effective.issues.map(k => issue[k]).filter(Boolean).join(' ')) : null,
+        globalIssues.length ? h('div', { className: 'dots-hint', role: 'status' }, globalIssues.join(' ')) : null,
         h('details', { className: 'dots-trust-presets' },
           h('summary', null, tr('Choose a starting point', 'Быстрая настройка')),
           h('div', { className: 'dots-trust-stack' },
@@ -206,8 +207,10 @@
               'Включает личные файлы. Инструменты работы с файлами исключают защищённые папки.')) : null)),
           details('shell', 'wrench', shell[effective.shell], initial.shell !== 'none', h(Fragment, null,
             select('shell', titles.shell, shell),
+            ['read_only','workspace_write'].includes(fields.shell) && !dotsTrustList(fields.commands).length
+              ? hint(issue.command_list_missing) : null,
             ['read_only','workspace_write'].includes(fields.shell) ? input('commands', tr('Allowed command names', 'Имена разрешённых команд'), 'pwd, ls') : null,
-            fields.shell === 'read_only' ? hint(tr(
+            fields.shell === 'none' ? null : fields.shell === 'read_only' ? hint(tr(
               'Allowed read commands are pwd, date, ls, cat, head, tail, wc and git (status, branch name or commit ID). File arguments also need folder access.',
               'Для чтения доступны pwd, date, ls, cat, head, tail, wc и git (статус, имя ветки или идентификатор коммита). Для чтения файлов нужен доступ к папке.')) :
             hint(tr('Commands run with your OS permissions. A list of names cannot restrict every argument. Only allow commands you trust.',

@@ -61,7 +61,15 @@ function DotsPerformanceSettings({ store, t }) {
             : h('small', null, tr('No samples', 'Нет замеров')),
           h('div', { className: 'dp-end' }, stamp(entry.p50Ms), entry.p95Ms != null && h('small', null, 'P95 ' + stamp(entry.p95Ms))));
       };
+      const observed = row => row[1]?.count || row[1]?.failed;
       const feedback = data?.chat?.feedback;
+      const current = [...rows, ...parallel].some(observed) || cols.length > 0;
+      const hasCalls = data?.voice?.turns > 0 || data?.voice?.changes?.length > 0;
+      // Keep quiet channels out of the way. A goal with no observations
+      // is a target, never a latency of zero or a failed measurement.
+      const goals = (items) => items.map(([name, item]) => !item?.targetMs ? null :
+        h('div', { key: name, className: 'dp-head dp-goal' }, h('span', null, name), h('strong', null, ms(item.targetMs))));
+      const stages = (items) => items.filter(observed).map(row => stage(row));
       const heading = h('div', { className: 'dp-head' },
         h('strong', { className: 'dots-card-title' }, tr('This session', 'Текущий сеанс')),
         h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: state === 'loading',
@@ -85,6 +93,8 @@ function DotsPerformanceSettings({ store, t }) {
           .dots-perf .dp-voice {min-width:0;font-size:12px;overflow-wrap:anywhere}
           .dots-perf .dp-voice summary {cursor:pointer;font-weight:600}
           .dots-perf .dp-voice[open] summary {margin-bottom:10px}
+          .dots-perf .dp-goal {font-size:12.5px;line-height:1.55}
+          .dots-perf .dp-goal strong {font-weight:550;white-space:nowrap}
           .dots-perf .dp-copy {font-size:12px;color:var(--dsw-alias-label-secondary)}
           @container (max-width:370px) {
             .dots-perf .dp-row {grid-template-columns:minmax(0,1fr) auto;gap:5px 9px}
@@ -100,7 +110,7 @@ function DotsPerformanceSettings({ store, t }) {
         state === 'error' && h('div', { role: 'alert', className: 'dots-hint' },
           tr('Could not refresh the measurements.', 'Не получилось обновить замеры.')),
         state === 'loading' && !data && h('div', { role: 'status' }, tr('Reading timings…', 'Загружаю замеры…')),
-        data && h('div', { className: 'dots-card dp-sheet' },
+        data && current && h('div', { className: 'dots-card dp-sheet' },
           h('div', { className: 'dp-grid' },
             headline(tr('First update', 'Первый отклик'), ms(feedback?.p50Ms),
               tr('median of ', 'медиана по замерам · ') + fmt(feedback?.count ?? 0)),
@@ -111,9 +121,20 @@ function DotsPerformanceSettings({ store, t }) {
           h('div', { className: 'dp-copy' }, !feedback?.count && !cols.length && !data.timings.local?.count
             ? tr('Send a message or try /poll to start measuring.', 'Отправьте сообщение или попробуйте /опрос, чтобы получить первые замеры.')
             : tr('Chat errors · ', 'Ошибки в чате · ') + data.chat.failed + tr('   Fast path timeouts · ', '   Таймауты быстрого ответа · ') + data.chat.timedOut)),
-        data && section(tr('Chat & cards', 'Чат и карточки'), rows.map(row => stage(row))),
-        data?.voice && h(DotsVoicePerformance, { voice:data.voice, tr, fmt, stage, headline }),
-        data && section(tr('Parallel work', 'Параллельная работа'), parallel.map(row => stage(row))),
+        data && !current && !hasCalls && section(tr('What we measure', 'Что измеряем'), [
+          h('div', { className:'dp-copy' }, tr(
+            'Try /poll in chat or make a call. Refresh here to see timings without the text or audio.',
+            'Наберите /опрос в чате или позвоните боту. Нажмите «Обновить», чтобы увидеть время ответа. Текст и звук сюда не попадают.')),
+          h('strong', { style: { fontSize: 13 } }, tr('Chat targets', 'Цели для чата')),
+          ...goals([rows[0], rows[1], rows[3], rows[4], rows[6]]),
+          h('strong', { style: { fontSize: 13 } }, tr('Parallel work', 'Параллельная работа')),
+          ...goals([parallel[0], parallel[4]]),
+          ...(data.voice ? [h('strong', { style: { fontSize: 13 } }, tr('Voice calls', 'Звонки')),
+            ...goals([[tr('Speech to playback', 'От конца речи до звука'), data.voice.timing?.started]])] : []),
+        ]),
+        data && rows.some(observed) && section(tr('Chat & cards', 'Чат и карточки'), stages(rows)),
+        data?.voice && (hasCalls || current) && h(DotsVoicePerformance, { voice:data.voice, tr, fmt, stage, headline }),
+        data && parallel.some(observed) && section(tr('Parallel work', 'Параллельная работа'), stages(parallel)),
         data?.browser?.maxTasks > 0 && section(tr('Background browser', 'Фоновый браузер'), [
           h('div', { className: 'dp-grid' },
             headline('CPU', data.browser.cpuPercent == null ? '—' : data.browser.cpuPercent + '%',
@@ -138,7 +159,7 @@ function DotsPerformanceSettings({ store, t }) {
               h('small', null, tr('cached', 'из кэша'))))),
           h('small', null, tr('Shortened optional context · ', 'Запросы с сокращённым контекстом · ') + sum('clipped')),
         ]),
-        data && h('div', { className: 'dp-copy' }, tr(
+        data && (current || hasCalls) && h('div', { className: 'dp-copy' }, tr(
           'Local goals cover the last 128 samples per track until restart. The median is the typical successful time. P95 covers 95% of successes. Small samples vary. The first update can be a status, the first model text is measured separately. No message content is recorded here.',
           'Цели заданы в Dots. Храним до 128 замеров на группу до перезапуска, без текста сообщений. Справа указаны медиана и время, за которое завершились 95% успешных запросов. При малом числе замеров значения нестабильны. Первым откликом может быть статус. Текст от модели замеряется отдельно.')));
     }

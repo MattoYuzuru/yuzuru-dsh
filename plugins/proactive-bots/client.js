@@ -283,6 +283,9 @@ window.__ModuleLoader__.load({
       'narwhal',
       'manta',
       'puffer',
+      'starfish',
+      'crab',
+      'shell',
     ]);
 
     const LEGACY_MASCOT_STYLE_MAP = Object.freeze({
@@ -761,6 +764,9 @@ window.__ModuleLoader__.load({
       "mascot.narwhal": "Narwhal",
       "mascot.manta": "Manta ray",
       "mascot.puffer": "Pufferfish",
+      "mascot.starfish": "Starfish",
+      "mascot.crab": "Crab",
+      "mascot.shell": "Shell",
       "theme.dsh_native": "Match DSH",
       "theme.abyssal_whale": "Deep ocean",
       "theme.biolum_reef": "Coral reef",
@@ -1459,6 +1465,9 @@ window.__ModuleLoader__.load({
       "mascot.narwhal": "Нарвал",
       "mascot.manta": "Манта",
       "mascot.puffer": "Иглобрюх",
+      "mascot.starfish": "Морская звезда",
+      "mascot.crab": "Краб",
+      "mascot.shell": "Ракушка",
       "theme.dsh_native": "Как в DSH",
       "theme.abyssal_whale": "Океан",
       "theme.biolum_reef": "Коралловый риф",
@@ -2722,6 +2731,9 @@ window.__ModuleLoader__.load({
     ]);
 
     const MASCOT_SPECIES_LIST = Object.freeze(MASCOT_STYLES.filter(style => style !== 'auto'));
+    // The eight original positions and the modulus are part of saved auto
+    // identities. Explicit choices and new presets can use the full catalog.
+    const AUTO_MASCOT_SPECIES = Object.freeze(MASCOT_SPECIES_LIST.slice(0, 8));
 
     let mascotUidCounter = 0;
 
@@ -2753,7 +2765,7 @@ window.__ModuleLoader__.load({
       const requestedStyle = normalizeMascotStyle(styleOverride || bot?.avatarStyle || (isPrime ? 'whale' : 'auto'));
       const style = requestedStyle !== 'auto'
         ? requestedStyle
-        : MASCOT_SPECIES_LIST[(hVal >>> 5) % MASCOT_SPECIES_LIST.length];
+        : AUTO_MASCOT_SPECIES[(hVal >>> 5) % AUTO_MASCOT_SPECIES.length];
 
       const explicitPaletteId = paletteOverride || bot?.accentColor || null;
       let palette = explicitPaletteId ? MASCOT_PALETTES.find(p => p.id === explicitPaletteId) : null;
@@ -2771,7 +2783,7 @@ window.__ModuleLoader__.load({
     }
 
     // Draw the identifying feature at silhouette scale, so each species is
-    // distinguishable even at rail size or when all eight share one swatch.
+    // distinguishable even at rail size or when all share one swatch.
     const MASCOT_SHAPES = Object.freeze({
       whale: {
         back: 'M6 22 C16 22 22 29 22 38 C12 38 6 32 6 22 Z M19 39 C13 33 12 21 22 14 C29 23 28 34 19 39 Z',
@@ -2812,6 +2824,21 @@ window.__ModuleLoader__.load({
         back: 'M32 5 C38 5 39 13 44 12 C52 10 55 14 53 21 C52 26 59 26 59 32 C59 38 52 38 53 43 C55 51 51 54 44 52 C39 51 38 59 32 59 C26 59 25 51 20 52 C13 54 9 51 11 43 C12 38 5 38 5 32 C5 26 12 26 11 21 C9 14 12 10 20 12 C25 13 26 5 32 5 Z',
         body: 'M11 32 A21 21 0 1 1 53 32 A21 21 0 1 1 11 32 Z',
         eyes: [32, 32],
+      },
+      starfish: {
+        back: 'M20 33 H44 L51 52 Q53 63 43 57 L32 50 L21 57 Q11 63 13 52 Z',
+        body: 'M27 8 Q32 -1 37 8 L42 21 L56 22 Q66 24 59 32 L47 42 Q41 48 32 48 Q23 48 17 42 L5 32 Q-2 24 8 22 L22 21 Z',
+        eyes: [32, 32],
+      },
+      crab: {
+        back: 'M19 43 Q-2 37 3 16 Q4 12 7 15 L12 21 L17 12 Q20 9 22 15 Q26 28 17 32 L23 37 Z M45 43 Q66 37 61 16 Q60 12 57 15 L52 21 L47 12 Q44 9 42 15 Q38 28 47 32 L41 37 Z',
+        body: 'M11 45 C11 32 20 24 32 24 C44 24 53 32 53 45 Q53 56 32 56 Q11 56 11 45 Z',
+        eyes: [32, 39],
+      },
+      shell: {
+        back: 'M21 39 H43 L48 53 Q50 60 43 58 Q32 54 21 58 Q14 60 16 53 Z',
+        body: 'M5 33 C-1 24 4 17 12 18 Q12 6 24 11 Q32 -1 40 11 Q52 6 52 18 C60 17 65 24 59 33 L43 49 Q32 57 21 49 Z',
+        eyes: [32, 30],
       },
     });
 
@@ -13239,7 +13266,15 @@ function DotsPerformanceSettings({ store, t }) {
             : h('small', null, tr('No samples', 'Нет замеров')),
           h('div', { className: 'dp-end' }, stamp(entry.p50Ms), entry.p95Ms != null && h('small', null, 'P95 ' + stamp(entry.p95Ms))));
       };
+      const observed = row => row[1]?.count || row[1]?.failed;
       const feedback = data?.chat?.feedback;
+      const current = [...rows, ...parallel].some(observed) || cols.length > 0;
+      const hasCalls = data?.voice?.turns > 0 || data?.voice?.changes?.length > 0;
+      // Keep quiet channels out of the way. A goal with no observations
+      // is a target, never a latency of zero or a failed measurement.
+      const goals = (items) => items.map(([name, item]) => !item?.targetMs ? null :
+        h('div', { key: name, className: 'dp-head dp-goal' }, h('span', null, name), h('strong', null, ms(item.targetMs))));
+      const stages = (items) => items.filter(observed).map(row => stage(row));
       const heading = h('div', { className: 'dp-head' },
         h('strong', { className: 'dots-card-title' }, tr('This session', 'Текущий сеанс')),
         h('button', { type: 'button', className: 'dots-btn dots-btn-sm', disabled: state === 'loading',
@@ -13263,6 +13298,8 @@ function DotsPerformanceSettings({ store, t }) {
           .dots-perf .dp-voice {min-width:0;font-size:12px;overflow-wrap:anywhere}
           .dots-perf .dp-voice summary {cursor:pointer;font-weight:600}
           .dots-perf .dp-voice[open] summary {margin-bottom:10px}
+          .dots-perf .dp-goal {font-size:12.5px;line-height:1.55}
+          .dots-perf .dp-goal strong {font-weight:550;white-space:nowrap}
           .dots-perf .dp-copy {font-size:12px;color:var(--dsw-alias-label-secondary)}
           @container (max-width:370px) {
             .dots-perf .dp-row {grid-template-columns:minmax(0,1fr) auto;gap:5px 9px}
@@ -13278,7 +13315,7 @@ function DotsPerformanceSettings({ store, t }) {
         state === 'error' && h('div', { role: 'alert', className: 'dots-hint' },
           tr('Could not refresh the measurements.', 'Не получилось обновить замеры.')),
         state === 'loading' && !data && h('div', { role: 'status' }, tr('Reading timings…', 'Загружаю замеры…')),
-        data && h('div', { className: 'dots-card dp-sheet' },
+        data && current && h('div', { className: 'dots-card dp-sheet' },
           h('div', { className: 'dp-grid' },
             headline(tr('First update', 'Первый отклик'), ms(feedback?.p50Ms),
               tr('median of ', 'медиана по замерам · ') + fmt(feedback?.count ?? 0)),
@@ -13289,9 +13326,20 @@ function DotsPerformanceSettings({ store, t }) {
           h('div', { className: 'dp-copy' }, !feedback?.count && !cols.length && !data.timings.local?.count
             ? tr('Send a message or try /poll to start measuring.', 'Отправьте сообщение или попробуйте /опрос, чтобы получить первые замеры.')
             : tr('Chat errors · ', 'Ошибки в чате · ') + data.chat.failed + tr('   Fast path timeouts · ', '   Таймауты быстрого ответа · ') + data.chat.timedOut)),
-        data && section(tr('Chat & cards', 'Чат и карточки'), rows.map(row => stage(row))),
-        data?.voice && h(DotsVoicePerformance, { voice:data.voice, tr, fmt, stage, headline }),
-        data && section(tr('Parallel work', 'Параллельная работа'), parallel.map(row => stage(row))),
+        data && !current && !hasCalls && section(tr('What we measure', 'Что измеряем'), [
+          h('div', { className:'dp-copy' }, tr(
+            'Try /poll in chat or make a call. Refresh here to see timings without the text or audio.',
+            'Наберите /опрос в чате или позвоните боту. Нажмите «Обновить», чтобы увидеть время ответа. Текст и звук сюда не попадают.')),
+          h('strong', { style: { fontSize: 13 } }, tr('Chat targets', 'Цели для чата')),
+          ...goals([rows[0], rows[1], rows[3], rows[4], rows[6]]),
+          h('strong', { style: { fontSize: 13 } }, tr('Parallel work', 'Параллельная работа')),
+          ...goals([parallel[0], parallel[4]]),
+          ...(data.voice ? [h('strong', { style: { fontSize: 13 } }, tr('Voice calls', 'Звонки')),
+            ...goals([[tr('Speech to playback', 'От конца речи до звука'), data.voice.timing?.started]])] : []),
+        ]),
+        data && rows.some(observed) && section(tr('Chat & cards', 'Чат и карточки'), stages(rows)),
+        data?.voice && (hasCalls || current) && h(DotsVoicePerformance, { voice:data.voice, tr, fmt, stage, headline }),
+        data && parallel.some(observed) && section(tr('Parallel work', 'Параллельная работа'), stages(parallel)),
         data?.browser?.maxTasks > 0 && section(tr('Background browser', 'Фоновый браузер'), [
           h('div', { className: 'dp-grid' },
             headline('CPU', data.browser.cpuPercent == null ? '—' : data.browser.cpuPercent + '%',
@@ -13316,7 +13364,7 @@ function DotsPerformanceSettings({ store, t }) {
               h('small', null, tr('cached', 'из кэша'))))),
           h('small', null, tr('Shortened optional context · ', 'Запросы с сокращённым контекстом · ') + sum('clipped')),
         ]),
-        data && h('div', { className: 'dp-copy' }, tr(
+        data && (current || hasCalls) && h('div', { className: 'dp-copy' }, tr(
           'Local goals cover the last 128 samples per track until restart. The median is the typical successful time. P95 covers 95% of successes. Small samples vary. The first update can be a status, the first model text is measured separately. No message content is recorded here.',
           'Цели заданы в Dots. Храним до 128 замеров на группу до перезапуска, без текста сообщений. Справа указаны медиана и время, за которое завершились 95% успешных запросов. При малом числе замеров значения нестабильны. Первым откликом может быть статус. Текст от модели замеряется отдельно.')));
     }
@@ -13481,7 +13529,7 @@ function DotsPerformanceSettings({ store, t }) {
           h('div', { className: 'dots-presets-grid' }, ...matching.map(item => h('button', {
             key: item.id, type: 'button', className: 'dots-preset-card', 'data-preset': item.id,
             onClick: () => open(item), disabled: busy,
-          }, h(BotMascotAvatar, { seed: item.id, size: 36 }),
+          }, h(BotMascotAvatar, { bot: item, size: 36 }),
           h('span', null, h('strong', null, localized(item, 'name')),
             h('span', null, localized(item, 'outcome') || localized(item, 'description'))),
           h(SmallIcon, { kind: 'chevron-right' })))));
@@ -13504,7 +13552,7 @@ function DotsPerformanceSettings({ store, t }) {
         h('button', { type: 'button', className: 'dots-rpanel-back', disabled: busy, ref: title, onClick: () => setSelected(null) },
           h(SmallIcon, { kind: 'back' }), tr('All presets', 'Все шаблоны')),
         h('div', { className: 'dots-preset-hero' },
-          h(BotMascotAvatar, { seed: template.id, size: 52 }),
+          h(BotMascotAvatar, { bot: template, size: 52 }),
           h('div', null, h('strong', null, localized(template, 'name')),
             h('div', null, localized(template, 'description')),
             setup && h('div', { className: 'dots-hint' }, setup))),
@@ -15630,7 +15678,7 @@ function DotsPerformanceSettings({ store, t }) {
         dry_run: tr('Dry run limits actions to reads.', 'В режиме прогона доступны только чтения.'),
         mcp_scope_missing: tr('The MCP access service is unavailable.', 'Служба прав MCP недоступна.'),
         excluded_servers: tr('Some MCP servers are excluded by host settings.', 'Часть серверов MCP отключена на хосте.'),
-        command_list_missing: tr('Terminal access is off until you select commands in Terminal.', 'Терминал недоступен, пока в разделе «Терминал» не выбраны команды.'),
+        command_list_missing: tr('Add at least one command to enable this mode.', 'Добавьте хотя бы одну команду, чтобы включить этот режим.'),
         browser_cooling: tr('Automatic browser starts are paused for up to a minute.', 'Автозапуск Chrome приостановлен на минуту.'),
         cloud_missing: tr('The cloud browser is not configured.', 'Облачный браузер не настроен.'),
         cloud_domains_missing: tr('Specify exact cloud domains.', 'Укажите точные домены для облака.'),
@@ -15671,8 +15719,9 @@ function DotsPerformanceSettings({ store, t }) {
         'vault.use': tr('API call', 'Обращение к API'), 'vault.revoke': tr('API revocation', 'Отзыв доступа к API'),
         'vault.check': tr('API check', 'Проверка API'),
       };
+      const globalIssues = effective.issues.filter(k => k !== 'command_list_missing').map(k => issue[k]).filter(Boolean);
       return h('div', { className: 'dots-trust-stack' },
-        effective.issues.length ? h('div', { className: 'dots-hint', role: 'status' }, effective.issues.map(k => issue[k]).filter(Boolean).join(' ')) : null,
+        globalIssues.length ? h('div', { className: 'dots-hint', role: 'status' }, globalIssues.join(' ')) : null,
         h('details', { className: 'dots-trust-presets' },
           h('summary', null, tr('Choose a starting point', 'Быстрая настройка')),
           h('div', { className: 'dots-trust-stack' },
@@ -15688,8 +15737,10 @@ function DotsPerformanceSettings({ store, t }) {
               'Включает личные файлы. Инструменты работы с файлами исключают защищённые папки.')) : null)),
           details('shell', 'wrench', shell[effective.shell], initial.shell !== 'none', h(Fragment, null,
             select('shell', titles.shell, shell),
+            ['read_only','workspace_write'].includes(fields.shell) && !dotsTrustList(fields.commands).length
+              ? hint(issue.command_list_missing) : null,
             ['read_only','workspace_write'].includes(fields.shell) ? input('commands', tr('Allowed command names', 'Имена разрешённых команд'), 'pwd, ls') : null,
-            fields.shell === 'read_only' ? hint(tr(
+            fields.shell === 'none' ? null : fields.shell === 'read_only' ? hint(tr(
               'Allowed read commands are pwd, date, ls, cat, head, tail, wc and git (status, branch name or commit ID). File arguments also need folder access.',
               'Для чтения доступны pwd, date, ls, cat, head, tail, wc и git (статус, имя ветки или идентификатор коммита). Для чтения файлов нужен доступ к папке.')) :
             hint(tr('Commands run with your OS permissions. A list of names cannot restrict every argument. Only allow commands you trust.',
