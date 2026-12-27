@@ -779,13 +779,20 @@ window.__ModuleLoader__.load({
       "theme.nordic_kelp": "Seafoam",
       "theme.pearl_sand": "Warm sand",
       "onboard.loading": "Loading Dots…",
+      "onboard.loadFailed": "Couldn’t load your assistants. Check your connection to DSH.",
+      "onboard.retry": "Try again",
+      "onboard.unconfirmed": "The connection was interrupted. Check whether your assistant was created before trying again.",
+      "onboard.checkAgain": "Check assistant list",
+      "onboard.saveFailed": "The assistant didn’t appear in the list. Your entries are still here. Please try again.",
+      "onboard.checkInputs": "Couldn’t create your assistant. Check the name and options.",
+      "onboard.checkAccess": "You don’t have permission to create an assistant. Open Dots in the DSH owner profile.",
       "onboard.title": "Meet your first assistant",
-      "onboard.subtitle": "Give your assistant a name and choose how it should respond.",
-      "onboard.stepIdentity": "1 · Name and avatar",
-      "onboard.stepStyle": "2 · Replies and appearance",
-      "onboard.stepRhythms": "3 · Schedule and memory",
+      "onboard.subtitle": "Type a name or pick one below. Everything else is optional.",
+      "onboard.stepIdentity": "Avatar",
+      "onboard.stepStyle": "Replies and appearance",
+      "onboard.stepRhythms": "Schedule and memory",
       "onboard.speciesLabel": "Character",
-      "onboard.nameLabel": "Name",
+      "onboard.nameLabel": "Assistant name",
       "onboard.namePlaceholder": "Enter a name",
       "onboard.inspirationLabel": "Ideas",
       "onboard.shuffle": "Surprise me",
@@ -802,12 +809,16 @@ window.__ModuleLoader__.load({
       "onboard.tonePlayful": "Playful",
       "onboard.toneCalm": "Calm",
       "onboard.themeLabel": "Theme",
-      "onboard.rhythmsLabel": "Daily reminders (optional)",
+      "onboard.rhythmsLabel": "Daily tasks",
+      "onboard.noSchedule": "No schedule",
+      "onboard.studyHint": "Your assistant will need access to your course website to check deadlines there.",
+      "onboard.note": "With note",
+      "onboard.noteHint": "This note will be pinned in your assistant’s memory. Leave out passwords and access keys.",
       "onboard.rhythmMorning": "Morning briefing · 09:00",
       "onboard.rhythmStudy": "Check coursework deadlines · 18:00",
       "onboard.rhythmDigest": "Evening recap · 21:00",
       "onboard.memoryPromptLabel": "What should your assistant remember about you?",
-      "onboard.memoryPromptPlaceholder": "I’m a student. I like short answers with examples.",
+      "onboard.memoryPromptPlaceholder": "For example, use a 24-hour clock.",
       "onboard.awakenBtn": "Create {name}",
       "onboard.awakenDefaultName": "assistant",
       "onboard.creating": "Creating…",
@@ -1480,13 +1491,20 @@ window.__ModuleLoader__.load({
       "theme.nordic_kelp": "Морская пена",
       "theme.pearl_sand": "Тёплый песок",
       "onboard.loading": "Загружаю Dots…",
+      "onboard.loadFailed": "Не удалось загрузить список помощников. Проверьте подключение к DSH.",
+      "onboard.retry": "Попробовать снова",
+      "onboard.unconfirmed": "Связь прервалась. Проверьте, появился ли помощник, прежде чем создавать его снова.",
+      "onboard.checkAgain": "Проверить список помощников",
+      "onboard.saveFailed": "Помощник не появился в списке. Данные остались в форме. Попробуйте ещё раз.",
+      "onboard.checkInputs": "Не удалось создать помощника. Проверьте имя и выбранные параметры.",
+      "onboard.checkAccess": "Нет доступа к созданию помощника. Откройте Dots в профиле владельца DSH.",
       "onboard.title": "Ваш первый помощник",
-      "onboard.subtitle": "Придумайте имя и выберите, как помощник будет отвечать.",
-      "onboard.stepIdentity": "1 · Имя и аватар",
-      "onboard.stepStyle": "2 · Ответы и оформление",
-      "onboard.stepRhythms": "3 · Расписание и память",
+      "onboard.subtitle": "Придумайте имя или выберите из списка. Остальное по желанию.",
+      "onboard.stepIdentity": "Аватар",
+      "onboard.stepStyle": "Ответы и оформление",
+      "onboard.stepRhythms": "Расписание и память",
       "onboard.speciesLabel": "Персонаж",
-      "onboard.nameLabel": "Имя",
+      "onboard.nameLabel": "Имя помощника",
       "onboard.namePlaceholder": "Введите имя",
       "onboard.inspirationLabel": "Идеи",
       "onboard.shuffle": "Случайный выбор",
@@ -1503,12 +1521,16 @@ window.__ModuleLoader__.load({
       "onboard.tonePlayful": "Живой",
       "onboard.toneCalm": "Спокойный",
       "onboard.themeLabel": "Тема",
-      "onboard.rhythmsLabel": "Ежедневные напоминания по желанию",
+      "onboard.rhythmsLabel": "Ежедневные задачи",
+      "onboard.noSchedule": "Без расписания",
+      "onboard.studyHint": "Чтобы проверять сроки на учебном сайте, помощнику понадобится доступ к нему.",
+      "onboard.note": "С заметкой",
+      "onboard.noteHint": "Заметка закрепится в памяти помощника. Не указывайте пароли и ключи доступа.",
       "onboard.rhythmMorning": "Утренняя сводка · 09:00",
       "onboard.rhythmStudy": "Сроки сдачи заданий · 18:00",
       "onboard.rhythmDigest": "Итоги дня · 21:00",
       "onboard.memoryPromptLabel": "Что помощнику стоит запомнить о вас?",
-      "onboard.memoryPromptPlaceholder": "Я учусь в университете. Люблю короткие ответы с примерами.",
+      "onboard.memoryPromptPlaceholder": "Например, указывай время в 24-часовом формате.",
       "onboard.awakenBtn": "Создать «{name}»",
       "onboard.awakenDefaultName": "помощника",
       "onboard.creating": "Создаю…",
@@ -1794,10 +1816,11 @@ window.__ModuleLoader__.load({
       ].map(o => ({ ...o, title: t('billing.' + o.value) }));
     }
 
-    function DotsLanguagePicker({ store, t }) {
+    function DotsLanguagePicker({ store, t, radio = false }) {
       return h('div', { className: 'dots-toggle-row dots-language' },
         h('span', null, dotsText(t, 'Interface language', 'Язык интерфейса')),
         h(Segmented, {
+          radio,
           label: dotsText(t, 'Interface language', 'Язык интерфейса'),
           value: normalizeDotsLanguage(store.state.interfaceLanguage),
           options: [
@@ -5366,14 +5389,14 @@ window.__ModuleLoader__.load({
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 36px 24px 48px;
+  padding: 20px 24px 36px;
   background:
     radial-gradient(ellipse at 18% 0%, color-mix(in srgb, var(--dots-accent) 14%, transparent), transparent 52%),
     radial-gradient(ellipse at 85% 95%, color-mix(in srgb, rgb(6, 182, 212) 10%, transparent), transparent 50%),
     var(--dots-surface);
 }
 .dots-onboard-inner {
-  max-width: 780px;
+  max-width: 620px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -5402,21 +5425,39 @@ window.__ModuleLoader__.load({
   line-height: 1.5;
 }
 .dots-onboard-card {
+  min-width: 0;
+  margin: 0;
   background: color-mix(in srgb, var(--dsw-alias-bg-base) 90%, transparent);
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 16px;
-  padding: 18px 20px;
+  padding: 18px 20px 5px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
 }
-.dots-onboard-step-title {
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--dots-accent);
+.dots-onboard-card .dots-field, .dots-onboard-card details > div { margin-block-end: 14px; }
+.dots-onboard-card details { border-top: 1px solid var(--dsw-alias-border-l1); overflow-wrap: anywhere; }
+.dots-onboard-card summary {
+  cursor: pointer; display: flex; align-items: center; gap: 8px; min-height: 44px;
+  padding: 8px 0; list-style: none; font-size: 13px; font-weight: 550;
+  color: var(--dsw-alias-label-primary);
+}
+.dots-onboard-card summary::-webkit-details-marker { display: none; }
+.dots-onboard-card summary > svg { flex: none; color: var(--dsw-alias-label-secondary); }
+.dots-onboard-card details[open] > summary > svg { transform: rotate(90deg); }
+.dots-onboard-card summary .dots-hint { margin-left: auto; max-width: 49%; text-align: end; font-weight: 400; }
+.dots-onboard-card summary:hover { color: var(--dots-accent-text); }
+.dots-onboard .dots-language { justify-content: center; }
+.dots-onboard .dots-rhythm-chip { white-space: normal; }
+@container dots-main (max-width: 560px) {
+  .dots-onboard { padding: 12px 12px 24px; }
+  .dots-onboard-inner { gap: 12px; }
+  .dots-onboard-card { padding: 14px 12px 3px; }
+  .dots-onboard-card .dots-species-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dots-onboard-card .dots-choice-grid { grid-template-columns: minmax(0, 1fr); }
+  .dots-onboard-card .dots-seg-btn { padding-inline: 8px; }
+  .dots-onboard-card summary { flex-wrap: wrap; gap: 3px 6px; }
+  .dots-onboard-card summary .dots-hint { max-width: 100%; }
 }
 .dots-species-grid {
   display: grid;
@@ -5556,11 +5597,14 @@ window.__ModuleLoader__.load({
   font-weight: 600;
 }
 .dots-onboard-cta {
+  max-width: 100%;
   height: 44px;
   padding: 0 28px;
   font-size: 14.5px;
   border-radius: 999px;
 }
+.dots-onboard-cta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dots-onboard-cta > svg { flex: none; }
 
 /* Visual Rhythm Builder */
 .dots-rhythm-builder {
@@ -7421,7 +7465,7 @@ window.__ModuleLoader__.load({
             return {
               ...prev,
               loading: false,
-              loaded: true,
+              loaded: prev.loaded || Array.isArray(payload.bots),
               streamConnected: true,
               bots,
               selectedBotId,
@@ -8043,7 +8087,10 @@ window.__ModuleLoader__.load({
           return;
         }
         if (type === 'call.tts.chunk') {
-          this.setState((prev) => {
+          // Only the active player can tell whether a packet is playable.
+          // In particular, a late packet must not resurrect an interrupted
+          // speaker or change the displayed voice after a trip through chat.
+          const markPlaying = () => this.setState((prev) => {
             const ttfaMs = typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs;
             return {
               ...prev,
@@ -8061,7 +8108,7 @@ window.__ModuleLoader__.load({
             };
           });
           for (const fn of [...this.ttsChunkListeners]) {
-            try { fn(payload); } catch {}
+            try { fn(payload, markPlaying); } catch {}
           }
           return;
         }
@@ -8367,6 +8414,8 @@ window.__ModuleLoader__.load({
       async loadAll() {
         const gen = this.generation;
         const initialMissions = this.state.missions;
+        const initialBots = this.state.bots;
+        if (!this.state.loaded && !this.state.loading) this.setState({ loading: true });
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
             this.api(API.BOTS),
@@ -8380,8 +8429,11 @@ window.__ModuleLoader__.load({
           ]);
           if (this.disposed || gen !== this.generation) return;
 
+          // A failed request is not an empty account. A newer follow event
+          // (including a just-created assistant) also wins over a late GET.
+          const receivedBots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots);
           this.setState((prev) => {
-            const bots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots)
+            const bots = receivedBots && prev.bots === initialBots
               ? sortBotsPrimeFirst(botsRes.value.bots)
               : prev.bots;
             const templates = templatesRes.status === 'fulfilled' && Array.isArray(templatesRes.value?.templates)
@@ -8415,7 +8467,7 @@ window.__ModuleLoader__.load({
               : (liveBots.find(b => b.role === 'chief_meta')?.id ?? liveBots[0]?.id ?? null);
 
             let nextPinned = prev.pinnedMessageIdByBot ?? {};
-            if (botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots)) {
+            if (receivedBots && prev.bots === initialBots) {
               const liveBotIds = new Set(liveBots.map(b => b.id));
               let pruned = false;
               const filtered = {};
@@ -8432,7 +8484,7 @@ window.__ModuleLoader__.load({
             return {
               ...prev,
               loading: false,
-              loaded: true,
+              loaded: prev.loaded || receivedBots,
               bots,
               templates,
               approvals,
@@ -8474,8 +8526,10 @@ window.__ModuleLoader__.load({
               }
             }
           }).catch(() => {});
+          return receivedBots;
         } catch {
-          if (!this.disposed) this.setState(prev => ({ ...prev, loading: false, loaded: true }));
+          if (!this.disposed && gen === this.generation) this.setState({ loading: false });
+          return false;
         }
       }
 
@@ -9475,6 +9529,7 @@ window.__ModuleLoader__.load({
           body: { action: 'complete', ...payload },
         });
         const bot = data?.bot ?? data?.manifest ?? null;
+        if (!bot?.id) throw new Error('Missing onboarding confirmation');
         const welcomeMsg = data?.welcomeMessage ?? null;
         this.setState((prev) => {
           const bots = bot?.id ? sortBotsPrimeFirst(upsertById(prev.bots, bot)) : prev.bots;
@@ -10419,14 +10474,15 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'dots-switch-knob' }));
     }
 
-    function Segmented({ value, options, onChange, label }) {
-      return h('div', { className: 'dots-seg', role: 'tablist', 'aria-label': label },
+    function Segmented({ value, options, onChange, label, radio = false }) {
+      return h('div', { className: 'dots-seg', role: radio ? 'radiogroup' : 'tablist', 'aria-label': label,
+        onKeyDown: radio ? e => dotsMoveBetweenButtons(e, 'button', true) : undefined },
         ...options.map(opt => h('button', {
           key: opt.value,
           title: opt.title,
           type: 'button',
-          role: 'tab',
-          'aria-selected': value === opt.value,
+          ...(radio ? { role: 'radio', 'aria-checked': value === opt.value, tabIndex: value === opt.value ? 0 : -1 }
+            : { role: 'tab', 'aria-selected': value === opt.value }),
           className: 'dots-seg-btn',
           'data-active': value === opt.value ? 'true' : 'false',
           onClick: () => onChange?.(opt.value),
@@ -10956,14 +11012,16 @@ window.__ModuleLoader__.load({
       pearl_sand: 'linear-gradient(135deg, rgb(251, 191, 36), rgb(234, 88, 12))',
     });
 
-    function AmbientThemePicker({ value, onChange, t }) {
+    function AmbientThemePicker({ value, onChange, t, roving = false }) {
       const current = AMBIENT_THEMES.includes(value) ? value : 'dsh_native';
-      return h('div', { className: 'dots-theme-grid', role: 'radiogroup', 'aria-label': t('settings.ambientTheme') },
+      return h('div', { className: 'dots-theme-grid', role: 'radiogroup', 'aria-label': t('settings.ambientTheme'),
+        onKeyDown: roving ? e => dotsMoveBetweenButtons(e, 'button', true) : undefined },
         ...AMBIENT_THEMES.map(themeId => h('button', {
           key: themeId,
           type: 'button',
           role: 'radio',
           'aria-checked': current === themeId,
+          tabIndex: roving ? (current === themeId ? 0 : -1) : undefined,
           className: `dots-theme-pill${current === themeId ? ' is-selected' : ''}`,
           onClick: () => onChange?.(themeId),
         },
@@ -11180,12 +11238,19 @@ window.__ModuleLoader__.load({
       const [paletteId, setPaletteId] = useState('sapphire');
       const [seed, setSeed] = useState(() => `dot-${Date.now().toString(36)}`);
       const [name, setName] = useState('');
-      const [brevity, setBrevity] = useState(snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(snap.settings?.responseTone || snap.settings?.defaultTone || 'warm');
-      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale');
-      const [selectedRhythms, setSelectedRhythms] = useState(['morning']);
+      // Follow changes made in preferences until the owner picks an override here.
+      const [lengthChoice, setBrevity] = useState(null);
+      const [toneChoice, setTone] = useState(null);
+      const [themeChoice, setAmbientTheme] = useState(null);
+      const brevity = lengthChoice || snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise';
+      const tone = toneChoice || snap.settings?.responseTone || snap.settings?.defaultTone || 'warm';
+      const ambientTheme = themeChoice || snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale';
+      const [selectedRhythms, setSelectedRhythms] = useState([]);
       const [firstMemory, setFirstMemory] = useState('');
-      const [busy, setBusy] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [issue, setIssue] = useState('');
+      const alertRef = useRef(null);
+      useEffect(() => { if (issue && !busy) alertRef.current?.focus(); }, [issue, busy]);
 
       const toggleRhythm = (id) => {
         setSelectedRhythms(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
@@ -11204,16 +11269,28 @@ window.__ModuleLoader__.load({
         store.setPreviewAppearance({ uiTheme: nextTheme });
       };
 
+      const checking = issue === 'unconfirmed';
+      const disabled = Boolean(busy) || (!checking && !name.trim());
+      const verifyCreation = async () => {
+        setBusy('loading');
+        setIssue(await store.loadAll() ? 'saveFailed' : 'unconfirmed');
+      };
+      const rhythms = [
+        { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
+        { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
+        { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
+      ];
+      const schedule = rhythms.filter(r => selectedRhythms.includes(r.id));
+      const zone = snap.settings?.defaultTimezone || 'UTC';
       const handleAwaken = async () => {
         const cleanName = name.trim();
-        if (!cleanName || busy) return;
-        setBusy(true);
+        if (disabled) return;
+        setIssue('');
         try {
-          const rhythmDefs = {
-            morning: { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
-            study: { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
-            digest: { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
-          };
+          // A lost response can mean the first POST already created the
+          // assistant. Check the list before offering another submission.
+          if (checking) return await verifyCreation();
+          setBusy('creating');
           await store.completeOnboarding({
             name: cleanName,
             avatarStyle: species,
@@ -11222,55 +11299,70 @@ window.__ModuleLoader__.load({
             brevity,
             tone,
             ambientTheme,
-            rhythms: selectedRhythms.map(id => rhythmDefs[id]).filter(Boolean),
+            rhythms: schedule,
             firstMemory: firstMemory.trim(),
             language: detectLocaleLang(t),
           });
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          if (err?.status === 400) setIssue('checkInputs');
+          else if (err?.status === 401 || err?.status === 403) setIssue('checkAccess');
+          else await verifyCreation();
         } finally {
-          setBusy(false);
+          setBusy('');
         }
       };
 
       const ctaLabel = busy
-        ? t('onboard.creating')
+        ? t('onboard.' + busy)
+        : checking ? t('onboard.checkAgain')
         : name.trim() ? tpl(t('onboard.awakenBtn'), { name: name.trim() }) : t('onboard.createAssistant');
 
-      return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
+      const summary = (label, value) => h('summary', null,
+        h(SmallIcon, { kind: 'chevron-right', size: 14 }), h('span', null, label), h('span', { className: 'dots-hint' }, value));
+      const brevityOptions = [
+        { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
+        { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
+        { id: 'detailed', title: t('onboard.brevityDetailed'), desc: t('onboard.brevityDetailedDesc') },
+      ];
+      const scheduleSummary = schedule.length ? schedule.map(r => r.label).join(', ') + ' · ' + zone : t('onboard.noSchedule');
+      return h('div', { className: 'dots-onboard', hidden: snap.activeView === 'settings',
+        'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
         h('div', { className: 'dots-onboard-inner' },
           // Live Preview Hero
           h('div', { className: 'dots-onboard-hero' },
-            h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 92 }),
+            h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 72 }),
             h('h1', { className: 'dots-onboard-title' }, t('onboard.title')),
             h('p', { className: 'dots-onboard-sub' }, t('onboard.subtitle')),
-            h(DotsLanguagePicker, { store, t })),
+            h(DotsLanguagePicker, { store, t, radio: true })),
 
-          // Card 1: Identity
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepIdentity')),
+          h('fieldset', { className: 'dots-onboard-card', disabled: Boolean(busy), 'aria-label': t('onboard.title') },
             h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.nameLabel')),
+              h('label', { className: 'dots-label', htmlFor: 'dots-first-name' }, t('onboard.nameLabel')),
               h('input', {
-                type: 'text',
+                id: 'dots-first-name', type: 'text', maxLength: 120, required: true,
                 className: 'dots-input',
                 style: { fontSize: 15, padding: '9px 12px' },
                 placeholder: t('onboard.namePlaceholder'),
                 'aria-label': t('onboard.nameLabel'),
                 value: name,
                 onChange: e => setName(e.target.value),
-                onKeyDown: e => { if (e.key === 'Enter' && name.trim()) void handleAwaken(); },
+                onKeyDown: e => {
+                  if (e.key !== 'Enter' || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229 || e.repeat) return;
+                  e.preventDefault();
+                  void handleAwaken();
+                },
               }),
               h('div', { className: 'dots-suggestion-row', style: { marginTop: 4 } },
                 h('span', { className: 'dots-hint' }, `${t('onboard.inspirationLabel')}:`),
                 ...t('onboard.names').split(', ').map(chip => h('button', {
                   key: chip,
                   type: 'button',
+                  'aria-pressed': name === chip,
                   className: `dots-suggestion-chip${name === chip ? ' is-selected' : ''}`,
                   onClick: () => setName(chip),
                 }, chip)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.speciesLabel')),
+            h('details', null,
+              summary(t('onboard.stepIdentity'), t(`mascot.${species}`)),
               h(MarineSpeciesPicker, {
                 styleValue: species,
                 paletteValue: paletteId,
@@ -11280,77 +11372,73 @@ window.__ModuleLoader__.load({
                 onShuffle: shuffleIdentity,
                 t,
                 iconSize: 40,
-              }))),
-
-          // Card 2: Communication Style & Atmosphere
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepStyle')),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
-              h('div', { className: 'dots-choice-grid', role: 'radiogroup', 'aria-label': t('onboard.brevityLabel') },
-                ...[
-                  { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
-                  { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
-                  { id: 'detailed', title: t('onboard.brevityDetailed'), desc: t('onboard.brevityDetailedDesc') },
-                ].map(opt => h('button', {
-                  key: opt.id,
-                  type: 'button',
-                  role: 'radio',
-                  'aria-checked': brevity === opt.id,
-                  className: `dots-choice-card${brevity === opt.id ? ' is-selected' : ''}`,
-                  onClick: () => setBrevity(opt.id),
-                },
-                  h('strong', { style: { fontSize: 13 } }, opt.title),
-                  h('span', { className: 'dots-hint' }, opt.desc))))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
-              h(Segmented, {
-                value: tone, label: t('onboard.toneLabel'),
-                options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
-                onChange: setTone,
               })),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.themeLabel')),
-              h(AmbientThemePicker, { value: ambientTheme, onChange: handleThemePick, t }))),
 
-          // Card 3: Starter Rhythms & First Memory
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepRhythms')),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.rhythmsLabel')),
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-                ...[
-                  { id: 'morning', label: t('onboard.rhythmMorning') },
-                  { id: 'study', label: t('onboard.rhythmStudy') },
-                  { id: 'digest', label: t('onboard.rhythmDigest') },
-                ].map(r => h('button', {
-                  key: r.id,
-                  type: 'button',
-                  className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
-                  'aria-pressed': selectedRhythms.includes(r.id),
-                  onClick: () => toggleRhythm(r.id),
-                },
-                  h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
-                  h('span', null, r.label))))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.memoryPromptLabel')),
-              h('textarea', {
-                className: 'dots-textarea',
-                style: { minHeight: 72, fontFamily: 'inherit' },
-                placeholder: t('onboard.memoryPromptPlaceholder'),
-                'aria-label': t('onboard.memoryPromptLabel'),
-                value: firstMemory,
-                onChange: e => setFirstMemory(e.target.value),
-              }))),
+            h('details', null,
+              summary(t('onboard.stepStyle'), brevityOptions.find(o => o.id === brevity)?.title),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
+                h('div', { className: 'dots-choice-grid', role: 'radiogroup', 'aria-label': t('onboard.brevityLabel'),
+                  onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
+                  ...brevityOptions.map(opt => h('button', {
+                    key: opt.id,
+                    type: 'button',
+                    role: 'radio',
+                    'aria-checked': brevity === opt.id,
+                    tabIndex: brevity === opt.id ? 0 : -1,
+                    className: `dots-choice-card${brevity === opt.id ? ' is-selected' : ''}`,
+                    onClick: () => setBrevity(opt.id),
+                  },
+                    h('strong', { style: { fontSize: 13 } }, opt.title),
+                    h('span', { className: 'dots-hint' }, opt.desc))))),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
+                h(Segmented, {
+                  value: tone, label: t('onboard.toneLabel'), radio: true,
+                  options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
+                  onChange: setTone,
+                })),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.themeLabel')),
+                h(AmbientThemePicker, { value: ambientTheme, onChange: handleThemePick, t, roving: true }))),
+
+            h('details', null,
+              summary(t('onboard.stepRhythms'), scheduleSummary + (firstMemory.trim() ? ' · ' + t('onboard.note') : '')),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.rhythmsLabel'), ' · ', zone),
+                h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+                  ...rhythms.map(r => h('button', {
+                    key: r.id,
+                    type: 'button',
+                    className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
+                    'aria-pressed': selectedRhythms.includes(r.id),
+                    onClick: () => toggleRhythm(r.id),
+                  },
+                    h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
+                    h('span', null, r.label)))),
+                selectedRhythms.includes('study') && h('span', { className: 'dots-hint' }, t('onboard.studyHint'))),
+              h('div', { className: 'dots-field' },
+                h('label', { className: 'dots-label', htmlFor: 'dots-first-note' }, t('onboard.memoryPromptLabel')),
+                h('textarea', {
+                  className: 'dots-textarea', id: 'dots-first-note', 'aria-describedby': 'dots-first-note-help',
+                  style: { minHeight: 72, fontFamily: 'inherit' },
+                  placeholder: t('onboard.memoryPromptPlaceholder'),
+                  'aria-label': t('onboard.memoryPromptLabel'),
+                  value: firstMemory,
+                  onChange: e => setFirstMemory(e.target.value),
+                }),
+                h('span', { id: 'dots-first-note-help', className: 'dots-hint' }, t('onboard.noteHint'))))),
 
           // Primary CTA
+          issue && h('div', { className: 'dots-banner dots-banner-error', role: 'alert',
+            tabIndex: -1, ref: alertRef }, t('onboard.' + issue)),
           h('div', { style: { display: 'flex', justifyContent: 'center', paddingTop: 4 } },
             h('button', {
               type: 'button',
               className: 'dots-btn dots-btn-primary dots-onboard-cta',
-              disabled: busy || !name.trim(),
+              disabled,
               onClick: () => void handleAwaken(),
-            }, h(SmallIcon, { kind: 'sparkles', size: 16 }), ctaLabel))));
+            }, h(SmallIcon, { kind: 'sparkles', size: 16 }), h('span', null, ctaLabel)))));
     }
 
     async function requestFactoryPlan(store, message) {
@@ -21835,7 +21923,11 @@ function DotsPerformanceSettings({ store, t }) {
       _releaseSpeechQueue() {
         clearTimeout(this._voiceWaitTimer);
         this._voiceWaitTimer = null;
-        for (const chunk of this._waitingForVoices.splice(0)) this.enqueueChunk(chunk, true);
+        const generation = this._playbackGen;
+        for (const chunk of this._waitingForVoices.splice(0)) {
+          if (generation !== this._playbackGen) break;
+          this.enqueueChunk(chunk, true);
+        }
       }
 
       _selectWebSpeechVoice(voices, targetLang, requestedVoice, localOnly, voiceExplicit) {
@@ -21950,7 +22042,7 @@ function DotsPerformanceSettings({ store, t }) {
         return !Number.isSafeInteger(chunk.playbackSeq) || chunk.playbackSeq > this._lastPacket;
       }
 
-      _failPlayback(turnId) {
+      _failPlayback(turnId, { browserVoice = false } = {}) {
         if (this._stalledTurn === turnId && turnId) return;
         this._stalledTurn = turnId;
         this._reportOutput(this._output?.playbackSeq, true);
@@ -21958,7 +22050,9 @@ function DotsPerformanceSettings({ store, t }) {
         // A suspended graph cannot execute a fade. Never leave buffered
         // speech queued for the next resume or the next device.
         this._flushPendingFadeStop();
-        try { this.onPlaybackIssue({ turnId, voiceEpoch:this._voiceEpoch, playbackSeq:this._lastPacket }); } catch {}
+        const voiceEpoch = this._voiceEpoch;
+        if (browserVoice) this.onVoiceResult({ turnId, voiceEpoch, ok:false });
+        try { this.onPlaybackIssue({ turnId, voiceEpoch, playbackSeq:this._lastPacket }, { browserVoice }); } catch {}
       }
 
       _watchGraph(ctx) {
@@ -22047,8 +22141,7 @@ function DotsPerformanceSettings({ store, t }) {
             const target = this._speechLang || lang || (/[А-Яа-яЁё]/u.test(spokenStr) ? 'ru-RU' : 'en-US');
             const selectedVoice = this._selectWebSpeechVoice(voices, target, voice, chunk.localOnly, chunk.voiceExplicit);
             if (!selectedVoice && (canList || chunk.localOnly || this._speechVoice)) {
-              this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok:false});
-              return;
+              return this._failPlayback(turnId, { browserVoice:true });
             }
             this._speechLang = selectedVoice?.lang || target;
             this._flushPendingFadeStop();
@@ -22087,23 +22180,23 @@ function DotsPerformanceSettings({ store, t }) {
             };
             const settle = ok => {
               if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
+              // Keep the failed utterance registered through cancellation.
+              // Even a single timed-out utterance can still start on the OS.
+              if (!ok) return this._failPlayback(turnId, { browserVoice:true });
               this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok, voice:selectedVoice?.name || null,
                 mapped: Boolean(selectedVoice && chunk.voiceExplicit !== false && voice && !['default','system-default',selectedVoice.name,selectedVoice.voiceURI].includes(voice))});
               finishUtterance();
             };
             // Some browser engines omit both callbacks after a device fault.
             // Stop the whole pending queue if a clause times out, never swap.
-            this._utteranceTimers.set(utt, setTimeout(() => {
-              if (gen !== this._playbackGen || !this._pendingUtterances.has(utt)) return;
-              settle(false);
-              this.stopImmediate();
-            }, 5000 + 1000 * (startAt - now + 2.5 * estDuration / (utt.rate || 1))));
+            this._utteranceTimers.set(utt, setTimeout(() => settle(false),
+              5000 + 1000 * (startAt - now + 2.5 * estDuration / (utt.rate || 1))));
             utt.onend = () => settle(true);
             utt.onerror = () => settle(false);
             this._setSpeaking(true, null, {});
             try { this.env.speechSynthesis.speak(utt); } catch { settle(false); }
           } else {
-            this.onVoiceResult({turnId, voiceEpoch:chunk.voiceEpoch, ok:false});
+            this._failPlayback(turnId, { browserVoice:true });
           }
           return;
         }
@@ -22204,7 +22297,7 @@ function DotsPerformanceSettings({ store, t }) {
         for (const utt of this._pendingUtterances) {
           try { utt.onstart = null; utt.onend = null; utt.onerror = null; } catch {}
         }
-        const wasUsingSpeech = this.isSpeaking || this._pendingUtterances.size > 0;
+        const wasUsingSpeech = this._pendingUtterances.size > 0;
         this._pendingUtterances.clear();
         for (const timer of this._utteranceTimers.values()) clearTimeout(timer);
         this._utteranceTimers.clear();
@@ -22340,7 +22433,9 @@ function DotsPerformanceSettings({ store, t }) {
         this._scan = 0;
         this._deviceChange = () => void this.refreshDevices(true);
         this._ended = () => {
-          this._releaseInput();
+          // A system route can end the old track just before devicechange.
+          // Keep the 16 kHz utterance while looking for its replacement.
+          this._releaseInput({ switching: !this.deviceId });
           this._notify('missing');
           void this.refreshDevices(!this.deviceId);
         };
@@ -22349,9 +22444,14 @@ function DotsPerformanceSettings({ store, t }) {
           if (this.track.muted) {
             this._clearAudio();
             this._notify('interrupted');
+          } else if (this._graphPaused()) {
+            // External audio interruptions can stop graph callbacks while
+            // leaving the microphone track live and unmuted.
+            this.onMicLevel(0);
+            this._notify('interrupted');
           } else if (this.active && !this.processor && !this.muted && !this.onHold) {
             this._syncInput();
-          } else {
+          } else if (this.active) {
             this._notify('ready');
           }
         };
@@ -22451,7 +22551,10 @@ function DotsPerformanceSettings({ store, t }) {
         this._deviceChangePending ||= changed;
         const scan = ++this._scan;
         const devices = await listCallMicrophones(this.env.navigator?.mediaDevices);
-        if (scan !== this._scan || this._disposed || !devices) return;
+        if (scan !== this._scan || this._disposed) return;
+        // Only the newest scan can conclude there's no route to resume.
+        if (this.status === 'missing' && !devices?.inputs.length && this.segmenter.inUtterance) this._clearAudio();
+        if (!devices) return;
         changed = this._deviceChangePending;
         this._deviceChangePending = false;
         const { inputs, systemDefault } = devices;
@@ -22479,7 +22582,7 @@ function DotsPerformanceSettings({ store, t }) {
           return;
         }
         if (changed && this.status === 'missing' && (this.deviceId ? found : inputs.length > 0)) {
-          void this.start().catch(() => {});
+          void this.start({ restart: true }).catch(() => {});
           return;
         }
         this._notify();
@@ -22491,10 +22594,25 @@ function DotsPerformanceSettings({ store, t }) {
         return this.start({ restart: true });
       }
 
+      _graphPaused() {
+        return this.context?.state === 'suspended' || this.context?.state === 'interrupted';
+      }
+
+      async retryInput() {
+        if (!this.track || !this._graphPaused()) return this.start({ restart:true });
+        // Resume directly on the user gesture, without a new permission
+        // request or replacing the track shared by the current utterance.
+        const token = this._startToken;
+        try { await this.context.resume(); } catch {}
+        if (token !== this._startToken || this._disposed) return false;
+        this._trackState();
+        return this.active && this.status === 'ready';
+      }
+
       async start({ restart = false } = {}) {
         if (this._disposed) return false;
         if (this.active && !restart) return true;
-        this._releaseInput();
+        this._releaseInput({ switching: restart });
         const token = this._startToken;
         const current = () => !this._disposed && token === this._startToken;
         const media = this.env.navigator?.mediaDevices;
@@ -22540,6 +22658,7 @@ function DotsPerformanceSettings({ store, t }) {
             const shared = this.playbackEngine?.ensureContext?.();
             this.context = shared || new AudioCtx();
             this._ownsContext = !shared;
+            this.context.addEventListener?.('statechange', this._trackState);
           }
           const ctx = this.context;
           this.rate = ctx.sampleRate || 16000;
@@ -22551,7 +22670,7 @@ function DotsPerformanceSettings({ store, t }) {
           this._workletReady ??= this._loadWorklet(ctx);
           this._useWorklet = await this._workletReady;
           if (!current()) return false;
-          if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          if (this._graphPaused()) {
             this._notify('interrupted');
             await ctx.resume();
           }
@@ -22612,7 +22731,7 @@ function DotsPerformanceSettings({ store, t }) {
         node.connect(this.sink);
       }
 
-      _clearAudio() {
+      _clearAudio({ switching = false } = {}) {
         const node = this.processor;
         this.processor = null;
         if (node?.port) {
@@ -22624,11 +22743,16 @@ function DotsPerformanceSettings({ store, t }) {
         }
         try { this.source?.disconnect(); } catch {}
         try { node?.disconnect(); } catch {}
-        this.segmenter.reset();
-        this._setFloor(false);
+        // A live input switch replaces the device graph and its calibration.
+        // Already captured speech, turn ID and partial sequence belong to
+        // the conversation. Mute, hold, errors and disposal still discard it.
+        if (!switching || !this.segmenter.inUtterance || this.muted || this.onHold) {
+          this.segmenter.reset();
+          this._setFloor(false);
+          this.remainder = new Float32Array(0);
+        }
         this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
         this.bargeInActive = false;
-        this.remainder = new Float32Array(0);
         this._resampleWeight = 0;
         this._resampleSum = 0;
         this.onMicLevel(0);
@@ -22656,7 +22780,7 @@ function DotsPerformanceSettings({ store, t }) {
         this._notify();
       }
 
-      _releaseInput() {
+      _releaseInput({ switching = false } = {}) {
         this._startToken++;
         this._reopenDefault = false;
         this.active = false;
@@ -22666,7 +22790,7 @@ function DotsPerformanceSettings({ store, t }) {
         for (const track of this.stream?.getTracks?.() ?? []) {
           try { track.stop(); } catch {}
         }
-        this._clearAudio();
+        this._clearAudio({ switching });
         try { this.sink?.disconnect(); } catch {}
         this.source = this.sink = this.track = this.stream = null;
       }
@@ -22696,7 +22820,7 @@ function DotsPerformanceSettings({ store, t }) {
       }
 
       ingestSamples(rawSamples) {
-        if (!this.active || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
+        if (!this.active || this._graphPaused() || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
         if (this.muted || this.onHold) {
           this.onMicLevel(0);
           return;
@@ -22766,6 +22890,7 @@ function DotsPerformanceSettings({ store, t }) {
         this._releaseInput();
         this.inputs = [];
         const ctx = this.context;
+        ctx?.removeEventListener?.('statechange', this._trackState);
         this.context = null;
         if (this._ownsContext && ctx && ctx.state !== 'closed') {
           await ctx.close?.().catch(() => {});
@@ -22979,10 +23104,12 @@ function DotsPerformanceSettings({ store, t }) {
       try {
         const inputs = new Map();
         let systemDefault = '';
-        for (const { kind, deviceId, label } of await media.enumerateDevices()) {
+        for (const { kind, deviceId, groupId, label } of await media.enumerateDevices()) {
           if (kind !== 'audioinput' || !deviceId) continue;
           if (deviceId === 'default') {
-            systemDefault = label || '';
+            // Two physical headsets may expose the same name on the default
+            // alias. Compare its group locally, never persist or display it.
+            systemDefault = groupId ? JSON.stringify([groupId, label || '']) : label || '';
             continue;
           }
           inputs.set(deviceId, { id: deviceId, label: label || '' });
@@ -23005,8 +23132,10 @@ function DotsPerformanceSettings({ store, t }) {
         h('option', { value: '' }, !selected && activeLabel ? system + ' · ' + activeLabel : system),
         missing ? h('option', { value: selected, disabled: true },
           activeLabel || dotsText(t, 'Saved microphone', 'Сохранённый микрофон')) : null,
-        ...inputs.map(({ id, label }, index) => h('option', { key: id, value: id },
-          label || title + ' ' + (index + 1))));
+        ...inputs.map(({ id, label }, index) => {
+          const unique = label && !inputs.some(other => other.id !== id && other.label === label);
+          return h('option', { key: id, value: id }, unique ? label : (label || title) + ' ' + (index + 1));
+        }));
     }
 
     function CallMicrophonePreference({ t }) {
@@ -23432,6 +23561,12 @@ function DotsPerformanceSettings({ store, t }) {
       const lastPlayedTurnIdRef = useRef(null);
       const partialInFlightRef = useRef(false);
       const abortedTurnIdsRef = useRef(new Set());
+      const dropTurn = id => {
+        if (!id) return;
+        const stale = abortedTurnIdsRef.current;
+        stale.add(id);
+        if (stale.size > 64) stale.delete(stale.values().next().value);
+      };
       const windowSpeech = useRef(null);
       const liveWindow = typeof useDiveLiveWindow === 'function' ? useDiveLiveWindow({
         store, call,
@@ -23439,7 +23574,7 @@ function DotsPerformanceSettings({ store, t }) {
           const id = windowSpeech.current;
           if (!id) return;
           windowSpeech.current = null;
-          abortedTurnIdsRef.current.add(id);
+          dropTurn(id);
           if (lastPlayedTurnIdRef.current === id) {
             playbackRef.current?.stopImmediate();
             lastPlayedTurnIdRef.current = null;
@@ -23492,9 +23627,13 @@ function DotsPerformanceSettings({ store, t }) {
         abortedTurnIdsRef.current.clear();
         let playbackSeq, recognizing;
         const playback = new CallPlaybackEngine({
-          onPlaybackIssue: receipt => {
+          onPlaybackIssue: (receipt, { browserVoice } = {}) => {
             if (!isCurrent()) return;
-            setSoundIssue(true);
+            // Web Speech has a separate local-voice retry control.
+            if (!browserVoice) setSoundIssue(true);
+            if (store.state.call.state === 'speaking') {
+              store.applyFrame({ type:'call.state', payload:{ callId:call.callId, state:'listening' } });
+            }
             void store.sendCallControl('playback_ended', { ...receipt, failed:true });
           },
           onVoiceOutput: receipt => {
@@ -23548,10 +23687,7 @@ function DotsPerformanceSettings({ store, t }) {
           const pos = playback.stopImmediate();
           const turnId = incomingId || pos.turnId || lastPlayedTurnIdRef.current;
           if (!turnId || abortedTurnIdsRef.current.has(turnId)) return;
-          abortedTurnIdsRef.current.add(turnId);
-          if (abortedTurnIdsRef.current.size > 64) {
-            abortedTurnIdsRef.current.delete(abortedTurnIdsRef.current.values().next().value);
-          }
+          dropTurn(turnId);
           void store.sendCallControl('barge_in', {
             turnId,
             spokenCharOffset: pos.turnId === turnId ? pos.spokenCharOffset : 0,
@@ -23636,13 +23772,17 @@ function DotsPerformanceSettings({ store, t }) {
         pipeline.segmenter.manualEndpoint = Boolean(call.onHold);
         pipelineRef.current = pipeline;
 
-        const offTts = store.onTtsChunk((chunk) => {
+        const offTts = store.onTtsChunk((chunk, markPlaying) => {
           if (!isCurrent()) return;
           if (chunk?.visual && !liveWindow?.acceptsSpeech()) return;
           if (playback.acceptsPacket?.(chunk) === false) return;
           // Drop stale in-flight TTS chunks belonging to a turn already interrupted via barge-in!
           if (chunk?.turnId && abortedTurnIdsRef.current.has(chunk.turnId)) return;
-          if (store.state.call.onHold && !store.state.call.pttActive) return;
+          // Space enables only the input. The server stops synthesis on hold.
+          if (store.state.call.onHold) {
+            dropTurn(chunk?.turnId);
+            return;
+          }
           if ((chunk?.voiceEpoch ?? 0) < (store.state.call.resumeVoiceEpoch ?? 0)) return;
           if (recognizing === chunk?.turnId || (recognizing && store.state.call.transcript?.some(
             row => row.turnId === recognizing && row.role === 'user' && !row.isPartial,
@@ -23651,6 +23791,7 @@ function DotsPerformanceSettings({ store, t }) {
             interrupt(chunk?.turnId);
             return;
           }
+          markPlaying?.();
           if (!store.state.call.voiceLocked && chunk?.engineId !== 'browser-webspeech') {
             store.setState(prev => ({ ...prev, call: { ...prev.call, voiceLocked: true } }));
           }
@@ -23697,6 +23838,7 @@ function DotsPerformanceSettings({ store, t }) {
         pipelineRef.current?.setMuted(call.muted);
         const holdEffective = Boolean(call.onHold && !call.pttActive);
         if (holdEffective) {
+          dropTurn(lastPlayedTurnIdRef.current);
           playbackRef.current?.stopImmediate();
         }
         pipelineRef.current?.setHold(holdEffective);
@@ -23740,7 +23882,7 @@ function DotsPerformanceSettings({ store, t }) {
 
       const { theme } = applyDotsAppearanceStyle({ ...snap.settings, ...(snap.previewAppearance ?? {}) });
       const inputOff = ['missing', 'denied', 'unavailable', 'interrupted'].includes(mic.status);
-      const stateLabel = hasFloor && !call.muted ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
+      const stateLabel = hasFloor && !call.muted && !inputOff ? dotsText(t, 'Listening to you', 'Слушаю вас') : inputOff && call.state === 'listening'
         ? dotsText(t, 'Text only', 'Только текст')
         : t(`call.state.${call.muted ? 'muted' : call.onHold && !call.pttActive ? 'hold' : call.state || 'listening'}`);
       const timerStr = formatDurationSec(elapsedSec);
@@ -23781,6 +23923,7 @@ function DotsPerformanceSettings({ store, t }) {
         const parked = toChat || failed;
         store.setState(prev => ({ ...prev, call: { ...prev.call, voiceInChat: parked,
           minimized: parked, changingChannel: false, handoffFailed: failed && toChat,
+          state: prev.call.state === 'speaking' ? 'listening' : prev.call.state,
           resumeVoiceEpoch: res?.voiceEpoch ?? prev.call.resumeVoiceEpoch } }));
         if (failed) store.showToast(dotsText(t,
           'Could not switch. The microphone stays off. Try again.',
@@ -23797,9 +23940,7 @@ function DotsPerformanceSettings({ store, t }) {
           // A provider can terminate after audio has already reached the client.
           // Cancel only that turn, without reporting a user interruption.
           if (lastPlayedTurnIdRef.current === result.turnId) playbackRef.current?.stopImmediate();
-          const stale = abortedTurnIdsRef.current;
-          stale.add(result.turnId);
-          if (stale.size > 64) stale.delete(stale.values().next().value);
+          dropTurn(result.turnId);
           return;
         }
         if (result?.uiRequest === 'chat_handoff') void changeChannel(true);
@@ -23877,9 +24018,13 @@ function DotsPerformanceSettings({ store, t }) {
         setVoiceMenuOpen(false);
       };
 
+      const interruptReply = () => {
+        const player = playbackRef.current;
+        if (player?.isSpeaking || player?._waitingForVoices?.length) interruptRef.current?.();
+      };
       const sendTyped = async () => {
         if (!fallbackText.trim() || !call.callId || call.onHold) return;
-        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
+        interruptReply();
         const msg = fallbackText;
         setFallbackText('');
         const result = await store.sendCallText(msg);
@@ -23893,7 +24038,7 @@ function DotsPerformanceSettings({ store, t }) {
         const failed = dotsText(t, 'Could not use that excerpt. Try again.', 'Не удалось использовать фрагмент. Попробуйте ещё раз.');
         const live = store.state.call;
         if (liveWindow?.busy() || !shareId || !live.active || live.callId !== shareCallId || live.voiceInChat || live.onHold) throw new Error(failed);
-        if (playbackRef.current?.isSpeaking) interruptRef.current?.();
+        interruptReply();
         const res = await store.sendCallControl('share_context', { text, shareId });
         if (!res?.ok || store.state.call.callId !== shareCallId) throw new Error(failed);
         setSharing(false);
@@ -24041,7 +24186,7 @@ function DotsPerformanceSettings({ store, t }) {
           h(CallMicrophoneControl, {
             t, mic,
             onSelect: id => void pipelineRef.current?.selectMicrophone(id).catch(() => {}),
-            onRetry: () => void pipelineRef.current?.start({ restart: true }).catch(() => {}),
+            onRetry: () => void pipelineRef.current?.retryInput().catch(() => {}),
           }),
           call.onHold && !call.muted ? h('div', { className: 'dots-hint' }, t('call.pttHint')) : null),
 
@@ -24435,8 +24580,22 @@ function DotsPerformanceSettings({ store, t }) {
         ...(snap.rightPanelOpen && activeBot ? { '--dots-rpanel-w': `${snap.rightPanelWidth || 336}px` } : {}),
       };
 
+      const view = activeBot || snap.activeView === 'settings' ? snap.activeView : 'setup';
+      const lastView = useRef(null);
+      useEffect(() => {
+        const previous = lastView.current;
+        lastView.current = snap.loaded ? view : null;
+        if (!previous || previous === view || !snap.loaded) return;
+        if (previous === 'setup') {
+          const target = view === 'settings' ? '.dots-global-bar .dots-rpanel-back' : '.dots-center-identity';
+          rootRef.current?.querySelector(target)?.focus();
+        } else if (view === 'setup') {
+          rootRef.current?.querySelector('.dots-first-settings button')?.focus();
+        }
+      }, [snap.loaded, view]);
+
       // Loading screen before initial baseline/loadAll finishes
-      if (!snap.loaded && snap.loading && liveBots.length === 0) {
+      if (!snap.loaded && liveBots.length === 0) {
         return h('div', {
           ref: rootRef, className: 'dots-root dots-studio-v2',
           'data-dots-theme': theme, lang: detectLocaleLang(t),
@@ -24444,23 +24603,12 @@ function DotsPerformanceSettings({ store, t }) {
         },
           h('main', { className: 'dots-main', style: { alignItems: 'center', justifyContent: 'center', gap: 12 } },
             h(BotMascotAvatar, { seed: 'whale-loading', style: 'whale', size: 64 }),
-            h('div', { className: 'dots-hint' }, t('onboard.loading'))));
-      }
-
-      // Zero-Bot First-Meet Onboarding (no fake fallback Prime!)
-      if (liveBots.length === 0 && snap.activeView !== 'settings' && (snap.loaded || !snap.loading)) {
-        return h('div', {
-          ref: rootRef, className: 'dots-root dots-studio-v2',
-          'data-dots-theme': theme, lang: detectLocaleLang(t),
-          style: fontStyle,
-        },
-          h('main', { className: 'dots-main' },
-            h('div', { className: 'dots-first-settings' },
-              h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
-                onClick: () => store.openDotsSettings() },
-                h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
-            h(FirstMeetOnboarding, { store, snap, t })),
-          snap.newBotModalOpen ? h(NewBotModal, { store, snap, t }) : null);
+            snap.loading
+              ? h('div', { className: 'dots-hint', role: 'status' }, t('onboard.loading'))
+              : h(Fragment, null,
+                  h('p', { className: 'dots-onboard-sub', role: 'alert' }, t('onboard.loadFailed')),
+                  h('button', { type: 'button', className: 'dots-btn dots-btn-primary dots-start-retry',
+                    onClick: () => void store.loadAll() }, t('onboard.retry')))));
       }
 
       return h('div', {
@@ -24482,9 +24630,17 @@ function DotsPerformanceSettings({ store, t }) {
                 }, t('sidebar.resumeAll')))
             : null,
 
-          snap.activeView === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
-          snap.activeView === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
-          snap.activeView === 'settings' ? h(Fragment, null,
+          // Keep the draft in this component only while the owner visits
+          // preferences. Creating a bot or resetting unmounts the form.
+          view === 'setup' && h('div', { className: 'dots-first-settings' },
+            h('button', { type: 'button', className: 'dots-btn dots-btn-ghost dots-btn-sm',
+              onClick: () => store.openDotsSettings() },
+              h(SmallIcon, { kind: 'sliders' }), t('settings.title'))),
+          !activeBot && h(FirstMeetOnboarding, { key: store.generation, store, snap, t }),
+
+          view === 'bot' && activeBot ? h(BotChatCanvas, { bot: activeBot, store, snap, t }) : null,
+          view === 'today' ? h(DotsTodayView, { store, snap, t }) : null,
+          view === 'settings' ? h(Fragment, null,
             h(GlobalViewTopbar, {
               store, snap, t, title: t('settings.title'),
               actions: activeBot && h('button', {
@@ -24494,11 +24650,11 @@ function DotsPerformanceSettings({ store, t }) {
             }),
             h('div', { className: 'dots-main-scroll dots-preferences-scroll' },
               h(DotsSettingsPage, { store, t, view: 'studio' }))) : null,
-          snap.activeView === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
-          snap.activeView === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
-          snap.activeView === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
-          snap.activeView === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
-          snap.activeView === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
+          view === 'inbox' ? h(InboxFeedView, { store, snap, t }) : null,
+          view === 'approvals' ? h(ApprovalsView, { store, snap, t }) : null,
+          view === 'life_graph' ? h(LifeGraphView, { store, snap, t }) : null,
+          view === 'cloud' ? h(CloudSyncView, { store, snap, t }) : null,
+          view === 'audit' ? h(AuditCashGuardView, { store, snap, t }) : null),
 
         // Resizable, Collapsible Right Panel (Chats List <-> Bot Profile <-> Call Detail)
         activeBot && snap.rightPanelOpen && snap.compactStudio
