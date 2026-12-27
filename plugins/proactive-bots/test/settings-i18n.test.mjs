@@ -61,9 +61,9 @@ function renderFixture() {
   const settings = read('11-header-settings-mount.js').split('function DotsToast')[0];
   const ui = runInNewContext(parts.map(read).join('\n') + '\n' + settings
     + '\n({ DotsSettingsPage, MarineSpeciesPicker, FirstMeetOnboarding, LifeGraphView, dotsValueLabel })', fixture);
-  const render = () => {
+  const render = (screen = () => ui.DotsSettingsPage({ store, view: 'page' })) => {
     cursor = 0;
-    const tree = ui.DotsSettingsPage({ store, view: 'page' });
+    const tree = screen();
     const nodes = [];
     function collect(node) {
       if (!node?.type) return;
@@ -152,8 +152,40 @@ test('onboarding respects current preferences and names in the chosen language',
     const text = JSON.stringify(tree);
     assert.equal(tree.props['data-dots-theme'], settings.uiTheme);
     assert.ok(text.includes(dict['onboard.names'].split(', ')[0]));
-    assert.ok(text.includes(dict['onboard.createAssistant']));
+    assert.ok(text.includes(dict === ru ? 'спланировать день' : 'plan your day'));
+    assert.ok(text.includes(dict === ru ? 'Создать и открыть чат' : 'Create and open chat'));
+    assert.ok(text.includes(dict['onboard.subtitle']));
     assert.ok(text.includes('"value":"calm"'));
+  }
+});
+
+test('only the selected first-run tasks use the chosen time zone', () => {
+  const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const other = device === 'UTC' ? 'Europe/Berlin' : 'UTC';
+  for (const [defaultTimezone, optIn] of [[other, false], [other, true], [device, false]]) {
+    const { render, store, ui, calls } = renderFixture();
+    store.state.settings.defaultTimezone = defaultTimezone;
+    store.completeOnboarding = payload => calls.push(structuredClone(payload));
+    const screen = () => render(() => ui.FirstMeetOnboarding({ store, snap: store.state, t: key => ru[key] }));
+    const zoneChoice = () => screen().nodes.find(n => n.props.type === 'checkbox');
+    const submit = () => screen().nodes.find(n => n.props.className?.includes('dots-onboard-cta'));
+    assert.equal(submit().props.disabled, true);
+    screen().button('Мира').props.onClick();
+    assert.equal(submit().props.disabled, false);
+    assert.equal(zoneChoice(), undefined);
+    for (const index of [0, 2]) screen().nodes.filter(n => n.props.className?.startsWith('dots-rhythm-chip'))[index].props.onClick();
+    if (device === defaultTimezone) assert.equal(zoneChoice(), undefined);
+    else {
+      assert.equal(zoneChoice().props.checked, false);
+      if (optIn) zoneChoice().props.onChange({ target: { checked: true } });
+    }
+    const zone = optIn ? device : defaultTimezone;
+    assert.ok(screen().nodes.find(n => n.props.id === 'dots-first-tasks').children.includes(zone));
+    submit().props.onClick();
+    assert.equal(calls.length, 1);
+    assert.equal(store.state.settings.defaultTimezone, defaultTimezone);
+    assert.equal(calls[0].defaultTimezone, undefined);
+    assert.deepEqual(calls[0].rhythms.map(r => [r.cronExpr, r.timezone]), [['0 9 * * *', zone], ['0 21 * * *', zone]]);
   }
 });
 

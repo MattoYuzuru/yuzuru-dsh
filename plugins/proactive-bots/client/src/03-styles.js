@@ -2530,6 +2530,17 @@
 .dots-onboard-card summary:hover { color: var(--dots-accent-text); }
 .dots-onboard .dots-language { justify-content: center; }
 .dots-onboard .dots-rhythm-chip { white-space: normal; }
+.dots-first-zone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dots-first-zone input { flex: none; margin: 0; width: 16px; height: 16px; accent-color: var(--dots-accent); }
 .dots-onboard .dots-suggestion-chip[aria-pressed=true] {
   color: var(--dsw-alias-label-primary); border-color: var(--dots-accent);
   box-shadow: inset 0 0 0 1px var(--dots-accent);
@@ -2537,6 +2548,8 @@
 @container dots-main (max-width: 560px) {
   .dots-onboard { padding: 12px 12px 24px; }
   .dots-onboard-inner { gap: 12px; }
+  .dots-onboard-hero { gap: 6px; }
+  .dots-onboard-sub { font-size: 13px; line-height: 1.4; }
   .dots-onboard-card { padding: 14px 12px 3px; }
   .dots-onboard-card .dots-species-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dots-onboard-card .dots-choice-grid { grid-template-columns: minmax(0, 1fr); }

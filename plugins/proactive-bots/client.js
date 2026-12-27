@@ -5499,6 +5499,17 @@ window.__ModuleLoader__.load({
 .dots-onboard-card summary:hover { color: var(--dots-accent-text); }
 .dots-onboard .dots-language { justify-content: center; }
 .dots-onboard .dots-rhythm-chip { white-space: normal; }
+.dots-first-zone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dots-first-zone input { flex: none; margin: 0; width: 16px; height: 16px; accent-color: var(--dots-accent); }
 .dots-onboard .dots-suggestion-chip[aria-pressed=true] {
   color: var(--dsw-alias-label-primary); border-color: var(--dots-accent);
   box-shadow: inset 0 0 0 1px var(--dots-accent);
@@ -5506,6 +5517,8 @@ window.__ModuleLoader__.load({
 @container dots-main (max-width: 560px) {
   .dots-onboard { padding: 12px 12px 24px; }
   .dots-onboard-inner { gap: 12px; }
+  .dots-onboard-hero { gap: 6px; }
+  .dots-onboard-sub { font-size: 13px; line-height: 1.4; }
   .dots-onboard-card { padding: 14px 12px 3px; }
   .dots-onboard-card .dots-species-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dots-onboard-card .dots-choice-grid { grid-template-columns: minmax(0, 1fr); }
@@ -11605,6 +11618,8 @@ window.__ModuleLoader__.load({
       const tone = toneChoice || snap.settings?.responseTone || snap.settings?.defaultTone || 'warm';
       const ambientTheme = themeChoice || snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale';
       const [selectedRhythms, setSelectedRhythms] = useState([]);
+      const [deviceZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const [useDeviceZone, setUseDeviceZone] = useState(false);
       const [firstMemory, setFirstMemory] = useState('');
       const [busy, setBusy] = useState('');
       const [issue, setIssue] = useState('');
@@ -11639,8 +11654,10 @@ window.__ModuleLoader__.load({
         { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
         { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
       ];
-      const schedule = rhythms.filter(r => selectedRhythms.includes(r.id));
-      const zone = snap.settings?.defaultTimezone || 'UTC';
+      const defaultZone = snap.settings?.defaultTimezone || 'UTC';
+      const zone = useDeviceZone && deviceZone ? deviceZone : defaultZone;
+      // Pin the displayed zone on these new triggers only, even if Dots settings change during creation.
+      const schedule = rhythms.filter(r => selectedRhythms.includes(r.id)).map(r => ({ ...r, timezone: zone }));
       const handleAwaken = async () => {
         const cleanName = name.trim();
         if (disabled) return;
@@ -11674,7 +11691,7 @@ window.__ModuleLoader__.load({
       const ctaLabel = busy
         ? t('onboard.' + busy)
         : checking ? t('onboard.checkAgain')
-        : name.trim() ? tpl(t('onboard.awakenBtn'), { name: name.trim() }) : t('onboard.createAssistant');
+        : dotsText(t, 'Create and open chat', 'Создать и открыть чат');
 
       const summary = (label, value) => h('summary', null,
         h(SmallIcon, { kind: 'chevron-right', size: 14 }), h('span', null, label), h('span', { className: 'dots-hint' }, value));
@@ -11691,7 +11708,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dots-onboard-hero' },
             h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 72 }),
             h('h1', { className: 'dots-onboard-title' }, t('onboard.title')),
-            h('p', { className: 'dots-onboard-sub' }, t('onboard.subtitle')),
+            h('p', { className: 'dots-onboard-sub' },
+              dotsText(t, 'I can help plan your day or draft an email.', 'Помогу спланировать день или написать письмо.'),
+              h('br'), t('onboard.subtitle')),
             h(DotsLanguagePicker, { store, t, radio: true })),
 
           h('fieldset', { className: 'dots-onboard-card', disabled: Boolean(busy), 'aria-label': t('onboard.title') },
@@ -11763,8 +11782,9 @@ window.__ModuleLoader__.load({
 
             h('details', null,
               summary(t('onboard.stepRhythms'), scheduleSummary + (firstMemory.trim() ? ' · ' + t('onboard.note') : '')),
-              h('div', { className: 'dots-field' },
-                h('span', { className: 'dots-label' }, t('onboard.rhythmsLabel'), ' · ', zone),
+              h('div', { className: 'dots-field', role: 'group', 'aria-labelledby': 'dots-first-tasks' },
+                h('span', { className: 'dots-label', id: 'dots-first-tasks', 'aria-live': 'polite' },
+                  t('onboard.rhythmsLabel'), ' · ', zone),
                 h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
                   ...rhythms.map(r => h('button', {
                     key: r.id,
@@ -11775,6 +11795,11 @@ window.__ModuleLoader__.load({
                   },
                     h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
                     h('span', null, r.label)))),
+                schedule.length > 0 && deviceZone && deviceZone !== defaultZone &&
+                  h('label', { className: 'dots-first-zone' },
+                    h('input', { type: 'checkbox', checked: useDeviceZone, onChange: e => setUseDeviceZone(e.target.checked) }),
+                    h('span', null, dotsText(t, 'Use this device’s time zone for these tasks only',
+                      'Взять часовой пояс устройства только для этих задач'), ' · ', deviceZone)),
                 selectedRhythms.includes('study') && h('span', { className: 'dots-hint' }, t('onboard.studyHint'))),
               h('div', { className: 'dots-field' },
                 h('label', { className: 'dots-label', htmlFor: 'dots-first-note' }, t('onboard.memoryPromptLabel')),
