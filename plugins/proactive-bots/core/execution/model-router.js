@@ -119,13 +119,18 @@ export function estimateTokensFromText(text) {
   return Math.max(1, Math.ceil(s.length / 4));
 }
 
-export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContextTokens = null) {
+export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContextTokens = null, cacheRead = 0) {
   if (!route?.provider) return 0;
+  const input = Math.max(0, Number(tokensIn) || 0);
+  // Only discount cache reads explicitly reported by a supported adapter.
+  // Admission estimates deliberately assume a miss on every input token.
+  const cached = providerId(route.provider) === 'deepseek-official' && Number.isSafeInteger(cacheRead)
+    && cacheRead > 0 && cacheRead <= input ? cacheRead : 0;
   const est = estimateTurnCostUsd({
     provider: providerId(route.provider),
     model: route.model ?? '',
     billingTier: route.billingTier || null,
-    inputTokens: Math.max(0, Number(tokensIn) || 0),
+    inputTokens: input - cached, cachedInputTokens: cached,
     outputTokens: Math.max(0, Number(tokensOut) || 0),
     totalContextTokens,
   });

@@ -24,6 +24,7 @@ const ctxFor = fixture => ({ llm: {
   listModels: () => [{ id: route.model }],
   prepareCall: config => ({ config, async *stream(body) {
     fixture.calls.push(body);
+    if (fixture.stream) { yield* fixture.stream(body, fixture.calls.length); return; }
     for (const text of fixture.replies?.shift() ?? fixture.chunks) yield { type: 'text-delta', text };
     yield { type: 'usage', usage };
     yield { type: 'finish', reason: { kind: 'stop' } };
@@ -170,4 +171,95 @@ test('speech streams comparisons immediately and suppresses a subsequent frame e
   await assert.rejects(orchestrator.runFastTurn({ transcript: 'Hi', policy, onDelta: d => exposed.push(d) }),
     { code: 'unexpected_tool_request' });
   assert.equal(exposed.join(''), 'Compare: 2 < 3. ');
+});
+
+for (const [phase, twoBeat, calls] of [
+  ['truncated fast answer and successful worker', true, 2],
+  ['truncated worker', false, 1],
+  ['both streams truncated', true, 2],
+]) test(phase + ': retain each reported charge once, publish no drafts', async t => {
+  const f = await setup(t, []);
+  const accepted = phase.includes('successful');
+  f.fixture.stream = async function* (body, index) {
+    const ok = accepted && index === 2;
+    yield { type: 'text-delta', text: ok ? 'final' : 'abandoned prefix' };
+    yield { type: 'usage', usage };
+    yield { type: 'finish', reason: { kind: ok ? 'stop' : 'length' } };
+  };
+  const out = await f.ask('Hello', twoBeat);
+  assert.equal(out.run.status, accepted ? 'completed' : 'failed');
+  assert.equal(f.fixture.calls.length, calls);
+  assert.equal(f.runtime.cashGuard.getDailyCashUsd(), billed * calls);
+  assert.equal(out.run.metrics.totalTokensIn, usage.inputTokens * calls);
+  assert.equal(out.run.metrics.totalTokensOut, usage.outputTokens * calls);
+  assert.equal(out.run.metrics.totalUsd, billed * calls);
+  assert.equal(f.runtime.cashGuard._reservations.size, 0);
+  assert.doesNotMatch(JSON.stringify({ out, events: f.events, ingested: f.ingested }), /abandoned prefix/);
+});
+
+test('an aborted stream with generation in progress and no usage keeps its conservative cash estimate but claims no measured tokens', async t => {
+  const f = await setup(t, []);
+  let retained;
+  f.fixture.stream = async function* () {
+    retained = [...f.runtime.cashGuard._reservations.values()][0].reservedUsd;
+    yield { type: 'reasoning-delta' };
+    yield { type: 'finish', reason: { kind: 'incomplete' } };
+  };
+  const out = await f.ask('Hello');
+  assert.ok(retained > 0);
+  assert.equal(out.run.status, 'failed');
+  assert.equal(f.runtime.cashGuard.getDailyCashUsd(), retained);
+  assert.equal(out.run.metrics.totalUsd, retained);
+  assert.equal(out.run.metrics.totalTokensOut, 0);
+  assert.equal(f.runtime.features.performance.snapshot().byRole[0].measured, 0);
+  assert.equal(f.runtime.cashGuard._reservations.size, 0);
+});
+
+test('a provider error before generation releases the estimate', async t => {
+  const f = await setup(t, []);
+  f.fixture.stream = async function* () { throw Error('provider refused'); };
+  const out = await f.ask('Hello', true);
+  assert.equal(out.run.status, 'failed');
+  assert.equal(f.runtime.cashGuard.getDailyCashUsd(), 0);
+  assert.equal(f.runtime.cashGuard._reservations.size, 0);
+});
+
+for (const [channel, reported] of [
+  ['fast', { inputTokens: 200, outputTokens: 100, cacheReadTokens: 800, totalTokens: 1100 }],
+  ['worker', { inputTokens: 1000, outputTokens: 100, inputTokensDetails: { cachedTokens: 800 }, totalTokens: 1100 }],
+]) test(channel + ': discount only the reported cache read at settlement, retaining all input tokens', async t => {
+  const f = await setup(t, []);
+  f.fixture.stream = async function* () {
+    yield { type: 'text-delta', text: channel === 'fast' ? '{"mode":"direct"}\nhello' : 'hello' };
+    yield { type: 'usage', usage: reported };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  };
+  const out = await f.ask('Hello', channel === 'fast');
+  assert.equal(out.run.status, 'completed');
+  assert.equal(f.fixture.calls.length, 1);
+  assert.equal(out.run.metrics.totalTokensIn, 1000);
+  assert.equal(out.run.metrics.totalTokensOut, 100);
+  assert.equal(f.runtime.cashGuard.getDailyCashUsd(), 0.000185);
+  assert.equal(out.run.metrics.totalUsd, 0.000185);
+  assert.equal(estimateStepUsd(route, 1000, 100), 0.00042);
+  assert.equal(estimateStepUsd(route, 1000, 100, null, 1001), 0.00042);
+  assert.equal(f.runtime.features.performance.snapshot().byRole[0].cached, 800);
+});
+
+test('a refused second reservation retains the first receipt and budget boundary without a second dispatch', async t => {
+  const f = await setup(t, []);
+  const high = { inputTokens: 10_000, outputTokens: 300 };
+  const spent = estimateStepUsd(route, high.inputTokens, high.outputTokens);
+  f.bot.governance.budgets.maxUsdPerRun = spent + 0.0001;
+  f.fixture.stream = async function* () {
+    yield { type: 'usage', usage: high };
+    yield { type: 'finish', reason: { kind: 'length' } };
+  };
+  const out = await f.ask('Hello', true);
+  assert.equal(f.fixture.calls.length, 1);
+  assert.equal(out.run.status, 'budget_capped');
+  assert.equal(out.run.metrics.totalTokensIn, high.inputTokens);
+  assert.equal(out.run.metrics.totalUsd, spent);
+  assert.equal(f.runtime.cashGuard.getDailyCashUsd(), spent);
+  assert.equal(f.runtime.cashGuard._reservations.size, 0);
 });

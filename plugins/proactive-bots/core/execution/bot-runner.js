@@ -837,14 +837,14 @@ function interrupted(result) {
 // Keep a billable failure receipt, never the text or the alleged tool arguments.
 // The caller owns the spend reservation and must not retry this as an empty reply.
 class RejectedToolFrame {
-  constructor(route, text, tokensIn, tokensOut, costUsd, toolCallCount = 0) {
+  constructor(route, text, tokensIn, tokensOut, costUsd, toolCallCount = 0, cached = 0) {
     this.status = 'failed';
     this.ok = false;
     this.error = 'unexpected_tool_request';
     this.text = '';
     this.tokensIn = tokensIn;
     this.tokensOut = tokensOut || estimatedText(text);
-    this.costUsd = costUsd || estimateStepUsd(route, tokensIn, this.tokensOut);
+    this.costUsd = costUsd || estimateStepUsd(route, tokensIn, this.tokensOut, null, cached);
     this.toolCallCount = toolCallCount;
   }
 }
@@ -956,7 +956,8 @@ export class BotRunner {
       const result = await this._collectDirect({ ...options, clock, usage });
       if (hasToolFrame(result?.text, { allowJson: options.allowJson })) {
         return new RejectedToolFrame(options.route, result.text,
-          result.tokensIn || estimatedText(options.system) + estimatedText(options.userText), result.tokensOut);
+          result.tokensIn || estimatedText(options.system) + estimatedText(options.userText), result.tokensOut,
+          undefined, 0, result.cacheReadTokens);
       }
       ok = Boolean(result?.text);
       return result;
@@ -967,7 +968,7 @@ export class BotRunner {
   }
 
   async _collectDirect({ route, purpose, noTools = false, allowJson, system, userText, maxTokens = 1024, extraContentBlocks = [],
-    signal, clock, usage, beforeStream, onDispatch, onPartial, onGenerating }) {
+    signal, clock, usage, beforeStream, onDispatch, onPartial, onGenerating, attempt }) {
     maxTokens = responseLimit(this.modelRouter?.findModel?.(route.provider, route.model), maxTokens);
     // Both the host's initial controls and its returned configuration may
     // contain tools or private workspace defaults. Scope each boundary.
@@ -1039,6 +1040,12 @@ export class BotRunner {
       if (isolated && /^tool[-_]/i.test(String(chunk?.type))) {
         throw new PolicyDeniedError(carry ? 'transfer_tool_not_allowed' : 'isolated_tool_not_allowed');
       }
+      // A stream can terminate after generating text but before a final
+      // receipt. Keep the admission estimate only when generation began.
+      // Provider counts replace it; no partial answer or reasoning is stored.
+      if (attempt && (chunk?.type === 'reasoning-delta' || (chunk?.type === 'text-delta' && chunk.text))) {
+        attempt.costUsd ??= attempt.reservedUsd;
+      }
       if (onGenerating && chunk?.type === 'reasoning-delta') {
         onGenerating();
         onGenerating = undefined;
@@ -1056,10 +1063,13 @@ export class BotRunner {
         if (u.cached != null) usage.cacheReadTokens = (usage.cacheReadTokens ?? 0) + u.cached;
         usage.cacheWriteTokens = (usage.cacheWriteTokens ?? 0) + u.write;
         usage.totalTokens = tokensIn + tokensOut;
+        if (attempt && usage.totalTokens > 0) Object.assign(attempt, { tokensIn, tokensOut,
+          costUsd: estimateStepUsd(route, tokensIn, tokensOut, null, usage.cacheReadTokens) });
       }
     }
     signal?.throwIfAborted();
-    return { text: text.trim(), tokensIn, tokensOut };
+    return { text: text.trim(), tokensIn, tokensOut,
+      ...(usage.cacheReadTokens != null && { cacheReadTokens: usage.cacheReadTokens }) };
   }
 
   /**
@@ -1120,6 +1130,7 @@ export class BotRunner {
     replyProfile = '',
     onPartial,
     onGenerating,
+    attempt = {},
     attachments = [],
     settings = null,
     signal,
@@ -1233,6 +1244,7 @@ export class BotRunner {
       maxUsdPerRun: bot.governance?.budgets?.maxUsdPerRun,
     });
     if (!resv.allowed) return null;
+    attempt.reservedUsd = resv.reservedUsd ?? resv.marginalCashUsd ?? 0;
 
     let rawOutput = '';
     let usedTokensIn = 0;
@@ -1243,7 +1255,7 @@ export class BotRunner {
         ? this.fastChatInvoker({ bot, route: fastRoute, system, prompt: userMessage, forceDeep: mustEscalate, attachments, signal })
         : this._streamDirectLlm({ route: fastRoute, purpose: 'reflex', clipped, system, userText: userMessage,
           maxTokens, signal, onPartial: mustEscalate ? undefined : onPartial,
-          onGenerating: thinkingPin ? onGenerating : undefined });
+          onGenerating: thinkingPin ? onGenerating : undefined, attempt });
       const res = await awaitWithSignal(invocation, signal);
       signal?.throwIfAborted();
       if (res instanceof RejectedToolFrame) {
@@ -1254,14 +1266,14 @@ export class BotRunner {
       rawOutput = typeof res === 'string' ? res : String(res?.text ?? '');
       usedTokensIn = Number(res?.tokensIn) || estimatedInput;
       usedTokensOut = Number(res?.tokensOut) || estimatedText(rawOutput);
-      usedCostUsd = Number(res?.costUsd) || estimateStepUsd(fastRoute, usedTokensIn, usedTokensOut);
+      usedCostUsd = Number(res?.costUsd) || estimateStepUsd(fastRoute, usedTokensIn, usedTokensOut, null, res?.cacheReadTokens);
       if (hasToolFrame(rawOutput)) {
         return new RejectedToolFrame(fastRoute, rawOutput, usedTokensIn, usedTokensOut, usedCostUsd);
       }
     } finally {
       settleCashGuard(this.cashGuard, {
         reservationId: resv.reservationId, provider: fastRoute.provider, botId: bot.id,
-        usd: usedCostUsd, releaseOnly: !usedCostUsd,
+        usd: usedCostUsd || attempt.costUsd, releaseOnly: !usedCostUsd && !attempt.costUsd,
       });
     }
     if (!rawOutput.trim()) return null;
@@ -1322,6 +1334,7 @@ export class BotRunner {
     readOnly = false,
     noTools = false,
     purpose = 'worker',
+    attempt,
     replyProfile = '',
     assignmentStep = false,
     surfaceDirective = '',
@@ -1795,9 +1808,11 @@ export class BotRunner {
           const rawText = extractTextFromContentBlocks(result?.output)
             || String(result?.text ?? result?.summary ?? '').trim();
           usage = result?.usage;
-          const { input: tokensIn, output: tokensOut } = readUsage(usage);
+          const { input: tokensIn, output: tokensOut, cached } = readUsage(usage);
+          const reported = usage?.costUsd ?? estimateStepUsd(route, tokensIn, tokensOut, null, cached);
+          if (attempt && (tokensIn || tokensOut || reported > 0)) Object.assign(attempt, { tokensIn, tokensOut, costUsd: reported });
           if (hasToolFrame(rawText, { allowJson: rawJson })) {
-            return new RejectedToolFrame(route, rawText, tokensIn || packed.input, tokensOut, usage?.costUsd, toolCallCount);
+            return new RejectedToolFrame(route, rawText, tokensIn || packed.input, tokensOut, usage?.costUsd, toolCallCount, cached);
           }
           // The assignment parser validates the exact payload after usage settlement.
           const text = assignmentStep ? rawText : rawJson ? checkedJson(rawText) : stripLeakedControlJson(rawText);
@@ -1805,7 +1820,7 @@ export class BotRunner {
             throw new Error('Subagent returned empty output');
           }
           accepted = true;
-          const costUsd = result?.usage?.costUsd ?? estimateStepUsd(route, tokensIn, tokensOut);
+          const costUsd = reported;
           return {
             summary: text.slice(0, 280),
             bodyMarkdown: text,
@@ -1873,6 +1888,7 @@ export class BotRunner {
           // defaults here. Tool-capable workers above retain their read scope.
           noTools: noTools || assignmentStep,
           allowJson: rawJson,
+          attempt,
           extraContentBlocks,
           signal,
         });
@@ -1882,7 +1898,7 @@ export class BotRunner {
           if (!cleanLlmText) throw new Error('Empty LLM result');
           const tokensIn = llmRes.tokensIn > 0 ? llmRes.tokensIn : packed.input;
           const tokensOut = llmRes.tokensOut > 0 ? llmRes.tokensOut : estimatedText(cleanLlmText);
-          const costUsd = estimateStepUsd(route, tokensIn, tokensOut);
+          const costUsd = estimateStepUsd(route, tokensIn, tokensOut, null, llmRes.cacheReadTokens);
           return {
             summary: cleanLlmText.slice(0, 280),
             bodyMarkdown: cleanLlmText,
@@ -2139,6 +2155,13 @@ export class BotRunner {
       return result;
     };
     let activeReservation = null, failureUsage = null;
+    const fastAttempt = {};
+    const attemptUsage = worker => {
+      const total = field => (fastAttempt[field] ?? 0) + (worker?.[field] ?? 0);
+      if (!total('costUsd') && !total('tokensIn') && !total('tokensOut')) return null;
+      return { totalTokensIn: total('tokensIn'), totalTokensOut: total('tokensOut'),
+        totalUsd: total('costUsd'), toolCallCount: 0, durationMs: Date.now() - startMs };
+    };
     const failToolFrame = (receipt, previous) => {
       failureUsage = {
         totalTokensIn: receipt.tokensIn + (previous?.tokensIn ?? 0),
@@ -2486,7 +2509,7 @@ export class BotRunner {
               bot, runId, prompt, replyTo, replyProfile, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
               selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
               attachments: trustedAttachments, settings: effectiveSettings, signal: deadline.signal, onPartial,
-              onGenerating: onPartial ? deadline.generating : undefined,
+              onGenerating: onPartial ? deadline.generating : undefined, attempt: fastAttempt,
             }), deadline.signal).catch(() => null);
             reflexTimedOut = deadline.timedOut;
           } finally {
@@ -2495,12 +2518,17 @@ export class BotRunner {
         }
         runController.signal.throwIfAborted();
         if (beat1 instanceof RejectedToolFrame) failToolFrame(beat1);
+        // A failed fast attempt can still have a real token receipt. Admit
+        // the worker against the remaining budget without using draft text.
+        const spent = attemptUsage();
+        if (!beat1 && spent) beat1 = { ...fastAttempt };
 
         if ((beat1?.tokensIn ?? 0) + (beat1?.tokensOut ?? 0) > (bot.governance?.budgets?.maxTokensPerRun ?? Infinity)
           || (beat1?.costUsd ?? 0) > (bot.governance?.budgets?.maxUsdPerRun ?? Infinity)) {
           const run = await this.repository.saveRun(validateRunRecord({
             id: runId, botId: bot.id, missionId, triggerId: trigger?.id, triggerKind,
             dryRun: effectiveDryRun, status: 'budget_capped', summary: 'Run budget exceeded',
+            ...(spent && { metrics: spent }),
             metrics: { totalTokensIn: beat1.tokensIn, totalTokensOut: beat1.tokensOut, totalUsd: beat1.costUsd },
             startedAt: now.toISOString(), finishedAt: this.clock().toISOString(),
           }, { now }));
@@ -2684,6 +2712,7 @@ export class BotRunner {
           triggerKind,
           dryRun: effectiveDryRun,
           status: localOnly ? 'failed' : 'awaiting_approval',
+          metrics: attemptUsage() ?? undefined,
           summary: localOnly
             ? windowUnavailable(prompt)
             : needsVision
@@ -2710,7 +2739,8 @@ export class BotRunner {
         now,
       });
       if (preStep.allowed) {
-        activeReservation = { reservationId: preStep.reservationId, provider: routeRes.selected.provider };
+        activeReservation = { reservationId: preStep.reservationId, provider: routeRes.selected.provider,
+          attempt: { reservedUsd: preStep.reservedUsd ?? preStep.marginalCashUsd ?? 0 } };
       }
 
       if (!preStep.allowed) {
@@ -2723,6 +2753,7 @@ export class BotRunner {
           dryRun: effectiveDryRun,
           status: preStep.action === 'pause_and_ask' ? 'awaiting_approval' : 'budget_capped',
           summary: `CashGuard ${preStep.action}: ${preStep.reason}`,
+          metrics: attemptUsage() ?? undefined,
           startedAt: now.toISOString(),
           finishedAt: this.clock().toISOString(),
         }, { now }));
@@ -2803,6 +2834,7 @@ export class BotRunner {
           noTools,
           surfaceDirective: uiTurn?.directive,
           replyProfile: numeric ? replyProfile : '',
+          attempt: activeReservation?.attempt,
           purpose: historyRead ? 'historyAnswer' : numeric ? 'calculation' : uiTurn ? 'form' : origin === 'surface' ? 'cardReply' : 'worker',
           remoteChannel,
           remoteEvidence,
@@ -2898,9 +2930,11 @@ export class BotRunner {
         now,
       });
       activeReservation = null;
-      if (assignmentStep) failureUsage = {
-        totalTokensIn: execResult.tokensIn ?? 0, totalTokensOut: execResult.tokensOut ?? 0,
-        totalUsd: finalCostUsd, toolCallCount: execResult.toolCallCount ?? 0, durationMs: Date.now() - startMs,
+      failureUsage = {
+        totalTokensIn: (execResult.tokensIn ?? 0) + (beat1?.tokensIn ?? 0),
+        totalTokensOut: (execResult.tokensOut ?? 0) + (beat1?.tokensOut ?? 0),
+        totalUsd: finalCostUsd + (beat1?.costUsd ?? 0), toolCallCount: execResult.toolCallCount ?? 0,
+        durationMs: Date.now() - startMs,
       };
       // A tool request is not proof of success. With no observed request at all,
       // suppress unsupported answers (and account for the model call above).
@@ -3090,12 +3124,14 @@ export class BotRunner {
       return { run: runRecord, skipped: false, decision, envelope, userMessage: userChatMsg, chatMessage: assistantChatMsg,
         ...(assignmentStep && finalStatus === 'completed' && !effectiveDryRun ? { assignmentOutput: scrubbedBody } : {}) };
     } catch (error) {
+      failureUsage ??= attemptUsage(activeReservation?.attempt);
       if (activeReservation) {
+        const usd = activeReservation.attempt?.costUsd;
         settleCashGuard(this.cashGuard, {
           reservationId: activeReservation.reservationId,
           provider: activeReservation.provider,
           botId: bot.id,
-          releaseOnly: true,
+          usd, releaseOnly: !usd,
           now,
         });
         activeReservation = null;
