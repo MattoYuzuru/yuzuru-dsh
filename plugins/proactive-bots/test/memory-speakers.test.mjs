@@ -449,6 +449,19 @@ test('the most recent unmarked return prevents a prior withdrawal from taking pr
   assert.equal(block.evidenceIds[0], current.episodicId);
 });
 
+test('natural Russian inflections still permit a correction without mistaking a possibility for one', async t => {
+  const { ask, say } = setup(t);
+  await say('Моя карта — Волна.');
+  await say('Есть уточнение. Поправка: моя карта — Искра.');
+  for (const q of ['Какая у меня карта?', 'Как называется моя карта?', 'Какую карту я использую?']) {
+    const b = await ask(q);
+    assert.match(b.markdown, /Искра/);
+    assert.doesNotMatch(b.markdown, /Волна/);
+  }
+  await say('Поправка: моя карта — вероятно Луна.');
+  assert.match((await ask('Какая у меня карта?')).markdown, /Искра/);
+});
+
 test('only an explicit history request gets longer cross-topic excerpts and keeps the same sources', async t => {
   const { ask, say } = setup(t);
   for (const name of ['Вега', 'Лира']) {

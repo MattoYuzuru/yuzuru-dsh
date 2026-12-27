@@ -3,13 +3,13 @@
 const AMENDMENT = /^(?:correction|update|corrected|поправка|исправление|уточнение|обновление)(?:\s*[:,—-]\s*|\s+)/u;
 const CHANGE = /^(?:i (?:have |just |now |recently )*(?:moved|rescheduled|switched|changed|updated|replaced|revised|cancelled|canceled)|я (?:(?:теперь|недавно|уже) )*(?:переехал|перенес|перенесл|изменил|поменял|обновил|заменил|отменил)а?)(?!\p{L})/u;
 const ASSIGNMENT = /^((?:my|our|мой|моя|мое|мои|наш|наше|наша|наши) [\p{L}\d'-]+(?: [\p{L}\d'-]+){0,6}?) (is now|are now|now costs|now is|changed to|is|are|costs|теперь составляет|теперь стоит|теперь|сейчас|составляет|стоит|—|-) (.+)$/u;
-const UNCERTAIN = /[?«»"“”<>\x60;…]|(?:^|[^\p{L}])(?:maybe|perhaps|if|might|could|or|not|instead|previously|before|если|вдруг|возможно|наверное|может|или|ли|не|вместо|раньше)(?!\p{L})/u;
+const UNCERTAIN = /[?«»"“”<>\x60;…]|(?:^|[^\p{L}])(?:maybe|perhaps|probably|likely|possibly|tentatively|if|might|could|or|not|instead|previously|before|если|вдруг|возможно|наверное|вероятно|предположительно|кажется|может|или|ли|не|вместо|раньше)(?!\p{L})/u;
 const WITHDRAWN = /^((?:my|our|мой|моя|мое|мои|наш|наше|наша|наши) [\p{L}\d'-]+(?: [\p{L}\d'-]+){0,6}?) (?:is (?:no longer valid|invalid|cancelled|canceled|withdrawn)|no longer applies|больше не действует|недействителен|недействительна|отменен[ао]?|отозван[ао]?)$/u;
 
 export function updateIntent(query, owner) {
   const past = /(?:^|[^\p{L}])(?:past|before|original(?:ly)?|earlier|prior|previous(?:ly)?|first|used to|was|were|all|both|compare|list|был[оаи]?|изначально|первоначально|раньше|ранее|прежн[а-я]*|предыдущ[а-я]*|перв[а-я]*|впервые|все|сравни|перечисли)(?!\p{L})/u.test(query);
   const current = /(?:^|[^\p{L}])(?:current(?:ly)?|now|most recent|latest|updated|сейчас|теперь|актуальн[а-я]*|текущ[а-я]*|последн[а-я]*)(?!\p{L})/u.test(query);
-  const present = owner && /(?:^|[^\p{L}])(?:what|where|when|who|which|how)(?:['’]s|(?: [\p{L}'’-]+){0,3} (?:is|are|do|does))\b|(?:^|[^\p{L}])(?:како[ейяю]|какие|где|что|сколько|когда|чем|кто)(?!\p{L})/u.test(query);
+  const present = owner && /(?:^|[^\p{L}])(?:what|where|when|who|which|how)(?:['’]s|(?: [\p{L}'’-]+){0,3} (?:is|are|do|does))\b|(?:^|[^\p{L}])(?:как(?:ой|ая|ое|ие|ую|ого|ому|ом|им|их|ими)?|где|что|сколько|когда|чем|кто)(?!\p{L})/u.test(query);
   return { past, current: current && !past, present: Boolean(present && !past) };
 }
 
