@@ -7,6 +7,7 @@
  */
 
 import fs from 'node:fs';
+import { matchesIntegrationPlan } from '../domain/integration-grants.js';
 import { listContextualReminders } from '../governor/contextual-reminders.js';
 import { isLocalSurfaceCommand } from '../surfaces/local.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
@@ -228,7 +229,8 @@ export const API_ROUTES = Object.freeze({
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-async function applyApprovedGrant(repository, decision, op, mutate) {
+async function applyApprovedGrant(services, decision, op, mutate) {
+  const { repository } = services;
   const apply = async bot => {
     // Both repositories clear approvals on deletion. Check inside the same
     // bot write queue in case an id was reused while the decision was in flight.
@@ -239,6 +241,10 @@ async function applyApprovedGrant(repository, decision, op, mutate) {
         !Number.isInteger(op.expectedRevision) || op.expectedRevision !== bot.revision ||
         !op.expectedCreatedAt || op.expectedCreatedAt !== bot.createdAt) {
       throw new ConflictError('ACCESS_CHANGED');
+    }
+    if (live.actionType === 'integration.defaults_reconcile') {
+      const current = services.resolveIntegrationsFor(await repository.getSettings());
+      if (!matchesIntegrationPlan(op, bot, current)) throw new ConflictError('ACCESS_CHANGED');
     }
     return mutate(bot);
   };
@@ -695,7 +701,7 @@ export class ProactiveBotsHttpController {
               };
             };
 
-            const updatedBot = await applyApprovedGrant(this.services.repository, decided, pendingOp, applyPatch);
+            const updatedBot = await applyApprovedGrant(this.services, decided, pendingOp, applyPatch);
             if (!updatedBot) {
               throw new ProactiveBotsError(`Target bot "${pendingOp.botId}" not found for pending operation`, {
                 code: 'proactive_bots/not_found',
@@ -729,7 +735,7 @@ export class ProactiveBotsHttpController {
           }
 
           if (pendingOp.kind === 'cross_bot_grant' && pendingOp.botId) {
-            const updatedBot = await applyApprovedGrant(this.services.repository, decided, pendingOp, bot => ({
+            const updatedBot = await applyApprovedGrant(this.services, decided, pendingOp, bot => ({
               ...bot,
               memoryScope: {
                 ...bot.memoryScope,

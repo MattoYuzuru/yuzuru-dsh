@@ -13,7 +13,7 @@
 
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { validateApprovalRequestRecord } from '../domain/schemas.js';
-import { NotFoundError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
+import { ConflictError, NotFoundError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
 
 export class RiskPolicyGate {
   /**
@@ -274,6 +274,8 @@ export class RiskPolicyGate {
       if (!existing) {
         throw new NotFoundError(`Approval request not found: ${approvalId}`, { approvalId });
       }
+      if (existing.status === 'expired' && existing.actionType === 'integration.defaults_reconcile' &&
+          existing.decisionNote === 'ACCESS_CHANGED') throw new ConflictError('ACCESS_CHANGED');
       if (existing.status !== 'pending' && existing.status !== 'paused_by_kill_switch') {
         throw new SecurityInvariantError(`Approval "${approvalId}" already resolved with status "${existing.status}"`);
       }
@@ -341,6 +343,24 @@ export class RiskPolicyGate {
         applicationStatus: resolvedStatus,
         applicationError: error ? String(error).slice(0, 1000) : (applied === false ? String(outcome ?? 'apply_failed').slice(0, 240) : null),
       });
+    });
+  }
+
+  // A proposal removed from the settings must not become actionable again
+  // if the same integration is configured later. Serialize with decisions.
+  async expireIntegrationProposals(botId, ids) {
+    if (!ids.length) return;
+    return this._withMutex(async () => {
+      for (const id of ids) {
+        const a = await this.repository.getApproval(id);
+        if (a?.actionType !== 'integration.defaults_reconcile' || a.botId !== botId ||
+            !['pending', 'paused_by_kill_switch'].includes(a.status)) continue;
+        await this.repository.saveApproval({
+          ...a, status: 'expired', decidedAt: this.clock().toISOString(), decisionNote: 'ACCESS_CHANGED',
+        });
+        clearTimeout(this._pendingTimers.get(id));
+        this._pendingTimers.delete(id);
+      }
     });
   }
 

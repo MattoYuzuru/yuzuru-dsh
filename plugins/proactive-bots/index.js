@@ -17,7 +17,9 @@ import { createRunId } from './core/shared/ids.js';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveIntegrationsConfig, validateTimeZone } from './core/domain/integrations-config.js';
-import { discoverDefaultPrimeMcpServers, ensurePrimeBootstrapped, resolvePrimaryCompanionBot } from './core/domain/prime-bootstrap.js';
+import { isDeepStrictEqual } from 'node:util';
+import { integrationDefaults, narrowIntegrationGrants, planIntegrationGrants } from './core/domain/integration-grants.js';
+import { ensurePrimeBootstrapped, resolvePrimaryCompanionBot } from './core/domain/prime-bootstrap.js';
 import { MemoryProactiveRepository } from './core/storage/repository.js';
 import { DomainProactiveRepository } from './core/storage/domain-repository.js';
 import { SqliteDendremStore } from './core/storage/sqlite-dendrem-store.js';
@@ -392,98 +394,51 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     env,
     settings: {},
   });
-  const reconcileIntegrationDefaults = async (cfg) => {
-    const newRoots = Array.isArray(cfg?.identity?.workspaceRoots) ? cfg.identity.workspaceRoots.filter(Boolean) : [];
-    const newShell = Array.isArray(cfg?.identity?.shellAllowlist) ? cfg.identity.shellAllowlist.filter(Boolean) : [];
-    const newMcp = discoverDefaultPrimeMcpServers(cfg);
-    const bots = await repository.listBots({ includeArchived: false }).catch(() => []);
-    const pending = await repository.listApprovals({ status: 'pending' }).catch(() => []);
-    for (const bot of bots) {
-      if (!bot || (bot.role !== 'chief_meta' && bot.id !== 'bot_prime')) continue;
-      const caps = bot.capabilities ?? {};
-      const meta = caps.integrationDefaults ?? {};
-      const oldMeta = {
-        workspaceRoots: Array.isArray(meta.workspaceRoots) ? meta.workspaceRoots : [],
-        shellAllowlist: Array.isArray(meta.shellAllowlist) ? meta.shellAllowlist : [],
-        mcpServers: Array.isArray(meta.mcpServers) ? meta.mcpServers : [],
+  const reconcileIntegrationDefaults = async () => {
+    const bots = await repository.listBots({ includeArchived: false });
+    for (const candidate of bots) {
+      if (candidate.role !== 'chief_meta' && candidate.id !== 'bot_prime') continue;
+      let plan;
+      // Use the live manifest inside the same queue as approval, so an
+      // earlier settings save cannot reapply an out-of-date access policy.
+      const narrow = async bot => {
+        if (bot.status === 'archived' || (bot.role !== 'chief_meta' && bot.id !== 'bot_prime')) return null;
+        const cfg = services.resolveIntegrationsFor(await repository.getSettings());
+        plan = planIntegrationGrants(bot, integrationDefaults(cfg));
+        return Object.keys(plan.narrowing).length ? narrowIntegrationGrants(bot, plan.narrowing) : null;
       };
-      const nextMeta = {
-        workspaceRoots: [...newRoots],
-        shellAllowlist: [...newShell],
-        mcpServers: [...newMcp],
+      let bot;
+      if (typeof repository.patchBot === 'function') bot = await repository.patchBot(candidate.id, narrow);
+      else {
+        const updated = await narrow(candidate);
+        bot = updated ? await repository.saveBot(updated, { expectedRevision: candidate.revision }) : candidate;
+      }
+      if (!plan || !bot) continue;
+      if (Object.keys(plan.narrowing).length) eventBus?.publish?.('bot/updated', { bot });
+      if (!policyGate?.createApprovalRequest) continue;
+      const pendingOperation = {
+        kind: 'apply_bot_capabilities', botId: bot.id, expectedRevision: bot.revision,
+        expectedCreatedAt: bot.createdAt, capabilitiesPatch: plan.expansion,
       };
-      const patchCaps = {};
-      const reasons = [];
-      let requiresApproval = false;
-      let changed = false;
-
-      const fsCaps = caps.filesystem ?? {};
-      const oldRoots = Array.isArray(fsCaps.allowedRoots) ? fsCaps.allowedRoots : [];
-      if ((fsCaps.mode === 'workspace_write' || oldMeta.workspaceRoots.length > 0) && (newRoots.length > 0 || oldMeta.workspaceRoots.length > 0)) {
-        const inherited = new Set(oldMeta.workspaceRoots);
-        const explicit = oldRoots.filter(r => !inherited.has(r));
-        const nextRoots = [...new Set([...explicit, ...newRoots])];
-        const added = newRoots.filter(r => !oldRoots.includes(r));
-        const removed = oldRoots.filter(r => inherited.has(r) && !newRoots.includes(r));
-        if (added.length > 0) { requiresApproval = true; reasons.push(`filesystem roots +${added.join(',')}`); }
-        if (removed.length > 0) reasons.push(`filesystem roots -${removed.join(',')}`);
-        if (JSON.stringify(nextRoots) !== JSON.stringify(oldRoots)) { patchCaps.filesystem = { ...fsCaps, allowedRoots: nextRoots }; changed = true; }
-      }
-
-      const shellCaps = caps.shell ?? {};
-      const oldShell = Array.isArray(shellCaps.commandAllowlist) ? shellCaps.commandAllowlist : [];
-      if (shellCaps.enabled === true && (newShell.length > 0 || oldMeta.shellAllowlist.length > 0)) {
-        const inherited = new Set(oldMeta.shellAllowlist);
-        const explicit = oldShell.filter(c => !inherited.has(c));
-        const nextShell = [...new Set([...explicit, ...newShell])];
-        const added = newShell.filter(c => !oldShell.includes(c));
-        const removed = oldShell.filter(c => inherited.has(c) && !newShell.includes(c));
-        if (added.length > 0) { requiresApproval = true; reasons.push(`shell allowlist +${added.join(',')}`); }
-        if (removed.length > 0) reasons.push(`shell allowlist -${removed.join(',')}`);
-        if (JSON.stringify(nextShell) !== JSON.stringify(oldShell)) { patchCaps.shell = { ...shellCaps, commandAllowlist: nextShell }; changed = true; }
-      }
-
-      const oldMcp = Array.isArray(caps.mcpServers) ? caps.mcpServers : [];
-      {
-        const inherited = new Set(oldMeta.mcpServers);
-        const explicit = oldMcp.filter(s => !inherited.has(s));
-        const nextMcp = [...new Set([...explicit, ...newMcp])];
-        const added = newMcp.filter(s => !oldMcp.includes(s));
-        const removed = oldMcp.filter(s => inherited.has(s) && !newMcp.includes(s));
-        if (added.length > 0) { requiresApproval = true; reasons.push(`mcp servers +${added.join(',')}`); }
-        if (removed.length > 0) reasons.push(`mcp servers -${removed.join(',')}`);
-        if (JSON.stringify(nextMcp) !== JSON.stringify(oldMcp)) { patchCaps.mcpServers = nextMcp; changed = true; }
-      }
-
-      if (JSON.stringify(nextMeta) !== JSON.stringify(oldMeta)) changed = true;
-      if (changed) patchCaps.integrationDefaults = nextMeta;
-      if (Object.keys(patchCaps).length === 0) continue;
-      if (requiresApproval) {
-        const preview = reasons.join('; ');
-        const alreadyPending = pending.some(a => a.botId === bot.id && a.actionType === 'integration.defaults_reconcile' && a.preview === preview);
-        if (!alreadyPending && policyGate?.createApprovalRequest) {
-          const pendingOperation = { kind: 'apply_bot_capabilities', botId: bot.id, capabilitiesPatch: patchCaps };
-          await policyGate.createApprovalRequest({
-            botId: bot.id,
-            actionType: 'integration.defaults_reconcile',
-            riskTier: 'L3',
-            title: `Apply integration defaults to "${bot.name}"`,
-            preview,
-            reason: 'Integration defaults broaden existing bot capabilities; explicit approval required',
-            pendingOperation,
-            spec: { pendingOperation },
-          }).catch(() => null);
-        }
-      } else {
-        const updated = await repository.saveBot({
-          ...bot,
-          capabilities: { ...caps, ...patchCaps },
-        }).catch(() => null);
-        if (updated) eventBus?.publish?.('bot/updated', { bot: updated });
-      }
+      const relevant = (await repository.listApprovals({ botId: bot.id }))
+        .filter(a => a.actionType === 'integration.defaults_reconcile' && ['pending', 'paused_by_kill_switch'].includes(a.status));
+      const match = plan.preview && relevant.find(a =>
+        (!a.expiresAt || Date.parse(a.expiresAt) > clock().getTime()) &&
+        isDeepStrictEqual(a.pendingOperation ?? a.spec?.pendingOperation, pendingOperation));
+      await policyGate.expireIntegrationProposals?.(bot.id, relevant.filter(a => a !== match).map(a => a.id));
+      if (!plan.preview || match) continue;
+      await policyGate.createApprovalRequest({
+        botId: bot.id, actionType: 'integration.defaults_reconcile', riskTier: 'L3',
+        title: `Apply integration defaults to "${bot.name}"`,
+        preview: plan.preview,
+        reason: 'Integration defaults broaden existing bot capabilities; explicit approval required',
+        pendingOperation,
+        spec: { pendingOperation },
+      });
     }
   };
 
+  let reconcileTail = Promise.resolve();
   services.applyIntegrations = async ({ reconcile = false } = {}) => {
     const liveStored = await repository.getSettings().catch(() => settings);
     const liveSettings = applyEffectiveTz(liveStored);
@@ -518,7 +473,11 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     }
     if (services.ramGuard) services.ramGuard.ollamaBaseUrl = next.models.ollamaBaseUrl;
     services.ttsRouter?.configure?.({ pythonPath: next.tts.pythonPath });
-    if (reconcile) await reconcileIntegrationDefaults(next).catch(() => {});
+    if (reconcile) {
+      const current = reconcileTail.then(reconcileIntegrationDefaults);
+      reconcileTail = current.catch(() => {});
+      await current;
+    }
     return next;
   };
   botRunner.servicesRef = services;
