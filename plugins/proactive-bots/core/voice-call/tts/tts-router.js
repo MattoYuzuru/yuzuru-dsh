@@ -374,8 +374,16 @@ export class TtsRouter {
     }
   }
 
-  async resolveBestAvailableEngine(preferredEngineId = null, { sttModelId = 'gigaam-dev', activeSttRamMb = null } = {}) {
+  async resolveBestAvailableEngine(preferredEngineId = null, { sttModelId = 'gigaam-dev', activeSttRamMb = null, language } = {}) {
     const ordered = [];
+    // Only the optional, explicitly installed Russian pack participates in
+    // automatic selection. Never download weights or change voice mid-call.
+    if (preferredEngineId === 'auto' && language === 'ru') {
+      try {
+        const status = await this.localProvider.runtimeManager?.health?.('local-silero-v5');
+        if (status?.ready && status.offlineRussianPack) ordered.push('local-silero-v5');
+      } catch { /* use the existing on-device candidates */ }
+    }
     if (preferredEngineId && preferredEngineId !== 'auto' && getTtsEngineMeta(preferredEngineId)) {
       ordered.push(preferredEngineId);
     }

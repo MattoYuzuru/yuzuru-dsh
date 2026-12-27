@@ -4,11 +4,12 @@
  * Prevents swap thrashing during live Voice Calls when combining warm STT + Local MLX TTS
  * + Local Ollama LLMs on memory-constrained machines. Probes Ollama `/api/ps`
  * non-blockingly (600ms timeout, degrades gracefully if Ollama is stopped) and
- * auto-recommends `local-silero-v5` (200 MB CPU) or browser/cloud TTS whenever projected
+ * auto-recommends `local-silero-v5` (CPU) or browser/cloud TTS whenever projected
  * combined AI RAM exceeds the safe budget (configurable; by default ~42% of detected total RAM).
  */
 
 import os from 'node:os';
+import { LOCAL_TTS_RAM_MB } from './tts/local-memory.js';
 
 function computeDefaultBudgetMb(totalBytes) {
   const totalMb = Number(totalBytes) / (1024 * 1024);
@@ -18,19 +19,7 @@ function computeDefaultBudgetMb(totalBytes) {
 
 export const DEFAULT_SAFE_AI_BUDGET_MB = computeDefaultBudgetMb(os.totalmem());
 
-export const LOCAL_TTS_RAM_MB = Object.freeze({
-  'local-qwen3-tts-voicedesign': 2600,
-  'local-voxcpm2': 2400,
-  'local-qwen3-tts-1.7b': 2800,
-  'qwen3-tts-1.7b-8bit': 2800,
-  'local-qwen3-tts-0.6b': 1500,
-  'qwen3-tts-0.6b-8bit': 1500,
-  'local-cosyvoice3-0.5b': 4200,
-  'cosyvoice3-0.5b-8bit': 4200,
-  'local-silero-v5': 200,
-  'silero-v5': 200,
-  'browser-webspeech': 0,
-});
+export { LOCAL_TTS_RAM_MB } from './tts/local-memory.js';
 
 export const STT_RAM_MB = Object.freeze({
   'gigaam-dev': 1773,
@@ -76,10 +65,10 @@ export class RamGuard {
     if (Object.prototype.hasOwnProperty.call(LOCAL_TTS_RAM_MB, key)) {
       return LOCAL_TTS_RAM_MB[key];
     }
-    if (key.includes('cosyvoice')) return 4200;
-    if (key.includes('qwen3-tts-1.7b')) return 2800;
-    if (key.includes('qwen3-tts-0.6b')) return 1500;
-    if (key.includes('silero')) return 200;
+    if (key.includes('cosyvoice')) return LOCAL_TTS_RAM_MB['local-cosyvoice3-0.5b'];
+    if (key.includes('qwen3-tts-1.7b')) return LOCAL_TTS_RAM_MB['local-qwen3-tts-1.7b'];
+    if (key.includes('qwen3-tts-0.6b')) return LOCAL_TTS_RAM_MB['local-qwen3-tts-0.6b'];
+    if (key.includes('silero')) return LOCAL_TTS_RAM_MB['local-silero-v5'];
     // Cloud TTS engines consume 0 MB local GPU/unified RAM
     return 0;
   }
@@ -101,6 +90,15 @@ export class RamGuard {
    * Gracefully returns `{ reachable: false, models: [], totalMb: 0 }` if Ollama isn't running.
    */
   async probeOllamaPs() {
+    // Listing the voice catalog checks each local engine concurrently.
+    // Share that in-flight read only. A later call must see current load.
+    if (!this.pendingProbe) {
+      this.pendingProbe = this._readOllamaPs().finally(() => { this.pendingProbe = null; });
+    }
+    return this.pendingProbe;
+  }
+
+  async _readOllamaPs() {
     const fetcher = this.fetchImpl ?? globalThis.fetch;
     if (typeof fetcher !== 'function') {
       return { reachable: false, models: [], totalMb: 0 };
@@ -109,14 +107,15 @@ export class RamGuard {
     const timer = setTimeout(() => ac.abort(), this.ollamaTimeoutMs);
     timer.unref?.();
     try {
-      const res = await fetcher(`${this.ollamaBaseUrl}/api/ps`, { signal: ac.signal });
+      const res = await fetcher(`${this.ollamaBaseUrl}/api/ps`, { signal: ac.signal, redirect:'error' });
       if (!res?.ok) return { reachable: false, models: [], totalMb: 0 };
       const data = await res.json();
       const models = [];
       let totalBytes = 0;
       for (const m of data?.models ?? []) {
-        const bytes = Number(m?.size_vram ?? m?.size ?? 0);
-        const safeBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+        // A CPU model can have size_vram=0. On unified memory take the
+        // larger reported allocation, never the sum of overlapping figures.
+        const safeBytes = Math.max(0, ...[m?.size, m?.size_vram].map(Number).filter(Number.isFinite));
         totalBytes += safeBytes;
         models.push({
           name: String(m?.name ?? m?.model ?? 'unknown'),
@@ -175,7 +174,7 @@ export class RamGuard {
       const sileroProjected = ollama.totalMb + sttMb + LOCAL_TTS_RAM_MB['local-silero-v5'] + extraMb;
       if (sileroProjected <= effectiveBudgetMb && ttsEngineId !== 'local-silero-v5' && ttsEngineId !== 'silero-v5') {
         fallbackEngineId = 'local-silero-v5';
-        recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB machine. Recommend local-silero-v5 (200 MB CPU) or browser/cloud TTS.`;
+        recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB machine. Recommend local-silero-v5 (CPU) or browser/cloud TTS.`;
       } else {
         fallbackEngineId = 'browser-webspeech';
         recommendation = `Projected AI RAM (${projectedMb} MB) exceeds ${effectiveBudgetMb} MB safe budget on ${totalRamGb} GB machine. Recommend browser/cloud TTS or downgrading STT to parakeet-v3 (592 MB).`;

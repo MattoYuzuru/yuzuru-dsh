@@ -22,6 +22,8 @@
     "native/deepdive",
     "client",
     "scripts/build-client.mjs",
+    "scripts/prepare-silero-samples.mjs",
+    "scripts/check-memory-semantic.mjs",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

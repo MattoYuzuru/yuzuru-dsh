@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { RamGuard } from '../ram-guard.js';
+import { sileroSpeechText } from './silero-text.js';
 import { getTtsEngineMeta } from './tts-catalog.js';
 
 const DEFAULT_SCRIPT_PATH = fileURLToPath(new URL('./sidecars/mlx_tts_server.py', import.meta.url));
@@ -103,9 +104,18 @@ async function resolveCachedHfSnapshot(fsApi, hfRepo) {
   return null;
 }
 
+// Silero uses PyTorch and can have a separate Python environment. Keep
+// its opt-in model package out of the hub and away from the MLX runtime.
+const sileroHome = () => join(homedir(), '.local/share/dsh-proactive-bots/silero-ru-v5.6');
+const sileroModel = () => join(sileroHome(), 'v5_6_ru.pt');
+
 async function resolveLocalWeights(fsApi, meta) {
   if (meta.backend === 'mlx-audio') return resolveCachedHfSnapshot(fsApi, meta.hfRepo);
   if (meta.backend !== 'silero-v5') return null;
+  const installed = await fsApi.stat(sileroModel()).catch(() => null);
+  // A size check only helps readiness. The sidecar verifies SHA-256 on the
+  // open file *before* importing the executable PyTorch package.
+  if (installed?.isFile() && installed.size === 147664410) return sileroModel();
   // torch.hub.load may download both a repository and weights even with
   // HF_HUB_OFFLINE set. Offline use is limited to already cached packages.
   const cache = process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
@@ -217,10 +227,11 @@ export class TtsRuntimeManager {
     this.idleTimer.unref?.();
   }
 
-  async resolvePythonExecutable() {
+  async resolvePythonExecutable(snapshot = null) {
     const candidates = this.configuredPythonPath
       ? [this.configuredPythonPath]
       : defaultPythonCandidates();
+    if (snapshot === sileroModel()) candidates.unshift(join(sileroHome(), 'venv/bin/python3'));
     for (const candidate of candidates) {
       try {
         const stat = await this.fs.stat(candidate);
@@ -238,17 +249,18 @@ export class TtsRuntimeManager {
     if (!meta || meta.location !== 'local') {
       return { ready: false, reason: 'not-local-engine' };
     }
-    const [py, scriptOk, cachedSnapshot] = await Promise.all([
-      this.resolvePythonExecutable(),
+    const [scriptOk, cachedSnapshot] = await Promise.all([
       this.fs.stat(this.scriptPath).then(s => s.isFile() && s.size > 0).catch(() => false),
       resolveLocalWeights(this.fs, meta),
     ]);
+    const py = await this.resolvePythonExecutable(cachedSnapshot);
     const weightsReady = !this.localFilesOnly || Boolean(cachedSnapshot);
     return {
       ready: Boolean(py && scriptOk && weightsReady),
       pythonPath: py,
       scriptReady: scriptOk,
       weightsReady,
+      offlineRussianPack: cachedSnapshot === sileroModel(),
       snapshotDir: cachedSnapshot,
       warm: this.state === 'warm' && this.loadedEngineId === engineId,
       ramMb: meta.ramMb,
@@ -312,14 +324,15 @@ export class TtsRuntimeManager {
       throw err;
     }
 
-    const py = await this.resolvePythonExecutable();
+    const resolvedSnap = snapshotDir ?? await resolveLocalWeights(this.fs, meta);
+    if (resolvedSnap === sileroModel()) localFilesOnly = true;
+    const py = await this.resolvePythonExecutable(resolvedSnap);
     if (!py) {
       const err = new Error(`Python runtime unavailable for local TTS engine ${meta.id}`);
       err.code = 'LOCAL_TTS_UNAVAILABLE';
       throw err;
     }
 
-    const resolvedSnap = snapshotDir ?? await resolveLocalWeights(this.fs, meta);
     signal?.throwIfAborted?.();
 
     const loadPayload = {
@@ -483,7 +496,9 @@ export class TtsRuntimeManager {
     signal = undefined,
   }) {
     signal?.throwIfAborted?.();
-    const cleanText = String(text ?? '').trim();
+    const raw = String(text ?? '').trim();
+    if (!raw) return;
+    const cleanText = engineId === 'local-silero-v5' ? sileroSpeechText(raw) : raw;
     if (!cleanText) return;
 
     await this.prepare(engineId, signal, { sttModelId, activeSttRamMb, localFilesOnly });
@@ -514,9 +529,8 @@ export class TtsRuntimeManager {
     });
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      const safeErr = this.token ? errText.replaceAll(this.token, '[REDACTED]') : errText;
-      throw new Error(`Local TTS synthesize HTTP ${res.status}: ${safeErr.slice(0, 180)}`);
+      await res.body?.cancel?.().catch(() => {});
+      throw new Error(`Local TTS synthesize HTTP ${res.status}`);
     }
 
     const reader = res.body?.getReader?.();

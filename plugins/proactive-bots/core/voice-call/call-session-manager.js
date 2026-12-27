@@ -655,7 +655,7 @@ export class CallSessionManager {
       // Automatic mode is deliberately local, irrespective of the engine
       // previously configured for the router or the existence of paid keys.
       const bestId = await optionalWithin(() => ttsRouter.resolveBestAvailableEngine('auto', {
-        sttModelId: resolvedSttModelId,
+        sttModelId: resolvedSttModelId, language: initialLanguage,
       }), 500, 'browser-webspeech');
       if (bestId) {
         ttsRouter.setEngine(bestId, {

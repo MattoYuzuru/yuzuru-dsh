@@ -169,14 +169,14 @@ test('BargeInLedger snaps cleanly to word boundaries and formats canonical histo
 test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recommends fallback', async () => {
   const workstationOs = { totalmem: () => 25_769_803_776, freemem: () => 4_000_000_000 };
 
-  // Profile 2: GigaAM-Dev (1773) + Qwen3-TTS-1.7B (2800) + Ollama idle (0) = 4573 MB -> ALLOWED
+  // Profile 2: GigaAM-Dev (1773) + Qwen3-TTS-1.7B (4608) + Ollama idle (0) = 6381 MiB -> ALLOWED
   const guardOk = new RamGuard({
     osImpl: workstationOs,
     fetchImpl: async () => new Response(JSON.stringify({ models: [] }), { status: 200 }),
   });
   const okCheck = await guardOk.check({ ttsEngineId: 'local-qwen3-tts-1.7b', sttModelId: 'gigaam-dev' });
   assert.equal(okCheck.allowed, true);
-  assert.equal(okCheck.projectedMb, 1773 + 2800);
+  assert.equal(okCheck.projectedMb, 1773 + 4608);
   assert.equal(okCheck.totalRamGb, 25.8);
   assert.equal(okCheck.fallbackEngineId, null);
 
@@ -193,7 +193,7 @@ test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recom
   assert.equal(danger.fallbackEngineId, 'browser-webspeech');
   assert.equal(danger.sttDowngradeSuggestion, 'parakeet-v3');
 
-  // Medium pressure where silero-v5 (200 MB) DOES fit: Ollama 6.5 GB + GigaAM 1773 + Qwen3-1.7B 2800 = 11073 > 10240
+  // Medium pressure where Silero fits but a large local MLX speaker will not.
   const medium = await guardPressure.check({ ttsEngineId: 'local-qwen3-tts-1.7b', sttModelId: 'gigaam-dev' });
   assert.equal(medium.allowed, false);
   assert.equal(medium.fallbackEngineId, 'local-silero-v5');
@@ -206,7 +206,7 @@ test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recom
   const offlineRes = await guardOffline.check({ ttsEngineId: 'local-qwen3-tts-0.6b', sttModelId: 'parakeet-v3' });
   assert.equal(offlineRes.allowed, true);
   assert.equal(offlineRes.ollamaReachable, false);
-  assert.equal(offlineRes.projectedMb, 592 + 1500);
+  assert.equal(offlineRes.projectedMb, 592 + 3328);
 });
 
 // ============================================================================

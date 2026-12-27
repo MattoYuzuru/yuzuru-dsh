@@ -7,6 +7,7 @@
  * Kokoro-82M / Chatterbox Turbo.
  */
 
+import { LOCAL_TTS_RAM_MB } from './local-memory.js';
 import { OPENAI_SPEECH_MODEL, OPENAI_SPEECH_VOICES } from './openai-speech.js';
 
 export const TTS_CATALOG = Object.freeze([
@@ -223,7 +224,7 @@ export const TTS_CATALOG = Object.freeze([
     enSupport: true,
     codeSwitching: 'excellent',
     ttfaMs: 160,
-    ramMb: 2600,
+    ramMb: LOCAL_TTS_RAM_MB['local-qwen3-tts-voicedesign'],
     sampleRate: 24000,
     format: 'pcm16',
     pricingNote: '$0 local MLX (8-bit, streaming TTFA, pre-cached when available)',
@@ -234,7 +235,7 @@ export const TTS_CATALOG = Object.freeze([
       'friendly_companion',
     ]),
     defaultVoice: 'prime_warm_male',
-    recommendedFor: '#1 Local Apple Silicon RU+EN streaming TTS (160 ms TTFA, $0, zero rate limits)',
+    recommendedFor: 'Expressive Apple Silicon voice with a generated timbre',
   }),
   Object.freeze({
     id: 'local-voxcpm2',
@@ -247,8 +248,8 @@ export const TTS_CATALOG = Object.freeze([
     ruSupport: true,
     enSupport: true,
     codeSwitching: 'excellent',
-    ttfaMs: 650,
-    ramMb: 2400,
+    ttfaMs: 1050,
+    ramMb: LOCAL_TTS_RAM_MB['local-voxcpm2'],
     sampleRate: 24000,
     format: 'pcm16',
     pricingNote: '$0 local MLX (8-bit, studio 48 kHz native resampled to 24 kHz, pre-cached)',
@@ -268,13 +269,13 @@ export const TTS_CATALOG = Object.freeze([
     enSupport: true,
     codeSwitching: 'excellent',
     ttfaMs: 280,
-    ramMb: 2800,
+    ramMb: LOCAL_TTS_RAM_MB['local-qwen3-tts-1.7b'],
     sampleRate: 24000,
     format: 'pcm16',
-    pricingNote: '$0 local MLX (Apache-2.0, ~2.8 GB RAM)',
+    pricingNote: '$0 local MLX (Apache-2.0, 4.5 GiB budget)',
     voices: Object.freeze(['Vivian', 'Serena', 'Ryan', 'Aiden', 'Ono_Anna', 'Sohee']),
     defaultVoice: 'Serena',
-    recommendedFor: '#1 Local Apple Silicon RU+EN dual-track streaming TTS',
+    recommendedFor: 'Fixed voices on Apple Silicon',
   }),
   Object.freeze({
     id: 'local-qwen3-tts-0.6b',
@@ -288,10 +289,10 @@ export const TTS_CATALOG = Object.freeze([
     enSupport: true,
     codeSwitching: 'very_good',
     ttfaMs: 220,
-    ramMb: 1500,
+    ramMb: LOCAL_TTS_RAM_MB['local-qwen3-tts-0.6b'],
     sampleRate: 24000,
     format: 'pcm16',
-    pricingNote: '$0 local MLX (~1.5 GB RAM; avoid 4-bit on 0.6B for Russian WER)',
+    pricingNote: '$0 local MLX (3.25 GiB budget)',
     voices: Object.freeze(['Vivian', 'Serena', 'Ryan', 'Aiden']),
     defaultVoice: 'Serena',
     recommendedFor: 'Lightweight local MLX TTS when running local Ollama simultaneously',
@@ -308,7 +309,7 @@ export const TTS_CATALOG = Object.freeze([
     enSupport: true,
     codeSwitching: 'excellent',
     ttfaMs: 300,
-    ramMb: 4200,
+    ramMb: LOCAL_TTS_RAM_MB['local-cosyvoice3-0.5b'],
     sampleRate: 24000,
     format: 'pcm16',
     pricingNote: '$0 local MLX (~4.2 GB RAM; zero-shot cross-lingual voice cloning)',
@@ -321,20 +322,20 @@ export const TTS_CATALOG = Object.freeze([
     provider: 'local-mlx',
     backend: 'silero-v5',
     hfRepo: 'snakers4/silero-models',
-    label: 'Silero TTS v5 (Russian CPU)',
+    label: 'Silero v5 · RU (CPU)',
     location: 'local',
     languages: Object.freeze(['ru']),
     ruSupport: true,
     enSupport: false,
     codeSwitching: 'basic',
     ttfaMs: 35,
-    ramMb: 200,
+    ramMb: LOCAL_TTS_RAM_MB['local-silero-v5'],
     sampleRate: 24000,
     format: 'pcm16',
-    pricingNote: '$0 local CPU (~200 MB RAM, <40 ms TTFA, zero GPU contention)',
+    pricingNote: '$0 local CPU (Russian only, 1 GiB budget, non-commercial weights)',
     voices: Object.freeze(['xenia', 'aidar', 'baya', 'kseniya', 'eugene']),
     defaultVoice: 'xenia',
-    recommendedFor: 'Ultra-low-RAM / zero-GPU-contention Russian survival fallback',
+    recommendedFor: 'Fast Russian speech with consistent fixed speakers',
   }),
 
   // ---------------------------------------------------------------------------
@@ -357,7 +358,7 @@ export const TTS_CATALOG = Object.freeze([
     pricingNote: '$0 instant built-in OS speech synthesis (zero API key or download needed)',
     voices: Object.freeze(['system-default', 'Milena', 'Yuri', 'Samantha']),
     defaultVoice: 'system-default',
-    recommendedFor: 'Guaranteed instant voice calls before API keys or MLX weights are configured',
+    recommendedFor: 'System voice if available on this device',
   }),
 ]);
 

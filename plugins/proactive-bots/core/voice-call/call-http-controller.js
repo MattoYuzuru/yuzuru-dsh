@@ -6,7 +6,7 @@
  * All real-time streaming frames flow over `eventBus` -> `TypertRemoteService` WebSocket mux.
  */
 
-import { speechExample, SPEECH_EXAMPLES } from './tts/examples.js';
+import { speechExample, speechExamples } from './tts/examples.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { ProactiveBotsError, ValidationError } from '../shared/errors.js';
 
@@ -214,7 +214,7 @@ export class CallHttpController {
     try {
       const url = new URL(request.url, 'http://dsh.internal');
       if (url.searchParams.has('sample')) return jsonOk(await speechExample(url.searchParams.get('sample')));
-      if (url.searchParams.get('list') === 'samples') return jsonOk({ examples: SPEECH_EXAMPLES });
+      if (url.searchParams.get('list') === 'samples') return jsonOk({ examples: await speechExamples() });
       const sttModelId = url.searchParams.get('sttModelId') || '';
       const catalog = await this.callManager.getEngines({ sttModelId });
       return jsonOk(catalog);

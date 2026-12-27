@@ -4,7 +4,7 @@ Loopback-only HTTP/1.1 streaming PCM16 TTS sidecar for Apple Silicon.
 
 Supports:
   - mlx-audio streaming TTS (Qwen3-TTS 1.7B/0.6B 8-bit MLX, Fun-CosyVoice3 0.5B 8-bit MLX)
-  - Silero TTS v5 on CPU (~200 MB RAM, <40 ms TTFA, zero Metal/GPU contention)
+  - Silero TTS v5 on CPU with a dedicated offline PyTorch environment
 
 Security invariants:
   - Strictly binds 127.0.0.1 only
@@ -17,6 +17,7 @@ Security invariants:
 
 import argparse
 import gc
+import hashlib
 import hmac
 import inspect
 import io
@@ -122,6 +123,7 @@ def unload_model():
             STATE["backend"] = None
             STATE["model_id"] = None
             STATE["hf_repo"] = None
+            STATE["snapshot"] = None
             STATE["sample_rate"] = TARGET_SAMPLE_RATE
         gc.collect()
         try:
@@ -164,6 +166,51 @@ def _supports_param(fn, name: str) -> bool:
         return False
 
 
+# This Torch package contains executable code. Bind the optional offline
+# installation to the exact official v5.6 release, never to a mutable URL.
+SILERO_RU_SHA256 = "04cc9b1d08ce38bcaa9d02c488d80d3e6806d17f7eaa7c95982f36a3cbf50b2e"
+
+
+def _checked_silero(file):
+    digest = hashlib.sha256()
+    for block in iter(lambda: file.read(1024 * 1024), b""):
+        digest.update(block)
+    if not hmac.compare_digest(digest.hexdigest(), SILERO_RU_SHA256):
+        raise RuntimeError("Unexpected Silero v5.6 package")
+    file.seek(0)
+    return file
+
+
+def _silero_parts(text, limit=700):
+    # The Russian model expects short phrases. Split *after* normalizing
+    # numbers to words. Never clip a word or silently discard the remainder.
+    while len(text) > limit:
+        cut = max(text.rfind(sep, 0, limit) for sep in (". ", "! ", "? ", "; ", ", "))
+        if cut < limit // 2:
+            cut = text.rfind(" ", 0, limit + 1)
+        if cut <= 0:
+            raise ValueError("Silero input token too long")
+        if text[cut] != " ":
+            cut += 1
+        yield text[:cut]
+        text = text[cut:].lstrip()
+    if text:
+        yield text
+
+
+# This is the sidecar's allocator, not a process-wide change to Harness.
+# Unbounded cached Metal allocations can outlive decoded utterances by
+# minutes. A cache limit keeps the weights warm and releases idle buffers.
+MLX_CACHE_BYTES = 320 * 1024 * 1024
+
+
+def _bound_mlx_cache(mx):
+    setter = getattr(mx, "set_cache_limit", None) or getattr(getattr(mx, "metal", None), "set_cache_limit", None)
+    if not callable(setter):
+        raise RuntimeError("Local voice requires MLX with cache limit support")
+    setter(MLX_CACHE_BYTES)
+
+
 def load_model(req: dict):
     backend = (req.get("backend") or "mlx-audio").strip()
     model_id = (req.get("modelId") or backend).strip()
@@ -177,6 +224,7 @@ def load_model(req: dict):
             and STATE["backend"] == backend
             and STATE["model_id"] == model_id
             and STATE["hf_repo"] == hf_repo
+            and STATE.get("snapshot") == snapshot_dir
         ):
             return {"ok": True, "model": model_id, "backend": backend, "cached": True, "sampleRate": STATE["sample_rate"]}
 
@@ -191,6 +239,8 @@ def load_model(req: dict):
         target = snapshot_dir if (isinstance(snapshot_dir, str) and snapshot_dir and os.path.isdir(snapshot_dir)) else hf_repo
         if not target:
             raise ValueError("hfRepo or snapshotDir is required for mlx-audio backend")
+        import mlx.core as mx
+        _bound_mlx_cache(mx)
         from mlx_audio.tts.utils import load_model as mlx_load_model
         model = mlx_load_model(target)
         sr = int(getattr(model, "sample_rate", TARGET_SAMPLE_RATE) or TARGET_SAMPLE_RATE)
@@ -211,12 +261,15 @@ def load_model(req: dict):
             pass
     elif backend == "silero-v5":
         import torch
-        torch.set_num_threads(min(4, os.cpu_count() or 4))
+        torch.set_num_threads(min(3, os.cpu_count() or 3))
         local_pt = snapshot_dir if (isinstance(snapshot_dir, str) and snapshot_dir and os.path.isfile(snapshot_dir)) else None
         if local_pt:
-            importer = torch.package.PackageImporter(local_pt)
-            model = importer.load_pickle("tts_models", "model")
-            model.to(torch.device("cpu"))
+            with open(local_pt, "rb") as package:
+                if os.path.basename(local_pt) == "v5_6_ru.pt":
+                    _checked_silero(package)
+                importer = torch.package.PackageImporter(package)
+                model = importer.load_pickle("tts_models", "model")
+                model.to(torch.device("cpu"))
         elif local_files_only:
             raise RuntimeError("Silero v5 offline weights unavailable")
         else:
@@ -228,6 +281,8 @@ def load_model(req: dict):
                 trust_repo=True,
             )
             model.to(torch.device("cpu"))
+        with torch.inference_mode():
+            model.apply_tts(text="Готово.", speaker="xenia", sample_rate=TARGET_SAMPLE_RATE)
         sr = TARGET_SAMPLE_RATE
     else:
         raise ValueError(f"Unsupported TTS backend: {backend}")
@@ -237,6 +292,7 @@ def load_model(req: dict):
         STATE["backend"] = backend
         STATE["model_id"] = model_id
         STATE["hf_repo"] = hf_repo
+        STATE["snapshot"] = snapshot_dir
         STATE["sample_rate"] = sr
 
     return {
@@ -374,18 +430,22 @@ def iter_synthesize_pcm16(req: dict):
             yield from (_without_qwen_lead(stream) if is_qwen3 else stream)
         elif backend == "silero-v5":
             speaker = voice if voice in {"aidar", "baya", "kseniya", "xenia", "eugene"} else "xenia"
-            audio = model.apply_tts(
-                text=text,
-                speaker=speaker,
-                sample_rate=TARGET_SAMPLE_RATE,
-                put_accent=True,
-                put_yo=True,
-            )
-            pcm = _to_pcm16_bytes(audio, src_sr=TARGET_SAMPLE_RATE, dst_sr=TARGET_SAMPLE_RATE)
-            # Emit in ~100ms streaming slices (4800 bytes @ 24 kHz mono PCM16)
-            step = 4800
-            for offset in range(0, len(pcm), step):
-                yield pcm[offset:offset + step]
+            import torch
+            parts = list(_silero_parts(text))
+            for part in parts:
+                with torch.inference_mode():
+                    audio = model.apply_tts(
+                        text=part,
+                        speaker=speaker,
+                        sample_rate=TARGET_SAMPLE_RATE,
+                        put_accent=True,
+                        put_yo=True,
+                    )
+                pcm = _to_pcm16_bytes(audio, src_sr=TARGET_SAMPLE_RATE, dst_sr=TARGET_SAMPLE_RATE)
+                # Emit in ~100ms streaming slices (4800 bytes @ 24 kHz mono PCM16)
+                step = 4800
+                for offset in range(0, len(pcm), step):
+                    yield pcm[offset:offset + step]
         else:
             raise RuntimeError(f"Unsupported active backend: {backend}")
 
