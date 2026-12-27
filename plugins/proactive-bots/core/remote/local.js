@@ -275,7 +275,7 @@ export function createLocalAdapter(services, overrides = {}) {
         const result = await services.botRunner.executeTick({
           bot, runId, triggerKind: 'user_chat', source: 'telegram', channelId,
           directUserRequest: true, trustedUserText: false, tainted: true, readOnly: true, noTools: true,
-          promptOverride, attachments, signal,
+          promptOverride, attachments, signal, telegramMedia: Boolean(media),
           ...(collected ? { remoteWeb: true, remoteEvidence: evidencePrompt(web, collected.evidence) } : {}),
         });
         signal.throwIfAborted();

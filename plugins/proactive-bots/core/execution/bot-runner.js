@@ -1844,6 +1844,7 @@ export class BotRunner {
     source = null,
     localOnly = true,
     channelId = null,
+    telegramMedia = false,
     remoteWeb = false,
     remoteEvidence = '',
     tainted: externalTaint = false,
@@ -1881,6 +1882,7 @@ export class BotRunner {
     noTools = Boolean(noTools || origin);
     const restricted = Boolean(readOnly || noTools || remoteChannel);
     const originMeta = origin ? { source: origin, ...(screenShare ? { localOnly } : {}), ...(remoteChannel ? { channelId: remoteChannel } : {}) } : {};
+    if (remoteChannel && (telegramMedia || remoteWeb)) originMeta.noCarry = true;
     const isDirectUser = directUserRequest === true || triggerKind === 'user_chat';
 
     // Always obey Global & Per-Bot Kill Switch even on direct user requests!
