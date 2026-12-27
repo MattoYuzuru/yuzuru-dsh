@@ -18,8 +18,13 @@ const en = new RegExp(
   '|(?:calculate|evaluate|compare|analy[sz]e|review|research|work)\\s+using\\s+' + count +
   '\\s+(?:parallel\\s+(?:agents|sub-?agents)|(?:agents|sub-?agents)\\s+in\\s+parallel))\\b', 'iu');
 const declined = /(?:без\s+(?:параллел|агент|субагент|сабагент|поток)|не\s+(?:надо|нужно|запускай|используй|разбивай|распараллел|делегируй)|в\s+од(?:ин|ном)\s+поток|single[- ](?:thread|lane)|(?:no|without|do\s+not\s+use)\s+(?:parallel|agents|sub[- ]?agents)|\b(?:do not|don['’]t)\s+(?:delegate|(?:use|launch|start|run)\s+(?:(?:any|two|three|four|[2-4]|parallel|independent)\s+)*(?:agents?|sub-?agents?|workers?|lanes?))\b)/iu;
+// An explicit limit on web or tools is not a request to cancel the
+// workers. Only ignore complete, unambiguous clauses for the headcount
+// decision. The unchanged owner text still determines each lane's scope.
+const exceptWeb = String.raw`(?:web_search(?:[ \t]+и|,)[ \t]+web_fetch|web_fetch(?:[ \t]+и|,)[ \t]+web_search)`;
+const unrelatedLimit = new RegExp(String.raw`(?<!\p{L})не\s+используй[ \t]+(?:интернет|поиск[ \t]+в[ \t]+интернете|(?:другие[ \t]+)?инструменты,[ \t]+кроме[ \t]+${exceptWeb})[ \t]*(?=$|[.!?;\n])`, 'giu');
 export function declinesParallel(text) {
-  return declined.test(String(text ?? ''));
+  return declined.test(String(text ?? '').replace(unrelatedLimit, ' '));
 }
 export function explicitParallelPlan(text) {
   const input = String(text ?? '').trim().toLowerCase();

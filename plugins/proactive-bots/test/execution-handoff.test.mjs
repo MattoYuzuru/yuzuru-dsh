@@ -137,6 +137,8 @@ test('explicit parallelism recognizes action requests, never quotes, declined wo
   for (const [source, count] of [
     ['Разбери в три потока смету для мероприятия.', 3],
     ['Проведи сравнение в два потока по этим данным.', 2],
+    ['Запусти два потока\n1. Открой сайт\n2. Проверь в интернете дату. Не используй другие инструменты, кроме web_search и web_fetch.', 2],
+    ['Посчитай в три потока. Не используй интернет.', 3],
     ['Запусти 4 субагентов для проверки расчёта.', 4],
     ['Use 2 parallel workers to plan a trip.', 2],
     ['Evaluate this in three parallel tracks.', 3],
@@ -146,6 +148,9 @@ test('explicit parallelism recognizes action requests, never quotes, declined wo
   assert.deepEqual(explicitParallelPlan('Используй 2 агента\n1. Расписание\n2. Бюджет').lanes.map(l => l.objective), ['Расписание', 'Бюджет']);
   for (const source of ['Напиши программу обработки в два потока', 'Сравни цены в 2 магазинах',
     'Что значит «запусти 3 субагентов»?', 'Разбери в два потока, но не запускай агентов', 'Use 7 agents',
+    'Запусти 2 потока. Не используй инструменты и агентов.', 'Запусти 2 потока. Не используй других агентов.',
+    'Запусти два потока. Не используй интернет. Не используй помощников.',
+    'Запусти 2 потока. Не используй инструменты, кроме web_fetch, и не делегируй.',
     'Split the example into 3 data streams', 'Translate "Use two agents".', 'Explain programming with 3 parallel workers.',
     'Calculate using 2 agents paid by the hour.', 'Calculate without using 3 agents in parallel.',
     'Calculate using two agents in parallel. Actually, do not use any agents.',
