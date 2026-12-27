@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, provider, model } from './fixtures/history-host.mjs';
+import { resolveChatReply, canReuseChatMessage } from '../core/shared/chat-reply.js';
 import { memoryRequester } from '../core/memory/route-policy.js';
 
 async function setup(t) {
@@ -158,4 +159,111 @@ test('revoking during model preparation stops the affected request and leaves un
   assert.equal(calls.length, 0);
   assert.equal(other.signal.aborted, false);
   unregister();
+});
+
+async function echoNotes(t, twoBeat) {
+  const harness = await setup(t);
+  const { runtime, bot, botId, current, version, request, decide, post, calls } = harness;
+  const { record } = await post('handleMemory', { action: 'add_note', ...version(bot),
+    content: 'Команда по геометрии называется Клевер.', pinned: true }, 201);
+  await runtime.repository.saveBot({ ...bot, chatConfig: { ...bot.chatConfig, twoBeat } });
+  await decide(await request(await current()));
+  const llm = runtime.botRunner.ctx.llm;
+  const prepareCall = llm.prepareCall;
+  const turns = { before: null, during: null, ack: false };
+  llm.prepareCall = async (...args) => {
+    const prepared = await prepareCall(...args);
+    await turns.before?.();
+    return { ...prepared, async *stream(body) {
+      const hasNote = JSON.stringify(body).includes('Клевер');
+      const reflex = String(body.system).includes('Dot Two-Beat Mode');
+      const answer = hasNote ? 'Ответ из записи Клевер!' : 'Не указано.';
+      for await (const chunk of prepared.stream(body)) {
+        if (chunk.type !== 'text-delta') yield chunk;
+        else {
+          await turns.during?.();
+          yield { ...chunk, text: reflex && turns.ack
+            ? '{"mode":"ack_then_deep","status":"Клевер"}\nУже сверяю Клевер!'
+            : (reflex ? '{"mode":"direct"}\n' : '') + answer };
+        }
+      }
+    } };
+  };
+  const ask = async (promptOverride = 'Как называется моя команда?', kind = 'http_owner') => {
+    const n = calls.length;
+    await runtime.primeHandlers.bot_trigger_now({ botId, promptOverride }, { _callerContext: { kind } });
+    return JSON.stringify(calls.slice(n));
+  };
+  const forget = () => post('handleMemory', { action: 'forget', botId, targetId: record.id, reason: 'ui_forget' });
+  return { ...harness, ask, forget, turns };
+}
+
+for (const twoBeat of [false, true]) {
+  test('private note replies require freshly matching evidence and never outlive a grant (twoBeat=' + twoBeat + ')', async t => {
+    const { ask, revoke, current, request, decide, runtime, botId, forget } = await echoNotes(t, twoBeat);
+    const { repository, memoryIngestor } = runtime;
+    assert.match(await ask(), /Клевер/);
+    const row = (await repository.listChatMessages(botId)).at(-1);
+    assert.equal(row.metadata.source, 'profile_note');
+    assert.equal(row.metadata.beat, twoBeat ? 'direct' : 'single');
+    assert.match(row.metadata.noteStamp, /^[0-9a-f]{64}$/);
+    assert.equal(row.text, 'Ответ из записи Клевер!');
+    assert.equal((await repository.getRun(row.runId)).summary, 'Profile note reply');
+    const scope = (await memoryIngestor.buildPromptMemoryBlock({ bot: await current(), ownerNotes: true,
+      queryText: 'Как называется моя команда?', route: { provider, model } })).noteScope;
+    assert.ok(canReuseChatMessage(row, botId, memoryIngestor, null, scope));
+    for (const patch of [{ text: 'edited' }, { runId: 'stale' }, { role: 'user' },
+      { metadata: { ...row.metadata, localOnly: true } }]) {
+      assert.equal(canReuseChatMessage({ ...row, ...patch }, botId, memoryIngestor, null, scope), false);
+    }
+    assert.equal(canReuseChatMessage(row, botId, memoryIngestor, 'telegram', scope), false);
+    assert.equal(canReuseChatMessage(row, botId, memoryIngestor), false);
+    assert.deepEqual(await repository.listChatMessages(botId, { contextChannel: null }), []);
+    await assert.rejects(resolveChatReply(repository, botId, { messageId: row.id, quote: 'Клевер' }));
+    const agent = await runtime.primeHandlers.bot_get({ botId, includeChat: true, includeRecentRuns: 20 },
+      { _callerContext: { kind: 'agent_tool', botId } });
+    assert.doesNotMatch(JSON.stringify(agent), /Клевер/);
+    assert.match(await ask('Повтори название моей команды.'), /Ответ из записи Клевер/);
+    assert.doesNotMatch(await ask('Назови один цвет.'), /Клевер/);
+    assert.doesNotMatch(await ask('Без памяти. Назови команду.'), /Клевер/);
+    assert.doesNotMatch(await ask('Напомни мой ответ.', 'agent_tool'), /Клевер/);
+    await revoke(await current());
+    assert.doesNotMatch(await ask(), /Клевер/);
+    await decide(await request(await current()));
+    const renewed = await ask();
+    assert.match(renewed, /Клевер/);
+    assert.doesNotMatch(renewed, /Ответ из записи/);
+    await forget();
+    assert.doesNotMatch(await ask(), /Клевер/);
+    assert.ok((await repository.listChatMessages(botId)).some(m => m.id === row.id));
+  });
+
+  for (const when of ['before', 'during']) test('forgetting a note ' + when +
+    ' streaming invalidates the response (twoBeat=' + twoBeat + ')', async t => {
+    const { ask, turns, forget, runtime, botId, calls } = await echoNotes(t, twoBeat);
+    let count = 0;
+    turns[when] = async () => {
+      turns[when] = null;
+      await forget();
+      count++;
+    };
+    await ask().catch(() => null);
+    assert.equal(count, 1);
+    if (when === 'before') assert.doesNotMatch(JSON.stringify(calls), /Клевер/);
+    else assert.match(JSON.stringify(calls), /Клевер/);
+    assert.doesNotMatch(JSON.stringify(await runtime.repository.listChatMessages(botId)), /Клевер/);
+    assert.doesNotMatch(await ask(), /Клевер/);
+  });
+}
+
+test('a reflex escalation cannot copy the note into an acknowledgement or a tool worker', async t => {
+  const { ask, turns, runtime, botId } = await echoNotes(t, true);
+  turns.ack = true;
+  const seen = await ask();
+  assert.match(seen, /Клевер/);
+  const rows = await runtime.repository.listChatMessages(botId);
+  assert.equal(rows.at(-1).metadata.source, 'profile_note');
+  assert.equal(rows.at(-1).metadata.beat, 'deep');
+  assert.doesNotMatch(JSON.stringify(rows.slice(0, -1)), /Клевер/);
+  assert.doesNotMatch(await ask('Посмотри погоду в Париже.'), /Клевер/);
 });

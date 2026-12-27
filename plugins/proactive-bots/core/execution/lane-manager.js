@@ -378,7 +378,7 @@ export class LaneManager {
     const messages = await this.repository.listChatMessages(botId, { limit: 400, contextChannel: null });
     const target = messages.find(row => row.botId === botId && row.id === replyTo.messageId);
     if (!target || target.metadata?.channelId || target.metadata?.localOnly ||
-        ['telegram', 'deepdive', 'selection'].includes(target.metadata?.source)) throw new ValidationError('Reply target unavailable');
+        ['telegram', 'deepdive', 'selection', 'profile_note'].includes(target.metadata?.source)) throw new ValidationError('Reply target unavailable');
     const groupId = target.metadata?.groupId;
     const runId = target.metadata?.targetRunId ?? target.runId;
     const group = groupId ? this._findTargetGroupInternal({ botId, groupId })

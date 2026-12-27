@@ -7415,7 +7415,7 @@ window.__ModuleLoader__.load({
         this.setState((prev) => {
           const next = { ...(prev.replyTargetByBot ?? {}) };
           const messageId = String(target?.messageId ?? '').trim();
-          if (messageId && prev.chatMessagesByBot?.[botId]?.some(m => m.id === messageId && m.metadata?.source === 'selection')) return prev;
+          if (messageId && prev.chatMessagesByBot?.[botId]?.some(m => m.id === messageId && ['selection', 'profile_note'].includes(m.metadata?.source))) return prev;
           if (!target || !messageId) {
             if (!(botId in next)) return prev;
             delete next[botId];
@@ -7472,7 +7472,7 @@ window.__ModuleLoader__.load({
         const cleanBotId = botId.trim();
         const cleanMsgId = messageId.trim();
         const existingMsg = (this.state.chatMessagesByBot?.[cleanBotId] ?? []).find(m => m?.id === cleanMsgId);
-        if (existingMsg?.optimistic || existingMsg?.metadata?.source === 'selection') return false;
+        if (existingMsg?.optimistic || ['selection', 'profile_note'].includes(existingMsg?.metadata?.source)) return false;
         if (this.state.pinnedMessageIdByBot?.[cleanBotId] === cleanMsgId) return true;
         let nextPinned = null;
         this.setState((prev) => {
@@ -9065,7 +9065,7 @@ window.__ModuleLoader__.load({
         const cleanAtts = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
         const wireReplyTo = normalizeReplyToPayload(replyTo);
         if (wireReplyTo && this.state.chatMessagesByBot?.[botId]?.some(m =>
-            m.id === wireReplyTo.messageId && m.metadata?.source === 'selection')) {
+            m.id === wireReplyTo.messageId && ['selection', 'profile_note'].includes(m.metadata?.source))) {
           throw new Error(dotsText(this.t, 'This message cannot be quoted.', 'Это сообщение нельзя цитировать.'));
         }
         const optimisticReplyTo = wireReplyTo
@@ -20406,7 +20406,7 @@ function DotsPerformanceSettings({ store, t }) {
       const msg = typeof messagesById?.get === 'function'
         ? messagesById.get(messageId)
         : (messagesById && Object.prototype.hasOwnProperty.call(messagesById, messageId) ? messagesById[messageId] : null);
-      if (!msg || msg.optimistic || !msg.id || msg.metadata?.source === 'selection' ||
+      if (!msg || msg.optimistic || !msg.id || ['selection', 'profile_note'].includes(msg.metadata?.source) ||
           (msg.role !== 'user' && msg.role !== 'assistant') || !String(msg.text ?? '').trim()) {
         return null;
       }
@@ -20469,7 +20469,7 @@ function DotsPerformanceSettings({ store, t }) {
     function isPinnableChatMessage(msg) {
       if (!msg || msg.optimistic || !msg.id) return false;
       if (msg.role !== 'user' && msg.role !== 'assistant') return false;
-      if (msg.metadata?.factory || msg.metadata?.source === 'selection') return false;
+      if (msg.metadata?.factory || ['selection', 'profile_note'].includes(msg.metadata?.source)) return false;
       const hasText = String(msg.text ?? '').trim().length > 0;
       const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
       return hasText || hasAttachments;
@@ -21443,16 +21443,16 @@ function DotsPerformanceSettings({ store, t }) {
           } else if (item.kind === 'chat') {
             const m = item.data;
             const isUser = m.role === 'user';
-            const fromSelection = m.metadata?.source === 'selection';
+            const restrictedReply = ['selection', 'profile_note'].includes(m.metadata?.source);
             const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
             const history = m.metadata?.historyRead && typeof dotsHistorySummary === 'function'
               ? dotsHistorySummary(m, bot.id) : null;
-            const surface = !fromSelection && m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
+            const surface = !restrictedReply && m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
               !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
               m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
-            const msgAtts = !fromSelection && Array.isArray(m.attachments) ? m.attachments : [];
-            const storedReply = !fromSelection && normalizeStoredReplyTo(m);
-            const canReply = !fromSelection && !m.optimistic
+            const msgAtts = !restrictedReply && Array.isArray(m.attachments) ? m.attachments : [];
+            const storedReply = !restrictedReply && normalizeStoredReplyTo(m);
+            const canReply = !restrictedReply && !m.optimistic
               && Boolean(m.id)
               && (m.role === 'user' || m.role === 'assistant')
               && String(m.text ?? '').trim().length > 0;
@@ -21517,11 +21517,13 @@ function DotsPerformanceSettings({ store, t }) {
                     }))
                 : null,
               m.text && !surface?.summaryOnly
-                ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': fromSelection ? undefined : 'true' },
-                    fromSelection ? h('bdi', { dir: 'auto', style: { whiteSpace: 'pre-wrap' } }, m.text)
+                ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': restrictedReply ? undefined : 'true' },
+                    m.metadata?.source === 'selection' ? h('bdi', { dir: 'auto', style: { whiteSpace: 'pre-wrap' } }, m.text)
                       : ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
                       : isUser ? h(ChatQuestion, { text: m.text, t }) : h(ChatAnswer, { text: m.text, store, t, botId: bot.id }))
                 : null,
+              m.metadata?.source === 'profile_note'
+                ? h('small', { className: 'dots-muted' }, dotsText(t, 'Used profile notes', 'С учётом заметок профиля')) : null,
               surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
                 surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
               }) : null,

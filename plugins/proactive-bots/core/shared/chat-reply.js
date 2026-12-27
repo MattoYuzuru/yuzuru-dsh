@@ -1,16 +1,31 @@
+import { sha256Hex } from './hash.js';
 import { ValidationError } from './errors.js';
 
 function matchesContext(meta, channel) {
   if (meta?.localOnly) return false;
   return channel ? meta?.source === 'telegram' && meta.channelId === channel
-    : !meta?.channelId && !['telegram', 'deepdive', 'selection'].includes(meta?.source);
+    : !meta?.channelId && !['telegram', 'deepdive', 'selection', 'profile_note'].includes(meta?.source);
+}
+
+// Store only a change detector, never the note or grant itself. No tools,
+// voice, exports or selection UI can supply the fresh, server-side scope.
+export function noteTurnMetadata(scope, botId, runId, text) {
+  return scope ? { source: 'profile_note', noteStamp: sha256Hex([scope, botId, runId, 'assistant', text]) } : {};
+}
+
+function matchesNote(message, channel, scope) {
+  const { metadata, botId, runId, role, text } = message;
+  return !!scope && !channel && !metadata.localOnly && !metadata.channelId && role === 'assistant' &&
+    !!runId && metadata.noteStamp === noteTurnMetadata(scope, botId, runId, text).noteStamp;
 }
 
 // Owner history can contain private material that should never be copied into
 // a new model turn, even through an older message's preview or a status reply.
-export function canReuseChatMessage(message, botId, memoryIngestor, contextChannel = null) {
+export function canReuseChatMessage(message, botId, memoryIngestor, contextChannel = null, noteScope = null) {
   const meta = message?.metadata;
-  if (!message || message.botId !== botId || meta?.beat === 'lane_steer' || !matchesContext(meta, contextChannel)) return false;
+  if (!message || message.botId !== botId || meta?.beat === 'lane_steer') return false;
+  if (meta?.source === 'profile_note' ? !matchesNote(message, contextChannel, noteScope)
+    : !matchesContext(meta, contextChannel)) return false;
   return ![message.runId, message.callId, message.callMeta?.callId, meta?.targetRunId, meta?.groupId]
     .some(id => id && memoryIngestor?.isHistorySuppressed?.(botId, id));
 }
@@ -88,9 +103,11 @@ export function recentTurns(list, limit, channel) {
   const size = Math.max(1, Math.min(400, Number(limit) || 120));
   if (channel === undefined) return structuredClone(list.slice(-size));
   const result = [];
+  const privateRuns = new Set();
   for (let i = list.length - 1; i >= 0 && result.length < size; i--) {
     const row = list[i];
-    if (!matchesContext(row?.metadata, channel)) continue;
+    if (row?.metadata?.source === 'profile_note' && row.runId) privateRuns.add(row.runId);
+    if (privateRuns.has(row?.runId) || !matchesContext(row?.metadata, channel)) continue;
     result.push(row);
   }
   return structuredClone(result.reverse());

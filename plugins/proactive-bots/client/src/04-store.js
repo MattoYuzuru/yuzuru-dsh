@@ -868,7 +868,7 @@
         this.setState((prev) => {
           const next = { ...(prev.replyTargetByBot ?? {}) };
           const messageId = String(target?.messageId ?? '').trim();
-          if (messageId && prev.chatMessagesByBot?.[botId]?.some(m => m.id === messageId && m.metadata?.source === 'selection')) return prev;
+          if (messageId && prev.chatMessagesByBot?.[botId]?.some(m => m.id === messageId && ['selection', 'profile_note'].includes(m.metadata?.source))) return prev;
           if (!target || !messageId) {
             if (!(botId in next)) return prev;
             delete next[botId];
@@ -925,7 +925,7 @@
         const cleanBotId = botId.trim();
         const cleanMsgId = messageId.trim();
         const existingMsg = (this.state.chatMessagesByBot?.[cleanBotId] ?? []).find(m => m?.id === cleanMsgId);
-        if (existingMsg?.optimistic || existingMsg?.metadata?.source === 'selection') return false;
+        if (existingMsg?.optimistic || ['selection', 'profile_note'].includes(existingMsg?.metadata?.source)) return false;
         if (this.state.pinnedMessageIdByBot?.[cleanBotId] === cleanMsgId) return true;
         let nextPinned = null;
         this.setState((prev) => {
@@ -2518,7 +2518,7 @@
         const cleanAtts = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
         const wireReplyTo = normalizeReplyToPayload(replyTo);
         if (wireReplyTo && this.state.chatMessagesByBot?.[botId]?.some(m =>
-            m.id === wireReplyTo.messageId && m.metadata?.source === 'selection')) {
+            m.id === wireReplyTo.messageId && ['selection', 'profile_note'].includes(m.metadata?.source))) {
           throw new Error(dotsText(this.t, 'This message cannot be quoted.', 'Это сообщение нельзя цитировать.'));
         }
         const optimisticReplyTo = wireReplyTo

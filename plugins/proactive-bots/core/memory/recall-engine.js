@@ -13,7 +13,7 @@ import { shouldBypassMemory } from './fact-extractor.js';
 import { deadlineSlot, requestedDeadline } from './named-deadline.js';
 import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence, recallsAdvice, priorSpeech,
   requestsHistoryDetail } from './recall-policy.js';
-import { estimateTokens } from '../shared/hash.js';
+import { estimateTokens, sha256Hex } from '../shared/hash.js';
 import { propagateTaint, visibleInPrompt } from './dendrem-service.js';
 import { buildInjectPlan, formatRecallBlock, needsPersonalMemory } from './inject-plan.js';
 import { isLocalFreeRoute, memoryRequester, ownMemoryRequester } from './route-policy.js';
@@ -464,6 +464,7 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
       if (reading && record.sourceRunId && ingestor.isHistorySuppressed?.(botId, record.sourceRunId)) continue;
       const item = { ...record, content: scrub(ingestor, record.content), title: scrub(ingestor, record.title) };
       if (item.tags?.includes('nrem_summary') || item.id.startsWith('mem_nrem_')) {
+        if (personalNotesOnly && item.compartment === 'PERSONAL_PRIVATE') continue;
         // A nightly summary may span unrelated topics and days. The per-line
         // date is the observation day. The row timestamp is the compaction day.
         if (!intent.terms.length && !intent.window) continue;
@@ -475,6 +476,10 @@ function candidates(ingestor, requester, local, intent, now, claims, reading, no
         }
       } else if (!summariesOnly) {
         const row = evidence(item, intent);
+        if (row && personalNotesOnly && item.compartment === 'PERSONAL_PRIVATE') {
+          row.privateNote = sha256Hex([item.id, item.createdAt, item.updatedAt,
+            item.title, item.content, item.syncPolicy, item.pinned]);
+        }
         if (row) rows.set(item.id, row);
       }
     }
@@ -660,6 +665,10 @@ export async function buildRecallBlock(ingestor, {
     botSoul, activePlan, userQuery: query, forcePersonalRecall: true, rankedRecallLines,
   }) : null;
   const result = recallResult(used, markdown, injectPlan);
+  // A prior answer can carry the note verbatim. It may follow its evidence
+  // only if this turn independently selected the same notes under the same grant.
+  const bound = used.map(row => row.privateNote).filter(Boolean).sort();
+  if (bound.length) result.noteScope = sha256Hex(['dots:note:v1', bot.id, bot.createdAt, bot.ownMemoryGrant, bound]);
   if (historyOnly && intent?.explicitSearch) {
     result.historySlices = used.map((row, i) => historySlice(row, rankedRecallLines[i]));
   }

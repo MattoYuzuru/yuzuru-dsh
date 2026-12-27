@@ -444,7 +444,7 @@ export function compactSurfaceText(text) {
 }
 
 export function localSurfaceOrigin(metadata) {
-  return !metadata?.channelId && !['telegram', 'deepdive', 'selection'].includes(metadata?.source)
+  return !metadata?.channelId && !['telegram', 'deepdive', 'selection', 'profile_note'].includes(metadata?.source)
     && !metadata?.partial && !metadata?.streaming;
 }
 

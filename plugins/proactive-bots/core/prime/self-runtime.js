@@ -313,7 +313,7 @@ export async function queryHarnessSessions({
     : [];
   const dotsChat = repository?.listChatMessages && effectiveBotId
     ? (await repository.listChatMessages(effectiveBotId, { limit: Math.min(40, safeLimit * 2) }).catch(() => []))
-      .filter(m => !m.metadata?.channelId && !['telegram', 'deepdive', 'selection'].includes(m.metadata?.source) && !m.metadata?.error)
+      .filter(m => !m.metadata?.channelId && !['telegram', 'deepdive', 'selection', 'profile_note'].includes(m.metadata?.source) && !m.metadata?.error)
     : [];
 
   if (action === 'calls') {
