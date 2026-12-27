@@ -841,6 +841,15 @@ function interrupted(result) {
     REJECTED_STOPS.has(String(tag?.kind ?? tag ?? '').toLowerCase().replace(/[- ]/g, '_')));
 }
 
+// Antigravity can report a normal stop with only this provider notice.
+// Match the entire notice on that route, never a quote in a useful answer.
+function rejectEmptyNotice(route, text) {
+  if (route?.provider === 'antigravity' && typeof text === 'string' &&
+    text.trim() === 'Google Antigravity finished this turn without a final answer; see the reasoning trace above.') {
+    throw new Error('Empty LLM result');
+  }
+}
+
 // Keep a billable failure receipt, never the text or the alleged tool arguments.
 // The caller owns the spend reservation and must not retry this as an empty reply.
 class RejectedToolFrame {
@@ -962,6 +971,7 @@ export class BotRunner {
     try {
       options.signal?.throwIfAborted();
       const result = await this._collectDirect({ ...options, clock, usage });
+      rejectEmptyNotice(options.route, result?.text);
       if (hasToolFrame(result?.text, { allowJson: options.allowJson })) {
         return new RejectedToolFrame(options.route, result.text,
           result.tokensIn || estimatedText(options.system) + estimatedText(options.userText), result.tokensOut,
@@ -1830,6 +1840,7 @@ export class BotRunner {
           const { input: tokensIn, output: tokensOut, cached } = readUsage(usage);
           const reported = usage?.costUsd ?? estimateStepUsd(route, tokensIn, tokensOut, null, cached);
           if (attempt && (tokensIn || tokensOut || reported > 0)) Object.assign(attempt, { tokensIn, tokensOut, costUsd: reported });
+          rejectEmptyNotice(route, rawText);
           if (hasToolFrame(rawText, { allowJson: rawJson })) {
             return new RejectedToolFrame(route, rawText, tokensIn || packed.input, tokensOut, usage?.costUsd, toolCallCount, cached);
           }
@@ -2943,6 +2954,7 @@ export class BotRunner {
         : isDirectUser && !selection && !screenShare && wantsRawJson(prompt)
         ? checkedJson(execResult.bodyMarkdown ?? execResult.summary)
         : stripLeakedControlJson(execResult.bodyMarkdown ?? rawSummary);
+      rejectEmptyNotice(executionRoute, rawBody || rawSummary);
       if (!rawSummary && !rawBody) throw new Error('Worker returned empty output');
       const redactedBody = this.redactor ? this.redactor.scrubString(rawBody) : rawBody;
       const scrubbedBody = remoteWeb ? withoutGeneratedLinks(redactedBody) : redactedBody;

@@ -169,3 +169,41 @@ test('a provider exception becomes exactly one safe localized response, in stora
   }
   assert.equal(runtime.botRunner.responsiveness.snapshot().failed, 6);
 });
+
+for (const stage of ['provider', 'child', 'worker']) {
+  test(stage + ' treats an Antigravity no-answer notice as a failed response without retrying', async t => {
+    const notice = 'Google Antigravity finished this turn without a final answer; see the reasoning trace above.';
+    const pin = { provider: 'antigravity', model: 'gemini-helium', reasoningEffort: 'low' };
+    let starts = 0, text = notice;
+    const completion = () => {
+      starts++;
+      return { status: 'completed', text, summary: text, usage: { inputTokens: 180, outputTokens: 300 } };
+    };
+    const ctx = {
+      llm: {
+        listProviders: () => [pin.provider],
+        listModels: () => [{ id: pin.model }],
+        prepareCall: config => ({ config, async *stream() {
+          yield { type: 'text-delta', text: completion().text };
+          yield { type: 'usage', usage: { inputTokens: 180, outputTokens: 300 } };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        } }),
+      },
+      localMcpScope: { setAgentPolicy() {}, clearAgentPolicy() {} },
+    };
+    if (stage === 'child') ctx.subagents = { startActivation: () => ({ result: Promise.resolve(completion()) }) };
+    const { runtime, bot, events } = await setup(t, stage === 'worker' ? { workerInvoker: completion } : {}, ctx);
+    const ask = () => runtime.botRunner.executeTick(turn({ ...bot, chatConfig: { twoBeat: false },
+      modelRouting: { ...bot.modelRouting, pinnedRoute: pin } }));
+    const failed = await ask();
+    assert.equal(starts, 1);
+    assert.equal(failed.run.status, 'failed');
+    assert.equal(failed.error, 'incomplete_response');
+    assert.ok(!JSON.stringify({ failed, events }).includes(notice));
+    text = 'Сообщение об ошибке выглядит так. «' + notice + '»';
+    const ok = await ask();
+    assert.equal(ok.run.status, 'completed');
+    assert.equal(starts, 2);
+    assert.ok(ok.chatMessage.text.includes(notice));
+  });
+}
