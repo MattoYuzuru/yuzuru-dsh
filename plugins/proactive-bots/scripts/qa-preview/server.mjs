@@ -56,7 +56,7 @@ async function seedHistory() {
 const history = process.argv.includes('--history-proof') ? await seedHistory() : null;
 
 const alertPreview = process.argv.includes('--alert-preview');
-const initiativePosts = new Set(['set_style', 'set_alerts', 'claim_alert', 'snooze_alert', 'hide', 'restore']);
+const initiativePosts = new Set(['set_style', 'set_alerts', 'claim_alert', 'snooze_alert', 'hide_alert', 'hide', 'restore']);
 if (alertPreview) {
   const botId = 'bot_prime';
   const tr = (en, ru) => process.argv.includes('--english') ? en : ru;

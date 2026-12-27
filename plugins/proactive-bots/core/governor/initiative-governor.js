@@ -260,11 +260,21 @@ export class FleetAttentionState {
 
   recordPing(botId, { level = 'I3', costPts = 1, now = this.clock(), receipt = null } = {}) {
     const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
-    if (receipt && this.pingLog.some(p => p.receipt === receipt)) return;
     this.prune(nowMs);
     this.pingLog.push({ botId, level, costPts, timestampMs: nowMs, ...(receipt ? { receipt } : {}) });
-    // Restoring persisted pings may interleave with other in-memory events.
-    if (receipt) this.pingLog.sort((a, b) => a.timestampMs - b.timestampMs);
+  }
+
+  // Replay only recent attention costs. Calling recordPing with a historical
+  // clock would roll the active spend day backwards across midnight.
+  restoreReceipts(rows, now = this.clock()) {
+    this.prune(now);
+    for (const { botId, timestampMs, receipt, topic } of rows) {
+      if (!receipt || this.pingLog.some(p => p.receipt === receipt)) continue;
+      this.pingLog.push({ botId, timestampMs, receipt, level: 'I3', costPts: 1 });
+      const key = `${botId}:${topic}`;
+      this.recentTopics.set(key, [...(this.recentTopics.get(key) ?? []), timestampMs]);
+    }
+    this.pingLog.sort((a, b) => a.timestampMs - b.timestampMs);
   }
 
   forgetReceipts(rows) {

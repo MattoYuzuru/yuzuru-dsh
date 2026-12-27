@@ -15,7 +15,7 @@ const topicFor = (pref, card) => computeStateHash(['assignment-alert', pref.key,
 export function allowsAssignmentAlert(m) {
   return m?.assignment?.activatedAt && !m.assignment.inFlight && !m.assignment.pauseUntil
     && ['active', 'waiting_approval', 'waiting_local_bridge', 'waiting_external', 'stalled'].includes(m.status)
-    && ![m.title, m.objective, m.assignment.guidance, ...(m.successCriteria || []),
+    && ![m.title, m.objective, m.assignment.guidance, ...(m.successCriteria ?? []),
       ...Object.values(m.assignment.revisionNotes || {})].some(text => text && shouldSkipMemory(text));
 }
 
@@ -26,6 +26,16 @@ export function alertsAwake(bot, settings, now) {
       enabled: settings.quietHoursEnabled, timezone: settings.defaultTimezone,
       startLocal: settings.quietHoursStart, endLocal: settings.quietHoursEnd,
     }, now));
+}
+
+// Do not leave an already visible notification up after quiet hours
+// begin. Walk at most 15 UTC minutes; local hours may repeat or be skipped.
+export function expireBeforeQuiet(alert, bot, settings, now) {
+  if (!alert.expiresAt) return alert;
+  for (let at = +now - (+now % 60_000) + 60_000; at < alert.expiresAt; at += 60_000) {
+    if (!alertsAwake(bot, settings, new Date(at))) return { ...alert, expiresAt: at };
+  }
+  return alert;
 }
 
 // The passive horizon is deliberately wider than the interruption window.
@@ -56,6 +66,8 @@ export function createAlertLedger(db, governor) {
   CREATE INDEX IF NOT EXISTS dots_initiative_recent ON dots_initiative_receipts_v1(sent);
   CREATE INDEX IF NOT EXISTS dots_initiative_topic ON dots_initiative_receipts_v1(topic, sent);`);
   const recent = db.prepare('SELECT * FROM dots_initiative_receipts_v1 WHERE sent >= ? ORDER BY sent');
+  const consent = db.prepare(`SELECT 1 FROM dots_initiative_v1 p JOIN dots_initiative_enabled_v1 e ON p.bot_key=e.bot_key
+    WHERE p.bot_key=? AND p.revision=? AND p.style=?`);
   const byTopic = db.prepare('SELECT * FROM dots_initiative_receipts_v1 WHERE topic = ? ORDER BY sent DESC');
   const insert = db.prepare(`INSERT INTO dots_initiative_receipts_v1
     (receipt, bot_key, topic, state_key, card_key, sent) VALUES (?, ?, ?, ?, ?, ?)`);
@@ -63,7 +75,14 @@ export function createAlertLedger(db, governor) {
     (SELECT receipt FROM dots_initiative_receipts_v1 WHERE bot_key = ? ORDER BY sent DESC LIMIT -1 OFFSET 128)`);
   const snooze = db.prepare('UPDATE dots_initiative_receipts_v1 SET snooze = ? WHERE receipt = ? AND snooze = 0');
   const dismiss = db.prepare('UPDATE dots_initiative_receipts_v1 SET snooze = 0, cooldown = ? WHERE receipt = ?');
-  const cancel = db.prepare('UPDATE dots_initiative_receipts_v1 SET snooze = 0 WHERE bot_key = ? AND snooze > 0');
+  const cancel = db.prepare(`UPDATE dots_initiative_receipts_v1 SET snooze = 0, card_key = ''
+    WHERE bot_key = ? AND (snooze > 0 OR card_key != '')`);
+
+  function budgetBlocked(now, botKey) {
+    const day = recent.all(+now - DAY);
+    return day.length >= 3 || day.at(-1)?.sent >= +now - HOUR ||
+      Boolean(botKey && day.filter(p => p.bot_key === botKey).length >= 2);
+  }
 
   function decide(bot, pref, card, now, receipt) {
     const urgency = urgencyFor(card, now);
@@ -84,13 +103,11 @@ export function createAlertLedger(db, governor) {
     const details = {
       botId: bot.id, missionId: card.missionId, revision: card.revision, reason: card.reason,
       key: card.key, version: pref.version,
-      canSnooze: !card.deadlineAt || +now + SNOOZE < Date.parse(card.deadlineAt),
+      canSnooze: !card.deadlineAt || +now + SNOOZE < Date.parse(card.reason === 'tight' ? card.startBeforeAt : card.deadlineAt),
     };
     if (ongoing) return { details: { ...details, receipt, expiresAt: until } };
 
-    const day = recent.all(+now - DAY);
-    if (day.length >= 3 || day.filter(p => p.bot_key === pref.key).length >= 2 ||
-      day.at(-1)?.sent >= +now - HOUR) return null;
+    if (budgetBlocked(now, pref.key)) return null;
     const stateHash = repeat ? computeStateHash([state, last.snooze]) : state;
     const decision = governor.evaluateDecision(bot, null, {
       actionNeeded: true, urgency, importance: 0.8, novelty: 0.75,
@@ -105,6 +122,7 @@ export function createAlertLedger(db, governor) {
 
   return {
     available,
+    budgetBlocked,
     hasRecent: now => Boolean(recent.get(+now - DAY)),
     decide,
     claim(bot, pref, card, now) {
@@ -113,6 +131,7 @@ export function createAlertLedger(db, governor) {
       db.exec('BEGIN IMMEDIATE');
       let result, receipt;
       try {
+        if (!consent.get(pref.key, pref.revision, pref.style)) changed();
         result = decide(bot, pref, card, now);
         if (!result) changed();
         receipt = computeStateHash([result.topic, result.stateHash, +now]);
@@ -143,10 +162,9 @@ export function createAlertLedger(db, governor) {
     },
     cancel: pref => cancel.run(pref.key),
     restore(now, ids) {
-      for (const row of recent.all(+now - DAY)) {
-        attention?.recordPing?.(ids.get(row.bot_key) ?? row.bot_key,
-          { level: 'I3', now: new Date(row.sent), receipt: row.receipt });
-      }
+      attention?.restoreReceipts?.(recent.all(+now - DAY).map(row => ({
+        botId: ids.get(row.bot_key) ?? row.bot_key, timestampMs: row.sent, receipt: row.receipt, topic: row.topic,
+      })), now);
     },
     reset() {
       const all = db.prepare('SELECT receipt,topic FROM dots_initiative_receipts_v1').all();

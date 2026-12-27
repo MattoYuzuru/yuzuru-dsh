@@ -226,3 +226,206 @@ test('no repeat on passive refresh, hide or restore; explicit reset forgets only
   assert.equal(f.atc.pingLog.length, 0);
   assert.deepEqual(f.services.sqliteStore.db.prepare('SELECT * FROM dots_initiative_receipts_v1').all(), []);
 });
+
+test('passive hide and active dismissal cover both sides of a protected overlap without disclosing its existence', async t => {
+  const f = await fixture(t);
+  const a = f.put('visible');
+  f.put('protected', { objective: 'do not remember this' });
+  await f.enable(botId, 'assertive');
+  const passive = async () => (await f.get({ view: 'today' })).items.find(c => c.missionId === a.id);
+  const passiveHint = await passive();
+  assert.equal(passiveHint.reason, 'overlap');
+  assert.equal((await f.peek()).reason, 'deadline');
+  await f.set({ action: 'hide', key: passiveHint.key });
+  assert.equal(await f.peek(), null);
+  await f.set({ action: 'restore' });
+  const first = await f.claim(await f.peek());
+  assert.equal(first.reason, 'deadline');
+  await assert.rejects(f.post({ action: 'hide_alert', ...first, receipt: 'forged' }), { status: 409 });
+  await f.post({ action: 'hide_alert', ...first });
+  assert.equal(await passive(), undefined);
+  assert.equal(await f.peek(first.receipt), null);
+  assert.equal(f.atc.dismissedTopics.size, 1);
+  a.status = 'stalled';
+  a.revision++;
+  f.advance(2 * HOUR);
+  await f.restart();
+  assert.equal((await passive()).reason, 'blocked');
+  assert.equal(await f.peek(), null);
+});
+
+test('same-day and overnight quiet hours, fall-back hour, and expiry are checked against real instants', async t => {
+  const f = await fixture(t);
+  f.at('2026-11-01T05:29:30Z');
+  await f.enable();
+  await f.repository.saveSettings({ defaultTimezone: 'America/New_York', quietHoursStart: '01:30', quietHoursEnd: '01:55' });
+  await f.changeBot({ quietHours: { timezone: 'Asia/Kathmandu', startLocal: '23:45', endLocal: '00:15' } });
+  f.put('a');
+  const first = await f.claim(await f.peek());
+  assert.equal(first.expiresAt, Date.parse('2026-11-01T05:30:00Z'));
+  f.advance(30_000);
+  assert.equal(await f.peek(first.receipt), null);
+  f.put('b');
+  f.at('2026-11-01T06:29:59Z');
+  assert.ok(await f.peek(), 'repeated local 01:29 is outside quiet hours');
+  f.advance(1000);
+  assert.equal(await f.peek(), null, 'repeated 01:30 is quiet again');
+  f.at('2026-11-01T06:55:00Z');
+  assert.ok(await f.peek());
+  f.at('2026-11-01T17:59:59Z');
+  f.put('c', { deadlineAt: f.iso(31 * MIN), nextCheckAt: f.iso(MIN) });
+  const candidate = await f.peek();
+  assert.equal(candidate.canSnooze, false);
+  f.advance(1000);
+  assert.equal(await f.peek(), null, '23:45 in Kathmandu');
+  f.advance(30 * MIN);
+  const near = await f.claim(await f.peek());
+  assert.equal(near.canSnooze, false);
+  assert.equal(near.expiresAt, Date.parse('2026-11-01T18:30:59Z'));
+  await assert.rejects(f.post({ action: 'snooze_alert', ...near }), { status: 409 });
+  f.advance(MIN);
+  assert.equal(await f.peek(near.receipt), null);
+});
+
+test('preview never reserves ATC. Existing pings and daily spend survive restoration in order', async t => {
+  const f = await fixture(t);
+  await f.repository.saveSettings({ quietHoursEnabled: false });
+  await f.changeBot({ quietHours: { enabled: false } });
+  await f.enable();
+  f.at('2026-04-04T23:40:00Z');
+  f.put('one');
+  const candidate = await f.peek();
+  f.atc.recordPing(other);
+  await assert.rejects(f.claim(candidate), { status: 409 });
+  assert.equal(f.atc.pingLog.length, 1);
+  f.advance(11 * MIN);
+  f.atc.recordPing(botId);
+  assert.equal(await f.peek(), null);
+  await f.restart();
+  const first = await f.claim(await f.peek());
+  f.advance(12 * MIN);
+  f.atc.recordSpend(botId, 0.1);
+  f.atc.recordPing(other);
+  const state = f.atc;
+  state.pingLog = state.pingLog.filter(p => p.receipt !== first.receipt);
+  state.recentTopics.clear();
+  await f.restart(true);
+  assert.deepEqual(state.pingLog.map(p => p.botId), [botId, other]);
+  assert.equal(state.globalSpendUsd, 0.1);
+  assert.equal(state.getBotSpendUsd(botId), 0.1);
+  assert.equal(state.recentTopics.size, 1);
+});
+
+test('kill, disable, pause, complete, dispose, reset or abort while scanning block a racing delivery', async t => {
+  for (const action of ['kill', 'disable', 'pause', 'complete', 'dispose', 'reset', 'abort']) {
+    await t.test(action, async t => {
+      const f = await fixture(t);
+      const m = f.put();
+      await f.enable();
+      const offered = await f.peek();
+      const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
+      const original = f.repository.listMissions.bind(f.repository);
+      f.repository.listMissions = async (...args) => {
+        const rows = await original(...args);
+        entered.resolve();
+        await proceed.promise;
+        return rows;
+      };
+      const ac = new AbortController();
+      const pending = f.claim(offered, ac.signal);
+      await entered.promise;
+      if (action === 'kill') f.killSwitch.globalPaused = true;
+      if (action === 'disable') await f.set({ action: 'set_alerts', enabled: false });
+      if (action === 'pause') await f.changeBot({ enabled: false });
+      if (action === 'complete') { m.revision++; m.status = 'completed'; }
+      if (action === 'dispose') f.api.dispose();
+      if (action === 'reset') f.api.reset();
+      if (action === 'abort') ac.abort();
+      proceed.resolve();
+      await assert.rejects(pending, action === 'abort' ? { name: 'AbortError' }
+        : { status: ['dispose', 'reset'].includes(action) ? 503 : 409 });
+      assert.equal(f.atc.pingLog.length, 0);
+      assert.equal(f.services.sqliteStore.db.prepare('SELECT count(*) AS n FROM dots_initiative_receipts_v1').get().n, 0);
+    });
+  }
+});
+
+test('180 days of competing tasks: rolling limits include restarts, storage stays bounded and paused hours never consume a point', async t => {
+  const f = await fixture(t);
+  await f.enable();
+  await f.enable(other);
+  const receipts = [];
+  for (let day = 0; day < 180; day++) {
+    // At 10:00, 12:00, 14:00, 16:00 and 18:00. The same wall time next
+    // day is still inside the closed rolling window of the existing ATC.
+    for (let n = 0; n < 5; n++) {
+      const id = 'task-' + day + '-' + n;
+      f.repository.missions.clear();
+      f.put(id, { botId: n < 2 ? botId : other });
+      if (n === 1 && day % 5 === 0) await f.restart();
+      if (n === 3 && day % 4 === 0) await f.restart(true);
+      const preview = await f.peek();
+      if (preview) {
+        const notification = await f.claim(preview);
+        const at = +f.clock();
+        const previous = receipts.filter(row => row.at >= at - 24 * HOUR);
+        assert.ok(previous.length < 3);
+        assert.ok(previous.filter(r => r.botId === notification.botId).length < 2);
+        assert.ok(receipts.length === 0 || (at - receipts.at(-1).at > HOUR));
+        assert.equal(await f.peek(), null);
+        receipts.push({ at, botId: notification.botId });
+      }
+      f.advance(2 * HOUR);
+    }
+    f.advance(4 * HOUR);
+    f.put('night-' + day);
+    assert.equal(await f.peek(), null);
+    f.advance(10 * HOUR);
+  }
+  assert.ok(receipts.length > 360);
+  const counts = f.services.sqliteStore.db.prepare('SELECT count(*) AS n FROM dots_initiative_receipts_v1 GROUP BY bot_key').all();
+  assert.equal(counts.length, 2);
+  assert.ok(counts.every(row => row.n <= 128));
+  assert.ok(counts.some(row => row.n === 128));
+  t.diagnostic(JSON.stringify({ days: 180, notifications: receipts.length, rows: counts.map(c => c.n) }));
+});
+
+test('one fleet read per preview, no scan when disabled or cooling down, and no alert just for a prepared plan', async t => {
+  const f = await fixture(t);
+  let lists = 0, soulReads = 0;
+  const list = f.repository.listMissions.bind(f.repository);
+  f.repository.listMissions = async (...args) => { lists++; return list(...args); };
+  f.repository.getSoul = async () => { soulReads++; return null; };
+  f.put('future', { deadlineAt: f.iso(6 * HOUR + 1) });
+  f.put('plan', { botId: other, deadlineAt: null, steps: [{ status: 'pending' }, { status: 'pending' }] });
+  assert.equal(await f.peek(), null);
+  assert.equal(lists, 0);
+  await f.enable(botId, 'assertive');
+  await f.enable(other, 'prepare');
+  const before = soulReads;
+  assert.equal(await f.peek(), null);
+  assert.equal(lists, 1);
+  f.advance(1);
+  const due = await f.peek();
+  assert.equal(due.missionId, 'future');
+  assert.equal(lists, 2);
+  assert.equal(soulReads, before);
+  await f.claim(due);
+  assert.equal(lists, 3);
+  assert.equal(await f.peek(), null);
+  assert.equal(lists, 3);
+});
+
+test('disabling and re-enabling does not revive a snoozed retry or re-open a receipt', async t => {
+  const f = await fixture(t);
+  f.put();
+  await f.enable();
+  const first = await f.claim(await f.peek());
+  await f.post({ action: 'snooze_alert', ...first });
+  await f.set({ action: 'set_alerts', enabled: false });
+  await f.set({ action: 'set_alerts', enabled: true });
+  assert.equal(await f.peek(first.receipt), null);
+  await f.restart();
+  f.advance(2 * HOUR);
+  assert.equal(await f.peek(), null);
+});

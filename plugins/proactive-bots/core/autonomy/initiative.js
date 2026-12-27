@@ -2,12 +2,12 @@ import { PROACTIVITY_STYLES } from '../domain/defaults.js';
 import { assignmentLookahead, compareSuggestions, LOOKAHEAD_HOURS, prepareAssignment } from '../governor/assignment-lookahead.js';
 import { ConflictError, DisposedError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { computeStateHash } from '../shared/hash.js';
-import { alertsAwake, allowsAssignmentAlert, createAlertLedger } from './initiative-alerts.js';
+import { alertsAwake, allowsAssignmentAlert, createAlertLedger, expireBeforeQuiet } from './initiative-alerts.js';
 
 const MAX_HIDDEN = 128;
 const MAX_VISIBLE = 3;
 const botKey = bot => computeStateHash([bot.id, bot.createdAt]);
-const alertActions = new Set(['claim_alert', 'snooze_alert']);
+const alertActions = new Set(['claim_alert', 'snooze_alert', 'hide_alert']);
 
 function validStyle(style) {
   return typeof style === 'string' && Object.hasOwn(LOOKAHEAD_HOURS, style);
@@ -141,6 +141,8 @@ export function createInitiative(services = {}, overrides = {}) {
     const alertRequest = preview || alertActions.has(action);
     if (writing && ((!['set_style', 'set_alerts', 'hide', 'restore'].includes(action) && !alertRequest)
         || (action === 'set_style' && !validStyle(body.style))
+        || (alertRequest && (typeof body.missionId !== 'string' || !body.missionId.trim()
+          || !Number.isSafeInteger(body.revision) || body.revision < 1))
         || (action === 'set_alerts' && typeof body.enabled !== 'boolean'))) throw new ValidationError('Invalid initiative action');
     await start();
     live();
@@ -153,12 +155,16 @@ export function createInitiative(services = {}, overrides = {}) {
       if (writing) throw new ConflictError('Assignment alerts unavailable');
       return { enabled: false };
     }
-    const [bots, settings] = await Promise.all([botId && alertRequest && repository.getBot
-      ? repository.getBot(botId).then(b => b ? [b] : []) : repository.listBots(),
-    alertRequest ? settingsForAlerts() : repository.getSettings?.()]);
+    if (preview && !query.get('receipt') && ledger.budgetBlocked(clock())) return { enabled: true, alert: null };
+    const [bots, settings] = await Promise.all([
+      botId && alertRequest && repository.getBot
+        ? repository.getBot(botId).then(b => b ? [b] : []) : repository.listBots(),
+      alertRequest ? settingsForAlerts() : repository.getSettings?.(),
+    ]);
     live();
     const selected = bots.filter(b => b.status !== 'archived' && (!botId || b.id === botId));
     if (botId && selected.length !== 1) throw new ValidationError('Unknown Dot');
+    if (preview && !selected.some(b => prefs.read(b, epoch).alerts)) return { enabled: false };
     const needsCards = (today || action === 'hide' || alertRequest) && selected.some(b => !paused(b, settings)
       && (alertRequest ? prefs.read(b, epoch).alerts && alertsAwake(b, settings, clock()) : prefs.read(b, epoch).style !== 'off'));
     const missions = needsCards ? await repository.listMissions({ botId: botId ?? undefined }) : [];
@@ -202,9 +208,14 @@ export function createInitiative(services = {}, overrides = {}) {
       if (alertRequest && (!pref.alerts || suspended || !alertsAwake(bot, settings, now))) continue;
       const rows = byBot.get(bot.id) ?? [];
       const eligible = alertRequest ? rows.filter(allowsAssignmentAlert) : rows;
+      const options = { botId: bot.id, style: pref.style, now };
+      // Protected neighbours can change the overlap reason. A passive hide
+      // must still veto an alert for the same current assignment.
+      const hiddenMissions = pref.hidden.length && eligible.length !== rows.length
+        ? new Set(assignmentLookahead(rows, options).filter(c => pref.hidden.includes(c.key)).map(c => c.missionId)) : null;
       const cards = byBot.has(bot.id) && !suspended
-        ? assignmentLookahead(eligible, { botId: bot.id, style: pref.style, now })
-          .filter(card => !pref.hidden.includes(card.key))
+        ? assignmentLookahead(eligible, options)
+          .filter(card => !pref.hidden.includes(card.key) && !hiddenMissions?.has(card.missionId))
         : [];
       if (alertRequest) {
         if (preview) {
@@ -217,7 +228,19 @@ export function createInitiative(services = {}, overrides = {}) {
           ledger.snooze(bot, pref, card, now, body.receipt);
           return { saved: true };
         }
-        return { alert: ledger.claim(bot, pref, card, now) };
+        if (action === 'hide_alert') {
+          const current = ledger.decide(bot, pref, card, now, body.receipt)?.details;
+          if (!current?.receipt || current.receipt !== body.receipt) throw new ConflictError('Assignment alert changed');
+          // A protected or in-flight neighbour may change the passive
+          // overlap classification. Hide both versions of this one hint.
+          const passive = assignmentLookahead(rows, options)
+            .find(c => c.missionId === card.missionId);
+          pref.hidden.push(card.key);
+          if (passive && passive.key !== card.key) pref.hidden.push(passive.key);
+          prefs.write(pref, () => ledger.dismiss(bot, pref, card, now));
+          return { saved: true };
+        }
+        return { alert: expireBeforeQuiet(ledger.claim(bot, pref, card, now), bot, settings, now) };
       }
       if (writing) {
         if (pref.version !== body.version) throw new ConflictError('Initiative settings have changed');
@@ -259,7 +282,7 @@ export function createInitiative(services = {}, overrides = {}) {
       const receipt = query.get('receipt');
       for (const { bot, pref, card } of candidates.sort((a, b) => compareSuggestions(a.card, b.card))) {
         const candidate = ledger.decide(bot, pref, card, now, receipt);
-        if (candidate) return { enabled: true, alert: candidate.details };
+        if (candidate) return { enabled: true, alert: expireBeforeQuiet(candidate.details, bot, settings, now) };
       }
       return { enabled: true, alert: null };
     }

@@ -108,8 +108,8 @@
                 onChange: ev => void save(p, { action: 'set_alerts', enabled: ev.target.checked }) }),
               tr('Warn me in Dots', 'Предупреждать в Dots')),
             p.style !== 'off' && p.alertsAvailable && h('div', { className: 'dots-hint' }, tr(
-              'In this Dot’s chat or as a dot on Today. Only while Dots is visible, outside quiet hours. Up to two alerts per Dot and three in total per 24 h.',
-              'В чате бота или отметкой на «Сегодня», когда Dots открыт и виден. В тихие часы предупреждений нет. За сутки до двух от бота, до трёх от всех.')),
+              'In this chat or as a dot on Today for a blocker, a schedule risk, a result to review or a deadline within 6 h. Only when Dots is visible, outside quiet hours. Up to two per Dot and three in total per 24 h.',
+              'Если нужна помощь, мало времени, готов результат или до срока не больше 6 часов. В чате бота или отметкой на «Сегодня», когда Dots виден. В тихие часы предупреждений нет. За сутки до двух от бота, до трёх от всех.')),
             p.hiddenCount > 0 ? h('div', { className: 'di-row' }, h('button', {
               type: 'button', className: 'dots-btn dots-btn-sm', disabled: busy,
               onClick: () => void save(p, { action: 'restore' }) },

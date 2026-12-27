@@ -112,14 +112,17 @@
       };
       const change = async action => {
         if (pending) return;
+        const generation = store.generation;
         setPending(true);
         setError(false);
         try {
           if (!(await post(item, action))?.saved) throw new Error();
-          if (ticket.current === item.receipt) {
+          if (!store.disposed && store.generation === generation && ticket.current === item.receipt) {
             clear();
             store.setState(prev => ({ ...prev, initiativeRevision: (prev.initiativeRevision || 0) + 1 }));
-            rootRef.current?.querySelector('.dots-today-link')?.focus?.({ preventScroll: true });
+            if (store.state.selectedBotId === item.botId && store.state.activeView === 'bot') {
+              rootRef.current?.querySelector('.dots-today-link')?.focus?.({ preventScroll: true });
+            }
           }
         } catch { if (ticket.current === item.receipt) setError(true); }
         finally { setPending(false); }
@@ -149,5 +152,5 @@
           onClick: () => void alert.change('snooze_alert') }, tr('Snooze 2 h', 'Отложить на 2 ч')),
         h('button', { type: 'button', className: 'dots-btn dots-btn-sm dots-btn-ghost', disabled: alert.pending,
           title: tr('Hide this suggestion until it changes', 'Скрыть подсказку до изменений'),
-          onClick: () => void alert.change('hide') }, tr('Hide', 'Скрыть')));
+          onClick: () => void alert.change('hide_alert') }, tr('Hide', 'Скрыть')));
     }

@@ -147,10 +147,33 @@ try {
   assert.match(d.activeElement.textContent, /Unrelated private work/);
   view('bot');
   assert.equal(composer().value, 'A different draft');
+  // No cost when the host only keeps this pane mounted in the background,
+  // or while another activity occupies the owner.
+  now += 25 * 3_600_000;
+  const hidden = await create('Background task', 2);
+  const count = () => requests.filter(r => r.action === 'claim_alert').length;
+  one('.dots-root').getClientRects = () => [];
+  state({ selectedBotId: botId, missions: await repository.listMissions() });
+  await sleep(350);
+  assert.equal(count(), 3);
+  state({ call: { ...store.state.call, active: true } });
+  one('.dots-root').getClientRects = () => [{}];
+  wake();
+  await sleep(350);
+  assert.equal(count(), 3);
+  state({ call: { ...store.state.call, active: false } });
+  await wait(strip, 'visible again');
+  assert.doesNotMatch(strip().textContent, /Snooze/);
+  click('Hide');
+  await wait(() => !marker() && !strip(), 'hide');
+  assert.equal(d.activeElement, one('.dots-today-link'));
+  const passive = await autonomy.handle({ method: 'GET', query: new URLSearchParams({ area: 'initiative', view: 'today' }) });
+  assert.equal(passive.items.some(item => item.missionId === hidden.id), false);
   assert.deepEqual(unexpected, []);
-  assert.equal(requests.filter(r => r.action === 'claim_alert').length, 3);
+  assert.equal(count(), 4);
   console.log(JSON.stringify({ kind: 'React production + jsdom, owner HTTP, simulated pane visibility',
-    requests: requests.map(r => r.action), verified: ['opt-in', 'compose', 'snooze', 'EN/RU', 'chat focus', 'Today focus', 'draft'] }));
+    requests: requests.map(r => r.action), verified: ['opt-in', 'compose', 'snooze', 'EN/RU', 'chat focus', 'Today focus',
+      'draft', 'hidden pane', 'voice call', 'dismissal'] }));
 } finally {
   flushSync(() => root.unmount());
   store.dispose();
